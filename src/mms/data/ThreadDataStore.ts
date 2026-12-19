@@ -2397,12 +2397,73 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * A thread's agents and tasks, and how many subagent sessions and queued messages it has, without loading its
-   * transcript (for runtime hydration and the restart pass over every thread).
+   * transcript (for the restart pass over every thread).
    */
   loadThreadWorkState(id: string): { agents: Agent[]; tasks: Task[]; sessions: number; queued: number } {
     const threadDir = this.getThreadDir(id)
     const state = this.threadDb().readState(threadDir)
     return { agents: state.agents as Agent[], tasks: state.tasks as Task[], sessions: state.sessions, queued: this.readMessageQueueFile(threadDir, id).length }
+  }
+
+  /** A thread's agents and tasks without reading its transcript or message queue (for synchronous runtime hydration). */
+  loadThreadRegistries(id: string): { agents: Agent[]; tasks: Task[] } {
+    const state = this.threadDb().readState(this.getThreadDir(id))
+    return { agents: state.agents as Agent[], tasks: state.tasks as Task[] }
+  }
+
+  /**
+   * A thread's agents and tasks read off the event loop in the read worker (without blocking behind other threads'
+   * writes via `callSync`). Waits for this thread's own in-flight background saves first, and returns `undefined` if
+   * the thread moved, changed lifecycle, started a save, or changed on disk during the read.
+   */
+  async readThreadRegistriesAsync(id: string): Promise<{ agents: Agent[]; tasks: Task[]; seq: number; epoch: number } | undefined> {
+    if (!this.getThread(id)) return undefined
+    const threadDir = this.getThreadDir(id)
+    const lifecycle = lifecycleIdentity(this.lifecycleStore.get(id))
+    for (let pending = this.backgroundSaves.get(threadDir); pending; ) {
+      await pending
+      const next = this.backgroundSaves.get(threadDir)
+      pending = next === pending ? undefined : next
+    }
+    const stillCurrent = (stamp: string | undefined): boolean => {
+      try {
+        if (!this.getThread(id) || this.getThreadDir(id) !== threadDir) return false
+        if (lifecycleIdentity(this.lifecycleStore.get(id)) !== lifecycle) return false
+      } catch {
+        return false
+      }
+      if (backgroundSaveAt(threadDir) || this.backgroundSaves.has(threadDir)) return false
+      return threadDbStampOf(threadDir, { ignoreEmptyWal: true }) === stamp
+    }
+    let databaseStamp = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
+    const readOnce = async () => {
+      try {
+        return await this.threadDb().client.call('state', threadDir)
+      } catch {
+        return undefined
+      }
+    }
+    let result = await readOnce()
+    const afterRead = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
+    if (result && afterRead !== databaseStamp) {
+      if (!stillCurrent(afterRead)) return undefined
+      databaseStamp = afterRead
+      result = await readOnce()
+    }
+    if (!result || !stillCurrent(databaseStamp)) return undefined
+    const rows = new Map(result.state.map((row) => [row.key, row.payload]))
+    const list = <T>(key: string): T[] => {
+      const payload = rows.get(key)
+      if (payload === undefined) return []
+      const parsed = JSON.parse(payload) as unknown
+      return Array.isArray(parsed) ? (parsed as T[]) : []
+    }
+    return {
+      agents: list<Agent>('agents'),
+      tasks: list<Task>('tasks'),
+      seq: result.info.seq,
+      epoch: result.info.epoch
+    }
   }
 
   /** True once the chat has content (and backfills startedAt for older threads). */

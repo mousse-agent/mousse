@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import type { BotLane } from '../../../../shared/bots/personal/definition'
 import {
   BOT_ITEM_CLOSED, BOT_ITEM_LIST_LIMIT, BOT_ITEM_STATES, MAX_BOT_ITEM_LIST_LIMIT, MAX_BOT_ITEM_TEXT_CHARS, itemLine, type BotItemState, type BotItemTool

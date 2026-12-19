@@ -2779,7 +2779,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         {emptyThread && newChatAnimations && <AmbientGlow since={continuesWarmEmpty ? warmEmpty.since : undefined} />}
         <SubagentParentBar />
         <ThreadComputerBar />
-        <ThreadOpeningView />
+        <ThreadOpeningView key={activeThreadId ?? 'no-thread'} working={chatStatus === 'streaming' || chatStatus === 'submitted'} />
         <ThreadStartedByBar />
         <ThreadModeBar />
         <EarlierMessagesBar />

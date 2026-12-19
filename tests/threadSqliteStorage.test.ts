@@ -151,4 +151,56 @@ describe('threads kept in thread.db', () => {
     copy[0]!.id = 'changed'
     expect((readThreadLifecycleRecordsSync(dirs[0]!.dir).agents?.data as Array<{ id: string }>)[0]!.id).toBe('a0')
   })
+
+  it('indexes visible transcript order for new and existing thread.db files and preserves exact page counts and cursors', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const path = home()
+    const { threads } = open(path)
+    const thread = threads.createThread('Paged', undefined, undefined, { started: true })
+    const dir = threads.getThreadDir(thread.id)
+    threads.mutateThreadData(thread.id, () => ({
+      messages: [
+        message('m1', 'first'),
+        { ...message('h1', 'hidden-1'), hidden: true } as ChatMessage,
+        message('dup', 'dup-first'),
+        message('m2', 'second'),
+        { ...message('h2', 'hidden-2'), hidden: true } as ChatMessage,
+        message('dup', 'dup-second'),
+        message('m3', 'third'),
+        message('m4', 'fourth')
+      ]
+    }))
+    threads.quiesceAllThreadStorage()
+
+    // Simulate a pre-existing format-2 database created before items_visible_order existed.
+    const dbPath = join(dir, 'thread.db')
+    const raw = new DatabaseSync(dbPath)
+    raw.exec('DROP INDEX IF EXISTS items_visible_order')
+    raw.close()
+
+    const engine = new ThreadDbEngine({ idleCloseMs: 0 })
+    const newest = engine.page(dir, { limit: 3, maxBytes: 1024 * 1024 })
+    expect(newest.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['dup-second', 'third', 'fourth'])
+    expect(newest.earlier).toEqual({ before: 'dup\u001f1', count: 3 })
+    expect(newest.later).toBeUndefined()
+
+    const earlier = engine.page(dir, { before: newest.earlier!.before, limit: 2, maxBytes: 1024 * 1024 })
+    expect(earlier.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['dup-first', 'second'])
+    expect(earlier.earlier).toEqual({ before: 'dup\u001f0', count: 1 })
+    expect(earlier.later).toEqual({ after: 'm2', count: 3 })
+
+    const forward = engine.page(dir, { after: 'dup\u001f0', limit: 2, maxBytes: 1024 * 1024 })
+    expect(forward.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['second', 'dup-second'])
+    expect(forward.earlier).toEqual({ before: 'm2', count: 2 })
+    expect(forward.later).toEqual({ after: 'dup\u001f1', count: 2 })
+    engine.close(dir)
+
+    // Verify the covering partial index was created and SQLite uses it for the count queries.
+    const inspect = new DatabaseSync(dbPath)
+    const beforePlan = (inspect.prepare("EXPLAIN QUERY PLAN SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) < (10000, 10)").all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ')
+    const afterPlan = (inspect.prepare("EXPLAIN QUERY PLAN SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) > (10000, 10)").all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ')
+    inspect.close()
+    expect(beforePlan).toContain('COVERING INDEX items_visible_order')
+    expect(afterPlan).toContain('COVERING INDEX items_visible_order')
+  })
 })

@@ -33,6 +33,19 @@ export interface ParsedRoute {
 }
 
 export const WS_PATH_SUFFIX = '/mousse-net/1'
+
+/** How an added Direct QUIC route is written, by the helper and here: a way with no address of its own. */
+export const QUIC_ROUTE = 'quic://direct'
+
+/** A stored route as the helper names it: Direct QUIC saved earlier as `quic` is `QUIC_ROUTE`. */
+export function storedRoute(route: string): string {
+  return route === 'quic' ? QUIC_ROUTE : route
+}
+
+/** `routes` as the helper names them ([`storedRoute`]), each once. */
+export function storedRoutes(routes: readonly string[]): string[] {
+  return [...new Set(routes.map(storedRoute))]
+}
 const PATH_MAX_BYTES = 200
 
 // ---------------------------------------------------------------- addresses

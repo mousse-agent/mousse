@@ -82,6 +82,8 @@ export interface PairingPort {
   applyAccess?(node: NodeId, access: AccessPresetFields): void
   /** Whether `endpoint` holds a grant from this computer's Mousse ID account (the helper never removes one here). */
   fromAccount?(endpoint: string): boolean
+  /** Grants were reconciled and committed: which rows are on the account (`source: 'account'`) may have changed. */
+  grantsReconciled?(): void
   automaticComputers?(): boolean
   /** Whether a level is saved for `node` (a reservation alone is not one). */
   levelSaved?(node: NodeId): boolean
@@ -1909,7 +1911,9 @@ export class EnginePairing {
   private projection = Promise.resolve()
 
   reconcileGrants(helper = this.helper(), accountsOnly = false, signedOut = false): Promise<void> {
-    const next = this.projection.then(() => this.projectGrants(helper, accountsOnly, signedOut))
+    const next = this.projection
+      .then(() => this.projectGrants(helper, accountsOnly, signedOut))
+      .then(() => this.port.grantsReconciled?.())
     this.projection = next.catch(() => undefined)
     return next
   }
