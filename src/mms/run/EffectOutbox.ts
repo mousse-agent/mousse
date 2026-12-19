@@ -175,28 +175,44 @@ export class EffectOutbox {
    * comes first. `lanes` restricts the claim to effect kinds of those lane classes (the worker's turn
    * claimer or a fibre group, SPEC §12.3); without it any kind may be claimed.
    */
-  claimNext(owner: string, now: string, options: { lanes?: readonly EffectLaneClass[] } = {}): EffectRecord | null {
-    const sql = options.lanes ? this.claimSqlFor(options.lanes) : this.claimSql
+  /**
+   * Claims the next due effect. With `interactiveSince`, a person's new message (`INTERACTIVE_TURN_SQL`, enqueued at or
+   * after that time) is claimed ahead of every other due effect; with `interactiveOnly` too, only such a one is.
+   */
+  claimNext(
+    owner: string,
+    now: string,
+    options: { lanes?: readonly EffectLaneClass[]; interactiveSince?: string; interactiveOnly?: boolean } = {}
+  ): EffectRecord | null {
+    const since = options.interactiveSince
+    const order = since === undefined ? 'fifo' : options.interactiveOnly ? 'interactiveOnly' : 'interactiveFirst'
+    const sql = options.lanes || order !== 'fifo' ? this.claimSqlFor(options.lanes, order) : this.claimSql
     if (sql === null) return null
     return this.db.transaction(() => {
-      const row = this.db.statement(sql).get({ owner, now })
+      const row = this.db.statement(sql).get(since === undefined ? { owner, now } : { owner, now, since })
       return row ? this.recorded(toEffect(row), false) : null
     })
   }
 
-  /** The claim statement limited to the kinds of `lanes`; null when no kind belongs to them. */
-  private claimSqlFor(lanes: readonly EffectLaneClass[]): string | null {
-    const key = [...new Set(lanes)].sort().join(',')
+  /** The claim statement limited to the kinds of `lanes` and ordered by `order`; null when no kind belongs to them. */
+  private claimSqlFor(
+    lanes: readonly EffectLaneClass[] | undefined,
+    order: 'fifo' | 'interactiveFirst' | 'interactiveOnly'
+  ): string | null {
+    const key = `${lanes ? [...new Set(lanes)].sort().join(',') : '*'}|${order}`
     const cached = this.claimSqlByLanes.get(key)
     if (cached !== undefined) return cached
-    const kinds = (Object.keys(this.kindSpec) as EffectKind[]).filter((kind) =>
-      lanes.includes(effectLaneClass(kind))
-    )
-    if (!kinds.length) return null
-    const sql = this.claimSql.replace(
-      '/*lanes*/',
-      `AND c.kind IN (${kinds.map((kind) => `'${kind}'`).join(',')})`
-    )
+    let sql = this.claimSql
+    if (lanes) {
+      const kinds = (Object.keys(this.kindSpec) as EffectKind[]).filter((kind) =>
+        lanes.includes(effectLaneClass(kind))
+      )
+      if (!kinds.length) return null
+      sql = sql.replace('/*lanes*/', `AND c.kind IN (${kinds.map((kind) => `'${kind}'`).join(',')})`)
+    }
+    if (order === 'interactiveOnly') sql = sql.replace('ORDER BY c.available_at', `AND ${INTERACTIVE_TURN_SQL} ORDER BY c.available_at`)
+    if (order === 'interactiveFirst')
+      sql = sql.replace('ORDER BY c.available_at', `ORDER BY CASE WHEN ${INTERACTIVE_TURN_SQL} THEN 0 ELSE 1 END, c.available_at`)
     this.claimSqlByLanes.set(key, sql)
     return sql
   }
@@ -559,6 +575,20 @@ export class EffectOutbox {
     return effect
   }
 }
+
+/**
+ * A `turn.start` for a person's new message (SQL over the claim's row `c`, `:since` bound): its run was requested since
+ * the worker started (a send recovered at boot gets a new effect for its old run, so it is not new) and not a turn Mousse or an agent started
+ * on its own: no payload `kind` (a bot, wake, continuation or integration turn), no sending agent, no schedule, an
+ * interactive origin and none of the sources of a delegated, scheduled, resumed or definition turn.
+ */
+export const INTERACTIVE_TURN_SQL = `(c.kind = 'turn.start'
+  AND EXISTS (SELECT 1 FROM runs r WHERE r.run_id = c.run_id AND r.requested_at >= :since) AND json_valid(c.payload)
+  AND json_extract(c.payload, '$.kind') IS NULL AND json_extract(c.payload, '$.agent') IS NULL
+  AND json_extract(c.payload, '$.schedule') IS NULL
+  AND COALESCE(json_extract(c.payload, '$.origin'), 'interactive') = 'interactive'
+  AND COALESCE(json_extract(c.payload, '$.source'), '') NOT IN
+    ('delegation', 'schedule', 'resume', 'definition', 'provider-continuation', 'wake', 'bot', 'integration'))`
 
 /**
  * The fields of an effect's payload a forgotten one keeps (`EffectOutbox.forgetThread`): ids that say which run, task,

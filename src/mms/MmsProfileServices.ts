@@ -4239,7 +4239,15 @@ export class MmsProfileServices {
     const worker = new EffectWorker({
       outbox: engine.outbox,
       executors: this.orchestrator.effectExecutors(),
-      owner: engine.leaseOwner
+      owner: engine.leaseOwner,
+      // A question or an approval (both are `pending` questions) frees its turn's place under the turn limit.
+      personWaits: {
+        waiting: (threadId) => this.orchestrator.awaitsAnswer(threadId),
+        subscribe: (onChange) => {
+          this.questions.on('pending', onChange)
+          return () => this.questions.off('pending', onChange)
+        }
+      }
     })
     const reconciler = new Reconciler({
       store: engine.store,
