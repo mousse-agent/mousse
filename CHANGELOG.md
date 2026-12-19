@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.
 - A file a reply on another computer handed you now opens in the Files side panel instead of a popup.
 - A bot's picture saved again under the same name now shows the new version instead of the old one.
+- Opening a thread from a link now keeps the sidebar on the list you picked and scrolls to that thread.
 - Subagents keep the icon and model they ran on after you switch the parent thread's model.
 - The Threads tab's project filter now takes several projects, and "All projects" unticks or ticks them all.
 - The sidebar keeps the list you picked (Projects or Threads) after a project path, a bot's "See all" or a thread link shows another one.
