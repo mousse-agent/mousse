@@ -137,17 +137,6 @@
       "expiresAt": "2026-12-19T08:25:08.768Z"
     },
     {
-      "task": "fix/earlier-messages-open-jump",
-      "session": "animatrix-k-3e806e",
-      "machine": "animatrix-k",
-      "branch": "fix/earlier-messages-open-jump",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/message-list.tsx"
-      ],
-      "claimedAt": "2026-12-19T10:36:03.900Z",
-      "expiresAt": "2026-12-19T12:36:03.900Z"
-    },
-    {
       "task": "fix/thread-open-loading-cue",
       "session": "animatrix-k-3e806e",
       "machine": "animatrix-k",
