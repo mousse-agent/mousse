@@ -337,7 +337,7 @@ html[data-theme='light'] {
 }
 
 /* New text behind a blurred dialog should appear without redrawing the blur for every fade step. */
-body:has([data-motion-foreground]) .an-markdown:not([data-motion-foreground] *) {
+body[data-motion-foreground-active] .an-markdown:not([data-motion-foreground] *) {
   &[data-streaming] > div > *, &[data-streaming] li, &[data-reveal-words] .an-word { transition: none; }
 }
 

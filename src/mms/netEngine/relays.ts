@@ -173,14 +173,15 @@ export function relayKind(
   return undefined
 }
 
-/** Why an offered relay route is allowed without asking the owner. */
-export type RelayTrust = NetEngineRelayKind | 'known' | 'account'
+/** Why an offered relay route is allowed without asking the owner: it is a Plus computer's managed relay. */
+export type RelayTrust = 'mousse'
 
 /**
- * The relay trust rule: a relay route `identity` offers is allowed without asking when it is one of this computer's
- * own relays, a Mousse hosted relay, a relay already allowed for another paired device, or offered by a device on
- * the owner's Mousse ID account (`fromAccount`). Never for a route the owner said Not now to or stopped using
- * (`dismissed`), nor one already allowed. Undefined: the owner is asked.
+ * The relay trust rule: only a Plus computer's managed relay is automatic. A relay route `identity` offers is allowed
+ * without asking when `identity` is on the owner's Mousse ID account (`fromAccount`) and the relay is a Mousse
+ * hosted relay. Every other relay (this computer's own, one allowed for another device, a stranger's) waits for Add
+ * route. Never for a route the owner said Not now to, stopped using or removed (`dismissed`), nor one already
+ * allowed. Undefined: the owner is asked.
  */
 export function relayTrust(
   view: RelayView | undefined,
@@ -190,12 +191,8 @@ export function relayTrust(
 ): RelayTrust | undefined {
   const key = identity.toLowerCase()
   if (!view || route.approved || options.dismissed?.has(dismissKey(key, route.destination))) return undefined
-  const kind = relayKind(view, options.known, route.destination)
-  if (kind) return kind
-  for (const [other, peer] of view.peers)
-    if (other !== key && peer.routes.some((item) => item.approved && item.destination === route.destination))
-      return 'known'
-  return options.fromAccount?.(identity) ? 'account' : undefined
+  if (!options.fromAccount?.(identity)) return undefined
+  return relayKind(view, options.known, route.destination) === 'mousse' ? 'mousse' : undefined
 }
 
 /**

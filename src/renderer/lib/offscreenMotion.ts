@@ -27,11 +27,11 @@ export function coverMotion(overlay: HTMLElement | null): (() => void) | undefin
   if (!overlay) return
   const child = covers.findIndex((other) => overlay.contains(other))
   covers.splice(child < 0 ? covers.length : child, 0, overlay)
-  onVisibility()
+  onVisibility(overlay.ownerDocument)
   return () => {
     covers.splice(covers.indexOf(overlay), 1)
     overlay.removeAttribute('data-motion-foreground')
-    onVisibility()
+    onVisibility(overlay.ownerDocument)
   }
 }
 
@@ -51,9 +51,15 @@ function apply(element: Element, entry: Watched): void {
   entry.onChange?.(offscreen)
 }
 
-function onVisibility(): void {
-  for (const cover of covers) cover.toggleAttribute('data-motion-foreground', cover === covers.at(-1))
+function onVisibility(doc: Document | undefined = typeof document !== 'undefined' ? document : undefined): void {
+  const top = covers.at(-1)
+  for (const cover of covers) cover.toggleAttribute('data-motion-foreground', cover === top)
+  ;(top?.ownerDocument ?? doc)?.body?.toggleAttribute('data-motion-foreground-active', Boolean(top))
   for (const [element, entry] of watched) apply(element, entry)
+}
+
+function handleDocumentVisibility(): void {
+  onVisibility()
 }
 
 function onIntersect(entries: IntersectionObserverEntry[]): void {
@@ -71,9 +77,9 @@ function onIntersect(entries: IntersectionObserverEntry[]): void {
  */
 export function watchOffscreen(element: Element, onChange?: (offscreen: boolean) => void, purpose: Purpose = 'motion'): () => void {
   if (watched.size === 0) {
-    document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('focus', onVisibility)
-    window.addEventListener('blur', onVisibility)
+    document.addEventListener('visibilitychange', handleDocumentVisibility)
+    window.addEventListener('focus', handleDocumentVisibility)
+    window.addEventListener('blur', handleDocumentVisibility)
     if (typeof IntersectionObserver !== 'undefined') observer = new IntersectionObserver(onIntersect)
   }
   // Wait for the first intersection before scheduling GPU work for a face.
@@ -89,9 +95,9 @@ export function watchOffscreen(element: Element, onChange?: (offscreen: boolean)
     if (watched.size > 0) return
     observer?.disconnect()
     observer = null
-    window.removeEventListener('focus', onVisibility)
-    window.removeEventListener('blur', onVisibility)
-    document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('focus', handleDocumentVisibility)
+    window.removeEventListener('blur', handleDocumentVisibility)
+    document.removeEventListener('visibilitychange', handleDocumentVisibility)
   }
 }
 

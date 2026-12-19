@@ -31,7 +31,6 @@ import { isQualifiedId } from '../../../shared/threadRef'
 import type { ScheduledMissedRuns } from '../../../shared/types'
 import { requestJournalRows } from '../memory/requestFrames'
 import { mirrorUsage, startTurnMeter, type ReportedUsage, type UsageMirror } from './turnUsage'
-import { turnTimingBind, turnTimingBotMark } from '../../diagnostics/turnTiming'
 import { chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotChatEpochVerdict } from '../memory/contextBudget'
 import { grantedPermissions, permissionId, restorePermission, switchedOffPermission, withoutPermission } from '../chat/projection'
 import { createHash, randomUUID } from 'node:crypto'
@@ -752,6 +751,14 @@ const PAUSED_REMINDER_RETRY_MS = 60 * 60_000
 const PAUSED_HINT_KEY = 'paused-hint'
 /** Why a turn the owner's Pause cut off while it ran waits (`pauseBot`): it goes on where it was on Resume. */
 const OWNER_PAUSED = 'owner_paused'
+
+/** The chat turns `bots.chat.stop` reaches: one that runs, waits at a wall or waits to start, or that the owner's Pause cut off. */
+const CHAT_STOPPABLE = ['running', 'waiting_grant', 'queued', 'paused'] as const
+
+function chatTurnStoppable(row: Pick<BotActivationRow, 'status' | 'endReason'>): boolean {
+  return (CHAT_STOPPABLE as readonly string[]).includes(row.status) && (row.status !== 'paused' || row.endReason === OWNER_PAUSED)
+}
+
 /** How long a work question's default waits, at a time, for a chat turn the owner's own message started to end. */
 const DEFAULT_OWNER_TURN_WAIT_MS = 60_000
 /** A reminder said later than this (Mousse was off) says what time it was for. */
@@ -3305,7 +3312,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         rmSync(scratch, { recursive: true, force: true })
         return
       }
-      timingMark(row, 'written')
       await this.sendDispatch(this.store.activation(row.id)!, this.store.dispatch(row.id, 1)!)
     } catch (error) {
       const reason = error instanceof BotEngineError ? error.code : 'bot_start_failed'
@@ -3426,7 +3432,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return true
       })
       if (!saved) return false
-      timingMark(row, 'model')
     }
     // Read at each main dispatch: the provider freezes the pack per activation, and a memory save or forget drops it.
     if (this.host.context) {
@@ -3468,7 +3473,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         else this.failActivation(row, 'bot_context_failed')
         return false
       }
-      timingMark(row, 'context')
     }
     return true
   }
@@ -3972,7 +3976,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A dispatch resent after a restart: its model and pack are made again before it is prepared.
     if (row && dispatch && row.status === 'running' && dispatch.startedAt === null) await this.ready(row, dispatch).catch(() => false)
     const current = this.store.activation(payload.activationId)
-    if (current) timingMark(current, 'refreshStart')
     const selection = current?.selection
     // Work of a bot whose MCP is on (every bot's is, unless its owner switched it off) reads the owner's servers first
     // when the listing is cold, old or changed (bounded, at most `BOT_MCP_WARM_MS`; a warm one returns at once), so it is
@@ -3982,8 +3985,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (mcpOn && current?.lane === 'chat') void mcpOn.warm()
     const mcp = current?.lane === 'chat' ? undefined : mcpOn
     await Promise.all([
-      selection ? this.refreshInstance(selection.instanceId).then(() => { if (current) timingMark(current, 'providerRefresh') }) : undefined,
-      mcp ? mcp.warm().then(() => { if (current) timingMark(current, 'mcpWarm') }) : undefined,
+      selection ? this.refreshInstance(selection.instanceId) : undefined,
+      mcp ? mcp.warm() : undefined,
       // The turn's command sandbox is started once here (kept while it starts), so the turn reads a tested policy; one that
       // starts now carries on work that waited for it (docs/plans/bot-sandbox-setting.md, "Detection").
       current && selection && payload.delegationId === undefined
@@ -4206,8 +4209,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       store: this.store, now: () => this.now(), ...(this.host.toolList ? { tools: () => this.host.toolList!(payload.threadId, payload.runId, selection.instanceId) } : {}),
       mirror: accounting.mirror
     })
-    // Where the reply's time goes, marked from here on the bot's thread (`turnTiming`).
-    if (row.lane === 'chat' && chatSideOf(row) === 'owner') turnTimingBind(row.botId, payload.threadId)
     const acceptsPromptImage = (mimeType?: string): boolean => this.host.harness.catalog?.promptImages?.(selection.instanceId, selection.model, mimeType) === true
     const ownerMessageKey = row.lane === 'chat' && dispatch.kind === 'start' && !managedReply
       ? /^(?:chat|answer):(.+)$/.exec(row.idempotencyKey)?.[1]
@@ -4243,6 +4244,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       skills: compiled.permissions.skills,
       history: dispatch.kind === 'start' ? (cleared ? 'cleared' : epoch ? 'thread' : 'none') : 'thread',
       lane: row.lane,
+      ...(ownerMessageKey ? { askedAt: row.createdAt } : {}),
       ...(preamble ? { preamble } : {}),
       ...(spoken ? { spoken: true as const } : {}),
       ...(usableToolsHeld ? { usableToolsHeld } : {}),
@@ -8789,7 +8791,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const online = await this.onlineBeforeSend(current)
         current = this.store.activation(row.id) ?? current
         if (current.status !== 'running') return
-        timingMark(row, 'online')
         if (!online) return this.awaitInternet(current)
         if (current.offline) {
           this.clearInternetCheck(row.id)
@@ -8817,7 +8818,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (sent.status !== 'accepted') throw new BotEngineError('bot_dispatch_refused', `The bot's run was refused (${sent.reason}).`)
       this.store.setDispatchRun(row.id, dispatch.n, sent.runId)
       this.host.notifyEffects()
-      timingMark(row, 'sent')
     }
   }
 
@@ -13226,17 +13226,29 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * `bots.chat.stop`: the owner's reply stops (`BotSummary.chat`): the owner's side's turn that runs or waits at a wall,
-   * and one waiting to start (`ChatSide`). Notice turns go on.
+   * `bots.chat.stop`: the turn the chat shows (`BotSummary.chat`) stops. The owner's reply (no `activationId`, or one of
+   * the owner's side): the owner's side's turn that runs or waits at a wall, and one waiting to start (`ChatSide`); notice
+   * turns go on. A notice's turn (a wake-up, a thread's notice or message, another bot's message): that turn alone, with
+   * the jobs it handed off; the notices that wait, the owner's side and the bot's work go on. A turn of another bot, of
+   * work, or one that already ended changes nothing.
    */
-  async stopChat(botId: string): Promise<void> {
+  async stopChat(botId: string, activationId?: string): Promise<void> {
     this.entry(botId)
-    // A reply the owner's Pause cut off can be stopped too: it then never goes on at Resume.
-    for (const row of this.store.laneActivations(botId, 'chat', ['running', 'waiting_grant', 'queued', 'paused']).filter((each) => chatSideOf(each) === 'owner' && (each.status !== 'paused' || each.endReason === OWNER_PAUSED))) {
-      await this.stop(row.id)
-      const after = this.store.activation(row.id)
-      if (after?.status === 'cancelled' && after.endReason === 'stopped') this.noteChatTurnEnd(after, 'stopped')
+    if (activationId !== undefined) {
+      const row = this.store.activation(activationId)
+      if (!row || row.botId !== botId || row.lane !== 'chat' || !chatTurnStoppable(row)) return
+      if (chatSideOf(row) === 'notices') return this.stopChatTurn(row.id)
     }
+    // A reply the owner's Pause cut off can be stopped too: it then never goes on at Resume.
+    for (const row of this.store.laneActivations(botId, 'chat', [...CHAT_STOPPABLE]).filter((each) => chatSideOf(each) === 'owner' && chatTurnStoppable(each))) {
+      await this.stopChatTurn(row.id)
+    }
+  }
+
+  private async stopChatTurn(activationId: string): Promise<void> {
+    await this.stop(activationId)
+    const after = this.store.activation(activationId)
+    if (after?.status === 'cancelled' && after.endReason === 'stopped') this.noteChatTurnEnd(after, 'stopped')
   }
 
   // -- The owner's fresh starts (`/clear`, `/forget`, `/reset`) -----------------------------------------------------
@@ -17602,11 +17614,6 @@ function scheduledDueTime(at: string, now: number): string {
   const due = new Date(at)
   const day = due.toDateString() === new Date(now).toDateString() ? '' : `${due.toLocaleDateString('en-US', { weekday: 'short' })} `
   return `${day}${clockTime(at)}`
-}
-
-/** A step of an owner's chat turn before its dispatch knows its thread (`turnTiming`): a run's or a notice's steps are not the owner's reply's. */
-function timingMark(row: Pick<BotActivationRow, 'lane' | 'botId' | 'idempotencyKey'>, label: string): void {
-  if (row.lane === 'chat' && chatSideOf(row) === 'owner') turnTimingBotMark(row.botId, label)
 }
 
 /** The system instructions as they stand (the owner's edit, or none for Mousse's own), as a short hash. */

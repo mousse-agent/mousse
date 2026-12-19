@@ -220,11 +220,10 @@ export function openLinkedThread(linked: string): void {
     void readUnlistedThread(threadId).then((thread) => (thread === null ? missing(threadId) : unreachable(threadId)), () => unreachable(threadId))
   }
   const open = (threadId: string): void => {
-    // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
-    // navigation guards agree and together with the thread it opens, so the history records that thread and not the one
-    // the workspace showed before (see trackThreadHistory).
-    useAppStore.setState({ lastThreadListView: 'projects' })
-    void selectThread(threadId).catch(() => failed(threadId))
+    // The sidebar shows Projects for now, keeping the saved list view. selectThread sets it with the switch out of Chats,
+    // after the navigation guards agree and together with the thread it opens, so a cancelled link changes nothing and
+    // the history records that thread and not the one the workspace showed before (see trackThreadHistory).
+    void selectThread(threadId, { reveal: 'projects' }).catch(() => failed(threadId))
   }
   // Still the click that counts: the same profile, nothing else shown since, and no newer link clicked.
   const current = (): boolean => click === linkClicks && sameProfile() && navigationMark() === shown
