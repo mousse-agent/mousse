@@ -109,6 +109,18 @@
       "expiresAt": "2026-12-18T22:52:43.105Z"
     },
     {
+      "task": "fix-proxy-rate-limit-display",
+      "session": "animatrix-k-3d972a",
+      "machine": "animatrix-k",
+      "branch": "fix-proxy-rate-limit-display",
+      "paths": [
+        "src/mms/harness/vendors/claude/localProxyUsage.ts",
+        "tests/localProxyUsage.test.ts"
+      ],
+      "claimedAt": "2026-12-19T11:43:22.513Z",
+      "expiresAt": "2026-12-19T13:43:22.513Z"
+    },
+    {
       "task": "fix-remote-test-import-overhead",
       "session": "animatrix-k-146349",
       "machine": "animatrix-k",
