@@ -8,11 +8,8 @@ import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
 import { systemClock } from '../../../../src/mms/net/clock'
 import type { Clock } from '../../../../src/mms/net/contracts'
-import {
-  LISTS_STREAM_THREAD_ID,
-  ThreadStreamAdapter,
-  type ThreadStreamOptions
-} from '../../../../src/mms/bridge/remote'
+import { LISTS_STREAM_THREAD_ID } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import { ThreadStreamAdapter, type ThreadStreamOptions } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 import type { StreamId } from '../../../../src/shared/net'
 
 const cleanups: Array<() => void> = []
