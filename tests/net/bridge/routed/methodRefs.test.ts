@@ -11,7 +11,6 @@ import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegist
 import { registerAutomationMethods } from '../../../../src/mms/automations/registerMethods'
 import { registerExtensionMethods } from '../../../../src/mms/extensions/registerMethods'
 import { registerPanelMethods } from '../../../../src/mms/extensions/registerPanelMethods'
-import { registerBrowserMethods } from '../../../../src/mms/browser/registerBrowserMethods'
 
 const never = (): never => {
   throw new Error('not called')
@@ -48,7 +47,6 @@ describe('method declarations', () => {
     registerAutomationMethods(domains, never)
     registerExtensionMethods(domains, never)
     registerPanelMethods(domains, never)
-    registerBrowserMethods(domains, never)
     const refsOf = (method: string) => domains.refsOf(method)
     const jobAndAll = { jobs: expect.arrayContaining(['job.id', 'jobs[].id']), bots: expect.arrayContaining(['job.bot.botId', 'jobs[].bot.botId']) }
     // R2: a webhook's new secret and its end answer with the job and every job.
@@ -93,6 +91,5 @@ describe('method declarations', () => {
     expect(refsOf('extensions.connections')).toMatchObject({ result: { threads: ['mutedThreadIds[]'], bots: ['bots[].botId'] } })
     expect(refsOf('extensions.setConnection')).toMatchObject({ params: { bots: ['botId'] }, result: { threads: ['mutedThreadIds[]'] } })
     // Own pass: a tab attached to a bot's home thread.
-    expect(refsOf('browser.attachments.register')).toMatchObject({ params: { threads: ['botHomeThreadId'] } })
   })
 })

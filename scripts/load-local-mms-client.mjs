@@ -14,7 +14,6 @@ export async function loadLocalMmsClient(projectRoot = root) {
         export { readRuntimeRecord } from './src/cli/mmsRuntime'
         export { PROFILES_V1_CAPABILITY } from './src/shared/profiles/types'
         export { BOTS_PERSONAL_V2_CAPABILITY } from './src/shared/bots/personal/methods'
-        export { BROWSER_SETUP_CAPABILITY } from './src/shared/browser/setup'
         export { WORKFLOW_DEFINITIONS_CAPABILITY } from './src/shared/workflowPlatform'
         export { WORKFLOW_RUN_CAPABILITY } from './src/shared/workflowRunPlatform'
       `,

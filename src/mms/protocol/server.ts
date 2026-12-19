@@ -52,11 +52,10 @@ import { PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { DomainRpcError, type TrustedProfileBinding } from './domainRegistry'
 import type { ProtocolEventRequest } from '../events'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
-import { BROWSER_ATTACHED_V1_CAPABILITY } from '../../shared/browser/connectionCommands'
 import { ProfileError } from '../../shared/profiles/errors'
-import type { ConnectionCommandRouter } from './connectionCommands'
 import { INTEGRATION_CAPABILITY } from '../../shared/integrationPlatform'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
+import { BROWSER_HOST_CAPABILITY, BROWSER_HOST_CONNECTION_EVENT } from '../../shared/browserHostTransport'
 import { OutboundWriter } from './outboundWriter'
 import {
   MMS_PROTOCOL_MAX_COMPLETED_REQUEST_IDS,
@@ -70,8 +69,6 @@ import { newestByCount, withImageBudget } from './transcriptPaging'
 import { cachedUsage, onUsageKept } from './usageReads'
 import { maxConnectionEventBytes, MMS_TRANSCRIPT_NEWEST_MESSAGES, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
 import { APPEND_TRACKED_MESSAGES, appendBetween, appendKey, keyInThread, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT, RecentMap, streamedText, type StreamedText } from './messageAppend'
-import { BOTS_BROWSER_STREAM_CAPABILITY } from '../../shared/bots/personal/browser'
-import { BROWSER_VIEW_CAPABILITY } from '../../shared/browser/threadView'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../run/delegation/subagentEvents'
 import type { ThreadEvent } from '../run/types'
 
@@ -85,12 +82,6 @@ export interface ProtocolServerOptions {
   ownerToken: string
   version?: string
   build?: string
-  /**
-   * Optional reverse-command router. Root injects this and later composes it
-   * with the attached browser backend. Absence means browser-attached-v1 is
-   * neither advertised nor granted.
-   */
-  commandRouter?: ConnectionCommandRouter
   /**
    * What the service holds the computer awake with while runs work and no app is attached. Absent: Electron's power
    * save blocker when the service runs in Electron, none under plain Node. Null: none.
@@ -271,7 +262,6 @@ export class MmsProtocolServer {
         if (services) this.wireOrchestratorEvents(services)
       }
       this.profileLifecycleUnsubscribe = this.opts.mms.domains?.onProfileDisposed((profileId) => {
-        this.opts.commandRouter?.revokeProfile(profileId)
         for (const client of this.clients.values()) {
           if (client.binding?.profileId === profileId) client.connectionEventLifetime.abort()
         }
@@ -1151,15 +1141,7 @@ export class MmsProtocolServer {
       }
       session.authenticated = true
       session.clientType = v.hello.clientType
-      const advertised = [...PROTOCOL_CAPABILITIES, ...(this.opts.mms.domains?.capabilities() ?? [])].filter(
-        (capability) => capability !== BROWSER_ATTACHED_V1_CAPABILITY || Boolean(this.opts.commandRouter)
-      )
-      if (
-        this.opts.commandRouter &&
-        !advertised.includes(BROWSER_ATTACHED_V1_CAPABILITY)
-      ) {
-        advertised.push(BROWSER_ATTACHED_V1_CAPABILITY)
-      }
+      const advertised = [...PROTOCOL_CAPABILITIES, ...(this.opts.mms.domains?.capabilities() ?? [])]
       const requested = new Set(v.hello.requestedCapabilities ?? [])
       session.capabilities = new Set(
         advertised.filter(
@@ -1170,7 +1152,7 @@ export class MmsProtocolServer {
             capability !== ERROR_INFO_CAPABILITY &&
             capability !== BOT_TELLING_CAPABILITY &&
             capability !== KEEP_AWAKE_CAPABILITY &&
-            capability !== BROWSER_ATTACHED_V1_CAPABILITY
+            capability !== BROWSER_HOST_CAPABILITY
         )
       )
       if (requested.has(MMS_PROTOCOL_CHUNK_CAPABILITY) && advertised.includes(MMS_PROTOCOL_CHUNK_CAPABILITY)) session.capabilities.add(MMS_PROTOCOL_CHUNK_CAPABILITY)
@@ -1178,6 +1160,10 @@ export class MmsProtocolServer {
       if (v.hello.clientType === 'gui' && requested.has(BOT_TELLING_CAPABILITY)) session.capabilities.add(BOT_TELLING_CAPABILITY)
       // The app holds the sleep blocker while it is attached (`refreshKeepAwakeHolders`).
       if (v.hello.clientType === 'gui' && requested.has(KEEP_AWAKE_CAPABILITY)) session.capabilities.add(KEEP_AWAKE_CAPABILITY)
+      // Only a local GUI main browser host connection that opts in receives browser host authority.
+      if (v.hello.clientType === 'gui' && requested.has(BROWSER_HOST_CAPABILITY) && advertised.includes(BROWSER_HOST_CAPABILITY)) {
+        session.capabilities.add(BROWSER_HOST_CAPABILITY)
+      }
       if (requested.has(ERROR_INFO_CAPABILITY)) session.capabilities.add(ERROR_INFO_CAPABILITY)
       // A window says it binds a chat's first message; nothing else may claim it.
       if (v.hello.clientType === 'gui' && requested.has(FIRST_SEND_BINDING_CAPABILITY)) session.capabilities.add(FIRST_SEND_BINDING_CAPABILITY)
@@ -1189,14 +1175,6 @@ export class MmsProtocolServer {
       if (requested.has(PARTIAL_MESSAGES_CAPABILITY)) session.capabilities.add(PARTIAL_MESSAGES_CAPABILITY)
       if (requested.has(PROFILES_V1_CAPABILITY) && advertised.includes(PROFILES_V1_CAPABILITY)) {
         session.capabilities.add(PROFILES_V1_CAPABILITY)
-      }
-      if (
-        this.opts.commandRouter &&
-        v.hello.clientType === 'gui' &&
-        requested.has(BROWSER_ATTACHED_V1_CAPABILITY) &&
-        advertised.includes(BROWSER_ATTACHED_V1_CAPABILITY)
-      ) {
-        session.capabilities.add(BROWSER_ATTACHED_V1_CAPABILITY)
       }
       const ok: ProtocolHelloOk = {
         kind: 'hello_ok',
@@ -1210,7 +1188,6 @@ export class MmsProtocolServer {
         // this client is sent and made them look stale (#1042).
         globalSequence: this.globalSequence
       }
-      this.attachCommandConnection(session)
       this.sendRaw(session, ok)
       return
     }
@@ -1236,19 +1213,6 @@ export class MmsProtocolServer {
         code: 'invalid_envelope',
         message: 'Invalid envelope'
       })
-      return
-    }
-
-    if (env.kind === 'client_res') {
-      if (!this.opts.commandRouter) {
-        this.sendRaw(session, {
-          kind: 'error',
-          code: 'unexpected',
-          message: 'Unexpected kind after auth: client_res'
-        })
-        return
-      }
-      this.opts.commandRouter.acceptClientResponse(session.id, env)
       return
     }
 
@@ -1420,9 +1384,6 @@ export class MmsProtocolServer {
             session.binding &&
             (session.binding.profileId !== value.profileId || session.binding.epoch !== value.epoch)
           ) {
-            // Cancel in-flight reverse commands for the old binding before
-            // domain listeners observe the close, then before new work.
-            this.opts.commandRouter?.revoke(session.id, 'rebind')
             session.connectionEventLifetime.abort()
             session.connectionEventLifetime = new AbortController()
             // Give profile-owned integrations a chance to close the old
@@ -1829,7 +1790,15 @@ export class MmsProtocolServer {
     const valid = (): boolean =>
       !session.closed &&
       session.authenticated &&
-      session.capabilities.has(type === 'mcp.auth-url' ? INTEGRATION_CAPABILITY : type === 'git.operation' ? GIT_OPERATIONS_CAPABILITY : type === 'bots.browser.frame' ? BOTS_BROWSER_STREAM_CAPABILITY : type === 'browser.view.frame' ? BROWSER_VIEW_CAPABILITY : NET_LOCAL_CAPABILITY) &&
+      session.capabilities.has(
+        type === 'mcp.auth-url'
+          ? INTEGRATION_CAPABILITY
+          : type === 'git.operation'
+            ? GIT_OPERATIONS_CAPABILITY
+            : type === BROWSER_HOST_CONNECTION_EVENT
+              ? BROWSER_HOST_CAPABILITY
+              : NET_LOCAL_CAPABILITY
+      ) &&
       !!binding &&
       session.binding?.profileId === binding.profileId &&
       session.binding.epoch === binding.epoch &&
@@ -1927,25 +1896,6 @@ export class MmsProtocolServer {
     }
   }
 
-  private attachCommandConnection(session: ClientSession): void {
-    const router = this.opts.commandRouter
-    if (!router) return
-    const connectionId = session.id
-    router.attach({
-      connectionId,
-      clientType: session.clientType ?? 'unknown',
-      capabilities: new Set(session.capabilities),
-      currentBinding: () =>
-        session.binding
-          ? Object.freeze({ profileId: session.binding.profileId, epoch: session.binding.epoch })
-          : undefined,
-      send: (envelope) => {
-        if (session.closed || session.id !== connectionId) return false
-        return this.sendRaw(session, envelope)
-      }
-    })
-  }
-
   /** How many attached app connections hold the sleep blocker; while none does, the service holds its own. */
   private refreshKeepAwakeHolders(): void {
     const count = [...this.clients.values()].filter(c => !c.closed && c.authenticated && c.clientType === 'gui' &&
@@ -1978,7 +1928,6 @@ export class MmsProtocolServer {
     this.clients.delete(session.id)
     this.refreshTellingWindows()
     this.refreshKeepAwakeHolders()
-    this.opts.commandRouter?.revoke(session.id, 'close')
     this.opts.mms.domains?.notifyConnectionClosed(session.id)
     try {
       session.socket.removeAllListeners('data')

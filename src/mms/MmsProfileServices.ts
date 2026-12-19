@@ -9,6 +9,7 @@ import { tellMeOf } from '../shared/types'
 import { onSettingsSaved } from './settings/SettingsStore'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
+import { vaultSignInSecrets } from './secrets/signInSecrets'
 import { BugReportService } from './bugReports/BugReportService'
 import { WebPictures } from './webPictures/WebPictures'
 import { gitHubRunner } from './git/ghRunner'
@@ -84,7 +85,6 @@ import { openPersonalBots } from './bots/activation/open'
 import { botApiHost, createBotConnectivity } from './bots/activation/connectivity'
 import { createBotActivitySink } from './bots/activity/BotActivitySink'
 import { isStepMessage } from './bots/activity/statusLine'
-import { BotTabs } from './bots/browser/BotTabs'
 import { publishedApplets } from './bots/chat/replyApplets'
 import { botFilesFolder } from './bots/grants/compile'
 import { BotImageMaker } from './bots/images/BotImageMaker'
@@ -233,6 +233,8 @@ import { ThemeRestoreStore } from './appearance/ThemeRestoreStore'
 import type { AutomationIndex, ManagerTurn } from '../shared/automations'
 import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
 import { SpeechRelay } from './speech/SpeechRelay'
+import { BrowserHostTransport } from './browser/BrowserHostTransport'
+import { AgentBrowser } from './browser/AgentBrowser'
 import { systemClock } from './net/clock'
 import { LimitPoller } from './usageHistory/limitPoller'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
@@ -457,11 +459,67 @@ export class MmsProfileServices {
   readonly hostedGroups: HostedGroups
   private bridgeService?: BridgeProfileService
   private speechRelayInstance?: SpeechRelay
+  private browserHostInstance?: BrowserHostTransport
+  private agentBrowserInstance?: AgentBrowser
 
   /** Phone speech requests waiting for, or served by, this profile's Mousse windows. */
   get speechRelay(): SpeechRelay {
     this.speechRelayInstance ??= new SpeechRelay(systemClock)
     return this.speechRelayInstance
+  }
+
+  /** Local MMS <-> Electron main browser host transport for this profile. */
+  get browserHost(): BrowserHostTransport {
+    this.browserHostInstance ??= new BrowserHostTransport({
+      profileId: this.profileId,
+      // Bots' and threads' browser sessions to erase wait here until a desktop app erases them.
+      forgetQueueFile: join(this.homeDir, 'browser-forget-queue.json'),
+      authorizeThread: (threadId) => {
+        const state = this.threads.lifecycleStore.get(threadId)?.state
+        if (state && state !== 'active') return null
+        const thread = this.threads.getThread(threadId)
+        if (!thread) return null
+        const botId = this.personalBots?.liveBotOfThread(threadId)
+        return { id: thread.id, archivedAt: thread.archivedAt, node: thread.node, runsOn: thread.runsOn,
+          botOwned: thread.botOwned, ownerBot: botId ? { botId } : undefined }
+      },
+      downloadDir: (threadId, session) =>
+        session.kind === 'bot'
+          ? join(botFilesFolder(this.homeDir, session.botId), 'downloads')
+          : join(this.threads.getThreadDir(threadId), 'downloads')
+    })
+    return this.browserHostInstance
+  }
+
+  /** Bot sign-ins are shared. Agent tab access stays scoped to the opening thread. */
+  get agentBrowser(): AgentBrowser {
+    if (!this.agentBrowserInstance) {
+      this.agentBrowserInstance = new AgentBrowser({
+        host: this.browserHost,
+        // A bot's saved sign-in passwords, typed only in its own browser and only on their own site.
+        signInSecrets: vaultSignInSecrets(() => this.secretVault),
+        botThread: (threadId) => this.personalBots?.liveBotOfThread(threadId) !== undefined,
+        onPersonClosed: ({ threadId, runId }) => {
+          try {
+            this.runEngine?.inbox.append({
+              threadId,
+              runId,
+              kind: 'reconcile_notice',
+              payload: {
+                text: 'A person closed the browser tab you were using. Decide whether to open a new tab, use another tab, or continue without the browser.'
+              }
+            })
+          } catch {
+            // A thread without a run store still sees the closed tab via AgentBrowser.
+          }
+        }
+      })
+      this.agentBrowserInstance.onTargetChanged((threadId, tabId) => {
+        const home = this.personalBots?.liveBotOfThread(threadId) ? this.personalBots.homeOf(threadId) : undefined
+        this.browserHost.publishTarget(threadId, tabId, home)
+      })
+    }
+    return this.agentBrowserInstance
   }
 
   /**
@@ -584,8 +642,6 @@ export class MmsProfileServices {
   readonly botModels: BotModelChooser
   /** Usage limits met by any of the profile's requests, shared by bots' model choice and Automatic thread naming. */
   readonly usageLimits = new UsageLimitTracker()
-  /** Each bot's own browser (`bots.browser.*`, the browser tools of a bot with "use the browser"). */
-  readonly botBrowsers: BotTabs
   /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
   readonly botDeviceAccess: BotDeviceAccessStore
   /** The phones already put on every bot once (`offerBotsToPhones`). */
@@ -837,6 +893,7 @@ export class MmsProfileServices {
         provider.startsWith('antigravity:')
     })
     this.orchestrator.setAppletStore(this.applets)
+    this.orchestrator.setAgentBrowser(this.agentBrowser)
     // Registry agents install once per installation; each profile records which versions it uses.
     const agentRegistry = new AcpRegistry({ cachePath: join(shared.installationHome, 'agents', 'registry.json') })
     const agentInstalls = new AgentInstalls({
@@ -952,27 +1009,6 @@ export class MmsProfileServices {
       generate: (request) => harness.generateImage(request),
       log: (message, details) => console.warn(message, details)
     })
-    // Each bot's own browser: its own in-app tabs while a window is open, else a signed-out browser without a window.
-    const botBrowsers = new BotTabs({
-      profileId: this.profileId,
-      browser: () => {
-        try { return this.platform.browser } catch { return undefined }
-      },
-      whenBrowser: (use) => this.platform.whenBrowser(use),
-      homeThread: (botId) => {
-        const entry = this.botStore?.registry(botId)
-        return entry && !entry.deletedAt ? entry.homeThreadId ?? undefined : undefined
-      },
-      // A deleted bot's too: its browser data is erased after it is marked deleted.
-      formerHomeThread: (botId) => this.botStore?.registry(botId)?.homeThreadId ?? undefined,
-      botOfHomeThread: (threadId) => {
-        try { return this.botStore?.botOfHomeThread(threadId) } catch { return undefined }
-      },
-      // A bot of this computer that started the thread here, or the thread it is a subagent of (a bot of another
-      // computer names its computer, and decides nothing here).
-      startedBy: (threadId) => ownBotOfFamily(threadId, (id) => this.threads.getThread(id) ?? undefined)?.botId
-    })
-    this.botBrowsers = botBrowsers
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'), undefined, {
       key: (node) => this.netEngine?.deviceKey(node as NodeId) ?? node,
       active: (key) => this.netEngine?.activeDeviceNode(key)
@@ -981,7 +1017,6 @@ export class MmsProfileServices {
     this.botOfferAccess = new BotOfferAccessStore(join(homeDir, 'bots'))
     // Read on first use (the Bots list asks once it shows), never here.
     this.botMarks = new BotMarksStore(join(homeDir, 'bots'))
-    this.platform.onDispose(() => botBrowsers.dispose())
     // Looked up now, so a bot's Runs on has this computer's name when it is first opened.
     computerNameIfKnown()
     // What threads' agents and bots leave running in the background: one service, each caller's own environment.
@@ -1193,11 +1228,31 @@ export class MmsProfileServices {
         if (!vault) return []
         return vault.list().filter((entry) => vault.usableIn(entry.name, threadId)).map((entry) => ({ name: entry.name, ...(entry.label ? { label: entry.label } : {}) }))
       },
-      browser: botBrowsers,
       // "Use your threads" removed: what the bot sent that has not started leaves its owner's threads.
       threadsWithdrawn: (bot) => { this.orchestrator.withdrawBotThreadMessages(bot) },
       // A deleted bot's private temporary folder outside Mousse's data (Claude Code's commands on Linux) goes with it.
       removeRuntimeTemp: (cwd) => removeClaudeBotTemp(cwd),
+      // A deleted bot's tabs close; a purged, retired or replaced bot's browser data is erased too, and an erase still
+      // waiting when the bot is imported back runs before its browser opens again.
+      browser: {
+        closeBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: false }),
+        forgetBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: true }),
+        tab: (botId) => {
+          const host = this.browserHostInstance
+          if (!host) return undefined
+          const owned = host.cachedTabs().filter((tab) => this.personalBots?.liveBotOfThread(tab.threadId) === botId)
+          if (!owned.length) return undefined
+          const asked = owned.find((tab) => host.askOf(tab.id))
+          const targetId = this.agentBrowserInstance?.latestTarget(owned)
+          const chosen = asked ?? (targetId ? owned.find((tab) => tab.id === targetId) : undefined) ?? owned.at(-1)!
+          let site = ''
+          if (chosen.url) {
+            try { site = new URL(chosen.url).hostname } catch { site = '' }
+          }
+          const ask = host.askOf(chosen.id)
+          return { title: chosen.title, site, ...(ask ? { asks: ask.asks } : {}) }
+        }
+      },
       // The owner's MCP servers set up for the whole profile, through Mousse (`BotMcp`).
       ...(this.orchestrator.botMcp() ? { mcp: this.orchestrator.botMcp()! } : {})
     }, ({ store }) => {
@@ -1337,21 +1392,9 @@ export class MmsProfileServices {
       ensurePillBots()
       this.personalBots?.settingsChanged()
     }))
-    // A bot's browser that comes back to it on its own (the window that held it went away) says so in its chat.
     const chat = opened?.engine.chat
     // A bot's reply shows the applets its turn published in its thread, as a thread's reply does.
     chat?.setReplyParts({ published: (threadId) => publishedApplets(this.threads.loadThreadData(threadId).messages) })
-    // A bot's open tab changed (opened, closed, another page or title): its entry in the bots list is sent again.
-    const tabsChanged = opened?.engine
-    if (tabsChanged) botBrowsers.setChanged((botId) => tabsChanged.browserTabChanged(botId))
-    if (chat) botBrowsers.setNotice((botId, text) => {
-      try {
-        // Once in a row: a hold that ends while the chat still shows the same line (another window gone, the app restarted) adds none.
-        chat.post({ botId, author: 'bot', kind: 'notice', text, unlessLatest: true })
-      } catch (error) {
-        console.warn('a bot browser notice could not be posted', { botId, error: error instanceof Error ? error.message : String(error) })
-      }
-    })
     if (this.personalBots) {
       // The scan of the Skills folders a bot's first turn starts on (`prepareSkills` with `stale`).
       void this.skillsRegistry.discover().catch(() => undefined)
@@ -2048,7 +2091,12 @@ export class MmsProfileServices {
         // the purge resumes and tries again instead of leaving a copy behind for good.
         const left: LeftBehind[] = []
         // What a deleted thread left outside its folder goes with every delete, also one that keeps its work (issue #3164).
-        for (const taskId of record.purge?.ownedTaskIds ?? [record.taskId]) left.push(...await this.releaseDeletedThreadCopies(taskId))
+        for (const taskId of record.purge?.ownedTaskIds ?? [record.taskId]) {
+          left.push(...await this.releaseDeletedThreadCopies(taskId))
+          // Its browser's tabs close and its site data goes (kept on disk until a desktop app erases it). Archive never
+          // does this: an archived thread comes back with its sign-ins.
+          await this.browserHost.forgetSession({ kind: 'thread', threadId: taskId }, { erase: true })
+        }
         // A delete that keeps the thread's work keeps its snapshots too: nothing is released, and no store is collected.
         // Otherwise what a deleted thread holds in a snapshot store goes, while the receipts that name it still exist. An
         // incognito chat's own store is deleted at once instead of waiting in the trash.
@@ -2173,18 +2221,17 @@ export class MmsProfileServices {
     // this event, not from how the thread stands.
     this.orchestrator.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord
-      // A run paused until a usage limit resets gives back the browser sessions its thread took from its parent.
-      if (event.type === 'run.status' && run.status === 'paused') this.platform.browserLoansEnd(event.threadId)
       if (event.type !== 'run.status' || !TERMINAL_RUN_STATUSES.has(run.status)) return
       const ended = { status: run.status, runId: run.runId, ...(run.completedAt ? { endedAt: run.completedAt } : {}) }
       this.personalBots?.threadRunEnded(event.threadId, ended)
       this.threadWakes.threadRunEnded(event.threadId, ended)
-      // The host browser pilot lets go of the run's grant (its pages stay open); nothing when no browser started.
-      this.platform.browserRunEnded(run.runId, event.threadId, { stopped: run.status === 'cancelled' })
+      // The run gives back the browser tabs it held; a person's takeover of one then hands back to no one.
+      this.agentBrowserInstance?.runEnded(run.runId)
     })
     this.orchestrator.on('thread-archived', (payload: { threadId: string }) => {
       this.personalBots?.threadRunEnded(payload.threadId)
       this.threadWakes.threadRunEnded(payload.threadId)
+      this.agentBrowserInstance?.threadGone(payload.threadId)
     })
     // What a thread runs in the background changed (a monitor, command or hold ended, a wake-up of its own fired): wakes
     // waiting for it to be done look now, not at the next tick.
@@ -2220,7 +2267,6 @@ export class MmsProfileServices {
       otherWork: (path, exceptThreadId) => this.otherWorkIn(path, exceptThreadId),
       installationHome: shared.installationHome,
       codeHost: this.gitService.codeHost,
-      browserCaptures: { workerArtifactRoot: this.platform.workerArtifactRoot, sessions: (staleBefore) => this.platform.browserSessionStates(staleBefore) },
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
       onDeletesPurged: () => this.storageUsage.rescanSoon(),
@@ -3340,6 +3386,7 @@ export class MmsProfileServices {
     // Ends open and late window speech waits now, even when Net never started and so never closes
     // the relay.
     this.speechRelay.shutdown()
+    this.browserHostInstance?.shutdown()
     this.mcpManager.beginShutdown()
     this.chatNetwork?.beginShutdown()
     this.updateRolloutsInstance?.stop()

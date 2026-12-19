@@ -1,102 +1,88 @@
 /**
- * The rows another computer uses for a thread agent's browser here (`browser.view.get`, `hold`, `send`): held to the
- * checks every routed row has, with no new one (a device that may view threads only is refused the hold and its input
- * in `accessClasses.test.ts`). The view's stream, which carries no call, is held to the get row's checks. A thread not
- * shared is never reached.
+ * The rows another computer or a released phone uses for a thread's browser here (`browser.view.get`, `hold`, `tab`,
+ * `send`), through the routed family's own checks to the layer over the native browser host (`LegacyThreadBrowsers`).
+ * A device reaches only that thread's own tabs, and never a thread this computer does not share.
  */
 import { afterEach, describe, expect, it } from 'vitest'
+import { LegacyThreadBrowsers } from '../../../../src/mms/bridge/remote/legacyBotBrowser'
 import type { RpcCaller } from '../../../../src/mms/net/contracts'
 import { cleanup } from '../hub/fixture'
+import { nativeHost } from '../remote/legacyFakes'
 import { routedOwner } from './routedFixture'
 
 afterEach(cleanup)
 
-function browsers() {
-  const calls: string[] = []
-  const callers: RpcCaller[] = []
-  const requests: unknown[] = []
-  const port = {
-    view: async (caller: RpcCaller, threadId: string, viewId?: string) => {
-      callers.push(caller)
-      calls.push(`view ${threadId} ${viewId}`)
-      return { browser: { open: true, control: 'bot' as const } }
-    },
-    hold: async (caller: RpcCaller, threadId: string, viewId: string, request: { op: string }) => {
-      calls.push(`hold ${threadId} ${viewId} ${request.op}`)
-      return { browser: { open: true, control: 'owner' as const }, hold: { id: 'hold_1', lastSeq: 0, computer: 'Owner' } }
-    },
-    tab: async (caller: RpcCaller, threadId: string, viewId: string, request: { op: string; tabId?: string; url?: string }) => {
-      calls.push(`tab ${threadId} ${viewId} ${request.op} ${request.tabId ?? request.url ?? ''}`)
-      requests.push(request)
-      return { browser: { open: true, control: 'bot' as const } }
-    },
-    resume: async (caller: RpcCaller, threadId: string, viewId: string, holdId: string, requestId: string) => {
-      calls.push(`resume ${threadId} ${viewId} ${holdId} ${requestId}`)
-      return { browser: { open: true, control: 'bot' as const } }
-    },
-    send: async (caller: RpcCaller, threadId: string, viewId: string, holdId: string, inputs: Array<{ seq: number }>) => {
-      calls.push(`send ${threadId} ${viewId} ${holdId} ${inputs.map((input) => input.seq).join(',')}`)
-      return { acks: [], lastSeq: 0 }
-    }
-  }
-  return { port, calls, callers, requests }
+async function owner() {
+  const host = nativeHost()
+  let routes: Awaited<ReturnType<typeof routedOwner>>['routes'] | undefined
+  const views = new LegacyThreadBrowsers({
+    source: () => host.source,
+    admit: (caller, threadId) => routes!.admitThreadView(caller as RpcCaller, threadId),
+    mayUse: (caller) => routes!.mayUseThreadBrowser(caller as RpcCaller),
+    shared: (threadId) => routes!.sharesThread(threadId),
+    computer: () => 'Desk'
+  })
+  const t = await routedOwner({ threadBrowsers: views })
+  routes = t.routes
+  const thread = t.thread()
+  // The thread's own tab, and another thread's that it never reaches.
+  host.pages[0]!.threadId = thread.id
+  return { t, host, views, thread }
 }
 
-describe('the rows of a thread agent\'s browser', () => {
-  it('reach its browser as the calling device, with every value checked first', async () => {
-    const owned = browsers()
-    const t = await routedOwner({ threadBrowsers: owned.port })
-    const thread = t.thread()
-    await expect(t.ok('browser.view.get', { threadId: thread.id, viewId: 'view-1' })).resolves.toMatchObject({ browser: { open: true } })
-    await t.ok('browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take', platform: 'other' } })
-    await t.ok('browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'type', text: 'hi' } }] })
-    expect(owned.calls).toEqual([`view ${thread.id} view-1`, `hold ${thread.id} view-1 take`, `send ${thread.id} view-1 hold_1 1`])
-    expect(owned.callers[0]!.node).toBe(t.f.callerNode)
-    // Malformed values never reach the browser.
-    for (const [method, params] of [
-      ['browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'steal' } }],
-      ['browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'files', paths: ['/etc/passwd'] } }] }],
-      ['browser.view.send', { threadId: thread.id, viewId: 'view 1', holdId: 'hold_1', inputs: [] }]
-    ] as const) {
-      const reply = await t.call(method, params)
-      expect(reply, method).toMatchObject({ ok: false, error: { code: 'invalid_params' } })
-    }
-    expect(owned.calls).toHaveLength(3)
-    // A thread that is not here is not reached.
-    expect(await t.call('browser.view.get', { threadId: 'missing', viewId: 'view-1' })).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
-    // The view's stream is held to the same: this thread, as this device.
-    expect(() => t.routes.admitThreadView(owned.callers[0]!, thread.id)).not.toThrow()
-    expect(() => t.routes.admitThreadView(owned.callers[0]!, 'missing')).toThrow(expect.objectContaining({ code: 'stream_unknown' }))
+describe("the rows of a thread's browser", () => {
+  it('answer with the thread’s own tabs only, take its tab for the calling device and give it back', async () => {
+    const { t, host, thread } = await owner()
+    const got = await t.ok('browser.view.get', { threadId: thread.id, viewId: 'view-1' }) as { browser: Record<string, unknown> }
+    expect(got.browser).toMatchObject({ open: true, control: 'bot', holder: 'bot', tabId: 'tab-a', tab: { pageKey: 'tab-a.3' }, tabOperations: ['show', 'new', 'close'] })
+    expect(got.browser.tabs).toEqual([{ id: 'tab-a', url: 'https://example.org/a', title: 'A' }])
+    const taken = await t.ok('browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take', platform: 'other' } }) as { hold: { id: string }; browser: Record<string, unknown> }
+    expect(taken.browser).toMatchObject({ control: 'owner', holder: 'this-view' })
+    const control = host.controls.get('tab-a')!.current
+    expect(control.kind).toBe('human')
+    expect(taken.hold.id).toBe(`hold_${control.epoch}`)
+    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab-a' } })
+    // Another thread's tab is not this thread's to show: refused as a tab that is gone.
+    expect(await t.call('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab-x' } })).toMatchObject({ ok: false, error: { code: 'stale_ref' } })
+    await t.ok('browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'release', holdId: taken.hold.id } })
+    expect(host.controls.get('tab-a')!.current.kind).toBe('idle')
+    // A released hold is stale: its input is refused, and nothing is typed.
+    expect(await t.call('browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: taken.hold.id, inputs: [{ seq: 1, input: { kind: 'type', text: 'x' } }] }))
+      .toMatchObject({ ok: false, error: { code: 'hold_ended' } })
+    expect(host.typed).toEqual([])
   })
 
-  it('carries a device\'s tab operation to the browser, checked first, and never for a private or a bot\'s thread', async () => {
-    const owned = browsers()
-    const t = await routedOwner({ threadBrowsers: owned.port })
-    const thread = t.thread()
-    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } })
-    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab_2' } })
-    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'new', url: 'https://example.test/' } })
-    expect(owned.calls).toEqual([`tab ${thread.id} view-1 close tab_1`, `tab ${thread.id} view-1 show tab_2`, `tab ${thread.id} view-1 new https://example.test/`])
-    // A close that answers the page's question goes through whole; a malformed answer never reaches the browser.
-    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false } } })
-    expect(owned.requests.at(-1)).toEqual({ op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false } })
-    expect(await t.call('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false, force: true } } })).toMatchObject({ ok: false })
-    owned.calls.pop()
-    for (const params of [
-      { threadId: thread.id, viewId: 'view-1', request: { op: 'steal', tabId: 'tab_1' } },
-      { threadId: thread.id, viewId: 'view-1', request: { op: 'close' } },
-      { threadId: thread.id, viewId: 'view-1', request: { op: 'new', url: 'javascript:alert(1)' } },
-      { threadId: thread.id, viewId: 'view 1', request: { op: 'close', tabId: 'tab_1' } }
-    ]) {
-      const reply = await t.call('browser.view.tab', params)
-      expect(reply, JSON.stringify(params)).toMatchObject({ ok: false })
-    }
-    // A view id is required: the row refuses the call before any handler runs.
-    await expect(t.call('browser.view.tab', { threadId: thread.id, request: { op: 'close', tabId: 'tab_1' } })).rejects.toMatchObject({ code: 'bad_request' })
+  it('check every value first, and never reach a private thread, a bot’s or one that is not here', async () => {
+    const { t, thread, host } = await owner()
+    for (const [method, params] of [
+      ['browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'steal' } }],
+      ['browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'new', url: 'javascript:alert(1)' } }],
+      ['browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'files', token: 'files_abcdefgh' } }] }],
+      ['browser.view.send', { threadId: thread.id, viewId: 'view 1', holdId: 'hold_1', inputs: [] }]
+    ] as const) expect(await t.call(method, params), method).toMatchObject({ ok: false, error: { code: 'invalid_params' } })
     const secret = t.f.mms.threads.createThread('Secret', undefined, undefined, { started: true, localOnly: true })
     const bot = t.f.mms.threads.ensureExecutionThread('bot:b1', 'Alpha bot', undefined, undefined, { botOwned: true })
+    host.pages[1]!.threadId = secret.id
     for (const threadId of [secret.id, bot.id, 'missing'])
-      expect(await t.call('browser.view.tab', { threadId, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }), threadId).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
-    expect(owned.calls).toHaveLength(3)
+      expect(await t.call('browser.view.get', { threadId, viewId: 'view-1' }), threadId).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
+    expect(host.controls.get('tab-x')).toBeUndefined()
   }, 60_000)
+
+  it('routes browser.view.resume through OwnerRoutes and maps hold_ended and stale_ask codes', async () => {
+    const { t, host, thread } = await owner()
+    const control = host.controls.observe('tab-a', 3)
+    control.claim('run-1')
+    control.ask('run-1', 'Check the box')
+    const askId = control.openAsk!.askId
+    expect(await t.call('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: askId }))
+      .toMatchObject({ ok: false, error: { code: 'hold_ended' } })
+    const taken = await t.ok('browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }) as { hold: { id: string } }
+    expect(await t.call('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: taken.hold.id, requestId: 'ask_wrong' }))
+      .toMatchObject({ ok: false, error: { code: 'stale_ask' } })
+    const resumed = await t.ok('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: taken.hold.id, requestId: askId }) as { browser: Record<string, unknown> }
+    expect(resumed.browser.holder).toBe('this-view')
+    expect(resumed.browser.ask).toBeUndefined()
+    await t.ok('browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'release', holdId: taken.hold.id } })
+    expect(control.current).toMatchObject({ kind: 'agent', runId: 'run-1' })
+  })
 })

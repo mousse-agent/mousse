@@ -134,9 +134,9 @@ export interface EngineHostPort {
   /** A `mousse.botview` stream from a caller this connection serves: one live view of a bot's browser. */
   botview?(connection: EngineConnection, stream: EngineStream): void
   /**
-   * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread agent's browser, on the
-   * thread's own lane (`RemoteThreadBrowsers`). Answers the listener for the stream's messages, its first included;
-   * the caller is checked for each watch there. Without it the watch is `bad_request`, as from an older app.
+   * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread's browser, on the thread's
+   * own lane (`LegacyThreadBrowsers`). Answers the listener for the stream's messages, its first included; the caller is
+   * checked for each watch there. Without it the watch is `bad_request`, as from an older app.
    */
   threadview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void
   /**
@@ -201,6 +201,7 @@ export class EngineHost {
   /** The caller's `access.*` exchanges on this connection (opened with `access.open`). */
   private readonly accessChannels = new WeakSet<Channel>()
   private accessWatch?: Channel
+  private readonly lifetime = new AbortController()
   private closed = false
   /** The connection's handshake (`HelloGate`): nothing but the hello is served until it opens. */
   private readonly gate: HelloGate
@@ -267,6 +268,7 @@ export class EngineHost {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.lifetime.abort()
     for (const sub of [...this.subscriptions]) sub.drop()
     this.accessWatch?.end()
     this.accessWatch = undefined
@@ -322,8 +324,8 @@ export class EngineHost {
       return
     }
     if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') {
-      // The tunnels and the browser views read their own stream; the caller is checked here first, and each one's own
-      // refusal as it opens (the editor's; the bot level and the bot's Devices).
+      // The tunnels and the bot browser views read their own stream; the caller is checked here first, and each one's
+      // own refusal as it opens (the editor's; the bot level and the bot's Devices).
       try {
         if (this.closed) throw new NetError('peer_offline')
         this.port.caller(this.connection)
@@ -418,12 +420,7 @@ export class EngineHost {
         // Read for every message: a pairing removed or a grant replaced serves nothing more.
         const caller = this.port.caller(this.connection)
         phone = botLane && this.port.isPhone?.(caller) === true
-        if (
-          first &&
-          stream.label === 'mousse.rpc' &&
-          message.header.t === 'browser.watch' &&
-          this.port.threadview
-        ) {
+        if (first && stream.label === 'mousse.rpc' && message.header.t === 'browser.watch' && this.port.threadview) {
           view = this.port.threadview(caller, channel)
           return view(message)
         }
@@ -584,9 +581,12 @@ export class EngineHost {
           id,
           caller,
           signal,
+          connection: this.lifetime.signal,
           deadlineAt: this.port.now() + deadlineMs,
           progress: (data) => {
-            if (channel.isOpen()) channel.send({ t: 'progress', data })
+            if (!channel.isOpen()) return
+            channel.send({ t: 'progress', data })
+            return channel.drained()
           }
         }
       )

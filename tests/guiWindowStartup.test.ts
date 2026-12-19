@@ -84,7 +84,11 @@ vi.mock('electron', async () => {
     isMaximized() { return false }
     isMinimized() { return false }
     isFullScreen() { return false }
-    constructor(readonly options: unknown) { super(); startup.windows.push(this) }
+    constructor(readonly options: unknown) {
+      super()
+      startup.windows.push(this)
+      app.emit('browser-window-created', {}, this)
+    }
     destroyed = false
     isDestroyed() { return this.destroyed }
     static getAllWindows() { return startup.windows }
@@ -129,7 +133,6 @@ vi.mock('../src/main/mms/GuiMmsController', () => ({ GuiMmsController: class {
   runWithSender = (_sender: unknown, run: () => unknown) => run()
   stop = vi.fn(async () => {})
   on = vi.fn()
-  setAttachedBrowserHost = vi.fn()
   setExtensionPanelSink = vi.fn()
   setConnectionLog = vi.fn()
   getWindowBindingForSender = vi.fn(() => null)
@@ -148,8 +151,6 @@ vi.mock('../src/main/ipc/registerGuiIpc', () => ({
   attachWindowListeners: (getWindow: () => unknown) => { startup.chrome = getWindow() }
 }))
 vi.mock('../src/main/fonts/registerFontIpc', () => ({ registerFontIpc: vi.fn() }))
-vi.mock('../src/main/browser/BrowserViewManager', () => ({ BrowserViewManager: class {} }))
-vi.mock('../src/main/browser/AttachedBrowserHost', () => ({ AttachedBrowserHost: class {} }))
 vi.mock('../src/main/appIcon', () => ({ applyAppIcon: vi.fn(), getAppIconPath: () => startup.tray.enabled ? 'icon.png' : undefined }))
 vi.mock('../src/main/serviceTray', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/main/serviceTray')>(),
@@ -199,5 +200,26 @@ it('leaves explicit V8 flags alone when creating the main window', async () => {
     expect(startup.switches.get('js-flags')).toBe('--trace-gc')
   } finally {
     startup.switches.delete('js-flags')
+  }
+})
+
+it.each([false, true])('keeps the hidden browser host after the last window only with a tray or Dock (tray=%s)', async enabled => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.tray.enabled = enabled
+  const trayCount = startup.tray.made.length
+  try {
+    await startMain()
+    await vi.waitFor(() => expect(startup.windows).toHaveLength(1))
+    if (enabled) await vi.waitFor(() => expect(startup.tray.made.length).toBeGreaterThan(trayCount))
+    const dispose = vi.spyOn(startup.ipcDeps.nativeBrowser, 'dispose')
+    const { BrowserWindow } = await import('electron')
+    const second = new BrowserWindow({})
+    startup.windows[0].destroy()
+    expect(dispose).not.toHaveBeenCalled()
+    second.destroy()
+    expect(dispose).toHaveBeenCalledTimes(enabled || process.platform === 'darwin' ? 0 : 1)
+  } finally {
+    startup.tray.enabled = false
   }
 })

@@ -27,9 +27,9 @@
       "projects": ["process", "heavy"]
     },
     {
-      "name": "browser worker and its contracts",
-      "when": ["src/browser-worker/**", "src/shared/browser/**", "src/mms/browser/**"],
-      "run": ["tests/platformBrowser*.test.ts", "tests/platformManagedBrowserDrain.test.ts", "tests/platformMainBrowserE2E.test.ts", "tests/platformScheduledBrowserE2E.test.ts", "tests/platformElectronAttachedBrowser.test.ts", "tests/browserWindowsSandboxPermissions.test.ts"]
+      "name": "native tabs are bundled into the Electron fixture at test time",
+      "when": ["src/main/browser/**", "tests/fixtures/native-tabs/**"],
+      "run": ["tests/nativeTabs-electron.test.ts"]
     },
     {
       "name": "run engine, orchestrator and MCP reach the run and MCP process contracts",
@@ -98,11 +98,6 @@
       "name": "the Storage page fixture is bundled at run time, so the import graph cannot see it",
       "when": ["tests/fixtures/storage-settings/**", "src/shared/storage*.ts"],
       "run": ["tests/renderer/storage-settings-electron.test.ts", "tests/renderer/storageSettings.test.ts"]
-    },
-    {
-      "name": "the reliability fixture and the browser preload are bundled at run time, so the import graph cannot see them",
-      "when": ["tests/fixtures/agent-platform/electron-attached-browser/electron-reliability-main.ts", "tests/fixtures/agent-platform/electron-attached-browser/site/reliability.html", "tests/fixtures/agent-platform/electron-attached-browser/host.html", "src/main/browser/automation/**", "src/main/browser/browserGuestPreload.ts", "src/main/browser/requestHeaders.ts", "src/preload/browserGuest.ts"],
-      "run": ["tests/browserReliability-electron.test.ts"]
     },
     {
       "name": "protocol test vectors are read from disk",

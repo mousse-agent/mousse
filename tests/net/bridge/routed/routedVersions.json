@@ -134,11 +134,6 @@
     "digest": "a7b1d371766a3165",
     "security": "f6de1278fc74cc34"
   },
-  "browser.view.files": {
-    "version": 3,
-    "digest": "05241b1a48179212",
-    "security": "47802bb364681d96"
-  },
   "browser.view.get": {
     "version": 1,
     "digest": "e65b8538fa7d816f",

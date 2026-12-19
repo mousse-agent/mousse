@@ -8,7 +8,6 @@ Usage:
   mousse-cli automation <subcommand>         Manage automations
   mousse-cli approvals [answer <id> <option>|rules <thread>|reset <thread>] List or answer approval requests, list or revoke a thread's "always" rules
   mousse-cli workflow <subcommand>          Run and inspect durable workflows
-  mousse-cli browser <status|install|cancel> Manage browser automation setup
   mousse-cli agents <subcommand>             Spawn/list/stop background CLI agents
   mousse-cli threads get <thread>            Read a thread by its reference, link or id
   mousse-cli engine fsck                     Check Run Engine state for inconsistencies
@@ -249,8 +248,6 @@ shows how it ended. Other computers update this one through Update everywhere th
 
 export function commandHelp(command: string): string | null {
   switch (command) {
-    case 'browser':
-      return BROWSER_HELP
     case 'workflow':
       return WORKFLOW_HELP
     case 'automation':
@@ -335,24 +332,6 @@ installed adapter evidence; the default production native adapter is inactive.
 Grant signs the exact private owner decision and returns its actual delivery state.
 Resume does not qualify a runtime. Add requires an unlocked protected root-authority
 profile; retain --id to recover the original registration after an unknown response.
-`
-
-export const BROWSER_HELP = `Usage:
-  mousse-cli browser status
-  mousse-cli browser install [--wait | --no-wait]
-  mousse-cli browser cancel <operation-id>
-
-Installs official Stable Chrome for Testing into the daemon-owned managed
-browser root. The command is an explicit user action; tool execution never
-auto-installs. In-app browser tabs do not need this download.
-
-status reports availability and any shared install operation. install starts
-the daemon-owned download and returns an operation id immediately; --wait
-(the default) polls that same operation. cancel requires the exact operation
-id. Disconnecting or Ctrl+C during --wait stops monitoring only — it does not
-cancel the install.
-
-No --channel, --version, --url, --path, or --hash flags are accepted.
 `
 
 export const BRIDGE_HUB_HELP = `  mousse-cli bridge projects <node-id>

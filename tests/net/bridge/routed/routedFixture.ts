@@ -41,6 +41,7 @@ import {
 } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { fixture, resources } from '../hub/fixture'
+import type { BotBrowserSource } from '../../../../src/mms/bridge/remote/botBrowser'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
 
@@ -157,8 +158,8 @@ export interface RoutedOwnerOptions {
    * Offers the owner's personal bots to the other computer (`remoteBotMethods`), one bot made, with a message's files
    * held in `staging` (`sends`). `reaches` says whether the other computer reaches that bot now (default yes).
    */
-  bots?: { reaches?: () => boolean }
-  /** The threads' browsers the `browser.view.*` rows reach (`RemoteThreadBrowsers`). */
+  bots?: { level?: 'use' | 'full'; reaches?: () => boolean; browser?: BotBrowserSource }
+  /** The threads' browsers the `browser.view.*` rows reach (`LegacyThreadBrowsers`). */
   threadBrowsers?: ConstructorParameters<typeof OwnerRoutes>[0]['threadBrowsers']
   /** What the owner's terminals are told about the devices: whether one is connected, its name, a first terminal. */
   terminals?: {
@@ -263,8 +264,9 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     const reaches = options.bots.reaches ?? (() => true)
     for (const method of remoteBotMethods({
       bots: () => owned.bots.service,
+      browser: options.bots.browser,
       ...(staging ? { sends: staging } : {}),
-      reach: { level: () => 'use', canReach: () => reaches() }
+      reach: { level: () => options.bots?.level ?? 'use', canReach: () => reaches() }
     }))
       f.targetRpc.register(method)
     bots = { f: owned, botId: (await createBot(owned, { name: 'Penny', reply: 'Hello.' })).botId }

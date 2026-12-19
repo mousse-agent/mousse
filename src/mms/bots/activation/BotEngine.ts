@@ -47,7 +47,7 @@ import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../p
 import { botDeviceAllowed, DEFAULT_BOT_DEVICE_ACCESS } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
-import { launchedActive, type BotBrowserTabSummary, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
+import { launchedActive, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
 import { endedLine, jobAskerOf, jobStateOf, jobStep, type JobThreadView } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
@@ -193,7 +193,7 @@ import type { RunLevel } from '../../../shared/automationInbox'
 import { statusLineOf } from '../activity/statusLine'
 import type { ChatMessage } from '../../../shared/types'
 import type { WebPictures } from '../../webPictures/WebPictures'
-import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, type BotBrowserHost, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from './dispatcher'
+import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from './dispatcher'
 
 /**
  * The chat turns Mousse starts with a `reply="if-needed"` block, by their stored start (`BotActivationProvenance`): a
@@ -428,6 +428,16 @@ export interface BotEngineHost {
   }
   /** Deletes a thread for good (a deleted bot's home thread; its owned threads go with it). */
   trashThread?(threadId: string): Promise<unknown>
+  /**
+   * The bot's own browser (its tabs, in its session): `closeBot` closes its tabs; `forgetBot` closes them and erases its
+   * sign-ins and site data, now or when a desktop app next connects. An erase still waiting when the bot comes back
+   * stays queued: it runs before the bot's browser opens again. None throws for want of an app.
+   */
+  browser?: {
+    closeBot(botId: string): Promise<void>
+    forgetBot(botId: string): Promise<void>
+    tab?(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined
+  }
   /** How long stopping a bot's runs may take before a trash or delete gives up (default 15 s). */
   quiesceTimeoutMs?: number
   /** Test seam: the most activations one lane keeps waiting (default `MAX_QUEUED_ACTIVATIONS`). */
@@ -636,11 +646,6 @@ export interface BotEngineHost {
    * is offered an MCP tool, and an ask for one is refused with no card.
    */
   mcp?: BotMcpHost
-  /**
-   * The bot's own browser (`BotTabs`): a turn whose grant holds "use the browser" gets its
-   * browser tools on it, and an ended activation's tabs close. Absent: no bot gets the browser.
-   */
-  browser?: BotBrowserHost
   /**
    * "Use your threads" no longer holds for this bot (Remove or its switch off in About, or the bot deleted): the
    * messages it sent that have not started yet are withdrawn from the owner's threads. Must not throw.
@@ -1750,11 +1755,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try { this.host.removeRuntimeTemp?.(this.filesFolder(botId)) } catch { /* left for the system */ }
     for (const row of live) this.dropPack(row.id)
     // Its browser closes now; its sign-ins go with the purge.
-    try {
-      await this.host.browser?.removeBot?.(botId, false)
-    } catch (error) {
-      console.warn('a deleted bot\'s browser could not be closed', { botId, error: error instanceof Error ? error.message : String(error) })
-    }
+    try { await this.host.browser?.closeBot(botId) } catch { /* best-effort */ }
     await this.archiveThreads(botId)
     // Its runs and threads as they ended.
     this.changed({ botId })
@@ -1823,7 +1824,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
     }
     await this.host.memory?.purge(botId)
-    await this.host.browser?.removeBot?.(botId, true)
+    // Its browser's sign-ins and site data go (kept on disk until a desktop app erases them).
+    await this.host.browser?.forgetBot(botId)
     // Its definition and files first: a failure leaves the purge unfinished, and the next sweep tries again.
     this.host.definitions.remove(botId)
     rmSync(this.filesFolder(botId), { recursive: true, force: true })
@@ -1847,7 +1849,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Stops active runs, chat turns, watchers and browser on `botId` and pauses schedules temporarily so a consistent
+   * Stops active runs, chat turns and watchers on `botId` and pauses schedules temporarily so a consistent
    * transfer snapshot can be exported. Returns the prior pause state so aborting restores it cleanly.
    */
   async quiesceForTransfer(botId: string): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }> {
@@ -1873,11 +1875,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.cleanup({ ...row, status: 'cancelled' })
       this.dropPack(row.id)
     }
-    try {
-      await this.host.browser?.removeBot?.(botId, false)
-    } catch {
-      // Browser may already be closed.
-    }
+    try { await this.host.browser?.closeBot(botId) } catch { /* best-effort */ }
     this.releaseChatProcess(botId)
     return { priorPausedReason, priorPausedUntil }
   }
@@ -1927,7 +1925,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (quiet) for (const activation of live) this.cleanup({ ...activation, status: 'cancelled' })
     for (const row of live) this.dropPack(row.id)
     try { this.host.removeRuntimeTemp?.(this.filesFolder(botId)) } catch { /* left for the system */ }
-    try { await this.host.browser?.removeBot?.(botId, true) } catch { /* best-effort */ }
+    try { await this.host.browser?.forgetBot(botId) } catch { /* best-effort */ }
     await this.archiveThreads(botId)
     const threads = this.store.botThreads(botId)
     for (const thread of threads) this.needsSync.delete(thread.threadId)
@@ -1964,7 +1962,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!existing.deletedAt) throw new BotEngineError('bot_exists', 'This bot already lives on this computer.')
     const threads = this.store.botThreads(botId)
     await this.host.memory?.purge(botId)
-    try { await this.host.browser?.removeBot?.(botId, true) } catch { /* best-effort */ }
+    try { await this.host.browser?.forgetBot(botId) } catch { /* best-effort */ }
     this.host.definitions.remove(botId)
     rmSync(this.filesFolder(botId), { recursive: true, force: true })
     this.host.schedules?.removeAll(botId)
@@ -1990,6 +1988,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** `<profileHome>/bots/files/<botId>`: documents the bot makes (§5.10). */
   filesFolder(botId: string): string {
     return botFilesFolder(this.host.profileHome, botId)
+  }
+
+  /** The bot's open browser tab summary (title, host only, optional active ask) for `BotSummary.browser`. */
+  browserTabSummary(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined {
+    try {
+      return this.host.browser?.tab?.(botId)
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -3692,7 +3699,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Cleanup after parking commits. The source keeps its messages and turn-abort order. */
   private releaseParked(row: BotActivationRow, reason: WorkWaitReason | NonNullable<ReturnType<typeof workWaitRule>>): void {
     const rule = typeof reason === 'string' ? WORK_WAIT_RULES[reason] : reason
-    this.letGoOfBrowser(row)
     this.dropPack(row.id)
     if (rule.clearLiveChip) this.clearLiveChip(row)
     if (rule.republishQuestion) {
@@ -4191,17 +4197,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       epochTools.hold(signature)
       return false
     } : undefined
-    const browser = compiled.permissions.browser ? this.browserTurn(row, payload.runId, controller.signal) : undefined
     let confirmationAttempted = false
     // What the owner allows now, from the permissions this dispatch runs with: a chat turn is told what its work
-    // holds (it hands those jobs off), a run what it holds itself, and whether its browser could be offered.
+    // holds (it hands those jobs off), a run what it holds itself.
     const told = this.instructionsOf(definition, definition.main, row.lane, {
       // MCP servers set up later reach the bot without asking, unless its owner switched MCP off for it.
       canAskMcp: effective.appTools.some((tool) => canonicalGrantName(tool) === 'permission_ask') && !this.defaultsOff(row.botId).mcp, scheduled: row.trigger.kind === 'schedule',
       // Guidance follows the actual local service-read authority; hand-started runs have none.
       secretFetchOffered: Boolean(authority.secretFetch),
-      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : this.withServersLine(row.botId, botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId))) },
-      ...(row.lane !== 'chat' && compiled.permissions.browser && !browser ? { browserOffline: true } : {})
+      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : this.withServersLine(row.botId, botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId))) }
     }, profile)
     // A leading `/` never runs a command: the trigger is text for the model.
     const managedReply = row.trigger.kind === 'manual' ? row.trigger.workReply : undefined
@@ -4277,7 +4281,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(preamble ? { preamble } : {}),
       ...(spoken ? { spoken: true as const } : {}),
       ...(usableToolsHeld ? { usableToolsHeld } : {}),
-      ...(browser ? { browser } : {}),
       steer: this.steerFor(row, dispatch.n)
     }
   }
@@ -4511,18 +4514,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!(live?.steerable && !live.controller.signal.aborted && live.deadline - this.now() >= 2 * ACTIVE_TIME_CHUNK_MS)) return 'step_end'
     // The runtime is compacting the turn's context: the note goes in once it ends, or at its time limit.
     return live.compactingSince !== undefined && this.now() - live.compactingSince < BOT_COMPACTION_HOLD_MS ? 'after_compaction' : 'now'
-  }
-
-  /** The bot's own browser for one dispatch; none when it can't be offered (never a failed turn). */
-  private browserTurn(row: BotActivationRow, runId: string, signal: AbortSignal): PreparedBotTurn['browser'] {
-    const homeThreadId = this.store.registry(row.botId)?.homeThreadId
-    if (!homeThreadId || !this.host.browser) return undefined
-    try {
-      return this.host.browser.turn({ botId: row.botId, activationId: row.id, lane: row.lane, homeThreadId, runId, signal, filesFolder: this.filesFolder(row.botId) })
-    } catch (error) {
-      console.warn('the bot browser could not be offered to a turn', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-      return undefined
-    }
   }
 
   /**
@@ -5544,25 +5535,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private facePictureOf(botId: string, look: KnownBotLook): BotFacePicture | undefined {
     const face = this.facePictures.current(botId)
     return face ? { path: face.path, current: facePictureShowsLook(face.key, look) } : undefined
-  }
-
-  /** The bot's open browser tab as its list entry names it (`BotSummary.browser`), or undefined; never throws. */
-  browserTab(botId: string): BotBrowserTabSummary | undefined {
-    try {
-      return this.host.browser?.listed?.(botId)
-    } catch {
-      return undefined
-    }
-  }
-
-  /** The bot's open browser tab changed (`BotTabs.setChanged`): its entry in the bots list is read again. */
-  browserTabChanged(botId: string): void {
-    try {
-      this.host.changed?.({ botId })
-      this.events.emit('changed', { botId })
-    } catch {
-      // A listener never undoes the tab's change.
-    }
   }
 
   /** The key the bot's saved face picture was drawn from, or undefined when it has none (or one Mousse didn't write). */
@@ -6834,20 +6806,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(row.trigger.kind === 'work' && row.trigger.replyTo ? { replyTo: row.trigger.replyTo } : {}),
       activationId: row.id, lane: 'run', ...(row.threadId ? { threadId: row.threadId } : {})
     })
-  }
-
-  /**
-   * Waiting work lets go of the bot's browser, so the browser closes when nothing else uses it; when it goes on, its
-   * next turn opens tabs of its own again. Work that waits for its owner's answer (a question, an action to approve)
-   * keeps it open longer, for them to check the page or take it over.
-   */
-  private letGoOfBrowser(row: BotActivationRow): void {
-    try {
-      const waitingForOwner = row.endReason === 'question' || row.endReason === 'approval'
-      this.host.browser?.activationEnded({ botId: row.botId, activationId: row.id, ...(waitingForOwner ? { waitingForOwner } : {}) })
-    } catch (error) {
-      console.warn('the bot browser could not let go of waiting work', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-    }
   }
 
   /**
@@ -9764,7 +9722,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return 'refused' in now ? undefined : now.compiled.permissions
       }
     })
-    const browser = compiled.permissions.browser ? this.browserTurn(row, payload.runId, main.controller.signal) : undefined
     const first = runs.delegations.listForChildThread(delegation.childThreadId)[0]?.delegationId === delegation.delegationId
     const prompt = payload.prompt ?? ''
     return {
@@ -9774,8 +9731,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...this.instructionsOf(definition, definition.main, 'run', {
         allowed: { ...botAllowedOf(subagentManifest(narrowManifest(effective, definition.main.narrow)), (ids) => this.mcpServerNames(ids)), sandboxLine: botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId)) },
         subagent: true,
-        ...(withheld.length ? { withheld } : {}),
-        ...(compiled.permissions.browser && !browser ? { browserOffline: true } : {})
+        ...(withheld.length ? { withheld } : {})
       }),
       selection: { ...spec.selection },
       policy: compiled.policy,
@@ -9788,7 +9744,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lane: 'run',
       // Its work's messages while it works (`subagent_send`), and nobody else's.
       steer: this.subagentSteer(row.id, delegation.childThreadId, payload.runId),
-      ...(browser ? { browser } : {}),
       // Its runtime is set up (that awaits) between this and its binding: what was checked above is checked again right
       // before it binds, and it binds to the policy compiled then.
       beforeBind: () => {
@@ -10423,12 +10378,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.askedIn.delete(row.id)
     // A question its work asked was withdrawn when the work ended (`moveActivation`): its bubble shows it in every window.
     this.republishWorkQuestions(row)
-    // Its browser tabs close too, and the bot's browser once nothing else uses it.
-    try {
-      this.host.browser?.activationEnded({ botId: row.botId, activationId: row.id, ...(row.status === 'cancelled' ? { stopped: true } : {}) })
-    } catch (error) {
-      console.warn('the bot browser could not let go of an activation', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-    }
     // The chat's folder (`scratchFor`) is left to the turn that holds it now; that turn's end empties it.
     if (!row.scratch || this.scratchHeld(row.scratch, row.id)) return
     try {
@@ -14948,6 +14897,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * The bot whose own thread `threadId` is (its home, run or context thread, `bot_threads`) while that bot lives here;
+   * undefined for any other thread and for a deleted bot's. A window's browser opens that thread's tabs in the bot's session.
+   */
+  liveBotOfThread(threadId: string): string | undefined {
+    const botId = this.store.threadBot(threadId)
+    if (!botId) return undefined
+    const row = this.store.registry(botId)
+    return row && !row.deletedAt && this.host.definitions.get(botId) ? botId : undefined
   }
 
   /** A bot's name as its owner set it, for the running list; undefined when it is gone. */
