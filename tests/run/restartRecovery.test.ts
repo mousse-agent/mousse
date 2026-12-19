@@ -91,7 +91,9 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
 
       // Nothing reaches the provider twice: the cut-off turn is not sent again, and the queued message runs once
       // (a steer the provider took runs no more). Once the person allows the request, its continue turn runs first.
-      expect(prompts).toEqual([...sentFirst(scenario), ...(asking ? [`restart:${CONTINUE}`] : []), ...(taken ? [] : ['restart:next'])])
+      // The continue turn carries the decision the person made while the agent could not be asked, then the request.
+      const continued = expect.stringMatching(/^restart:Your previous run ended while it waited for an answer to these approvals\..*The user approved: Allow Claude Code to run a command \(Bash\)\?.*Continue where you left off\.$/)
+      expect(prompts).toEqual([...sentFirst(scenario), ...(asking ? [continued] : []), ...(taken ? [] : ['restart:next'])])
       expect(result.restarted).toEqual([])
       // The cut-off run ends by the restart, not left queued; the queued message's run completed.
       // A steered message's own run ended when it joined the turn; back in the queue, it runs as a new one.
@@ -125,7 +127,11 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
           expect(transcript.at(-1)).toBe(INTERRUPTED)
         } else {
           expect(transcript.indexOf('user:next')).toBeGreaterThan(transcript.indexOf(INTERRUPTED))
-          if (asking) expect(transcript.indexOf('user:next')).toBeGreaterThan(transcript.indexOf(`assistant:reply to ${CONTINUE}`))
+          if (asking) {
+            const reply = transcript.findIndex((row) => row.startsWith('assistant:reply to ') && row.endsWith(CONTINUE))
+            expect(reply).toBeGreaterThanOrEqual(0)
+            expect(transcript.indexOf('user:next')).toBeGreaterThan(reply)
+          }
           expect(transcript.at(-1)).toBe('assistant:reply to next')
         }
       }

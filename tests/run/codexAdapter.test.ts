@@ -1606,6 +1606,26 @@ describe('CodexAdapter', () => {
       expect(dc.read).toEqual([STEER])
     })
 
+    it('a steer Codex shows it read while its Interrupt & send lands is read once, never sent again by the next turn', async () => {
+      const { dc, sent } = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        steerOut(6, STEER, 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        cue({ action: 'waiting' }),
+        cue({ action: 'interrupt' }),
+        interrupt(7),
+        // Codex reads the steer as the interrupt arrives: its userMessage item starts before the turn ends.
+        userRead('batch-1', STEER),
+        inn({ id: 7, result: {} }),
+        completed('interrupted')
+      ])
+      expect(dc.read).toEqual([STEER])
+      expect(dc.log.filter(([event, token]) => event === 'consumed' && token === 'batch-1')).toHaveLength(1)
+      expect(sent.filter((method) => method === 'turn/start')).toHaveLength(1)
+    })
+
     it('a steer that comes while the turn/start carrying a cut is on its way goes into that turn by turn/steer', async () => {
       const SECOND = 'and keep the lockfile'
       const [startOut, startReply, started2] = turnStart(8, STEER, 'turn-2')

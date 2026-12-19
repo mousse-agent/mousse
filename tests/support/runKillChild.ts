@@ -30,7 +30,8 @@
  * the saved approval outlives the restart and `next` waits behind it (a message never answers a card): what the thread
  * holds a moment after the restart is written as `held`, then the person allows the request on its card.
  *
- * Every prompt a provider receives is appended to `prompts.log`, prefixed with the mode it ran in.
+ * Every prompt a provider receives is appended to `prompts.log`, one line each (its line breaks written `\n`), prefixed
+ * with the mode it ran in.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -69,7 +70,7 @@ class KillAdapter implements ProviderAdapter {
   }
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
-    appendFileSync(marker('prompts.log'), `${mode}:${input.prompt}\n`)
+    appendFileSync(marker('prompts.log'), `${mode}:${input.prompt.replace(/\n/g, '\\n')}\n`)
     sink.providerRef({ provider: input.llmProvider, model: input.model })
     if (mode === 'first' && input.prompt.startsWith('cut')) {
       sink.text({ phase: 'start', content: '', contentIndex: 0 })

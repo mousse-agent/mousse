@@ -319,6 +319,73 @@ describe('one claim path, ownership by token', () => {
   })
 })
 
+describe('a boundary and an Interrupt & send never answer a person or cut into a compaction', () => {
+  it('a boundary offers nothing while a person is asked or the context compacts', async () => {
+    const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true })
+    w.register((batch, trigger) => { if (trigger === 'boundary') w.controller.providerOwned(batch.token) })
+    const item = await w.steer('use pnpm')
+    expect(w.offers).toEqual([])
+    // An approval is still open when the provider's turn ends: the steer waits.
+    w.turn.asking = true
+    expect(await w.controller.atBoundary()).toBe(false)
+    expect(w.offers).toEqual([])
+    expect(w.state(item.id)).toBe('queued')
+    w.turn.asking = false
+    w.controller.setCompacting(true)
+    expect(await w.controller.atBoundary()).toBe(false)
+    expect(w.offers).toEqual([])
+    w.controller.setCompacting(false)
+    expect(await w.controller.atBoundary()).toBe(true)
+    expect(w.offers.map((offer) => offer.trigger)).toEqual(['boundary'])
+    expect(w.state(item.id)).toBe('provider_owned')
+  })
+
+  it("a boundary batch can no longer go ahead once a person is asked or a compaction starts", async () => {
+    const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true })
+    w.register()
+    await w.steer('use pnpm')
+    const taken = w.controller.atBoundary()
+    await settle()
+    const batch = w.offers[0]!.batch
+    expect(batch.canProceed()).toBe(true)
+    w.turn.asking = true
+    expect(batch.canProceed()).toBe(false)
+    w.turn.asking = false
+    w.controller.setCompacting(true)
+    expect(batch.canProceed()).toBe(false)
+    w.controller.setCompacting(false)
+    expect(batch.canProceed()).toBe(true)
+    w.controller.providerOwned(batch.token)
+    expect(await taken).toBe(true)
+  })
+
+  it('an Interrupt & send goes ahead only while what it was clicked to stop still runs, and stays valid until reported read', async () => {
+    const w = world({ humanSteerMode: 'native', agentNoticeDelivery: 'tool_boundary', interrupt: true })
+    w.turn.tools = [TOOL_A]
+    w.register((batch, trigger) => { if (trigger === 'mid_turn') w.controller.providerOwned(batch.token) })
+    await w.steer('use pnpm')
+    // The provider holds it; the wait is the tool.
+    expect(w.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true })
+    w.register((batch, trigger) => { if (trigger === 'interrupt') w.controller.providerOwned(batch.token) })
+    expect(w.controller.interrupt(w.wait()!.waitRev)).toEqual({ ok: true })
+    const click = w.offers.at(-1)!.batch
+    expect(click.messages).toEqual([])
+    // Its stop is decided later (a stop that failed falls back to an interrupt): checked then.
+    expect(click.canProceed()).toBe(true)
+    w.turn.tools = [TOOL_B]
+    expect(click.canProceed()).toBe(false)
+    w.turn.tools = []
+    expect(click.canProceed()).toBe(false)
+    w.turn.tools = [TOOL_A]
+    expect(click.canProceed()).toBe(true)
+    w.turn.asking = true
+    expect(click.canProceed()).toBe(false)
+    w.turn.asking = false
+    w.controller.consumed(click.token)
+    expect(click.canProceed()).toBe(false)
+  })
+})
+
 describe('person-equivalent agent messages', () => {
   it("a person's answer to a question, or an explicitly interrupting owner-bot note, is offered as a person's steer", async () => {
     const w = world({ humanSteerMode: 'cut_on_announce', agentNoticeDelivery: 'tool_boundary', interrupt: true }, {
