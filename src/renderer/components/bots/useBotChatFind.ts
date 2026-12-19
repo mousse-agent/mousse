@@ -9,6 +9,7 @@ import { actionStatus, actionTitle } from './BotActionCard'
 import { botGroupTime } from './messageGroups'
 import { useBotsStore } from '../../stores/botsStore'
 import type { BotChatRow } from './botChatShape'
+import { beginBotNavigation, cancelBotNavigation, type BotNavigation } from './botMessageNavigation'
 
 /** The field's name in a bot's chat. */
 export const BOT_FIND_LABEL = 'Find in chat'
@@ -53,16 +54,12 @@ export function botFindTurns(rows: readonly BotChatRow[]): FindTurn[] {
 
 /**
  * Loads the chat's older pages, one after another, until the whole history is held or `stopped` says to end. A page
- * that brings nothing older (it failed, or the profile changed) ends it too.
+ * that brings nothing older (the start was reached, it failed, or the profile changed) ends it too.
  */
 export async function loadWholeChat(botId: string, stopped: () => boolean): Promise<void> {
   const store = useBotsStore.getState
-  for (;;) {
-    const before = store().chats[botId]
-    if (stopped() || !before?.hasMore || !before.messages.length) return
-    await store().loadOlder(botId)
-    const after = store().chats[botId]
-    if (!after?.messages.length || after.messages[0]!.seq >= before.messages[0]!.seq) return
+  while (!stopped() && store().chats[botId]?.hasMore) {
+    if ((await store().loadOlder(botId)) !== 'loaded') return
   }
 }
 
@@ -101,15 +98,22 @@ export function useBotChatFind({ botId, rows, transcript, hasMore, onNavigate, o
   latest.current = { botId, onNavigate, onLanded, scrollToMessage }
 
   const virtualization = useMemo(() => {
+    let shared: { botId: string; navigation: BotNavigation } | undefined
     const begin = (): RevealNavigation & { token: number } => {
       const token = ++navigation.current
+      // A match landed on stops a quote's or a pinned line's landing still on its way, and theirs stop this one.
+      const own = { botId: latest.current.botId, navigation: beginBotNavigation(latest.current.botId) }
+      shared = own
+      const isCurrent = () => navigation.current === token && own.navigation.isCurrent()
       // Only the newest landing's end counts: one replaced by the next match is not over.
-      return { token, isCurrent: () => navigation.current === token, end: () => { if (navigation.current === token) latest.current.onLanded?.() } }
+      return { token, isCurrent, end: () => { if (navigation.current === token) latest.current.onLanded?.() } }
     }
     return {
       beginNavigation: begin,
       cancelNavigation: () => {
         navigation.current += 1
+        if (shared) cancelBotNavigation(shared.botId, shared.navigation)
+        shared = undefined
         latest.current.onLanded?.()
       },
       scrollToKey: (id: string, _target: unknown, handle?: RevealNavigation) => {
@@ -151,7 +155,7 @@ export function useBotChatFind({ botId, rows, transcript, hasMore, onNavigate, o
 /** The default `scrollToMessage`: loads the message when it is older than what is held, then scrolls to its row. */
 async function showRow(transcript: RefObject<HTMLDivElement | null>, botId: string, id: string, navigation: RevealNavigation): Promise<boolean> {
   const row = () => transcript.current?.querySelector<HTMLElement>(`:scope > [data-turn-key="${CSS.escape(id)}"]`) ?? null
-  if (!row() && !(await useBotsStore.getState().findMessage(botId, id))) return false
+  if (!row() && (await useBotsStore.getState().findMessage(botId, id, navigation.isCurrent)) !== 'found') return false
   for (let frame = 0; !row(); frame += 1) {
     if (!navigation.isCurrent() || frame >= ROW_WAIT_FRAMES) return false
     await nextFrame()
