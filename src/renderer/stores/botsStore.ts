@@ -423,8 +423,11 @@ let refreshOperation: Promise<void> | undefined
 /** A refresh was asked for while a list was on its way: that list may predate the change, so one more follows it. */
 let refreshAgain = false
 let unsubscribe: Array<() => void> = []
-/** Each bot's last send whose words came back after a failure: sending the same words again reuses its request id. */
-const failedSends = new Map<string, { text: string; clientRequestId: string }>()
+/**
+ * Each bot's last send whose words came back after a failure: the same words sent again to the same quoted message
+ * reuse its request id. A different (or cleared) quote is a different message, with its own id.
+ */
+const failedSends = new Map<string, { text: string; replyToId?: string; clientRequestId: string }>()
 /** Each failed message's Retry, by its id: the request id it sends with, so a second press is the same send. */
 const retrySends = new Map<string, string>()
 /** The id of the bubble shown while the message sent with `clientRequestId` is on its way. */
@@ -1309,7 +1312,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       // The same words sent again after a failure reuse their request id, so they are not sent twice. Words sent
       // again while the first are still on their way are a second message, with their own id.
       const previous = failedSends.get(botId)
-      const admission = previous?.text === text ? previous : { text, clientRequestId: crypto.randomUUID() }
+      const admission = previous?.text === text && previous.replyToId === replyTo?.id
+        ? previous
+        : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), clientRequestId: crypto.randomUUID() }
       failedSends.delete(botId)
       const shown: BotChatMessage = {
         seq: Number.MAX_SAFE_INTEGER, id: pendingId(admission.clientRequestId), at: new Date().toISOString(), author: 'owner', kind: 'text',
@@ -1375,13 +1380,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
           set((state) => ({ unsent: { ...state.unsent, [bubbleId]: true } }))
           return
         }
-        // Refused this time: the bubble goes, and the words go back into the composer, as a first send's do.
+        // Refused this time: the bubble goes, and the words and their quote go back into the composer, as a first
+        // send's do. A quote picked since stays.
         unsentSends.delete(bubbleId)
         for (const url of unsent.previews) if (!handedOver.delete(url)) URL.revokeObjectURL(url)
         set((state) => ({
           error: errorText(cause),
           errorBotId: botId,
           drafts: { ...state.drafts, [botId]: state.drafts[botId] || shown.text },
+          replyingTo: shown.replyTo && !state.replyingTo[botId] ? { ...state.replyingTo, [botId]: shown.replyTo } : state.replyingTo,
           pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== bubbleId) }
         }))
       } finally {
