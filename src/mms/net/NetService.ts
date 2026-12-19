@@ -946,15 +946,21 @@ export class NetService {
     return this.runtime()
   }
   /**
+   * Whether the network engine can start here only with v1's Bridge on: this profile joined another computer's network
+   * (that computer renews its delegation over v1) and Bridge is off now.
+   */
+  async engineNeedsBridge(): Promise<boolean> {
+    if (this.v1On()) return false
+    return (await this.ensureEngineRuntime()).identity.joinedAnother()
+  }
+  /**
    * Turns v1 back on for the network engine, on a profile that joined another computer's network: v1 renews its
    * delegation through that computer, so Settings' one Networking switch on means v1 on too. Nothing changes on a
    * profile that keeps its own network. A v1 turned off earlier in this run comes back only after the background
    * service restarts (`net.disable` tears it down for the run).
    */
   async resumeForEngine(): Promise<void> {
-    if (this.v1On()) return
-    const rt = await this.ensureEngineRuntime()
-    if (!rt.identity.joinedAnother()) return
+    if (!(await this.engineNeedsBridge())) return
     if (this.disabled || this.disabling)
       throw new NetError('disabled', NETWORKING_RESTART_MESSAGE, { details: { reason: 'restart_required' } })
     await this.serial(() => this.init({}))

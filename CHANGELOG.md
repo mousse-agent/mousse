@@ -27,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
 - Mousse uses less graphics power while replies stream and dialogs cover running tasks.
 - You can finish creating a Group on Mousse servers after updating the desktop app.
+- Create a Group from the Groups list with no setup first: it turns on networking for you, never the old Bridge.
 - Antigravity turns no longer stop after 15 minutes while a long command runs, and a command that never ends is named in the error.
 - Provider launch settings and sign-out state are saved with each provider entry.
 - Antigravity uses agy, and Grok Build is the Grok agent in Providers.
