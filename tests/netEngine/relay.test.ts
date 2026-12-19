@@ -524,3 +524,55 @@ describe('removing a relay route', () => {
     expect(device()?.relay?.offered ?? []).not.toContain(OTHER)
   }, 120_000)
 })
+
+/**
+ * A pairing that becomes a Plus computer's only when grant reconciliation commits (`source: 'account'`): its managed
+ * relay is allowed then, not left waiting for some later event.
+ */
+describe('a Plus computer’s managed relay after grant reconciliation', () => {
+  const fabric = new Fabric()
+  const MOUSSE = 'relay://relay-eu1.mousse.work:443'
+  const HOSTED_ID = '55'.repeat(32)
+  const LINKED = { configured: true, linked: true, url: 'https://plus.test', account: { plan: 'active', plan_id: 'free' } }
+  let h: Computer, g: Computer
+  const gRelays = relays()
+  beforeAll(async () => {
+    fabric.network.minor = 1
+    for (const name of ['h', 'g']) {
+      fabric.network.routes.set(identity(name), [`tcp://192.168.66.${name === 'h' ? 1 : 2}:47100`])
+      fabric.network.ports.set(identity(name), 47100)
+      fabric.network.plus.set(identity(name), { answers: { 'plus.status': LINKED, 'removal.list': {} } })
+    }
+    fabric.network.relays.set(identity('h'), relays())
+    fabric.network.relays.set(identity('g'), gRelays)
+    h = await fabric.computer('h')
+    g = await fabric.computer('g')
+  }, 120_000)
+  afterAll(() => fabric.close(), 120_000)
+
+  it('allows it once reconciliation commits the account grant', async () => {
+    const { ownerOnCaller: hOnG } = await fabric.pair(h, g)
+    g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: { state: 'funded', bytes_left: 5000, lasts_secs: 7200 } })
+    gRelays.peers.set(h.endpoint, {
+      routes: [{ destination: MOUSSE, relay: HOSTED_ID, from: 'manifest', approved: false, source: null }],
+      manifest: { sequence: 1, issued_at: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, stale: false },
+      keys: true,
+      caller: null
+    })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: MOUSSE })
+    const allows = () => g.fake!.requests.filter((request) => request.op === 'peer.relay.allow')
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    // Not on the account yet: it asks.
+    expect(allows()).toEqual([])
+    // The account grant lands on the row without any relay event, as reconciliation writes it.
+    const engine = g.mms.netEngine as unknown as {
+      started: {
+        peers: { update(node: string, change: { source: 'account' }): unknown }
+        pairing: { reconcileGrants(): Promise<void> }
+      }
+    }
+    engine.started.peers.update(hOnG, { source: 'account' })
+    await engine.started.pairing.reconcileGrants()
+    await eventually(() => expect(allows()).toEqual([expect.objectContaining({ identity: h.endpoint, destination: MOUSSE })]))
+  }, 120_000)
+})

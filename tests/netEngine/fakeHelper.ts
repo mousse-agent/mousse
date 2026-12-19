@@ -2177,9 +2177,19 @@ export class FakeHelper {
             const ssh = entries.filter(
               (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object'
             )
+            // Direct QUIC needs a relay route to find public addresses, as the helper checks.
+            const quic = routes.some((route) => route === 'quic' || route === 'quic://direct')
+            const relayed = (this.network.relays.get(this.identity)?.peers.get(String(message.identity))?.routes ?? []).some(
+              (route) => route.approved
+            )
+            if (quic && !relayed)
+              return reply({
+                error: 'needs_relay',
+                reason: 'Direct QUIC needs a relay route to find public addresses; add a relay route too'
+              })
             for (const route of routes) {
               // Direct QUIC: a way with no address, as the helper writes it.
-              if (route === 'quic://direct') continue
+              if (route === 'quic://direct' || route === 'quic') continue
               const parsed = parseRoute(route)
               const loopback = parsed?.literal && isLoopbackIp(parsed.host)
               if (!parsed || parsed.kind === 'ssh' || (routeClass(parsed) === 'forbidden' && !loopback))
