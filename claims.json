@@ -157,6 +157,19 @@
       "expiresAt": "2026-12-19T06:28:08.003Z"
     },
     {
+      "task": "mousse/fix-plus-relay-computer-pairing",
+      "session": "agibook-821ad1",
+      "machine": "agibook",
+      "branch": "mousse/fix-plus-relay-computer-pairing",
+      "paths": [
+        "src/mms/netEngine",
+        "src/renderer/components/netEngine",
+        "native/net-helper/ENGINE_COMMIT"
+      ],
+      "claimedAt": "2026-12-19T04:43:54.798Z",
+      "expiresAt": "2026-12-19T06:43:54.798Z"
+    },
+    {
       "task": "mousse/mention-markers-live-updates",
       "session": "Aeonix-65ec8e",
       "machine": "Aeonix",
