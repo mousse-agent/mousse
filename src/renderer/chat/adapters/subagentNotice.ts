@@ -103,6 +103,15 @@ export function isMonitorOnlyNotice(items: readonly SubagentNoticeItem[]): boole
   return items.length > 0 && items.every((item) => item.event === 'monitor')
 }
 
+/**
+ * A notice that only carries notes sent between agents (`event: 'note'`).
+ * Like monitor reports, it is the turn's own bookkeeping: a finished turn folds it behind
+ * "Worked for" / "Interrupted after", and consecutive notes collapse into one row when shown.
+ */
+export function isNoteOnlyNotice(items: readonly SubagentNoticeItem[]): boolean {
+  return items.length > 0 && items.every((item) => item.event === 'note')
+}
+
 /** A notice item as a row draws it: `repeats` counts identical rows it stands for (`collapseMonitorRepeats`). */
 export type ShownNoticeItem = SubagentNoticeItem & { repeats?: number }
 
