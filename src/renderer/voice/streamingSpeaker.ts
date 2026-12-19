@@ -25,18 +25,23 @@ const LATER_PIECE_CHARS = 150
 export function earlyOpening(tail: string): string | null {
   let count = 0
   for (const match of tail.matchAll(/\S+(?=\s)/g)) {
-    count++
+    // A spaced dash is a break, not a word.
+    const word = /[\p{L}\p{N}]/u.test(match[0])
+    if (word) count++
     const end = match.index + match[0].length
     if (count >= EARLY_CLAUSE_WORDS && /[,—;:]$/.test(match[0])) return tail.slice(0, end)
-    if (count >= EARLY_WORDS) return tail.slice(0, end)
+    if (word && count >= EARLY_WORDS) return tail.slice(0, end)
   }
   return null
 }
 
-/** Where the block after the last blank line outside a code fence starts in `markdown`, or -1. */
+/**
+ * Where the block after the last blank line outside a code fence starts in `markdown`, or -1. An
+ * indented line after the blank line may continue a list item, so it does not start a block.
+ */
 function lastBlockBoundary(markdown: string): number {
   let boundary = -1
-  for (const match of markdown.matchAll(/\n[ \t]*\n/g)) {
+  for (const match of markdown.matchAll(/\n[ \t]*\n(?=\S)/g)) {
     const fences = markdown.slice(0, match.index).match(/^\s{0,3}(`{3,}|~{3,})/gm)?.length ?? 0
     if (fences % 2 === 0) boundary = match.index + match[0].length
   }
@@ -164,7 +169,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
 
   /** Reads what is new: a block that ended is spoken in full, then the block still arriving. */
   const read = (delta: string): void => {
-    if (delta.includes('\n')) {
+    if (markdown.slice(-delta.length - 1).includes('\n')) {
       const boundary = lastBlockBoundary(markdown.slice(blockStart))
       if (boundary > 0) {
         emitFrom(markdown.slice(blockStart, blockStart + boundary), true)

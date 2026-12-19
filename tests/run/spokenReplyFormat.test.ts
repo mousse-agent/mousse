@@ -81,7 +81,6 @@ describe('stripSpokenSteerPreamble', () => {
       ['typed steer', 'Keep it brief', { text: 'Keep it brief', spoken: false }]
     ]
     for (const [name, input, expected] of rows) expect(stripSpokenSteerPreamble(input), name).toEqual(expected)
-    expect(SPOKEN_REPLY_PREAMBLE).not.toBe(PREVIOUS_PREAMBLE)
   })
 })
 

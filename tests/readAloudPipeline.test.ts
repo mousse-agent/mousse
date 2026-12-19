@@ -113,6 +113,10 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['It is on step 1—do this first.', 'It is on step one — do this first.'],
       ['It takes 2—3 minutes.', 'It takes two to three minutes.'],
       ['Use 5 - 9 workers.', 'Use five to nine workers.'],
+      ['Wait 0.5 - 1.5 seconds.', 'Wait zero point five — one point five seconds.'],
+      ['From 10:30 - 11:00.', "From ten thirty — eleven o'clock."],
+      ['Er sagte „ja“ dazu.', 'Er sagte "ja" dazu.'],
+      ['A 27" monitor and a "big" desk.', 'A twenty-seven" monitor and a "big" desk.'],
       ['He said “ship it” and we did.', 'He said "ship it" and we did.'],
       ["It’s done.", "It's done."],
       ['Set it to `""` now.', 'Set it to now.'],
@@ -121,8 +125,6 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['Cached (about 2 seconds) and logged.', 'Cached, about two seconds, and logged.']
     ]
     for (const [markdown, spoken] of rows) expect(markdownToSpeechText(markdown), markdown).toBe(spoken)
-    // Some non-English voices have no em dash, so other languages keep a comma there.
-    expect(markdownToSpeechText('Das ist gut — wirklich; bis dann.', { english: false })).toBe('Das ist gut, wirklich; bis dann.')
   })
 
   it('pauses like someone talking: comma < dash or colon < sentence, and paragraphs longest', () => {
@@ -218,7 +220,8 @@ describe('streaming speaker', () => {
   it('speaks every word once, in order, with each piece carrying its pause', async () => {
     const replies = [
       'Sure. The cache was stale, so I cleared it. Then the build ran again. It passed on the first try. The tests took two minutes. Nothing else changed.\n\nWant the logs?',
-      '## Setup\n\nRun this:\n\n```sh\nnpm ci\n\nnpm test\n```\n\n- First item here.\n- Second item here.\n\nDone — that is all.'
+      '## Setup\n\nRun this:\n\n```sh\nnpm ci\n\nnpm test\n```\n\n- First item here.\n- Second item here.\n\nDone — that is all.',
+      '1. **Install**\n\n    Run the installer and wait for it.\n\n2. **Check**\n\n    Open the app.\n\nEr sagte ja" dazu. Sie sagte nein" dazu. Wait 0.5 - 1.5 seconds.'
     ]
     for (const reply of replies) {
       const { pieces } = await streamReply(reply)

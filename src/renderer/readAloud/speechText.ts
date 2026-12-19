@@ -356,12 +356,13 @@ function cleanRawText(input: string): string {
     // digits, punctuation, #, /, ×, currency, and °. Espeak-only voices run espeakSafeText downstream.
     .replace(/[\u2100-\u214F]/g, ' ')
     .replace(/\p{Extended_Pictographic}/gu, ' ')
-    .replace(/[^\p{L}\p{M}\p{Number}\s.,;:!?'"‘’“”«»()[\]{}\-–—…&%$€£¥₹₩₿°×+#/]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{Number}\s.,;:!?'"‘’“”„«»()[\]{}\-–—…&%$€£¥₹₩₿°×+#/]/gu, ' ')
     // Replace leftover slashes not part of a numeric fraction.
     .replace(/(?<!\d)\s*\/\s*(?!\d)/g, ' ')
-    // A dash between two numbers is a range (`2—3`, `665–884`, `5 - 9`), read as "to" later. Any
-    // other em dash, en dash or spaced hyphen is a spoken break, kept as one spaced em dash.
-    .replace(/(\d)\s*(?:[—–]|\s-\s)\s*(?=\d)/g, '$1–')
+    // A dash between two whole numbers is a range (`2—3`, `665–884`, `5 - 9`), read as "to" later.
+    // Any other em dash, en dash or spaced hyphen (`0.5 - 1.5`, `10:30 - 11:00`) is a spoken break,
+    // kept as one spaced em dash.
+    .replace(/(?<![\d.:,\-–/])(\d+)\s*(?:[—–]|\s-\s)\s*(?=\d+(?![\d.:,\-–/]))/g, '$1–')
     .replace(/\s*—\s*|(?<!\d)\s*–\s*|\s*–\s*(?!\d)|\s+-\s+/g, ' — ')
     // Quotes: one straight double quote, which every voice's vocabulary has; apostrophes stay inside
     // words, and wrapping single quotes go.
@@ -417,7 +418,7 @@ function tidyPunctuation(text: string): string {
     .replace(/([.,!?:;…])(?:\s*[,;:])+/g, '$1')
     .replace(/,(\s*[.!?…])/g, '$1')
     // A quoted part keeps its quotes only when it has something to say.
-    .replace(/"([^"]*)"/g, (_m, inner: string) => (hasSpokenContent(inner) ? `"${inner.trim()}"` : ' '))
+    .replace(/"([^"]*)"/g, (pair, inner: string) => (hasSpokenContent(inner) ? pair : ' '))
     .replace(/^\s*[,:;.\-–—…]+\s*/, '')
     .replace(/\s*[,:;\-–—]+\s*$/, '')
     .replace(/\s{2,}/g, ' ')
@@ -434,8 +435,7 @@ function finalizeSpokenText(raw: string, english: boolean): string {
   if (english && text) {
     text = tidyPunctuation(expandEnglishPhrasing(text))
   } else {
-    // Some non-English voices have no em dash in their vocabulary; a comma keeps the pause.
-    text = tidyPunctuation(text.replace(/#/g, ' ').replace(/\s*\/\s*/g, ' ').replace(/ — /g, ', '))
+    text = text.replace(/#/g, ' ').replace(/\s*\/\s*/g, ' ')
   }
   return hasSpokenContent(text) ? text : ''
 }
