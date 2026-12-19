@@ -167,6 +167,17 @@
       "expiresAt": "2026-12-19T11:14:51.319Z"
     },
     {
+      "task": "mousse/speed-up-botactions-test-setup",
+      "session": "animatrix-k-f42805",
+      "machine": "animatrix-k",
+      "branch": "mousse/speed-up-botactions-test-setup",
+      "paths": [
+        "tests/bots/botFixture.ts"
+      ],
+      "claimedAt": "2026-12-19T10:11:08.031Z",
+      "expiresAt": "2026-12-19T12:11:08.031Z"
+    },
+    {
       "task": "native-compaction-only",
       "session": "animatrix-k-b2be9b",
       "machine": "animatrix-k",
