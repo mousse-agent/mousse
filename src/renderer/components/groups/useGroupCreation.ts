@@ -19,6 +19,8 @@ const failure = (code?: string) =>
         ? 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
         : 'Could not create this Group. Try again.'
 
+const stillCreating = 'Your Group is still being set up. Check status again in a minute.'
+
 export function useGroupCreation(session: CreationSession, close: () => void) {
   const { port } = session
   const [step, setStep] = useState<Step>(() => (groups().pendingCreation ? 'check' : 'draft'))
@@ -190,6 +192,21 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setStep('draft')
     })
 
+  /**
+   * Creating waits for the service's own answer, not a fixed few seconds: the service bounds each step of a hosted
+   * setup (the Group client, Plus and the node), and a first hosted Group can take longer than other calls. When that
+   * answer is lost or late, what this computer saved says whether the Group exists, before anyone is told to check.
+   */
+  async function creating(request: GroupCreateRequest) {
+    try {
+      return await port['groups.create'](request)
+    } catch (error) {
+      const saved = await bounded(port['groups.status']({ operationId: request.opId })).catch(() => undefined)
+      if (saved?.state === 'created' || saved?.state === 'failed') return saved
+      throw error
+    }
+  }
+
   async function submit(
     request: GroupCreateRequest,
     active: Active,
@@ -205,11 +222,11 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     }
     let result = check
       ? await bounded(port['groups.status']({ operationId: request.opId }))
-      : await bounded(port['groups.create'](request))
+      : await creating(request)
     // A newer chat choice leaves the operation available for an explicit check.
     if (!active() || !sameSelection()) return
     if (check && result.state === 'retry') {
-      result = await bounded(port['groups.create'](request))
+      result = await creating(request)
       if (!active() || !sameSelection()) return
     }
     if (result.state === 'failed') {
@@ -218,7 +235,10 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setError(failure(result.errorCode))
       return
     }
-    if (result.state !== 'created') return
+    if (result.state !== 'created') {
+      setError(stillCreating)
+      return
+    }
     // One deadline covers the list and both details. The dialog stays live
     // for Check status, but the expired read can no longer commit navigation.
     let verifying = true

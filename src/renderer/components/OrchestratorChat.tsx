@@ -37,6 +37,8 @@ import { ThreadBrowserPreview } from './browser/ThreadBrowserView'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
+import { openSurface } from '../lib/surfaces'
+import { startSideChat, takeSideChatStart } from '../stores/sideChatsStore'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
@@ -87,6 +89,7 @@ import { BackgroundWorkRow } from './BackgroundWorkRow'
 import { hasStoppableWork } from '../../shared/backgroundWork'
 import { openAutomationRuns } from './automations/inbox/inboxStore'
 import { NativeSubagentPage } from './NativeSubagentPage'
+import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
 import { isRunningSubagent, isWorkingSubagent } from '../../shared/subagents'
 import { stopAllSubagents } from './sideCard/lineageLogic'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
@@ -1815,6 +1818,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
     },
     fork: async (threadId) => { await window.mousse.threads.fork(threadId) },
+    sideChat: async (threadId, question) => { if (await startSideChat(threadId, question)) openSurface('sideChats') },
+    sideChatsShown: !sidePanel,
     rename: async (threadId, title) => { await window.mousse.threads.rename(threadId, title) },
     // The sidebar cancels the event when it opened the thread's rename box.
     openRename: (threadId) => !window.dispatchEvent(new CustomEvent('mousse:rename-thread', { detail: { threadId }, cancelable: true })),
@@ -1831,6 +1836,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (sidePanel || !workspaceReady || !selectionRead) return
     if (pane.getState().takeWarmSend(activeThreadId)) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId, sidePanel, pane])
+  // A side chat just made here (`startSideChat`): once it can send, its box takes focus, and the question `/sidechat` was
+  // given goes as its first message, the draft it opened with.
+  useEffect(() => {
+    if (!sidePanel || !activeThreadId || !workspaceReady || !selectionRead) return
+    const start = takeSideChatStart(activeThreadId)
+    if (!start) return
+    setReplyFocusKey((count) => count + 1)
+    if (start.send) void handleSendRef.current?.()
+  }, [workspaceReady, selectionRead, activeThreadId, sidePanel])
   /**
    * Sends the composer's message. `text` sends those words in place of the draft (voice chat's spoken turn): the same
    * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
@@ -2725,6 +2739,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A thread whose transcript is still loading is not empty: it shows the plain chat (no headline, logo or glow) until it lands.
   // A subagent thread is never the new-chat empty screen either.
   const newChatAnimations = usePane((s) => s.newChatAnimations)
+  // A native subagent's page over this chat (`NativeSubagentPage`), where the side panel could not show it.
+  const nativeCovering = useNativeSubagentViewStore((state) => !sidePanel && Boolean(nativeSubagentOverChat(state.open, activeThreadId)))
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
   const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
@@ -2798,6 +2814,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   return (
     <div ref={chatRef} data-mousse="chat" className={`chat${emptyThread ? ' chat--empty' : ''}`} data-new-chat-motion={emptyThread && !newChatAnimations ? 'off' : undefined} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      {/* While a native subagent's page covers the chat, what it covers is out of reach: its selection offers no
+          actions over the page, and focus cannot land in it. */}
+      <div style={{ display: 'contents' }} inert={nativeCovering || undefined}>
       {!sidePanel && <>
         <ChatWallpaper />
         {emptyThread && newChatAnimations && <AmbientGlow since={continuesWarmEmpty ? warmEmpty.since : undefined} />}
@@ -3108,7 +3127,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       </SecretRequestActionsContext.Provider>
       {/* The agent's browser, live over the transcript while it has one open: here, or on the thread's computer. */}
       {!sidePanel && activeThreadId && !emptyThread && <ThreadBrowserPreview key={activeThreadId} threadId={activeThreadId} remote={isQualifiedId(activeThreadId)} area={chatRef} composer={inputAreaRef} />}
-      <NativeSubagentPage threadId={activeThreadId} />
+      </div>
+      {/* A side column's thread is not the one a native subagent's page belongs over. */}
+      {!sidePanel && <NativeSubagentPage threadId={activeThreadId} />}
     </div>
   )
 }
