@@ -15035,7 +15035,9 @@ export class OrchestratorService extends EventEmitter {
     if (!this.threadStore || threadId === '__unbound__') return
     if (threadId !== this.boundSession.threadId && !this.sessions.has(threadId)) return
     try {
-      const preview = latestReplyPreview(this.getMessages(threadId))
+      const session = threadId === this.boundSession.threadId ? this.boundSession : this.sessions.get(threadId)
+      if (!session) return
+      const preview = latestReplyPreview(session.messages, this.keptSecretMaskerFor?.(threadId))
       if (preview !== undefined || rewound) this.threadStore.setThreadLastReply(threadId, preview)
     } catch (error) {
       console.warn('the reply preview could not be kept', { threadId, error: error instanceof Error ? error.message : String(error) })

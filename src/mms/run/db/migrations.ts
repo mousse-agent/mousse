@@ -1004,5 +1004,12 @@ CREATE TABLE queue_messages(
 CREATE INDEX queue_messages_thread ON queue_messages(thread_id, ord);
 CREATE INDEX queue_messages_in_flight ON queue_messages(state) WHERE state IN ('dispatched','provider_owned','consumed');
 `
+  },
+  {
+    // Index for EffectOutbox.listForRun (`WHERE run_id = ? ORDER BY rowid`), avoiding full table scans on effects.
+    version: 39,
+    sql: `
+CREATE INDEX IF NOT EXISTS effects_run ON effects(run_id);
+`
   }
 ]
