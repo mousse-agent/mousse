@@ -59,7 +59,7 @@ function ThreadOpeningTitleView({ threadId }: { threadId: string }) {
  * while it is still waiting for its messages (never composer "Connecting…", and never competing with Working or
  * "Syncing…"). Null otherwise.
  */
-export function ThreadOpeningView() {
+export function ThreadOpeningView({ working = false }: { working?: boolean } = {}) {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const empty = useAppStore((s) => s.messages.length === 0)
   const failed = useAppStore((s) => (s.transcriptFailed && s.transcriptFailed.threadId === s.activeThreadId ? s.transcriptFailed : null))
@@ -71,7 +71,7 @@ export function ThreadOpeningView() {
   if (!activeThreadId || !empty) return null
   if (failed) return <ThreadOpenFailed threadId={activeThreadId} reason={failed.reason} kind={failed.kind} />
   if (node && unreachable) return <ThreadOpenFailed threadId={activeThreadId} reason={undefined} kind={unreachable} />
-  if (!pending || turnActive || catchUpPhase === 'shown' || catchUpPhase === 'leaving') return null
+  if (!pending || working || turnActive || catchUpPhase === 'shown' || catchUpPhase === 'leaving') return null
   return <ThreadOpeningLoading key={activeThreadId} threadId={activeThreadId} delayMs={cue === activeThreadId ? 0 : OPENING_CUE_MS} />
 }
 

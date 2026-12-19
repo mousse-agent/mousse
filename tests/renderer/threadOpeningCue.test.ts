@@ -294,9 +294,24 @@ describe('opening a thread that is slow to show', () => {
     await settle()
     expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
 
-    // Clear active turn: loader returns while still pending.
+    // Optimistically starting subagent (working before daemon turn phase arrives) also suppresses the loader.
     await act(async () => {
-      useAppStore.setState({ turnStates: {} })
+      useAppStore.setState({
+        turnStates: {},
+        subagentsByParent: {
+          'thread-a': [{
+            delegationId: 'del-r', childThreadId: REMOTE, parentThreadId: 'thread-a', title: 'Worker',
+            role: 'Worker', state: 'working', createdAt: now, updatedAt: now
+          }] as never
+        }
+      })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
+
+    // Clear active/starting state: loader returns while still pending.
+    await act(async () => {
+      useAppStore.setState({ turnStates: {}, subagentsByParent: {} })
     })
     await settle()
     expect(host.querySelector('[data-thread-opening="loading"]')).not.toBeNull()
