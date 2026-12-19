@@ -78,8 +78,6 @@ describe('the timed save, written in the background', () => {
   const waiters: Array<{ case: string; run: (store: MousseMainService) => void }> = [
     // The end of a turn, and every save that is waited on (`persist(true)`).
     { case: 'a save that waits', run: (s) => s.threads.mutateThreadData(threadId, (current) => ({ messages: [...current.messages, message('m2')] })) },
-    // A queue change, a journal record, a meta write: anything under the thread's lifecycle gate.
-    { case: 'a write in the thread folder', run: (s) => s.threads.saveMessageQueue(threadId, []) },
     // Archive, trash and delete move or remove the folder only after this quiescence proof.
     { case: 'trash, archive and delete', run: () => settleThreadMutationOwnership(dir) },
     // Releasing an idle thread asks whether anything is left unsaved.

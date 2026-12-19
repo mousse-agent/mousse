@@ -7,7 +7,7 @@ import { NetDatabase } from '../../../../src/mms/net/store/database'
 import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
 import { systemClock } from '../../../../src/mms/net/clock'
-import { ThreadStreamAdapter, type ThreadSourceEvent } from '../../../../src/mms/bridge/remote'
+import { ThreadStreamAdapter, type ThreadSourceEvent } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 
 // A large snapshot the source sends is stored across turns of the event loop. What must hold:
 // - timers run while it is stored (it pauses at least once);

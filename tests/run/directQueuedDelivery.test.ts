@@ -43,7 +43,7 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     if (currentText) {
       const current = inbox.append({ threadId: w.parent.id, kind: 'reconcile_notice', payload: { text: currentText } })
       inbox.markDelivered([current.inboxId], `queue:${w.item.id}`)
-      w.d.store.saveMessageQueue(w.parent.id, [{ ...w.item, inboxIds: [w.row.inboxId, current.inboxId] }])
+      w.d.engine.queue.mutate(w.parent.id, (items) => items.map((item) => (item.id === w.item.id ? { ...item, inboxIds: [w.row.inboxId, current.inboxId] } : item)))
     }
     const release = holdTurnStarts(w.d.engine, w.parent.id)
     const admitted = new Promise<string>((resolve) => {
@@ -69,7 +69,7 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     expect(w.adapter.turns.filter((turn) => turn.threadId === w.parent.id).map((turn) => turn.prompt))
       .toEqual(currentText ? ['go', expect.stringContaining(currentText)] : ['go'])
     expect(w.d.engine.getRun(runId)?.status).toBe(currentText ? 'completed' : 'cancelled')
-    expect(w.d.store.loadMessageQueue(w.parent.id)).toEqual([])
+    expect(w.d.engine.queue.list(w.parent.id)).toEqual([])
   })
 
   it('a turn that loses the lease race leaves the rows with its item, which delivers them once when it drains again', async () => {
@@ -93,7 +93,7 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
       expect(peerAcquired).toBe(true)
       expect(w.noticeTurns()).toEqual([])
       expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: `queue:${w.item.id}` })
-      expect(w.d.store.loadMessageQueue(w.parent.id)[0]).toMatchObject({ id: w.item.id, state: 'pending' })
+      expect(w.d.engine.queue.list(w.parent.id)[0]).toMatchObject({ id: w.item.id, state: 'pending' })
     } finally {
       race.mockRestore()
       if (peerAcquired) executionLease.releaseExecutionLease(directory, token)

@@ -37,9 +37,8 @@ import type {
 import type { ThreadArchiveKept } from '../../shared/archiveBlockers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
-import { normalizeQueuedMessages } from '../queue/ThreadMessageQueue'
-import { loadQueueImages, storeQueueImages, sweepQueueImages } from '../queue/queueImageFiles'
-import type { QueueJournal } from '../queue/queueJournal'
+import { sweepOrphanQueueImages } from '../queue/queueImageFiles'
+import type { ConsumedWrite, MessageQueue } from '../run/MessageQueue'
 import { holdThreadDataMutationLock, withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
 import { backgroundSaveAt, finishAllBackgroundSaves, finishBackgroundSaveAt, registerBackgroundSave, unregisterBackgroundSave } from './backgroundSaves'
 import type { ProjectManager } from './ProjectManager'
@@ -1917,21 +1916,26 @@ export class ThreadDataStore extends EventEmitter {
     throw new Error('Permanent purge is unavailable in lifecycle Phase 1')
   }
 
-  /** Coordinator post-move projection only. Keep a durable audit of cancelled inputs. */
+  /**
+   * Coordinator post-move projection only: the thread's queued messages are cancelled (their rows deleted) after a
+   * durable audit of them is written, and their image files go.
+   */
   cancelLifecycleQueue(record: TaskLifecycleRecord, operationId: string): void {
-    const queue = this.readMessageQueueFile(record.location, record.taskId)
-    if (!queue.length) return
-    const auditPath = join(record.location, 'lifecycle-cancelled-queue.json')
-    const audit = this.readJsonFile<Array<{ operationId: string; cancelledAt: string; queue: QueuedMessage[] }>>(auditPath, [])
-    if (!Array.isArray(audit)) throw new Error('Corrupt lifecycle queue cancellation audit')
-    if (!audit.some((entry) => entry.operationId === operationId)) {
-      // The audit names the cancelled messages' images; their data goes with the queue's image files.
-      const named = queue.map((item) => item.images?.length ? { ...item, images: item.images.map(({ name, mimeType }) => ({ name, mimeType })) } : item)
-      audit.push({ operationId, cancelledAt: new Date().toISOString(), queue: named as QueuedMessage[] })
-      this.writeJsonAtomic(auditPath, audit)
+    const queue = this.messageQueue?.list(record.taskId) ?? []
+    if (queue.length) {
+      const auditPath = join(record.location, 'lifecycle-cancelled-queue.json')
+      const audit = this.readJsonFile<Array<{ operationId: string; cancelledAt: string; queue: QueuedMessage[] }>>(auditPath, [])
+      if (!Array.isArray(audit)) throw new Error('Corrupt lifecycle queue cancellation audit')
+      if (!audit.some((entry) => entry.operationId === operationId)) {
+        // The audit names the cancelled messages' images; their data goes with the queue's image files.
+        const named = queue.map((item) => item.images?.length ? { ...item, images: item.images.map(({ name, mimeType }) => ({ name, mimeType })) } : item)
+        audit.push({ operationId, cancelledAt: new Date().toISOString(), queue: named as QueuedMessage[] })
+        this.writeJsonAtomic(auditPath, audit)
+      }
+      this.messageQueue!.deleteThread(record.taskId)
     }
-    this.writeJsonAtomic(join(record.location, 'queue.json'), [])
-    sweepQueueImages(record.location, new Set())
+    // Files the rows named, and any a crash left behind, go with them (the folder moved: no writer stages here now).
+    sweepOrphanQueueImages(record.location, this.messageQueue?.liveMessageIds(record.taskId) ?? [], Date.now(), 0)
   }
 
   /** Idempotent index projection; lifecycle location is the durable authority. */
@@ -1979,7 +1983,7 @@ export class ThreadDataStore extends EventEmitter {
   loadThreadData(id: string): ThreadData {
     const threadDir = this.getThreadDir(id)
     this.loadedDirs.set(threadDir, id)
-    return { ...this.threadDb().load(threadDir), messageQueue: this.readMessageQueueFile(threadDir, id) }
+    return { ...this.threadDb().load(threadDir), messageQueue: this.queuedMessages(id) }
   }
 
   /**
@@ -2042,7 +2046,7 @@ export class ThreadDataStore extends EventEmitter {
     this.loadedDirs.set(threadDir, id)
     return {
       ...read,
-      data: { ...stored, messageQueue: this.readMessageQueueFile(threadDir, id) },
+      data: { ...stored, messageQueue: this.queuedMessages(id) },
       work: { agents: state.agents as Agent[], tasks: state.tasks as Task[] }
     }
   }
@@ -2066,7 +2070,7 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * Atomic read-modify-write for thread data fields (messages/agents/tasks/llm/mousse).
-   * Never writes messageQueue — queue remains exclusively via saveMessageQueue/mutateDurableQueue.
+   * Never writes messageQueue — the queue lives in the run database (`MessageQueue`).
    * Concurrent partial updaters must use this so transcript and agent/task writes cannot clobber.
    */
   mutateThreadData(
@@ -2076,7 +2080,7 @@ export class ThreadDataStore extends EventEmitter {
     const threadDir = this.getThreadDir(id)
     return withThreadDataMutationLock(threadDir, () => {
       const stored = this.threadDb().loadLazy(threadDir)
-      const queue = this.readMessageQueueFile(threadDir, id)
+      const queue = this.queuedMessages(id)
       const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
       const patch = mutator(current)
       const change: ThreadDataChange = {}
@@ -2169,7 +2173,7 @@ export class ThreadDataStore extends EventEmitter {
         withThreadLifecyclePath(threadDir, 'write', () => {
           release = holdThreadDataMutationLock(threadDir)
           const stored = this.threadDb().loadLazy(threadDir, { checked: true })
-          const queue = this.readMessageQueueFile(threadDir, id)
+          const queue = this.queuedMessages(id)
           const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
           const patch = mutator(current)
           const change: ThreadDataChange = {}
@@ -2230,46 +2234,36 @@ export class ThreadDataStore extends EventEmitter {
     finishAllBackgroundSaves()
   }
 
-  private queueJournal: QueueJournal | undefined
+  private messageQueue: MessageQueue | undefined
 
   /**
-   * The journal of agent commands on queues, set once by the thread owner when the run engine is attached. Every
-   * durable queue change finishes the thread's unfinished commands first; a store without one behaves as before.
+   * The run database's queue (`MessageQueue`), set by the thread owner once the run engine is attached. Without one
+   * (a store opened outside the daemon) threads read as having no queued messages.
    */
-  setQueueJournal(journal: QueueJournal | undefined): void {
-    this.queueJournal = journal
+  setMessageQueue(queue: MessageQueue | undefined): void {
+    this.messageQueue = queue
   }
 
-  getQueueJournal(): QueueJournal | undefined {
-    return this.queueJournal
-  }
-
-  /** Load durable per-thread message queue (queue.json; empty for legacy threads). */
-  loadMessageQueue(id: string): QueuedMessage[] {
-    const threadDir = this.getThreadDir(id)
-    return this.readMessageQueueFile(threadDir, id)
-  }
-
-  private readMessageQueueFile(threadDir: string, threadId: string): QueuedMessage[] {
-    const raw = this.readJsonFile<unknown>(join(threadDir, 'queue.json'), [])
-    if (!Array.isArray(raw)) {
-      throw new ThreadDataCorruptionError(join(threadDir, 'queue.json'), new Error('queue must be an array'))
-    }
-    // Images are kept in files beside queue.json (`queueImageFiles.ts`).
-    return loadQueueImages(threadDir, normalizeQueuedMessages(raw, threadId))
+  /** The thread's queued messages, from the run database. */
+  private queuedMessages(id: string): QueuedMessage[] {
+    return this.messageQueue?.list(id) ?? []
   }
 
   /**
-   * Atomically persist the message queue for a thread (queue.json). Its images go to files beside it, each written
-   * once, so a change to the queue writes only the small queue.json; files no message names are removed after.
+   * Writes a consumed queued message's transcript rows unless its transcript row (`write.msgId`) is
+   * there already: the second half of `MessageQueue.markConsumed`, finished after a crash. Returns whether it wrote.
+   * Throws when the thread's data cannot be read or written (the consumed row then stays, and nothing is repeated).
    */
-  saveMessageQueue(id: string, queue: QueuedMessage[]): void {
+  appendConsumed(id: string, write: ConsumedWrite): boolean {
     const threadDir = this.getThreadDir(id)
-    this.ensureThreadDir(threadDir)
-    const normalized = normalizeQueuedMessages(queue, id)
-    const stored = storeQueueImages(threadDir, normalized)
-    this.writeJsonAtomic(join(threadDir, 'queue.json'), stored.items)
-    sweepQueueImages(threadDir, stored.files)
+    return withThreadDataMutationLock(threadDir, () => {
+      const result = this.threadDb().client.callSync('appendConsumed', threadDir, { msgId: write.msgId, transcript: write.transcript })
+      if (result.written) {
+        this.threadDb().forget(threadDir)
+        this.noteIndexChange(id, threadDir)
+      }
+      return result.written
+    })
   }
 
   /**
@@ -2277,7 +2271,6 @@ export class ThreadDataStore extends EventEmitter {
    * Prefer {@link mutateThreadData} for partial updates (messages/agents/tasks/llm/mousse).
    * Callers must pass a complete ThreadData snapshot built under this lock or from live
    * registries at write time — never loadThreadData() outside the lock then save here.
-   * Never writes queue.json.
    */
   saveThreadData(
     id: string,
@@ -2293,7 +2286,6 @@ export class ThreadDataStore extends EventEmitter {
   /**
    * Write thread data files without acquiring the mutation lock.
    * Caller must hold withThreadDataMutationLock (or be the sole writer).
-   * Never writes queue.json.
    */
   private saveThreadDataUnlocked(
     id: string,
@@ -2402,7 +2394,7 @@ export class ThreadDataStore extends EventEmitter {
   loadThreadWorkState(id: string): { agents: Agent[]; tasks: Task[]; sessions: number; queued: number } {
     const threadDir = this.getThreadDir(id)
     const state = this.threadDb().readState(threadDir)
-    return { agents: state.agents as Agent[], tasks: state.tasks as Task[], sessions: state.sessions, queued: this.readMessageQueueFile(threadDir, id).length }
+    return { agents: state.agents as Agent[], tasks: state.tasks as Task[], sessions: state.sessions, queued: this.queuedMessages(id).length }
   }
 
   /** A thread's agents and tasks without reading its transcript or message queue (for synchronous runtime hydration). */
