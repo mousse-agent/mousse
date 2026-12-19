@@ -37,8 +37,11 @@ export interface EffectWorkerOptions {
    * A person's new message may use one more (`INTERACTIVE_TURN_SQL`) and is always claimed first. Default 4.
    */
   maxTurns?: number
-  /** A turn whose thread waits on a person (a question or approval) does not count toward `maxTurns`. */
-  waitsOnPerson?: (threadId: string) => boolean
+  /**
+   * A turn whose thread waits on a person (a question or approval) does not count toward `maxTurns`. `subscribe` is
+   * called with a wake for when a thread starts waiting (the claimer may then start a turn); it returns its removal.
+   */
+  personWaits?: { waiting: (threadId: string) => boolean; subscribe: (onChange: () => void) => () => void }
   /**
    * While turns are held at the limit, one more starts after this long, so turns that wait on each other (a parent on
    * its subagent) or run for hours never hold the rest back for good. Default 30 s.
@@ -108,7 +111,8 @@ export class EffectWorker {
   private readonly now: () => string
   private readonly pollMs: number
   private readonly maxTurns: number
-  private readonly waitsOnPerson?: (threadId: string) => boolean
+  private readonly personWaits?: EffectWorkerOptions['personWaits']
+  private unsubscribePersonWaits: (() => void) | null = null
   private readonly overflowEveryMs: number
   /** When the worker started: a turn enqueued before it is a resumed one, never a person's new message. */
   private startedAt = ''
@@ -140,7 +144,7 @@ export class EffectWorker {
     this.now = options.now ?? (() => new Date().toISOString())
     this.pollMs = options.pollMs ?? DEFAULT_POLL_MS
     this.maxTurns = Math.max(1, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS))
-    this.waitsOnPerson = options.waitsOnPerson
+    this.personWaits = options.personWaits
     this.overflowEveryMs = Math.max(1, options.overflowEveryMs ?? DEFAULT_OVERFLOW_EVERY_MS)
   }
 
@@ -154,6 +158,7 @@ export class EffectWorker {
     this.stopController = controller
     this.startedAt = this.now()
     this.unsubscribe = this.outbox.subscribe(() => this.notify())
+    this.unsubscribePersonWaits = this.personWaits?.subscribe(() => this.notify()) ?? null
     const lanes = Object.keys(this.fibres) as Array<keyof EffectWorkerFibres>
     this.loops = [
       this.turnLoop(controller.signal),
@@ -173,6 +178,8 @@ export class EffectWorker {
     this.stopController = null
     this.unsubscribe?.()
     this.unsubscribe = null
+    this.unsubscribePersonWaits?.()
+    this.unsubscribePersonWaits = null
     this.stopping = this.drain().finally(() => { this.stopping = undefined })
     controller.abort(new WorkerStoppedError())
     this.notify()
@@ -212,7 +219,7 @@ export class EffectWorker {
     for (const threadId of this.turnThreads.values()) {
       let parked = false
       try {
-        parked = this.waitsOnPerson?.(threadId) ?? false
+        parked = this.personWaits?.waiting(threadId) ?? false
       } catch {
         parked = false
       }

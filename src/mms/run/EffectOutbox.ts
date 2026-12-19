@@ -577,12 +577,13 @@ export class EffectOutbox {
 }
 
 /**
- * A `turn.start` for a person's new message (SQL over the claim's row `c`, `:since` bound): enqueued since the worker
- * started (a turn re-enqueued or left over from before a restart is not new) and not a turn Mousse or an agent started
+ * A `turn.start` for a person's new message (SQL over the claim's row `c`, `:since` bound): its run was requested since
+ * the worker started (a send recovered at boot gets a new effect for its old run, so it is not new) and not a turn Mousse or an agent started
  * on its own: no payload `kind` (a bot, wake, continuation or integration turn), no sending agent, no schedule, an
  * interactive origin and none of the sources of a delegated, scheduled, resumed or definition turn.
  */
-export const INTERACTIVE_TURN_SQL = `(c.kind = 'turn.start' AND c.created_at >= :since AND json_valid(c.payload)
+export const INTERACTIVE_TURN_SQL = `(c.kind = 'turn.start'
+  AND EXISTS (SELECT 1 FROM runs r WHERE r.run_id = c.run_id AND r.requested_at >= :since) AND json_valid(c.payload)
   AND json_extract(c.payload, '$.kind') IS NULL AND json_extract(c.payload, '$.agent') IS NULL
   AND json_extract(c.payload, '$.schedule') IS NULL
   AND COALESCE(json_extract(c.payload, '$.origin'), 'interactive') = 'interactive'

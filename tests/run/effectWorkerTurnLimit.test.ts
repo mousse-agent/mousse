@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
@@ -71,7 +72,12 @@ describe('EffectWorker turn limit', () => {
       releases.delete(threadId)
       done()
     }
-    return { outbox, worker, started, release, running: () => running, peak: () => peak }
+    /** A person's message: a run requested now and its turn. */
+    const send = (threadId: string, requestedAt?: string) => {
+      const run = store.createRun({ threadId, source: 'gui', ...(requestedAt ? { requestedAt } : {}) })
+      return outbox.enqueue({ threadId, runId: run.runId, kind: 'turn.start', payload: { threadId, runId: run.runId, source: 'gui' } })
+    }
+    return { outbox, worker, started, release, send, running: () => running, peak: () => peak }
   }
 
   const resumed = (outbox: EffectOutbox, count: number) => {
@@ -96,15 +102,15 @@ describe('EffectWorker turn limit', () => {
   })
 
   it("a person's new message jumps the queue and starts at once, in the one turn kept for it", async () => {
-    const { outbox, worker, started, release, peak } = setup({ maxTurns: 4 })
+    const { outbox, worker, started, release, send, peak } = setup({ maxTurns: 4 })
     resumed(outbox, 18)
     worker.start()
     await waitFor(() => started.length === 4, 'the first four')
-    outbox.enqueue({ threadId: 'person', kind: 'turn.start', payload: { threadId: 'person', source: 'gui' } })
+    send('person')
     await waitFor(() => started.includes('person'), "the person's turn")
     expect(started).toHaveLength(5)
     // A second one waits for a free turn, then goes ahead of the resumed ones.
-    outbox.enqueue({ threadId: 'person-2', kind: 'turn.start', payload: { threadId: 'person-2', source: 'gui' } })
+    send('person-2')
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(started).not.toContain('person-2')
     release('boot-0')
@@ -125,17 +131,44 @@ describe('EffectWorker turn limit', () => {
     expect(started).toEqual(['boot-0'])
   })
 
+  it("a person's message from before the restart, re-enqueued at boot, is not a new one", async () => {
+    const { outbox, worker, started, send } = setup({ maxTurns: 1 })
+    resumed(outbox, 1)
+    // Recovery enqueues the stored send again, after the worker started, for its run from before the restart.
+    worker.start()
+    await waitFor(() => started.length === 1, 'the first')
+    send('recovered', new Date(Date.now() - 60_000).toISOString())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(started).toEqual(['boot-0'])
+    send('new')
+    await waitFor(() => started.includes('new'), 'the new message')
+    expect(started).not.toContain('recovered')
+  })
+
   it('a turn whose thread waits on a person does not hold a turn', async () => {
     const waiting = new Set<string>()
-    const { outbox, worker, started } = setup({ maxTurns: 2, waitsOnPerson: (threadId) => waiting.has(threadId) })
+    const questions = new EventEmitter()
+    const { outbox, worker, started } = setup({
+      maxTurns: 2,
+      personWaits: {
+        waiting: (threadId) => waiting.has(threadId),
+        subscribe: (onChange) => {
+          questions.on('pending', onChange)
+          return () => questions.off('pending', onChange)
+        }
+      }
+    })
     resumed(outbox, 4)
     worker.start()
     await waitFor(() => started.length === 2, 'the first two')
+    // A question is asked in boot-0's thread: the worker hears of it and starts a third turn.
     waiting.add('boot-0')
-    worker.notify()
+    questions.emit('pending', { threadId: 'boot-0' })
     await waitFor(() => started.length === 3, 'a third beside the one waiting on a person')
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(started).toHaveLength(3)
+    await worker.stop()
+    expect(questions.listenerCount('pending')).toBe(0)
   })
 
   it('held at the limit, one more turn starts after a while, so turns that wait on each other never stall', async () => {
