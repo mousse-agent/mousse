@@ -277,6 +277,20 @@
       "expiresAt": "2026-12-19T07:19:22.201Z"
     },
     {
+      "task": "remote-handed-files-side-panel",
+      "session": "animatrix-k-1631e2",
+      "machine": "animatrix-k",
+      "branch": "remote-handed-files-side-panel",
+      "paths": [
+        "src/renderer/components/handedFiles",
+        "src/renderer/components/FilesPanel.tsx",
+        "src/renderer/stores/filesStore.ts",
+        "src/renderer/utils/chatLinks.ts"
+      ],
+      "claimedAt": "2026-12-19T11:46:15.194Z",
+      "expiresAt": "2026-12-19T13:46:15.194Z"
+    },
+    {
       "task": "remove-provider-compatibility",
       "session": "animatrix-k-167a12",
       "machine": "animatrix-k",
