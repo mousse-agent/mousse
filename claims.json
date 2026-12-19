@@ -62,19 +62,6 @@
       "expiresAt": "2026-12-18T22:04:37.535Z"
     },
     {
-      "task": "consolidate-redundant-paths",
-      "session": "animatrix-k-a3257d",
-      "machine": "animatrix-k",
-      "branch": "consolidate-redundant-paths",
-      "paths": [
-        "src",
-        "tests",
-        "scripts"
-      ],
-      "claimedAt": "2026-12-18T18:32:52.913Z",
-      "expiresAt": "2026-12-19T07:18:09.639Z"
-    },
-    {
       "task": "faster-bot-continuations",
       "session": "animatrix-k-a8facf",
       "machine": "animatrix-k",
