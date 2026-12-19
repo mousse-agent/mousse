@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import type { LifecycleResource, ResourceInventorySnapshot, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { ProfileManager } from '../profiles/ProfileManager'
 import { createInstallationPaths } from '../profiles/paths'
-import { collectingReads, createInventoryStorePass, finalReads, inventorySteps, OWNER_SCAN_LIMIT, OwnershipFacts, readOwnershipFacts, type InventoryStorePass, type OwnershipNeed, type OwnershipReads } from './ResourceInventory'
+import { collectingReads, createInventoryStorePass, finalReads, inventorySteps, OWNER_SCAN_LIMIT, OwnershipFacts, readOwnershipFacts, type InventoryStorePass, type OwnershipNeed, type OwnershipReads, type OwnershipStep } from './ResourceInventory'
 import { assertLifecyclePath, LifecyclePassScope, LifecycleReadLog, noteLifecycleRead, ResourceLifecycleStore, withLifecyclePassScope } from './ResourceLifecycleStore'
 import { canonicalPathAsync, comparablePath, pathsOverlap, registeredWorktreesAsync } from './canonicalPath'
 import { repositoryKeyOf } from '../git/RepositoryIdentity'
@@ -219,8 +219,10 @@ export async function getExternalResourceClaims(current: ResourceLifecycleStore,
  * long enough that the app takes the service for stuck and replaces it, ending every running turn. A caller that must
  * act on the answer before anything else runs (`getExternalResourceClaimsFromFacts`) still runs them in one go
  * (`runSteps`). Each step is one thread of a tree inventoried, one entry of its journal, or one folder of the ownership scan.
+ * A step may name a thread database whose records it reads next (`LifecycleRecordsAhead`): the yielding pass reads them
+ * on the read worker first, so it never waits on the write worker; the pass run in one go reads them in the step.
  */
-type Steps<T> = Generator<void, T, void>
+type Steps<T> = Generator<OwnershipStep, T, void>
 
 /** How long a yielding pass works before it lets the event loop run. */
 export const OWNERSHIP_PASS_SLICE_MS = 20
@@ -242,6 +244,12 @@ async function runYielding<T>(steps: Steps<T>, scope = new LifecyclePassScope(),
   for (;;) {
     const step = withLifecyclePassScope(scope, () => steps.next())
     if (step.done) return step.value
+    if (step.value) {
+      await step.value.read()
+      checkpoint?.()
+      since = performance.now()
+      continue
+    }
     if (performance.now() - since < OWNERSHIP_PASS_SLICE_MS) continue
     await new Promise<void>((resume) => setImmediate(resume))
     checkpoint?.()
