@@ -362,7 +362,7 @@ function cleanRawText(input: string): string {
     // A dash between two whole numbers is a range (`2—3`, `665–884`, `5 - 9`), read as "to" later.
     // Any other em dash, en dash or spaced hyphen (`0.5 - 1.5`, `10:30 - 11:00`) is a spoken break,
     // kept as one spaced em dash.
-    .replace(/(?<![\d.:,\-–/])(\d+)\s*(?:[—–]|\s-\s)\s*(?=\d+(?![\d.:\-–/]|,\d))/g, '$1–')
+    .replace(/(?<![\d.:,\-–/])(\d+)\s*(?:[—–]|\s-\s)\s*(?=\d+(?![\d\-–/]|[.,:]\d))/g, '$1–')
     .replace(/\s*—\s*|(?<!\d)\s*–\s*|\s*–\s*(?!\d)|\s+-\s+/g, ' — ')
     // Quotes: one straight double quote, which every voice's vocabulary has; apostrophes stay inside
     // words, and wrapping single quotes go.
