@@ -112,6 +112,7 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['Keep it short - really short.', 'Keep it short — really short.'],
       ['It is on step 1—do this first.', 'It is on step one — do this first.'],
       ['It takes 2—3 minutes.', 'It takes two to three minutes.'],
+      ['Pages 2—3, then 7.', 'Pages two to three, then seven.'],
       ['Use 5 - 9 workers.', 'Use five to nine workers.'],
       ['Wait 0.5 - 1.5 seconds.', 'Wait zero point five — one point five seconds.'],
       ['From 10:30 - 11:00.', "From ten thirty — eleven o'clock."],
