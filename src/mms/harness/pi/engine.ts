@@ -285,11 +285,9 @@ export interface PiRpcEngineOptions {
   testEnv?: Readonly<Record<`MOUSSE_PI_TEST_${string}`, string>>
   /**
    * A line for the thread's user (`history_injected`): a turn started a new Pi session with the
-   * thread's history handed over, seeded into the session or as a prompt preamble.
+   * thread's history handed over as a prompt preamble.
    */
   notice?: (threadId: string, notice: { code: 'history_injected'; message: string }) => void
-  /** Test seam: runs after a seeded session file was written, before Pi loads it (tests corrupt it). */
-  onSeed?: (file: string) => void
 }
 
 interface SavedThread {
@@ -307,17 +305,8 @@ interface SavedThread {
   pendingFork?: true
 }
 
-/** A session Mousse wrote from a thread's transcript, and the roles Pi must report back for it. */
-interface PiSeed {
-  sessionId: string
-  file: string
-  roles: string[]
-}
-
 /** How many turns' leaves a thread keeps for forks. */
 const FORKABLE_TURNS = 200
-/** Messages Pi's `convertToLlm` passes to the model as they are: the only ones a seeded session holds. */
-const SEED_ROLES = new Set(['user', 'assistant', 'toolResult'])
 
 /** The file of a Pi session in `dir` (Pi names them `<timestamp>_<sessionId>.jsonl`). */
 function sessionFileOf(dir: string, sessionId: string): string | undefined {
@@ -1851,7 +1840,7 @@ export class PiRpcEngine implements ProviderAdapter {
       let started: { thread: PiThreadProcess; resumed: boolean }
       try {
         if (input.signal.aborted || starting.cancelled) throw new Error('aborted')
-        started = resume || !history ? await this.processFor(input, cwd, resume, starting) : await this.handOver(input, cwd, starting)
+        started = await this.processFor(input, cwd, resume, starting)
       } catch (error) {
         if (input.signal.aborted || starting.cancelled) return this.abortedResult(input, ref, startedAt)
         throw error
@@ -2243,101 +2232,6 @@ export class PiRpcEngine implements ProviderAdapter {
 
   private get sessionsDir(): string {
     return join(this.options.stateDir, 'sessions')
-  }
-
-  /**
-   * A new session for a thread with history and no session to resume (a thread from the pi loop,
-   * whose refs name none, or one whose session was forgotten): seeded from the thread's transcript
-   * and checked with `get_messages`. Anything wrong, and the history goes in the prompt instead
-   * (`resumed: false`).
-   */
-  private async handOver(input: TurnInput, cwd: string, starting: StartingTurn): Promise<{ thread: PiThreadProcess; resumed: boolean }> {
-    let seed: PiSeed | undefined
-    try {
-      seed = this.seedSession(input, cwd)
-    } catch (error) {
-      console.warn('[harness] could not seed a Pi session', { instanceId: this.options.instanceId, error: error instanceof Error ? error.message : String(error) })
-    }
-    if (seed) {
-      try {
-        const started = await this.processFor(input, cwd, seed.sessionId, starting)
-        if (await this.seedLoaded(started.thread, seed)) return started
-        await within(this.kill(started.thread), CLEANUP_DEADLINE_MS)
-      } catch (error) {
-        if (input.signal.aborted || starting.cancelled) throw error
-      }
-      console.warn('[harness] Pi did not load the seeded session; the history goes in the prompt', { instanceId: this.options.instanceId })
-      try {
-        rmSync(seed.file, { force: true })
-      } catch {
-        // A stray seed is never resumed: no thread maps to it.
-      }
-    }
-    const started = await this.processFor(input, cwd, undefined, starting)
-    return { thread: started.thread, resumed: false }
-  }
-
-  /**
-   * Writes a v3 Pi session holding the thread's transcript before the admitted message: the
-   * messages Pi's `convertToLlm` passes as they are (user, assistant, tool results), chained in
-   * order, and the compaction memory as a compaction entry that keeps all of them. Undefined when
-   * there is nothing to seed.
-   */
-  private seedSession(input: TurnInput, cwd: string): PiSeed | undefined {
-    const prior = input.messages.at(-1)?.role === 'user' ? input.messages.slice(0, -1) : input.messages
-    const messages = prior.filter((message) => SEED_ROLES.has(message.role))
-    const summary = input.contextSummary?.trim()
-    if (!messages.length && !summary) return undefined
-    const sessionId = randomUUID()
-    const timestamp = new Date().toISOString()
-    const ids = new Set<string>()
-    const entryId = (): string => {
-      let id = randomUUID().slice(0, 8)
-      while (ids.has(id)) id = randomUUID().slice(0, 8)
-      ids.add(id)
-      return id
-    }
-    // The model and thinking level, as Pi records them in every session it creates: a session
-    // without a thinking entry gets one appended when Pi next opens it (a fork would write it into
-    // this, the source session).
-    const { modelId, thinking } = this.thinkingFor(input.model)
-    const modelEntry = entryId()
-    const thinkingEntry = entryId()
-    const lines: Array<Record<string, unknown>> = [
-      { type: 'session', version: 3, id: sessionId, timestamp, cwd: resolvePath(cwd) },
-      { type: 'model_change', id: modelEntry, parentId: null, timestamp, provider: this.options.provider, modelId },
-      { type: 'thinking_level_change', id: thinkingEntry, parentId: modelEntry, timestamp, thinkingLevel: thinking }
-    ]
-    const roles: string[] = []
-    let parentId: string | null = thinkingEntry
-    let firstKeptEntryId: string | undefined
-    for (const message of messages) {
-      const id = entryId()
-      firstKeptEntryId ??= id
-      lines.push({ type: 'message', id, parentId, timestamp, message })
-      roles.push(message.role)
-      parentId = id
-    }
-    if (summary) {
-      lines.push({ type: 'compaction', id: entryId(), parentId, timestamp, summary, tokensBefore: 0, ...(firstKeptEntryId ? { firstKeptEntryId } : {}) })
-      roles.unshift('compactionSummary')
-    }
-    mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 })
-    const file = join(this.sessionsDir, `${timestamp.replace(/[:.]/g, '-')}_${sessionId}.jsonl`)
-    atomicWriteFileSync(file, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`, { mode: 0o600 })
-    this.options.onSeed?.(file)
-    return { sessionId, file, roles }
-  }
-
-  /** Pi runs the seeded session and holds exactly the seeded messages. */
-  private async seedLoaded(thread: PiThreadProcess, seed: PiSeed): Promise<boolean> {
-    if (thread.sessionId !== seed.sessionId) return false
-    try {
-      const { messages } = await this.send<{ messages: Array<{ role?: unknown }> }>(thread, { type: 'get_messages' })
-      return messages.length === seed.roles.length && messages.every((message, index) => message?.role === seed.roles[index])
-    } catch {
-      return false
-    }
   }
 
   /** The thread is told its history was handed to a new session (`history_injected`). */

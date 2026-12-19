@@ -56,8 +56,6 @@ export interface ProviderCapabilities {
   events: 'rich' | 'sparse'
   /** `featureGates.restoreMode` (Phase 6): weak containment restores the worktree's files only. */
   containment: 'strong' | 'weak'
-  /** `featureGates.handoffDelivery` (Phase 6). */
-  historyInjection: 'native' | 'prompt'
   /** `featureGates.mcpAttachable` (Phase 5). */
   mcp: boolean
   /**
@@ -148,8 +146,7 @@ export interface TurnInput {
   appletInstructions?: string
   /**
    * Prior turns serialised for prompt injection (`nativeAgentHistory`, ending before the admitted
-   * user message). Read by adapters whose `historyInjection` is `prompt`; a compaction during the
-   * turn hands back a fresh copy (`RecoveredContext.nativeHistory`).
+   * user message).
    */
   nativeHistory?: string
   /**
@@ -444,14 +441,6 @@ export interface ToolHost {
   secretMasker?: () => ((text: string) => string) | undefined
 }
 
-/** One compaction of the thread's transcript: the compacted context to (re)send. */
-export interface RecoveredContext {
-  messages: Message[]
-  contextSummary?: string
-  /** `TurnInput.nativeHistory` recomputed from the compacted transcript. */
-  nativeHistory: string
-}
-
 /**
  * What a turn needs from the orchestrator besides its input: the tool host and the transcript
  * operations that stay with the transcript's owner. Provider clients are adapter dependencies
@@ -528,18 +517,6 @@ export interface AdapterHost {
    */
   prepareImages?: (images: readonly ChatImageAttachment[]) => Promise<ChatImageAttachment[]>
   context: {
-    /**
-     * Compacts the thread's transcript after a context-overflow failure. Returns the compacted
-     * active transcript to retry with, or null when it cannot (compaction disabled or a no-op, or
-     * the turn already had side effects the host knows about).
-     */
-    recoverOverflow(): RecoveredContext | null
-    /**
-     * Pre-turn compaction for a runtime that measures its own context: compacts when the last
-     * measured usage of `provider:model` (or the transcript estimate) crosses the configured
-     * threshold. Returns the compacted context, or null when nothing changed.
-     */
-    prepareNativeContext(provider: string, model: string): RecoveredContext | null
     /**
      * Appends the turn's reply (with the metrics reported through `TurnSink.providerMetrics`) to
      * the canonical transcript, once, persists it and returns the serialised history the runtime

@@ -189,8 +189,6 @@ function host(mcp: { url: string; token: string } | null = null): AdapterHost {
     tools: {},
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: mcp ? mousseOrchestrationInstructions() : '', turnPreamble: '', userMcp: 'native' },
     context: {
-      recoverOverflow: () => null,
-      prepareNativeContext: () => null,
       nativeHistoryAfterTurn: (reply) => `history+${reply}`
     }
   }
@@ -226,7 +224,6 @@ describe('CodexAdapter', () => {
       fork: 'portable',
       events: 'rich',
       containment: 'weak',
-      historyInjection: 'prompt',
       mcp: true,
       childPolicy: 'enforced'
     })
@@ -1339,16 +1336,16 @@ describe('CodexAdapter', () => {
       } as unknown as CodexProviderService
       const sink = recordingSink()
       const kept = vi.fn()
-      const context = { ...host().context, prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted' }), nativeHistoryNow: () => 'H1 + request' }
+      const context = { ...host().context, nativeHistoryNow: () => 'H1 + request' }
       const failed = await new CodexAdapter(() => client, { managed: true }).startTurn(input({ nativeHistory: 'H1' }), { ...sink, sessionKept: kept }, control(), { ...host(), context }).catch((caught: unknown) => caught)
       expect(failed).toMatchObject({ code: 'provider_api_error', message: '400 · Bad Request' })
       expect(kept).toHaveBeenCalledTimes(1)
       // A failed turn is not fingerprinted by itself: the thread's next ordinary turn starts fresh, as before.
-      expect(order).toEqual(['chat:compacted'])
+      expect(order).toEqual(['chat:H1'])
 
       order.length = 0
       await new CodexAdapter(() => client, { managed: true }).startTurn(input({ nativeHistory: 'H1 + request', continuesFailedRequest: true, prompt: 'continue' }), recordingSink(), control(), { ...host(), context }).catch(() => undefined)
-      // The continuation resumes at the history it carries, never a compacted one.
+      // The continuation resumes at the history it carries.
       expect(order).toEqual(['commit:H1 + request', 'chat:H1 + request'])
     })
 
@@ -2269,34 +2266,6 @@ describe('CodexAdapter', () => {
     replay.assertDone()
     const reports = sink.calls.filter(([name]) => name === 'usage').map(([, usage]) => usage)
     expect(reports).toEqual([{ input: 400, output: 30, cacheRead: 800, cacheWrite: 0, requests: 1 }])
-  })
-
-  it('an attempt retried after a context overflow reports what it used, and the retry its own', async () => {
-    const used = (input: number) => ({ input, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: input + 5, reasoning: 0, requests: 1 })
-    let attempts = 0
-    const client = {
-      configured: () => true,
-      commitConversation: () => {},
-      chat: async (chatInput: { onUnreturnedUsage?: (usage: ReturnType<typeof used>) => void }) => {
-        attempts += 1
-        if (attempts === 1) {
-          // The service reports a failed attempt's usage just before it throws.
-          chatInput.onUnreturnedUsage?.(used(900))
-          throw new Error('maximum context length exceeded')
-        }
-        return { text: 'ok', codexThreadId: 'codex-thread', turnId: 'turn-2', model: 'gpt-x', usage: used(300) }
-      }
-    } as unknown as CodexProviderService
-    const base = host()
-    const recovering: AdapterHost = { ...base, context: { ...base.context, recoverOverflow: () => ({ messages: [], nativeHistory: 'compacted' }) } }
-    const sink = recordingSink()
-    await new CodexAdapter(() => client).startTurn(input(), sink, control(), recovering)
-    expect(attempts).toBe(2)
-    const reports = sink.calls.filter(([name]) => name === 'usage').map(([, usage]) => usage)
-    expect(reports).toEqual([
-      { input: 900, output: 5, cacheRead: 0, cacheWrite: 0, requests: 1 },
-      { input: 300, output: 5, cacheRead: 0, cacheWrite: 0, requests: 1 }
-    ])
   })
 })
 

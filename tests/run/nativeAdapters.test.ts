@@ -70,8 +70,6 @@ function host(context: Partial<AdapterHost['context']> = {}): AdapterHost & { co
     tools: {},
     bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: 'SESSION', turnPreamble: 'PREAMBLE', userMcp: 'native' },
     context: {
-      recoverOverflow: () => null,
-      prepareNativeContext: () => null,
       nativeHistoryAfterTurn: (text) => {
         committed.push(text)
         return `history+${text}`
@@ -108,31 +106,6 @@ describe('ClaudeSubscriptionAdapter', () => {
     expect(returned).toEqual(['too late'])
   })
 
-  it('retries a context overflow once with the recovered history, only before progress', async () => {
-    let calls = 0
-    const quiet = claudeClient(async (chat) => {
-      calls += 1
-      if (calls === 1) throw new Error('maximum context exceeded')
-      expect(chat.history).toBe('recovered history')
-      return 'ok'
-    })
-    const recoverOverflow = vi.fn(() => ({ messages: [], nativeHistory: 'recovered history' }))
-    await new ClaudeSubscriptionAdapter(() => quiet).startTurn(input(), recordingSink(), control(), host({ recoverOverflow }))
-    expect(quiet.chat).toHaveBeenCalledTimes(2)
-    expect(recoverOverflow).toHaveBeenCalledOnce()
-
-    const streamed = claudeClient(async (chat) => {
-      chat.onText('partial')
-      throw new Error('maximum context exceeded')
-    })
-    const untouched = vi.fn(() => ({ messages: [], nativeHistory: '' }))
-    await expect(
-      new ClaudeSubscriptionAdapter(() => streamed).startTurn(input(), recordingSink(), control(), host({ recoverOverflow: untouched }))
-    ).rejects.toThrow('maximum context exceeded')
-    expect(streamed.chat).toHaveBeenCalledOnce()
-    expect(untouched).not.toHaveBeenCalled()
-  })
-
   describe('a stopped turn (issue #142)', () => {
     const stopped = () => {
       const stop = new AbortController()
@@ -164,14 +137,13 @@ describe('ClaudeSubscriptionAdapter', () => {
         const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.history); throw new Error('boom') }), commitInterrupted: vi.fn(), commitFailed: vi.fn(() => holds) }
         const kept = vi.fn()
         await expect(
-          new ClaudeSubscriptionAdapter(() => client).startTurn(input({ nativeHistory: 'H1' }), { ...recordingSink(), sessionKept: kept }, control(), host({ nativeHistoryNow: () => 'H1 + request', prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted' }) }))
+          new ClaudeSubscriptionAdapter(() => client).startTurn(input({ nativeHistory: 'H1' }), { ...recordingSink(), sessionKept: kept }, control(), host({ nativeHistoryNow: () => 'H1 + request' }))
         ).rejects.toThrow('boom')
         expect(kept).toHaveBeenCalledTimes(holds ? 1 : 0)
       }
       const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.history); return 'done' }), commitFailed: vi.fn(() => false) }
-      await new ClaudeSubscriptionAdapter(() => client).startTurn(input({ nativeHistory: 'H1 + request', continuesFailedRequest: true }), recordingSink(), control(), host({ prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted' }) }))
-      // An ordinary turn may compact first; a continuation goes on at the boundary the live process holds.
-      expect(seen).toEqual(['compacted', 'compacted', 'H1 + request'])
+      await new ClaudeSubscriptionAdapter(() => client).startTurn(input({ nativeHistory: 'H1 + request', continuesFailedRequest: true }), recordingSink(), control(), host())
+      expect(seen).toEqual(['H1', 'H1', 'H1 + request'])
     })
 
     it('cannot fingerprint without the host\'s history or the service\'s support, and still rethrows the stop', async () => {

@@ -434,7 +434,6 @@ export const PROTOCOL_METHODS = [
   'runs.effects',
   'runs.credentials',
   'runs.transfers',
-  'runs.handoffs',
   'runs.resumeNow',
   'runs.cancelPause',
   'threads.goal',

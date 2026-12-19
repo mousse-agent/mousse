@@ -82,8 +82,7 @@ class VendorAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const text = await this.script(input, host, this)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    const native = this.capabilities.historyInjection === 'native'
-    if (!native) host.context.nativeHistoryAfterTurn(text)
+    host.context.nativeHistoryAfterTurn(text)
     return {
       text,
       aborted: false,
@@ -91,7 +90,7 @@ class VendorAdapter implements ProviderAdapter {
       totalResponseTimeMs: 1,
       usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
       contextSignature: 'scripted',
-      nativeMessages: native ? [...input.messages, { role: 'assistant', content: [{ type: 'text', text }], timestamp: Date.now() } as never] : [],
+      nativeMessages: [],
       providerRef
     }
   }

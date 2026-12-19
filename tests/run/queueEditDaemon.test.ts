@@ -65,8 +65,7 @@ class VendorAdapter implements ProviderAdapter {
     const text = await this.script(input, host, this)
     const aborted = this.abortedRuns.has(input.runId)
     if (!aborted) sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    const native = this.capabilities.historyInjection === 'native'
-    if (!native && !aborted) host.context.nativeHistoryAfterTurn(text)
+    if (!aborted) host.context.nativeHistoryAfterTurn(text)
     return {
       text: aborted ? '' : text,
       aborted,
@@ -74,7 +73,7 @@ class VendorAdapter implements ProviderAdapter {
       totalResponseTimeMs: 1,
       usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
       contextSignature: 'scripted',
-      nativeMessages: native ? [...input.messages, { role: 'assistant', content: [{ type: 'text', text }], timestamp: Date.now() } as never] : [],
+      nativeMessages: [],
       providerRef
     }
   }

@@ -44,7 +44,6 @@ import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../s
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
 import type { UserAction } from '../git/gitPolicy'
 import {
-  contextCompactionPoint,
   normalizeAgentAccessSettings,
   normalizeBranchNamingSettings,
   normalizeExperimentalSettings,
@@ -169,7 +168,7 @@ import type { ContinuationInfo, NamingOrigin, OneShotTask, ProviderTaskEnd } fro
 import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, taskEndSummary, type AgentActivityItem } from '../../shared/agentActivity'
 import type { AgentWorkflowProgress } from '../../shared/agentWorkflow'
 import { AgentWorkflowRuns, orphanedWorkflowProgress } from '../run/agentWorkflowRuns'
-import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type RecoveredContext, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
+import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
 import { piDriver } from '../harness/drivers/pi'
 import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
 import type { BotThreads, OwnerReplyState } from '../../shared/bots/personal/authority'
@@ -201,11 +200,9 @@ import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import { isRunningSubagent, isWorkingSubagent, type BackgroundTaskNoticeItem, type SubagentNoticeItem, type SubagentSummary } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
 import type { DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/RunEngine'
-import type { HandoffItem } from '../run/handoff/budget'
-import { committedTransfers, TurnHandoffs, type PlannedHandoff } from './turnHandoffs'
+import { sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
 import { nestedUnderSubagentOrBackground, stoppedReplyText, TranscriptAssembler, unshownReplyText } from '../run/transcript/TranscriptAssembler'
-import { forkStrategy, handoffDelivery, isSubagentRefusal, mcpAttachable, subagentTargetRefusal, type ChildPreflight, type SubagentRefusal } from '../run/policy/featureGates'
-import { isContextOverflowError, retryContextOverflowOnce } from '../run/transcript/retryContextOverflow'
+import { forkStrategy, isSubagentRefusal, mcpAttachable, subagentTargetRefusal, type ChildPreflight, type SubagentRefusal } from '../run/policy/featureGates'
 import {
   TERMINAL_RUN_STATUSES,
   isChildQuestionRow,
@@ -459,10 +456,8 @@ import {
   clearNativeContext,
   compactMessagesAtSafeBoundary,
   commitNativeMessages,
-  compactNativeContext,
   createNativeContext,
   appendNativeMessage,
-  estimateActiveContextTokens,
   getActiveMessages,
   getCompactionSummary,
   hasConversationHistory,
@@ -684,9 +679,6 @@ function normalizeContextUsageRequest(
     mode: normalizeChatMode(request.mode)
   }
 }
-
-// Owned by the provider adapters (SPEC §13.4); re-exported for existing callers.
-export { isContextOverflowError, retryContextOverflowOnce }
 
 /** The readable copies of a thread's secrets, as turns start (`SecretVault.allowCopies` and `holdCopies`). */
 export interface SecretCopyControl {
@@ -2339,8 +2331,6 @@ export class OrchestratorService extends EventEmitter {
           secretMasker: () => this.secretMaskerFor?.(threadId)
         },
         context: {
-          recoverOverflow: () => null,
-          prepareNativeContext: () => null,
           nativeHistoryAfterTurn: () => preamble,
           nativeHistoryNow: () => preamble
         }
@@ -3859,7 +3849,6 @@ export class OrchestratorService extends EventEmitter {
     this.questionRouterOff = null
     this.settleNotices?.stop()
     this.settleNotices = undefined
-    this.runEngine.handoffs.setTranscriptSource(null)
     this.unbindApprovals()
     this.remoteSubagents?.close()
     this.remoteSubagents = undefined
@@ -3965,7 +3954,6 @@ export class OrchestratorService extends EventEmitter {
     // The cards of chains held before a restart, and the watches of held messages Continue sent before it.
     for (const root of engine.chains.heldRoots()) this.showChainHold(root)
     for (const hold of engine.chains.pendingWatchHolds()) this.makeHoldWatches(hold.holdId)
-    engine.handoffs.setTranscriptSource((threadId) => this.handoffTranscript(threadId))
     engine.setDelegationHost({
       createThread: (creation) =>
         creation.kind === 'delegation' ? this.createChildThread(creation.request) : this.createForkThread(creation),
@@ -10280,38 +10268,30 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The thread's visible conversation as handoff items (SPEC §16.1), oldest first. Each item carries
-   * the ordinal of the run it belongs to (from the message's `turnId`); messages before the first
-   * known run have none. Markers, notes and hidden inputs are not conversation, nor is a message no model
-   * ever had (`notSent`).
+   * Messages of `threadId` belonging to runs in `(afterOrdinal, throughOrdinal]`, stopping at the
+   * latest `/clear` marker so cleared history is never transferred.
    */
-  private handoffTranscript(threadId: string): HandoffItem[] {
+  private threadMessagesInOrdinalRange(
+    threadId: string,
+    range: { afterOrdinal?: number; throughOrdinal?: number }
+  ): ChatMessage[] {
     const engine = this.runEngine
-    const items: HandoffItem[] = []
+    const kept: ChatMessage[] = []
     let ordinal: number | null = null
     for (const message of this.getMessagesForPersistence(threadId)) {
       if (message.turnId) {
         const run = engine.getRun(message.turnId)
         if (run && run.threadId === threadId) ordinal = run.ordinal
       }
-      // `/clear` started the context again: what came before is not handed over either.
       if (message.kind === 'context_cleared' && !message.hidden) {
-        items.length = 0
+        kept.length = 0
         continue
       }
-      // A message a restart cut off before its turn started, after the thread had moved on: no model ever had it.
-      if (message.hidden || message.kind || message.notSent || (message.role !== 'user' && message.role !== 'assistant')) continue
-      // A published applet goes over as one line, not its source: the handoff's budget is for the conversation.
-      const text = modelFacingReplyText(message).trim()
-      if (!text) continue
-      items.push({
-        runOrdinal: ordinal,
-        role: message.role,
-        text,
-        ...(message.images?.length ? { attachments: { images: message.images.length } } : {})
-      })
+      if (range.afterOrdinal !== undefined && (ordinal === null || ordinal <= range.afterOrdinal)) continue
+      if (range.throughOrdinal !== undefined && ordinal !== null && ordinal > range.throughOrdinal) continue
+      kept.push(message)
     }
-    return items
+    return kept
   }
 
   /** The provider reference of the latest run before `runId` on the thread, when one was recorded. */
@@ -10328,43 +10308,94 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * SPEC §16.1-§16.2: the handoffs this turn delivers. A pending fork transfer (the fork's first
-   * message) resolves natively when the adapter can branch the source session, otherwise as a
-   * `full_summary` of the source up to the fork point; otherwise a provider change since the
-   * previous turn plans a switch handoff. A pending merge-back adds the fork's delta. Planning
-   * failures are logged and the turn runs with its raw history.
+   * Prepares fork, merge-back, and provider-switch transfers for a turn.
+   * Claims eligible transfers via `RunEngine.claimPendingTransfers` (only `submit` turns claim;
+   * autonomous `join` wakes never claim or consume pending transfers). Uses `sliceRecentExchanges`
+   * directly on `ChatMessage[]` with a bounded character budget.
    */
-  private async planTurnHandoffs(input: {
+  private async prepareTurnTransfers(input: {
     session: ThreadSession
     runId: string | undefined
+    attemptId: string
+    mode: 'submit' | 'continue' | 'join'
     resolved: ResolvedTurnSelection
     previousModel: { provider: string; model: string } | undefined
-    content: string
-    images: ChatImageAttachment[] | undefined
-    mode: ChatMode
-    modelOverride: ThreadSession['modelOverride']
-    /**
-     * Set when planning failed and the turn keeps its raw history, and when a native fork branch was
-     * made for this turn (its runtime resumes it, planned or not).
-     */
+    priorMessages: readonly ChatMessage[]
     planning?: { failed: boolean; nativeFork?: boolean }
-  }): Promise<TurnHandoffs | null> {
+  }): Promise<{
+    promptPrefix: string
+    replaceHistory: boolean
+    historyHandedOver: boolean
+    claimedTransferIds: string[]
+    transferMeta: Map<string, Record<string, unknown>>
+    markers: Array<{
+      kind: 'fork' | 'merge_back' | 'switch'
+      transfer?: TransferRecord
+      fromRef: ProviderRef | null
+      strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
+      selectedItems: number
+      omittedItems: number
+    }>
+  } | null> {
     const engine = this.runEngine
     const runId = input.runId
     if (!runId) return null
     const threadId = input.session.threadId
     const to: ProviderRef = { instanceId: input.resolved.instanceId, provider: input.resolved.llmProvider, model: input.resolved.model }
     const caps = input.resolved.caps
-    const current = { text: input.content, ...(input.images?.length ? { attachments: { images: input.images.length } } : {}) }
-    const planned: PlannedHandoff[] = []
+    const capacity = this.nativeContext.nativeProviderModel
+    const modelWindow = capacity?.selectedModel === to.model ? capacity?.contextWindow : undefined
+    const budgetChars = modelWindow && Number.isFinite(modelWindow) && modelWindow > 0
+      ? Math.max(8_000, Math.min(Math.floor(modelWindow * 0.4), 60_000) * 4)
+      : 96_000
+    const unwrapConversation = (block: string): string =>
+      block.replace(/^<recent_conversation>\n/, '').replace(/\n<\/recent_conversation>$/, '')
+
+    const markers: Array<{
+      kind: 'fork' | 'merge_back' | 'switch'
+      transfer?: TransferRecord
+      fromRef: ProviderRef | null
+      strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
+      selectedItems: number
+      omittedItems: number
+    }> = []
+    const transferMeta = new Map<string, Record<string, unknown>>()
+    let claimedTransferIds: string[] = []
+    let replaceHistory = false
+    let historyHandedOver = false
+    let promptPrefix = ''
+
     try {
-      const capacity = this.nativeContext.nativeProviderModel
-      const modelWindow = capacity?.selectedModel === to.model ? capacity?.contextWindow : undefined
-      // A transfer whose history an earlier (aborted) turn already committed is consumed, not resent.
-      const inTranscript = committedTransfers(this.nativeContext.messages)
-      const pendingTransfer = (transfer: TransferRecord | undefined | null): TransferRecord | null =>
-        transfer && !this.consumeCommittedTransfer(transfer, inTranscript, runId) ? transfer : null
-      const fork = pendingTransfer(engine.transfers.listPending(threadId, 'fork')[0])
+      const claimed = engine.claimPendingTransfers({ threadId, attemptId: input.attemptId, mode: input.mode })
+      claimedTransferIds = claimed.map((transfer) => transfer.transferId)
+      const fork = claimed.find((transfer) => transfer.type === 'fork')
+      const merges = claimed.filter((transfer) => transfer.type === 'merge_back')
+
+      const mergeBlocks: SliceTransferBlock[] = []
+      const mergeBudget = merges.length > 0 ? Math.max(4_000, Math.floor(budgetChars / Math.max(1, merges.length + (fork ? 1 : 0)))) : budgetChars
+      for (const merge of merges) {
+        const fromOrdinal = Number(merge.payload.fromOrdinal ?? 1)
+        const toOrdinal = Number(merge.payload.toOrdinal ?? merge.sourceRunOrdinal)
+        const forkMessages = this.threadMessagesInOrdinalRange(merge.sourceThreadId, {
+          afterOrdinal: fromOrdinal - 1,
+          throughOrdinal: toOrdinal
+        })
+        const sliced = sliceRecentExchanges({ messages: forkMessages, budgetChars: mergeBudget })
+        const body = unwrapConversation(sliced.promptBlock)
+        if (body) {
+          const covered = fromOrdinal === toOrdinal ? `run ${fromOrdinal}` : `runs ${fromOrdinal}-${toOrdinal}`
+          mergeBlocks.push({ label: `merge-back (${covered})`, body })
+        }
+        markers.push({
+          kind: 'merge_back',
+          transfer: merge,
+          fromRef: null,
+          strategy: 'fork_delta_summary',
+          selectedItems: sliced.includedEntryIds.length,
+          omittedItems: sliced.omittedCount
+        })
+      }
+
       if (fork) {
         const sourceRun = engine.getRun(String(fork.payload.sourceRunId ?? ''))
         const sourceRef = sourceRun?.activeAttemptId ? engine.store.getAttempt(sourceRun.activeAttemptId)?.providerRef ?? null : null
@@ -10378,71 +10409,83 @@ export class OrchestratorService extends EventEmitter {
             branched = await this.harness.forkSession(sourceRef, fork.sourceRunOrdinal, { threadId })
             if (branched?.sessionId && input.planning) input.planning.nativeFork = true
           } catch (error) {
-            console.warn('native fork failed; using a portable handoff', { runId, error: error instanceof Error ? error.message : String(error) })
+            console.warn('native fork failed; using a portable transfer', { runId, error: error instanceof Error ? error.message : String(error) })
           }
         }
-        planned.push(branched?.sessionId
-          ? { kind: 'fork', transfer: fork, forkStrategy: 'native', plan: engine.handoffs.plan({ threadId, targetRunId: runId, from: branched, to: { ...to, sessionId: branched.sessionId }, caps, sourceThreadId: fork.sourceThreadId }) }
-          : {
-              kind: 'fork',
-              transfer: fork,
-              forkStrategy: 'portable',
-              plan: engine.handoffs.plan({
-                threadId, targetRunId: runId, from: sourceRef, to, caps, current, modelWindow,
-                sourceThreadId: fork.sourceThreadId, strategy: 'full_summary', throughOrdinal: fork.sourceRunOrdinal
-              })
-            })
+        if (branched?.sessionId) {
+          transferMeta.set(fork.transferId, { forkStrategy: 'native' })
+          markers.push({
+            kind: 'fork',
+            transfer: fork,
+            fromRef: branched,
+            strategy: 'native_resume',
+            selectedItems: 0,
+            omittedItems: 0
+          })
+          if (mergeBlocks.length > 0) {
+            promptPrefix = sliceRecentExchanges({ messages: [], budgetChars, transfers: mergeBlocks }).promptBlock
+          }
+        } else {
+          transferMeta.set(fork.transferId, { forkStrategy: 'portable' })
+          const sourceMessages = this.threadMessagesInOrdinalRange(fork.sourceThreadId, { throughOrdinal: fork.sourceRunOrdinal })
+          const forkSlice = sliceRecentExchanges({ messages: sourceMessages, budgetChars })
+          const forkBody = unwrapConversation(forkSlice.promptBlock)
+          const transferBlocks: SliceTransferBlock[] = [
+            ...(forkBody ? [{ label: `fork (runs 1-${fork.sourceRunOrdinal})`, body: forkBody }] : []),
+            ...mergeBlocks
+          ]
+          promptPrefix = transferBlocks.length > 0
+            ? sliceRecentExchanges({ messages: [], budgetChars, transfers: transferBlocks }).promptBlock
+            : ''
+          replaceHistory = true
+          historyHandedOver = true
+          markers.push({
+            kind: 'fork',
+            transfer: fork,
+            fromRef: sourceRef,
+            strategy: 'full_summary',
+            selectedItems: forkSlice.includedEntryIds.length,
+            omittedItems: forkSlice.omittedCount
+          })
+        }
       } else if (input.previousModel) {
         const from: ProviderRef = this.previousProviderRef(threadId, runId) ?? input.previousModel
-        if (from.instanceId ? from.instanceId !== to.instanceId : from.provider !== to.provider)
-          planned.push({ kind: 'switch', plan: engine.handoffs.plan({ threadId, targetRunId: runId, from, to, caps, current, modelWindow }) })
-      }
-      const merge = pendingTransfer(engine.pendingMergeBack(threadId))
-      if (merge) {
-        planned.push({
-          kind: 'merge_back',
-          transfer: merge,
-          plan: engine.handoffs.plan({
-            threadId, targetRunId: runId, from: null, to, caps, current, modelWindow,
-            sourceThreadId: merge.sourceThreadId,
-            strategy: 'fork_delta_summary',
-            afterOrdinal: Number(merge.payload.fromOrdinal ?? 1) - 1,
-            throughOrdinal: Number(merge.payload.toOrdinal ?? merge.sourceRunOrdinal),
-            nativeTokens: 0
+        if (from.instanceId ? from.instanceId !== to.instanceId : from.provider !== to.provider) {
+          const sliced = sliceRecentExchanges({
+            messages: input.priorMessages,
+            budgetChars,
+            transfers: mergeBlocks
           })
-        })
+          promptPrefix = sliced.promptBlock
+          replaceHistory = true
+          historyHandedOver = true
+          markers.push({
+            kind: 'switch',
+            fromRef: from,
+            strategy: 'full_summary',
+            selectedItems: sliced.includedEntryIds.length,
+            omittedItems: sliced.omittedCount
+          })
+        } else if (mergeBlocks.length > 0) {
+          promptPrefix = sliceRecentExchanges({ messages: [], budgetChars, transfers: mergeBlocks }).promptBlock
+        }
+      } else if (mergeBlocks.length > 0) {
+        promptPrefix = sliceRecentExchanges({ messages: [], budgetChars, transfers: mergeBlocks }).promptBlock
       }
     } catch (error) {
+      if (claimedTransferIds.length > 0) {
+        try { engine.transfers.releaseClaimsForAttempt(input.attemptId) } catch { /* boot recovery releases stale claims */ }
+      }
       if (input.planning) input.planning.failed = true
-      console.warn('run engine handoff planning failed; the turn keeps its raw history', {
+      console.warn('turn transfer preparation failed; the turn keeps its raw history', {
         runId,
         error: error instanceof Error ? error.message : String(error)
       })
+      return null
     }
-    return planned.length ? new TurnHandoffs(engine, planned, false) : null
-  }
 
-  /**
-   * Idempotent transfer delivery (SPEC §16.2): when the canonical transcript already holds a pending
-   * transfer's marked history (a turn committed it, then the consume write was lost), the transfer
-   * is consumed now instead of injected twice. True when it was.
-   */
-  private consumeCommittedTransfer(transfer: TransferRecord, inTranscript: ReadonlyMap<string, { handoffId: string }>, runId: string): boolean {
-    const marker = inTranscript.get(transfer.transferId)
-    if (!marker) return false
-    const engine = this.runEngine
-    try {
-      const handoff = engine.handoffs.get(marker.handoffId)
-      engine.transfers.setStatus({
-        transferId: transfer.transferId,
-        from: 'pending',
-        to: 'consumed',
-        payloadPatch: { handoffId: marker.handoffId, consumedBy: handoff?.targetRunId ?? runId, repairedBy: runId }
-      })
-    } catch (error) {
-      console.warn('run engine transfer repair failed', { transferId: transfer.transferId, error: error instanceof Error ? error.message : String(error) })
-    }
-    return true
+    if (!markers.length && !claimedTransferIds.length && !promptPrefix) return null
+    return { promptPrefix, replaceHistory, historyHandedOver, claimedTransferIds, transferMeta, markers }
   }
 
   /**
@@ -10610,25 +10653,28 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The transcript markers of this turn's handoffs (SPEC §16.1: "context rebuilt (N of M items)"):
-   * the provider-switch marker gains the handoff artifact; a fork's first message and a merge-back
-   * each get their own marker.
+   * The transcript markers of this turn's transfers (provider switch, fork, merge-back).
    */
-  private recordHandoffMarkers(
+  private recordTransferMarkers(
     session: ThreadSession,
-    handoffs: TurnHandoffs,
+    markers: ReadonlyArray<{
+      kind: 'fork' | 'merge_back' | 'switch'
+      transfer?: TransferRecord
+      fromRef: ProviderRef | null
+      strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
+      selectedItems: number
+      omittedItems: number
+    }>,
     switchMarker: ChatMessage | undefined,
     turnId: string,
     selection: { llmProvider: string; model: string }
   ): void {
     const to = { provider: selection.llmProvider, model: selection.model }
-    for (const entry of handoffs.planned) {
-      const { plan } = entry
+    for (const entry of markers) {
       const artifact = {
-        handoffId: plan.handoffId,
-        strategy: plan.strategy,
-        selectedItems: plan.record.selectedItems,
-        omittedItems: plan.record.omittedItems
+        strategy: entry.strategy,
+        selectedItems: entry.selectedItems,
+        omittedItems: entry.omittedItems
       }
       if (entry.kind === 'switch') {
         if (!switchMarker?.contextHandoff) continue
@@ -10636,9 +10682,8 @@ export class OrchestratorService extends EventEmitter {
         this.emitMessageUpdated(switchMarker)
         continue
       }
-      const from = plan.record.fromRef
-      // The transfer names the thread the history came from; the plan's own source is the target for a native fork.
-      const sourceThreadId = entry.transfer?.sourceThreadId ?? plan.sourceThreadId
+      const from = entry.fromRef
+      const sourceThreadId = entry.transfer?.sourceThreadId ?? session.threadId
       const sourceName = this.threadStore?.getThread(sourceThreadId)?.name ?? sourceThreadId
       const contextHandoff = {
         from: { provider: from?.provider ?? to.provider, model: from?.model ?? to.model },
@@ -10648,7 +10693,7 @@ export class OrchestratorService extends EventEmitter {
       }
       // A fork made its marker when it was created, between the conversation it carries and its own.
       const made = entry.kind === 'fork'
-        ? session.messages.find((message) => message.kind === 'context_handoff' && !message.inherited && message.contextHandoff?.transfer === 'fork' && !message.contextHandoff.handoffId)
+        ? session.messages.find((message) => message.kind === 'context_handoff' && !message.inherited && message.contextHandoff?.transfer === 'fork' && !message.contextHandoff.strategy)
         : undefined
       if (made) {
         made.content = `Forked from ${sourceName}`
@@ -12597,10 +12642,8 @@ export class OrchestratorService extends EventEmitter {
     const previousInstance = backgroundBinding?.instanceId ?? previous.instanceId
     const switched = previousInstance !== target.instanceId
     const modelChanged = switched || (backgroundBinding?.model ?? previous.model) !== target.model
-    // SPEC §16.1: one provider switch at a time. A pending handoff belongs to the turn that is delivering it, which
-    // is still running: the switch waits for that turn like any other (below), and the turn after it plans its own
-    // handoff to the newest choice, so a second switch replaces the first.
-    const turnLive = switched && (busy || Boolean(engine.handoffs.pendingForThread(threadId)))
+    // A switch waits for a running turn like any other, and the next turn starts on the newest choice.
+    const turnLive = switched && busy
     // The running turn finishes on the provider it started on; ending that provider's process or credentials now would
     // fail its stream and its tool calls. The switch applies to the next turn and the old provider is cleaned up when
     // this one settles (`endSwitchedProvider`). A second switch keeps the instance the turn is really on.
@@ -15340,8 +15383,6 @@ export class OrchestratorService extends EventEmitter {
       return {
         ...usage, limit, modelLimit: limit, percent: limit > 0 ? usage.percent : 0, processedTokens: latestResponse?.responseMetadata?.tokensUsed,
         canCompact,
-        // A runtime that compacts its own session near the window gets only the on/off; the other
-        // runtimes reporting context go through `prepareNativeContext` and the Compact context size.
         ...(compactsNearWindow ? { compactedByRuntime: true } : {}),
         ...(cached ? {
           promptCache: {
@@ -18219,8 +18260,9 @@ export class OrchestratorService extends EventEmitter {
         this.persist(true)
       }
     }
-    // SPEC §16.1-§16.2: context handed over this turn (provider switch, fork, merge-back).
-    let handoffs: TurnHandoffs | null = null
+    // Context transfers prepared for this turn (provider switch, fork, merge-back).
+    let preparedTransfers: Awaited<ReturnType<OrchestratorService['prepareTurnTransfers']>> = null
+    const activeAttemptId = this.runEngine.getRun(engineRunId)?.activeAttemptId ?? turnId
     const onCompaction = (phase: 'start' | 'complete' | 'unchanged'): void => {
       if (phase === 'start') {
         compactionNote = { id: uuidv4(), role: 'assistant', kind: 'context_compaction',
@@ -18235,26 +18277,6 @@ export class OrchestratorService extends EventEmitter {
       }
       this.persist(true)
     }
-    /** Finishes a compaction opened with `onCompaction('start')`; true when the transcript changed. */
-    const compactTranscript = (): boolean => {
-      const compacted = compactNativeContext(this.nativeContext)
-      if (compacted === this.nativeContext) {
-        onCompaction('unchanged')
-        return false
-      }
-      this.nativeContext = compacted
-      // The turn's input no longer matches the history: it is never sent again as it was.
-      providerCompacted = true
-      this.clearLastTurnUsage()
-      this.persist(true)
-      onCompaction('complete')
-      return true
-    }
-    const compactedContext = (): RecoveredContext => ({
-      messages: getActiveMessages(this.nativeContext),
-      contextSummary: getCompactionSummary(this.nativeContext),
-      nativeHistory: nativeAgentHistory(this.nativeContext, turnNativeStartIndex)
-    })
     // Prompt-injected runtimes keep their own transcript; their reply and reported metrics reach
     // the canonical transcript once, through `commitPromptTurn`.
     let promptMetrics: ProviderMetrics | undefined
@@ -18314,15 +18336,15 @@ export class OrchestratorService extends EventEmitter {
         // Read-only with no folder to hold it in: refuse rather than run with every tool.
         throw new AppError({ code: 'read_only_needs_folder', message: 'This read-only subagent has no folder to be held read-only in, so it cannot run.', errorInfo: { category: 'unavailable', retryable: false } })
       }
-      // SPEC §16.1-§16.2: planned before the binding is made (that can take a while), so the switch marker shows its
-      // strategy as soon as the turn starts. A turn that fails from here settles the handoff as failed.
+      // Prepare fork, merge-back, and provider-switch transfers before binding.
       const modelOverride = opts?.modelOverride ?? session.modelOverride
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
-      handoffs = await this.planTurnHandoffs({
-        session, runId: engineRunId, resolved: instance, previousModel,
-        content: userContent, images, mode, modelOverride, planning
+      const transferMode = opts?.source === 'provider-continuation' ? 'join' : 'submit'
+      preparedTransfers = await this.prepareTurnTransfers({
+        session, runId: engineRunId, attemptId: activeAttemptId, mode: transferMode,
+        resolved: instance, previousModel, priorMessages: session.messages.slice(0, turnPresentationStart), planning
       })
-      if (handoffs) this.recordHandoffMarkers(session, handoffs, switchMarker, turnId, selectedModel)
+      if (preparedTransfers?.markers.length) this.recordTransferMarkers(session, preparedTransfers.markers, switchMarker, turnId, selectedModel)
       turnTimingMark(session.threadId, 'handoffs')
       // A bot's subagent is checked again now that its runtime is set up: a grant narrowed or a work ended meanwhile
       // fails it before it binds, and it binds to the policy compiled now, never the one captured before.
@@ -18384,14 +18406,14 @@ export class OrchestratorService extends EventEmitter {
         child: this.childTurnPolicy(session),
         ...(opts?.source === 'provider-continuation' ? { continuation: true, continuationId: opts.continuationId } : {}),
         ...(opts?.agent ? { fromAgent: true as const } : {}),
-        prompt: (editNote ? `${editNote}\n\n` : '') + (handoffs ? handoffs.prompt(prompted) : prompted),
-        messages: handoffs ? handoffs.messages(activeMessages) : activeMessages,
-        // A switch handoff stands in for the transcript, including its compaction memory.
-        contextSummary: handoffs?.replaceHistory ? undefined : getCompactionSummary(this.nativeContext),
+        prompt: (editNote ? `${editNote}\n\n` : '') + (preparedTransfers?.promptPrefix ? `${preparedTransfers.promptPrefix}\n\n${prompted}` : prompted),
+        messages: preparedTransfers?.replaceHistory ? activeMessages.slice(-1) : activeMessages,
+        // A switch or portable fork transfer stands in for the transcript, including its compaction memory.
+        contextSummary: preparedTransfers?.replaceHistory ? undefined : getCompactionSummary(this.nativeContext),
         images,
         appletInstructions: this.appletStore ? this.appletCatalogue() : undefined,
-        nativeHistory: handoffs?.replaceHistory ? '' : nativeAgentHistory(this.nativeContext, turnNativeStartIndex),
-        ...(handoffs?.historyHandedOver ? { historyHandedOver: true } : {}),
+        nativeHistory: preparedTransfers?.replaceHistory ? '' : nativeAgentHistory(this.nativeContext, turnNativeStartIndex),
+        ...(preparedTransfers?.historyHandedOver ? { historyHandedOver: true } : {}),
         // A branch forked for this very turn holds the parent's history: it stays trusted even when
         // planning failed after it was made.
         ...(planning.failed && !planning.nativeFork ? { handoffUnplanned: true } : {}),
@@ -18581,13 +18603,11 @@ export class OrchestratorService extends EventEmitter {
           // appends or compacts native history. Estimate until the final provider
           // response supplies a new authoritative prompt measurement.
           this.clearLastTurnUsage()
-          this.commitActiveNativeMessages(handoffs && !checkpoint ? handoffs.canonical(nativeMessages) : nativeMessages, checkpoint)
+          this.commitActiveNativeMessages(nativeMessages, checkpoint)
           if (session.drainedExternalSteerIds.size > 0) {
             this.recordAcceptedSteers(session, [...session.drainedExternalSteerIds])
           }
           this.persist(true)
-          // The fork or merge-back history this turn was handed is canonical now (SPEC §16.2).
-          handoffs?.committed()
           this.acknowledgeDrainedSteers(session)
           acceptTakenDrains()
           if (session.executionLease) {
@@ -18921,24 +18941,6 @@ export class OrchestratorService extends EventEmitter {
         },
         // The runtime asks these from inside its turn and needs their answers: never dropped.
         context: this.inTurn<AdapterHost['context']>(session, turn, turnId, 'context', {
-          recoverOverflow: () => {
-            if (conversationToolsUsed || providerProgress) return null
-            onCompaction('start')
-            return compactTranscript() ? compactedContext() : null
-          },
-          prepareNativeContext: (provider, model) => {
-            const capacity = this.nativeContext.nativeProviderModel
-            const knownLimit = capacity?.selectedModel === model ? capacity.contextWindow : undefined
-            const previous = session.lastMeasuredContextSignature === `${provider}:${model}`
-              ? (session.lastMeasuredInput ?? 0) + (session.lastMeasuredCacheRead ?? 0) + (session.lastMeasuredCacheWrite ?? 0)
-              : 0
-            const activeTokens = Math.max(previous, estimateActiveContextTokens(getActiveMessages(this.nativeContext), getCompactionSummary(this.nativeContext)))
-            const compactsAt = knownLimit ? contextCompactionPoint(knownLimit) : undefined
-            if (compactsAt === undefined || !Number.isFinite(compactsAt) || !Number.isFinite(activeTokens) || activeTokens < compactsAt) return null
-            onCompaction('start')
-            const recovered = compactTranscript() ? compactedContext() : null
-            return recovered && handoffs?.replaceHistory ? { ...recovered, nativeHistory: '' } : recovered
-          },
           nativeHistoryAfterTurn: (text) => {
             commitPromptTurn(text)
             return nativeAgentHistory(this.nativeContext)
@@ -19027,7 +19029,18 @@ export class OrchestratorService extends EventEmitter {
         }
         await waitOrAbort(delay, turn.abort.signal)
       }
-      handoffs?.settle(result.aborted || turn.abort.signal.aborted ? 'aborted' : 'completed')
+      if (preparedTransfers?.claimedTransferIds.length) {
+        if (!result.aborted && !turn.abort.signal.aborted) {
+          this.runEngine.transfers.acknowledgeClaimed({
+            transferIds: preparedTransfers.claimedTransferIds,
+            attemptId: activeAttemptId,
+            runId: engineRunId,
+            payloadPatchByTransferId: preparedTransfers.transferMeta
+          })
+        } else {
+          this.runEngine.transfers.releaseClaimsForAttempt(activeAttemptId)
+        }
+      }
       assistantText = result.text
       aborted = Boolean(result.aborted)
       noReply = Boolean(result.noReply)
@@ -19043,7 +19056,9 @@ export class OrchestratorService extends EventEmitter {
     } catch (err) {
       const normalized = normalizeAppError(err, 'orchestrator_turn_failed')
       const isAbort = turn.abort.signal.aborted || normalized.errorInfo.category === 'cancelled'
-      handoffs?.settle('failed', err instanceof Error ? err.message : String(err))
+      if (preparedTransfers?.claimedTransferIds.length) {
+        try { this.runEngine.transfers.releaseClaimsForAttempt(activeAttemptId) } catch { /* boot recovery releases stale claims */ }
+      }
       if (!isAbort) {
         failureDiagnostic = errorDiagnostic(normalized, 'orchestrator.chat')
         // A bot's owner sees the provider's redacted message on one capped line; the daemon log keeps the full cause.
