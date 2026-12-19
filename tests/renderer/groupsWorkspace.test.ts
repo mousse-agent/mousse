@@ -1879,13 +1879,38 @@ it.each([
   expect(document.body.textContent).toContain(expected)
 })
 
+it('finishes a pending-invite revoke even when a new invite link starts while it is in flight', async () => {
+  const issue = api.enableInvitations()
+  const gate = Promise.withResolvers<void>()
+  const invite = vi.fn(async (request: Parameters<typeof issue>[0]) => {
+    const result = await issue(request)
+    if (request.action === 'invite.revoke') await gate.promise
+    return result
+  })
+  api['groups.invite'] = invite
+  await mount()
+  await openInvitations()
+  const firstOp = invite.mock.calls[0][0].opId
+  await click('New invite link')
+  expect(document.body.textContent).toContain('Pending invites · 1')
+  await click('Revoke')
+  expect(document.body.textContent).toContain('Revoking…')
+  await click('New invite link')
+  await act(async () => {
+    gate.resolve()
+  })
+  expect(invite.mock.calls[2][0]).toMatchObject({ action: 'invite.revoke', inviteId: 'example-' + firstOp })
+  expect(document.body.textContent).not.toContain('Revoking…')
+  expect(document.body.textContent).toContain('Pending invites · 1')
+})
+
 it.each([
-  ['existing', "already a member"],
-  ['closed', 'cancelled or denied'],
-  ['hosted_not_ready', 'still getting ready'],
-  ['not_plus', 'Mousse Plus plan'],
-  ['trust_failed', 'Could not verify this server']
-])('explains join %s failures in plain words', async (code, expected) => {
+  ['existing', 'already a member', false],
+  ['closed', 'cancelled or denied', false],
+  ['hosted_not_ready', 'still getting ready', true],
+  ['not_plus', 'Mousse Plus plan', true],
+  ['trust_failed', 'Could not verify this server', true]
+])('explains join %s failures in plain words', async (code, expected, keepsPending) => {
   const join = enableJoin(api, 'join-private')
   join['groups.join'] = async () => {
     throw { code }
@@ -1898,6 +1923,7 @@ it.each([
   await type('Display name', 'Jo')
   await click('Join')
   expect(document.body.textContent).toContain(expected)
+  expect(!!useGroupsStore.getState().pendingJoin).toBe(keepsPending)
 })
 
 it('does not invite into another Group selected during agent consent', async () => {

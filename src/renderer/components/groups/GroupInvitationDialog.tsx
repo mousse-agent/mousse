@@ -85,6 +85,8 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
   const [now, setNow] = useState(Date.now)
   const [qr, setQR] = useState(false)
   const generation = useRef(0)
+  // Pending-row revocations track dialog lifetime separately so send() cannot orphan an in-flight revoke.
+  const dialogLife = useRef(0)
   const field = useRef<HTMLInputElement>(null)
   const revoking = operation?.request.action === 'invite.revoke'
   const waiting = !!operation?.retryAt && operation.retryAt > now
@@ -103,6 +105,7 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
   }
   function close() {
     generation.current++
+    dialogLife.current++
     if (groups().view === view && groups().panel === 'invite') groups().show(null)
   }
   // A dismissed attempt may still settle its retry policy, never a link.
@@ -269,8 +272,8 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
       })
     }
     update({ request, status: 'pending' })
-    const token = generation.current
-    const visible = () => token === generation.current && current()
+    const life = dialogLife.current
+    const visible = () => life === dialogLife.current && current()
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const result = await Promise.race([
@@ -326,6 +329,7 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
     })
     return () => {
       generation.current++
+      dialogLife.current++
     }
   }, [view])
   useEffect(() => {

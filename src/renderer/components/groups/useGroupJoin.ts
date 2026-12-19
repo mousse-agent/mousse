@@ -15,19 +15,23 @@ type Active = () => boolean
 const groups = useGroupsStore.getState
 const expired = 'This invitation has expired. Ask for a new link.'
 const unavailable = 'This invitation is unavailable. Ask for a new link.'
-const failure = (code?: string) => {
+const terminalFailure = (code?: string) => {
   if (code === 'expired' || code === 'invite_expired') return expired
   if (code === 'denied' || code === 'access_denied') return 'Your request to join was denied.'
   if (code === 'closed') return 'This invitation was cancelled or denied.'
   if (code === 'existing' || code === 'conflict') return "You're already a member of this Group."
+  if (code === 'revoked' || code === 'used' || code === 'invite_unavailable') return unavailable
+}
+const recoverableError = (code?: string) => {
   if (code === 'hosted_unsupported') return 'Mousse Plus Groups need a newer Mousse on this computer.'
   if (code === 'hosted_not_ready')
     return 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
   if (code === 'not_plus') return 'A Mousse Plus plan is needed to join this Group.'
+  if (code === 'rate_limited') return 'Too many requests. Wait a moment and try again.'
   if (code === 'trust_failed') return 'Could not verify this server. Check the invitation and try again.'
   if (code === 'unauthorized') return 'Sign in to Mousse Plus to join this Group.'
-  if (code === 'revoked' || code === 'used' || code === 'invite_unavailable') return unavailable
 }
+const failure = (code?: string) => terminalFailure(code) ?? recoverableError(code)
 
 function remember(pending: PendingJoin | null) {
   useGroupsStore.setState({ pendingJoin: pending && Object.freeze(pending) })
@@ -120,16 +124,16 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       const code = (error as { code?: string } | null)?.code
       const saved = groups().pendingJoin
       if (saved) {
-        if (failure(code)) {
-          finishWithError(failure(code) ?? unavailable)
+        const fatal = terminalFailure(code)
+        if (fatal) {
+          finishWithError(fatal)
           return
         }
         setError(
-          code === 'rate_limited'
-            ? 'Too many requests. Wait a moment and try again.'
-            : (saved.retryAt ?? 0) > Date.now()
+          recoverableError(code) ??
+            ((saved.retryAt ?? 0) > Date.now()
               ? 'Could not check your request yet.'
-              : 'Could not confirm your request. Check status before trying again.'
+              : 'Could not confirm your request. Check status before trying again.')
         )
       } else if (step === 'paste' || failure(code)) {
         back(failure(code) ?? 'Enter a valid Group invitation.')
