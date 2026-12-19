@@ -128,6 +128,8 @@ export class BrowserHostTransport {
   private readonly endedLeases = new Set<string>()
   /** Runs when a person explicitly closes a tab from the desktop UI. */
   private readonly personClosedListeners = new Set<(event: { threadId: string; tabId: string; runId: string | null }) => void>()
+  /** Last known live tabs from the host, for synchronous summary reads (e.g. `BotSummary.browser`). */
+  private liveTabs: BrowserHostLiveTab[] = []
   private readonly authorizeThread: BrowserHostTransportOptions['authorizeThread']
   private readonly downloadDirOf: BrowserHostTransportOptions['downloadDir']
   private readonly maxPendingRequests: number
@@ -292,6 +294,11 @@ export class BrowserHostTransport {
     }).catch(() => {})
   }
 
+  /** Last known live tabs reported by the host (synchronous read for summaries). */
+  cachedTabs(): readonly BrowserHostLiveTab[] {
+    return this.liveTabs.map((tab) => ({ ...tab }))
+  }
+
   /** Subscribes to immediate notifications when a person closes a tab in the desktop app. */
   onPersonClosedTab(listener: (event: { threadId: string; tabId: string; runId: string | null }) => void): () => void {
     this.personClosedListeners.add(listener)
@@ -392,6 +399,7 @@ export class BrowserHostTransport {
           : state.kind === 'human' || state.kind === 'paused' ? state.interrupted : null)
         : null
       control?.close()
+      this.liveTabs = this.liveTabs.filter((tab) => tab.id !== params.tabId)
       for (const listener of this.personClosedListeners) {
         try {
           listener({ threadId: params.threadId, tabId: params.tabId, runId })
@@ -454,6 +462,7 @@ export class BrowserHostTransport {
       options,
       { accept: (r) => 'tabs' in r }
     )
+    this.liveTabs = result.tabs.map((tab) => ({ ...tab }))
     return result.tabs
   }
 
@@ -475,6 +484,7 @@ export class BrowserHostTransport {
     const result = await this.dispatchRequest(this.requireActiveSession(), 'openTab', params, options, {
       accept: (r) => 'tab' in r && r.tab.threadId === threadId
     })
+    this.liveTabs = [...this.liveTabs.filter((tab) => tab.id !== result.tab.id), { ...result.tab }]
     return result.tab
   }
 
@@ -555,6 +565,7 @@ export class BrowserHostTransport {
     await this.dispatchRequest(this.requireActiveSession(), 'closeTab', { threadId, tabId }, options, {
       accept: (r) => 'closed' in r && r.closed.tabId === tabId
     })
+    this.liveTabs = this.liveTabs.filter((tab) => tab.id !== tabId)
   }
 
   /** Goes to a web address in one tab of an authorized thread, or back, forward or reloads it, on the page seen. */
@@ -847,6 +858,7 @@ export class BrowserHostTransport {
     this.leases.clear()
     // A newer host session checks its own `hostSessionId`; nothing of this one can reach it.
     this.endedLeases.clear()
+    this.liveTabs = []
     this.controls.reconcile([])
     session.connection.lifetime.removeEventListener('abort', session.onLifetimeAbort)
 

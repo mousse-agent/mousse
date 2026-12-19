@@ -1126,4 +1126,63 @@ describe('local MMS <-> Electron main browser host transport', () => {
     expect(inputCalls).toBe(0)
     nativeHost.dispose()
   })
+
+  it('fills BotSummary.browser with the bot tab title, host only, and active ask, and clears on close/disconnect', async () => {
+    const bot = mms.threads.ensureExecutionThread('bot-home-summary', 'Home', undefined, undefined, { botOwned: true })
+    const lookup = vi.spyOn(mms.personalBots!, 'liveBotOfThread').mockImplementation((id) => (id === bot.id ? 'bot-sum' : undefined))
+    const live: BrowserHostLiveTab[] = []
+    const host = new BrowserHostClient({
+      homeDir: home,
+      endpoint,
+      ownerToken,
+      profileId: defaultProfileId,
+      handler: makeHandler({
+        listTabs: () => live,
+        openTab: (params) => {
+          const tab: BrowserHostLiveTab = {
+            ...makeTab('tab-sum-1', params.threadId),
+            title: 'Monthly Statement',
+            url: params.url ?? ''
+          }
+          live.push(tab)
+          return tab
+        },
+        closeTab: (params) => {
+          const index = live.findIndex((t) => t.id === params.tabId)
+          if (index >= 0) live.splice(index, 1)
+        }
+      })
+    })
+    try {
+      await host.connect()
+      await mms.browserHost.whenReconciled()
+      expect(mms.personalBots!.browserTabSummary('bot-sum')).toBeUndefined()
+
+      await mms.browserHost.openTab(bot.id, { url: 'https://bank.example.com/statements/2026-12?token=secret' })
+      expect(mms.personalBots!.browserTabSummary('bot-sum')).toEqual({
+        title: 'Monthly Statement',
+        site: 'bank.example.com'
+      })
+
+      const control = mms.browserHost.controls.observe('tab-sum-1', 1)
+      control.claim('run-sum')
+      control.ask('run-sum', 'Approve 2FA tap')
+      expect(mms.personalBots!.browserTabSummary('bot-sum')).toEqual({
+        title: 'Monthly Statement',
+        site: 'bank.example.com',
+        asks: 'Approve 2FA tap'
+      })
+
+      await mms.browserHost.closeTab(bot.id, 'tab-sum-1')
+      expect(mms.personalBots!.browserTabSummary('bot-sum')).toBeUndefined()
+
+      await mms.browserHost.openTab(bot.id, { url: 'https://bank.example.com/home' })
+      expect(mms.personalBots!.browserTabSummary('bot-sum')?.site).toBe('bank.example.com')
+      await host.disconnect()
+      expect(mms.personalBots!.browserTabSummary('bot-sum')).toBeUndefined()
+    } finally {
+      lookup.mockRestore()
+      await host.disconnect().catch(() => {})
+    }
+  })
 })

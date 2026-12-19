@@ -433,7 +433,11 @@ export interface BotEngineHost {
    * sign-ins and site data, now or when a desktop app next connects. An erase still waiting when the bot comes back
    * stays queued: it runs before the bot's browser opens again. None throws for want of an app.
    */
-  browser?: { closeBot(botId: string): Promise<void>; forgetBot(botId: string): Promise<void> }
+  browser?: {
+    closeBot(botId: string): Promise<void>
+    forgetBot(botId: string): Promise<void>
+    tab?(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined
+  }
   /** How long stopping a bot's runs may take before a trash or delete gives up (default 15 s). */
   quiesceTimeoutMs?: number
   /** Test seam: the most activations one lane keeps waiting (default `MAX_QUEUED_ACTIVATIONS`). */
@@ -1984,6 +1988,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** `<profileHome>/bots/files/<botId>`: documents the bot makes (§5.10). */
   filesFolder(botId: string): string {
     return botFilesFolder(this.host.profileHome, botId)
+  }
+
+  /** The bot's open browser tab summary (title, host only, optional active ask) for `BotSummary.browser`. */
+  browserTabSummary(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined {
+    try {
+      return this.host.browser?.tab?.(botId)
+    } catch {
+      return undefined
+    }
   }
 
   /**

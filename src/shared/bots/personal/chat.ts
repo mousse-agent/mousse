@@ -318,7 +318,7 @@ export interface BotSummary {
 
 /**
  * A bot's open browser tab as its list entry carries it (`BotSummary.browser`): the page's title and its host alone
- * (`''` for a page with none, such as about:blank), never its address. `asks` is not sent yet.
+ * (`''` for a page with none, such as about:blank), never its address. `asks` is set while the bot asked a person to act in that tab.
  */
 export interface BotBrowserTabSummary {
   title: string

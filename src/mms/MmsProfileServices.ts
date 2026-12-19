@@ -1236,7 +1236,22 @@ export class MmsProfileServices {
       // waiting when the bot is imported back runs before its browser opens again.
       browser: {
         closeBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: false }),
-        forgetBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: true })
+        forgetBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: true }),
+        tab: (botId) => {
+          const host = this.browserHostInstance
+          if (!host) return undefined
+          const owned = host.cachedTabs().filter((tab) => this.personalBots?.liveBotOfThread(tab.threadId) === botId)
+          if (!owned.length) return undefined
+          const asked = owned.find((tab) => host.askOf(tab.id))
+          const targetId = this.agentBrowserInstance?.latestTarget(owned)
+          const chosen = asked ?? (targetId ? owned.find((tab) => tab.id === targetId) : undefined) ?? owned.at(-1)!
+          let site = ''
+          if (chosen.url) {
+            try { site = new URL(chosen.url).hostname } catch { site = '' }
+          }
+          const ask = host.askOf(chosen.id)
+          return { title: chosen.title, site, ...(ask ? { asks: ask.asks } : {}) }
+        }
       },
       // The owner's MCP servers set up for the whole profile, through Mousse (`BotMcp`).
       ...(this.orchestrator.botMcp() ? { mcp: this.orchestrator.botMcp()! } : {})

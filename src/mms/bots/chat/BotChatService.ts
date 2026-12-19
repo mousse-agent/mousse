@@ -364,7 +364,13 @@ export class BotChatService {
     const access = this.options.deviceAccess?.get(summary.id).access
     const alone = access && (access.mode === 'this_computer' || (access.mode === 'chosen' && access.nodes.length === 0))
     const key = this.engine.facePictureKey(summary.id)
-    return { ...summary, ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}), facePicture: key ? { key } : {} }
+    const browser = this.engine.browserTabSummary(summary.id)
+    return {
+      ...summary,
+      ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}),
+      facePicture: key ? { key } : {},
+      ...(browser ? { browser } : {})
+    }
   }
 
   /**
