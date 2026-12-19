@@ -124,7 +124,136 @@ export interface SubagentSummary {
    * them lists only live subagents.
    */
   removed?: true
+  /**
+   * Set on a forked subagent (issue #3456): it started with a bounded copy of its parent's conversation up to a
+   * finished turn, on the agent, model and level named here. Absent on a subagent that started blank.
+   */
+  forkedFrom?: SubagentForkOrigin
+  /** A takeaway of this subagent's that waits for its parent's next message (`subagents.attachTakeaway`). */
+  pendingTakeaway?: SubagentTakeaway
 }
+
+/**
+ * Who started a forked subagent: a person from the app (`direct`: a review that runs on its own, read-only unless
+ * asked otherwise, and never starts or holds a turn of its parent), or the parent's agent (`agent`: `thread_create`
+ * with `fork`, whose result reaches that agent as every subagent's does).
+ */
+export type SubagentForkOriginKind = 'direct' | 'agent'
+
+/** Where a forked subagent's conversation came from, as its card and side panel show it. */
+export interface SubagentForkOrigin {
+  origin: SubagentForkOriginKind
+  /** The parent thread it was forked from. */
+  sourceThreadId: string
+  /** The parent's finished run its copy of the conversation ends after. */
+  sourceRunOrdinal: number
+  /** The parent's last message the copy holds (`ChatMessage.id`); null when the copy is empty (after `/clear`). */
+  headEntryId: string | null
+  /** The passage a person picked to review, when they picked one. */
+  excerpt?: SubagentForkExcerpt
+  /** What it runs on, fixed when it started: never swapped for another account or model. */
+  instanceId: string
+  model: string
+  effort?: string
+  readOnly: boolean
+  forkedAt: string
+}
+
+export interface SubagentForkExcerpt {
+  text: string
+  /** The parent message the passage was taken from. */
+  messageId?: string
+}
+
+/** Longest excerpt a forked subagent takes, in characters. */
+export const SUBAGENT_FORK_EXCERPT_MAX_CHARS = 20_000
+
+/** Longest takeaway a subagent hands its parent, in characters. */
+export const SUBAGENT_TAKEAWAY_MAX_CHARS = 8_000
+
+/**
+ * `subagents.fork`: a person starts a forked subagent of `threadId` (the composer's "Review with…"). It runs on exactly
+ * `instanceId`/`model`/`effort`: one that cannot run now is refused, never replaced.
+ */
+export interface SubagentForkRequest {
+  threadId: string
+  /** The subagent's task ("Review the plan above"). */
+  prompt: string
+  instanceId: string
+  model: string
+  effort?: string
+  title?: string
+  /** Fork after this message of the parent (it must belong to a finished turn). Absent: after `atRunOrdinal`. */
+  headEntryId?: string
+  /** Fork after this finished run of the parent. Absent with `headEntryId` absent: after its latest finished run. */
+  atRunOrdinal?: number
+  excerpt?: SubagentForkExcerpt
+  /** Default true: a direct review reads, it does not edit. */
+  readOnly?: boolean
+  /** A retry with the same id returns the first result and starts nothing more. */
+  clientRequestId?: string
+}
+
+/** Why a forked subagent did not start. Nothing was created. */
+export type SubagentForkRefusalCode =
+  | 'unknown_instance'
+  | 'instance_unavailable'
+  | 'model_not_offered'
+  | 'effort_not_offered'
+  | 'usage_limited'
+  | 'incognito'
+  | 'no_forkable_run'
+  | 'run_not_found'
+  | 'run_not_forkable'
+  | 'entry_not_found'
+  | 'entry_not_forkable'
+  | 'read_only_needs_folder'
+  | 'title_taken'
+  | 'reserved_title'
+  | 'bot_subagent_nesting'
+
+export type SubagentForkResult =
+  | {
+      started: true
+      delegationId: string
+      childThreadId: string
+      childRunId: string
+      title: string | null
+      forkedFrom: SubagentForkOrigin
+      replayed?: true
+    }
+  | { started: false; code: SubagentForkRefusalCode; message: string }
+
+/** A subagent's takeaway for its parent: delivered once, with the parent's next message, and attributed to it. */
+export interface SubagentTakeaway {
+  transferId: string
+  childThreadId: string
+  text: string
+  createdAt: string
+}
+
+/** `subagents.attachTakeaway`: replaces any takeaway of the same subagent that has not been delivered yet. */
+export interface SubagentTakeawayRequest {
+  /** The parent the takeaway goes to. */
+  threadId: string
+  childThreadId: string
+  text: string
+  clientRequestId?: string
+}
+
+export type SubagentTakeawayResult =
+  | { attached: true; takeaway: SubagentTakeaway; replayed?: true }
+  | { attached: false; code: 'not_a_subagent' | 'empty_takeaway' | 'takeaway_too_long'; message: string }
+
+/** `subagents.cancelTakeaway`: removes a takeaway its parent has not taken yet. */
+export interface SubagentTakeawayCancelRequest {
+  threadId: string
+  transferId: string
+}
+
+export type SubagentTakeawayCancelResult =
+  | { cancelled: true }
+  | { cancelled: false; code: 'not_found' | 'already_delivered' | 'delivering'; message: string }
 
 /** The computer a remote subagent runs on, as its row shows it. */
 export interface SubagentComputer {

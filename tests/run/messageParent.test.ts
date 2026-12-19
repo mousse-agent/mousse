@@ -26,11 +26,18 @@ describe('message_parent', () => {
   })
 
   /** `parent` runs with a read-only subagent; `job` is a thread bot `b1` started; `plain` is a thread nobody started. */
-  const world = async (message?: NonNullable<NonNullable<BotAppToolDeps['host']['jobs']>['message']>) => {
+  const world = async (message?: NonNullable<NonNullable<BotAppToolDeps['host']['jobs']>['message']>, options: { directReview?: boolean } = {}) => {
     fx = delegationFixture()
     const f = fx
-    const parentRun = await f.runningRun('parent')
-    const child = await f.delegate(parentRun.runId, 'c1', { title: 'Reader' })
+    let parentRun = await f.runningRun('parent')
+    // A review the person started from the app (issue #3456) forks after a finished run of the parent.
+    if (options.directReview) parentRun = f.finish(parentRun.runId, 'answer')
+    const child = options.directReview
+      ? await f.engine.requestDelegation({
+          parentThreadId: 'parent', parentRunId: parentRun.runId, clientRequestId: 'review', prompt: 'Review', workspace: 'shared', readOnly: true, wake: 'always', title: 'Reader',
+          fork: { origin: 'direct', sourceThreadId: 'parent', sourceRunId: parentRun.runId, sourceRunOrdinal: parentRun.ordinal, headEntryId: null, instanceId: 'pi', model: 'm', readOnly: true, forkedAt: NOW }
+        })
+      : await f.delegate(parentRun.runId, 'c1', { title: 'Reader' })
     f.engine.markStarting(child.childRunId)
     const childRun = f.engine.markRunning(child.childRunId)
     const jobRun = await f.runningRun('job')
@@ -64,5 +71,11 @@ describe('message_parent', () => {
     expect(JSON.parse((await call(child, { content, clientRequestId: 'r2' })).text)).toMatchObject({ replayed: false })
     expect(JSON.parse((await call(child, { content, clientRequestId: 'r1' })).text)).toMatchObject({ replayed: true })
     expect(notes('parent').map((row) => (row.payload as AgentNotePayload).text)).toEqual([content, content])
+  })
+
+  it('a review the person started from the app cannot message its parent\'s agent (issue #3456)', async () => {
+    const { call, notes, child } = await world(undefined, { directReview: true })
+    expect(await denied(call(child, { content: 'Wake up and look at this' }))).toMatchObject({ message: expect.stringContaining('nothing you write reaches the thread\'s agent') })
+    expect(notes('parent')).toHaveLength(0)
   })
 })

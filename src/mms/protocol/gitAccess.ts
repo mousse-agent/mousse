@@ -134,6 +134,10 @@ export const GIT_ACCESS = {
   'orchestrator.pendingQuestions': 'none',
   'subagents.list': 'none',
   'subagents.stopAll': 'owned',
+  // A forked subagent's first turn may make its worktree.
+  'subagents.fork': 'owned',
+  'subagents.attachTakeaway': 'none',
+  'subagents.cancelTakeaway': 'none',
   'threads.backgroundWork': 'none',
   'threads.stopBackground': 'none',
   'queue.list': 'none',

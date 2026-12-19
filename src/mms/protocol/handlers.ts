@@ -138,6 +138,7 @@ import { waitOnRun } from '../run/runWait'
 import { messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
+import { SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type SubagentForkRequest } from '../../shared/subagents'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { otherComputersSee } from '../data/localOnlyThreads'
@@ -4263,6 +4264,62 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       rejectUnknownKeys(p, ['threadId'])
       const threadId = asString(p.threadId, 'threadId', 256)
       return { threadId, ...(await ctx.mms.orchestrator.stopSubagents(threadId)) }
+    }
+    case 'subagents.fork': {
+      // A person starts a forked subagent of the thread, such as a review by another model (issue #3456). It runs on
+      // exactly the agent, model and level given, read-only unless `readOnly: false`, and never starts a turn of the
+      // thread or blocks its queue. A refusal comes back as `{ started: false, code, message }`.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'prompt', 'instanceId', 'model', 'effort', 'title', 'headEntryId', 'atRunOrdinal', 'excerpt', 'readOnly', 'clientRequestId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      if (p.headEntryId !== undefined && p.atRunOrdinal !== undefined) throw new DomainRpcError('invalid_params', 'Give headEntryId or atRunOrdinal, not both')
+      let excerpt: SubagentForkRequest['excerpt']
+      if (p.excerpt !== undefined && p.excerpt !== null) {
+        if (!isObject(p.excerpt)) throw new DomainRpcError('invalid_params', 'excerpt must be an object with text')
+        rejectUnknownKeys(p.excerpt, ['text', 'messageId'])
+        const messageId = asOptionalString(p.excerpt.messageId, 256)
+        excerpt = { text: asString(p.excerpt.text, 'excerpt.text', SUBAGENT_FORK_EXCERPT_MAX_CHARS), ...(messageId ? { messageId } : {}) }
+      }
+      const effort = asOptionalString(p.effort, 64)?.trim()
+      const title = asOptionalString(p.title, 256)?.trim()
+      const headEntryId = asOptionalString(p.headEntryId, 256)
+      const atRunOrdinal = asOptionalBoundedInt(p.atRunOrdinal, 'atRunOrdinal', { min: 1, max: Number.MAX_SAFE_INTEGER })
+      const readOnly = asOptionalBoolean(p.readOnly, 'readOnly')
+      const clientRequestId = asOptionalClientRequestId(p.clientRequestId)
+      return asRpcRejection(() => ctx.mms.orchestrator.startForkedSubagent({
+        threadId,
+        prompt: asString(p.prompt, 'prompt'),
+        instanceId: asString(p.instanceId, 'instanceId', 256).trim(),
+        model: asString(p.model, 'model', 256).trim(),
+        ...(effort ? { effort } : {}),
+        ...(title ? { title } : {}),
+        ...(headEntryId ? { headEntryId } : {}),
+        ...(atRunOrdinal !== undefined ? { atRunOrdinal } : {}),
+        ...(excerpt ? { excerpt } : {}),
+        ...(readOnly !== undefined ? { readOnly } : {}),
+        ...(clientRequestId ? { clientRequestId } : {})
+      }))
+    }
+    case 'subagents.attachTakeaway': {
+      // A subagent's takeaway for its parent: delivered once with the parent's next sent message, never blocking its queue.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'childThreadId', 'text', 'clientRequestId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const clientRequestId = asOptionalClientRequestId(p.clientRequestId)
+      return asRpcRejection(() => ctx.mms.orchestrator.attachSubagentTakeaway({
+        threadId,
+        childThreadId: asString(p.childThreadId, 'childThreadId', 256),
+        text: asString(p.text, 'text', SUBAGENT_TAKEAWAY_MAX_CHARS * 2),
+        ...(clientRequestId ? { clientRequestId } : {})
+      }))
+    }
+    case 'subagents.cancelTakeaway': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'transferId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      return asRpcRejection(() => ctx.mms.orchestrator.cancelSubagentTakeaway({ threadId, transferId: asString(p.transferId, 'transferId', 256) }))
     }
     case 'threads.backgroundWork': {
       // What the thread runs in the background besides its subagents (the composer's status row).

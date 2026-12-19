@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
 - Switching back to a thread now opens it where you left off reading, instead of at the bottom.
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.

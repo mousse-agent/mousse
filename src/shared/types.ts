@@ -1110,8 +1110,8 @@ export interface ChatMessage {
     /** "context rebuilt (N of M items)": N = selected, M = selected + omitted. */
     selectedItems?: number
     omittedItems?: number
-    /** Set when the handoff came from a thread transfer (SPEC §16.2). */
-    transfer?: 'fork' | 'merge_back'
+    /** Set when the handoff came from a thread transfer (SPEC §16.2), or a subagent's takeaway (issue #3456). */
+    transfer?: 'fork' | 'merge_back' | 'takeaway'
   }
   /**
    * A `context_compaction` row: `manual` when a person started it (`/compact`, Compact now), so it can be

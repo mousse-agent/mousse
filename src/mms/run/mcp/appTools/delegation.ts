@@ -46,6 +46,18 @@ export interface DelegateTaskInput {
   computer?: string
   /** A remote subagent is stopped after this many minutes (a whole number, at least 1); absent: it runs until it ends or is stopped. */
   maxMinutes?: number
+  /**
+   * A forked subagent (issue #3456): it starts with a bounded copy of the caller's conversation up to the caller's
+   * latest finished turn (`atRunOrdinal`: that turn; `headEntryId`: that message), plus `excerpt` to look at.
+   * Absent: it starts with none of the caller's conversation. Not with `computer`.
+   */
+  fork?: DelegateFork
+}
+
+export interface DelegateFork {
+  atRunOrdinal?: number
+  headEntryId?: string
+  excerpt?: string
 }
 
 /** The model's tool call that invoked a delegation tool; its id derives the clientRequestId. */
@@ -89,7 +101,12 @@ const DELEGATION_TOOLS: Tool[] = [
       workspace: Type.Union([Type.Literal('isolated'), Type.Literal('shared')]), readOnly: Type.Optional(Type.Boolean()),
       wake: Type.Optional(Type.Union([Type.Literal('always'), Type.Literal('settled_only')])),
       computer: Type.Optional(Type.String()),
-      maxMinutes: Type.Optional(Type.Integer({ minimum: 1, description: 'Use only when you specify another computer in the computer field. Caps running time in minutes.' })) }) },
+      maxMinutes: Type.Optional(Type.Integer({ minimum: 1, description: 'Use only when you specify another computer in the computer field. Caps running time in minutes.' })),
+      fork: Type.Optional(Type.Union([Type.Boolean(), Type.Object({
+        atRunOrdinal: Type.Optional(Type.Integer({ minimum: 1 })),
+        headEntryId: Type.Optional(Type.String()),
+        excerpt: Type.Optional(Type.String())
+      })], { description: 'Start it with a copy of your conversation (true: up to your latest finished turn; atRunOrdinal: that turn; headEntryId: that message) and optionally an excerpt to look at, so its task need not repeat it. It runs on exactly the instanceId, model and effort named (or yours): one that cannot run now is refused, never replaced. Not with computer.' })) }) },
   { name: 'continue_subagent', description: 'Send a follow-up to a subagent you already started, by title (or childThreadId, or delegationId). It continues on the same thread with the context it has, so use it when the next step builds on what it read or did. Starts a new task, returns at once with its delegationId, and Mousse sends you a notice with the result. A subagent that is busy runs the follow-up after its current task (status queued). A subagent waiting for an answer returns needs_answer with its question; answer it with request_answer. It cannot change workspace, provider or model; start a new subagent for that.',
     parameters: Type.Object({ subagent: Type.String(), prompt: Type.String() }) },
   { name: 'answer_subagent', description: 'Answer a question one of your subagents asked (question_ask), using the requestId from continue_subagent (needs_answer) or from the question notice. answers maps each question id to the chosen option id (an array when several are allowed) or free text.',
@@ -117,6 +134,25 @@ function subagentRef(args: Record<string, unknown>, tool: string): SubagentRef {
   return { ...(delegationId ? { delegationId } : {}), ...(subagent ? { subagent } : {}) }
 }
 
+/** `fork` of a `thread_create` subagent: true, an object naming where the copy ends, or absent. */
+function delegateFork(value: unknown): DelegateFork | undefined {
+  if (value === undefined || value === false) return undefined
+  if (value === true) return {}
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('fork must be true or an object with atRunOrdinal, headEntryId or excerpt')
+  const input = value as Record<string, unknown>
+  const unknown = Object.keys(input).filter((key) => key !== 'atRunOrdinal' && key !== 'headEntryId' && key !== 'excerpt')
+  if (unknown.length) throw new Error(`fork takes atRunOrdinal, headEntryId and excerpt, not ${unknown.join(', ')}`)
+  if (input.atRunOrdinal !== undefined && !(Number.isInteger(input.atRunOrdinal) && (input.atRunOrdinal as number) >= 1)) throw new Error('fork.atRunOrdinal must be a whole number, at least 1')
+  if (input.headEntryId !== undefined && (typeof input.headEntryId !== 'string' || !input.headEntryId.trim())) throw new Error('fork.headEntryId must be a message id')
+  if (input.atRunOrdinal !== undefined && input.headEntryId !== undefined) throw new Error('fork takes atRunOrdinal or headEntryId, not both')
+  if (input.excerpt !== undefined && typeof input.excerpt !== 'string') throw new Error('fork.excerpt must be text')
+  return {
+    ...(input.atRunOrdinal !== undefined ? { atRunOrdinal: input.atRunOrdinal as number } : {}),
+    ...(input.headEntryId !== undefined ? { headEntryId: (input.headEntryId as string).trim() } : {}),
+    ...(typeof input.excerpt === 'string' && input.excerpt.trim() ? { excerpt: input.excerpt } : {})
+  }
+}
+
 /** Runs one delegation tool call against the turn's host (also used by the pi replay kit). */
 async function dispatchDelegationTool(host: DelegationToolHost, toolCall: ToolCall): Promise<unknown> {
   const args = (toolCall.arguments ?? {}) as Record<string, unknown>
@@ -140,13 +176,16 @@ async function dispatchDelegationTool(host: DelegationToolHost, toolCall: ToolCa
       if (args.maxMinutes !== undefined && args.computer === undefined)
         throw new Error('This subagent would run on this computer. Remove maxMinutes and retry.')
       if (args.effort !== undefined && args.model === undefined) throw new Error('effort needs model: name the model (model_list shows yours as current) with its reasoning level')
+      const fork = delegateFork(args.fork)
+      if (fork && args.computer !== undefined) throw new Error('fork starts a subagent on this computer only: leave computer out, or fork out.')
       const title = requireString(args, 'title', 'thread_create kind "subagent" needs title: a short role-like name, such as "API reviewer", that you address it by later.').trim()
       return host.delegateTask({ prompt, title, workspace, wake: args.wake as DelegateTaskInput['wake'],
         instanceId: args.instanceId as string | undefined, model: args.model as string | undefined, role: args.role as string | undefined,
         ...(args.effort !== undefined ? { effort: (args.effort as string).trim() } : {}),
         ...(args.readOnly === true ? { readOnly: true } : {}),
         ...(args.computer !== undefined ? { computer: (args.computer as string).trim() } : {}),
-        ...(args.maxMinutes !== undefined ? { maxMinutes: args.maxMinutes as number } : {}) }, call)
+        ...(args.maxMinutes !== undefined ? { maxMinutes: args.maxMinutes as number } : {}),
+        ...(fork ? { fork } : {}) }, call)
     }
     case 'continue_subagent':
       return host.continueSubagent({

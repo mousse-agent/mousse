@@ -12,6 +12,7 @@ import {
 } from '../types'
 import type { SubagentHoldReason } from '../../../shared/subagents'
 import { BOT_WORK_ROW_SQL } from './botWork'
+import { DIRECT_FORK_ROW_SQL } from './forkedSubagent'
 import { FOLLOW_UP_SOURCES } from './sources'
 
 /**
@@ -186,8 +187,9 @@ function hasInFlightDeliveryEffect(store: RunStore, threadId: string): boolean {
 export function childBusyInputs(store: RunStore, threadId: string, options: { complete?: boolean } = {}): ChildBusyInputs {
   const all = options.complete === true
   const runningOutboundDelegation = Boolean(
-    // A bot's chat is not busy with its work: that is the bots' (`delegation/botWork.ts`).
-    store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND status = 'running' AND NOT ${BOT_WORK_ROW_SQL} LIMIT 1`).get(threadId)
+    // A bot's chat is not busy with its work: that is the bots' (`delegation/botWork.ts`). Nor is a thread with a review
+    // a person started from it (`delegation/directFork.ts`): that review never holds it.
+    store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND status = 'running' AND NOT ${BOT_WORK_ROW_SQL} AND NOT ${DIRECT_FORK_ROW_SQL} LIMIT 1`).get(threadId)
   )
   const unconsumedInbox = actionableInbox(store, threadId)
   const inFlightEffects = hasInFlightDeliveryEffect(store, threadId)
@@ -286,7 +288,7 @@ function nextTaskOrdinal(store: RunStore, threadId: string, ordinal: number): nu
 
 /** Whether any of `runs` (of `threadId`) delegated a task of its own. */
 function startedSubagents(store: RunStore, threadId: string, runs: readonly RunRecord[]): boolean {
-  const started = store.db.statement('SELECT 1 FROM delegations WHERE parent_thread_id = ? AND parent_run_id = ? LIMIT 1')
+  const started = store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND parent_run_id = ? AND NOT ${DIRECT_FORK_ROW_SQL} LIMIT 1`)
   return runs.some((run) => Boolean(started.get(threadId, run.runId)))
 }
 

@@ -71,3 +71,19 @@ it('a subagent whose thread was deleted is listed apart with its task outcome; i
   expect(listed.removed[0].tasks[0]).not.toHaveProperty('summary')
   expect(JSON.stringify(listed)).not.toContain('retry loop')
 }, 60_000)
+
+it('a takeaway attached over the protocol shows on its subagent\'s row with a push, and is removed again (issue #3456)', async () => {
+  const { parent, child, count, settle, listed } = await parentWithChild()
+  await settle()
+  const before = count(parent.id)
+  const attached = await f!.rpc.request<{ attached: boolean; takeaway: { transferId: string } }>('subagents.attachTakeaway', { threadId: parent.id, childThreadId: child.childThreadId, text: 'Cap the cache at 64 MB.' })
+  expect(attached.attached).toBe(true)
+  await settle()
+  expect(count(parent.id)).toBeGreaterThan(before)
+  expect((await listed()).pendingTakeaway).toMatchObject({ transferId: attached.takeaway.transferId, childThreadId: child.childThreadId, text: 'Cap the cache at 64 MB.' })
+  expect(await f!.rpc.request('subagents.cancelTakeaway', { threadId: parent.id, transferId: attached.takeaway.transferId })).toEqual({ cancelled: true })
+  expect((await listed()).pendingTakeaway).toBeUndefined()
+  // A forked review that cannot start as named is refused over the protocol, with nothing started.
+  expect(await f!.rpc.request('subagents.fork', { threadId: parent.id, prompt: 'Review', instanceId: 'no-such-agent', model: 'none' })).toMatchObject({ started: false, code: 'unknown_instance' })
+  expect(f!.services.runEngine.delegations.listForParentThread(parent.id)).toHaveLength(1)
+}, 60_000)

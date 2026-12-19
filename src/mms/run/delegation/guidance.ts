@@ -48,6 +48,18 @@ export function subagentGuidanceLines(parentTitle?: string, parentRef?: string):
   ]
 }
 
+/**
+ * The first prompt of a review a person started from the app (issue #3456): it reports to the person, not to the
+ * thread's agent, so it is never told that its questions or messages reach that agent.
+ */
+export function forkedReviewPreamble(parentTitle?: string, parentRef?: string): string {
+  return [
+    `You are a subagent${parentTitle ? ` of "${parentTitle}"` : ''}, started by the user with a copy of that thread's conversation. Your final message is your result, which the user reads: keep it self-contained and bounded.`,
+    'Nothing you write reaches that thread\'s agent; question_ask questions go to the user.',
+    ...(parentRef ? [parentReadLine(parentRef)] : [])
+  ].join(' ')
+}
+
 /** The first prompt of a subagent: its guidance, then the task. */
 export function subagentPreamble(parentTitle?: string, parentRef?: string): string {
   return subagentGuidanceLines(parentTitle, parentRef).join(' ')
