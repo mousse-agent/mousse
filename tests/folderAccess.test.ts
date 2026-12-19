@@ -51,10 +51,10 @@ describe('volumeKey', () => {
 
 describe('FolderAccessGate', () => {
   it('never delays a healthy folder behind hung volumes', async () => {
-    const probe = vi.fn((path: string) => path.startsWith('/Volumes/') ? new Promise<void>(() => undefined) : Promise.resolve())
+    const probe = vi.fn((path: string) => path.startsWith('/Volumes/Ssd/') ? Promise.resolve() : new Promise<void>(() => undefined))
     const gate = fakeGate({ probe, stuckAfterMs: 60_000 })
     const hung = [gate.ready(['/Volumes/Network/app']), gate.ready(['/Volumes/Usb/app'])]
-    await expect(gate.ready(['/Users/me/code/app'])).resolves.toBeUndefined()
+    await expect(gate.ready(['/Volumes/Ssd/app'])).resolves.toBeUndefined()
     expect(await settledSoon(Promise.race(hung))).toBe(false)
     expect(probe).toHaveBeenCalledTimes(3)
   })
@@ -78,6 +78,35 @@ describe('FolderAccessGate', () => {
     await turn
     await gate.ready(['/Volumes/Usb/third'], { whenNotAnswering: 'fail' })
     expect(probe).toHaveBeenCalledTimes(1)
+  })
+
+  // One folder's `lstat` hangs and a request for another folder on the same volume follows. No folder read
+  // ever answers either: the system volume has nothing to wait for, so it must not wait for one.
+  it.each([
+    { on: 'the system volume', slow: '/Users/me/slow/app', other: '/Users/me/code/app', outcome: 'still runs', notAnswering: null },
+    { on: 'another volume', slow: '/Volumes/Usb/slow/app', other: '/Volumes/Usb/code/app', outcome: 'fails as not answering', notAnswering: '/Volumes/Usb' }
+  ])('a hung call on $on: the next request there $outcome', async ({ slow, other, notAnswering }) => {
+    const gate = fakeGate({
+      lstat: (path) => path.includes('/slow') ? new Promise(() => undefined) : Promise.resolve({ isSymbolicLink: () => false }),
+      probe: () => new Promise(() => undefined),
+      stuckAfterMs: 20
+    })
+    const held = gate.ready([slow])
+    const request = gate.ready([other], { whenNotAnswering: 'fail' })
+    expect(await settledSoon(request)).toBe(true)
+    if (notAnswering) await expect(request).rejects.toMatchObject({ code: 'folder_not_answering', volume: notAnswering })
+    else await expect(request).resolves.toBeUndefined()
+    expect(await settledSoon(held)).toBe(false)
+  })
+
+  it('a symlink on the system volume into another volume waits on that volume', async () => {
+    const gate = fakeGate({
+      lstat: async (path) => ({ isSymbolicLink: () => path === '/Users/me/usb' }),
+      readlink: async () => '/Volumes/Usb',
+      probe: () => new Promise(() => undefined),
+      stuckAfterMs: 20
+    })
+    await expect(gate.ready(['/Users/me/usb/app'], { whenNotAnswering: 'fail' })).rejects.toMatchObject({ code: 'folder_not_answering', volume: '/Volumes/Usb' })
   })
 
   it('a check that runs too long fails waiting requests at once and lets turns keep waiting', async () => {

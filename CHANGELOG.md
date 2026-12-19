@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
+- Switching back to a thread now opens it where you left off reading, instead of at the bottom.
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.
 - A file a reply on another computer handed you now opens in the Files side panel instead of a popup.
 - A bot's picture saved again under the same name now shows the new version instead of the old one.
@@ -15,16 +16,19 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Links in a bot chat open in that bot's browser, and Ctrl/Cmd+click opens them in your own browser.
 - You can now stop a bot while it works on a wake-up, a thread's update or another bot's message.
 - Your replies in a bot chat now keep their quote after they are sent, even right under the message they answer.
+- Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
 - An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
 - Agents can now see why a subagent or watched thread is still waiting, and whether its last run paused, failed or was stopped.
 - A bot chat no longer jumps while older messages load or replies arrive, and your own scroll stops Go to latest.
+- Reduced disk and CPU work on turns by indexing `effects(run_id)` and masking only the latest reply for sidebar previews.
 - Opening a thread that takes a moment to load now shows a quiet loading indicator instead of a blank screen.
 - Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
 - Mousse uses less graphics power while replies stream and dialogs cover running tasks.
 - You can finish creating a Group on Mousse servers after updating the desktop app.
+- Create a Group from the Groups list with no setup first: it turns on networking for you, never the old Bridge.
 - Antigravity turns no longer stop after 15 minutes while a long command runs, and a command that never ends is named in the error.
 - Provider launch settings and sign-out state are saved with each provider entry.
 - Antigravity uses agy, and Grok Build is the Grok agent in Providers.

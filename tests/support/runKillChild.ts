@@ -70,7 +70,7 @@ class KillAdapter implements ProviderAdapter {
   }
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
-    appendFileSync(marker('prompts.log'), `${mode}:${input.prompt.replace(/\n/g, '\\n')}\n`)
+    appendFileSync(marker('prompts.log'), `${JSON.stringify(`${mode}:${input.prompt}`)}\n`)
     sink.providerRef({ provider: input.llmProvider, model: input.model })
     if (mode === 'first' && input.prompt.startsWith('cut')) {
       sink.text({ phase: 'start', content: '', contentIndex: 0 })
@@ -261,7 +261,12 @@ async function restart(): Promise<void> {
   if (scenario === 'approval') {
     await new Promise((resolve) => setTimeout(resolve, 500))
     const pending = d.questions.listPendingForThread(id)
-    const sent = readFileSync(marker('prompts.log'), 'utf-8').trim().split('\n').filter((line) => line.startsWith('restart:'))
+    const sent = readFileSync(marker('prompts.log'), 'utf-8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as string)
+      .filter((line) => line.startsWith('restart:'))
     held = { queue: d.engine.queue.list(id).length, sent, pending: pending.length }
     for (const request of pending) d.questions.settle(request.requestId, { permission: 'allow' }, { kind: 'user', via: 'gui' })
   }

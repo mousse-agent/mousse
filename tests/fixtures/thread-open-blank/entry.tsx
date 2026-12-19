@@ -78,14 +78,14 @@ function view() {
   return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true', promptFolded }
 }
 
-function render(name: string, messages: UIMessage[], width: number, openingTurn?: { runId: string }) {
-  flushSync(() =>
-    root.render(
-      <div style={{ height: 760, width, display: 'flex', flexDirection: 'column' }}>
-        <MessageList key={name} messages={messages} status="streaming" threadId={name} openingTurn={openingTurn ?? null} />
-      </div>,
-    ),
+function render(name: string, messages: UIMessage[], width: number, openingTurn?: { runId: string }, strict = false) {
+  const list = (
+    <div style={{ height: 760, width, display: 'flex', flexDirection: 'column' }}>
+      <MessageList key={name} messages={messages} status="streaming" threadId={name} openingTurn={openingTurn ?? null} />
+    </div>
   )
+  // Strict Mode runs each effect twice when a list mounts, as the app's development build does.
+  flushSync(() => root.render(strict ? <React.StrictMode>{list}</React.StrictMode> : list))
 }
 
 async function sampleFrames(frames: number) {
@@ -187,6 +187,46 @@ async function sampleFrames(frames: number) {
     const plainShort = measureLast(`${plain}-u-0`)
 
     return { initial, afterMid, afterFull, plainShort }
+  },
+  /**
+   * Opens thread `name` with `count` turns (`loading`: empty first, as a thread whose transcript is still loading;
+   * `strict`: under Strict Mode),
+   * scrolls it up as the person does, switches to another thread and back, and samples every frame where the turn
+   * that was at the top of the view is.
+   */
+  reopenReading: async (name: string, count: number, loading = false, strict = false) => {
+    const messages = thread(name, count)
+    render(name, messages, 900, undefined, strict)
+    for (let index = 0; index < 4; index++) await frame()
+    const list = container()
+    list.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+    list.scrollTop = Math.round((list.scrollHeight - list.clientHeight) * 0.45)
+    for (let index = 0; index < 6; index++) await frame()
+    const box = list.getBoundingClientRect()
+    const turn = [...list.querySelectorAll<HTMLElement>('[data-turn-key]')].find((row) => row.getBoundingClientRect().bottom > box.top)!
+    const key = turn.dataset.turnKey!
+    const left = Math.round(turn.getBoundingClientRect().top - box.top)
+    render(`${name}-elsewhere`, thread(`${name}-elsewhere`, 10), 900, undefined, strict)
+    for (let index = 0; index < 4; index++) await frame()
+    const place = () => {
+      const view = container()
+      const row = view.querySelector<HTMLElement>(`[data-turn-key="${CSS.escape(key)}"]`)
+      return {
+        top: row ? Math.round(row.getBoundingClientRect().top - view.getBoundingClientRect().top) : null,
+        distEnd: Math.round(view.scrollHeight - view.scrollTop - view.clientHeight),
+      }
+    }
+    if (loading) {
+      render(name, [], 900, undefined, strict)
+      for (let index = 0; index < 3; index++) await frame()
+    }
+    render(name, messages, 900, undefined, strict)
+    const samples = [place()]
+    for (let index = 0; index < 30; index++) {
+      await frame()
+      samples.push(place())
+    }
+    return { left, windowed: container().dataset.windowed === 'true', samples }
   },
   errors: () => errors,
   unmount: () => root.unmount(),

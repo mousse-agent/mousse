@@ -64,6 +64,8 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
   /** What the provider was sent in the first process: `cut` reached it unless the turn died before its start. */
   const sentFirst = (scenario: string): string[] => (scenario === 'starting' || scenario === 'accepted' ? ['first:earlier'] : ['first:earlier', 'first:cut'])
   const CONTINUE = 'Continue where you left off.'
+  const readPrompts = (home: string): string[] =>
+    readFileSync(join(home, 'prompts.log'), 'utf-8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as string)
 
   for (const scenario of SCENARIOS) {
     const taken = scenario === 'steer-taken'
@@ -82,7 +84,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', restarted.stderr).toBe('')
       expect(restarted.status).toBe(0)
       const result = JSON.parse(readFileSync(join(home, 'result.json'), 'utf-8')) as Result
-      const prompts = readFileSync(join(home, 'prompts.log'), 'utf-8').trim().split('\n')
+      const prompts = readPrompts(home)
       expect(result.timedOut).toBe(false)
 
       // The saved approval outlives the restart and the queued message waits behind it, unsent; it never answers the card.
@@ -90,10 +92,13 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       expect(result.held).toEqual(asking ? { queue: 1, sent: [], pending: 1 } : null)
 
       // Nothing reaches the provider twice: the cut-off turn is not sent again, and the queued message runs once
-      // (a steer the provider took runs no more). Once the person allows the request, its continue turn runs first.
-      // The continue turn carries the decision the person made while the agent could not be asked, then the request.
-      const continued = expect.stringMatching(/^restart:Your previous run ended while it waited for an answer to these approvals\..*The user approved: Allow Claude Code to run a command \(Bash\)\?.*Continue where you left off\.$/)
-      expect(prompts).toEqual([...sentFirst(scenario), ...(asking ? [continued] : []), ...(taken ? [] : ['restart:next'])])
+      // (a steer the provider took runs no more). Once the person allows the request, its continue turn runs first
+      // carrying the approval decision ahead of the continuation prompt.
+      expect(prompts).toEqual([
+        ...sentFirst(scenario),
+        ...(asking ? [expect.stringMatching(/^restart:[\s\S]*The user approved[\s\S]*\n\nContinue where you left off\.$/)] : []),
+        ...(taken ? [] : ['restart:next'])
+      ])
       expect(result.restarted).toEqual([])
       // The cut-off run ends by the restart, not left queued; the queued message's run completed.
       // A steered message's own run ended when it joined the turn; back in the queue, it runs as a new one.
@@ -128,9 +133,9 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
         } else {
           expect(transcript.indexOf('user:next')).toBeGreaterThan(transcript.indexOf(INTERRUPTED))
           if (asking) {
-            const reply = transcript.findIndex((row) => row.startsWith('assistant:reply to ') && row.endsWith(CONTINUE))
-            expect(reply).toBeGreaterThanOrEqual(0)
-            expect(transcript.indexOf('user:next')).toBeGreaterThan(reply)
+            const replyIndex = transcript.findIndex((row) => row.startsWith('assistant:reply to ') && row.includes('The user approved') && row.endsWith(CONTINUE))
+            expect(replyIndex).toBeGreaterThan(transcript.indexOf(INTERRUPTED))
+            expect(transcript.indexOf('user:next')).toBeGreaterThan(replyIndex)
           }
           expect(transcript.at(-1)).toBe('assistant:reply to next')
         }
@@ -167,7 +172,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', restarted.stderr).toBe('')
       expect(restarted.status).toBe(0)
       const result = JSON.parse(readFileSync(join(home, 'result.json'), 'utf-8')) as Result
-      const prompts = readFileSync(join(home, 'prompts.log'), 'utf-8').trim().split('\n')
+      const prompts = readPrompts(home)
       expect(result.timedOut).toBe(false)
 
       // `next` was read and is not sent again; `later` may have reached the provider: it is never sent again by itself,

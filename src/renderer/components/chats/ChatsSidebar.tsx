@@ -26,6 +26,9 @@ import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadS
 import { GroupJoinDialog } from '../groups/GroupJoinDialog'
 import { GroupsTree } from '../groups/GroupsTree'
 import { useGroupsStore } from '../../stores/groupsStore'
+import { createGroupTurningNetworkingOn, networkingNoLongerOff, useGroupsNetworking, useOlderSpaces } from '../../stores/groupsNetworking'
+import { useEngineStatus } from '../netEngine/useEngineStatus'
+import { plusWhenOn } from '../netEngine/usePlusAccount'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -190,7 +193,9 @@ export function ChatsSidebar() {
   useEffect(() => {
     if (joining && joining !== join) setJoining(null)
   }, [joining, join])
-  const globe = join ? 'Join Group' : 'Open a Space'
+  // The older Mousse Net Spaces only for a profile that has them on; Groups need none of them, nor Bridge.
+  const olderSpaces = useOlderSpaces()
+  const globe = join ? 'Join Group' : olderSpaces ? 'Open a Space' : null
   const [botMenu, setBotMenu] = useState<BotMenuAt | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const filterButton = useRef<HTMLButtonElement>(null)
@@ -227,7 +232,23 @@ export function ChatsSidebar() {
   const creation = useGroupsStore((s) => s.creation)
   const pendingCreation = useGroupsStore((s) => s.pendingCreation)
   const profileChat = useGroupsStore((s) => s.chat)
-  const groupAction = creation ? pendingCreation ? 'Check Group creation' : 'Create a new Group' : profileChat ? 'New local group' : 'New group'
+  // Networking is off and would bring Group creation: Create a new Group turns it on first.
+  const { status: engine } = useEngineStatus()
+  const networkingFirst = !creation && plusWhenOn(engine)
+  const turningOn = useGroupsNetworking((s) => s.busy)
+  const networkingError = useGroupsNetworking((s) => s.error)
+  // Networking came on another way (Settings): what was said about turning it on goes. Only on that change, so a
+  // timeout said after this window turned it on stays until creation comes.
+  const wasNetworkingFirst = useRef(networkingFirst)
+  useEffect(() => {
+    if (wasNetworkingFirst.current && !networkingFirst && !turningOn) networkingNoLongerOff()
+    wasNetworkingFirst.current = networkingFirst
+  }, [networkingFirst, turningOn])
+  const groupAction = creation || networkingFirst ? pendingCreation ? 'Check Group creation' : 'Create a new Group' : profileChat ? 'New local group' : 'New group'
+  const newGroup = () => {
+    if (networkingFirst) void createGroupTurningNetworkingOn()
+    else useChatsStore.setState({ newChatOpen: true, newChatKind: creation ? 'createGroup' : 'group' })
+  }
   const groupCount = useGroupsStore((s) => s.groups.length)
   const [groupsOpen, toggleGroups] = useSectionOpen('groups')
   const [recentOpen, toggleRecent] = useSectionOpen('recent')
@@ -257,8 +278,9 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}<button aria-label={globe} title={globe} onClick={() => join ? setJoining(join) : setNetworkOpen(true)}><Globe size={15} /></button>{(creation || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} onClick={() => useChatsStore.setState({ newChatOpen: true, newChatKind: creation ? 'createGroup' : 'group' })}><Plus size={15} /></button>}</span></SectionHeading>
-      <Collapse open={groupsOpen} itemCount={groups.length + groupCount}>
+    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{globe && <button aria-label={globe} title={globe} onClick={() => join ? setJoining(join) : setNetworkOpen(true)}><Globe size={15} /></button>}{(creation || networkingFirst || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
+      <Collapse open={groupsOpen} itemCount={groups.length + groupCount + (networkingError ? 1 : 0)}>
+        {networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
         {groupSession && <GroupsTree active={chatsWorkspace} />}
         {groups.map(row)}
         {!groups.length && !groupCount && <p className="chat-empty-hint">No groups</p>}
