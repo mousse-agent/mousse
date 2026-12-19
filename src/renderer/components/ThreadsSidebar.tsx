@@ -6,7 +6,7 @@ import { openProjectSettings } from '../lib/settingsNavigation'
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
 
-import { AlertTriangle, Archive, ChevronRight, Folder, FolderOpen, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
+import { AlertTriangle, Archive, ChevronRight, Folder, FolderOpen, GitFork, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
 import '../styles/private-threads.css'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useThreadMessageMatches } from '../hooks/useThreadMessageMatches'
@@ -25,7 +25,7 @@ import { setReferenceDragData } from '../../shared/chatReferences'
 import { useAppStore } from '../stores/appStore'
 import type { SidebarTab } from '../stores/sidebarTabFollow'
 import { useChatsStore } from '../stores/chatsStore'
-import { archiveThread, setThreadArchived, createAndSelectNoProjectThread, createAndSelectProjectThread, hideThreads, selectThread } from '../lib/threadActions'
+import { archiveThread, setThreadArchived, createAndSelectNoProjectThread, createAndSelectProjectThread, hideThreads, listProjectAndStartThread, selectThread } from '../lib/threadActions'
 import { useShownBotThread } from '../lib/botThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
 import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
@@ -1405,7 +1405,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
 
 
-  const openProject = () => useAppStore.getState().setNewProjectOpen(true)
+  const openProjectFolder = () => runWithToast('open a project', async () => {
+    const project = await window.mousse.projects.open()
+    if (project) await listProjectAndStartThread(project)
+  })
+  const cloneProject = () => useAppStore.getState().setNewProjectOpen(true, 'clone')
 
   const createProjectThread = (projectId: string) => {
     // Retry keeps the checkout once an attempt has picked one.
@@ -2245,9 +2249,15 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         {projectGroups.length === 0 && (
 
           <div className="threads-sidebar-tree">
-            <div className="threads-sidebar-empty threads-sidebar-empty-projects">
-              <span>No projects</span>
-              <button type="button" className="threads-sidebar-inline-action" onClick={() => void openProject()}>Add project</button>
+            <div className="threads-sidebar-empty-projects">
+              <button type="button" className="threads-sidebar-inline-action" onClick={() => void openProjectFolder()}>
+                <FolderOpen size={14} aria-hidden="true" />
+                <span>Open folder…</span>
+              </button>
+              <button type="button" className="threads-sidebar-inline-action" onClick={cloneProject}>
+                <GitFork size={14} aria-hidden="true" />
+                <span>Clone repository…</span>
+              </button>
             </div>
           </div>
 

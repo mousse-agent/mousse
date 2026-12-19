@@ -543,7 +543,9 @@ export interface AppState {
   setPaletteOpen: (open: boolean, mode?: PaletteMode) => void
   /** New project (the title bar's Add project): clone, make or add a project. Not persisted. */
   newProjectOpen: boolean
-  setNewProjectOpen: (open: boolean) => void
+  /** Starting mode when New project opens; unset shows all choices. */
+  newProjectHint: 'clone' | 'new' | null
+  setNewProjectOpen: (open: boolean, hint?: 'clone' | 'new' | null) => void
   /** Where New project puts new and cloned projects, once chosen; unset: the folder most projects here are in. */
   newProjectParent: string | null
   setNewProjectParent: (path: string | null) => void
@@ -1315,7 +1317,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   // Closing keeps the mode, so the fading palette keeps its rows; each opening sets it again.
   setPaletteOpen: (paletteOpen, mode = 'all') => set(paletteOpen ? { paletteOpen, paletteMode: mode } : { paletteOpen }),
   newProjectOpen: false,
-  setNewProjectOpen: (newProjectOpen) => set({ newProjectOpen }),
+  newProjectHint: null,
+  // Closing keeps the hint while the dialog unmounts; each opening sets it fresh.
+  setNewProjectOpen: (newProjectOpen, hint = null) => set(newProjectOpen ? { newProjectOpen, newProjectHint: hint } : { newProjectOpen }),
   newProjectParent: null,
   setNewProjectParent: (newProjectParent) => set({ newProjectParent }),
   threadsSidebarOpen: true,

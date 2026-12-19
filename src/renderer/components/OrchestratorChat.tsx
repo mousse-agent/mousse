@@ -3155,9 +3155,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         )}
         </ComposerNoticeProvider>
         {emptyThread && newChat && offersAddProject(projects.length) && (
-          <EmptyThreadAddProject onAdd={() => workspace.node
-            ? setAddingRemoteProject(true)
-            : void openProjectForDraft().catch((error) => setSendError(errorText(error)))} />
+          <EmptyThreadAddProject
+            onOpenFolder={() => workspace.node
+              ? setAddingRemoteProject(true)
+              : void openProjectForDraft().catch((error) => setSendError(errorText(error)))}
+            onCloneRepo={() => useAppStore.getState().setNewProjectOpen(true, 'clone')}
+          />
         )}
         {addingRemoteProject && workspace.node && (
           <AddRemoteProjectDialog node={workspace.node} device={composerDevice} projects={toolbarProjects} onClose={() => setAddingRemoteProject(false)} />
