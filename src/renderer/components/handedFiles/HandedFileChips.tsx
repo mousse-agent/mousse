@@ -7,13 +7,13 @@ import { useAppStore } from '../../stores/appStore'
 import { openFileInPanel } from '../../utils/chatLinks'
 import { useFileLinkMenu } from '../FileLinkMenu'
 import { showToast } from '../ui/Toast'
-import { HandedFileViewer } from './HandedFileViewer'
+import { onHandedFileRead } from './handedFileReads'
 
 /**
  * The files a turn's model handed the person (`files_attach`, docs/plans/handed-files.md), as chips under its reply. A
- * click opens the file in the thread's Files panel; for a thread of another computer it opens read-only here, from a
- * copy read from that computer by the reply and the file's id (`HandedFileViewer`). A chip says when its file changed since it was handed, or is no longer
- * there (and then does not open). A right-click offers Show in folder and Copy path. Nothing here reads a path out of
+ * click opens the file in the thread's Files panel; for a thread of another computer it opens there read-only, from a
+ * copy read from that computer by the reply and the file's id (`HandedFileTab`). A chip says when its file changed since
+ * it was handed, or is no longer there (and then does not open). A right-click offers Show in folder and Copy path. Nothing here reads a path out of
  * the reply's words.
  */
 
@@ -65,6 +65,10 @@ function useHandedFileStates(threadId: string | null, messageId: string | undefi
       return undefined
     }
   }, [threadId, messageId])
+  // A read of one of these files in the Files panel may have found it changed or gone: ask again.
+  useEffect(() => onHandedFileRead((readThreadId, readMessageId) => {
+    if (readThreadId === threadId && readMessageId === messageId) void refresh()
+  }), [threadId, messageId, refresh])
   return [states, refresh]
 }
 
@@ -113,21 +117,21 @@ export function HandedFileChips({ files, messageId }: { files: unknown; messageI
   // A thread of another computer: its files are read from there, and open read-only here.
   const remote = useAppStore((state) => Boolean(threadId && (isQualifiedId(threadId) || state.threads.find((thread) => thread.id === threadId)?.node)))
   const [states, refresh] = useHandedFileStates(threadId, messageId)
-  const [viewing, setViewing] = useState<HandedFile | null>(null)
   const shown = handedFilesOf(files)
   if (!shown.length) return null
   const open = (file: HandedFile) => {
-    if (remote && threadId && messageId) setViewing(file)
-    else openFileInPanel({ path: file.path, ...(threadId ? { threadId } : {}) })
+    // Read there by the reply and the file's id, wherever the file is: never by its path.
+    if (remote && threadId && messageId) {
+      openFileInPanel({
+        path: file.path,
+        threadId,
+        handed: { threadId, messageId, fileId: file.id, name: file.name, path: file.path, size: file.size, type: file.type }
+      })
+    } else openFileInPanel({ path: file.path, ...(threadId ? { threadId } : {}) })
   }
   return (
-    <>
-      <div className="flex flex-wrap gap-2" role="list" aria-label={shown.length === 1 ? 'Attached file' : 'Attached files'}>
-        {shown.map((file) => <HandedFileChip key={file.id} file={file} state={states.get(file.id)} onOpen={() => open(file)} refresh={refresh} />)}
-      </div>
-      {viewing && threadId && messageId && (
-        <HandedFileViewer threadId={threadId} messageId={messageId} file={viewing} onClose={() => { setViewing(null); void refresh() }} />
-      )}
-    </>
+    <div className="flex flex-wrap gap-2" role="list" aria-label={shown.length === 1 ? 'Attached file' : 'Attached files'}>
+      {shown.map((file) => <HandedFileChip key={file.id} file={file} state={states.get(file.id)} onOpen={() => open(file)} refresh={refresh} />)}
+    </div>
   )
 }

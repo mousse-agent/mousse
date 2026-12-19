@@ -487,13 +487,19 @@ export function launchedLook(status: BotLaunchedThread['status']): { tone: Launc
 }
 
 /**
- * The threads the bot started, split for its list: those still going (working first, then waiting on the owner, on hold
- * too), and the rest under "Recent" (idle, then ended, the most recently updated first), in the summary's order (`compareLaunched`).
- * "Recent" keeps only those updated in the six hours before `now` (`launchedRecent`): one drops off by itself while the list is open.
+ * The threads the bot started, split for its list: those that keep it busy (`active`: working first, then waiting on
+ * your answer), counted by "Managing 2 threads" under its name; those on hold until you continue them (`held`), listed
+ * apart since they no longer keep it busy; and the rest under "Recent" (idle, then ended, the most recently updated
+ * first), in the summary's order (`compareLaunched`). "Recent" keeps only those updated in the six hours before `now`
+ * (`launchedRecent`): one drops off by itself while the list is open, still counted by "See all".
  */
-export function launchedGroups(threads: readonly BotLaunchedThread[], now: number): { going: BotLaunchedThread[]; ended: BotLaunchedThread[] } {
+export function launchedGroups(threads: readonly BotLaunchedThread[], now: number): { active: BotLaunchedThread[]; held: BotLaunchedThread[]; ended: BotLaunchedThread[] } {
   const ordered = [...threads].sort(compareLaunched)
-  return { going: ordered.filter(launchedGoing), ended: ordered.filter((thread) => !launchedGoing(thread) && launchedRecent(thread, now)) }
+  return {
+    active: ordered.filter(launchedActive),
+    held: ordered.filter((thread) => launchedGoing(thread) && !launchedActive(thread)),
+    ended: ordered.filter((thread) => !launchedGoing(thread) && launchedRecent(thread, now))
+  }
 }
 
 /** What the sticker on the header's face shows. */
