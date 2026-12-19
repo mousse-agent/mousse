@@ -26,7 +26,7 @@ export function usePlusAccount(): {
  * turns Plus off. Sign in shows then, as it does with networking on.
  */
 export function plusWhenOn(status: NetEngineStatus | undefined): boolean {
-  if (!status || status.on || status.plusOff || status.helper.state === 'not_in_build') return false
+  if (!status || status.on || status.plusOff || status.helper?.state === 'not_in_build') return false
   const off = (value: string | undefined) => value?.trim().toLowerCase() === 'off'
   return !off(status.plusAddress?.setting) && !off(status.plusAddress?.environment)
 }
