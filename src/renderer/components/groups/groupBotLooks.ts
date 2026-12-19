@@ -8,7 +8,18 @@ const defaultRequest: Request = (method, input) =>
   window.mousse.platformRequest.request(method as never, input as never)
 
 const WIRE_LOOK = /^v1(?:\|[a-z0-9_]{1,16}){5}$/
+// Only permanent refusals (e.g. older server) or completed writes are suppressed per profile;
+// transient errors and stale revisions remain retryable on the next refresh.
+const PERMANENT_REFUSALS = new Set([
+  'unsupported',
+  'invalid_request',
+  'invalid_params',
+  'access_denied',
+  'forbidden',
+  'not_found'
+])
 const syncedAttempts = new Set<string>()
+const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 const opId = () => 'look-' + crypto.randomUUID().replaceAll('-', '')
 
 /** Encodes a bot's look into the compact ASCII token shared in Group directories (<= 64 bytes). */
@@ -46,32 +57,39 @@ export function useGroupBotBindings(
   enabled: boolean,
   request: Request = defaultRequest
 ): GroupBotBindingRecord[] {
-  const [bindings, setBindings] = useState<GroupBotBindingRecord[]>([])
+  const [state, setState] = useState<{ groupId: string; items: GroupBotBindingRecord[] }>({
+    groupId,
+    items: []
+  })
   useEffect(() => {
     if (!enabled) {
-      setBindings([])
+      setState({ groupId, items: [] })
       return
     }
     let active = true
+    setState((prev) => (prev.groupId === groupId ? prev : { groupId, items: [] }))
     void (request('groups.bots.bindings.list', {}) as Promise<{ bindings: GroupBotBindingRecord[] }>)
       .then((res) => {
-        if (active) setBindings(res.bindings.filter((b) => b.groupId === groupId))
+        if (active) setState({ groupId, items: res.bindings.filter((b) => b.groupId === groupId) })
       })
       .catch(() => {
-        if (active) setBindings([])
+        if (active) setState({ groupId, items: [] })
       })
     return () => {
       active = false
     }
   }, [enabled, groupId, revision, request])
-  return bindings
+  return state.groupId === groupId ? state.items : []
 }
 
 /**
- * Publishes your bound local bots' looks to the Group when missing or outdated.
- * Each `(groupId, botId, look)` is attempted at most once per window so an older server never loops.
+ * Publishes your bound local bots' looks to the Group sequentially when missing or outdated.
+ * Deduplication is scoped per profile so another profile on the same machine syncs independently;
+ * permanent refusals are remembered so an older server never loops, while transient errors and
+ * stale revisions remain retryable.
  */
 export function useSyncGroupBotLooks(
+  profileId: string,
   view: GroupView,
   bindings: readonly GroupBotBindingRecord[],
   localBots: readonly { id: string; look?: BotLook }[],
@@ -80,10 +98,11 @@ export function useSyncGroupBotLooks(
   request: Request = defaultRequest
 ): void {
   const { group } = view
-  const syncing = useRef(false)
+  const onSyncedRef = useRef(onSynced)
+  onSyncedRef.current = onSynced
   const pending = useMemo(() => {
-    if (!enabled) return []
-    const items: { botId: string; look: string }[] = []
+    if (!enabled || !profileId) return []
+    const items: { botId: string; look: string; key: string }[] = []
     for (const bot of group.bots) {
       if (bot.ownerMemberId !== group.myMemberId) continue
       const binding = bindings.find((b) => b.botId === bot.botId)
@@ -91,27 +110,41 @@ export function useSyncGroupBotLooks(
       if (!localLook) continue
       const look = wireBotLook(localLook)
       if (bot.look === look) continue
-      if (syncedAttempts.has(`${group.groupId}|${bot.botId}|${look}`)) continue
-      items.push({ botId: bot.botId, look })
+      const key = `${profileId}|${group.groupId}|${bot.botId}|${look}`
+      if (syncedAttempts.has(key)) continue
+      items.push({ botId: bot.botId, look, key })
     }
     return items
-  }, [enabled, group.groupId, group.myMemberId, group.bots, bindings, localBots])
+  }, [enabled, profileId, group.groupId, group.myMemberId, group.bots, bindings, localBots])
 
   useEffect(() => {
-    if (!pending.length || syncing.current) return
-    const next = pending[0]!
-    syncedAttempts.add(`${group.groupId}|${next.botId}|${next.look}`)
-    syncing.current = true
-    void request('groups.bots.look', {
-      groupId: group.groupId,
-      opId: opId(),
-      expectedRevision: group.revision,
-      botId: next.botId,
-      look: next.look
-    })
-      .then(() => onSynced(), () => undefined)
-      .finally(() => {
-        syncing.current = false
-      })
-  }, [pending, group.groupId, group.revision, onSynced, request])
+    if (!pending.length) return
+    let active = true
+    void (async () => {
+      let revision = group.revision
+      let syncedAny = false
+      for (const next of pending) {
+        if (!active) return
+        try {
+          const result = (await request('groups.bots.look', {
+            groupId: group.groupId,
+            opId: opId(),
+            expectedRevision: revision,
+            botId: next.botId,
+            look: next.look
+          })) as { revision?: string } | undefined
+          syncedAttempts.add(next.key)
+          syncedAny = true
+          if (typeof result?.revision === 'string') revision = result.revision
+        } catch (error) {
+          if (PERMANENT_REFUSALS.has(codeOf(error) ?? '')) syncedAttempts.add(next.key)
+          if (codeOf(error) === 'stale_revision') break
+        }
+      }
+      if (active && syncedAny) onSyncedRef.current()
+    })()
+    return () => {
+      active = false
+    }
+  }, [pending, group.groupId, group.revision, request])
 }

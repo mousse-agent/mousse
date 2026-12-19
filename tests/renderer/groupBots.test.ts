@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GroupBots } from '../../src/renderer/components/groups/GroupBots'
 import { GroupConversation } from '../../src/renderer/components/groups/GroupConversation'
+import { useSyncGroupBotLooks } from '../../src/renderer/components/groups/groupBotLooks'
 import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
 import { createStore } from 'zustand/vanilla'
 
@@ -356,4 +357,97 @@ it('shows the bot face and name for bot replies and mention chips from message h
   expect(articles[1]!.querySelector('.chat-avatar')).toBeNull()
   expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-colour')).toBe('teal')
   expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-kind')).toBe('mousse')
+})
+
+it('syncs multiple bot looks sequentially per profile, retries stale revisions, and cancels on unmount', async () => {
+  const secondBot = '2'.repeat(32)
+  const syncView = {
+    group: {
+      groupId,
+      name: 'Atlas',
+      revision: '4',
+      myMemberId: me,
+      role: 'member',
+      members: [{ memberId: me, name: 'Mina', role: 'member' }],
+      bots: [
+        { botId, name: 'Helper', ownerMemberId: me, online: false },
+        { botId: secondBot, name: 'Scout', ownerMemberId: me, online: false }
+      ],
+      channels: []
+    },
+    channel: { channelId: 'c'.repeat(32) }
+  }
+  const syncBindings = [
+    { groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me] },
+    { groupId, botId: secondBot, mousseBotId: 'mousse-bot-2', allowed: [me] }
+  ]
+  const syncLocal = [
+    { id: 'mousse-bot-1', look: { colour: 'teal', accessory: 'glasses', kind: 'mousse' } },
+    { id: 'mousse-bot-2', look: { colour: 'coral', accessory: 'none', kind: 'mouse' } }
+  ]
+  function Harness({ profileId, onSynced, req }: { profileId: string; onSynced: () => void; req: Request }) {
+    useSyncGroupBotLooks(profileId, syncView as never, syncBindings, syncLocal, true, onSynced, req)
+    return null
+  }
+  type Request = (method: string, input: unknown) => Promise<unknown>
+  // 1. Sequential sync advances expectedRevision across multiple bots.
+  const synced1 = vi.fn()
+  const req1 = vi.fn(async (_m: string, input: unknown) => {
+    const rev = (input as { expectedRevision: string }).expectedRevision
+    return { revision: String(Number(rev) + 1) }
+  })
+  await act(async () => root.render(createElement(Harness, { profileId: 'p1', onSynced: synced1, req: req1 })))
+  await flush()
+  expect(req1.mock.calls.map(([, i]) => [(i as { botId: string }).botId, (i as { expectedRevision: string }).expectedRevision])).toEqual([
+    [botId, '4'],
+    [secondBot, '5']
+  ])
+  expect(synced1).toHaveBeenCalledTimes(1)
+
+  // 2. Permanent refusal is remembered for that profile, while another profile tries independently.
+  const req2 = vi.fn(async () => {
+    throw Object.assign(new Error('unsupported'), { code: 'unsupported' })
+  })
+  const synced2 = vi.fn()
+  await act(async () => root.render(createElement(Harness, { profileId: 'p2', onSynced: synced2, req: req2 })))
+  await flush()
+  expect(req2).toHaveBeenCalledTimes(2)
+  expect(synced2).not.toHaveBeenCalled()
+  // Re-mounting same profile does not retry permanent refusals.
+  await act(async () => root.render(createElement(Harness, { profileId: 'p2', onSynced: synced2, req: req2 })))
+  await flush()
+  expect(req2).toHaveBeenCalledTimes(2)
+
+  // 3. Stale revision stops the batch without permanently suppressing retry.
+  let calls = 0
+  const req3 = vi.fn(async () => {
+    calls++
+    if (calls === 1) throw Object.assign(new Error('stale'), { code: 'stale_revision' })
+    return { revision: '6' }
+  })
+  const synced3 = vi.fn()
+  await act(async () => root.render(createElement(Harness, { profileId: 'p3', onSynced: synced3, req: req3 })))
+  await flush()
+  expect(req3).toHaveBeenCalledTimes(1)
+  expect(synced3).not.toHaveBeenCalled()
+  // Re-mounting retries cleanly after stale_revision.
+  act(() => root.unmount())
+  root = createRoot(host)
+  await act(async () => root.render(createElement(Harness, { profileId: 'p3', onSynced: synced3, req: req3 })))
+  await flush()
+  expect(req3).toHaveBeenCalledTimes(3)
+  expect(synced3).toHaveBeenCalledTimes(1)
+
+  // 4. Unmounting mid-flight cancels onSynced().
+  let resolveReq!: (v: unknown) => void
+  const req4 = vi.fn(() => new Promise((resolve) => (resolveReq = resolve)))
+  const synced4 = vi.fn()
+  act(() => root.unmount())
+  root = createRoot(host)
+  await act(async () => root.render(createElement(Harness, { profileId: 'p4', onSynced: synced4, req: req4 })))
+  act(() => root.unmount())
+  root = createRoot(host)
+  resolveReq({ revision: '5' })
+  await flush()
+  expect(synced4).not.toHaveBeenCalled()
 })

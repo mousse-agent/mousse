@@ -338,7 +338,7 @@ function InfoPanel({
 }
 
 export function GroupWorkspace() {
-  const { view, panel, show, error, online, chat, botOps, botLook, refresh } = useGroupsStore()
+  const { view, panel, show, error, online, chat, profile, botOps, botLook, refresh } = useGroupsStore()
   const storeBots = useBotsStore((s) => s.bots)
   const localBots = useMemo(
     () => storeBots.map((b) => ({ id: b.id, name: b.name, look: b.look })),
@@ -396,6 +396,7 @@ export function GroupWorkspace() {
   }
   return (
     <GroupWorkspaceContent
+      profile={profile ?? ''}
       view={view}
       panel={panel}
       show={show}
@@ -412,6 +413,7 @@ export function GroupWorkspace() {
 }
 
 function GroupWorkspaceContent({
+  profile,
   view,
   panel,
   show,
@@ -424,6 +426,7 @@ function GroupWorkspaceContent({
   bindings,
   botLooks
 }: {
+  profile: string
   view: GroupView
   panel: ReturnType<typeof useGroupsStore.getState>['panel']
   show: ReturnType<typeof useGroupsStore.getState>['show']
@@ -436,7 +439,7 @@ function GroupWorkspaceContent({
   bindings: ReturnType<typeof useGroupBotBindings>
   botLooks: ReadonlyMap<string, BotLook>
 }) {
-  useSyncGroupBotLooks(view, bindings, localBots, online && botLook && !view.group.hosted, () => void refresh())
+  useSyncGroupBotLooks(profile, view, bindings, localBots, online && botLook && !view.group.hosted, refresh)
   const { group, channel } = view
   const Icon = channel.isGeneral ? Hash : Lock
   const whole = panel === 'group' || panel === 'manage'
