@@ -997,6 +997,55 @@ it('creates with no agents from the keyboard and opens the new owner’s general
   expect(document.body.querySelector('.group-workspace header')?.textContent).toContain('#general')
 })
 
+it('waits for a hosted create that takes longer than other calls, and opens the Group with no warning', async () => {
+  const port = await startCreation('Atlas')
+  const submit = port['groups.create']
+  const slow = Promise.withResolvers<void>()
+  vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    await slow.promise
+    return submit(request)
+  })
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    await click('Create Group')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000)
+    })
+    expect(document.body.querySelector('[role="alert"]')).toBeNull()
+    expect(button('Check status').disabled).toBe(true)
+    await act(async () => slow.resolve())
+  } finally {
+    vi.useRealTimers()
+  }
+  expect(document.body.querySelector('[role="alert"]')).toBeNull()
+  expect(useGroupsStore.getState().pendingCreation).toBeNull()
+  expect(useGroupsStore.getState().view?.channel).toMatchObject({ groupId: 'created-2', isGeneral: true })
+})
+
+it('settles a create whose answer was lost from what this computer saved, before asking anyone to check', async () => {
+  const port = await startCreation('Atlas')
+  const submit = port['groups.create']
+  vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    await submit(request)
+    throw Object.assign(new Error(), { code: 'unavailable' })
+  })
+  const status = vi.spyOn(port, 'groups.status')
+  await click('Create Group')
+  expect(status).toHaveBeenCalledTimes(1)
+  expect(document.body.querySelector('[role="alert"]')).toBeNull()
+  expect(useGroupsStore.getState().view?.channel).toMatchObject({ groupId: 'created-2', isGeneral: true })
+})
+
+it('says a create still in progress is being set up, and keeps Check status', async () => {
+  const port = await startCreation('Atlas')
+  vi.spyOn(port, 'groups.create').mockResolvedValueOnce({ state: 'pending' })
+  await click('Create Group')
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
+    'Your Group is still being set up. Check status again in a minute.'
+  )
+  expect(button('Check status').disabled).toBe(false)
+})
+
 it('keeps private input out of the draft and reviews the verified server before creating there', async () => {
   const port = await startCreation()
   const prepare = vi.spyOn(port, 'groups.prepare')
@@ -1100,7 +1149,11 @@ it.each(['hosted', 'server'])(
     const create = vi
       .spyOn(port, 'groups.create')
       .mockRejectedValueOnce(new Error('internal transport detail'))
-    const status = vi.spyOn(port, 'groups.status').mockResolvedValueOnce({ state: 'pending' })
+    // Once right after the lost reply, and again for the explicit check.
+    const status = vi
+      .spyOn(port, 'groups.status')
+      .mockResolvedValueOnce({ state: 'pending' })
+      .mockResolvedValueOnce({ state: 'pending' })
     if (mode === 'server') {
       await click('selfhost your spaces')
       await type('Setup link', crypto.randomUUID())
@@ -1250,11 +1303,15 @@ it('recovers the original operation on trusted reattachment and retires the old 
   })
   const held = Promise.withResolvers<void>()
   const lookup = port['groups.status']
-  const status = vi.spyOn(port, 'groups.status').mockImplementationOnce(async (request) => {
-    const result = await lookup(request)
-    await held.promise
-    return result
-  })
+  const status = vi
+    .spyOn(port, 'groups.status')
+    // The check right after the lost reply cannot reach the service either.
+    .mockRejectedValueOnce(new Error('Lost reply'))
+    .mockImplementationOnce(async (request) => {
+      const result = await lookup(request)
+      await held.promise
+      return result
+    })
   await click('Create Group')
   const [request] = create.mock.calls[0]
   await click('Close')
@@ -1271,7 +1328,7 @@ it('recovers the original operation on trusted reattachment and retires the old 
   expect(useGroupsStore.getState().pendingCreation?.request).toBe(request)
   await click('Check Group creation')
   await click('Check status')
-  expect(status).toHaveBeenCalledTimes(2)
+  expect(status).toHaveBeenCalledTimes(3)
   expect(status).toHaveBeenLastCalledWith({ operationId: request.opId })
   expect(create).toHaveBeenCalledTimes(1)
   expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
