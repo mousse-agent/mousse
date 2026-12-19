@@ -17,16 +17,8 @@ interface ThreadFilterState extends ThreadFilter {
   load(profileId: string | null): void
   setQuery(query: string): void
   setShow(show: ThreadShow): void
-  /** Adds a project to the Threads tab's (a search suggestion); with all of `allProjectIds` in, back to all. */
-  addProject(projectId: string, allProjectIds?: readonly string[]): void
-  /** Takes a project out; taking out the last one goes back to all projects, not none. */
-  removeProject(projectId: string): void
-  /** Ticks or unticks a project; ticking every one of `allProjectIds` goes back to all projects. */
-  toggleProject(projectId: string, allProjectIds: readonly string[]): void
-  /** "All projects": unticks them all when all are ticked, else ticks them all. */
-  toggleAllProjects(allProjectIds: readonly string[]): void
-  /** Back to all projects. */
-  clearProjects(): void
+  /** The Threads tab's projects (`null`: all); `pickProjects` works them out from the groups the menu shows. */
+  setProjects(projectIds: readonly string[] | null): void
   toggleBot(botId: string): void
   addBot(botId: string): void
   removeBot(botId: string): void
@@ -46,11 +38,6 @@ interface ThreadFilterState extends ThreadFilter {
 
 const DEFAULTS: ThreadFilter = { query: '', show: 'mine', projectIds: null, botIds: [], computerIds: [], archived: false }
 const SHOWS: readonly ThreadShow[] = ['mine', 'bots', 'all']
-
-/** `projectIds`, or all projects (`null`) when it holds every one of `allProjectIds`. */
-function projectsOrAll(projectIds: readonly string[], allProjectIds: readonly string[] | undefined): readonly string[] | null {
-  return allProjectIds?.length && allProjectIds.every((id) => projectIds.includes(id)) ? null : projectIds
-}
 
 const storageKey = (profileId: string) => `mousse-profile-${profileId}-thread-filter`
 
@@ -90,27 +77,7 @@ export const useThreadFilterStore = create<ThreadFilterState>((set, get) => {
     },
     setQuery: (query) => set({ query }),
     setShow: (show) => saving({ show }),
-    addProject: (projectId, allProjectIds) => set((state) => {
-      if (state.projectIds?.includes(projectId)) return state
-      return { projectIds: state.projectIds === null ? [projectId] : projectsOrAll([...state.projectIds, projectId], allProjectIds) }
-    }),
-    removeProject: (projectId) => set((state) => {
-      if (state.projectIds === null) return state
-      const rest = state.projectIds.filter((id) => id !== projectId)
-      return { projectIds: rest.length ? rest : null }
-    }),
-    toggleProject: (projectId, allProjectIds) => set((state) => {
-      const current = state.projectIds ?? allProjectIds
-      const next = current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]
-      return { projectIds: projectsOrAll([...new Set(next)], allProjectIds) }
-    }),
-    toggleAllProjects: (allProjectIds) => set((state) => {
-      // With no project there is nothing to untick: never leave the list showing none.
-      if (!allProjectIds.length) return { projectIds: null }
-      const allTicked = state.projectIds === null || allProjectIds.every((id) => state.projectIds!.includes(id))
-      return { projectIds: allTicked ? [] : null }
-    }),
-    clearProjects: () => set({ projectIds: null }),
+    setProjects: (projectIds) => set({ projectIds }),
     toggleBot: (botId) => set((state) => ({
       botIds: state.botIds.includes(botId) ? state.botIds.filter((id) => id !== botId) : [...state.botIds, botId]
     })),

@@ -4,7 +4,7 @@ import type { BotLook } from '../../../shared/bots/personal/look'
 import { Archive, ArrowLeftRight, Bot, Check, ChevronRight, EyeOff, Folder, Laptop, Server, X } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition } from '../../lib/floatingLayer'
 import { focusInitialMenuItem, menuItems, nextMenuIndex, useMenuKeyboard } from '../../hooks/useMenuKeyboard'
-import { filterSuggestions, orderOptions, SHOW_LABELS, type FilterOption, type FilterSuggestion, type ThreadShow } from '../../lib/threadFilter'
+import { filterSuggestions, orderOptions, pickProjects, SHOW_LABELS, type FilterOption, type FilterSuggestion, type ThreadShow } from '../../lib/threadFilter'
 import { useThreadFilterStore } from '../../stores/threadFilterStore'
 import { useBotsStore } from '../../stores/botsStore'
 import { ProjectIcon } from '../ProjectIcon'
@@ -106,7 +106,7 @@ export function ThreadFilterBar({ view, projectIds, projects, bots, computers = 
   useEffect(() => setActive(0), [filter.query])
 
   const pick = (suggestion: FilterSuggestion) => {
-    if (suggestion.kind === 'project') filter.addProject(suggestion.id, allProjectIds)
+    if (suggestion.kind === 'project') filter.setProjects(pickProjects(projectIds, suggestion.id, allProjectIds, true))
     else if (suggestion.kind === 'bot') filter.addBot(suggestion.id)
     else filter.addComputer(suggestion.id)
     filter.setQuery('')
@@ -272,18 +272,12 @@ export function ThreadFilterBar({ view, projectIds, projects, bots, computers = 
  * The Threads tab's one chip for its projects: the project when one is kept, "N projects" for several, "No projects"
  * when "All projects" unticked them all. Clearing it goes back to all projects.
  */
-function projectChip(projectIds: readonly string[], projects: readonly ProjectOption[], filter: { removeProject(id: string): void; clearProjects(): void }) {
-  if (projectIds.length === 1) {
-    const option = projects.find((entry) => entry.id === projectIds[0])
-    return {
-      key: 'project', icon: option ? <ProjectMark option={option} size={13} /> : <Folder size={13} aria-hidden="true" />,
-      label: option?.name ?? 'Project', title: 'Project', clear: () => filter.removeProject(projectIds[0])
-    }
-  }
+function projectChip(projectIds: readonly string[], projects: readonly ProjectOption[], filter: { setProjects(ids: null): void }) {
+  const option = projectIds.length === 1 ? projects.find((entry) => entry.id === projectIds[0]) : undefined
   return {
-    key: 'project', icon: <Folder size={13} aria-hidden="true" />,
-    label: projectIds.length === 0 ? 'No projects' : `${projectIds.length} projects`,
-    title: projectIds.length === 0 ? 'Project' : 'Projects', clear: () => filter.clearProjects()
+    key: 'project', icon: option ? <ProjectMark option={option} size={13} /> : <Folder size={13} aria-hidden="true" />,
+    label: option?.name ?? (projectIds.length === 0 ? 'No projects' : projectIds.length === 1 ? 'Project' : `${projectIds.length} projects`),
+    title: projectIds.length > 1 ? 'Projects' : 'Project', clear: () => filter.setProjects(null)
   }
 }
 
@@ -357,10 +351,7 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectIds, by
       // Ticked only while every project is kept: none kept ([]) must not read as all.
       anyChecked: projectIds === null || (projects.length > 0 && keptProjectIds.length === projects.length),
       mark: (option) => <ProjectMark option={option as ProjectOption} />,
-      pick: (id) => {
-        if (id === null) filter.toggleAllProjects(allProjectIds)
-        else filter.toggleProject(id, allProjectIds)
-      }
+      pick: (id) => filter.setProjects(pickProjects(projectIds, id, allProjectIds))
     },
     shown: {
       anyLabel: 'All projects',

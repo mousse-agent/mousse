@@ -264,6 +264,32 @@ describe('the filter\'s projects', () => {
     expect(useThreadFilterStore.getState().projectIds).toBeNull()
   })
 
+  it('in the Threads tab unticks and clears a project whose group changed after it was picked', () => {
+    // A project of another computer, picked; then this computer opens a checkout of the same repository, which names the group.
+    const origin = `origin_${'a'.repeat(64)}`
+    const remote = { ...project('r1', 'Shared'), node: 'node-far', repositoryOrigin: origin }
+    const local = { ...project('l1', 'Shared'), repositoryOrigin: origin }
+    const shared = [thread('one', 'Fix tests'), thread('far', 'Far work', { projectId: 'r1', node: 'node-far' })]
+    show(shared, { projects: [project('p1', 'Mousse'), remote], view: 'threads' })
+    act(() => useThreadFilterStore.setState({ projectIds: ['r1'] }))
+    show(shared, { projects: [project('p1', 'Mousse'), remote, local], view: 'threads' })
+    expect(listed()).toEqual([])
+    expect(row('far')).not.toBeNull()
+    openMenu()
+    click(document.querySelector('[data-sub="project"]')!)
+    expect([...document.querySelectorAll('[role="menuitemcheckbox"]')].filter((item) => item.textContent === 'Shared')).toHaveLength(1)
+    expect(menuCheckbox('Shared')!.getAttribute('aria-checked')).toBe('true')
+    click(menuCheckbox('Shared')!)
+    expect(menuCheckbox('Shared')!.getAttribute('aria-checked')).toBe('false')
+    expect(chips()).toEqual(['No projects'])
+    click(menuCheckbox('Shared')!)
+    act(() => useThreadFilterStore.setState({ projectIds: ['r1'] }))
+    expect(chips()).toEqual(['Shared'])
+    click(byLabel('Clear project filter: Shared')!)
+    expect(useThreadFilterStore.getState().projectIds).toBeNull()
+    expect(row('one')).not.toBeNull()
+  })
+
   it('in the Threads tab never hides the Projects tree, its Archived or its search, and the Projects tab\'s unticked ones never narrow Threads', () => {
     const withArchived = [...threads, thread('old', 'Old notes', { projectId: 'p2', archivedAt: at })]
     show(withArchived, { projects })

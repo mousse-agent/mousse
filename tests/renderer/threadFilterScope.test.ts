@@ -3,42 +3,38 @@
  * project too), `[]` for none, or the project groups kept.
  *
  * Inputs that change the outcome: the filter before (all, none, some, every project listed), the action ("All
- * projects", tick, untick, a search suggestion, a chip's clear), and how many projects exist (none, some). A list that
- * comes to hold every project goes back to all, so threads in no project show again; clearing the last project goes back
- * to all, never to none; with no project at all "All projects" never leaves the list empty.
+ * projects", tick, untick, a search suggestion), and how many projects exist (none, some). A list that comes to hold
+ * every project goes back to all, so threads in no project show again; with no project at all "All projects" never
+ * leaves the list empty. A chip's clear always goes back to all (sidebarAffordances.test.ts).
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Thread } from '../../src/shared/types'
-import { filterNarrows, threadInFilter, type ThreadFilter } from '../../src/renderer/lib/threadFilter'
+import { filterNarrows, pickProjects, threadInFilter, type ThreadFilter } from '../../src/renderer/lib/threadFilter'
 import { useThreadFilterStore } from '../../src/renderer/stores/threadFilterStore'
 
 afterEach(() => useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true))
 
-type Store = ReturnType<typeof useThreadFilterStore.getState>
 const two = ['a', 'b']
 
 describe('the Threads tab\'s projects', () => {
-  const rows: { name: string; before: readonly string[] | null; act(store: Store): void; after: readonly string[] | null }[] = [
-    { name: '"All projects" while all are kept unticks them all', before: null, act: (s) => s.toggleAllProjects(two), after: [] },
-    { name: '"All projects" while every project is listed unticks them all', before: ['b', 'a'], act: (s) => s.toggleAllProjects(two), after: [] },
-    { name: '"All projects" from none keeps all again', before: [], act: (s) => s.toggleAllProjects(two), after: null },
-    { name: '"All projects" from some keeps all again', before: ['a'], act: (s) => s.toggleAllProjects(two), after: null },
-    { name: '"All projects" with no project never leaves none', before: null, act: (s) => s.toggleAllProjects([]), after: null },
-    { name: 'unticking one of all keeps the others', before: null, act: (s) => s.toggleProject('a', two), after: ['b'] },
-    { name: 'ticking the last unticked one goes back to all', before: ['b'], act: (s) => s.toggleProject('a', two), after: null },
-    { name: 'ticking one from none keeps it alone', before: [], act: (s) => s.toggleProject('a', two), after: ['a'] },
-    { name: 'unticking the only kept one leaves none', before: ['a'], act: (s) => s.toggleProject('a', two), after: [] },
-    { name: 'a suggestion from all keeps it alone', before: null, act: (s) => s.addProject('a', two), after: ['a'] },
-    { name: 'a suggestion that completes the list goes back to all', before: ['a'], act: (s) => s.addProject('b', two), after: null },
-    { name: 'a suggestion adds to some', before: ['a'], act: (s) => s.addProject('b', [...two, 'c']), after: ['a', 'b'] },
-    { name: 'clearing one of several keeps the rest', before: ['a', 'b'], act: (s) => s.removeProject('a'), after: ['b'] },
-    { name: 'clearing the last one goes back to all, not none', before: ['a'], act: (s) => s.removeProject('a'), after: null },
-    { name: 'clearing "No projects" goes back to all', before: [], act: (s) => s.clearProjects(), after: null }
+  // picked: a project, or null for "All projects"; add: a search suggestion.
+  const rows: { name: string; before: readonly string[] | null; picked: string | null; all?: readonly string[]; add?: boolean; after: readonly string[] | null }[] = [
+    { name: '"All projects" while all are kept unticks them all', before: null, picked: null, after: [] },
+    { name: '"All projects" while every project is listed unticks them all', before: ['b', 'a'], picked: null, after: [] },
+    { name: '"All projects" from none keeps all again', before: [], picked: null, after: null },
+    { name: '"All projects" from some keeps all again', before: ['a'], picked: null, after: null },
+    { name: '"All projects" with no project never leaves none', before: null, picked: null, all: [], after: null },
+    { name: 'unticking one of all keeps the others', before: null, picked: 'a', after: ['b'] },
+    { name: 'ticking the last unticked one goes back to all', before: ['b'], picked: 'a', after: null },
+    { name: 'ticking one from none keeps it alone', before: [], picked: 'a', after: ['a'] },
+    { name: 'unticking the only kept one leaves none', before: ['a'], picked: 'a', after: [] },
+    { name: 'a suggestion from all keeps it alone', before: null, picked: 'a', add: true, after: ['a'] },
+    { name: 'a suggestion already kept changes nothing', before: ['a'], picked: 'a', add: true, after: ['a'] },
+    { name: 'a suggestion that completes the list goes back to all', before: ['a'], picked: 'b', add: true, after: null },
+    { name: 'a suggestion adds to some', before: ['a'], picked: 'b', all: [...two, 'c'], add: true, after: ['a', 'b'] }
   ]
-  it.each(rows)('$name', ({ before, act, after }) => {
-    useThreadFilterStore.setState({ projectIds: before })
-    act(useThreadFilterStore.getState())
-    expect(useThreadFilterStore.getState().projectIds).toEqual(after)
+  it.each(rows)('$name', ({ before, picked, all = two, add, after }) => {
+    expect(pickProjects(before, picked, all, add)).toEqual(after)
   })
 
   it('lasts the session only: a profile\'s load and a bot\'s "See all" go back to all', () => {

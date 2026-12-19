@@ -110,6 +110,27 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
   return words.every((word) => haystack.includes(word)) || context.messageMatches?.has(thread.id) === true
 }
 
+/**
+ * The Threads tab's projects after a pick, worked out from `projectIds` as the menu shows them (by group, so a project
+ * whose group changed still unticks): a project ticks or unticks (`add`, a search suggestion, only ticks), and `null`
+ * ("All projects") unticks them all when all are kept, else keeps them all. Keeping every one of `allProjectIds` is all
+ * projects (`null`), so threads in no project show again; with no project at all, never none.
+ */
+export function pickProjects(
+  projectIds: readonly string[] | null,
+  picked: string | null,
+  allProjectIds: readonly string[],
+  add = false
+): readonly string[] | null {
+  const allKept = projectIds === null || allProjectIds.every((id) => projectIds.includes(id))
+  if (picked === null) return allKept && allProjectIds.length > 0 ? [] : null
+  if (add && projectIds === null) return [picked]
+  const current = projectIds ?? allProjectIds
+  if (add && current.includes(picked)) return projectIds
+  const next = current.includes(picked) ? current.filter((id) => id !== picked) : [...current, picked]
+  return allProjectIds.length > 0 && allProjectIds.every((id) => next.includes(id)) ? null : next
+}
+
 /** Whether anything narrows the list beyond the default (My threads, nothing typed). */
 export function filterNarrows(filter: ThreadFilter): boolean {
   return filter.show !== 'mine' || filter.botIds.length > 0 || filter.projectIds !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
