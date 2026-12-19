@@ -15,6 +15,7 @@ import type { LeadTurnMemory } from "./virtual/turn-window";
  * click, not from the later moment the service saved the prompt. `lead` keeps the key of a first turn that showed
  * without its prompt (a long thread opens with its newest messages) while earlier messages fill it in
  * (`holdLeadTurnKey`). Its aliases are kept apart from `turnKeys`, which also says which prompts were sent here.
+ * `position` is where the person left the transcript, so switching back opens it there; unset opens it at its end.
  */
 export type ThreadOpenMemory = {
   folds: Set<string>;
@@ -22,7 +23,14 @@ export type ThreadOpenMemory = {
   turnKeys: Map<string, string>;
   sentAt: Map<string, number>;
   lead: LeadTurnMemory;
+  position?: ReadingPosition;
 };
+
+/**
+ * Where a thread's transcript was read: at its end (`pinned`, following new output), or with a turn (`turnKey`, its
+ * `data-turn-key`) at `offset` px from the top of the view.
+ */
+export type ReadingPosition = { pinned: boolean; turnKey?: string; offset?: number };
 
 const memory = new Map<string, ThreadOpenMemory>();
 
