@@ -347,7 +347,7 @@ describe('a compaction left running at startup', () => {
     store.mutateThreadData(thread.id, () => ({ messages: [
       { id: 'u1', role: 'user', content: 'hello', timestamp: new Date().toISOString() },
       { id: 'compacting', role: 'assistant', kind: 'context_compaction', content: 'Compacting context…', streaming: true, compaction: { manual: true }, timestamp: new Date().toISOString() }
-    ] }))
+    ], llmContext: createNativeContext([userMessage('hello')]) }))
     orch.recoverAndDrainPendingQueues()
     await until(() => prompts.some((prompt) => prompt.text.includes('queued before the restart')))
     expect(store.loadThreadData(thread.id).messages.find((message) => message.id === 'compacting'))

@@ -292,7 +292,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     expect(chatCalls).toBe(1)
   })
 
-  it('queue drain claims FIFO and emits diagnostics instead of system messages on failure', async () => {
+  it('a transcript write that fails after the message was consumed emits a diagnostic, keeps the message once and never queues it again', async () => {
     const thread = store.createThread('Drain claim')
     orch.bindThread(thread.id, [], undefined, [])
     orch.enqueueForThread(thread.id, 'queued-1')
@@ -301,9 +301,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const failures: Array<{ threadId: string; error: string }> = []
     orch.on('queue-drain-failed', (payload) => failures.push(payload))
 
-    // Fail during durable acceptance so executeTurn rejects and scheduleQueueDrain catches it.
+    // The turn's save fails after the claim was consumed in the run database (`markConsumed` comes first).
     orch.setPersistCallback(() => {
-      throw new Error('simulated pre-accept failure')
+      throw new Error('simulated transcript write failure')
     })
 
     orch.recoverAndDrainPendingQueues()
@@ -312,17 +312,14 @@ describe('OrchestratorService concurrent threads and queue', () => {
       expect(failures.length).toBeGreaterThan(0)
     })
 
-    expect(failures[0].error).toMatch(/pre-accept failure/i)
+    expect(failures[0].error).toMatch(/transcript write failure/i)
     expect(
       orch.getMessages(thread.id).some((m) => m.role === 'system' && /queue drain failed/i.test(m.content))
     ).toBe(false)
 
-    // Pre-accept failure rolls back in-memory user message (no sticky duplicate).
-    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toHaveLength(0)
-
-    // Claim was released back to pending at original head (no replacement UUID at tail).
-    const pending = listPendingQueue(orch.queueSnapshot(thread.id).items)
-    expect(pending.map((i) => i.content)).toEqual(['queued-1', 'queued-2'])
+    // Consumed first, so kept: shown once, and never put back in the queue to run a second time.
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user' && m.content === 'queued-1')).toHaveLength(1)
+    expect(listPendingQueue(orch.queueSnapshot(thread.id).items).map((i) => i.content)).not.toContain('queued-1')
   })
 
   it('skips a queued thread its lifecycle refuses at startup, and starts the next one', () => {
