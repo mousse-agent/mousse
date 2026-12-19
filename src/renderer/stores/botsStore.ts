@@ -333,7 +333,8 @@ interface BotsState {
   retry(botId: string, messageId: string): Promise<void>
   /** Sends a message shown as not sent (`unsent`) again, with its request id, so a copy that arrived is not doubled. */
   retryUnsent(botId: string, bubbleId: string): Promise<void>
-  stop(botId: string): Promise<void>
+  /** Stops the turn the chat shows (`BotSummary.chat`'s `activationId`), or the owner's reply without it. */
+  stop(botId: string, activationId?: string): Promise<void>
   /** Stops one piece of work (the line above the composer); the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
   answer(botId: string, askId: string, answer: BotAskAnswer): Promise<void>
@@ -1414,10 +1415,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       } catch (cause) { fail(owner, cause, botId) }
     },
 
-    async stop(botId) {
+    async stop(botId, activationId) {
       const owner = epoch
       noteBotStopAsked(botId)
-      try { await bots().stop(botId); if (owner === epoch) void get().refresh() } catch (cause) { fail(owner, cause, botId) }
+      try { await bots().stop(botId, activationId); if (owner === epoch) void get().refresh() } catch (cause) { fail(owner, cause, botId) }
     },
 
     async stopWork(botId, workId) {

@@ -752,6 +752,14 @@ const PAUSED_REMINDER_RETRY_MS = 60 * 60_000
 const PAUSED_HINT_KEY = 'paused-hint'
 /** Why a turn the owner's Pause cut off while it ran waits (`pauseBot`): it goes on where it was on Resume. */
 const OWNER_PAUSED = 'owner_paused'
+
+/** The chat turns `bots.chat.stop` reaches: one that runs, waits at a wall or waits to start, or that the owner's Pause cut off. */
+const CHAT_STOPPABLE = ['running', 'waiting_grant', 'queued', 'paused'] as const
+
+function chatTurnStoppable(row: Pick<BotActivationRow, 'status' | 'endReason'>): boolean {
+  return (CHAT_STOPPABLE as readonly string[]).includes(row.status) && (row.status !== 'paused' || row.endReason === OWNER_PAUSED)
+}
+
 /** How long a work question's default waits, at a time, for a chat turn the owner's own message started to end. */
 const DEFAULT_OWNER_TURN_WAIT_MS = 60_000
 /** A reminder said later than this (Mousse was off) says what time it was for. */
@@ -13226,17 +13234,29 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * `bots.chat.stop`: the owner's reply stops (`BotSummary.chat`): the owner's side's turn that runs or waits at a wall,
-   * and one waiting to start (`ChatSide`). Notice turns go on.
+   * `bots.chat.stop`: the turn the chat shows (`BotSummary.chat`) stops. The owner's reply (no `activationId`, or one of
+   * the owner's side): the owner's side's turn that runs or waits at a wall, and one waiting to start (`ChatSide`); notice
+   * turns go on. A notice's turn (a wake-up, a thread's notice or message, another bot's message): that turn alone, with
+   * the jobs it handed off; the notices that wait, the owner's side and the bot's work go on. A turn of another bot, of
+   * work, or one that already ended changes nothing.
    */
-  async stopChat(botId: string): Promise<void> {
+  async stopChat(botId: string, activationId?: string): Promise<void> {
     this.entry(botId)
-    // A reply the owner's Pause cut off can be stopped too: it then never goes on at Resume.
-    for (const row of this.store.laneActivations(botId, 'chat', ['running', 'waiting_grant', 'queued', 'paused']).filter((each) => chatSideOf(each) === 'owner' && (each.status !== 'paused' || each.endReason === OWNER_PAUSED))) {
-      await this.stop(row.id)
-      const after = this.store.activation(row.id)
-      if (after?.status === 'cancelled' && after.endReason === 'stopped') this.noteChatTurnEnd(after, 'stopped')
+    if (activationId !== undefined) {
+      const row = this.store.activation(activationId)
+      if (!row || row.botId !== botId || row.lane !== 'chat' || !chatTurnStoppable(row)) return
+      if (chatSideOf(row) === 'notices') return this.stopChatTurn(row.id)
     }
+    // A reply the owner's Pause cut off can be stopped too: it then never goes on at Resume.
+    for (const row of this.store.laneActivations(botId, 'chat', [...CHAT_STOPPABLE]).filter((each) => chatSideOf(each) === 'owner' && chatTurnStoppable(each))) {
+      await this.stopChatTurn(row.id)
+    }
+  }
+
+  private async stopChatTurn(activationId: string): Promise<void> {
+    await this.stop(activationId)
+    const after = this.store.activation(activationId)
+    if (after?.status === 'cancelled' && after.endReason === 'stopped') this.noteChatTurnEnd(after, 'stopped')
   }
 
   // -- The owner's fresh starts (`/clear`, `/forget`, `/reset`) -----------------------------------------------------

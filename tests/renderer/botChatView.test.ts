@@ -916,6 +916,12 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     expect(document.querySelectorAll('.bot-work-line')).toHaveLength(2)
   })
 
+  it("a turn no person started (a wake-up, a thread's notice, another bot's message) has Stop too, which names that turn", async () => {
+    await open({ ...working, chat: { activationId: 'act_wake1', fromBot: true } })
+    await click(button('Stop run')!)
+    expect(fake.client.stop).toHaveBeenCalledWith('inbox', 'act_wake1')
+  })
+
   describe('threads it started', () => {
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
     const thread = (threadId: string, title: string, status: BotLaunchedThread['status'], minutes: number): BotLaunchedThread => ({ threadId, title, project: 'Mousse', status, startedAt: ago(minutes), updatedAt: ago(minutes) })
