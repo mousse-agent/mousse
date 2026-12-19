@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { Type, type Tool, type ToolCall, type ToolResultMessage } from '@earendil-works/pi-ai'
+import type { Tool, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import type { SettingsStore } from '../../../settings/SettingsStore'
 import type { ProviderAuthService } from '../../../providers/ProviderAuthService'
 import type {
