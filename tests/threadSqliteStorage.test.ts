@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
@@ -197,13 +198,16 @@ describe('lifecycle records read off the event loop', () => {
   it('claims what the pass that may not wait claims, without waiting on the write worker, and sees a write made between passes', async () => {
     const { threads, store, ids } = profile(3)
     const reads = countReads()
+    // A thread's own inventory, its database not read before.
+    const ownFacts = new OwnershipFacts()
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, ownFacts)
+    expect(reads).toEqual({ sync: 0, async: 1 })
+    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), ownFacts)))
     const facts = new OwnershipFacts()
     const claims = await getExternalResourceClaims(store, new Set(), facts)
     expect(reads).toEqual({ sync: 0, async: 3 })
     expect(sessionsOf(claims)).toEqual(ids.map((id, i) => `${id}/a${i}`).sort())
     expect(getExternalResourceClaimsFromFacts(store, new Set(), facts)).toEqual(claims)
-    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, facts)
-    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), facts)))
     // A new agent: a pass that missed it could let cleanup remove what it uses.
     threads.mutateThreadData(ids[1]!, () => ({ agents: [{ id: 'a1', status: 'done' } as never, { id: 'b1', status: 'done' } as never] }))
     const again = await getExternalResourceClaims(store, new Set(), facts)
@@ -272,5 +276,41 @@ describe('lifecycle records read off the event loop', () => {
     expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: Lifecycle path is a link/)]))
     expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), facts)))
     expect(reads).toEqual({ sync: 0, async: 0 })
+  })
+
+  it('refuses a thread folder swapped for a link to itself while its records were read', async () => {
+    const { store, ids } = profile(1)
+    const dir = store.require(ids[0]!).location
+    const client = sharedThreadDbClient()
+    const call = client.call.bind(client)
+    // The database stays the same file, so its own lstat and stamp still match the read.
+    vi.spyOn(client, 'call').mockImplementation((async (op: string, ...args: unknown[]) => {
+      const answer = await (call as (op: string, ...args: unknown[]) => Promise<unknown>)(op, ...args)
+      if (op === 'readLifecycleRecords') {
+        renameSync(dir, `${dir}-real`)
+        symlinkSync(`${dir}-real`, dir)
+      }
+      return answer
+    }) as typeof client.call)
+    const callSync = vi.spyOn(client, 'callSync')
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {})
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: Lifecycle path is a link/)]))
+    expect(inventory.resources.some((resource) => resource.kind === 'agent-session')).toBe(false)
+    expect(callSync.mock.calls.filter(([op]) => op === 'readLifecycleRecords')).toHaveLength(0)
+  })
+
+  it('reports a record that is not JSON as the pass that may not wait does, without waiting on the write worker', async () => {
+    const { threads, store, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    threads.quiesceAllThreadStorage()
+    const db = new DatabaseSync(join(dir, 'thread.db'))
+    db.prepare("UPDATE state SET payload = '{' WHERE key = 'agents'").run()
+    db.close()
+    const reads = countReads()
+    const facts = new OwnershipFacts()
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, facts)
+    expect(reads).toEqual({ sync: 0, async: 1 })
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: .*JSON/)]))
+    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), facts)))
   })
 })

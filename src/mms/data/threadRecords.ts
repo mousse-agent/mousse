@@ -200,9 +200,10 @@ export async function prefetchThreadLifecycleRecords(location: string): Promise<
     try {
       read = { stamp, text: recordsText(await sharedThreadDbClient().call('readLifecycleRecords', location, ARTIFACT_MARKERS) as { agents?: unknown; sessions?: unknown; messages: unknown[] }, stamp) }
     } catch (error) {
-      // What the database itself answered (missing, damaged) is handed on; a worker that stopped or a busy file is not
-      // the database's answer, so the synchronous read decides.
-      if (!(error instanceof ThreadDbError)) return undefined
+      // What the database itself answered (missing, damaged, a record that is not JSON) is handed on; a worker that
+      // stopped or a busy file is not the database's answer, so the synchronous read decides. An error from the worker
+      // keeps only its name (`fromWireError`), so a parse failure is told by its name.
+      if (!(error instanceof ThreadDbError) && !(error instanceof Error && error.name === 'SyntaxError')) return undefined
       read = { stamp, error }
     }
     // A write sent or made meanwhile (counted when sent) or by another process (the file's stamp) may not be in it.

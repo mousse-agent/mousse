@@ -46,8 +46,11 @@ function noteThreadDatabase(location: string): void {
  */
 export class LifecycleRecordsAhead {
   prefetched?: PrefetchedLifecycleRecords
+  /** Whether the runner waited for the read, letting anything else (a folder swapped for a link) run meanwhile. */
+  waited = false
   constructor(readonly location: string) {}
   async read(): Promise<void> {
+    this.waited = true
     this.prefetched = await prefetchThreadLifecycleRecords(this.location).catch(() => undefined)
   }
 }
@@ -723,7 +726,10 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
       const sessionsPath = threadRecordPath(task.location, DURABLE_SESSION_RECORD)
       const messagesPath = `${dbFile}#messages.json`
       try {
-        checkDatabase()
+        // After waiting for the read, every folder up to the profile is checked again, not taken from this pass's
+        // checks before the wait: one swapped for a link to the same database meanwhile still refuses.
+        if (ahead?.waited) withLifecyclePassScope(new LifecyclePassScope(currentLifecyclePassScope()?.reads), checkDatabase)
+        else checkDatabase()
         const loaded = readThreadLifecycleRecordsSync(task.location, ahead?.prefetched)
         preloadedSources.set(agentsPath, loaded.agents)
         preloadedSources.set(sessionsPath, loaded.sessions)
