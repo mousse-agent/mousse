@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { canonicalJson, sha256Hex } from '../src/shared/agents/hashes'
 import type { Thread } from '../src/shared/types'
 import type { LifecyclePurgePreview } from '../src/shared/resourceLifecycle'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
@@ -21,12 +23,19 @@ it('preserves a shared artifact across its first owner purge and reclaims its by
       const owners: Thread[] = []
       for (const label of ['creator', 'conversation-retainer']) owners.push((await f.rpc.request<{ thread: Thread }>('threads.create', { name: `artifact ${cycle} ${label}` })).thread)
       const bytes = new Uint8Array(4096 * (cycle + 1)).fill(cycle + 41)
-      const ref = await f.services.platform.browserArtifacts.put({ profileId: f.alice.id, threadId: owners[0].id, sessionId: `qualification-artifact-${cycle}` },
-        { bytes, mediaType: 'application/octet-stream', displayName: `shared artifact ${cycle}` }, 64 * 1024)
+      const ref = { id: randomUUID(), profileId: f.alice.id, mediaType: 'application/octet-stream', displayName: `shared artifact ${cycle}`, size: bytes.byteLength }
+      const scope = { profileId: f.alice.id, threadId: owners[0].id, sessionId: `qualification-artifact-${cycle}` }
+      const artifactPath = join(artifactRoot, ref.id)
+      mkdirSync(artifactPath, { recursive: true })
+      writeFileSync(join(artifactPath, 'blob'), bytes)
+      writeFileSync(join(artifactPath, 'meta.json'), canonicalJson(ref))
+      const indexDir = join(f.home, 'profiles', f.alice.id, 'browser', 'artifact-index')
+      mkdirSync(indexDir, { recursive: true })
+      const payload = { version: 1, scope, ref }
+      writeFileSync(join(indexDir, `${ref.id}.json`), JSON.stringify({ ...payload, integrity: sha256Hex(canonicalJson(payload)) }))
       f.services.threads.mutateThreadData(owners[1].id, () => ({
         messages: [{ id: `attachment-${cycle}`, role: 'assistant', content: 'Keep this result', timestamp: new Date().toISOString(), artifactRef: ref.id }]
       }))
-      const artifactPath = join(artifactRoot, ref.id)
       expect(readFileSync(join(artifactPath, 'blob'))).toEqual(Buffer.from(bytes))
       for (const [index, thread] of owners.entries()) {
         await f.services.trashThread(thread.id)
