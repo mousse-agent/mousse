@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Thread } from '../../../shared/types'
+import type { SubagentSummary } from '../../../shared/subagents'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { NodeId } from '../../../shared/net'
 import { useAppStore } from '../../stores/appStore'
@@ -10,6 +11,7 @@ import { readUnlistedThread } from '../../lib/unlistedThreads'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { OrchestratorChat } from '../OrchestratorChat'
+import { ForkedBreadcrumb, TakeawayBar } from './ForkedReviewSide'
 import { ipcErrorLine } from '../../lib/errorText'
 import '../../styles/computers.css'
 import './sideChats.css'
@@ -28,6 +30,8 @@ export interface SideThreadColumnProps {
   onOpenFull?: () => void
   /** Close this side thread panel/tab. */
   onClose?: () => void
+  /** A forked subagent (a review) and its parent: the panel says where it was forked from and offers its takeaway. */
+  forked?: { parentThreadId: string; subagent: SubagentSummary }
 }
 
 /** Where a forked side chat starts: the time it was made. */
@@ -40,7 +44,7 @@ function forkLine(thread: Thread | undefined): string {
 }
 
 /** The thread header and lease for a chat shown without changing the workspace's selection. */
-export function SideThreadColumn({ threadId, thread: providedThread, kind, fallbackTitle, subtitle, onOpenFull, onClose }: SideThreadColumnProps) {
+export function SideThreadColumn({ threadId, thread: providedThread, kind, fallbackTitle, subtitle, onOpenFull, onClose, forked }: SideThreadColumnProps) {
   const listedThread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
   const thread = listedThread ?? providedThread
   // A thread on another computer may be opened by qualified id before its row arrives in the store.
@@ -66,6 +70,15 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
   })
   const remoteComputer = useComputer(remoteNode)
   const [showingInSidebar, setShowingInSidebar] = useState(false)
+
+  // The line above the first turn: a side chat's fork time, or where a forked subagent came from. Kept while its
+  // inputs are, so the transcript does not draw it again on every update of the panel.
+  const forkOrigin = forked?.subagent.forkedFrom
+  const sideChatLine = kind === 'sideChat' ? forkLine(thread) : null
+  const beforeTurns = useMemo(
+    () => (sideChatLine !== null ? <p className="side-chat-fork">{sideChatLine}</p> : forkOrigin ? <ForkedBreadcrumb origin={forkOrigin} /> : undefined),
+    [sideChatLine, forkOrigin]
+  )
 
   const title = thread?.name.trim() || fallbackTitle?.trim() || (kind === 'subagent' ? 'Subagent' : 'Untitled thread')
   const showHeader = kind !== 'sideChat'
@@ -119,6 +132,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
           </div>
         </header>
       )}
+      {forked && <TakeawayBar parentThreadId={forked.parentThreadId} subagent={forked.subagent} />}
       {/* The copy on screen could not be read again, even after quiet retries: it stays, with this note and Retry. */}
       {loadError && hasMessages && (
         <div className="thread-computer-bar side-thread-stale" data-state="cached" data-cached role="status">
@@ -138,7 +152,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
           key={threadId}
           sideThreadId={threadId}
           fork={kind === 'sideChat'}
-          beforeTurns={kind === 'sideChat' ? <p className="side-chat-fork">{forkLine(thread)}</p> : undefined}
+          beforeTurns={beforeTurns}
         />
       )}
     </div>

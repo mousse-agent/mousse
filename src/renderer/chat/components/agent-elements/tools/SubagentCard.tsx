@@ -16,6 +16,7 @@ import { GenericTool } from "./generic-tool";
 import { toolRegistry } from "./tool-registry";
 import { useInheritedProvider, useSubagentCard, useSubagentCards } from "./subagent-cards-context";
 import { useSubagentRevealSeq } from "../../../../stores/chatNavigationStore";
+import { ForkedReviewCard } from "./ForkedReviewCard";
 import { nativeSubagentLabel } from "../../../../components/sideCard/lineageLogic";
 import { useThreadRefMenu } from "../../../../components/ThreadRefMenu";
 import {
@@ -61,7 +62,7 @@ const ROW_ICON_SIZE = 14;
  * The inside of a row: the provider's icon with a status dot, the name (and where it runs) on the first
  * line, and on the second line one line of plain text: a state worth reading, then the result or the state.
  */
-function SubagentRowBody({ card, result, label, inheritedProvider, unread }: { card: SubagentCardModel; result: string | null | undefined; label: string | null; inheritedProvider?: string | null; unread?: boolean }) {
+export function SubagentRowBody({ card, result, label, inheritedProvider, unread }: { card: SubagentCardModel; result: string | null | undefined; label: string | null; inheritedProvider?: string | null; unread?: boolean }) {
   const line = unread ? { note: { text: RESULT_UNREAD, tone: "attention" as const }, text: null } : cardLine(card, result);
   return (
     <>
@@ -124,7 +125,7 @@ export function SubagentCardView({ card, now, result, inheritedProvider, onOpen,
 /** Replies already read from subagent threads, so reopening a thread does not read them again. */
 const resultCache = new LruCache<string | null>(RESULT_CACHE_LIMIT);
 
-function useOnceVisible(ref: RefObject<HTMLElement | null>): boolean {
+export function useOnceVisible(ref: RefObject<HTMLElement | null>): boolean {
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
     const element = ref.current;
@@ -213,7 +214,7 @@ function useCardResult(card: SubagentCardModel, visible: boolean): CardResult {
   return { text: resultCache.get(key) ?? (fetched?.key === key ? fetched.text : null) };
 }
 
-function useTick(enabled: boolean): number {
+export function useTick(enabled: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!enabled) return;
@@ -225,6 +226,12 @@ function useTick(enabled: boolean): number {
 }
 
 function LiveSubagentCard({ card }: { card: SubagentCardModel }) {
+  // A forked review opens on its reply instead of only opening its thread.
+  if (card.forkedFrom) return <ForkedReviewCard card={card} />;
+  return <TaskSubagentCard card={card} />;
+}
+
+function TaskSubagentCard({ card }: { card: SubagentCardModel }) {
   const ref = useRef<HTMLDivElement>(null);
   const visible = useOnceVisible(ref);
   const now = useTick(isCardRunning(card));

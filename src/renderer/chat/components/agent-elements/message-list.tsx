@@ -59,6 +59,9 @@ import {
   isWaitingPermissionRequest,
 } from "./tools/permission-request";
 import { SubagentCardGroup } from "./tools/SubagentCard";
+import { DirectReviewCard } from "./tools/ForkedReviewCard";
+import { placeDirectReviews } from "../../adapters/directReviews";
+import type { SubagentSummary } from "../../../../shared/subagents";
 import { isCardRunning } from "./tools/subagent-card-logic";
 import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from "../../../components/secrets/secretRequestPart";
@@ -66,7 +69,7 @@ import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
 import { BackgroundNotice, NoteNoticeGroup, SettleNotice, SubagentNotice, WakeNoticeGroup } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
-import { useSubagentCards } from "./tools/subagent-cards-context";
+import { useForkedReviews, useSubagentCards } from "./tools/subagent-cards-context";
 import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, isNoteOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice } from "../../adapters/subagentNotice";
 import { readSettleNoticeMeta, settleNoticeOutcome, type ShownSettleItem } from "../../adapters/settleNotice";
 import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
@@ -2719,6 +2722,21 @@ export const MessageList = memo(function MessageList({
     tailAnchorRef.current = { threadId, anchored: false };
   }
   if (hasEarlier) tailAnchorRef.current.anchored = true;
+
+  // Reviews a person started, each at the end of the turn its fork ends after (by time when that turn is not loaded;
+  // left out while it may be on an earlier page). A turn keeps the same list while its reviews are the same, so a
+  // streamed delta does not draw an older turn again.
+  const forkedReviews = useForkedReviews();
+  const previousReviewsRef = useRef<Map<number, SubagentSummary[]>>(new Map());
+  const reviewsByTurn = useMemo(() => {
+    const next = placeDirectReviews(turns, forkedReviews, { earlierUnloaded: hasEarlier });
+    for (const [index, list] of next) {
+      const before = previousReviewsRef.current.get(index);
+      if (before && before.length === list.length && before.every((review, at) => review === list[at])) next.set(index, before);
+    }
+    previousReviewsRef.current = next;
+    return next;
+  }, [turns, forkedReviews, hasEarlier]);
   const tailAnchored = tailAnchorRef.current.anchored && initialScrollBehavior !== "top";
 
   // The reading position the thread opens at (`openAt`), shown once its turn is in the transcript. After the turn
@@ -2874,6 +2892,7 @@ export const MessageList = memo(function MessageList({
                 subagentCards={subagentCards}
                 subagentCardIds={subagentCardIds}
                 spawningCardIds={spawningCardIds}
+                directReviews={reviewsByTurn.get(turnIndex) ?? NO_DIRECT_REVIEWS}
                 openFolds={openFoldsOf(openWork, turnKey)}
                 onToggleWork={toggleWork}
               />
@@ -3056,6 +3075,8 @@ type TurnRowProps = {
   subagentCards: ReadonlyMap<string, SubagentCardModel>;
   subagentCardIds: Set<string>;
   spawningCardIds: Set<string>;
+  /** Reviews a person started whose fork ends in this turn: drawn after it. */
+  directReviews: readonly SubagentSummary[];
   /** Which parts of this finished turn (see `turnFoldParts`) have their work open, as part numbers ("0,2"). */
   openFolds: string;
   /** Opens or closes the work of a finished turn's part, by turn key and part number. */
@@ -3079,6 +3100,7 @@ function isUnrecoveredFailure(part: unknown): boolean {
 }
 
 const NO_FAILURES: ReadonlySet<string> = new Set();
+const NO_DIRECT_REVIEWS: readonly SubagentSummary[] = [];
 
 /**
  * What folding needs to know of one message of a finished turn: whether it is work (calls, thoughts), narration or
@@ -3160,6 +3182,7 @@ const TurnRow = memo(function TurnRow({
   subagentCards,
   subagentCardIds,
   spawningCardIds,
+  directReviews,
   openFolds,
   onToggleWork,
 }: TurnRowProps) {
@@ -3856,6 +3879,11 @@ const TurnRow = memo(function TurnRow({
           );
         })()}
 
+      {directReviews.length > 0 && (
+        <div className="subagent-cards" data-direct-reviews>
+          {directReviews.map((review) => <DirectReviewCard key={review.childThreadId} subagent={review} />)}
+        </div>
+      )}
     </div>
   );
 });
