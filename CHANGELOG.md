@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Selecting text shows only Read aloud and Reply, Review with… in a message footer is now an icon button, and message timestamps and actions always sit below their message.
 - A device paired with IP now connects right away instead of showing offline until Mousse restarts.
 - A message you send while the agent thinks, writes or only reads files now goes in at once; it waits only for a command or an edit that is running.
 - Type /sidechat in a thread to open a new side chat, and add a question to send it there right away.

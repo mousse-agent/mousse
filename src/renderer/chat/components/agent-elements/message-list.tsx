@@ -677,14 +677,20 @@ function ReviewWithButton({ target, onOpenChange }: { target: ReplyTarget; onOpe
       <button
         ref={buttonRef}
         type="button"
-        className="review-with-btn"
+        title="Review with…"
+        aria-label="Review with…"
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         onPointerDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.stopPropagation()}
+        className={cn(
+          "size-6 flex items-center justify-center rounded-md active:scale-[0.97] transition-[background-color,opacity,transform] duration-150 ease-out",
+          "opacity-50 bg-transparent hover:opacity-100 hover:bg-an-foreground/10",
+          open && "opacity-100 bg-an-foreground/10",
+        )}
       >
-        Review with…
+        <MessageSquare className="w-3.5 h-3.5 text-an-foreground-muted" />
       </button>
       {open && (
         <ReviewWithMenu
@@ -3204,7 +3210,7 @@ const TurnRow = memo(function TurnRow({
       <MessageToolbar
         text={showCopyToolbar ? text : ""}
         timestamp={isMounted ? formatMessageTime(createdAt) : undefined}
-        heightClass="h-6 pt-0"
+        heightClass="h-[28px]"
         hoverClass="group-hover/user-message:opacity-100 group-hover/user-message:pointer-events-auto"
         isVisible={copyActive === key}
         alignClass="justify-end"
@@ -3827,7 +3833,6 @@ const TurnRow = memo(function TurnRow({
                 foldedReplies={partFolds[0]!.replies}
                 foldedSubagents={partFolds[0]!.subagents}
               />
-              {/* `data-live`: the turn still runs, so text selected in it offers no Review with… yet. */}
               <div data-mousse="assistant-message" data-live={isTurnStreaming || liveBeforeOutput || undefined} className="turn-answer flex flex-col gap-3">
                 <TurnIdContext.Provider value={(turn.userMsg as { turnId?: string } | undefined)?.turnId}>
                   {drawn}
