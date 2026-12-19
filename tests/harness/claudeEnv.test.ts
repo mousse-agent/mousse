@@ -81,6 +81,32 @@ function variableNames(path: string, known: (name: string) => boolean): Set<stri
 
 const binary = bundledClaude()
 
+/** The Agent SDK's bundle, when it is installed. */
+const sdk = ((path) => existsSync(path) ? path : undefined)(join(__dirname, '..', '..', 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'sdk.mjs'))
+
+/**
+ * The names in the Agent SDK's own tables of sign-in and route variables: its group of sign-in variables (the export map
+ * that holds `ANTHROPIC_API_KEY`), and every endpoint with its selection and companions (`{endpoint, selection,
+ * companions}`, a list spread into them read where it is defined). The binary does not always name these on their own.
+ */
+function sdkSignInAndRouteNames(path: string): string[] {
+  const source = readFileSync(path, 'utf8')
+  const quoted = (text: string) => [...text.matchAll(/"([A-Za-z_][A-Za-z0-9_]*)"/g)].map((match) => match[1]!)
+  const names = new Set<string>()
+  const group = [...source.matchAll(/[\w$]+\([\w$]+,\{([^{}]*)\}\)/g)].find((match) => match[1]!.includes('ANTHROPIC_API_KEY:()=>'))
+  for (const match of group?.[1]!.matchAll(/([A-Za-z_][A-Za-z0-9_]*):\(\)=>/g) ?? []) names.add(match[1]!)
+  for (const entry of source.matchAll(/\{endpoint:"([A-Z0-9_]+)"(?:,selection:"([A-Z0-9_]+)")?,companions:\[([^\]]*)\]\}/g)) {
+    for (const name of [entry[1]!, ...(entry[2] ? [entry[2]] : []), ...quoted(entry[3]!)]) names.add(name)
+    for (const spread of entry[3]!.matchAll(/\.\.\.([\w$]+)/g)) {
+      // Minified names repeat across modules: the list is the last one so named before the table.
+      const list = [...source.slice(0, entry.index).matchAll(new RegExp(`(?<![\\w$])${spread[1]!.replace(/\$/g, '\\$')}=\\[([^\\]]*)\\]`, 'g'))].at(-1)
+      expect(list, `the list ${spread[1]} spread into an endpoint's companions`).toBeDefined()
+      for (const name of quoted(list![1]!)) names.add(name)
+    }
+  }
+  return [...names].sort()
+}
+
 describe('Claude Code sign-in and route variables', () => {
   it('drops every way the shipped Claude Code signs in or is routed, and keeps tuning', () => {
     for (const name of [
@@ -92,9 +118,12 @@ describe('Claude Code sign-in and route variables', () => {
       'CLAUDE_CODE_HOST_AUTH_ENV_VAR', 'CLAUDE_CODE_HOST_CREDS_FILE', 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST', 'CLAUDE_CODE_API_BASE_URL',
       'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
       'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY', 'CLAUDE_CODE_USE_SOMETHING_NEW', 'CLAUDE_CONFIG_DIR', 'anthropic_auth_token',
-      'CLAUDE_CODE_RUNNER_MODEL_SOCKET', 'CLAUDE_CODE_HOST_ROUTES_TO_PROVIDER', 'CLAUDE_CODE_HOST_STARTED_TO_SIGN_IN', 'CLAUDE_CODE_USER_DELEGATED_SESSION_DIRECT_API'
+      'CLAUDE_CODE_RUNNER_MODEL_SOCKET', 'CLAUDE_CODE_HOST_ROUTES_TO_PROVIDER', 'CLAUDE_CODE_HOST_STARTED_TO_SIGN_IN', 'CLAUDE_CODE_USER_DELEGATED_SESSION_DIRECT_API',
+      // The Agent SDK's companions of `ANTHROPIC_BASE_URL` (0.3.353); the binary never names the first on its own.
+      'CLAUDE_CODE_HOST_GATEWAY', 'CLAUDE_CODE_HOST_GATEWAY_KEY_HELPER', 'CLAUDE_CODE_USER_EMAIL', 'CLAUDE_CODE_SUBSCRIPTION_TYPE'
     ]) expect(isClaudeSignInVariable(name), name).toBe(true)
-    for (const name of ['CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'CLAUDE_CODE_USE_POWERSHELL_TOOL', 'CLAUDE_CODE_IDLE_TOKEN_THRESHOLD', 'ANTHROPIC_MODEL', 'HTTPS_PROXY', 'PATH', 'AWS_PROFILE', 'CLAUDE_CODE_HOST_HOLDS_MODEL'])
+    for (const name of ['CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'CLAUDE_CODE_USE_POWERSHELL_TOOL', 'CLAUDE_CODE_IDLE_TOKEN_THRESHOLD', 'ANTHROPIC_MODEL', 'HTTPS_PROXY', 'PATH', 'AWS_PROFILE', 'CLAUDE_CODE_HOST_HOLDS_MODEL',
+      'CLAUDE_CODE_RETRY_WATCHDOG_SCOPE', 'CLAUDE_CODE_CUSTOM_HEADERS_HELPER_TTL_MS', 'CLAUDE_CODE_HOST_GATEWAY_LINEAGE'])
       expect(isClaudeSignInVariable(name), name).toBe(false)
   })
 
@@ -106,4 +135,12 @@ describe('Claude Code sign-in and route variables', () => {
     const unreviewed = [...names].filter((name) => SUSPICIOUS.test(name) && !isClaudeSignInVariable(name) && !REVIEWED.includes(name)).sort()
     expect(unreviewed, 'classify these: drop them in isClaudeSignInVariable, or add them to fixtures/claudeEnvReviewed.json').toEqual([])
   }, 60_000)
+
+  it.skipIf(!sdk)('classifies every sign-in and route variable the Agent SDK names', () => {
+    const names = sdkSignInAndRouteNames(sdk!)
+    // The tables were found (a format change would otherwise pass silently).
+    expect(names).toEqual(expect.arrayContaining(['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_BEDROCK_BASE_URL']))
+    const unreviewed = names.filter((name) => /^_*(?:ANTHROPIC|CLAUDE_CODE)_/.test(name) && !isClaudeSignInVariable(name) && !REVIEWED.includes(name))
+    expect(unreviewed, 'classify these: drop them in isClaudeSignInVariable, or add them to fixtures/claudeEnvReviewed.json').toEqual([])
+  })
 })

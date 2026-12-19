@@ -704,6 +704,26 @@ describe('a live Claude query', () => {
     expect(cli.processes).toHaveLength(1)
   })
 
+  it('closes a process that switches to another permission mode than the one asked for, and starts one in the asked mode', async () => {
+    const { cli, turn } = fixture()
+    await turn({ permissionMode: 'ask' })
+    const first = cli.last
+    // Claude Code answers that the mode in effect is still `default`: the switch did not take.
+    first.permissionModeApplied = () => 'default'
+    await expect(turn({ permissionMode: 'accept_edits' })).rejects.toThrow(/default permission mode, not acceptEdits/)
+    expect(first.permissionModes).toEqual(['acceptEdits'])
+    expect(first.closed).toBe(true)
+    // The next turn does not trust the old process: a new one starts in the mode asked for.
+    await turn({ permissionMode: 'accept_edits' })
+    expect(cli.processes).toHaveLength(2)
+    expect(cli.last.options.permissionMode).toBe('acceptEdits')
+    // A host that names the mode asked for, or none, is switched as before.
+    cli.last.permissionModeApplied = (asked) => asked
+    await turn({ permissionMode: 'full' })
+    expect(cli.last.permissionModes).toEqual(['bypassPermissions'])
+    expect(cli.processes).toHaveLength(2)
+  })
+
   it('never lets a live query bypass when Claude Code\'s settings forbid it', async () => {
     const f = fixture()
     mkdirSync(join(f.home, '.claude'), { recursive: true })
