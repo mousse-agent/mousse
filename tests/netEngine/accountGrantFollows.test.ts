@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { newId } from '../../src/shared/net'
 import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
 
@@ -14,6 +14,36 @@ describe('access under a Plus account grant', () => {
     devices.network.ports.set(identity, 47100)
     return devices.computer(name)
   }
+
+  it('opt-out disconnects every automatic computer even when saving bot access fails', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    fabric.network.minor = 2
+    fabric.network.features.push('account-computers')
+    const owner = await computer('opt-out', fabric)
+    const peers = [await computer('studio', fabric), await computer('laptop', fabric)]
+    const engine = owner.mms.netEngine
+    const helper = owner.fake!
+    for (const [i, peer] of peers.entries()) {
+      const grant = 9310 + i
+      fabric.network.accountGrants.add(String(grant))
+      fabric.network.computerBindings.set(String(grant), String(i + 1).repeat(64))
+      fabric.network.grant(owner.endpoint, peer.endpoint, grant, 'work')
+      helper.emit({ ev: 'account' })
+      await eventually(() => expect(rowFor(owner, peer)?.grant).toBe(String(grant)))
+    }
+    const forget = vi.spyOn(owner.mms.botDeviceAccess, 'forgetDevice').mockImplementationOnce(() => {
+      throw new Error('bot write failed')
+    })
+    await expect(engine.setAutomaticComputers(false)).rejects.toThrow('bot write failed')
+    expect(peers.filter((peer) => rowFor(owner, peer)).map((peer) => peer.endpoint)).toEqual([])
+    await eventually(() => expect(owner.fake).not.toBe(helper))
+    expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('0')
+    expect(forget).toHaveBeenCalledTimes(2)
+    await engine.setAutomaticComputers(false)
+    expect(forget).toHaveBeenCalledTimes(3)
+    expect(forget.mock.calls[2]).toEqual(forget.mock.calls[0])
+  }, 120_000)
 
   it('an automatic computer gets both directions, limited runs and no bots until locally allowed', async ({ onTestFinished }) => {
     const fabric = new Fabric()
@@ -68,10 +98,23 @@ describe('access under a Plus account grant', () => {
     const engine = owner.mms.netEngine
     expect(engine.status().devices.find((d) => d.node === next)).toMatchObject({ automaticComputer: true })
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('1')
+    await owner.dispatch('bridge.policy', { node: next, blocked: true }, true)
+    expect(policy(next).blocked).toBe(true)
     await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('0')
     expect(rowFor(owner, caller)).toBeUndefined()
     expect(engine.online(next)).toBe(false)
+    await eventually(() => expect(engine.status().automaticComputers).toBe(false))
+    await owner.dispatch('netEngine.account.automaticComputers', { on: true }, true)
+    await eventually(() => expect(engine.status().automaticComputers).toBe(true))
+    // The restarted helper verifies the list and issues a fresh grant for the same membership.
+    allow(owner, caller, 9308, 'c')
+    await eventually(() => expect(rowFor(owner, caller)?.computerBinding).toBe('c'.repeat(64)))
+    const returning = rowFor(owner, caller)!.localId
+    expect(returning).not.toBe(next)
+    expect(policy(returning)).toMatchObject({ blocked: true, bots: 'off', maxPermissionMode: 'accept_edits' })
+    await owner.dispatch('bridge.policy', { node: returning, blocked: false }, true)
+    expect(policy(returning).blocked).toBe(false)
   }, 120_000)
 
   /**

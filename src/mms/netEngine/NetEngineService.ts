@@ -597,22 +597,41 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
+  // Keep stable keys for retry even after the helper has swept the old pairing ids.
+  private readonly pendingBotRemovals = new Set<string>()
+
+  private forgetAutomaticBots(): void {
+    const errors: unknown[] = []
+    for (const key of this.pendingBotRemovals) {
+      try {
+        this.options.botDeviceAccess?.forgetDevice(key)
+        this.pendingBotRemovals.delete(key)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length) throw errors[0]
+  }
+
   setAutomaticComputers(on: boolean): Promise<void> {
     const save = this.plusSettingsSaves.then(async () => {
+      // Retry failed writes on another opt-out or before enabling automatic access again.
+      this.forgetAutomaticBots()
       if (on === this.automaticComputers()) return
       atomicWriteJsonSync(this.automaticComputersPath, { on })
       // Fence existing sessions synchronously. A pending list also rechecks the setting at projection.
       const started = this.started
       if (!on && started) {
         for (const row of started.peers.all()) {
-          if (!row.computerBinding) continue
+          if (!row.computerBinding || !isServingState(row.state)) continue
           this.teardown(row.localId)
-          this.options.botDeviceAccess?.forgetDevice(row.localId)
+          this.pendingBotRemovals.add(DeviceRegistry.deviceKey(row))
           started.peers.prune(row.localId)
         }
       }
       this.changed()
       await this.restartHelper()
+      this.forgetAutomaticBots()
     })
     this.plusSettingsSaves = save.catch(() => undefined)
     return save

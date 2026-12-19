@@ -28,6 +28,7 @@ import { OWNER_ROLE } from './roles'
 import { approvedHints, loopbackClass, pairbackRoutes, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
 import {
+  computerReservation,
   isServingState,
   type EngineLink,
   type EnginePeerRow,
@@ -1801,7 +1802,7 @@ export class EnginePairing {
       }
       return
     }
-    const reservedFor = binding ? `computer:${binding}` :
+    const reservedFor = binding ? computerReservation(binding) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     const access = binding
       ? { ...accessPreset('work').fields, bots: 'off' as const }
