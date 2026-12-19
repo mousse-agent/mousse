@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import { localImagePath } from "../../../../shared/replyImages";
-import { pictureUrl, resetRemotePictures, usePicture, type PictureStamp } from "../../../lib/remotePictures";
+import { checkPicture, pictureUrl, resetRemotePictures, usePicture, type PictureStamp } from "../../../lib/remotePictures";
 import type { PictureLoad } from "../../../lib/pictureLoad";
 
 /**
@@ -30,10 +31,18 @@ export function replyImageUrl(threadId: string, messageId: string, src: string):
 
 /**
  * The picture of `src` in a reply of another computer's thread, read once it is `near` the view, and checked again
- * each time it comes near once shown (its thread opened again, or scrolled back to).
+ * (`checkPicture`) each time it comes `inView` once shown: its thread opened again, or scrolled back to.
  */
-export function useReplyImage(threadId: string, messageId: string, src: string, near = true): PictureLoad {
-  return usePicture(keyOf(threadId, messageId, src), reader(threadId, messageId, src), near, check(threadId, messageId, src));
+export function useReplyImage(threadId: string, messageId: string, src: string, near = true, inView = near): PictureLoad {
+  const key = keyOf(threadId, messageId, src);
+  const state = usePicture(key, reader(threadId, messageId, src), near);
+  useEffect(() => {
+    // A picture not shown yet is being read, or waits for `near`: nothing to check.
+    if (inView) checkPicture(key, check(threadId, messageId, src));
+    // The check is the key's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, inView]);
+  return state;
 }
 
 /** Forgets the pictures read so far. Tests start clean. */

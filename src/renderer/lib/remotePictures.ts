@@ -227,22 +227,17 @@ export function againPictures(prefix: string): void {
 
 /**
  * The state of the picture of `key`, read with `reader` once it is `near` the view (`useNearViewport`): a picture far
- * down a long chat is not read until the chat is scrolled toward it. With `check`, a picture already shown is checked
- * again (`checkPicture`) each time it comes near a newly drawn view (its chat opened again, or scrolled back to).
+ * down a long chat is not read until the chat is scrolled toward it.
  */
-export function usePicture(key: string, reader: () => Promise<FileAsset>, near = true, check?: (known?: PictureStamp) => Promise<FileAsset | null>): PictureLoad {
+export function usePicture(key: string, reader: () => Promise<FileAsset>, near = true): PictureLoad {
   const [state, setState] = useState(() => pictureState(key))
   useEffect(() => {
     const update = () => setState(pictureState(key))
     listeners.add(update)
     update()
-    if (near) {
-      // A picture shown before this view was drawn is checked; one this call starts reading is not yet shown.
-      if (check) checkPicture(key, check)
-      loadPicture(key, reader)
-    }
+    if (near) loadPicture(key, reader)
     return () => { listeners.delete(update) }
-    // The reader and check are the key's: new ones for the same key read nothing new.
+    // The reader is the key's: a new one for the same key reads nothing new.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, near])
   return state
