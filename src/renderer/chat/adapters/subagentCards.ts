@@ -229,7 +229,7 @@ function modelOf(call: SubagentCall, entry: TaskEntry, exact: boolean): Subagent
     provider: subagent.provider,
     model: subagent.model,
     ...(subagent.effort ? { effort: subagent.effort } : {}),
-    ...(subagent.computer ? { computer: subagent.computer.name } : {}),
+    ...(subagent.computer && !subagent.computer.local ? { computer: subagent.computer.name } : {}),
     continued: task.continued,
     latest,
     waitingOn: latest ? subagent.waitingOn : [],

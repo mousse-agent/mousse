@@ -102,7 +102,7 @@ function LineageRow({ subagent, now, inheritedProvider, onOpen, onReveal, onStop
         <span className="lineage-text">
           <span className="lineage-name">{name}</span>
           {model && <span className="lineage-model">{model}</span>}
-          {subagent.computer && (
+          {subagent.computer && !subagent.computer.local && (
             <ComputerBadgeView
               name={subagent.computer.name}
               // Offline is how the computer is now, not how the subagent ended: it may still be working there.
