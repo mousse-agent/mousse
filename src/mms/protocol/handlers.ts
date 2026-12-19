@@ -3295,14 +3295,33 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           revision: ctx.globalSequence()
         }
       }
-      const rt = ctx.mms.threadRuntimes.getOrHydrate(threadId)
+      // Opening a thread that is not loaded reads its page and (when unhydrated) its agent/task registries in the read
+      // worker, so a cold open never blocks the service main thread behind other threads' synchronous saves.
+      const needsHydrate = !ctx.mms.threadRuntimes.get(threadId)?.isHydrated
+      const pagePromise = !ctx.mms.orchestrator.hasSession(threadId) && withTranscript
+        ? ctx.mms.threads.readMessagePage(threadId, {
+          limit: newest ?? Number.MAX_SAFE_INTEGER,
+          maxBytes: newest ? ROUTED_SNAPSHOT_MESSAGE_BYTES : Number.MAX_SAFE_INTEGER,
+          images: true
+        })
+        : undefined
+      const registriesPromise = needsHydrate ? ctx.mms.threads.readThreadRegistriesAsync(threadId) : undefined
+      const [page, asyncRegistries] = await Promise.all([pagePromise, registriesPromise])
+      const currentThread = ctx.mms.threads.getThread(threadId)
+      if (!currentThread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // Use the off-loop registries only when they match the page's exact database snapshot (or no page was read);
+      // otherwise fall back to synchronous hydration so stale registries are never installed.
+      const savedRegistries = asyncRegistries && (!page || (asyncRegistries.seq === page.seq && asyncRegistries.epoch === page.epoch))
+        ? { agents: asyncRegistries.agents, tasks: asyncRegistries.tasks }
+        : undefined
+      const rt = ctx.mms.threadRuntimes.getOrHydrate(threadId, savedRegistries)
       const turnActive = ctx.mms.orchestrator.isTurnActive(threadId)
       const turnRunning = ctx.mms.orchestrator.isActiveTurnRunning(threadId)
       // A person on another computer is offered "Always" only for what that computer's permission limit allows.
       const limit = deviceLimit(ctx)
       const pendingQuestions = limit ? ctx.mms.questions.listPendingForDevice(threadId, limit) : ctx.mms.questions.listShownForThread(threadId)
       const common = {
-        thread,
+        thread: currentThread,
         agents: rt.agents.list(),
         tasks: rt.tasks.list(),
         ptys: ctx.mms.ptyManager.list(threadId),
@@ -3314,16 +3333,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         turnSnapshot: withoutLocalOnlyKeys(ctx, ctx.mms.orchestrator.getTurnSnapshot()),
         revision: ctx.globalSequence()
       }
-      // Opening a thread that is not loaded reads one page from its database in the read worker; the whole thread
-      // is loaded only when something needs it (a turn, a queue drain). A page showing work still running loads the
-      // session after all: loading it settles work a previous daemon left running.
-      const page = !ctx.mms.orchestrator.hasSession(threadId) && withTranscript
-        ? await ctx.mms.threads.readMessagePage(threadId, {
-          limit: newest ?? Number.MAX_SAFE_INTEGER,
-          maxBytes: newest ? ROUTED_SNAPSHOT_MESSAGE_BYTES : Number.MAX_SAFE_INTEGER,
-          images: true
-        })
-        : undefined
       const pageOnly = !ctx.mms.orchestrator.hasSession(threadId) &&
         (!withTranscript || (page !== undefined && !page.messages.some(isOpenActivityRow)))
       if (pageOnly) {

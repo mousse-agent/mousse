@@ -50,6 +50,7 @@ import { ToolRenderer as DefaultToolRenderer } from "./tools/tool-renderer";
 import { ToolCallsGroup } from "./tools/tool-calls-group";
 import { callTitle, TurnProgressRow, useTurnProgressState, type LiveRun, type ThreadSyncLine } from "./turn-progress";
 import { useThreadCatchUp } from "../../../hooks/useThreadCatchUp";
+import { useAppStore } from "../../../stores/appStore";
 import { ToolIcon } from "./tools/tool-icon";
 import {
   PermissionRequestRow,
@@ -2624,6 +2625,17 @@ export const MessageList = memo(function MessageList({
       (src, messageId) => threadImageUrl(src, messageId, threadId),
     );
 
+  // A thread opened at its newest page while older messages exist above it (`earlierByThread`) anchors a short
+  // initial page to the bottom of the scrollport, so auto-fetched earlier pages fill in above without pushing the
+  // visible turns down. Latched per thread mount so clearing `earlier` never snaps a short transcript back up.
+  const hasEarlier = useAppStore((s) => Boolean(threadId && s.earlierByThread[threadId]));
+  const tailAnchorRef = useRef<{ threadId: string | null | undefined; anchored: boolean }>({ threadId, anchored: false });
+  if (tailAnchorRef.current.threadId !== threadId) {
+    tailAnchorRef.current = { threadId, anchored: false };
+  }
+  if (hasEarlier) tailAnchorRef.current.anchored = true;
+  const tailAnchored = tailAnchorRef.current.anchored && initialScrollBehavior !== "top";
+
   return (
     <ToolOpenContext.Provider value={toolOpenStore}>
     <TranscriptThread.Provider value={threadId ?? null}>
@@ -2640,6 +2652,7 @@ export const MessageList = memo(function MessageList({
       onTouchMove={cancelPromptScroll}
       onPointerDown={cancelPromptScroll}
       data-windowed={windowed || undefined}
+      data-tail-anchored={tailAnchored || undefined}
       data-mousse="transcript"
       className={cn(
         "an-message-list flex-1 min-h-0 overflow-y-auto overscroll-contain",
