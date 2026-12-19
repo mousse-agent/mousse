@@ -14890,6 +14890,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return this.watchers.processes()
   }
 
+  /**
+   * The bot whose turn ran `runId` (its dispatch's activation), while the bot exists; undefined for any other run. A
+   * launch's recorded run names its bot after the launching chat is no longer the bot's (a reset). Never throws.
+   */
+  botOfRun(runId: string): { botId: string; name: string } | undefined {
+    try {
+      const dispatch = this.store.dispatchByRun(runId)
+      const botId = dispatch ? this.store.activation(dispatch.activationId)?.botId : undefined
+      if (!botId || !this.store.registry(botId)) return undefined
+      return { botId, name: this.botName(botId) ?? botId }
+    } catch {
+      return undefined
+    }
+  }
+
   /** A bot's name as its owner set it, for the running list; undefined when it is gone. */
   botName(botId: string): string | undefined {
     const row = this.store.registry(botId)

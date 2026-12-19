@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MergedLists, type MergedListsOptions } from '../../../../src/mms/bridge/routed/mergedLists'
+import { ProfileDatabase } from '../../../../src/mms/run/db/ProfileDatabase'
+import { RunStore } from '../../../../src/mms/run/RunStore'
+import { launchRecordBot, RemoteLaunchRecords } from '../../../../src/mms/run/delegation/remoteLaunches'
 import { MmsEventBus } from '../../../../src/mms/events'
 import { NetDatabase } from '../../../../src/mms/net/store/database'
 import {
@@ -250,6 +253,41 @@ describe('rows a bot here started there', () => {
     await h.feed(snapshot([row('Renamed')], { status: { r1: { state: 'completed' } } }))
     expect(bot()).toEqual({ botId: 'b1', name: 'Alpha', node: h.self })
     expect(changed).toHaveBeenCalled()
+    expect(changed.mock.calls.flat(2)).toEqual(expect.arrayContaining([{ launcherThreadId: 'chat', botId: 'b1' }]))
+  })
+})
+
+describe('rows a bot here started there, from a launch with no bot in its record', () => {
+  // A computer whose `orchestrator.send` is older than a bot sender (version 8) takes the launch, so its record keeps no
+  // `senderBot`: the bot is the one whose turn ran the launch (`launchRecordBot`).
+  it("keep naming the bot once their launcher is no longer the bot's", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'merged-lists-launch-')))
+    const profile = new ProfileDatabase({ profileHome: home })
+    cleanups.push(() => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+    cleanups.push(() => profile.close())
+    const records = new RemoteLaunchRecords(new RunStore(profile))
+    let launcherIsBot = true
+    const changed = vi.fn()
+    const h = harness({
+      botOf: (threadId) => (launcherIsBot && threadId === 'chat' ? { botId: 'b1', name: 'Alpha' } : undefined),
+      launchedBotOf: (node, threadId) => launchRecordBot(records.getByRemoteThread(node, threadId), (runId) => (runId === 'run:launch' ? { botId: 'b1', name: 'Alpha' } : undefined)),
+      botRowsChanged: changed
+    })
+    records.create({
+      creationKey: 'thread_create:chat:c1', launcherThreadId: 'chat', launcherRunId: 'run:launch', node: h.node, computerName: 'Laptop', title: 'Started',
+      remoteProjectId: null, worktree: false, hidden: true, instanceId: null, model: null, permissionMode: 'full', firstMessage: { content: 'Go.' },
+      mark: { thread: 'chat', run: 'run:launch', title: 'Alpha', hops: 1, mode: 'full' }
+    })
+    records.update('thread_create:chat:c1', { remoteThreadId: 'r1', state: 'launched' })
+    expect(records.getByRemoteThread(h.node, 'r1')?.senderBot).toBeUndefined()
+    const row = (name: string) => ({ id: 'r1', name, updatedAt: iso(1), startedFrom: { node: h.self, agent: { thread: 'chat', title: 'Alpha', mode: 'full' } } })
+    const bot = () => h.lists.threads().find((thread) => thread.id === h.q('r1'))?.startedByBot
+    await h.feed(snapshot([row('Started')], { status: { r1: { state: 'processing' } } }))
+    expect(bot()).toEqual({ botId: 'b1', name: 'Alpha', node: h.self })
+    launcherIsBot = false
+    changed.mockClear()
+    await h.feed(snapshot([row('Renamed')], { status: { r1: { state: 'completed' } } }))
+    expect(bot()).toEqual({ botId: 'b1', name: 'Alpha', node: h.self })
     expect(changed.mock.calls.flat(2)).toEqual(expect.arrayContaining([{ launcherThreadId: 'chat', botId: 'b1' }]))
   })
 })

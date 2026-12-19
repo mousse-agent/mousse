@@ -106,6 +106,13 @@ describe('"use your threads" in the bot engine', () => {
     await finish(f, work.payload, 'completed', { text: 'Done.' })
   })
 
+  it('the run of a bot turn names the bot (a launch record keeps that run); any other run names none', async () => {
+    const turn = await chat('Hello.', 'r1')
+    expect(f.bots.botOfRun(turn.payload.runId)).toEqual({ botId, name: 'Alpha' })
+    expect(f.bots.botOfRun('run:not-a-bot')).toBeUndefined()
+    await finish(f, turn.payload, 'completed', { text: 'Hi.' })
+  })
+
   it('deleting a bot withdraws its messages still waiting in its owner\'s threads, under its name', async () => {
     const withdrawn = vi.fn()
     f.host.threadsWithdrawn = withdrawn
