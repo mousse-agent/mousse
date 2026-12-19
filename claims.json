@@ -16,17 +16,6 @@
       "expiresAt": "2026-12-19T08:03:12.001Z"
     },
     {
-      "task": "bump-cursor-sdk-1.6.1",
-      "session": "animatrix-k-370125",
-      "machine": "animatrix-k",
-      "branch": "bump-cursor-sdk-1.6.1",
-      "paths": [
-        "package.json"
-      ],
-      "claimedAt": "2026-12-19T04:49:05.072Z",
-      "expiresAt": "2026-12-19T06:49:05.072Z"
-    },
-    {
       "task": "consolidate-durable-turn-delivery",
       "session": "animatrix-k-0a0c7e",
       "machine": "animatrix-k",
