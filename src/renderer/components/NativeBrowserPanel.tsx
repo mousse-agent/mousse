@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { webAddress, type NativeBrowserHistoryAction, type NativeTabControl } from '../../shared/nativeBrowser'
 import { ArrowLeft, ArrowRight, Bot, Globe, MousePointer2, Pause, RefreshCw, Smartphone } from '../lib/icons'
+import { Turning } from '../lib/turning'
 import { controlNativeTab, useNativeBrowser } from '../stores/nativeBrowserStore'
 import './nativeBrowserPanel.css'
 
@@ -204,7 +205,7 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
           <ArrowRight size={14} />
         </button>
         <button type="button" className={`native-browser-btn${tab?.loading ? ' is-loading' : ''}`} title="Reload" aria-label="Reload" disabled={locked || !tab?.url} onClick={() => go('reload')}>
-          <RefreshCw size={14} />
+          {tab?.loading ? <Turning className="native-browser-spin"><RefreshCw size={14} /></Turning> : <RefreshCw size={14} />}
         </button>
         <label className={`native-browser-address${invalid ? ' is-invalid' : ''}`}>
           <Globe size={14} aria-hidden="true" className="native-browser-address-icon" />
