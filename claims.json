@@ -172,6 +172,23 @@
       "expiresAt": "2026-12-18T05:54:19.291Z"
     },
     {
+      "task": "native-compaction-only",
+      "session": "animatrix-k-b2be9b",
+      "machine": "animatrix-k",
+      "branch": "native-compaction-only",
+      "paths": [
+        "src/shared/settings.ts",
+        "src/mms/settings/SettingsStore.ts",
+        "src/renderer/components/settings/ContextCompactionControl.tsx",
+        "src/renderer/components/settings/AgentsSettings.tsx",
+        "src/mms/harness/pi/extension/",
+        "src/mms/harness/pi/settings.ts",
+        "src/mms/bots/memory/contextBudget.ts"
+      ],
+      "claimedAt": "2026-12-19T05:30:21.870Z",
+      "expiresAt": "2026-12-19T07:30:21.870Z"
+    },
+    {
       "task": "prompt-prefix-hygiene",
       "session": "animatrix-k-492823",
       "machine": "animatrix-k",
