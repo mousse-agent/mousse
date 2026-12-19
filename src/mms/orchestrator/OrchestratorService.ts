@@ -4,9 +4,8 @@ import { agentThreadRefLink, openThreadRef, type ThreadRefPlaces } from '../refs
 import type { Ref } from '../../shared/ref'
 import { profilerService } from '../diagnostics/profilerService'
 import type { BugReportService } from '../bugReports/BugReportService'
-import { turnTimingMark } from '../diagnostics/turnTiming'
 import { forEachYielding } from '../startup/startupTiming'
-import { inTurnBoundary, turnBoundaryMark, turnBoundaryReplyDone, turnBoundaryStarted } from '../diagnostics/turnBoundary'
+import { inTurnBoundary, turnBoundaryMark, turnBoundaryOutput, turnBoundaryReplyDone, turnBoundaryStarted } from '../diagnostics/turnBoundary'
 import { closeRepositoryFacts, forgetRepositoryFacts, openRepositoryFacts, withRepositoryFactsScope } from '../git/repositoryFacts'
 import { describeQuestionAnswers } from './questionAnswers'
 import type { OpenQuestionCloseReason } from '../run/OpenQuestions'
@@ -5617,7 +5616,7 @@ export class OrchestratorService extends EventEmitter {
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
     const relayRead = this.mcpManager ? this.relayForTurn(registered) : Promise.resolve(undefined)
     // What already runs for the turn's folder, read now: the agent reuses a running server instead of starting another.
-    const runningRead = this.runningNoteFor(registered).finally(() => turnTimingMark(registered.threadId, 'running'))
+    const runningRead = this.runningNoteFor(registered).finally(() => turnBoundaryMark(registered.threadId, 'running'))
     let skills: SkillsContext = { enabledSkills: [], loadedSkills: [] }
     try {
       skills = await prepareSkills({
@@ -5638,7 +5637,7 @@ export class OrchestratorService extends EventEmitter {
       console.warn('skills unavailable for the turn', { threadId: registered.threadId, error: error instanceof Error ? error.message : String(error) })
     }
     const { snapshot: skillsSnapshot, ...turnSkills } = skills
-    turnTimingMark(registered.threadId, 'skills')
+    turnBoundaryMark(registered.threadId, 'skills')
     // The runtime runs the selected model natively: its vision decides whether a browser screenshot
     // can reach the model.
     const browser = input.browser
@@ -17286,7 +17285,7 @@ export class OrchestratorService extends EventEmitter {
     const threadId = this.session.threadId
     // Where the turn's start and end spend their time, logged for every thread (`turnBoundary.ts`).
     let requestedAt: string | undefined
-    try { requestedAt = runId ? this.runEngine.getRun(runId)?.requestedAt : undefined } catch { /* Measured without it. */ }
+    try { requestedAt = opts?.bot?.askedAt ?? (runId ? this.runEngine.getRun(runId)?.requestedAt : undefined) } catch { /* Measured without it. */ }
     // What the turn's start and end ask Git about its folder, asked once for all their callers (`repositoryFacts.ts`).
     return inTurnBoundary({ threadId, ...(runId ? { runId } : {}), ...(requestedAt ? { requestedAt } : {}) }, () => withRepositoryFactsScope(async () => {
       // A subagent that may edit its parent's folder records that folder as its turn starts and ends: its result is
@@ -17451,7 +17450,7 @@ export class OrchestratorService extends EventEmitter {
       }
     }
 
-    turnTimingMark(session.threadId, 'folders')
+    turnBoundaryMark(session.threadId, 'folders')
     // Load recovery identity before acquiring the writer. Reconcile interrupted
     // operations below under that lease, before workspace verification/dispatch.
     const recoveryDirectory = session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
@@ -17466,7 +17465,7 @@ export class OrchestratorService extends EventEmitter {
       } finally {
         this.preparationWaits.delete(session.threadId)
       }
-      turnTimingMark(session.threadId, 'prepared')
+      turnBoundaryMark(session.threadId, 'prepared')
       if (preparation) console.info('[worktree-prep] waited at Send', { threadId: session.threadId, ...preparation })
       if (setupSignal.aborted) {
         if (this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)) return requeueUnstarted()
@@ -17507,7 +17506,7 @@ export class OrchestratorService extends EventEmitter {
         session.executionLease = lease
       }
     }
-    turnTimingMark(session.threadId, 'lease')
+    turnBoundaryMark(session.threadId, 'lease')
 
     if (recoveryDirectory && session.executionLease) {
       new ConversationActionService(recoveryDirectory).recover(session.executionLease, (action, kind) => {
@@ -17516,7 +17515,7 @@ export class OrchestratorService extends EventEmitter {
         else this.restoreConversationBoundary(session.threadId, action.presentationMessageStart, action.conversationStartBoundary!)
       })
     }
-    turnTimingMark(session.threadId, 'recoveryConversation')
+    turnBoundaryMark(session.threadId, 'recoveryConversation')
 
     if (recoveryDirectory && recoveryWorkspace && !recoveryWorkspace.prepared && session.executionLease) {
       const heldLease = session.executionLease
@@ -17527,7 +17526,7 @@ export class OrchestratorService extends EventEmitter {
       if (cancelledIntegrations) this.sessionAls.run(session, () => this.addSystemMessage(cancelledIntegrations))
       // Each recovery step is marked (from `recoveryConversation` above), so a slow first turn after a restart shows
       // which one held it.
-      turnTimingMark(session.threadId, 'recoveryIntegrations')
+      turnBoundaryMark(session.threadId, 'recoveryIntegrations')
       const primary = this.projectManager && this.threadStore
         ? resolveThreadProjectPath(this.projectManager, this.threadStore, session.threadId) : undefined
       if (primary) {
@@ -17535,17 +17534,17 @@ export class OrchestratorService extends EventEmitter {
         const merging = [...new Set(settled.flatMap((item) => item.state === 'cancelled' && item.mergeInProgress ? [item.mergeInProgress] : []))]
         if (merging.length) this.sessionAls.run(session, () => this.addSystemMessage(`A publish merge from an earlier version is still in progress in ${merging.join(', ')}; abort it (operations abort) or finish it with Git. It was not run again.`))
       }
-      turnTimingMark(session.threadId, 'recoveryPublish')
+      turnBoundaryMark(session.threadId, 'recoveryPublish')
       await new ThreadActionService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, heldLease, setupSignal)
-      turnTimingMark(session.threadId, 'recoveryActions')
+      turnBoundaryMark(session.threadId, 'recoveryActions')
       await new CodeRevertService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, heldLease, setupSignal)
-      turnTimingMark(session.threadId, 'recoveryReverts')
+      turnBoundaryMark(session.threadId, 'recoveryReverts')
       await new UndoService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, (action, kind) => {
         if (!action.conversationStartBoundary) return
         if (kind === 'redo') this.restoreConversationActionEnd(session.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.conversationBoundary)
         else this.restoreConversationBoundary(session.threadId, action.presentationMessageStart, action.conversationStartBoundary)
       }, heldLease, setupSignal)
-      turnTimingMark(session.threadId, 'recoveryUndo')
+      turnBoundaryMark(session.threadId, 'recoveryUndo')
       await new ConversationBranchService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, (branch) => {
         const path = join(recoveryDirectory, 'conversation-contexts', `${encodeURIComponent(branch.id)}.json`)
         const saved = JSON.parse(readFileSync(path, 'utf8')) as { schemaVersion?: number; messages?: ChatMessage[] }
@@ -17553,7 +17552,7 @@ export class OrchestratorService extends EventEmitter {
         this.replaceConversationState(session.threadId, saved.messages)
       }, heldLease, setupSignal)
     }
-    turnTimingMark(session.threadId, 'recovery')
+    turnBoundaryMark(session.threadId, 'recovery')
     // From the workspace check to the start check, the turn's callers share one read of its folder; recovery, which may
     // move HEAD, is over.
     openRepositoryFacts()
@@ -17641,7 +17640,7 @@ export class OrchestratorService extends EventEmitter {
         }
     }
 
-    turnTimingMark(session.threadId, 'workspace')
+    turnBoundaryMark(session.threadId, 'workspace')
     this.noteSetupOutcome(session.threadId, opts?.runId, true)
     // Pull any messages peers enqueued before we started.
     this.refreshSessionQueueFromDisk(session)
@@ -17827,7 +17826,7 @@ export class OrchestratorService extends EventEmitter {
       throw err
     }
     this.transcript.reset()
-    turnTimingMark(session.threadId, 'accepted')
+    turnBoundaryMark(session.threadId, 'accepted')
 
     let runTerminalMarked = false
     // `resultText` is the turn's final reply; a delegated child run publishes it (SPEC §14.1).
@@ -17855,7 +17854,7 @@ export class OrchestratorService extends EventEmitter {
     if (conversationDirectory && session.executionLease) {
       new ConversationActionService(conversationDirectory).begin(turnId, conversationBranchId, turnPresentationStart, turnStartBoundary, session.executionLease)
     }
-    turnTimingMark(session.threadId, 'checkpoint')
+    turnBoundaryMark(session.threadId, 'checkpoint')
     if (checkpointEnabled && turnStartSha && checkpointCwd) {
       const directory = this.resolveThreadDir(session.threadId)!
       new ThreadActionService(directory).beginTurn({
@@ -18161,7 +18160,7 @@ export class OrchestratorService extends EventEmitter {
         resolved: instance, previousModel, priorMessages: session.messages.slice(0, turnPresentationStart), planning
       })
       if (preparedTransfers?.markers.length) this.recordTransferMarkers(session, preparedTransfers.markers, switchMarker, turnId, selectedModel)
-      turnTimingMark(session.threadId, 'handoffs')
+      turnBoundaryMark(session.threadId, 'handoffs')
       // A bot's subagent is checked again now that its runtime is set up: a grant narrowed or a work ended meanwhile
       // fails it before it binds, and it binds to the policy compiled now, never the one captured before.
       const botNow = opts?.bot?.beforeBind?.()
@@ -18172,7 +18171,7 @@ export class OrchestratorService extends EventEmitter {
         cwd: opts?.bot ? opts.bot.scratch : session.projectCwd,
         ...this.turnApprovals(session.threadId, engineRunId, opts)
       }, botNow?.policy ?? opts?.bot?.policy)
-      turnTimingMark(session.threadId, 'bind')
+      turnBoundaryMark(session.threadId, 'bind')
       // Its mode is known now: the messages with a mode limit sent now while it was set up join it (with the ones sent
       // after them).
       if (session.activeTurn === turn && this.limitedSteerWaits(session, engineRunId)) this.deliverSteersOnStart(session)
@@ -18408,15 +18407,18 @@ export class OrchestratorService extends EventEmitter {
       const sinkCalls = this.inTurn<TurnSink>(session, turn, turnId, 'sink', {
         text: (event) => {
           if (event.content) confirmBotOutput()
+          if (event.content) turnBoundaryOutput(session.threadId, true)
           hold.modelOutput(event.phase)
           this.handleStreamingTextEvent(event)
         },
         thinking: (event) => {
           if (event.content) confirmBotOutput()
+          if (event.content) turnBoundaryOutput(session.threadId, false)
           hold.modelOutput(event.phase)
           this.handleStreamingThinkingEvent(event)
         },
         tool: (event) => {
+          turnBoundaryOutput(session.threadId, false)
           if (event.phase === 'start' && (event.kind === 'mcp_tool_call' || event.kind === 'build_tool_call')) confirmBotOutput()
           if (event.kind !== 'skill_loaded') conversationToolsUsed = true
           this.handleStreamingToolEvent(event)
@@ -18740,7 +18742,7 @@ export class OrchestratorService extends EventEmitter {
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),
         ...(opts?.schedule ? { automationRun: true as const } : {})
       })
-      turnTimingMark(session.threadId, 'appTurn')
+      turnBoundaryMark(session.threadId, 'appTurn')
       const adapterHost: AdapterHost = {
         tools: {
           onPublishApplet,
@@ -18779,7 +18781,6 @@ export class OrchestratorService extends EventEmitter {
       // The provider is called: the turn's start is logged here, and a bot's notes reach it from now on.
       attachBotSteer()
       turnBoundaryStarted(session.threadId, 'harness')
-      turnTimingMark(session.threadId, 'harness')
       // A request that failed on the provider is tried again after a capped, spread-out wait (`turnRetryPlan`), up to
       // `TURN_RETRY.attempts` times per turn. Before anything of the turn happened it is sent again as it was. Once the
       // provider answered, a tool ran or a steer went in, it is never sent again: a runtime that kept its session as
