@@ -4239,7 +4239,8 @@ export class MmsProfileServices {
     const worker = new EffectWorker({
       outbox: engine.outbox,
       executors: this.orchestrator.effectExecutors(),
-      owner: engine.leaseOwner
+      owner: engine.leaseOwner,
+      waitsOnPerson: (threadId) => this.orchestrator.awaitsAnswer(threadId)
     })
     const reconciler = new Reconciler({
       store: engine.store,
