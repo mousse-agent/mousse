@@ -44,6 +44,27 @@ const rereading = new Set<string>()
 /** Bumped by `resetRemotePictures`: a read begun before keeps nothing. */
 let generation = 0
 
+/** What a picture's file was when read: its size and, from a newer computer, its write time. */
+export interface PictureStamp { size: number; mtimeMs?: number }
+/** What each shown picture's file was when read, for a picture whose file is checked again (`checkPicture`). */
+const stamps = new Map<string, PictureStamp>()
+const stampOf = (asset: FileAsset): PictureStamp => ({ size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}) })
+/**
+ * Addresses of pictures a newer read replaced, freed only after a few more: an open preview keeps the set it opened
+ * with, and would otherwise show a freed address.
+ */
+const replaced: string[] = []
+const REPLACED_KEPT = 8
+
+/** Shows the newer read of a picture already shown, then frees the address it replaces in time (`replaced`). */
+function showNewer(key: string, was: string, asset: FileAsset): void {
+  states.set(key, { step: 'ready', url: URL.createObjectURL(new Blob([Uint8Array.from(asset.data).buffer], { type: asset.mimeType })) })
+  stamps.set(key, stampOf(asset))
+  for (const listener of listeners) listener()
+  replaced.push(was)
+  while (replaced.length > REPLACED_KEPT) URL.revokeObjectURL(replaced.shift()!)
+}
+
 export function pictureState(key: string): PictureLoad {
   return states.get(key) ?? PICTURE_IDLE
 }
@@ -95,6 +116,7 @@ async function read(key: string): Promise<void> {
     if (owner !== generation) return
     if (!SHOWN_IMAGE_TYPES.has(asset.mimeType)) return step(key, { type: 'failed', reason: 'not_picture' })
     const bytes = Uint8Array.from(asset.data)
+    stamps.set(key, stampOf(asset))
     step(key, { type: 'loaded', url: URL.createObjectURL(new Blob([bytes.buffer], { type: asset.mimeType })) })
   } catch (error) {
     if (owner === generation) step(key, { type: 'failed', reason: pictureFailure(error) })
@@ -147,15 +169,32 @@ async function readAgain(key: string): Promise<void> {
     const asset = await turn(key, reader)
     const was = states.get(key)
     if (owner !== generation || was?.step !== 'ready' || !SHOWN_IMAGE_TYPES.has(asset.mimeType)) return
-    states.set(key, { step: 'ready', url: URL.createObjectURL(new Blob([Uint8Array.from(asset.data).buffer], { type: asset.mimeType })) })
-    for (const listener of listeners) listener()
-    URL.revokeObjectURL(was.url)
+    showNewer(key, was.url, asset)
   } catch {
     // Still not read: the picture shown stays, and is tried again on the next look back.
     if (owner === generation) unsure.add(key)
   } finally {
     if (owner === generation) rereading.delete(key)
   }
+}
+
+/**
+ * Asks whether the file of a shown picture changed since it was read: `check`, given what it was, answers null while
+ * it still matches, else the file as it is now. The picture shown stays while asked, and when the asking fails; one
+ * check or read again at a time per picture (`rereading`).
+ */
+export function checkPicture(key: string, check: (known?: PictureStamp) => Promise<FileAsset | null>): void {
+  if (isWebPictureKey(key) || states.get(key)?.step !== 'ready' || rereading.has(key)) return
+  rereading.add(key)
+  const owner = generation
+  void turn(key, () => check(stamps.get(key))).then((asset) => {
+    if (owner !== generation) return
+    unsure.delete(key)
+    const was = states.get(key)
+    if (asset && was?.step === 'ready' && SHOWN_IMAGE_TYPES.has(asset.mimeType)) showNewer(key, was.url, asset)
+  }, () => undefined).finally(() => {
+    if (owner === generation) rereading.delete(key)
+  })
 }
 
 /**
@@ -175,17 +214,22 @@ export function againPictures(prefix: string): void {
 
 /**
  * The state of the picture of `key`, read with `reader` once it is `near` the view (`useNearViewport`): a picture far
- * down a long chat is not read until the chat is scrolled toward it.
+ * down a long chat is not read until the chat is scrolled toward it. With `check`, a picture already shown is checked
+ * again (`checkPicture`) each time it comes near a newly drawn view (its chat opened again, or scrolled back to).
  */
-export function usePicture(key: string, reader: () => Promise<FileAsset>, near = true): PictureLoad {
+export function usePicture(key: string, reader: () => Promise<FileAsset>, near = true, check?: (known?: PictureStamp) => Promise<FileAsset | null>): PictureLoad {
   const [state, setState] = useState(() => pictureState(key))
   useEffect(() => {
     const update = () => setState(pictureState(key))
     listeners.add(update)
     update()
-    if (near) loadPicture(key, reader)
+    if (near) {
+      // A picture shown before this view was drawn is checked; one this call starts reading is not yet shown.
+      if (check) checkPicture(key, check)
+      loadPicture(key, reader)
+    }
     return () => { listeners.delete(update) }
-    // The reader is the key's: a new one for the same key reads nothing new.
+    // The reader and check are the key's: new ones for the same key read nothing new.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, near])
   return state
@@ -224,7 +268,10 @@ export function resetRemotePictures(): void {
   generation += 1
   for (const state of states.values()) if (state.step === 'ready') URL.revokeObjectURL(state.url)
   for (const timer of timers.values()) clearTimeout(timer)
+  for (const url of replaced) URL.revokeObjectURL(url)
+  replaced.length = 0
   states.clear()
+  stamps.clear()
   readers.clear()
   unsure.clear()
   rereading.clear()

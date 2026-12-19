@@ -145,7 +145,10 @@ function replyPictureFailureLine(reason: PictureFailure, computer: string): stri
   return pictureFailureLine(reason, computer);
 }
 
-/** An image file of another computer's thread a reply shows: read from there once near the view. */
+/**
+ * An image file of another computer's thread a reply shows: read from there once near the view. Its box is watched in
+ * every state, so a picture already shown when the view is drawn is checked again once near it (`useReplyImage`).
+ */
 function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const near = useNearViewport(box);
@@ -155,11 +158,11 @@ function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: s
   const label = alt?.trim() || fileNameOf(path);
   const [brokenUrl, setBrokenUrl] = useState<string>();
   if (image.step === "ready" && brokenUrl !== image.url) {
-    return <PictureFrame state="shown" style={frame.style} label={label}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
+    return <PictureFrame state="shown" style={frame.style} label={label} boxRef={setBox}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
   }
   if (image.step === "ready" || image.step === "failed") {
     const why = image.step === "failed" ? replyPictureFailureLine(image.reason, computer) : undefined;
-    return <PictureFrame state="failed" style={frame.style} label={label}><PictureNotShown label={label} title={path} why={why} /></PictureFrame>;
+    return <PictureFrame state="failed" style={frame.style} label={label} boxRef={setBox}><PictureNotShown label={label} title={path} why={why} /></PictureFrame>;
   }
   return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }

@@ -87,6 +87,64 @@ describe("an image file a reply of another computer's thread shows", () => {
   })
 })
 
+describe("an image file a reply of another computer's thread shows, when the thread is opened again", () => {
+  const REMOTE = 'nod_1aj4yqjf4c1dce9m4hysce1c5h:thread-1'
+  const PATH = 'C:\\Users\\me\\shots\\page.png'
+  // The same picture twice, and one from the web: one key each.
+  const reply = [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text: `![page](${PATH}) again ![page](${PATH}) ![Ferry](https://example.com/ferry.jpg)` }] }] as unknown as UIMessage[]
+  let replyImage: ReturnType<typeof vi.fn>
+  let file: { mtimeMs: number; size: number }
+  let revoke: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    file = { mtimeMs: 7, size: 3 }
+    replyImage = vi.fn(async (_threadId: string, _messageId: string, src: string, known?: { size: number; mtimeMs?: number }) => {
+      if (known && known.size === file.size && known.mtimeMs === file.mtimeMs) return null
+      return { data: new Uint8Array([4, 5, 6]), mimeType: src.startsWith('https:') ? 'image/jpeg' : 'image/png', ...file }
+    })
+    ;(window as unknown as { mousse: unknown }).mousse = { threads: { replyImage } }
+    resetReplyImages()
+    let blobs = 0
+    URL.createObjectURL = vi.fn(() => `blob:remote-${++blobs}`)
+    revoke = vi.fn()
+    URL.revokeObjectURL = revoke as unknown as typeof URL.revokeObjectURL
+  })
+
+  afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
+
+  const open = async () => {
+    await act(async () => root.render(createElement('div')))
+    await act(async () => root.render(createElement(MessageList, { messages: reply, status: 'ready', threadId: REMOTE })))
+    await act(async () => {})
+  }
+  const shown = () => [...host.querySelectorAll('img')].map((image) => image.getAttribute('src'))
+  const fileCalls = () => replyImage.mock.calls.filter((call) => !String(call[2]).startsWith('https:'))
+
+  it('keeps the picture while its file is unchanged, shows the newer one once it changed, and never checks the web picture again', async () => {
+    await open()
+    const [first, web] = [shown()[0], shown()[2]]
+    expect(shown()).toEqual([first, first, web])
+    expect(replyImage).toHaveBeenCalledTimes(2)
+
+    await open()
+    // Both copies of the picture ask once, with what the file was; the web picture is not asked for again.
+    expect(fileCalls().slice(1).map((call) => call[3])).toEqual([{ size: 3, mtimeMs: 7 }])
+    expect(replyImage).toHaveBeenCalledTimes(3)
+    expect(shown()).toEqual([first, first, web])
+
+    file = { mtimeMs: 8, size: 3 }
+    await open()
+    const newer = shown()[0]
+    expect(newer).not.toBe(first)
+    expect(shown()).toEqual([newer, newer, web])
+    click(host.querySelector('button[aria-label="Open image: page"]'))
+    expect(shownSrc()).toBe(newer)
+    // The address replaced stays readable a while, for a preview opened before.
+    expect(revoke).not.toHaveBeenCalled()
+    expect(replyImage).toHaveBeenCalledTimes(4)
+  })
+})
+
 describe("a picture from the web a thread's reply shows", () => {
   const reply = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
   let replyImage: ReturnType<typeof vi.fn>
