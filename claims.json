@@ -94,17 +94,6 @@
       "expiresAt": "2026-12-19T07:55:11.408Z"
     },
     {
-      "task": "faster-bot-continuations",
-      "session": "animatrix-k-a8facf",
-      "machine": "animatrix-k",
-      "branch": "faster-bot-continuations",
-      "paths": [
-        "tests/bots/botContinuationMatrix.test.ts"
-      ],
-      "claimedAt": "2026-12-18T20:54:26.406Z",
-      "expiresAt": "2026-12-18T22:54:26.406Z"
-    },
-    {
       "task": "fix-durable-worker-integration",
       "session": "animatrix-k-0a0c7e",
       "machine": "animatrix-k",
