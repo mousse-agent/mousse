@@ -1053,6 +1053,8 @@ export interface ChatMessage {
    * before it reads the steer hides exactly this copy, never another message with the same words.
    */
   steerItemId?: string
+  /** Set once the provider accepted the steered message; durable proof for restart recovery. */
+  steerAccepted?: true
   /** Durable model-context input that is intentionally omitted from the user-facing transcript. */
   hidden?: boolean
   /** Original presentation visibility while a conversation-undo is active. */
