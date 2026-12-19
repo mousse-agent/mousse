@@ -9,6 +9,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Provider launch settings and sign-out state are saved with each provider entry.
 - Antigravity uses agy, and Grok Build is the Grok agent in Providers.
 - Requests to another computer now ask for an update when that computer cannot do what you asked.
+- Thread links wrapped alone in inline code now appear as clickable thread chips.
+- Agent notes fold behind the turn summary and group into one expandable row when shown.
+- Markdown checklists now keep normal text styling, nesting, bullets, hanging alignment, and themed checkboxes.
 - Empty Projects sidebar and new chats now offer direct Open folder and Clone repository actions.
 - Worktree cleanup can now remove large ignored dependency and build folders while preserving other ignored files.
 - Computers can reconnect when their clocks differ by up to 30 seconds.

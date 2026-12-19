@@ -157,6 +157,29 @@ export function WakeNoticeGroup({ notices }: {
   );
 }
 
+/** Consecutive agent notes collapsed behind one quiet summary row; clicking opens each note row. */
+export function NoteNoticeGroup({ notices }: {
+  notices: ReadonlyArray<{ id: string; items: readonly SubagentNoticeItem[] }>;
+}) {
+  const count = notices.reduce((total, notice) => total + notice.items.length, 0);
+  const senders = new Set(notices.flatMap(({ items }) => items.map((item) => noteNoticeName(item))));
+  const from = senders.size === 1 ? ` from ${[...senders][0]}` : ` from ${senders.size} senders`;
+  return (
+    <details className="subagent-notice wake-notice-group">
+      <summary className="subagent-notice-row">
+        <NoticeMark icon={MessageSquare} tone="done" />
+        <span className="subagent-notice-name">{count} notes{from}</span>
+        <IconChevronDown className="wake-notice-chevron" size={13} aria-hidden="true" />
+      </summary>
+      {notices.map(({ id, items }) => (
+        <div key={id} data-notice-id={id} className="wake-notice-group-items">
+          {items.map((item, index) => <OpenableNoticeRow key={`${item.delegationId}:${index}`} item={item} />)}
+        </div>
+      ))}
+    </details>
+  );
+}
+
 export function SubagentNotice({ items }: { items: readonly SubagentNoticeItem[] }) {
   return <SubagentNoticeView items={items} onOpen={(threadId) => void openSubagentThread(threadId)} />;
 }
