@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { SubagentSummary } from '../../shared/subagents'
-import { removeTakeaway } from '../lib/subagentTakeaway'
+import { removeTakeaway, tooltipText } from '../lib/subagentTakeaway'
 import { Paperclip, X } from '../lib/icons'
 import '../styles/composerReview.css'
 
@@ -10,6 +10,8 @@ import '../styles/composerReview.css'
  */
 export function ComposerTakeaways({ threadId, subagents }: { threadId: string; subagents: readonly SubagentSummary[] }) {
   const [removing, setRemoving] = useState<string | null>(null)
+  // Why the last × did not take a takeaway back, by its transfer id.
+  const [error, setError] = useState<{ transferId: string; message: string } | null>(null)
   const pending = subagents.filter((subagent) => subagent.pendingTakeaway)
   if (pending.length === 0) return null
   return (
@@ -18,7 +20,8 @@ export function ComposerTakeaways({ threadId, subagents }: { threadId: string; s
         const takeaway = subagent.pendingTakeaway!
         const name = subagent.title.trim() || 'Subagent'
         return (
-          <div key={takeaway.transferId} className="composer-review-line composer-review-anchor composer-takeaway" title={takeaway.text}>
+          <div key={takeaway.transferId}>
+          <div className="composer-review-line composer-review-anchor composer-takeaway" title={tooltipText(takeaway.text)}>
             <Paperclip size={13} className="composer-review-icon" aria-hidden />
             <span className="composer-review-anchor-text">Takeaway from {name} goes with your next message</span>
             <button
@@ -29,13 +32,21 @@ export function ComposerTakeaways({ threadId, subagents }: { threadId: string; s
               disabled={removing === takeaway.transferId}
               onClick={() => {
                 setRemoving(takeaway.transferId)
+                setError(null)
                 void removeTakeaway({ threadId, transferId: takeaway.transferId }, subagent.childThreadId, (request) => window.mousse.subagents.cancelTakeaway(request))
-                  .catch(() => undefined)
+                  .then(
+                    (result) => { if (!result.cancelled && result.code === 'delivering') setError({ transferId: takeaway.transferId, message: result.message }) },
+                    (caught: unknown) => setError({ transferId: takeaway.transferId, message: caught instanceof Error && caught.message ? caught.message : "Couldn't remove the takeaway." })
+                  )
                   .finally(() => setRemoving((current) => (current === takeaway.transferId ? null : current)))
               }}
             >
               <X size={13} aria-hidden />
             </button>
+          </div>
+          {error?.transferId === takeaway.transferId && (
+            <p className="composer-review-refusal" role="alert"><span className="composer-review-refusal-text">{error.message}</span></p>
+          )}
           </div>
         )
       })}

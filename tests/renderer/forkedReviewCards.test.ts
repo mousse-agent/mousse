@@ -15,7 +15,7 @@ import type { UIMessage } from 'ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { ForkedReviewsContext, SubagentCardsContext } from '../../src/renderer/chat/components/agent-elements/tools/subagent-cards-context'
-import { REVIEW_INLINE_CHARS, REVIEW_RUNNING_TEXT } from '../../src/renderer/chat/components/agent-elements/tools/ForkedReviewCard'
+import { AGENT_FORK_RUNNING_TEXT, REVIEW_INLINE_CHARS, REVIEW_RUNNING_TEXT } from '../../src/renderer/chat/components/agent-elements/tools/ForkedReviewCard'
 import { directReviewsOf, placeDirectReviews } from '../../src/renderer/chat/adapters/directReviews'
 import { collectSubagentCalls, joinSubagentCards, type SubagentCardModel } from '../../src/renderer/chat/adapters/subagentCards'
 import { DEVICE_SCOPE, scopeKey, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
@@ -90,7 +90,7 @@ beforeEach(() => {
   }
   replies.clear()
   useProviderSnapshotsStore.setState({ scopes: {} })
-  useAppStore.setState({ activeThreadId: 'parent', profileId: 'p1', mainView: 'subagent', sidebarMode: 'projects' })
+  useAppStore.setState({ activeThreadId: 'parent', profileId: 'p1', mainView: 'subagent', sidebarMode: 'projects', earlierByThread: {} })
   useSideThreadStore.setState({ subagentByParent: {} })
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -122,14 +122,42 @@ function turnOfCard(child: string): string | undefined {
 const rowOf = (child: string) => host.querySelector<HTMLButtonElement>(`[data-forked-review="${child}"] .subagent-card`)!
 
 describe('where a direct review goes', () => {
+  const at = (minute: number) => `2026-12-19T10:${String(minute).padStart(2, '0')}:00.000Z`
+  const timed = (id: string, role: 'user' | 'assistant', minute: number) => text(id, role, id, { createdAt: at(minute) })
+  /** Three turns, started at 10:10, 10:20 and 10:30. */
+  const TURNS = [
+    { userMsg: timed('u1', 'user', 10), assistantMsgs: [timed('a1', 'assistant', 11)] },
+    { userMsg: timed('u2', 'user', 20), assistantMsgs: [timed('a2', 'assistant', 21)] },
+    { userMsg: timed('u3', 'user', 30), assistantMsgs: [timed('a3', 'assistant', 31)] }
+  ]
   it.each([
-    ['after the turn that holds its anchor', { headEntryId: 'a1' }, 0],
-    ['after the last turn when its copy is empty', { headEntryId: null }, 1],
-    ['after the last turn when its anchor is not loaded', { headEntryId: 'older-page' }, 1]
-  ] as const)('%s', (_name, fork, turn) => {
-    const turns = [{ userMsg: MESSAGES[0], assistantMsgs: [MESSAGES[1]!] }, { userMsg: MESSAGES[2], assistantMsgs: [MESSAGES[3]!] }]
-    const placed = placeDirectReviews(turns, directReviewsOf([review('r1', { fork })]))
-    expect([...placed.keys()]).toEqual([turn])
+    ['after the turn that holds its anchor, whenever it was forked', { headEntryId: 'a1', forkedAt: at(35) }, false, [0]],
+    ['with no anchor, after the latest turn started by the time it was forked', { headEntryId: null, forkedAt: at(25) }, false, [1]],
+    ['with an anchor not loaded, by the time it was forked', { headEntryId: 'older-page', forkedAt: at(15) }, false, [0]],
+    ['forked as a turn started: after that turn', { headEntryId: null, forkedAt: at(20) }, false, [1]],
+    ['forked after the last turn started: after it', { headEntryId: null, forkedAt: at(40) }, false, [2]],
+    ['older than every loaded turn with earlier pages unloaded: left out until its page loads', { headEntryId: null, forkedAt: at(5) }, true, []],
+    ['older than every turn with nothing earlier: after the first turn', { headEntryId: null, forkedAt: at(5) }, false, [0]]
+  ] as const)('%s', (_name, fork, earlierUnloaded, turns) => {
+    const placed = placeDirectReviews(TURNS, directReviewsOf([review('r1', { fork })]), { earlierUnloaded })
+    expect([...placed.keys()]).toEqual(turns)
+  })
+
+  it('keeps a review where it was forked as new turns come, and shows an older one once its page loads', async () => {
+    const reviews = [review('late', { fork: { headEntryId: null, forkedAt: at(25) } }), review('old', { fork: { headEntryId: 'a0', forkedAt: at(3) } })]
+    useAppStore.setState({ earlierByThread: { parent: { cursor: 'c1' } as never } })
+    const page = TURNS.slice(0, 2).flatMap((turn) => [turn.userMsg, ...turn.assistantMsgs])
+    await show(page, reviews)
+    expect(turnOfCard('late')).toBe('u2')
+    expect(host.querySelector('[data-forked-review="old"]')).toBeNull()
+
+    // A new turn does not carry it down; the earlier page brings the old review's turn, and the review with it.
+    await show([...page, TURNS[2]!.userMsg, ...TURNS[2]!.assistantMsgs], reviews)
+    expect(turnOfCard('late')).toBe('u2')
+    useAppStore.setState({ earlierByThread: {} })
+    await show([timed('u0', 'user', 1), timed('a0', 'assistant', 2), ...page, TURNS[2]!.userMsg, ...TURNS[2]!.assistantMsgs], reviews)
+    expect(turnOfCard('old')).toBe('u0')
+    expect(turnOfCard('late')).toBe('u2')
   })
 
   it('finds an anchor on a tool row or a steered message the turn carries', () => {
@@ -179,6 +207,40 @@ describe('where a direct review goes', () => {
   })
 })
 
+describe("an agent's forked review", () => {
+  const call = (id: string, tool: 'delegate_task' | 'continue_subagent', input: Record<string, unknown>, delegationId: string) =>
+    ({ type: 'tool-Subagent', subagentTool: tool, toolCallId: id, state: 'output-available', input, output: { delegationId } })
+  const task = (id: string, minute: number, continued: boolean, outcome: 'done' | 'running' = 'done') => ({
+    delegationId: id, childRunId: `r-${id}`, outcome, unread: false, continued, createdAt: `2026-12-19T10:0${minute}:00.000Z`,
+    completedAt: outcome === 'done' ? `2026-12-19T10:0${minute + 1}:00.000Z` : null
+  })
+
+  it('opens only its latest task on the reply; an earlier task it was continued from stays a row', async () => {
+    const forked = review('cont', { fork: { origin: 'agent' }, tasks: [task('d1', 1, true), task('d2', 5, false)] })
+    replies.set('cont', 'Newest reply.')
+    const messages = [
+      text('u1', 'user', 'Check it'),
+      { id: 'a1', role: 'assistant', parts: [call('c1', 'delegate_task', { title: forked.title }, 'd1'), { type: 'text', text: 'Asked.' }], createdAt: AT } as unknown as UIMessage,
+      text('u2', 'user', 'Again'),
+      { id: 'a2', role: 'assistant', parts: [call('c2', 'continue_subagent', { subagent: forked.title }, 'd2'), { type: 'text', text: 'Asked again.' }], createdAt: AT } as unknown as UIMessage
+    ]
+    await show(messages, [forked], joinSubagentCards(collectSubagentCalls(messages), [forked], { loaded: true, turnActive: false }))
+    const [older, latest] = [...host.querySelectorAll<HTMLElement>('[data-forked-review="cont"]')]
+    expect(latest!.closest('[data-turn-key]')!.querySelector<HTMLElement>('[data-prompt-id]')!.dataset.promptId).toBe('u2')
+    expect(latest!.querySelector('.subagent-card-review-reply')?.textContent).toBe('Newest reply.')
+    expect(older!.querySelector('.subagent-card')!.hasAttribute('aria-expanded')).toBe(false)
+    expect(older!.textContent).not.toContain('Newest reply.')
+  })
+
+  it('says it is working on the forked context while it runs', async () => {
+    const forked = review('agent-run', { state: 'working', activity: 'working', fork: { origin: 'agent' }, tasks: [task('d9', 1, false, 'running')] })
+    const messages = [text('u1', 'user', 'Check it'), { id: 'a1', role: 'assistant', parts: [call('c9', 'delegate_task', { title: forked.title }, 'd9')], createdAt: AT } as unknown as UIMessage]
+    await show(messages, [forked], joinSubagentCards(collectSubagentCalls(messages), [forked], { loaded: true, turnActive: false }))
+    expect(rowOf('agent-run').textContent).toContain(AGENT_FORK_RUNNING_TEXT)
+    expect(rowOf('agent-run').textContent).not.toContain(REVIEW_RUNNING_TEXT)
+  })
+})
+
 describe('a review card', () => {
   it('runs quietly, opens on its reply when done, and folds back on a click', async () => {
     await show(MESSAGES, [review('c1', { state: 'working', activity: 'working' })])
@@ -196,6 +258,12 @@ describe('a review card', () => {
     expect(rowOf('c1').getAttribute('aria-expanded')).toBe('false')
     // Folded, the row still says what it found, on one line.
     expect(rowOf('c1').textContent).toContain('Two problems. The cache is never cleared.')
+  })
+
+  it('reads a review with no task listed yet by its own state', async () => {
+    await show(MESSAGES, [review('c0', { state: 'needs_input', activity: 'needs_input', tasks: [] })])
+    expect(rowOf('c0').getAttribute('aria-label')).toMatch(/input/i)
+    expect(rowOf('c0').textContent).not.toContain(REVIEW_RUNNING_TEXT)
   })
 
   it('says a state worth reading instead of the running text, and why a failed review failed', async () => {

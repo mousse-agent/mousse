@@ -2090,19 +2090,6 @@ export const MessageList = memo(function MessageList({
     return next;
   }, [normalizedMessages]);
   turnCountRef.current = turns.length;
-  // Reviews a person started, each at the end of the turn its fork ends after. A turn keeps the same list while its
-  // reviews are the same, so a streamed delta does not draw an older turn again.
-  const forkedReviews = useForkedReviews();
-  const previousReviewsRef = useRef<Map<number, SubagentSummary[]>>(new Map());
-  const reviewsByTurn = useMemo(() => {
-    const next = placeDirectReviews(turns, forkedReviews);
-    for (const [index, list] of next) {
-      const before = previousReviewsRef.current.get(index);
-      if (before && before.length === list.length && before.every((review, at) => review === list[at])) next.set(index, before);
-    }
-    previousReviewsRef.current = next;
-    return next;
-  }, [turns, forkedReviews]);
   const lastTurn = turns[turns.length - 1];
   const trailingUser = lastTurn?.userMsg;
   const trailingHasAssistant = (lastTurn?.assistantMsgs.length ?? 0) > 0;
@@ -2735,6 +2722,21 @@ export const MessageList = memo(function MessageList({
     tailAnchorRef.current = { threadId, anchored: false };
   }
   if (hasEarlier) tailAnchorRef.current.anchored = true;
+
+  // Reviews a person started, each at the end of the turn its fork ends after (by time when that turn is not loaded;
+  // left out while it may be on an earlier page). A turn keeps the same list while its reviews are the same, so a
+  // streamed delta does not draw an older turn again.
+  const forkedReviews = useForkedReviews();
+  const previousReviewsRef = useRef<Map<number, SubagentSummary[]>>(new Map());
+  const reviewsByTurn = useMemo(() => {
+    const next = placeDirectReviews(turns, forkedReviews, { earlierUnloaded: hasEarlier });
+    for (const [index, list] of next) {
+      const before = previousReviewsRef.current.get(index);
+      if (before && before.length === list.length && before.every((review, at) => review === list[at])) next.set(index, before);
+    }
+    previousReviewsRef.current = next;
+    return next;
+  }, [turns, forkedReviews, hasEarlier]);
   const tailAnchored = tailAnchorRef.current.anchored && initialScrollBehavior !== "top";
 
   // The reading position the thread opens at (`openAt`), shown once its turn is in the transcript. After the turn

@@ -146,7 +146,7 @@ describe('sending takeaways to main', () => {
     expect(third.clientRequestId).not.toBe(first!.clientRequestId)
 
     expect(textarea()).toBeNull()
-    expect(host.querySelector('.side-thread-takeaway[role="status"]')?.textContent).toContain('Takeaway ready for next message')
+    expect(host.querySelector('.side-thread-takeaway [role="status"]')?.textContent).toContain('Takeaway ready for next message')
     expect(useAppStore.getState().subagentsByParent.parent![0]!.pendingTakeaway).toEqual(takeaway)
   })
 
@@ -170,8 +170,22 @@ describe('sending takeaways to main', () => {
     cancelTakeaway.mockResolvedValueOnce({ cancelled: true })
     await act(async () => button('Remove takeaway')!.click())
     expect(cancelTakeaway).toHaveBeenCalledWith({ threadId: 'parent', transferId: 't1' })
-    expect(host.querySelector('.side-thread-takeaway[role="status"]')).toBeNull()
+    expect(host.querySelector('.side-thread-takeaway [role="status"]')).toBeNull()
     expect(button('Send takeaways to main')).toBeDefined()
+  })
+
+  it("keeps the removed subagents the app holds while showing a takeaway attached or removed", async () => {
+    await openPanel(subagent('r1'), 'Fine.')
+    const gone = { ...subagent('gone', null), removed: true as const }
+    useAppStore.setState((state) => ({ removedSubagentsByParent: { ...state.removedSubagentsByParent, parent: [gone] } }))
+    await act(async () => button('Send takeaways to main')!.click())
+    attachTakeaway.mockResolvedValueOnce({ attached: true, takeaway: { transferId: 't1', childThreadId: 'r1', text: 'Fine.', createdAt: AT } })
+    await act(async () => button('Attach to next message')!.click())
+    expect(useAppStore.getState().removedSubagentsByParent.parent).toEqual([gone])
+    cancelTakeaway.mockResolvedValueOnce({ cancelled: true })
+    await act(async () => button('Remove takeaway')!.click())
+    expect(useAppStore.getState().subagentsByParent.parent![0]!.pendingTakeaway).toBeUndefined()
+    expect(useAppStore.getState().removedSubagentsByParent.parent).toEqual([gone])
   })
 
   it('starts a long reply cut at a word, within what a takeaway may hold', () => {
@@ -211,6 +225,32 @@ describe("the parent composer's takeaway line", () => {
     await act(async () => root.render(createElement(Composer)))
     cancelTakeaway.mockResolvedValueOnce({ cancelled: false, code: 'delivering', message: 'On its way.' })
     await act(async () => button('Remove takeaway from Neon review')!.click())
+    expect(host.querySelector('.composer-takeaway')).not.toBeNull()
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('On its way.')
+  })
+
+  it('says why × did not reach the service', async () => {
+    const pending = { transferId: 't9', childThreadId: 'r1', text: 'Add a TTL.', createdAt: AT }
+    useAppStore.getState().setSubagents('parent', [subagent('r1', {}, { pendingTakeaway: pending })])
+    await act(async () => root.render(createElement(Composer)))
+    cancelTakeaway.mockRejectedValueOnce(new Error('Service unavailable'))
+    await act(async () => button('Remove takeaway from Neon review')!.click())
+    expect(host.querySelector('.composer-takeaway')).not.toBeNull()
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Service unavailable')
+  })
+
+  it('never hides a newer takeaway when the answer to an older × comes late', async () => {
+    const older = { transferId: 't1', childThreadId: 'r1', text: 'Add a TTL.', createdAt: AT }
+    const newer = { transferId: 't2', childThreadId: 'r1', text: 'Add a TTL and a size cap.', createdAt: AT }
+    useAppStore.getState().setSubagents('parent', [subagent('r1', {}, { pendingTakeaway: older })])
+    await act(async () => root.render(createElement(Composer)))
+    let answer!: (result: unknown) => void
+    cancelTakeaway.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await act(async () => button('Remove takeaway from Neon review')!.click())
+    // Meanwhile the takeaway was delivered and a new one attached; then the old × is answered.
+    await act(async () => useAppStore.getState().setSubagents('parent', [subagent('r1', {}, { pendingTakeaway: newer })]))
+    await act(async () => answer({ cancelled: false, code: 'already_delivered', message: 'Already sent.' }))
+    expect(useAppStore.getState().subagentsByParent.parent![0]!.pendingTakeaway).toEqual(newer)
     expect(host.querySelector('.composer-takeaway')).not.toBeNull()
   })
 })

@@ -4,6 +4,7 @@ import {
   type SubagentTakeawayCancelRequest,
   type SubagentTakeawayCancelResult,
   type SubagentTakeawayRequest,
+  type SubagentSummary,
   type SubagentTakeawayResult
 } from '../../shared/subagents'
 import { useAppStore } from '../stores/appStore'
@@ -62,23 +63,45 @@ export async function removeTakeaway(
   cancel: (request: SubagentTakeawayCancelRequest) => Promise<SubagentTakeawayCancelResult>
 ): Promise<SubagentTakeawayCancelResult> {
   const result = await cancel(request)
-  // Gone either way: removed now, already delivered, or never there.
-  if (result.cancelled || result.code !== 'delivering') showTakeaway(request.threadId, childThreadId, null)
+  // Gone either way: removed now, already delivered, or never there. Only that takeaway: a newer one attached meanwhile
+  // stays.
+  if (result.cancelled || result.code !== 'delivering') {
+    patchSubagent(request.threadId, childThreadId, (entry) => {
+      if (entry.pendingTakeaway?.transferId !== request.transferId) return entry
+      const { pendingTakeaway: _removed, ...rest } = entry
+      return rest
+    })
+  }
   return result
 }
 
 /** Shows the answer at once in the subagent list the app holds; the daemon's next list says the same. */
-function showTakeaway(threadId: string, childThreadId: string, takeaway: SubagentTakeaway | null): void {
-  const state = useAppStore.getState()
-  const list = state.subagentsByParent[threadId]
-  if (!list?.some((entry) => entry.childThreadId === childThreadId)) return
-  state.setSubagents(threadId, list.map((entry) => {
-    if (entry.childThreadId !== childThreadId) return entry
-    if (takeaway) return { ...entry, pendingTakeaway: takeaway }
-    if (!entry.pendingTakeaway) return entry
-    const { pendingTakeaway: _removed, ...rest } = entry
-    return rest
-  }))
+function showTakeaway(threadId: string, childThreadId: string, takeaway: SubagentTakeaway): void {
+  patchSubagent(threadId, childThreadId, (entry) => ({ ...entry, pendingTakeaway: takeaway }))
+}
+
+/** Changes one live subagent row of `threadId`, leaving every other row and the removed subagents as they are. */
+function patchSubagent(threadId: string, childThreadId: string, patch: (entry: SubagentSummary) => SubagentSummary): void {
+  useAppStore.setState((state) => {
+    const list = state.subagentsByParent[threadId]
+    const at = list?.findIndex((entry) => entry.childThreadId === childThreadId) ?? -1
+    if (!list || at < 0) return state
+    const next = patch(list[at]!)
+    if (next === list[at]) return state
+    return { subagentsByParent: { ...state.subagentsByParent, [threadId]: list.map((entry, index) => (index === at ? next : entry)) } }
+  })
+}
+
+/** Longest tooltip a takeaway or excerpt gets; the whole text is a click away. */
+const TOOLTIP_CHARS = 240
+
+/** `text` for a tooltip: whole when short, else cut at a word with an ellipsis. */
+export function tooltipText(text: string, max = TOOLTIP_CHARS): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (flat.length <= max) return flat
+  const room = flat.slice(0, max - 1)
+  const word = room.lastIndexOf(' ')
+  return `${(word >= max * 0.6 ? room.slice(0, word) : room).trimEnd()}…`
 }
 
 /** For tests. */

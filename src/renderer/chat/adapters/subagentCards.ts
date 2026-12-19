@@ -268,7 +268,9 @@ export function forkedReviewCard(subagent: SubagentSummary): SubagentCardModel {
     input: { title: 'Review' },
     output: undefined
   }
-  return modelOf(call, { subagent, task, index: subagent.tasks.length ? index : 0, at: timeOf(task.createdAt) ?? 0 }, true)
+  // A subagent with no task listed yet reads as that one task, its latest: its state is the subagent's own.
+  const source = subagent.tasks.length ? subagent : { ...subagent, tasks: [task] }
+  return modelOf(call, { subagent: source, task, index, at: timeOf(task.createdAt) ?? 0 }, true)
 }
 
 /** The subagent's name as the call gives it: the title its result names, the title it asked for, or the subagent it addressed. */

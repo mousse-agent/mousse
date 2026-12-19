@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { SubagentForkOrigin, SubagentSummary } from '../../../shared/subagents'
 import { SUBAGENT_TAKEAWAY_MAX_CHARS } from '../../../shared/subagents'
 import { lastReplyMarkdown } from '../../chat/components/agent-elements/tools/subagent-card-logic'
-import { removeTakeaway, sendTakeaway, takeawayDraft } from '../../lib/subagentTakeaway'
+import { removeTakeaway, sendTakeaway, takeawayDraft, tooltipText } from '../../lib/subagentTakeaway'
 import { useSideChatsStore } from '../../stores/sideChatsStore'
 import { Check, X } from '../../lib/icons'
 
@@ -17,7 +17,7 @@ export function ForkedBreadcrumb({ origin }: { origin: SubagentForkOrigin }) {
   return (
     <div className="side-chat-fork-origin">
       <p className="side-chat-fork">{origin.readOnly ? 'Forked from this thread · read-only' : 'Forked from this thread'}</p>
-      {excerpt && <blockquote className="side-chat-fork-excerpt" title={excerpt}>{excerpt}</blockquote>}
+      {excerpt && <blockquote className="side-chat-fork-excerpt" title={tooltipText(excerpt)}>{excerpt}</blockquote>}
     </div>
   )
 }
@@ -95,9 +95,9 @@ export function TakeawayBar({ parentThreadId, subagent }: { parentThreadId: stri
 
   if (pending) {
     return (
-      <div className="side-thread-takeaway is-attached" role="status">
+      <div className="side-thread-takeaway is-attached">
         <Check size={13} className="side-thread-takeaway-icon" aria-hidden />
-        <span className="side-thread-takeaway-label" title={pending.text}>Takeaway ready for next message</span>
+        <span className="side-thread-takeaway-label" role="status" title={tooltipText(pending.text)}>Takeaway ready for next message</span>
         <button type="button" className="side-thread-takeaway-link" disabled={busy} onClick={() => { setError(null); setDraft(pending.text) }}>Edit</button>
         <button type="button" className="side-thread-action" disabled={busy} aria-label="Remove takeaway" title="Remove takeaway" onClick={() => void remove()}>
           <X size={13} aria-hidden />

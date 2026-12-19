@@ -8,6 +8,7 @@ import { DEVICE_SCOPE, scopeKey, useProviderSnapshotsStore } from "../../../../l
 import { lineageModelLabel } from "../../../../components/sideCard/lineageLogic";
 import { Collapse } from "../../../../components/ui/Collapse";
 import { Markdown } from "../markdown";
+import { useThreadRefMenu } from "../../../../components/ThreadRefMenu";
 import { useInheritedProvider } from "./subagent-cards-context";
 import { SubagentRowBody, useOnceVisible, useTick } from "./SubagentCard";
 import { cardElapsedLabel, cardStateNote, cardStatusLabel, cardTitle, isCardRunning, lastReplyMarkdown, lastResultText, LruCache, RESULT_CACHE_LIMIT } from "./subagent-card-logic";
@@ -15,8 +16,9 @@ import { cardElapsedLabel, cardStateNote, cardStatusLabel, cardTitle, isCardRunn
 /** A review longer than this opens cut to a few lines, with the rest one click away in the side panel. */
 export const REVIEW_INLINE_CHARS = 1600;
 
-/** What a running review's row says while nothing it wrote is finished. */
+/** What a running review's row says while nothing it wrote is finished: one a person started, and one an agent started. */
 export const REVIEW_RUNNING_TEXT = "Reviewing forked context…";
+export const AGENT_FORK_RUNNING_TEXT = "Working on forked context…";
 
 /**
  * What a forked review runs on, as its row names it: the model, and the account when another account of the same agent
@@ -39,9 +41,13 @@ const replyCache = new LruCache<string | null>(RESULT_CACHE_LIMIT);
 /** Reviews the person folded back to their row, so a remount keeps them folded. */
 const folded = new Set<string>();
 
-/** The whole reply of a finished review, read from its thread the first time its card is on screen. */
+/**
+ * The whole reply of a finished review, read from its thread the first time its card is on screen. Only for the
+ * subagent's latest task: an earlier task of one that was continued has no reply of its own (its thread's last reply
+ * is the newer task's), so its card stays a row.
+ */
 function useReviewReply(card: SubagentCardModel, visible: boolean): string | null {
-  const key = card.childThreadId && card.state === "done" ? `${card.childThreadId}:${card.completedAt ?? ""}` : null;
+  const key = card.childThreadId && card.latest && !card.continued && card.state === "done" ? `${card.childThreadId}:${card.completedAt ?? ""}` : null;
   const [fetched, setFetched] = useState<{ key: string; text: string | null } | null>(null);
   useEffect(() => {
     if (!key || !visible || replyCache.has(key)) return;
@@ -84,11 +90,14 @@ export function ForkedReviewCardView({ card, now, reply, inheritedProvider, onOp
   const running = isCardRunning(card);
   const failed = !running && card.state !== "done" && card.error;
   // The row's own line: while it runs, what it is doing (unless a state worth reading says more); else what it said.
-  const line = running && !cardStateNote(card) ? REVIEW_RUNNING_TEXT : failed ? card.error : reply ? lastResultText([{ role: "assistant", content: reply }]) : null;
-  const expandable = Boolean(reply) && card.state === "done";
+  const runningText = card.forkedFrom?.origin === "agent" ? AGENT_FORK_RUNNING_TEXT : REVIEW_RUNNING_TEXT;
+  const line = running && !cardStateNote(card) ? runningText : failed ? card.error : reply ? lastResultText([{ role: "assistant", content: reply }]) : null;
+  const expandable = Boolean(reply) && card.state === "done" && card.latest && !card.continued;
   const shown = expandable && open;
   const capped = Boolean(reply && reply.length > REVIEW_INLINE_CHARS);
   const childThreadId = card.childThreadId;
+  // Right-click: Copy reference, as on every subagent row.
+  const refMenu = useThreadRefMenu(childThreadId ?? undefined);
   const toggle = () => {
     const next = !open;
     if (next) folded.delete(foldKey);
@@ -110,6 +119,7 @@ export function ForkedReviewCardView({ card, now, reply, inheritedProvider, onOp
             if (expandable) toggle();
             else if (childThreadId) onOpen(childThreadId);
           }}
+          {...refMenu.bind}
         >
           <SubagentRowBody card={card} result={line} label={label} inheritedProvider={inheritedProvider} />
           {elapsed && <span className="subagent-card-elapsed">{elapsed}</span>}
@@ -133,6 +143,7 @@ export function ForkedReviewCardView({ card, now, reply, inheritedProvider, onOp
           )}
         </Collapse>
       )}
+      {refMenu.menu}
     </div>
   );
 }
