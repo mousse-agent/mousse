@@ -352,4 +352,6 @@
 .group-request-code { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .group-header-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.group-invitation .modal-footer { flex-wrap: wrap; row-gap: 8px; }
 .group-pending-invites .settings-item-control { display: inline-flex; align-items: center; gap: 6px; }
+.group-pending-invites > p { margin-top: 6px; }
