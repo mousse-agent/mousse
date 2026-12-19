@@ -72,9 +72,12 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
       ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined }
     }
   }
+  let head: string | null = null
+  let seq = 0
   const turn = async (locked: ClaudeLockedTurn, model = 'sonnet') => {
-    const text = await service.chat({ threadId: 'bot-home', cwd: root, model, prompt: 'hi', locked, onText: vi.fn() })
-    service.commitConversation('bot-home', '')
+    const text = await service.chat({ threadId: 'bot-home', cwd: root, model, prompt: 'hi', locked, ...(head ? { headEntryId: head } : {}), onText: vi.fn() })
+    head = `h${++seq}`
+    service.commitConversation('bot-home', head)
     return text
   }
   return { service, cli, lockedTurn, turn }

@@ -69,7 +69,25 @@ export interface BotChatCache {
   /** Older messages exist before the first one held. */
   hasMore: boolean
   loadingOlder: boolean
+  /** The newest page was read (`loadChat`): messages put here before that (a send, a push) are not the whole chat. */
+  loaded: boolean
+  /** A page held came from the copy of a bot of another computer that did not answer: a message missing may still exist. */
+  stale: boolean
 }
+
+/** A chat with nothing read yet. */
+export const EMPTY_BOT_CHAT: BotChatCache = { messages: [], hasMore: false, loadingOlder: false, loaded: false, stale: false }
+
+/**
+ * How a page of older messages ended: `loaded` brought older ones; `exhausted` showed nothing older exists; `failed`
+ * could not tell (the read failed, or came from a stale copy); `cancelled` the profile changed or the bot went.
+ */
+export type BotOlderLoad = 'loaded' | 'exhausted' | 'failed' | 'cancelled'
+/**
+ * Looking for a message: `found` it is held; `gone` the whole chat was read and it is not there; `failed` the chat
+ * could not be read far enough to tell; `cancelled` whoever asked moved on, or the profile changed.
+ */
+export type BotMessageSearch = 'found' | 'gone' | 'failed' | 'cancelled'
 
 /** A `/` command that asks first (`/forget`, `/forget history`, `/reset`). */
 export type BotConfirmCommand = 'forget' | 'forget-history' | 'reset'
@@ -271,9 +289,9 @@ interface BotsState {
   activate(profileId: string): void
   refresh(): Promise<void>
   loadChat(botId: string): Promise<void>
-  loadOlder(botId: string): Promise<void>
-  /** Loads older pages until the message is held; false when the chat has no such message. */
-  findMessage(botId: string, messageId: string): Promise<boolean>
+  loadOlder(botId: string): Promise<BotOlderLoad>
+  /** Loads older pages until the message is held; `isCurrent` false after any page stops it (`cancelled`). */
+  findMessage(botId: string, messageId: string, isCurrent?: () => boolean): Promise<BotMessageSearch>
   markRead(botId: string): void
   /**
    * What this computer marks on the bots it lists, by bot ref (`bot-marks.json` on this computer): pinned, hidden, muted,
@@ -465,8 +483,13 @@ function handOverPreviews(botId: string, pending: readonly BotChatMessage[], inc
     })
   }
 }
+/**
+ * Whether a page reached the chat's first message. A bot of another computer answers with what fits one reply, so only
+ * an empty page shows its start; a bot here sends a full page unless it has no more.
+ */
+const reachesStart = (botId: string, page: { messages: readonly unknown[] }): boolean => !page.messages.length || (!isRemoteBot(botId) && page.messages.length < BOT_CHAT_PAGE)
 /** Each bot's page of older messages on its way. */
-const olderLoads = new Map<string, Promise<void>>()
+const olderLoads = new Map<string, Promise<BotOlderLoad>>()
 let pendingCreate: { key: string; clientRequestId: string } | undefined
 let createOperation: Promise<BotSummary | null> | undefined
 /** The next check of whether an unconfirmed create's computer answers again. */
@@ -691,7 +714,7 @@ export function watchBotDetail(botId: string): () => void {
 
 export const useBotsStore = create<BotsState>((set, get) => {
   const fail = (owner: number, cause: unknown, botId: string | null = null) => { if (owner === epoch) set({ error: errorText(cause), errorBotId: botId, busy: false }) }
-  const cacheOf = (botId: string): BotChatCache => get().chats[botId] ?? { messages: [], hasMore: false, loadingOlder: false }
+  const cacheOf = (botId: string): BotChatCache => get().chats[botId] ?? EMPTY_BOT_CHAT
   const putMessages = (botId: string, incoming: BotChatMessage[]) => {
     const placed = placeRemoteFiles(botId, incoming)
     if (!removed.has(botId)) handOverPreviews(botId, get().pending[botId] ?? [], placed)
@@ -707,7 +730,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   const putConfirmed = (botId: string, incoming: BotChatMessage[]) => {
     set((state) => {
       if (removed.has(botId)) return {}
-      const cache = state.chats[botId] ?? { messages: [], hasMore: false, loadingOlder: false }
+      const cache = state.chats[botId] ?? EMPTY_BOT_CHAT
       return { chats: { ...state.chats, [botId]: { ...cache, messages: upsert(botId, cache.messages, incoming) } }, ...withoutSent(state, botId, incoming) }
     })
     settleSends(incoming)
@@ -1075,19 +1098,25 @@ export const useBotsStore = create<BotsState>((set, get) => {
       // Its copies known here are asked for again: kept on this computer as recently shown, or read again if let go.
       recheckRemoteCopies(botId, readRemoteFile)
       try {
-        const page = await bots().messages(botId, { limit: BOT_CHAT_PAGE })
+        // A bot of another computer names no limit: its computer still sends its newest page, and a copy here, read when
+        // it does not answer, comes whole, so a quote of any message the copy holds still lands.
+        const page = await bots().messages(botId, isRemoteBot(botId) ? {} : { limit: BOT_CHAT_PAGE })
         if (owner !== epoch) return
         if (!removed.has(botId)) handOverPreviews(botId, get().pending[botId] ?? [], page.messages)
         set((state) => {
           if (removed.has(botId)) return {}
           const chatLoad = withoutKey(state.chatLoad, botId)
-          // A full page that does not reach what is held leaves a gap (rows were missed): it starts the chat over.
+          // A page from the bot short of the start that does not reach what is held leaves a gap (rows were missed), and
+          // so may what a stale copy was mixed with: it starts the chat over. A stale copy never drops a row held.
+          const current = state.chats[botId]
           const first = Math.min(...page.messages.map((message) => message.seq))
-          const gap = page.messages.length >= BOT_CHAT_PAGE && !(state.chats[botId]?.messages ?? []).some((message) => message.seq === first)
-          const held = (state.chats[botId]?.messages ?? []).filter((message) => !gap || message.seq > first)
+          const more = !reachesStart(botId, page)
+          const gap = !page.stale && more && (Boolean(current?.stale) || !(current?.messages ?? []).some((message) => message.seq === first))
+          const held = (current?.messages ?? []).filter((message) => !gap || message.seq > first)
           const { [botId]: _old, ...live } = state.live
           return {
-            chats: { ...state.chats, [botId]: { messages: upsert(botId, held, page.messages), hasMore: page.messages.length >= BOT_CHAT_PAGE, loadingOlder: false } },
+            // A stale copy short of a page is not the whole chat: `stale` keeps it from reading as such.
+            chats: { ...state.chats, [botId]: { messages: upsert(botId, held, page.messages), hasMore: more, loadingOlder: false, loaded: true, stale: Boolean(page.stale) } },
             // A message this window sent that the read shows saved (its answer lost with the connection) is sent.
             ...withoutSent(state, botId, page.messages),
             live: page.live ? { ...live, [botId]: page.live } : live,
@@ -1098,46 +1127,75 @@ export const useBotsStore = create<BotsState>((set, get) => {
         settleSends(page.messages)
       } catch (cause) {
         if (owner !== epoch) return
-        if (get().chats[botId]) fail(owner, cause, botId)
-        else set((state) => ({ chatLoad: { ...state.chatLoad, [botId]: 'failed' } }))
+        const held = get().chats[botId]
+        if (held) {
+          fail(owner, cause, botId)
+          // What is held may lack newer messages: it shows no message gone until a read succeeds.
+          set((state) => (state.chats[botId] ? { chats: { ...state.chats, [botId]: { ...state.chats[botId]!, loaded: false } } } : {}))
+        } else set((state) => ({ chatLoad: { ...state.chatLoad, [botId]: 'failed' } }))
       }
     },
 
     loadOlder(botId) {
-      const cache = cacheOf(botId)
       // A page already on its way is the one asked for again: whoever waits on it waits for that page.
       const loading = olderLoads.get(botId)
       if (loading) return loading
-      if (!cache.hasMore || cache.loadingOlder || !cache.messages.length) return Promise.resolve()
+      if (removed.has(botId)) return Promise.resolve('cancelled')
+      const cache = cacheOf(botId)
+      // Only a chat read from the bot itself, not a copy or a read that failed, can show its start was reached.
+      const proven = () => { const now = cacheOf(botId); return now.loaded && !now.stale }
+      if (cache.loadingOlder) return Promise.resolve('failed')
+      if (!cache.hasMore || !cache.messages.length) return Promise.resolve(proven() ? 'exhausted' : 'failed')
       const owner = epoch
+      const beforeSeq = cache.messages[0]!.seq
       set((state) => ({ chats: { ...state.chats, [botId]: { ...cache, loadingOlder: true } } }))
-      const operation: Promise<void> = (async () => {
+      const operation: Promise<BotOlderLoad> = (async (): Promise<BotOlderLoad | 'moved'> => {
         try {
-          const page = await bots().messages(botId, { beforeSeq: cache.messages[0]!.seq, limit: BOT_CHAT_PAGE })
-          if (owner !== epoch) return
+          const page = await bots().messages(botId, { beforeSeq, limit: BOT_CHAT_PAGE })
+          if (owner !== epoch || removed.has(botId)) return 'cancelled'
+          // The chat started over meanwhile (`loadChat`): the page is older than a chat that no longer starts at its cursor.
+          if (cacheOf(botId).messages[0]?.seq !== beforeSeq) {
+            set((state) => (state.chats[botId] ? { chats: { ...state.chats, [botId]: { ...state.chats[botId]!, loadingOlder: false } } } : {}))
+            return 'moved'
+          }
+          const start = reachesStart(botId, page)
+          const older = page.messages.some((message) => message.seq < beforeSeq)
+          // A page from the bot that reaches the start ends the chat; nothing older from a copy, or short of the start, proves nothing.
+          const outcome: BotOlderLoad = older ? 'loaded' : start && !page.stale ? 'exhausted' : 'failed'
           set((state) => {
             const current = state.chats[botId] ?? cache
-            return { chats: { ...state.chats, [botId]: { messages: upsert(botId, current.messages, page.messages), hasMore: page.messages.length >= BOT_CHAT_PAGE, loadingOlder: false } } }
+            const stale = current.stale || Boolean(page.stale)
+            const hasMore = outcome === 'failed' ? current.hasMore : !start
+            return { chats: { ...state.chats, [botId]: { ...current, messages: upsert(botId, current.messages, page.messages), hasMore, loadingOlder: false, stale } } }
           })
+          return outcome === 'exhausted' && !proven() ? 'failed' : outcome
         } catch (cause) {
-          if (owner === epoch) set((state) => ({ error: errorText(cause), errorBotId: botId, chats: { ...state.chats, [botId]: { ...cacheOf(botId), loadingOlder: false } } }))
+          if (owner !== epoch) return 'cancelled'
+          set((state) => ({ error: errorText(cause), errorBotId: botId, chats: { ...state.chats, [botId]: { ...cacheOf(botId), loadingOlder: false } } }))
+          return 'failed'
         } finally {
           if (owner === epoch) olderLoads.delete(botId)
         }
-      })()
+        // A dropped page is asked for again, from where the chat starts now.
+      })().then((outcome) => (outcome === 'moved' ? get().loadOlder(botId) : outcome))
       olderLoads.set(botId, operation)
       return operation
     },
 
-    async findMessage(botId, messageId) {
+    async findMessage(botId, messageId, isCurrent = () => true) {
+      const owner = epoch
+      const held = () => cacheOf(botId).messages.some((message) => message.id === messageId)
       for (;;) {
-        const before = cacheOf(botId)
-        if (before.messages.some((message) => message.id === messageId)) return true
-        if (!before.hasMore || !before.messages.length) return false
-        await get().loadOlder(botId)
-        // A page that brought nothing older (it failed, or the profile changed) ends the search.
-        const after = cacheOf(botId)
-        if (!after.messages.length || after.messages[0]!.seq >= before.messages[0]!.seq) return after.messages.some((message) => message.id === messageId)
+        if (owner !== epoch || !isCurrent()) return 'cancelled'
+        if (held()) return 'found'
+        // Absence counts only for a chat read from the bot itself, back to its first message; a copy is still searched.
+        const cache = cacheOf(botId)
+        if (!cache.hasMore) return cache.loaded && !cache.stale ? 'gone' : 'failed'
+        const outcome = await get().loadOlder(botId)
+        if (owner !== epoch || !isCurrent()) return 'cancelled'
+        if (held()) return 'found'
+        if (outcome === 'exhausted') return 'gone'
+        if (outcome !== 'loaded') return outcome
       }
     },
 

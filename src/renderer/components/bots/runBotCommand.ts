@@ -2,7 +2,7 @@ import type { BotChatMessage, BotDetail, BotSummary, BotWorkItem, BotLaunchedThr
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import type { LlmProviderOption } from '../../../shared/settings'
-import { botsClient, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
+import { botsClient, EMPTY_BOT_CHAT, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
 import { noteBotStopAsked } from '../../stores/botLiveReplies'
 import { errorText } from '../../services/personalBotsClient'
 import { baseSlotOf, isSetupCommand, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
@@ -123,7 +123,7 @@ function emptyChat(botId: string) {
   useBotsStore.setState((state) => {
     const replyingTo = { ...state.replyingTo }
     delete replyingTo[botId]
-    return { chats: { ...state.chats, [botId]: { messages: [], hasMore: false, loadingOlder: false } }, pending: { ...state.pending, [botId]: [] }, replyingTo }
+    return { chats: { ...state.chats, [botId]: EMPTY_BOT_CHAT }, pending: { ...state.pending, [botId]: [] }, replyingTo }
   })
   void store().loadChat(botId)
 }

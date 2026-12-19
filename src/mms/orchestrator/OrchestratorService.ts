@@ -4,9 +4,8 @@ import { agentThreadRefLink, openThreadRef, type ThreadRefPlaces } from '../refs
 import type { Ref } from '../../shared/ref'
 import { profilerService } from '../diagnostics/profilerService'
 import type { BugReportService } from '../bugReports/BugReportService'
-import { turnTimingMark } from '../diagnostics/turnTiming'
 import { forEachYielding } from '../startup/startupTiming'
-import { inTurnBoundary, turnBoundaryMark, turnBoundaryReplyDone, turnBoundaryStarted } from '../diagnostics/turnBoundary'
+import { inTurnBoundary, turnBoundaryMark, turnBoundaryOutput, turnBoundaryReplyDone, turnBoundaryStarted } from '../diagnostics/turnBoundary'
 import { closeRepositoryFacts, forgetRepositoryFacts, openRepositoryFacts, withRepositoryFactsScope } from '../git/repositoryFacts'
 import { describeQuestionAnswers } from './questionAnswers'
 import type { OpenQuestionCloseReason } from '../run/OpenQuestions'
@@ -3045,7 +3044,7 @@ export class OrchestratorService extends EventEmitter {
             if (index !== -1) session.messages[index] = message
             session.noteTranscriptChanged()
           },
-          removeMessage: (id) => this.removeMessage(id),
+          removeMessage: (id) => this.removeMessage(id, true),
           emitAdded: (message) => this.emitMessageAdded(message),
           emitUpdated: (message) => this.emitMessageUpdated(message),
           persist: (force) => this.persist(force),
@@ -3720,9 +3719,10 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The save the 500 ms timer runs, which nothing waits on: the database worker commits it while the event loop runs
-   * on. Every save that is waited on (`persist(true)`, a release, shutdown) still uses the synchronous one, which first
-   * finishes a background save of the same thread.
+   * The save the database worker commits while the event loop runs on: the 500 ms timer's, which nothing waits on, and
+   * `persistDurable`'s, which its caller awaits. A save that must be on disk before a synchronous caller goes on
+   * (`persist(true)`, a release, shutdown) still uses the synchronous one, which first finishes a background save of the
+   * same thread.
    */
   setPersistInBackgroundCallback(fn: (threadId: string) => Promise<void>): void {
     this.persistInBackgroundFn = fn
@@ -4235,15 +4235,15 @@ export class OrchestratorService extends EventEmitter {
     if (this.lifecycle.stopping) throw new Error('The daemon is stopping')
     if (this.threadStore?.lifecycleStore?.get(threadId)) this.threadStore.assertThreadAdmission(threadId)
     const session = this.getOrCreateSession(threadId)
-    return this.sessionAls.run(session, () => {
+    return this.sessionAls.run(session, async () => {
       const held = session.messages.some((message) => message.id === opts.messageId)
       if (!held) {
         const message: ChatMessage = { id: opts.messageId, role: 'system', ...(opts.kind ? { kind: opts.kind } : {}), content: text, timestamp: new Date().toISOString() }
         session.messages.push(message)
         this.emitMessageAdded(message)
       }
-      // Immediate, and not swallowed: the caller records the delivery as done only after this returns.
-      this.persist(true)
+      // Immediate, and not swallowed: the caller records the delivery as done only after this is on disk.
+      await this.persistDurable()
       return held ? 'already' : 'delivered'
     })
   }
@@ -5617,7 +5617,7 @@ export class OrchestratorService extends EventEmitter {
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
     const relayRead = this.mcpManager ? this.relayForTurn(registered) : Promise.resolve(undefined)
     // What already runs for the turn's folder, read now: the agent reuses a running server instead of starting another.
-    const runningRead = this.runningNoteFor(registered).finally(() => turnTimingMark(registered.threadId, 'running'))
+    const runningRead = this.runningNoteFor(registered).finally(() => turnBoundaryMark(registered.threadId, 'running'))
     let skills: SkillsContext = { enabledSkills: [], loadedSkills: [] }
     try {
       skills = await prepareSkills({
@@ -5638,7 +5638,7 @@ export class OrchestratorService extends EventEmitter {
       console.warn('skills unavailable for the turn', { threadId: registered.threadId, error: error instanceof Error ? error.message : String(error) })
     }
     const { snapshot: skillsSnapshot, ...turnSkills } = skills
-    turnTimingMark(registered.threadId, 'skills')
+    turnBoundaryMark(registered.threadId, 'skills')
     // The runtime runs the selected model natively: its vision decides whether a browser screenshot
     // can reach the model.
     const browser = input.browser
@@ -12186,6 +12186,32 @@ export class OrchestratorService extends EventEmitter {
     this.persistTimers.set(timerKey, timer)
   }
 
+  /**
+   * `persist(true)` for a caller that can wait: the session's thread (or `threadId`) is saved by the database worker
+   * while the event loop runs on, so a turn's end does not stop the daemon while another thread's write is still under
+   * way. It resolves once the save is committed (SQLite `synchronous=FULL`) and rejects with the save's own error (a
+   * failed write, the thread's lifecycle gate), so nothing the caller marks done afterwards runs ahead of it. A timed
+   * save still owed is folded into it. Saves of one thread keep the order they were made in, and every synchronous
+   * barrier (a waited save, a queue change, trash, archive, delete, an idle release, shutdown) finishes it first.
+   * Without a background saver (a test that wires only `setPersistCallback`) it saves synchronously, as `persist(true)`.
+   */
+  private async persistDurable(threadId?: string | null): Promise<void> {
+    // Read before any await: the session comes from the async context, and the save is for the thread this call was made in.
+    const id = threadId === undefined ? (this.session.threadId === '__unbound__' ? null : this.session.threadId) : threadId
+    const timerKey = id ?? '__unbound__'
+    const existing = this.persistTimers.get(timerKey)
+    if (existing) {
+      clearTimeout(existing)
+      this.persistTimers.delete(timerKey)
+    }
+    const background = id ? this.persistInBackgroundFn : undefined
+    if (!background || !id) {
+      this.persistFn?.(id)
+      return
+    }
+    await background(id)
+  }
+
   /** Threads whose timed save was refused by their lifecycle gate, with the message last logged for each. */
   private readonly refusedTimedSaves = new Map<string, string>()
 
@@ -15358,7 +15384,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Puts the files a turn handed the person (`files_attach`) on its reply: the row the turn ended on (`preferred`), else
-   * the turn's last reply row, else a row of their own, so a file the model was told is shown always is.
+   * the turn's last reply row, else a row of their own, so a file the model was told is shown always is. Called as a
+   * turn ends, whose own save (`persistDurable`) puts it on disk.
    */
   private keepHandedFiles(rowsAtStart: ReadonlySet<ChatMessage>, files: readonly HandedFile[], preferred?: string): void {
     if (!files.length) return
@@ -15377,9 +15404,10 @@ export class OrchestratorService extends EventEmitter {
     const updated: ChatMessage = { ...row, handedFiles: [...(row.handedFiles ?? []), ...files] }
     this.messages[index] = updated
     this.emitMessageUpdated(updated)
-    this.persist(true)
+    this.persist()
   }
 
+  /** Adds a row, saved by the timed save: a turn's end saves it with its own save, and a caller that needs it on disk now saves it. */
   private addMessage(
     role: 'user' | 'assistant',
     content: string,
@@ -15409,7 +15437,7 @@ export class OrchestratorService extends EventEmitter {
     }
     this.messages.push(msg)
     this.emitMessageAdded(msg)
-    this.persist(true)
+    this.persist()
     return msg
   }
 
@@ -15642,10 +15670,12 @@ export class OrchestratorService extends EventEmitter {
             session.noteTranscriptChanged()
             this.noteRunningCommand(session, message)
           },
-          removeMessage: (id) => this.removeMessage(id),
+          // While a turn runs, a row it finishes or removes is saved by the timed save, off the event loop: a synchronous
+          // save would wait behind other threads' writes. The turn's end saves it with the rest (`persistDurable`).
+          removeMessage: (id) => this.removeMessage(id, !session.activeTurn),
           emitAdded: (message) => this.emitMessageAdded(message),
           emitUpdated: (message) => this.emitMessageUpdated(message),
-          persist: (force) => this.persist(force),
+          persist: (force) => this.persist(force && !session.activeTurn),
           currentRunId: () => session.activeTurn?.runId,
           setPhase: (phase, patch) => this.setTurnPhase(session.threadId, phase, patch)
         },
@@ -15670,12 +15700,12 @@ export class OrchestratorService extends EventEmitter {
     this.transcript.updateAssistant(messageId, content, streaming, responseMetadata, incomplete)
   }
 
-  private removeMessage(messageId: string): void {
+  private removeMessage(messageId: string, immediate: boolean): void {
     const index = this.messages.findIndex((message) => message.id === messageId)
     if (index === -1) return
     this.messages.splice(index, 1)
     this.emitThreadMessages(this.session.threadId, this.session.messages)
-    this.persist(true)
+    this.persist(immediate)
   }
 
   private handleStreamingTextEvent(event: StreamingLlmTextEvent): void {
@@ -16226,6 +16256,7 @@ export class OrchestratorService extends EventEmitter {
         // real turn does not mistake this UI echo for a legacy agent turn.
         const currentMode = getLastUserChatMode(this.messages)
         entry.echoId = this.addMessage('user', trimmed, entry.images, undefined, undefined, currentMode, subagentNotice, true, origin, entry.itemId).id
+        this.persist(true)
       }
       if (this.sessionAls.getStore()?.threadId === threadId) {
         run()
@@ -17286,7 +17317,7 @@ export class OrchestratorService extends EventEmitter {
     const threadId = this.session.threadId
     // Where the turn's start and end spend their time, logged for every thread (`turnBoundary.ts`).
     let requestedAt: string | undefined
-    try { requestedAt = runId ? this.runEngine.getRun(runId)?.requestedAt : undefined } catch { /* Measured without it. */ }
+    try { requestedAt = opts?.bot?.askedAt ?? (runId ? this.runEngine.getRun(runId)?.requestedAt : undefined) } catch { /* Measured without it. */ }
     // What the turn's start and end ask Git about its folder, asked once for all their callers (`repositoryFacts.ts`).
     return inTurnBoundary({ threadId, ...(runId ? { runId } : {}), ...(requestedAt ? { requestedAt } : {}) }, () => withRepositoryFactsScope(async () => {
       // A subagent that may edit its parent's folder records that folder as its turn starts and ends: its result is
@@ -17451,7 +17482,7 @@ export class OrchestratorService extends EventEmitter {
       }
     }
 
-    turnTimingMark(session.threadId, 'folders')
+    turnBoundaryMark(session.threadId, 'folders')
     // Load recovery identity before acquiring the writer. Reconcile interrupted
     // operations below under that lease, before workspace verification/dispatch.
     const recoveryDirectory = session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
@@ -17466,7 +17497,7 @@ export class OrchestratorService extends EventEmitter {
       } finally {
         this.preparationWaits.delete(session.threadId)
       }
-      turnTimingMark(session.threadId, 'prepared')
+      turnBoundaryMark(session.threadId, 'prepared')
       if (preparation) console.info('[worktree-prep] waited at Send', { threadId: session.threadId, ...preparation })
       if (setupSignal.aborted) {
         if (this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)) return requeueUnstarted()
@@ -17507,7 +17538,7 @@ export class OrchestratorService extends EventEmitter {
         session.executionLease = lease
       }
     }
-    turnTimingMark(session.threadId, 'lease')
+    turnBoundaryMark(session.threadId, 'lease')
 
     if (recoveryDirectory && session.executionLease) {
       new ConversationActionService(recoveryDirectory).recover(session.executionLease, (action, kind) => {
@@ -17516,7 +17547,7 @@ export class OrchestratorService extends EventEmitter {
         else this.restoreConversationBoundary(session.threadId, action.presentationMessageStart, action.conversationStartBoundary!)
       })
     }
-    turnTimingMark(session.threadId, 'recoveryConversation')
+    turnBoundaryMark(session.threadId, 'recoveryConversation')
 
     if (recoveryDirectory && recoveryWorkspace && !recoveryWorkspace.prepared && session.executionLease) {
       const heldLease = session.executionLease
@@ -17527,7 +17558,7 @@ export class OrchestratorService extends EventEmitter {
       if (cancelledIntegrations) this.sessionAls.run(session, () => this.addSystemMessage(cancelledIntegrations))
       // Each recovery step is marked (from `recoveryConversation` above), so a slow first turn after a restart shows
       // which one held it.
-      turnTimingMark(session.threadId, 'recoveryIntegrations')
+      turnBoundaryMark(session.threadId, 'recoveryIntegrations')
       const primary = this.projectManager && this.threadStore
         ? resolveThreadProjectPath(this.projectManager, this.threadStore, session.threadId) : undefined
       if (primary) {
@@ -17535,17 +17566,17 @@ export class OrchestratorService extends EventEmitter {
         const merging = [...new Set(settled.flatMap((item) => item.state === 'cancelled' && item.mergeInProgress ? [item.mergeInProgress] : []))]
         if (merging.length) this.sessionAls.run(session, () => this.addSystemMessage(`A publish merge from an earlier version is still in progress in ${merging.join(', ')}; abort it (operations abort) or finish it with Git. It was not run again.`))
       }
-      turnTimingMark(session.threadId, 'recoveryPublish')
+      turnBoundaryMark(session.threadId, 'recoveryPublish')
       await new ThreadActionService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, heldLease, setupSignal)
-      turnTimingMark(session.threadId, 'recoveryActions')
+      turnBoundaryMark(session.threadId, 'recoveryActions')
       await new CodeRevertService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, heldLease, setupSignal)
-      turnTimingMark(session.threadId, 'recoveryReverts')
+      turnBoundaryMark(session.threadId, 'recoveryReverts')
       await new UndoService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, (action, kind) => {
         if (!action.conversationStartBoundary) return
         if (kind === 'redo') this.restoreConversationActionEnd(session.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.conversationBoundary)
         else this.restoreConversationBoundary(session.threadId, action.presentationMessageStart, action.conversationStartBoundary)
       }, heldLease, setupSignal)
-      turnTimingMark(session.threadId, 'recoveryUndo')
+      turnBoundaryMark(session.threadId, 'recoveryUndo')
       await new ConversationBranchService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, (branch) => {
         const path = join(recoveryDirectory, 'conversation-contexts', `${encodeURIComponent(branch.id)}.json`)
         const saved = JSON.parse(readFileSync(path, 'utf8')) as { schemaVersion?: number; messages?: ChatMessage[] }
@@ -17553,7 +17584,7 @@ export class OrchestratorService extends EventEmitter {
         this.replaceConversationState(session.threadId, saved.messages)
       }, heldLease, setupSignal)
     }
-    turnTimingMark(session.threadId, 'recovery')
+    turnBoundaryMark(session.threadId, 'recovery')
     // From the workspace check to the start check, the turn's callers share one read of its folder; recovery, which may
     // move HEAD, is over.
     openRepositoryFacts()
@@ -17641,7 +17672,7 @@ export class OrchestratorService extends EventEmitter {
         }
     }
 
-    turnTimingMark(session.threadId, 'workspace')
+    turnBoundaryMark(session.threadId, 'workspace')
     this.noteSetupOutcome(session.threadId, opts?.runId, true)
     // Pull any messages peers enqueued before we started.
     this.refreshSessionQueueFromDisk(session)
@@ -17827,7 +17858,7 @@ export class OrchestratorService extends EventEmitter {
       throw err
     }
     this.transcript.reset()
-    turnTimingMark(session.threadId, 'accepted')
+    turnBoundaryMark(session.threadId, 'accepted')
 
     let runTerminalMarked = false
     // `resultText` is the turn's final reply; a delegated child run publishes it (SPEC §14.1).
@@ -17855,7 +17886,7 @@ export class OrchestratorService extends EventEmitter {
     if (conversationDirectory && session.executionLease) {
       new ConversationActionService(conversationDirectory).begin(turnId, conversationBranchId, turnPresentationStart, turnStartBoundary, session.executionLease)
     }
-    turnTimingMark(session.threadId, 'checkpoint')
+    turnBoundaryMark(session.threadId, 'checkpoint')
     if (checkpointEnabled && turnStartSha && checkpointCwd) {
       const directory = this.resolveThreadDir(session.threadId)!
       new ThreadActionService(directory).beginTurn({
@@ -18054,7 +18085,7 @@ export class OrchestratorService extends EventEmitter {
           this.emitMessageAdded(marker)
           switchMarker = marker
         }
-        this.persist(true)
+        await this.persistDurable()
       }
     }
     // Context transfers prepared for this turn (provider switch, fork, merge-back).
@@ -18126,7 +18157,8 @@ export class OrchestratorService extends EventEmitter {
           headEntryId
         })
       }
-      this.persist(true)
+      // Made as the provider's turn ends: the turn's end saves it (`persistDurable`), the timed save meanwhile.
+      this.persist()
     }
     // The turn's steer hold, once its provider is known; the turn's end clears it.
     let turnHold: { hold: SteerHold; runId?: string } | undefined
@@ -18161,7 +18193,7 @@ export class OrchestratorService extends EventEmitter {
         resolved: instance, previousModel, priorMessages: session.messages.slice(0, turnPresentationStart), planning
       })
       if (preparedTransfers?.markers.length) this.recordTransferMarkers(session, preparedTransfers.markers, switchMarker, turnId, selectedModel)
-      turnTimingMark(session.threadId, 'handoffs')
+      turnBoundaryMark(session.threadId, 'handoffs')
       // A bot's subagent is checked again now that its runtime is set up: a grant narrowed or a work ended meanwhile
       // fails it before it binds, and it binds to the policy compiled now, never the one captured before.
       const botNow = opts?.bot?.beforeBind?.()
@@ -18172,7 +18204,7 @@ export class OrchestratorService extends EventEmitter {
         cwd: opts?.bot ? opts.bot.scratch : session.projectCwd,
         ...this.turnApprovals(session.threadId, engineRunId, opts)
       }, botNow?.policy ?? opts?.bot?.policy)
-      turnTimingMark(session.threadId, 'bind')
+      turnBoundaryMark(session.threadId, 'bind')
       // Its mode is known now: the messages with a mode limit sent now while it was set up join it (with the ones sent
       // after them).
       if (session.activeTurn === turn && this.limitedSteerWaits(session, engineRunId)) this.deliverSteersOnStart(session)
@@ -18408,15 +18440,18 @@ export class OrchestratorService extends EventEmitter {
       const sinkCalls = this.inTurn<TurnSink>(session, turn, turnId, 'sink', {
         text: (event) => {
           if (event.content) confirmBotOutput()
+          if (event.content) turnBoundaryOutput(session.threadId, true)
           hold.modelOutput(event.phase)
           this.handleStreamingTextEvent(event)
         },
         thinking: (event) => {
           if (event.content) confirmBotOutput()
+          if (event.content) turnBoundaryOutput(session.threadId, false)
           hold.modelOutput(event.phase)
           this.handleStreamingThinkingEvent(event)
         },
         tool: (event) => {
+          turnBoundaryOutput(session.threadId, false)
           if (event.phase === 'start' && (event.kind === 'mcp_tool_call' || event.kind === 'build_tool_call')) confirmBotOutput()
           if (event.kind !== 'skill_loaded') conversationToolsUsed = true
           this.handleStreamingToolEvent(event)
@@ -18740,7 +18775,7 @@ export class OrchestratorService extends EventEmitter {
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),
         ...(opts?.schedule ? { automationRun: true as const } : {})
       })
-      turnTimingMark(session.threadId, 'appTurn')
+      turnBoundaryMark(session.threadId, 'appTurn')
       const adapterHost: AdapterHost = {
         tools: {
           onPublishApplet,
@@ -18779,7 +18814,6 @@ export class OrchestratorService extends EventEmitter {
       // The provider is called: the turn's start is logged here, and a bot's notes reach it from now on.
       attachBotSteer()
       turnBoundaryStarted(session.threadId, 'harness')
-      turnTimingMark(session.threadId, 'harness')
       // A request that failed on the provider is tried again after a capped, spread-out wait (`turnRetryPlan`), up to
       // `TURN_RETRY.attempts` times per turn. Before anything of the turn happened it is sent again as it was. Once the
       // provider answered, a tool ran or a steer went in, it is never sent again: a runtime that kept its session as
@@ -18999,7 +19033,7 @@ export class OrchestratorService extends EventEmitter {
         }
       })
       await checkpointTurn('stopped')
-      this.persist(true)
+      await this.persistDurable()
       this.emitTurnMessages(session, rowsAtStart)
       settleOnce(false, false, true)
       this.releaseSessionExecutionLease(session)
@@ -19040,9 +19074,11 @@ export class OrchestratorService extends EventEmitter {
         this.emit('connection-failed', { threadId: session.threadId, error: providerError })
       }
       this.setTurnPhase(session.threadId, 'failed', { error: message, errorDescriptor: providerError })
+      // The rows the turn ended on are on disk before its run is.
+      await this.persistDurable()
       markRunTerminal('failed', { error: message, ...(scheduledLimitUntil ? { usageLimitUntil: scheduledLimitUntil, ...(scheduledLimitKind ? { usageLimitKind: scheduledLimitKind } : {}) } : {}) })
       await checkpointTurn('failed')
-      this.persist(true)
+      await this.persistDurable()
       const response: OrchestratorResponse = { message, actions: [], error: providerError, ...(capped ? { partial: capped } : {}) }
       this.emit('response', response)
       settleOnce(false, true)
@@ -19096,6 +19132,8 @@ export class OrchestratorService extends EventEmitter {
       this.setTurnPhase(session.threadId, 'stopped')
       this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       const stoppedResult = partial && redactAppletTail(turnRows, partial)
+      // The rows the turn ended on are on disk before its run is.
+      await this.persistDurable()
       markRunTerminal('interrupted', { interruptedBy: restart ? 'daemon_restart' : wall ? 'bot_wall' : 'user' }, stoppedResult)
       try {
         // A turn cut off by the service stopping saves where it ended and nothing more: it does not wait for its
@@ -19106,7 +19144,7 @@ export class OrchestratorService extends EventEmitter {
         // next turn's recovery (its checkpoint stays pending in the journal).
         console.warn('a stopped turn ended without recording its checkpoint', { threadId: session.threadId, turnId, error: error instanceof Error ? error.message : String(error) })
       }
-      this.persist(true)
+      await this.persistDurable()
       // Cross-channel IPC delivery and an in-flight renderer snapshot can otherwise leave
       // the persisted stopped message invisible until the thread is reopened.
       this.emitTurnMessages(session, rowsAtStart)
@@ -19181,9 +19219,10 @@ export class OrchestratorService extends EventEmitter {
       const finalMessage = [...session.messages].reverse().find(message => message.role === 'assistant' && !message.kind && message.content === (finalText || 'Done.'))
       if (finalMessage) {
         finalMessage.turnId = turnId
-        this.persist(true)
+        // On disk with its turn before any applet names it; then with the applets it published.
+        await this.persistDurable()
         finalMessage.presentationParts = publishAppletPresentation(this.appletStore, { threadId: session.threadId, messageId: finalMessage.id, turnId, content: finalMessage.content })
-        this.persist(true)
+        await this.persistDurable()
         this.emitMessageUpdated(finalMessage)
         // The text the model wrote again, with the last row's published applets named by their reference lines.
         // Each published applet is named on the fence that published it, found as publication read the stored reply.
@@ -19316,11 +19355,11 @@ export class OrchestratorService extends EventEmitter {
       if (!executionFailed) {
         const reason = error instanceof Error ? error.message : String(error)
         this.addSystemMessage(`The answer is complete, but this turn's checkpoint could not be recorded: ${reason}`, undefined, 'warning')
-        this.persist(true)
+        await this.persistDurable()
       }
       throw error
     }
-    this.persist(true)
+    await this.persistDurable()
     if (!executionFailed) markRunTerminal('completed', undefined, resultText || 'Done.')
     if (!executionFailed && endAction && turnStartSha && checkpointCwd && !snapshotFolder && !session.sharedWorkspace && !session.primaryCheckout && session.workspace) {
       this.recordTurnHandoff(session, { runId: turnId, workspace: session.workspace })
@@ -20806,11 +20845,11 @@ export class OrchestratorService extends EventEmitter {
       const ran = await this.runEngine.runCompaction(
         { threadId, instanceId },
         async ({ signal }) => {
-          this.sessionAls.run(session, () => {
+          await this.sessionAls.run(session, () => {
             session.messages.push(note)
             rowAdded = true
             this.emitMessageAdded(note)
-            this.persist(true)
+            return this.persistDurable()
           })
           let checkpoint: Awaited<ReturnType<HarnessGateway['compactConversation']>>
           try {
@@ -21447,7 +21486,7 @@ export class OrchestratorService extends EventEmitter {
       if (!message) return
       message.content = text
       message.workflowRun = run
-      this.sessionAls.run(session, () => this.persist(true))
+      await this.sessionAls.run(session, () => this.persistDurable())
     } finally {
       releaseExecutionLeaseHandle(lease)
     }
