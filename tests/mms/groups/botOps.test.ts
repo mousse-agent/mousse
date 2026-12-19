@@ -31,6 +31,7 @@ const register = { groupId, opId: 'bot-1', expectedRevision: '4', name: 'Helper'
 const registerFor = { ...register, ownerMemberId: memberId, publicKey }
 const approve = { groupId, opId: 'app-1', expectedRevision: '5', botId, publicKey }
 const remove = { groupId, opId: 'bot-2', expectedRevision: '5', botId }
+const setLook = { groupId, opId: 'look-1', expectedRevision: '5', botId, look: 'v1|teal|glasses|mousse|round|white' }
 const feed = { groupId, botId }
 const reply = { groupId, botId, opId: 'reply-1', channelId, text: 'On it' }
 const replyOp = { groupId, botId, opId: 'reply-1' }
@@ -67,6 +68,10 @@ describe('Group bot ops: inputs', () => {
       ['groups.bots.register', registerFor],
       ['groups.bots.approve', approve],
       ['groups.bots.remove', remove],
+      ['groups.bots.look', setLook],
+      ['groups.info', { groupId, includeLook: true }],
+      ['groups.open', { groupId, channelId, includeMeta: true }],
+      ['groups.history', { groupId, channelId, before: '2', includeMeta: true }],
       ['groups.bots.list', { groupId }],
       ['groups.bots.pending', { groupId }],
       ['groups.bots.mentions', feed],
@@ -88,6 +93,11 @@ describe('Group bot ops: inputs', () => {
       ['groups.bots.approve', { ...approve, publicKey: 'f'.repeat(64) }],
       ['groups.bots.approve', { ...approve, secret: 'a'.repeat(64) }],
       ['groups.bots.remove', { ...remove, botId: 'B'.repeat(32) }],
+      ['groups.bots.look', { ...setLook, look: 'v2|teal|glasses|mousse|round|white' }],
+      ['groups.bots.look', { ...setLook, look: 'v1|Teal|glasses|mousse|round|white' }],
+      ['groups.bots.look', { ...setLook, look: 'not-a-look' }],
+      ['groups.info', { groupId, includeLook: false }],
+      ['groups.open', { groupId, channelId, includeMeta: false }],
       ['groups.bots.list', { groupId, botId }],
       ['groups.bots.mentions', { ...feed, after: '01' }],
       ['groups.bots.mentions', { ...feed, after: 12 }],
@@ -126,6 +136,48 @@ describe('Group bot ops: replies', () => {
       validReply('groups.bots.approve', approve, { revision: '6', secret: 'x'.repeat(64) })
     ).toBe(false)
     expect(validReply('groups.bots.remove', remove, { revision: '6' })).toBe(true)
+    expect(validReply('groups.bots.look', setLook, { revision: '6' })).toBe(true)
+    expect(
+      validReply('groups.open', { groupId, channelId, includeMeta: true }, {
+        groupId,
+        channelId,
+        head: '2',
+        messages: [
+          { messageId, sequence: '1', memberId, text: 'hi', mentions: [botId] },
+          { messageId: 'f'.repeat(32), sequence: '2', memberId, text: 'hey', botId }
+        ]
+      })
+    ).toBe(true)
+    expect(
+      validReply('groups.info', { groupId, includeLook: true }, {
+        groupId,
+        name: 'Atlas',
+        revision: '6',
+        myMemberId: memberId,
+        role: 'owner',
+        membersCanAddChannels: true,
+        membersCanInvite: true,
+        retentionDays: 30,
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
+        members: [{ memberId, name: 'Mina', role: 'owner' }],
+        bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false, look: setLook.look }]
+      })
+    ).toBe(true)
+    expect(
+      validReply('groups.info', { groupId, includeLook: true }, {
+        groupId,
+        name: 'Atlas',
+        revision: '6',
+        myMemberId: memberId,
+        role: 'owner',
+        membersCanAddChannels: true,
+        membersCanInvite: true,
+        retentionDays: 30,
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
+        members: [{ memberId, name: 'Mina', role: 'owner' }],
+        bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false, look: 'bad' }]
+      })
+    ).toBe(false)
     const listed = { groupId, bots: [{ botId, name: 'Helper' }] }
     expect(validReply('groups.bots.list', { groupId }, listed)).toBe(true)
     expect(
@@ -275,7 +327,8 @@ describe('Group bot ops: review fixes', () => {
       'groups.bots.register',
       'groups.bots.approve',
       'groups.bots.pending',
-      'groups.bots.remove'
+      'groups.bots.remove',
+      'groups.bots.look'
     ] as const)
       expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
   })
@@ -348,6 +401,7 @@ describe('Group bot ops: review fixes', () => {
       'groups.bots.register',
       'groups.bots.approve',
       'groups.bots.remove',
+      'groups.bots.look',
       'groups.bots.pending'
     ])
   })

@@ -309,6 +309,16 @@ it('shows mention highlights on live-arrived messages', async () => {
   expect(articles[1].querySelector('.chat-network-mentions')?.textContent).toBe('Build')
 })
 
+it('requests bot looks and message metadata when the client advertises them', async () => {
+  const { request, open } = profileClient(['groups.bots.look', 'groups.messages.meta', 'groups.commands.status'])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await settle()
+  expect(request).toHaveBeenCalledWith('groups.info', { groupId: 'atlas', includeLook: true })
+  expect(open).toHaveBeenCalledWith({ groupId: 'atlas', channelId: 'design', includeMeta: true })
+})
+
 it('shows no live mention highlight when the message at that sequence has another ID', async () => {
   const { open, push } = profileClient(undefined, [], { watch: true })
   await mount('profile')

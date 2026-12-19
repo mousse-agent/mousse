@@ -3,7 +3,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GroupBots } from '../../src/renderer/components/groups/GroupBots'
+import { GroupConversation } from '../../src/renderer/components/groups/GroupConversation'
 import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
+import { createStore } from 'zustand/vanilla'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const groupId = 'a'.repeat(32)
@@ -28,7 +30,7 @@ const fresh = (id = groupId) => ({
   channel: { channelId: 'c'.repeat(32) }
 })
 let view = fresh()
-const localBots = [{ id: 'mousse-bot-1', name: 'Helper' }]
+const localBots = [{ id: 'mousse-bot-1', name: 'Helper', look: { colour: 'teal', accessory: 'glasses', kind: 'mousse' } }]
 
 let host: HTMLElement
 let root: Root
@@ -266,4 +268,92 @@ it('resets open dialogs when switching Groups', async () => {
   view = fresh(otherGroupId)
   await mount(s.request)
   expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+})
+
+it('shows the bound bot face picture, a shared directory look, or falls back to an initial', async () => {
+  const s = server()
+  const otherBot = 'd'.repeat(32)
+  const bareBot = '1'.repeat(32)
+  s.runs.push({ botId, name: 'Helper' })
+  ;(view.group.bots as Record<string, unknown>[]).push(
+    { botId: otherBot, name: 'Notes', ownerMemberId: me, online: false, look: 'v1|blue|crown|mouse|star|black' },
+    { botId: bareBot, name: 'Blank', ownerMemberId: me, online: false }
+  )
+  s.bindings.push({ groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me] })
+  await mount(s.request)
+  const faces = [...host.querySelectorAll('.bot-face')]
+  expect(faces).toHaveLength(2)
+  expect(faces[0]!.getAttribute('data-colour')).toBe('teal')
+  expect(faces[0]!.getAttribute('data-kind')).toBe('mousse')
+  expect(faces[1]!.getAttribute('data-colour')).toBe('blue')
+  expect(faces[1]!.getAttribute('data-accessory')).toBe('crown')
+  const fallback = host.querySelector('.group-initial')
+  expect(fallback?.textContent).toBe('B')
+  expect(fallback?.querySelector('svg')).toBeNull()
+})
+
+it('shows the bot face and name for bot replies and mention chips from message history', async () => {
+  const otherBot = 'd'.repeat(32)
+  const localView = {
+    group: {
+      groupId,
+      name: 'Atlas',
+      revision: '4',
+      myMemberId: me,
+      role: 'member',
+      members: [
+        { memberId: me, name: 'Mina', role: 'member' },
+        { memberId: jo, name: 'Jo', role: 'member' }
+      ],
+      bots: [
+        { botId, name: 'Helper', ownerMemberId: jo, online: true, look: 'v1|teal|glasses|mousse|round|white' },
+        { botId: otherBot, name: 'Plain', ownerMemberId: jo, online: false }
+      ],
+      channels: []
+    },
+    channel: { channelId: 'c'.repeat(32), name: 'general', adminsOnly: false }
+  }
+  const chatStore = createStore(() => ({
+    drafts: new Map<string, string>(),
+    pending: new Map(),
+    liveMentions: new Map(),
+    revision: 0,
+    live: 'off' as const
+  }))
+  const chat = {
+    store: chatStore,
+    key: () => 'k',
+    invalidate: vi.fn(),
+    open: vi.fn(async () => ({
+      groupId,
+      channelId: 'c'.repeat(32),
+      head: '2',
+      messages: [
+        { messageId: '1'.repeat(32), sequence: '1', memberId: me, text: 'ping', mentions: [botId, otherBot] },
+        { messageId: '2'.repeat(32), sequence: '2', memberId: jo, botId, text: 'on it' }
+      ]
+    })),
+    forgetDrafts: vi.fn(),
+    edit: vi.fn(),
+    send: vi.fn(),
+    discard: vi.fn()
+  }
+  await act(async () => {
+    root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
+  })
+  await flush()
+  const articles = [...host.querySelectorAll('article.chat-participant-message')]
+  expect(articles).toHaveLength(2)
+  // First message: human sender with ChatAvatar, two mention entries (BotFace chip + plain fallback).
+  expect(articles[0]!.querySelector('strong')?.textContent).toBe('Mina')
+  expect(articles[0]!.querySelector('.chat-avatar')?.textContent).toBe('M')
+  const mentionChip = articles[0]!.querySelector('.bot-tag.is-group')
+  expect(mentionChip?.querySelector('.bot-tag-name')?.textContent).toBe('Helper')
+  expect(mentionChip?.querySelector('.bot-face')?.getAttribute('data-colour')).toBe('teal')
+  expect(articles[0]!.querySelector('.bot-tag.is-gone')?.textContent).toBe('Plain')
+  // Second message: bot reply shows bot name and BotFace instead of owner Jo's ChatAvatar.
+  expect(articles[1]!.querySelector('strong')?.textContent).toBe('Helper')
+  expect(articles[1]!.querySelector('.chat-avatar')).toBeNull()
+  expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-colour')).toBe('teal')
+  expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-kind')).toBe('mousse')
 })
