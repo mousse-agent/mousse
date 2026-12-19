@@ -4,7 +4,7 @@
  * Allow and taken back, its stale relay info, the 256-caller limit, the "Through relay" route, and a ticket's relay
  * hint approved at Connect. A helper without relays shows none.
  */
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FakeRelays } from './fakeHelper'
@@ -486,5 +486,34 @@ describe('removing a relay route', () => {
     await new Promise((resolve) => setTimeout(resolve, 600))
     expect(g.fake!.requests.slice(before).filter((request) => request.op === 'peer.relay.allow')).toEqual([])
     expect(device()?.relay?.offered).toBeUndefined()
+  }, 120_000)
+
+  it('finishes the removal and keeps the no for this run when it can’t be saved', async () => {
+    const OTHER = 'relay://relay-us1.mousse.work:443'
+    const hOnG = g.mms.netEngine.status().devices[0]!.node
+    const device = () => g.mms.netEngine.status().devices.find((row) => row.node === hOnG)
+    gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER, relay: HOSTED_ID, from: 'manifest', approved: false, source: null })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER })
+    let key = ''
+    await eventually(() => {
+      key = device()?.relay?.allowed?.[0] ?? ''
+      expect(key).toMatch(/^mousse-relay:[0-9a-f]{24}$/)
+    })
+    // The answers file can't be written: a folder stands where it goes.
+    const folder = (g.mms.netEngine as unknown as { directory: string }).directory
+    rmSync(join(folder, 'relay-dismissed.json'), { force: true })
+    mkdirSync(join(folder, 'relay-dismissed.json'))
+    writeFileSync(join(folder, 'relay-dismissed.json', 'keep'), '')
+    await expect(g.dispatch('netEngine.route.remove', { node: hOnG, destination: key }, true)).rejects.toMatchObject({
+      details: { reason: 'store_failed' }
+    })
+    expect(g.fake!.requests.filter((request) => request.op === 'peer.route.remove').at(-1)).toEqual(
+      expect.objectContaining({ identity: h.endpoint, destination: OTHER })
+    )
+    // Cleaned up anyway: the relay is no longer allowed here, and its offer does not ask this run.
+    expect(device()?.relay?.allowed ?? []).not.toContain(key)
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(device()?.relay?.offered ?? []).not.toContain(OTHER)
   }, 120_000)
 })

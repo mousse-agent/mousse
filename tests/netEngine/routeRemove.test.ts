@@ -31,4 +31,21 @@ describe('removing a pairing’s own route', () => {
     ])
     expect(device()?.approvedAddresses ?? []).not.toContain(TUNNEL)
   }, 120_000)
+
+  it('trusts the helper’s tombstone after a removal cut off before this profile saved it', async () => {
+    const hOnG = g.mms.netEngine.status().devices[0]!.node
+    const device = () => g.mms.netEngine.status().devices.find((row) => row.node === hOnG)
+    const before = device()?.addresses ?? []
+    await g.dispatch('netEngine.address.add', { node: hOnG, address: 'wss://other.example.com/mousse-net/1' }, true)
+    const OTHER = (device()?.addresses ?? []).find((address) => !before.includes(address))!
+    expect(OTHER).toMatch(/^wss:\/\/other\.example\.com/)
+    // The helper removed it, and this profile stopped before writing that down: its row still lists the route.
+    const known = fabric.network.knownFor(g.endpoint, h.endpoint)
+    known.owner = known.owner.filter((route) => route !== OTHER)
+    known.approved.delete(OTHER)
+    known.removed.add(OTHER)
+    await fabric.restartEngine(g)
+    await eventually(() => expect(device()?.addresses ?? []).not.toContain(OTHER))
+    expect(device()?.approvedAddresses ?? []).not.toContain(OTHER)
+  }, 120_000)
 })

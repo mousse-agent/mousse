@@ -1255,6 +1255,36 @@ export class NetEngineService implements EngineDirectoryPort {
     this.changed()
   }
 
+  /** Drops from each pairing's stored addresses and approved routes the ones the helper keeps a tombstone for. */
+  private dropRemoved(answer: unknown): void {
+    const started = this.started
+    const list = (answer as { approvals?: unknown } | undefined)?.approvals
+    if (!started || !Array.isArray(list)) return
+    const removed = new Map<string, Set<string>>()
+    for (const item of list as Array<Record<string, unknown>>) {
+      if (item?.source !== 'removed' || typeof item.identity !== 'string' || typeof item.destination !== 'string') continue
+      const key = item.identity.toLowerCase()
+      if (!removed.has(key)) removed.set(key, new Set())
+      removed.get(key)!.add(item.destination)
+    }
+    let changed = false
+    for (const row of started.peers.all()) {
+      const gone = removed.get(row.endpoint.toLowerCase())
+      if (!gone) continue
+      const addresses = row.addresses ?? []
+      if (addresses.some((address) => gone.has(address))) {
+        started.peers.setAddresses(row.localId, addresses.filter((address) => !gone.has(address)))
+        changed = true
+      }
+      const approved = row.approved ?? []
+      if (approved.some((address) => gone.has(address))) {
+        started.peers.update(row.localId, { approved: approved.filter((address) => !gone.has(address)) })
+        changed = true
+      }
+    }
+    if (changed) this.changed()
+  }
+
   /** What this computer knows of Mousse's relays: the hosted relays its helper named, and what its sessions came on. */
   private relayKnown(): RelayKnown {
     return { hostedIds: this.plus.hostedRelays(), mousseDestinations: this.mousseRelays }
@@ -1976,9 +2006,16 @@ export class NetEngineService implements EngineDirectoryPort {
         : undefined
     const target = relay ?? destination
     await helper.request('peer.route.remove', { identity: row.endpoint, destination: target })
+    // The helper's tombstone is the removal; what follows only mirrors it here. A Not now that can't be saved is still
+    // kept for this run, the rest is cleaned up, and the save's error is returned last.
+    let unsaved: unknown
     if (relay) {
       // The owner's no for this relay is kept here too, so an offer of it never asks again, restarts included.
-      this.setDismissed(row.endpoint, relay, true)
+      try {
+        this.setDismissed(row.endpoint, relay, true)
+      } catch (error) {
+        unsaved = error
+      }
       const route = this.relayView?.peers
         .get(row.endpoint.toLowerCase())
         ?.routes.find((item) => item.destination === relay)
@@ -2001,6 +2038,7 @@ export class NetEngineService implements EngineDirectoryPort {
       })
     this.changed()
     this.rereadRelays('peers')
+    if (unsaved) throw unsaved
   }
 
   /**
@@ -3335,6 +3373,14 @@ export class NetEngineService implements EngineDirectoryPort {
     this.plus.attach(helper)
     this.toldName = told
     this.changed()
+    // The helper's tombstones own removal: a route it removed is dropped from what this profile stores for the pairing,
+    // also when a removal was cut off here between the helper's answer and this profile's write. Read before anything
+    // sends the pairing's addresses back to it.
+    if (this.helper === helper)
+      await helper
+        .request('approvals.list')
+        .then((answer) => this.dropRemoved(answer))
+        .catch(() => undefined)
     // Its relays, and what each pairing's relays need (Phase 3); a helper without them says so once.
     if (this.helper === helper) this.rereadRelays()
     // Which devices are cut off for their version, as this helper recorded them (kept across its restarts).
