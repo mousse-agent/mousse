@@ -34,8 +34,6 @@ import { RunStore } from '../../src/mms/run/RunStore'
 import { MessageQueue, type QueueOwnership } from '../../src/mms/run/MessageQueue'
 import { QUEUE_IMAGES_DIR, queueImageFileName } from '../../src/mms/queue/queueImageFiles'
 import { claimNextNormal, clearPendingQueue, demoteSteerItems, dropSteerItems, editQueuedMessage, enqueueMessage, insertQueuedMessage, removeQueuedMessage, reorderQueuedMessages } from '../../src/mms/queue/ThreadMessageQueue'
-import { decompose } from '../../src/mms/data/threadDb/collections'
-import { createNativeContext, userMessage } from '../../src/mms/orchestrator/nativeContext'
 import type { ChatMessage, QueuedMessage } from '../../src/shared/types'
 import { createOrchestrator } from './testOrchestrator'
 
@@ -168,8 +166,8 @@ describe('every change of ownership names the dispatch token', () => {
     { name: 'hold', from: 'provider_owned', to: 'held', apply: (q, id, token) => q.hold(id, token) },
     { name: 'redispatch', from: 'provider_owned', to: 'dispatched', apply: (q, id, token) => q.redispatch(id, token) },
     { name: 'markUncertain', from: 'dispatched', to: 'uncertain', apply: (q, id, token) => q.markUncertain(id, token) },
-    { name: 'markConsumed (dispatched)', from: 'dispatched', to: 'consumed', apply: (q, id, token) => q.markConsumed(id, token, { msgId: 'm', transcript: [], context: [] }) },
-    { name: 'markConsumed (provider_owned)', from: 'provider_owned', to: 'consumed', apply: (q, id, token) => q.markConsumed(id, token, { msgId: 'm', transcript: [], context: [] }) },
+    { name: 'markConsumed (dispatched)', from: 'dispatched', to: 'consumed', apply: (q, id, token) => q.markConsumed(id, token, { msgId: 'm', transcript: [] }) },
+    { name: 'markConsumed (provider_owned)', from: 'provider_owned', to: 'consumed', apply: (q, id, token) => q.markConsumed(id, token, { msgId: 'm', transcript: [] }) },
     { name: 'withdraw', from: 'dispatched', to: 'deleted', apply: (q, id, token) => q.withdraw(id, token) },
     { name: 'finishConsumed', from: 'consumed', to: 'deleted', apply: (q, id, token) => q.finishConsumed(id, token) }
   ]
@@ -178,7 +176,7 @@ describe('every change of ownership names the dispatch token', () => {
   function rowIn(f: Fixture, state: QueueOwnership): { id: string; token: string } {
     const { item, token } = claim(f)
     if (state === 'provider_owned') expect(f.queue.markProviderOwned(item.id, token)).toBe(true)
-    if (state === 'consumed') expect(f.queue.markConsumed(item.id, token, { msgId: 'm', transcript: [], context: [] })).toBe(true)
+    if (state === 'consumed') expect(f.queue.markConsumed(item.id, token, { msgId: 'm', transcript: [] })).toBe(true)
     expect(rowOf(f, item.id)?.state).toBe(state)
     return { id: item.id, token }
   }
@@ -206,7 +204,7 @@ describe('every change of ownership names the dispatch token', () => {
     expect(f.queue.requeue(first.item.id, first.token)).toBe(true)
     const second = claim(f)
     expect(second.item.id).toBe(first.item.id)
-    expect(f.queue.markConsumed(first.item.id, first.token, { msgId: 'late', transcript: [], context: [] })).toBe(false)
+    expect(f.queue.markConsumed(first.item.id, first.token, { msgId: 'late', transcript: [] })).toBe(false)
     expect(f.queue.markProviderOwned(first.item.id, first.token)).toBe(false)
     expect(rowOf(f, first.item.id)).toEqual({ state: 'dispatched', dispatch_token: second.token })
   })
@@ -228,7 +226,7 @@ describe('boot recovery', () => {
     enqueue(f, 'delivered before the crash')
     const { item, token } = claim(f)
     const message = userRow(randomUUID(), 'delivered before the crash')
-    expect(f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message], context: [] })).toBe(true)
+    expect(f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message] })).toBe(true)
     expect(transcriptIds(f)).not.toContain(message.id)
 
     f.orch.recoverQueueOnBoot()
@@ -244,7 +242,7 @@ describe('boot recovery', () => {
     enqueue(f, 'written already')
     const { item, token } = claim(f)
     const message = userRow(randomUUID(), 'written already')
-    expect(f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message], context: [] })).toBe(true)
+    expect(f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message] })).toBe(true)
     f.store.mutateThreadData(f.thread.id, (current) => ({ messages: [...current.messages, message] }))
 
     f.orch.recoverQueueOnBoot()
@@ -257,7 +255,7 @@ describe('boot recovery', () => {
     enqueue(f, 'consumed')
     const { item, token } = claim(f)
     const message = userRow(randomUUID(), 'consumed')
-    f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message], context: [] })
+    f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message] })
     f.store.finishBackgroundSaves()
     // Replaced by a file that is not a database (a new file: no open connection keeps reading the old one).
     for (const name of ['thread.db', 'thread.db-wal', 'thread.db-shm']) rmSync(join(f.dir, name), { force: true })
@@ -354,7 +352,7 @@ describe('queued images', () => {
     enqueue(f, 'with image', { images: [{ name: 'e.png', mimeType: 'image/png', data }] })
     const { item, token } = claim(f)
     const message: ChatMessage = { ...userRow(randomUUID(), 'with image'), images: [{ name: 'e.png', mimeType: 'image/png', data }] }
-    f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message], context: [] })
+    f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message] })
     const stored = f.engine.store.db.statement('SELECT consumed FROM queue_messages WHERE message_id = ?').get(item.id) as { consumed: string }
     expect(stored.consumed).not.toContain(data)
     const file = join(f.dir, QUEUE_IMAGES_DIR, queueImageFileName(item.id, 0, data))
@@ -422,22 +420,17 @@ describe('an uncertain row is changed only by a person\'s resend or dismiss', ()
   }
 })
 
-describe('a consumed first message of a thread with no model context yet', () => {
-  it('is written with a model-context header, so the thread can take its next message', () => {
+describe('a consumed message recovered at boot', () => {
+  it('is recovered into the transcript, which is the history the next turn reads', () => {
     const f = fixture()
-    expect(f.store.loadThreadData(f.thread.id).llmContext).toBeUndefined()
     enqueue(f, 'first')
     const { item, token } = claim(f)
     const message = userRow(randomUUID(), 'first')
-    const context = [userMessage('first')]
-    const contextHeader = decompose({ messages: [], agents: [], tasks: [], llmContext: createNativeContext(context) }).state.get('context')
-    expect(f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message], context, contextHeader })).toBe(true)
+    expect(f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message] })).toBe(true)
 
     f.orch.recoverQueueOnBoot()
-    const data = f.store.loadThreadData(f.thread.id)
-    expect(data.messages.filter((entry) => entry.id === message.id)).toHaveLength(1)
-    expect(data.llmContext?.messages).toEqual([expect.objectContaining({ role: 'user' })])
-    expect(f.orch.getOrCreateSession(f.thread.id).nativeContextIfAvailable).toBeTruthy()
+    expect(f.store.loadThreadData(f.thread.id).messages.filter((entry) => entry.id === message.id)).toHaveLength(1)
+    expect(f.orch.getMessagesForPersistence(f.thread.id).at(-1)?.id).toBe(message.id)
     expect(rowOf(f, item.id)).toBeUndefined()
   })
 })
@@ -448,7 +441,6 @@ describe('a consumed message\'s run is never left queued', () => {
     const sent = await f.engine.dispatch({ kind: 'send', threadId: f.thread.id, clientRequestId: 'consumed-run', source: 'gui', prompt: 'run me' })
     if (sent.status !== 'accepted') throw new Error('not accepted')
     expect(f.engine.getRun(sent.runId)?.status).toBe('queued')
-    f.store.mutateThreadData(f.thread.id, () => ({ llmContext: createNativeContext([userMessage('seed')]) }))
     enqueue(f, 'run me', { runId: sent.runId })
     const { item, token } = claim(f)
     // The transcript write fails as a crash would leave it: after the consume, before the turn starts.

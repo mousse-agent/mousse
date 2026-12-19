@@ -160,6 +160,7 @@ export class FakeNetwork {
    */
   readonly receipts = new Map<string, string>()
   /** Grants the account made (a Plus phone's), as the helper lists them (`source: 'account'`); it never removes one. */
+  readonly computerBindings = new Map<string, string>()
   readonly accountGrants = new Set<string>()
   /** By helper identity: an op fails (`busy`, a helper still starting) this many more times before it answers. */
   readonly failing = new Map<string, Record<string, number>>()
@@ -2110,6 +2111,7 @@ export class FakeHelper {
               ...(this.lists('grant-roles') ? { revision } : {}),
               expires_at: null,
               receipt: this.network.receipts.get(String(grant)) ?? null,
+              computer_binding: this.network.computerBindings.get(String(grant)),
               ...(this.network.accountGrants.has(String(grant)) ? { source: 'account' } : {}),
               ...(this.relays ? { relay: this.relays.grants.get(caller) ?? 'no_key' } : {}),
               ...this.versionRefusal(caller)
@@ -2177,7 +2179,19 @@ export class FakeHelper {
             const ssh = entries.filter(
               (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object'
             )
+            // Direct QUIC needs a relay route to find public addresses, as the helper checks.
+            const quic = routes.some((route) => route === 'quic' || route === 'quic://direct')
+            const relayed = (this.network.relays.get(this.identity)?.peers.get(String(message.identity))?.routes ?? []).some(
+              (route) => route.approved
+            )
+            if (quic && !relayed)
+              return reply({
+                error: 'needs_relay',
+                reason: 'Direct QUIC needs a relay route to find public addresses; add a relay route too'
+              })
             for (const route of routes) {
+              // Direct QUIC: a way with no address, as the helper writes it.
+              if (route === 'quic://direct' || route === 'quic') continue
               const parsed = parseRoute(route)
               const loopback = parsed?.literal && isLoopbackIp(parsed.host)
               if (!parsed || parsed.kind === 'ssh' || (routeClass(parsed) === 'forbidden' && !loopback))

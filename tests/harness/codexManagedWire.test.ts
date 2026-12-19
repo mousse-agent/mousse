@@ -633,11 +633,9 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
     const host: AdapterHost = {
       tools: {},
       context: {
-        recoverOverflow: () => null,
-        prepareNativeContext: () => null,
-        nativeHistoryAfterTurn: (text) => (history = `${history}
+        headEntryIdAfterTurn: (text) => (history = `${history}
 assistant: ${text}`),
-        nativeHistoryNow: () => history
+        headEntryIdNow: () => history
       }
     }
     const kept: boolean[] = []
@@ -649,11 +647,11 @@ assistant: ${text}`),
       signal: new AbortController().signal, ...over
     })
 
-    const failed = await adapter.startTurn(input({ nativeHistory: '' }), sink, control, host).then(() => undefined, (caught: unknown) => caught)
+    const failed = await adapter.startTurn(input({ headEntryId: null, priorHistory: '' }), sink, control, host).then(() => undefined, (caught: unknown) => caught)
     expect(failed).toMatchObject({ code: 'provider_api_error', message: '400 · Bad Request', details: { status: 400 } })
     expect(kept).toEqual([true])
 
-    const result = await adapter.startTurn(input({ nativeHistory: history, prompt: continuationPrompt('error 400'), continuesFailedRequest: true }), sink, control, host)
+    const result = await adapter.startTurn(input({ headEntryId: history, priorHistory: '', prompt: continuationPrompt('error 400'), continuesFailedRequest: true }), sink, control, host)
     expect(result.text).toContain('Picked up and done.')
     const requests = openai.responses()
     expect(requests).toHaveLength(3)

@@ -9,7 +9,7 @@ import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionL
 import { lifecycleRecordReads, readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordPath } from '../src/mms/data/threadRecords'
 import { existingThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
-import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
+import type { ChatMessage, ThreadContextState } from '../src/shared/types'
 
 const homes: string[] = []
 const stores: ThreadDataStore[] = []
@@ -47,7 +47,19 @@ function home(): string {
 
 const message = (id: string, content: string): ChatMessage =>
   ({ id, role: 'user', content, timestamp: '2026-01-01T00:00:00.000Z' }) as ChatMessage
-const llmContext = { version: 2, messages: [{ role: 'user', content: 'hello' }], fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
+const contextState: ThreadContextState = {
+  measurement: {
+    kind: 'reported',
+    provider: 'anthropic',
+    selectedModel: 'claude-sonnet-4-6',
+    modelName: 'claude-sonnet-4-6',
+    input: 100,
+    cacheRead: 200,
+    cacheWrite: 0,
+    contextWindow: 200_000,
+    headEntryId: 'm1'
+  }
+}
 
 describe('threads kept in thread.db', () => {
   it('starts new threads in a database and keeps their data across a restart', () => {
@@ -57,12 +69,12 @@ describe('threads kept in thread.db', () => {
     const dir = threads.getThreadDir(thread.id)
     expect(existsSync(join(dir, 'thread.db'))).toBe(true)
     expect(existsSync(join(dir, 'messages.json'))).toBe(false)
-    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'one')], llmContext }))
+    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'one')], contextState }))
     threads.mutateThreadData(thread.id, (current) => ({ messages: [...current.messages, message('m2', 'two')] }))
     const restarted = open(path).threads
     const data = restarted.loadThreadData(thread.id)
     expect(data.messages.map((m) => m.content)).toEqual(['one', 'two'])
-    expect(data.llmContext).toEqual(llmContext)
+    expect(data.contextState).toEqual(contextState)
     expect(restarted.getThread(thread.id)?.startedAt).toBeTruthy()
     expect(existsSync(join(dir, 'conversation-state.json'))).toBe(false)
   })
@@ -138,5 +150,57 @@ describe('threads kept in thread.db', () => {
     const copy = readThreadLifecycleRecordsSync(dirs[0]!.dir).agents!.data as Array<{ id: string }>
     copy[0]!.id = 'changed'
     expect((readThreadLifecycleRecordsSync(dirs[0]!.dir).agents?.data as Array<{ id: string }>)[0]!.id).toBe('a0')
+  })
+
+  it('indexes visible transcript order for new and existing thread.db files and preserves exact page counts and cursors', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const path = home()
+    const { threads } = open(path)
+    const thread = threads.createThread('Paged', undefined, undefined, { started: true })
+    const dir = threads.getThreadDir(thread.id)
+    threads.mutateThreadData(thread.id, () => ({
+      messages: [
+        message('m1', 'first'),
+        { ...message('h1', 'hidden-1'), hidden: true } as ChatMessage,
+        message('dup', 'dup-first'),
+        message('m2', 'second'),
+        { ...message('h2', 'hidden-2'), hidden: true } as ChatMessage,
+        message('dup', 'dup-second'),
+        message('m3', 'third'),
+        message('m4', 'fourth')
+      ]
+    }))
+    threads.quiesceAllThreadStorage()
+
+    // Simulate a pre-existing format-2 database created before items_visible_order existed.
+    const dbPath = join(dir, 'thread.db')
+    const raw = new DatabaseSync(dbPath)
+    raw.exec('DROP INDEX IF EXISTS items_visible_order')
+    raw.close()
+
+    const engine = new ThreadDbEngine({ idleCloseMs: 0 })
+    const newest = engine.page(dir, { limit: 3, maxBytes: 1024 * 1024 })
+    expect(newest.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['dup-second', 'third', 'fourth'])
+    expect(newest.earlier).toEqual({ before: 'dup\u001f1', count: 3 })
+    expect(newest.later).toBeUndefined()
+
+    const earlier = engine.page(dir, { before: newest.earlier!.before, limit: 2, maxBytes: 1024 * 1024 })
+    expect(earlier.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['dup-first', 'second'])
+    expect(earlier.earlier).toEqual({ before: 'dup\u001f0', count: 1 })
+    expect(earlier.later).toEqual({ after: 'm2', count: 3 })
+
+    const forward = engine.page(dir, { after: 'dup\u001f0', limit: 2, maxBytes: 1024 * 1024 })
+    expect(forward.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['second', 'dup-second'])
+    expect(forward.earlier).toEqual({ before: 'm2', count: 2 })
+    expect(forward.later).toEqual({ after: 'dup\u001f1', count: 2 })
+    engine.close(dir)
+
+    // Verify the covering partial index was created and SQLite uses it for the count queries.
+    const inspect = new DatabaseSync(dbPath)
+    const beforePlan = (inspect.prepare("EXPLAIN QUERY PLAN SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) < (10000, 10)").all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ')
+    const afterPlan = (inspect.prepare("EXPLAIN QUERY PLAN SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) > (10000, 10)").all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ')
+    inspect.close()
+    expect(beforePlan).toContain('COVERING INDEX items_visible_order')
+    expect(afterPlan).toContain('COVERING INDEX items_visible_order')
   })
 })

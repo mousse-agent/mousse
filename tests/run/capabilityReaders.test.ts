@@ -23,7 +23,6 @@ const READERS = {
   fork: ['forkStrategy'],
   events: ['heartbeatToleranceMs'],
   containment: ['restoreMode'],
-  historyInjection: ['handoffDelivery'],
   mcp: ['mcpAttachable'],
   childPolicy: ['subagentTargetRefusal'],
   contextUsage: ['contextGauge'],

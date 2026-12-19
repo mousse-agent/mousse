@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { getDefaultSettings, settingCompactionPoint } from '../../src/shared/settings'
+import { contextCompactionPoint, getDefaultSettings } from '../../src/shared/settings'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotMemoryAdmin } from '../../src/mms/bots/memory/admin'
 import { BOT_MEMORY_PROTOCOL, createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
@@ -16,8 +16,8 @@ import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, BOT_FOLD_LINE_TITLE } from '.
  * tests/bots/memory/botChatEpochPack.test.ts.
  */
 
-/** Where a thread compacts under the default Compact context setting on a 400k-token model: the bot's fold point. */
-const FOLD_AT = settingCompactionPoint(getDefaultSettings().context, 400_000)!
+/** Where a thread compacts on a 400k-token model: the bot's fold point. */
+const FOLD_AT = contextCompactionPoint(400_000)
 
 describe('a bot chat on epochs', () => {
   let f: BotFixture

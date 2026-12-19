@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getExecutionLeasePath, isLeaseHeldByLivePeer } from '../../src/mms/queue/ThreadExecutionLease'
-import { createNativeContext, userMessage } from '../../src/mms/orchestrator/nativeContext'
+import { sliceRecentExchanges } from '../../src/mms/orchestrator/sliceRecentExchanges'
 import { ThreadSession } from '../../src/mms/orchestrator/ThreadSession'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { RunEngine } from '../../src/mms/run/RunEngine'
@@ -251,9 +251,6 @@ describe('continue after restart (SPEC §16.4)', () => {
       expect(second.boot.interrupted).toEqual([runId])
       expect(second.engine.getRun(runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
       expect(rows(second, thread.id)).toEqual([['user', 'Set it up'], ['system', RESTART_INTERRUPTED_TEXT]])
-      expect(second.store.loadThreadData(thread.id).llmContext).toMatchObject({
-        fidelity: 'native', messages: [{ role: 'user', content: 'Set it up' }]
-      })
       expect(second.orch.getMessages(thread.id).map((message) => message.content)).toEqual(['Set it up', RESTART_INTERRUPTED_TEXT])
       // Rule 5 has nothing to start again, and the provider never gets it.
       expect(new Reconciler({ store: second.engine.store, outbox: second.engine.outbox, tools: second.engine.tools }).runOnce().queuedStarts).toEqual([])
@@ -272,8 +269,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       const thread = first.store.createThread('Repeated prompt')
       const content = 'Set it up'
       first.store.mutateThreadData(thread.id, () => ({
-        messages: [{ id: 'earlier', role: 'user', content, timestamp: new Date().toISOString(), turnId: previousTurnId }],
-        llmContext: createNativeContext([userMessage(content)])
+        messages: [{ id: 'earlier', role: 'user', content, timestamp: new Date().toISOString(), turnId: previousTurnId }]
       }))
       const runId = await claimStart(first, thread.id, content, reuseLastUser)
       await first.crash()
@@ -294,7 +290,6 @@ describe('continue after restart (SPEC §16.4)', () => {
       const expectedTurnIds = reuseLastUser ? [previousTurnId] : [previousTurnId, runId]
       expect(saved.messages.filter((message) => message.role === 'user').map((message) => [message.turnId, message.content]))
         .toEqual(expectedTurnIds.map((turnId) => [turnId, content]))
-      expect(saved.llmContext?.messages).toMatchObject(expectedTurnIds.map(() => ({ role: 'user', content })))
       expect(saved.messages.filter((message) => message.role === 'system').map((message) => message.turnId)).toEqual([runId])
       await second.crash()
 
@@ -324,8 +319,7 @@ describe('continue after restart (SPEC §16.4)', () => {
           // Both copies an older build wrote, with no queue item named: the turn read the first before the second was queued.
           { id: 'read-echo', role: 'user', content: 'Look at B', timestamp: readAt, steered: true },
           { id: 'unread-echo', role: 'user', content: 'Look at B', timestamp: queuedAt, steered: true }
-        ] as ChatMessage[],
-        llmContext: createNativeContext([userMessage('Build it'), userMessage('Look at B')])
+        ] as ChatMessage[]
       }))
       first.engine.queue.mutate(thread.id, () => [
         { id: 'steer-1', threadId: thread.id, content: 'Look at B', enqueuedAt: queuedAt, order: 1, intent: 'steer', state: 'steering', steerRunId: cut.runId }
@@ -363,11 +357,10 @@ describe('continue after restart (SPEC §16.4)', () => {
       rmSync(lease, { force: true })
       const later = await booted.orch.send(content, false, { threadId: thread.id, clientRequestId: 'later-1' })
       expect(later.runId).toBeTruthy()
-      const beforeRecovery = booted.orch.getNativeContext(thread.id)
-      expect(beforeRecovery.messages).toContainEqual(expect.objectContaining({ role: 'user', content }))
+      const beforeSlice = sliceRecentExchanges({ messages: booted.orch.getMessagesForPersistence(thread.id), budgetChars: 100_000 }).promptBlock
+      expect(beforeSlice).toContain(content)
       booted.store.mutateThreadData(thread.id, () => ({
-        messages: booted.orch.getMessagesForPersistence(thread.id),
-        llmContext: beforeRecovery
+        messages: booted.orch.getMessagesForPersistence(thread.id)
       }))
       await booted.crash()
 
@@ -380,7 +373,7 @@ describe('continue after restart (SPEC §16.4)', () => {
         { turnId: runId, content, notSent: true }
       ])
       expect(recovered.messages.at(-1)).toMatchObject({ turnId: runId, role: 'system', content: RESTART_UNSENT_TEXT })
-      expect(recovered.llmContext).toEqual(beforeRecovery)
+      expect(sliceRecentExchanges({ messages: recovered.messages, budgetChars: 100_000 }).promptBlock).toEqual(beforeSlice)
       expect(third.orch.getTurnState(thread.id).phase).not.toBe('stopped')
       expect(third.engine.pendingRestartTranscripts()).toEqual([])
     })

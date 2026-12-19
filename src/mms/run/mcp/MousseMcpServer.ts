@@ -8,7 +8,6 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { ANTIGRAVITY_INSTANCE_ID } from '../../../shared/providerInstances'
 import { mousseVersion } from '../../appVersion'
 import { McpToolError, refusalOutcome, type JsonSchema, type McpCredentialAuthority, type MousseTool, type ToolOutcome, type ToolRegistry } from './appTools'
-import { mousseOrchestrationInstructions } from './instructions'
 import type { BearerTurn, CredentialRecord, McpCredentials, TurnSettlement } from './McpCredentials'
 import type { CallAttribution } from '../nativeHelpers'
 import { RELAY_BOT_INSTRUCTIONS, RELAY_INSTRUCTIONS, type RelayHandler } from './relay/handler'
@@ -330,10 +329,10 @@ export class MousseMcpServer implements McpAttachmentProvider {
   /** One SDK server per request, bound to the credential the request's token resolved to. */
   private mcpServer(resolved: CredentialRecord, requestSignal: AbortSignal, handedOver: Array<() => void> = []): Server {
     const { registry, credentials } = this.options
-    // A bot's thread gets no orchestration guidance: it names delegation and thread tools no bot can hold.
+    // Adapters deliver `sessionInstructions` once on their own channel; MCP `initialize` omits a duplicate copy.
     const server = new Server(
       { name: 'mousse', version: mousseVersion() },
-      { capabilities: { tools: {} }, ...(registry.isBotThread(resolved.threadId) ? {} : { instructions: mousseOrchestrationInstructions() }) }
+      { capabilities: { tools: {} } }
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       // For the thread, not the turn's mode; the call-time check refuses a tool the list left out in any case.

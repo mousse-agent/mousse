@@ -39,8 +39,6 @@ const catalog = (): LlmProviderOption[] => [{ id: 'claude-subscription', label: 
 const settings = (): MousseSettings => ({
   provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'ask' },
-  // This computer compacts at 128K; the studio at 300K.
-  context: { compactionEnabled: true, compactionTokens: 128_000, idleCompaction: 'suggest' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)
 /** A skill of this computer only. */
@@ -62,7 +60,6 @@ function studioOptions(params: { threadId?: string; projectId?: string }) {
     providers: studioProviders,
     defaultModel: null,
     permission: studioPermission,
-    context: { compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' },
     ...(studioSkills === 'unreadable' ? {} : { skills })
   }
 }

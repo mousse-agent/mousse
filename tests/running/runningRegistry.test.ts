@@ -5,7 +5,7 @@
  * macOS or `ss` on Linux). Windows' listings are covered by the parser rows below, from recorded output shapes.
  */
 import { describe, expect, it } from 'vitest'
-import { addressesOf, foregroundJob, processTree } from '../../src/mms/running/RunningRegistry'
+import { addressesOf, foregroundJob, processTree, runningListText, runningNote, type RunningEntry } from '../../src/mms/running/RunningRegistry'
 import {
   elapsedSeconds,
   parseLsofCwds,
@@ -95,5 +95,38 @@ describe('what is told of each entry', () => {
     expect(addressesOf([], own, 'ready on http://127.0.0.1:9999')).toEqual([])
     // Ports could not be read: what it printed, with 0.0.0.0 as localhost.
     expect(addressesOf([], undefined, 'Listening on http://0.0.0.0:8000')).toEqual(['http://localhost:8000'])
+  })
+
+  it('runningNote keeps entries single-line without volatile uptime while runningListText keeps full detail', () => {
+    const now = 1_000_000_000
+    const entry: RunningEntry = {
+      id: 'monitor:bg-1',
+      pid: 4242,
+      command: 'cd ../work || exit 1\nnpm run build > /tmp/a.log\nnode scripts/verify.mjs tests/\nexit "$?"',
+      label: 'Build and verify suite',
+      addresses: ['http://localhost:5173'],
+      startedAt: now - 12 * 60_000,
+      folder: '/work',
+      startedBy: { kind: 'outside' }
+    }
+    const viewer = { folder: '/work' }
+    const sources = { thread: () => undefined }
+    const note = runningNote([entry], viewer, sources, now)
+    const entryLines = note.split('\n').slice(1)
+    expect(entryLines).toHaveLength(1)
+    expect(entryLines[0]).toContain('Build and verify suite')
+    expect(entryLines[0]).toContain('http://localhost:5173')
+    expect(entryLines[0]).not.toContain('npm run build')
+    expect(entryLines[0]).not.toContain('up 12 min')
+    expect(entryLines[0]).not.toContain('pid 4242')
+
+    // Without a label, a multi-line command flattens to one truncated line.
+    const unlabeled = runningNote([{ ...entry, label: undefined }], viewer, sources, now).split('\n').slice(1)
+    expect(unlabeled).toHaveLength(1)
+    expect(unlabeled[0]).not.toContain('\n')
+
+    const list = runningListText([entry], viewer, sources, now)
+    expect(list).toContain('up 12 min')
+    expect(list).toContain('pid 4242')
   })
 })

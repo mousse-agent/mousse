@@ -188,18 +188,19 @@ export const LAST_REPLY_SESSION_INSTRUCTION = 'Your last reply of a turn is the 
 
 /**
  * Stable session text for a thread agent's runtime with its own loop, delivered where the runtime applies session
- * text: the last-reply sentence, Mousse's tool guidance when its MCP server is attached (with one sentence for the
- * MCP relay when that is attached too), and the applet guidance when applets are on.
+ * text: the last-reply sentence, Mousse's tool guidance when its MCP server is attached, and the applet guidance
+ * when applets are on (omitted for subagents). Never includes volatile relay availability so transient relay
+ * failures cannot mutate the cached prefix.
  */
-export function sessionInstructions(input: { mcp: boolean; relay?: boolean; appletGuidance?: string; threadCatalogue?: boolean }): string {
+export function sessionInstructions(input: { mcp: boolean; appletGuidance?: string; threadCatalogue?: boolean; subagent?: boolean }): string {
+  const role = input.subagent ? { subagent: true } : undefined
   // A catalogue turn (`threadCatalogue.ts`): the catalogue's base text, whose groups carry the rest, the applet guide
   // included. The relay is never attached on Pi, which proxies the person's MCP servers itself.
-  if (input.mcp && input.threadCatalogue) return [LAST_REPLY_SESSION_INSTRUCTION, threadCatalogueInstructions()].join('\n\n')
+  if (input.mcp && input.threadCatalogue) return [LAST_REPLY_SESSION_INSTRUCTION, threadCatalogueInstructions(role)].join('\n\n')
   return [
     LAST_REPLY_SESSION_INSTRUCTION,
-    ...(input.mcp ? [mousseOrchestrationInstructions()] : []),
-    ...(input.mcp && input.relay ? [RELAY_SESSION_INSTRUCTION] : []),
-    ...(input.appletGuidance?.trim() ? [input.appletGuidance.trim()] : [])
+    ...(input.mcp ? [mousseOrchestrationInstructions(role)] : []),
+    ...(!input.subagent && input.appletGuidance?.trim() ? [input.appletGuidance.trim()] : [])
   ].join('\n\n')
 }
 
@@ -225,6 +226,8 @@ export function turnPreamble(input: {
   usableGroups?: string[]
   /** What already runs for the turn's folder (`runningNote`); empty or absent: nothing runs, and no section. */
   running?: string
+  /** Whether the `mousse-relay` server is attached for this turn (kept out of sessionInstructions so prefix stays stable). */
+  relay?: boolean
 }): string {
   const sections: string[] = []
   if (input.loadedSkills.length)
@@ -232,6 +235,7 @@ export function turnPreamble(input: {
   if (input.modePrompt?.trim()) sections.push(`## Mode\n${input.modePrompt.trim()}`)
   if (input.appletCatalogue?.trim()) sections.push(`## Applets${input.appletCatalogue}`)
   if (input.running?.trim()) sections.push(`## Running now\n${input.running.trim()}`)
+  if (input.relay) sections.push(`## MCP Relay\n${RELAY_SESSION_INSTRUCTION}`)
   if (input.usableTools && input.usableGroups) {
     const groups = input.usableGroups.length ? ` Groups with tools usable now: ${input.usableGroups.join(', ')}.` : ''
     sections.push(`## Mousse tools this turn\n${input.usableTools.length ? `Usable now: ${input.usableTools.join(', ')}.` : 'None of the tools you see are usable this turn.'}${groups}`)

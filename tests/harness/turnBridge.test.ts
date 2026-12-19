@@ -87,7 +87,7 @@ function setup() {
       input: { runId: extra.runId ?? 'run-1', attemptId: 'a', threadId: 'thread-1', cwd: null, instanceId, model: 'm', llmProvider: instanceId, modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: extra.signal ?? new AbortController().signal },
       sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
       control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } },
+      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
       ...(extra.app === null ? {} : { app: extra.app ?? app() })
     }
     return harness.startTurn(spec).result

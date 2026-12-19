@@ -2,14 +2,17 @@ import { getDefaultSettings } from '../../src/shared/settings'
 import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { actionContinuation } from '../../src/mms/bots/actions/BotActions'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
 import golden from './fixtures/continuationMaster.json'
 import { botFixture, createBot, start, finish, flush, type BotFixture } from './botFixture'
 import { REASONS, UPDATES, ROW, NOTE, ANSWER, REPLAY, matrixInput, eventsOf } from './fixtures/continuationMatrix'
 
-let f: BotFixture
-beforeEach(() => { f = botFixture() })
-afterEach(() => f.close())
+// The prompt tables only read: `continuationPrompt` for a run-lane row with no stored activation, subagents or unknown
+// calls writes nothing, so their 435 rows share one fixture. Each schedule case changes settings, MCP and the
+// databases, so it makes its own.
+let shared: BotFixture
+beforeAll(() => { shared = botFixture() })
+afterAll(() => shared.close())
 const reference = golden.prompts as Record<string, string>
 
 const liveWaitCells = REASONS.flatMap(reason => UPDATES.map(update => ({ reason, update })))
@@ -21,7 +24,7 @@ it.each(liveWaitCells)('$reason / $update with a live wait keeps the master reas
   input.waited = true
   // These reasons originate in an answered wall; its answer is the cause, not an incidental update.
   input.answerCaused = ['wall Allow', 'wall Not now', 'question re-asked', 'owner words'].includes(reason)
-  const prompt: string = (f.bots as any).continuationPrompt(ROW, input, reason === 'replay' ? REPLAY : undefined)
+  const prompt: string = (shared.bots as any).continuationPrompt(ROW, input, reason === 'replay' ? REPLAY : undefined)
   const opening = reference[`${reason} / note`]!.split('\n\n')[0]
   if (reason === 'permission allowed since refused' || reason === 'owner words') {
     // Guard the existing builder too, including the branches absent from the original capture.
@@ -70,7 +73,7 @@ it.each(actionCells)('action $status / waited=$hasWaited / cause=$cause / $reaso
     input.waited = true
     input.workEvents.unshift({ at: '2026-11-07T09:00:00Z', text: 'Earlier timed update' })
   }
-  const prompt: string = (f.bots as any).continuationPrompt(ROW, input)
+  const prompt: string = (shared.bots as any).continuationPrompt(ROW, input)
   expect(prompt.split(actionText)).toHaveLength(2)
   if (input.notes) expect(prompt.split(NOTE)).toHaveLength(2)
   if (input.answered) expect(prompt.split(ANSWER)).toHaveLength(2)
@@ -82,6 +85,8 @@ it.each(actionCells)('action $status / waited=$hasWaited / cause=$cause / $reaso
 
 // Real schedule activations and stored action outcomes drive the ordered continuation path.
 it.each(actionLines)('schedule stored outcome %s shares the ordered continuation', async (status, line) => {
+  const f = botFixture()
+  onTestFinished(() => f.close())
   const settings = getDefaultSettings(); settings.experimental.botAsksFirstOff = false
   f.host.settings = { get: () => settings } as never
   const mcp = new BotMcp({ enabled: () => true, catalog: {

@@ -278,6 +278,21 @@ html[data-theme='light'] {
 .an-message-list {
   overflow-anchor: auto;
 }
+/* A thread opened at its newest page while older messages sit above it (`earlierByThread`): anchor a short initial
+   page to the bottom so auto-fetched earlier pages fill in above without pushing visible turns down. Once content
+   fills the viewport, margin-top: auto collapses to 0 and normal scrolling takes over. */
+.an-message-list[data-tail-anchored] {
+  display: flex;
+  flex-direction: column;
+}
+.an-message-list[data-tail-anchored] > :first-child {
+  width: 100%;
+  margin-top: auto;
+  flex-shrink: 0;
+}
+.an-message-list[data-tail-anchored] > [data-end-reserve] {
+  flex-shrink: 0;
+}
 .an-message-list[data-windowed="true"],
 .an-message-list [aria-hidden][data-spacer],
 .an-message-list > [data-end-reserve] {
@@ -298,7 +313,7 @@ html[data-theme='light'] {
    data-streaming, so opening a finished thread replays nothing. */
 .an-markdown[data-streaming] > div > *,
 .an-markdown[data-streaming] li {
-  transition: opacity calc(320ms * var(--ui-motion-scale, 1)) ease-out;
+  transition: opacity calc(160ms * var(--ui-motion-scale, 1)) steps(4, end);
 }
 @starting-style {
   .an-markdown[data-streaming] > div > *,
@@ -319,6 +334,11 @@ html[data-theme='light'] {
     opacity: 0;
     filter: blur(2px);
   }
+}
+
+/* New text behind a blurred dialog should appear without redrawing the blur for every fade step. */
+body:has([data-motion-foreground]) .an-markdown:not([data-motion-foreground] *) {
+  &[data-streaming] > div > *, &[data-streaming] li, &[data-reveal-words] .an-word { transition: none; }
 }
 
 /* Universal reset lives in `base` (with Tailwind preflight) so `utilities`

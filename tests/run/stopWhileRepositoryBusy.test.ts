@@ -40,7 +40,7 @@ class HeldAdapter implements ProviderAdapter {
     const text = held ? '' : 'Done'
     if (!held) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return { text, aborted: held, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
@@ -140,7 +140,7 @@ describe('Stop while the thread\'s repository is busy', () => {
     const action = actions.find((item) => item.turnId === stopped.runId)!
     expect(action).toMatchObject({ state: 'stopped' })
     expect(action.presentationMessageEnd).toBeGreaterThan(action.presentationMessageStart)
-    expect(action.nativeContextBoundary).not.toEqual(action.nativeContextStartBoundary)
+    expect(action.conversationBoundary).not.toEqual(action.conversationStartBoundary)
     // The next turn starts where the stopped one ended.
     const next = actions.find((item) => item.turnId === w.d.engine.listRuns(thread.id).find((run) => run.status === 'completed' && run.runId !== stopped.runId)?.runId)
     if (next) expect(next.presentationMessageStart).toBeGreaterThanOrEqual(action.presentationMessageEnd)

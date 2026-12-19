@@ -108,14 +108,14 @@ export const CRASH_CHILD_REQUIRE = "import { createRequire as crashChildRequire,
 export const KILL_CRASH_CHILD = 'kill -9 "$MOUSSE_TEST_CRASH_PID"'
 
 export const contextBoundary = {
-  messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'fixture'
+  headEntryId: null as string | null
 }
 
 export function actionOptions(workspacePath: string, turnId = 'turn') {
   return {
     threadId: 'task', turnId, conversationBranchId: 'main', workspacePath,
     presentationMessageStart: 0, presentationMessageEnd: 2,
-    nativeContextStartBoundary: contextBoundary,
-    nativeContextBoundary: { ...contextBoundary, messageIndex: 2 }
+    conversationStartBoundary: contextBoundary,
+    conversationBoundary: { headEntryId: 'msg-2' }
   }
 }

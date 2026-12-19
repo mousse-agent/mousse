@@ -420,7 +420,7 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], cwd: string)
       usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop
     },
     control: { drainSteer: () => undefined, heartbeat: noop },
-    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
+    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
   }
 }
 

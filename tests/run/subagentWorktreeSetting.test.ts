@@ -32,10 +32,10 @@ class ScriptedAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const text = await this.script(input, host)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    if (this.capabilities.historyInjection !== 'native') host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return {
       text, aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted',
-      nativeMessages: this.capabilities.historyInjection === 'native' ? [...input.messages, { role: 'assistant', content: [{ type: 'text', text }], timestamp: Date.now() } as never] : [],
+      nativeMessages: [],
       providerRef
     }
   }

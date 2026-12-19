@@ -9,7 +9,7 @@ import {
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
-import { chatMethods, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+import { chatMethods, managedJoinPreview, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
 
@@ -40,6 +40,13 @@ const errors = new Set([
 ])
 /** What MMS forwards to the client: the Group methods and `groups.watch`. */
 const forwarded: readonly GroupCapability[] = [...methods, GROUP_WATCH]
+
+// The client now offers invitations even without a private server. Desktop only handles private joins.
+function supported(method: string, caps: readonly string[]) {
+  if (method !== 'groups.invite' && method !== 'groups.join' && !method.startsWith('groups.join.')) return true
+  return !caps.includes('groups.pass.supply') || caps.includes('groups.connect')
+}
+
 function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
 }
@@ -188,7 +195,8 @@ class Session {
 
   async capabilities(): Promise<GroupCapability[]> {
     // Only operations MMS forwards reach a window.
-    return (await this.listed()).filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability))
+    const caps = await this.listed()
+    return caps.filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability) && supported(cap, caps))
   }
 
   async call<T>(
@@ -204,6 +212,7 @@ class Session {
     // A GUI must not enter a channel that its client cannot read or send to.
     if (
       !(capabilities as string[]).includes(method) ||
+      !supported(method, capabilities) ||
       (requireChat && !chatMethods.every((m) => capabilities.includes(m)))
     )
       throw failure('unsupported')
@@ -262,6 +271,7 @@ class Session {
         events: [],
         write: () => this.child.stdin.write(command(id, op, input)),
         accept(value, events) {
+          if (op === 'groups.join.preview' && managedJoinPreview(value)) return reject(failure('unsupported'))
           if (!valid(value)) throw failure()
           resolve({ result: value, events })
         },

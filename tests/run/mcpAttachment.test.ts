@@ -42,7 +42,7 @@ const sink = (): TurnSink => new Proxy({} as TurnSink, { get: () => () => undefi
 const host = (mcp: { url: string; token: string } | null): AdapterHost => ({
   bridge: { mcp, turnToken: 'turn-1', sessionInstructions: mcp ? mousseOrchestrationInstructions() : '', turnPreamble: '', userMcp: 'native' },
   tools: {},
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => text }
+  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => text }
 })
 const input = (overrides: Partial<TurnInput> = {}): TurnInput => ({
   runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: '/work', instanceId: 'claude-subscription', model: 'sonnet', llmProvider: 'claude-subscription',

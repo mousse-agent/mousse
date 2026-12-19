@@ -14,8 +14,8 @@ import { compose, rowFields, type StoredThreadData } from './collections'
 import { formatCursor, parseCursor } from '../../../shared/pageCursor'
 import { keepImagesWithin } from '../../protocol/transcriptPaging'
 import { ThreadIndex, type IndexHit, type IndexSearchRequest, type IndexTarget } from './threadIndex'
-import { estimateMessage, withoutMissingImages, type MessageEstimate } from '../../orchestrator/contextEstimate'
-import type { Message } from '../../../shared/transcript'
+import { latestModelHeadEntryId } from '../../orchestrator/sliceRecentExchanges'
+import type { ChatMessage } from '../../../shared/types'
 import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
 import { skeletonOf } from './jsonSkeleton'
 
@@ -47,7 +47,7 @@ export type SaveResult = { ok: true; info: DbInfo; rids: number[] } | { ok: fals
 
 export interface ThreadDbSummary { seq: number; messages: number }
 /** See `ThreadDbEngine.gauge`. */
-export interface ThreadDbGauge { context?: string; estimates: MessageEstimate[]; latest?: string }
+export interface ThreadDbGauge { contextState?: string; headEntryId?: string | null; latest?: string }
 /** How many of the newest transcript messages the gauge looks through for the newest token count. */
 export const GAUGE_TOKEN_LOOKBACK = 500
 
@@ -91,6 +91,7 @@ CREATE TABLE items(
   blob_paths TEXT
 );
 CREATE INDEX items_order ON items(coll, ord, rid);
+CREATE INDEX items_visible_order ON items(coll, ord, rid) WHERE hidden = 0;
 CREATE INDEX items_changed ON items(changed_seq);
 CREATE INDEX items_msg ON items(coll, msg_id);
 CREATE TABLE state(key TEXT PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 1, changed_seq INTEGER NOT NULL, payload TEXT NOT NULL);
@@ -139,6 +140,18 @@ function assertThreadDbFormat(db: DatabaseSync, path: string): void {
   if (version !== THREAD_DB_FORMAT) throw new ThreadDbError('format', `Unsupported thread database format ${version} at ${path}`)
 }
 
+/** Adds `items_visible_order` once to existing format-2 databases so `page()` counts stay index-only. */
+function ensureVisibleOrderIndex(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'items_visible_order'").get()) return
+  try {
+    db.exec('CREATE INDEX IF NOT EXISTS items_visible_order ON items(coll, ord, rid) WHERE hidden = 0')
+  } catch (error) {
+    // A read-only database or contended open still serves pages through `items_order`.
+    const message = error instanceof Error ? error.message : String(error)
+    if (!/readonly|locked|busy/i.test(message)) throw error
+  }
+}
+
 function readInfo(db: DatabaseSync): DbInfo {
   const values = new Map<string, string>()
   for (const row of db.prepare("SELECT key, value FROM info WHERE key IN ('seq', 'epoch', 'dbId', 'horizon')").all() as Array<{ key: string; value: string }>) {
@@ -171,8 +184,8 @@ function loadFrom(db: DatabaseSync, dir: string): DbLoad {
   db.exec('BEGIN')
   try {
     const info = readInfo(db)
-    const rows = hydrateRows(dir, db.prepare('SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items ORDER BY coll, ord, rid').all() as never)
-    const state = db.prepare('SELECT key, payload FROM state').all() as unknown as DbStateRow[]
+    const rows = hydrateRows(dir, db.prepare("SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items WHERE coll NOT IN ('c:a', 'c:r') ORDER BY coll, ord, rid").all() as never)
+    const state = db.prepare("SELECT key, payload FROM state WHERE key != 'context'").all() as unknown as DbStateRow[]
     return { info, rows, state }
   } finally {
     db.exec('COMMIT')
@@ -226,6 +239,7 @@ export class ThreadDbEngine {
         db.exec('PRAGMA busy_timeout=5000')
         assertThreadDbFormat(db, path)
         db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
+        ensureVisibleOrderIndex(db)
       } catch (error) {
         db.close()
         throw error
@@ -300,29 +314,33 @@ export class ThreadDbEngine {
   }
 
   /**
-   * What the context gauge measures, without the transcript: the model context's header (`context` state), the
-   * estimate of each active message (those from `activeStartIndex`, see `estimateMessage`), and the newest transcript
-   * message that reports the tokens its turn used, among the newest `GAUGE_TOKEN_LOOKBACK` messages. The messages are
-   * parsed and estimated here, so the daemon's loop only sums the estimates. Image data is not read (an image counts
-   * the same whatever its size); an image whose file is missing counts as the note the model is sent instead, as in
-   * a full read. `context` is absent when the thread has no model context, which the gauge then estimates from the
-   * whole transcript.
+   * What the context gauge measures, without loading the transcript: the lightweight `contextState`
+   * row, the latest model-delivered `headEntryId` (found by scanning newest transcript rows backwards),
+   * and the newest transcript message that reports the tokens its turn used within `GAUGE_TOKEN_LOOKBACK`.
+   * Returns empty when the thread has no stored `contextState`.
    */
   gauge(dir: string): ThreadDbGauge {
     const { db } = this.open(dir)
     db.exec('BEGIN')
     try {
-      const header = db.prepare("SELECT payload FROM state WHERE key = 'context'").get() as { payload: string } | undefined
-      if (!header) return { estimates: [] }
-      const parsed = JSON.parse(header.payload) as { activeStartIndex?: unknown }
-      const start = Number.isInteger(parsed.activeStartIndex) ? Math.max(0, parsed.activeStartIndex as number) : 0
-      const rows = db.prepare("SELECT rid, coll, ord, payload, blob_paths FROM items WHERE coll = 'c:a' ORDER BY ord, rid LIMIT -1 OFFSET ?").all(start) as unknown as Array<DbRow & { blob_paths: string | null }>
+      const header = db.prepare("SELECT payload FROM state WHERE key = 'contextState'").get() as { payload: string } | undefined
+      if (!header) return {}
+      // Find the latest model-delivered entry ID by walking newest transcript rows in small pages.
+      let headEntryId: string | null = null
+      const pageSize = 64
+      for (let offset = 0; ; offset += pageSize) {
+        const recent = db.prepare("SELECT payload FROM items WHERE coll = 'm' ORDER BY ord DESC, rid DESC LIMIT ? OFFSET ?").all(pageSize, offset) as Array<{ payload: string }>
+        if (recent.length === 0) break
+        const parsed = recent.map((row) => JSON.parse(row.payload) as ChatMessage).reverse()
+        headEntryId = latestModelHeadEntryId(parsed)
+        if (headEntryId !== null || parsed.some((message) => message.kind === 'context_cleared') || recent.length < pageSize) break
+      }
       // Only the newest messages are looked at: a runtime that never reports tokens would otherwise walk the whole
       // transcript.
       const latest = db.prepare(`SELECT rid, coll, ord, payload, blob_paths FROM (SELECT rid, coll, ord, payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord DESC, rid DESC LIMIT ${GAUGE_TOKEN_LOOKBACK}) WHERE json_extract(payload, '$.responseMetadata.tokensUsed') IS NOT NULL ORDER BY ord DESC, rid DESC LIMIT 1`).get() as (DbRow & { blob_paths: string | null }) | undefined
       return {
-        context: header.payload,
-        estimates: hydrateRows(dir, rows, { images: 'presence' }).map((row) => estimateMessage(withoutMissingImages([JSON.parse(row.payload) as Message])[0]!)),
+        contextState: header.payload,
+        headEntryId,
         ...(latest ? { latest: hydrateRows(dir, [latest], { images: false })[0]!.payload } : {})
       }
     } finally {
@@ -348,8 +366,8 @@ export class ThreadDbEngine {
         const full = loadFrom(db, dir)
         return { ...full, removed: [], removedState: [], reset: true }
       }
-      const rows = hydrateRows(dir, db.prepare('SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items WHERE changed_seq > ? ORDER BY coll, ord, rid').all(since) as never)
-      const state = db.prepare('SELECT key, payload FROM state WHERE changed_seq > ?').all(since) as unknown as DbStateRow[]
+      const rows = hydrateRows(dir, db.prepare("SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items WHERE changed_seq > ? AND coll NOT IN ('c:a', 'c:r') ORDER BY coll, ord, rid").all(since) as never)
+      const state = db.prepare("SELECT key, payload FROM state WHERE changed_seq > ? AND key != 'context'").all(since) as unknown as DbStateRow[]
       const removedRows = db.prepare('SELECT rid, coll FROM removed WHERE changed_seq > ?').all(since) as Array<{ rid: number; coll: string }>
       const removed = removedRows.filter((row) => !row.coll.startsWith('$state:'))
       const removedState = removedRows.filter((row) => row.coll.startsWith('$state:')).map((row) => row.coll.slice('$state:'.length))
@@ -452,9 +470,9 @@ export class ThreadDbEngine {
         if (!cursor) return { info, messages: [], missing: true }
       }
       const forward = request.after !== undefined
-      const where = cursor ? (forward ? 'AND (ord > ? OR (ord = ? AND rid > ?))' : 'AND (ord < ? OR (ord = ? AND rid < ?))') : ''
+      const where = cursor ? (forward ? 'AND (ord, rid) > (?, ?)' : 'AND (ord, rid) < (?, ?)') : ''
       const order = forward ? 'ORDER BY ord ASC, rid ASC' : 'ORDER BY ord DESC, rid DESC'
-      const args = cursor ? [cursor.ord, cursor.ord, cursor.rid] : []
+      const args = cursor ? [cursor.ord, cursor.rid] : []
       const statement = db.prepare(`SELECT rid, coll, ord, msg_id, payload, blob_paths FROM items WHERE coll = 'm' AND hidden = 0 ${where} ${order} LIMIT ?`)
       const kept: Array<DbRow & { msg_id: string | null }> = []
       let bytes = 0
@@ -477,8 +495,11 @@ export class ThreadDbEngine {
       if (kept.length) {
         const first = kept[0]!
         const last = kept[kept.length - 1]!
-        const before = db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord < ? OR (ord = ? AND rid < ?))").get(first.ord, first.ord, first.rid) as { n: number }
-        const after = db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord > ? OR (ord = ? AND rid > ?))").get(last.ord, last.ord, last.rid) as { n: number }
+        const before = db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) < (?, ?)").get(first.ord, first.rid) as { n: number }
+        // A newest-page read (`!forward && !cursor`) starts at the maximum visible `(ord, rid)` in this snapshot, so no visible rows follow `last`.
+        const after = !forward && !cursor
+          ? { n: 0 }
+          : (db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) > (?, ?)").get(last.ord, last.rid) as { n: number })
         if (Number(before.n) > 0) out.earlier = { before: rowCursor(db, first), count: Number(before.n) }
         if (Number(after.n) > 0) out.later = { after: rowCursor(db, last), count: Number(after.n) }
       }
@@ -516,12 +537,11 @@ export class ThreadDbEngine {
   }
 
   /**
-   * Appends a consumed queued message's transcript rows (`m`) and model-context rows (`c:a`, when the thread has a
-   * model context), once. When a transcript row with `msgId` is already there (the save that wrote it committed before
-   * a crash), nothing is written: `items_msg` lets an id repeat, so the check is made here, in the same transaction as
-   * the insert.
+   * Appends a consumed queued message's transcript rows (`m`), once. When a transcript row with `msgId` is already
+   * there (the save that wrote it committed before a crash), nothing is written: `items_msg` lets an id repeat, so the
+   * check is made here, in the same transaction as the insert.
    */
-  appendConsumed(dir: string, request: { msgId: string; transcript: unknown[]; context: unknown[]; contextHeader?: unknown }): { written: boolean; info: DbInfo } {
+  appendConsumed(dir: string, request: { msgId: string; transcript: unknown[] }): { written: boolean; info: DbInfo } {
     const connection = this.open(dir)
     const { db } = connection
     db.exec('BEGIN IMMEDIATE')
@@ -533,24 +553,13 @@ export class ThreadDbEngine {
       }
       const seq = info.seq + 1
       const insert = this.statement(connection, 'INSERT INTO items(coll, ord, msg_id, role, kind, ts, hidden, changed_seq, payload, blob_paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      const lastOrd = this.statement(connection, 'SELECT max(ord) AS o FROM items WHERE coll = ?')
-      const append = (coll: string, values: unknown[]): void => {
-        let ord = Number((lastOrd.get(coll) as { o: number | null }).o ?? 0)
-        for (const value of values) {
-          ord += ORD_STEP
-          const fields = rowFields(coll, value)
-          const encoded = encodeRow(skeletonOf(value) ?? null)
-          for (const blob of encoded.blobs) writeBlob(dir, blob)
-          insert.run(coll, ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, encoded.payload, encoded.paths ? JSON.stringify(encoded.paths) : null)
-        }
-      }
-      append('m', request.transcript)
-      if (request.context.length) {
-        // A thread's first message has no model context yet: its header is written with its rows, in this transaction.
-        const hasHeader = Boolean(this.statement(connection, "SELECT 1 AS found FROM state WHERE key = 'context'").get())
-        if (!hasHeader && request.contextHeader === undefined) throw new Error('A consumed message has context rows but the thread has no model context and none was given.')
-        if (!hasHeader) this.statement(connection, 'INSERT INTO state(key, changed_seq, payload) VALUES (?, ?, ?)').run('context', seq, JSON.stringify(skeletonOf(request.contextHeader) ?? null))
-        append('c:a', request.context)
+      let ord = Number((this.statement(connection, "SELECT max(ord) AS o FROM items WHERE coll = 'm'").get() as { o: number | null }).o ?? 0)
+      for (const value of request.transcript) {
+        ord += ORD_STEP
+        const fields = rowFields('m', value)
+        const encoded = encodeRow(skeletonOf(value) ?? null)
+        for (const blob of encoded.blobs) writeBlob(dir, blob)
+        insert.run('m', ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, encoded.payload, encoded.paths ? JSON.stringify(encoded.paths) : null)
       }
       this.statement(connection, 'INSERT INTO info(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('seq', String(seq))
       db.exec('COMMIT')

@@ -206,83 +206,14 @@ export function normalizePermissionSettings(raw?: Partial<PermissionSettings> | 
   return { defaultMode: raw?.defaultMode === undefined ? DEFAULT_PERMISSION_MODE : normalizePermissionMode(raw.defaultMode) }
 }
 
-/** A whole number of tokens from the minimum to the maximum below, or the model's own window. */
-export type ContextCompactionTokens = number | 'model-max'
-
-/** When a thread's prompt cache has expired: suggest compacting before the next send, or say nothing. */
-export type IdleCompactionSetting = 'suggest' | 'off'
-
-export interface ContextSettings {
-  compactionEnabled: boolean
-  compactionTokens: ContextCompactionTokens
-  /** The composer's Full/Compact chip and the context popover's Compact now, once the cache has expired. */
-  idleCompaction: IdleCompactionSetting
-}
-
-export const CONTEXT_COMPACTION_MIN_TOKENS = 32_000
-export const CONTEXT_COMPACTION_MAX_TOKENS = 2_000_000
-
-/** The sizes the compact-context menu offers; any other size in range can be typed. */
-export const CONTEXT_COMPACTION_PRESETS: readonly number[] = [128_000, 256_000, 512_000, 1_000_000]
-
-export function isContextCompactionSize(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) &&
-    value >= CONTEXT_COMPACTION_MIN_TOKENS && value <= CONTEXT_COMPACTION_MAX_TOKENS
-}
-
-/** A size as people write it: `300k`, `1M`, `1.5M`, or the digits when it is not a round number. */
-export function formatContextCompactionSize(tokens: number): string {
-  if (tokens >= 1_000_000 && tokens % 100_000 === 0) return `${tokens / 1_000_000}M`
-  if (tokens % 1000 === 0) return `${tokens / 1000}k`
-  return tokens.toLocaleString('en-US')
-}
-
-/**
- * A typed size: `300k`, `300000`, `300,000`, `0.3m`, `1M`, optionally followed by `tokens`.
- * Undefined when it is not a whole number of tokens in range.
- */
-export function parseContextCompactionSize(text: string): number | undefined {
-  const match = /^(\d+(?:\.\d+)?|\.\d+)([km])?(?:tokens?)?$/.exec(text.toLowerCase().replace(/[\s,_]/g, ''))
-  if (!match) return undefined
-  const exact = Number(match[1]) * (match[2] === 'm' ? 1_000_000 : match[2] === 'k' ? 1000 : 1)
-  const tokens = Math.round(exact)
-  // Whole tokens only; the rounding just absorbs float noise such as 0.3 × 1M.
-  if (Math.abs(exact - tokens) > 1e-6) return undefined
-  return isContextCompactionSize(tokens) ? tokens : undefined
-}
-
-/** Compact near the model's own window, as each provider's CLI does; a fixed size is opt-in. */
-export const DEFAULT_CONTEXT_COMPACTION_TOKENS: ContextCompactionTokens = 'model-max'
-
-/**
- * Marker on the stored context section: the default above has been applied once. Every install wrote
- * the previous default (128k) to disk, so a stored 128k without this marker is that old default.
- */
-
-export function normalizeContextSettings(raw?: Partial<ContextSettings> | null): ContextSettings {
-  // A size from an older build or a hand-edited file that is out of range or not whole: the default.
-  const tokens: unknown = raw?.compactionTokens
-  return {
-    compactionEnabled: typeof raw?.compactionEnabled === 'boolean' ? raw.compactionEnabled : true,
-    compactionTokens: tokens === 'model-max' || isContextCompactionSize(tokens) ? tokens : DEFAULT_CONTEXT_COMPACTION_TOKENS,
-    idleCompaction: raw?.idleCompaction === 'off' ? 'off' : 'suggest'
-  }
-}
-
-export function resolveContextCompactionTokens(selected: ContextCompactionTokens, modelMaxContext: number): number {
-  const maximum = Number.isFinite(modelMaxContext) && modelMaxContext > 0 ? modelMaxContext : 128000
-  return selected === 'model-max' ? maximum : Math.min(selected, maximum)
-}
-
 /** Room kept free under a model's window so the summary request itself fits. */
 export const DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384
 /** Without a smaller size, compaction starts at this share of the window. */
 export const EXACT_COMPACTION_USAGE_RATIO = 0.95
 
 /**
- * The active-context size at which a thread compacts, for a model with this window and an optional
- * chosen size. Infinity when the window is unknown. The daemon compacts at this point, and Settings
- * shows it.
+ * The active-context size at which a thread or bot chat folds for a model with this window.
+ * Infinity when the window is unknown.
  */
 export function contextCompactionPoint(
   contextWindow: number,
@@ -297,23 +228,6 @@ export function contextCompactionPoint(
     ? Math.min(configuredThreshold, contextWindow)
     : watermark
   return Math.min(watermark, configured, contextWindow - reserve)
-}
-
-/**
- * Where a thread compacts under the Compact context setting. A size compacts at `contextCompactionPoint`
- * of the model's window when it is known, else of the size itself; Auto (`model-max`) waits for a known
- * window. Undefined when compaction is off or the point is not known yet. The daemon compacts here and
- * the context popover shows it.
- */
-export function settingCompactionPoint(
-  context: Pick<ContextSettings, 'compactionEnabled' | 'compactionTokens'>,
-  knownWindow?: number
-): number | undefined {
-  if (!context.compactionEnabled) return undefined
-  const size = typeof context.compactionTokens === 'number' ? context.compactionTokens : knownWindow
-  if (size === undefined) return undefined
-  const point = contextCompactionPoint(knownWindow ?? size, size)
-  return Number.isFinite(point) ? point : undefined
 }
 
 /**
@@ -573,7 +487,6 @@ export interface MousseSettings {
   /** Read aloud, shared by every window and the voice settings tools. Absent until set; defaults in DEFAULT_SPEECH_SETTINGS. */
   speech?: SpeechSettings
   permissions: PermissionSettings
-  context: ContextSettings
   agentAccess: AgentAccessSettings
   runs: RunSettings
   /** Settings → Agents → Guardrails. */
@@ -1060,7 +973,6 @@ export function getDefaultSettings(): MousseSettings {
     },
     shortcuts: {},
     permissions: normalizePermissionSettings(),
-    context: normalizeContextSettings(),
     agentAccess: normalizeAgentAccessSettings(),
     runs: normalizeRunSettings(),
     guardrails: normalizeGuardrailSettings(),

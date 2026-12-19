@@ -7,13 +7,25 @@ import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { sqliteFilePath } from '../src/mms/data/sqliteFilePath'
 import { sameAsSkeleton, skeletonOf } from '../src/mms/data/threadDb/jsonSkeleton'
-import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
+import type { ChatMessage, ThreadContextState } from '../src/shared/types'
 
 const message = (id: string, content: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, role: 'user', content, timestamp: '2026-01-01T00:00:00.000Z', ...extra }) as ChatMessage
 
-function context(messages: unknown[], retired?: unknown[]): NativeLlmContext {
-  return { version: 2, messages, ...(retired ? { retiredMessages: retired } : {}), fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
+function contextState(headEntryId: string | null): ThreadContextState {
+  return {
+    measurement: {
+      kind: 'reported',
+      provider: 'anthropic',
+      selectedModel: 'claude-sonnet-4-6',
+      modelName: 'claude-sonnet-4-6',
+      input: 100,
+      cacheRead: 200,
+      cacheWrite: 50,
+      contextWindow: 200_000,
+      headEntryId
+    }
+  }
 }
 
 /**
@@ -74,26 +86,21 @@ describe('ThreadDbStore', () => {
     expect(fresh.at(-1)!.id).toBe('z')
   })
 
-  it('round-trips the model context and subagent sessions as rows', () => {
-    const llmContext = context([{ role: 'user', content: 'hi' }, { role: 'assistant', content: [] }], [{ role: 'user', content: 'old' }])
+  it('round-trips contextState and subagent sessions', () => {
+    const state = contextState('a')
     const sessions = [{
       version: 2, agentId: 'agent-1', worktreePath: '/w', task: 't', assignment: {}, runState: 'idle', updatedAt: 'x',
-      messages: [message('s1', 'sub')], history: [{ role: 'user', content: 'h' }],
-      nativeContext: context([{ role: 'user', content: 'nc' }])
+      messages: [message('s1', 'sub')], history: [{ role: 'user', content: 'h' }]
     }]
-    store.save(dir, { messages: [message('a', 'a')], agents: [], tasks: [], llmContext, mousseAgentSessions: sessions as never })
+    store.save(dir, { messages: [message('a', 'a')], agents: [], tasks: [], contextState: state, mousseAgentSessions: sessions as never })
     const back = new ThreadDbStore(client).load(dir)
-    expect(back.llmContext).toEqual(llmContext)
+    expect(back.contextState).toEqual(state)
     expect(back.mousseAgentSessions).toEqual(sessions)
-    // Dropping the retired list and the sessions removes their rows.
-    const again = store.load(dir)
-    delete again.llmContext!.retiredMessages
-    store.save(dir, { llmContext: again.llmContext, mousseAgentSessions: null })
+    // Clearing contextState and sessions removes their state entries and rows.
+    store.save(dir, { contextState: null, mousseAgentSessions: null })
     const after = new ThreadDbStore(client).load(dir)
-    expect(after.llmContext!.retiredMessages).toBeUndefined()
+    expect(after.contextState).toBeUndefined()
     expect(after.mousseAgentSessions).toEqual([])
-    store.save(dir, { llmContext: null })
-    expect(new ThreadDbStore(client).load(dir).llmContext).toBeUndefined()
   })
 
   it('never removes a row another writer added that this writer has not seen', () => {
@@ -202,15 +209,11 @@ describe('ThreadDbStore keeps rows its caller never saw', () => {
     expect(ids()).toEqual(['a', 'peer', 'b'])
   })
 
-  it('the model context is the owner\'s: its save replaces it whole', () => {
-    const context = (messages: unknown[]) => ({ version: 2, messages, fidelity: 'native', activeStartIndex: 0 }) as unknown as NativeLlmContext
-    store.save(dir, { llmContext: context([{ role: 'user', content: 'a' }]) })
-    const mine = store.load(dir).llmContext!
-    const theirs = peer.load(dir).llmContext!
-    peer.save(dir, { llmContext: { ...theirs, messages: [...theirs.messages, { role: 'user', content: 'peer' }] } as NativeLlmContext })
-    store.save(dir, { llmContext: { ...mine, messages: [...mine.messages, { role: 'user', content: 'owner' }] } as NativeLlmContext })
-    const contents = new ThreadDbStore(client).load(dir).llmContext!.messages.map((m) => (m as { content: string }).content)
-    expect(contents).toEqual(['a', 'owner'])
+  it('contextState is the owner\'s: its save replaces it whole', () => {
+    store.save(dir, { contextState: contextState('a') })
+    peer.save(dir, { contextState: contextState('peer') })
+    store.save(dir, { contextState: contextState('owner') })
+    expect(new ThreadDbStore(client).load(dir).contextState).toEqual(contextState('owner'))
   })
 
   it('but removes what it saw, even when it clears the list or replaces every message with a copy', () => {
@@ -300,16 +303,6 @@ describe('ThreadDbStore removes only rows a caller had', () => {
     peer.save(dir, { messages: peer.load(dir).messages.filter((m) => m.content !== 'original') })
     store.save(dir, { messages: mine })
     expect(new ThreadDbStore(client).load(dir).messages.map((m) => m.content).sort()).toEqual(['original', 'peer'])
-  })
-
-  it('an object from the model context brings no claim on transcript rows', () => {
-    store.save(dir, { messages: [message('a', 'a')] })
-    const mine = store.load(dir).messages
-    peer.save(dir, { messages: [...peer.load(dir).messages, message('peer', 'p')] })
-    const ctx = message('ctx', 'from context')
-    store.save(dir, { llmContext: context([ctx]) })
-    store.save(dir, { messages: [...mine, ctx] })
-    expect(ids()).toEqual(['a', 'peer', 'ctx'])
   })
 
   it('copies saved after the thread left the cache keep a later append', () => {

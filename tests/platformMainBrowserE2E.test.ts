@@ -184,7 +184,7 @@ describe('main-agent existing in-app browser pipeline', () => {
       async startTurn(input, sink, _ctl, host): Promise<TurnResult> {
         const ref = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
         sink.providerRef(ref)
-        session.push(input.messages.at(-1)!)
+        session.push({ role: 'user', content: input.prompt, timestamp: Date.now() })
         const tools: Tool[] = main.orchestrator.mcpToolRegistry().listForTurn(input.threadId, input.runId)
           .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema as never }))
         let text = ''

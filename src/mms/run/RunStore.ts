@@ -372,7 +372,7 @@ export class RunStore {
   /** Ids of every run that is working now (`starting|running|finalizing`), in every thread of the profile. */
   activeRunIds(): string[] {
     return this.db
-      .statement(`SELECT run_id FROM runs WHERE status IN ('starting','running','finalizing')`)
+      .statement(`SELECT run_id FROM runs WHERE status NOT IN (${TERMINAL_SQL}) AND status IN ('starting','running','finalizing')`)
       .all()
       .map((row) => String(row.run_id))
   }

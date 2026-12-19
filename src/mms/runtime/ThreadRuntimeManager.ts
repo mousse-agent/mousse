@@ -155,7 +155,7 @@ export class ThreadRuntimeManager extends EventEmitter {
       this.attachRegistryListeners(threadId, rt)
     }
     if (this.threadStore?.getThread(threadId)) {
-      const data = saved ?? this.threadStore.loadThreadWorkState(threadId)
+      const data = saved ?? this.threadStore.loadThreadRegistries(threadId)
       rt.loadAgents(data.agents)
       rt.loadTasks(data.tasks)
     }
@@ -210,7 +210,7 @@ export class ThreadRuntimeManager extends EventEmitter {
   }
 
   /**
-   * Persist agents+tasks only — never messageQueue / messages / llmContext here.
+   * Persist agents+tasks only — never messageQueue / messages / contextState here.
    * Merges with existing thread data so concurrent turn persistence cannot clobber.
    */
   persistAgentsTasks(threadId: string): void {

@@ -19,7 +19,7 @@ import { gitFoundationFixture } from './fixtures/gitFoundation'
  * allowed, and HEAD, the index and the branches of the person's checkout stay as they were.
  */
 const plain = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-const boundary = { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const }
+const boundary = { headEntryId: null as string | null }
 
 let f: ReturnType<typeof gitFoundationFixture>
 let entries: GitPolicyEntry[]
@@ -63,8 +63,8 @@ describe('under MOUSSE_GIT_POLICY=refuse, a thread in its project folder', () =>
 
     // A turn as the orchestrator runs it.
     const actions = new ThreadActionService(task)
-    const options = { threadId: 'task', turnId: 'turn-1', conversationBranchId: 'main', workspacePath: f.repo, presentationMessageStart: 0, presentationMessageEnd: 2, nativeContextStartBoundary: boundary, nativeContextBoundary: { ...boundary, messageIndex: 2 } }
-    const { startSha } = await actions.recordOutsideChanges({ threadId: 'task', conversationBranchId: 'main', workspacePath: f.repo, presentationMessageStart: 0, nativeContextBoundary: boundary })
+    const options = { threadId: 'task', turnId: 'turn-1', conversationBranchId: 'main', workspacePath: f.repo, presentationMessageStart: 0, presentationMessageEnd: 2, conversationStartBoundary: boundary, conversationBoundary: { headEntryId: 'msg-2' } }
+    const { startSha } = await actions.recordOutsideChanges({ threadId: 'task', conversationBranchId: 'main', workspacePath: f.repo, presentationMessageStart: 0, conversationBoundary: boundary })
     actions.beginTurn(options, startSha)
     writeFileSync(join(f.repo, 'value.txt'), 'the agent\'s edit\n'); writeFileSync(join(f.repo, 'agent.txt'), 'new\n')
     const turn = await actions.checkpointExistingTurn(options, startSha, 'completed')

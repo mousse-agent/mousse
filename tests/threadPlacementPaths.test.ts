@@ -61,8 +61,7 @@ describe('where a thread works', () => {
         sink.providerRef(providerRef)
         const text = 'done'
         sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-        const reply = providerResponse([{ type: 'text', text }], 'stop') as AssistantMessage
-        return { text, aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [...input.messages, reply], providerRef }
+        return { text, aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', providerRef }
       },
       interrupt: async () => 'not_active'
     }

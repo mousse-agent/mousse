@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
+import { recordSessionReplaced } from '../../sessionTelemetry'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
@@ -9,6 +10,7 @@ import { AppError, redactSecrets } from '../../../../shared/errors'
 import { CODEX_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { lowestReasoningLevel, parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
 import { exactDirectory } from '../../../run/approvalFingerprint'
+import type { ProviderCheckpoint } from '../../../run/types'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
 import type {
   CliProviderConfig,
@@ -298,8 +300,8 @@ type SavedThread = {
   account?: string
   /** Provider instance that owns the Codex thread; absent means the default `codex` instance. */
   instanceId?: string
-  /** Fingerprint of the canonical history the thread holds; set after the turn commits, or after a stopped turn is fingerprinted. */
-  historyKey?: string
+  /** Immutable head entry ID the Codex thread holds; set after the turn commits or interrupts. */
+  headEntryId?: string | null
   /** A bot's thread: a fingerprint of the system text (developer instructions) it was opened with. */
   instructionsHash?: string
 }
@@ -662,7 +664,9 @@ export type CodexChatInput = {
   prompt: string
   /** Prefixed to the prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
-  /** Canonical prior turns; injected as a preamble when no matching Codex thread is resumed. */
+  /** Immutable head entry ID before this turn; matched against `saved.headEntryId`. */
+  headEntryId?: string | null
+  /** Bounded prior turns; injected as a preamble when no matching Codex thread is resumed. */
   history?: string
   images?: ChatImageAttachment[]
   signal?: AbortSignal
@@ -681,11 +685,6 @@ export type CodexChatInput = {
    * that continues with other instructions gets the new text in that turn's prompt.
    */
   developerInstructions?: string
-  /**
-   * Codex compacts its thread once it holds this many tokens (`model_auto_compact_token_limit`): the
-   * user's compaction threshold. Absent keeps Codex's own limit.
-   */
-  autoCompactTokens?: number
   /**
    * `never`: every command and file change that needs approval is declined, and every question to
    * the user refused, without asking (`RunPolicy.approvals`).
@@ -822,11 +821,11 @@ export function findCodexBinary(env: NodeJS.ProcessEnv = process.env): string | 
   return findOnPath(cliNames('codex'), { env, searchPath: codexStandalonePaths(env) })
 }
 
-const historyKey = (history: string): string => createHash('sha256').update(history).digest('hex')
+const sha256Hex = (value: string): string => createHash('sha256').update(value).digest('hex')
 
 /** A bot thread's saved fingerprint of the system text it was opened with (`SavedThread.instructionsHash`). */
 const botInstructionsKey = (input: Pick<CodexChatInput, 'bot' | 'developerInstructions'>): { instructionsHash?: string } =>
-  input.bot && input.developerInstructions ? { instructionsHash: historyKey(input.developerInstructions).slice(0, 32) } : {}
+  input.bot && input.developerInstructions ? { instructionsHash: sha256Hex(input.developerInstructions).slice(0, 32) } : {}
 
 /**
  * What the account check says. `ownSignIn` is the instruction for an instance with a home of its own
@@ -2551,9 +2550,9 @@ export class CodexProviderService {
    * have stopped short (the interrupt failed, no end came, or the compaction completed anyway), the saved thread
    * is dropped: the next turn starts a new Codex thread with the full history in the prompt.
    */
-  async compactConversation(threadId: string, history: string, instanceId: string | undefined, signal: AbortSignal): Promise<boolean> {
+  async compactConversation(threadId: string, headEntryId: string | null, instanceId: string | undefined, signal: AbortSignal): Promise<ProviderCheckpoint | null> {
     const saved = this.settings.threads?.[threadId]
-    if (!saved || saved.historyKey !== historyKey(history) || (saved.instanceId ?? CODEX_INSTANCE_ID) !== (instanceId ?? CODEX_INSTANCE_ID)) return false
+    if (!saved || headEntryId === null || saved.headEntryId !== headEntryId || (saved.instanceId ?? CODEX_INSTANCE_ID) !== (instanceId ?? CODEX_INSTANCE_ID)) return null
     if (this.activeThreads.has(threadId)) throw new Error('A Codex turn is already running for this thread')
     // Held from here, before anything is awaited: no turn of the thread starts while it compacts.
     this.activeThreads.add(threadId)
@@ -2573,15 +2572,15 @@ export class CodexProviderService {
       }
       if (this.checkDue()) await abortable(this.status(), signal)
       if (signal.aborted) throw stopReason(signal)
-      if (!this.configured()) return false
+      if (!this.configured()) return null
       // The saved thread may have changed while this waited (a sign-out, a new account).
-      if (this.settings.threads?.[threadId] !== saved) return false
+      if (this.settings.threads?.[threadId] !== saved) return null
       const reserved = new Set<string>()
       const admission = await this.verifiedConnection(signal, reserved, { savedId: codexThreadId })
       const { conn } = admission
       releaseThreads = admission.release
       const owner = this.threadOwner(conn)
-      if (!owner || saved.account !== owner || this.app!.unloading.has(codexThreadId)) return false
+      if (!owner || saved.account !== owner || this.app!.unloading.has(codexThreadId)) return null
       const wasLoaded = this.loaded.has(codexThreadId)
       if (!wasLoaded) {
         await this.assertRouteLayers(conn, saved.cwd, signal)
@@ -2593,7 +2592,7 @@ export class CodexProviderService {
           config: { model_provider: this.modelProvider }
         }, signal, reserved)
         compactOnly = { conn, id: resumed.thread.id }
-        if (resumed.thread.id !== codexThreadId) return false
+        if (resumed.thread.id !== codexThreadId) return null
       }
       // Codex runs the compaction as a turn of its own: its `turn/completed` says how it went.
       let done!: (turn: CodexTurn) => void
@@ -2641,10 +2640,15 @@ export class CodexProviderService {
         this.forgetConversation(threadId)
         throw stopReason(signal)
       }
-      return true
+      return {
+        provider: CODEX_PROVIDER_ID,
+        instanceId: saved.instanceId ?? instanceId ?? CODEX_INSTANCE_ID,
+        sessionId: codexThreadId,
+        headEntryId
+      }
     } catch (error) {
       // An older Codex without `thread/compact/start`, or a thread it no longer has.
-      if (error instanceof CodexRpcError && !signal.aborted) return false
+      if (error instanceof CodexRpcError && !signal.aborted) return null
       throw error
     } finally {
       this.activeThreads.delete(threadId)
@@ -3585,27 +3589,26 @@ export class CodexProviderService {
   // -------------------------------------------------------------------------------------------
   // Turns
 
-  /** Records the canonical history the thread's Codex thread now holds (after a committed turn). */
-  commitConversation(threadId: string, history: string): void {
+  /** Records the committed head entry cursor the thread's Codex thread now holds. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
     if (!this.readyToCommit.delete(threadId)) return
     const saved = this.settings.threads?.[threadId]
     if (saved) {
-      saved.historyKey = historyKey(history)
+      saved.headEntryId = headEntryId
       this.save()
     }
   }
 
   /**
-   * Records the history a stopped turn, or one a usage limit ended, left in its Codex thread (Codex took the
-   * request in before rejecting it), so the next turn resumes that thread instead of starting a new one with
-   * the history replayed. A turn that ended before the thread was opened saves nothing.
+   * Records the head entry cursor a stopped turn, or one a usage limit ended, left in its Codex thread,
+   * so the next turn resumes that thread instead of starting a new one.
    */
-  commitInterrupted(threadId: string, history: string): void {
+  commitInterrupted(threadId: string, headEntryId: string | null): void {
     const codexThreadId = this.interruptedThreads.get(threadId)
     this.interruptedThreads.delete(threadId)
     const saved = this.settings.threads?.[threadId]
     if (!codexThreadId || !saved || saved.codexThreadId !== codexThreadId) return
-    saved.historyKey = historyKey(history)
+    saved.headEntryId = headEntryId
     this.save()
   }
 
@@ -4156,12 +4159,10 @@ export class CodexProviderService {
     await abortable(this.ensureTreeMode(conn), signal)
     const cwd = resolve(input.cwd)
     await this.assertRouteLayers(conn, cwd, signal)
-    const instructionsHash = input.developerInstructions ? historyKey(input.developerInstructions).slice(0, 32) : undefined
+    const instructionsHash = input.developerInstructions ? sha256Hex(input.developerInstructions).slice(0, 32) : undefined
     const mcpToken = input.mcp?.token ?? null
     // The MCP relay and its catalogue revision: Codex lists a server's tools when it loads a thread.
     const relayKey = input.mcp?.relay ? `${input.mcp.relay.url}|${input.mcp.relay.revision}` : null
-    const compactLimit = input.autoCompactTokens !== undefined && Number.isFinite(input.autoCompactTokens) && input.autoCompactTokens > 0
-      ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
     let botEnvironment: Record<string, unknown> | undefined
@@ -4217,8 +4218,7 @@ export class CodexProviderService {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
       ...botEnvironment,
-      ...codexMcpConfigOverrides(input.mcp),
-      ...(compactLimit !== undefined ? { model_auto_compact_token_limit: compactLimit } : {})
+      ...codexMcpConfigOverrides(input.mcp)
     } as ThreadConfig
     // A bot's turn without the web has Codex's hosted web search off too, whatever the owner's Codex config says.
     const webOff = input.bot !== undefined && codexBotWebOff(input.bot)
@@ -4231,7 +4231,7 @@ export class CodexProviderService {
     // The policy a loaded thread was opened with: a change of child policy, permission mode, compaction
     // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision) or its writable
     // folders reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
-    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
+    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${sha256Hex(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
     const params = {
       cwd,
       approvalPolicy: policy.approvalPolicy,
@@ -4244,8 +4244,15 @@ export class CodexProviderService {
       ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {})
     }
     const saved = this.settings.threads?.[input.threadId]
-    const resumable = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID) &&
-      saved.cwd === cwd && saved.historyKey === historyKey(input.history ?? '')
+    const headNow = input.headEntryId ?? null
+    const sameInstance = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID)
+    const sameCwd = saved && saved.cwd === cwd
+    const sameHead = saved && headNow !== null && saved.headEntryId === headNow
+    const resumable = Boolean(sameInstance && sameCwd && sameHead)
+    if (saved && !resumable) {
+      const reason = !sameInstance ? 'provider_switched' : !sameCwd ? 'runtime_key_changed' : 'head_mismatch'
+      recordSessionReplaced({ provider: 'codex', threadId: input.threadId, reason, previousSessionId: saved.codexThreadId })
+    }
     return { threadId: input.threadId, saved: resumable ? saved : undefined, params, mcpToken, relayKey, cwd, childKey, instructionsHash, botSandbox, bot: Boolean(input.bot), delegated: Boolean(input.child && !input.bot) }
   }
 
@@ -4285,6 +4292,7 @@ export class CodexProviderService {
       // new Codex thread under the new text, with the history given in its prompt.
       const opened = loaded?.instructionsHash ?? saved.instructionsHash
       if (bot && instructionsHash !== undefined && opened !== undefined && opened !== instructionsHash) {
+        recordSessionReplaced({ provider: 'codex', threadId, reason: 'bot_authority_changed', previousSessionId: saved.codexThreadId })
         if (loaded) void this.unloadThread(conn, saved.codexThreadId)
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
         this.loaded.set(fresh.thread.id, loadedMeta())
@@ -4315,6 +4323,7 @@ export class CodexProviderService {
         this.loaded.set(resumed.thread.id, loadedMeta())
         // A resume answered with another thread holds none of the conversation: the history goes in the prompt.
         if (resumed.thread.id !== saved.codexThreadId) {
+          recordSessionReplaced({ provider: 'codex', threadId, reason: 'provider_session_missing', previousSessionId: saved.codexThreadId, detail: 'substituted_thread' })
           console.warn('[codex] Codex was asked to resume a thread and opened another one', { threadId })
           return { codexThreadId: resumed.thread.id, model: resumed.model, continued: false, botSandbox, resumeLost: true }
         }
@@ -4323,10 +4332,14 @@ export class CodexProviderService {
         signal.throwIfAborted()
         conn.signal.throwIfAborted()
         if (!missingCodexThread(error)) throw error
+        recordSessionReplaced({ provider: 'codex', threadId, reason: 'provider_session_missing', previousSessionId: saved.codexThreadId })
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
         this.loaded.set(fresh.thread.id, loadedMeta())
         return { codexThreadId: fresh.thread.id, model: fresh.model, continued: false, botSandbox, resumeLost: true }
       }
+    }
+    if (saved && (!owner || saved.account !== owner)) {
+      recordSessionReplaced({ provider: 'codex', threadId, reason: 'credential_changed', previousSessionId: saved.codexThreadId })
     }
     const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
     this.loaded.set(fresh.thread.id, loadedMeta())

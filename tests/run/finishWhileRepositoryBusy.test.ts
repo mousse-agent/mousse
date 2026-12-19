@@ -48,7 +48,7 @@ class WritingAdapter implements ProviderAdapter {
     if (name && input.cwd) writeFileSync(join(input.cwd, `${name}.txt`), `${name}\n`)
     if (name && this.held.has(name)) await new Promise<void>((resolve) => { this.gate = resolve })
     sink.text({ phase: 'complete', content: 'Done', contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn('Done')
+    host.context.headEntryIdAfterTurn('Done')
     return { text: 'Done', modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
 

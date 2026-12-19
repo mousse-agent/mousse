@@ -16,11 +16,10 @@ import { motionScale, scaleMotionMs } from '../lib/motion'
 import { getGroupedModelButtonParts, ModelFamilyMenu } from './ModelFamilyMenu'
 import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
 import { ProviderIcon } from '../lib/providerIcons'
-import { contextCompaction, ContextUsagePopover, ContextUsageRing, contextUsageKnown, type ContextCacheLine } from './ContextUsagePopover'
+import { ContextUsagePopover, ContextUsageRing, contextUsageKnown, type ContextCacheLine } from './ContextUsagePopover'
 import { IdleCompactionChip } from './IdleCompactionChip'
 import { useContextRingInComposer } from '../lib/contextRingSetting'
 import { cacheGoneCold, historyTokens, idleCompactionChip, promptCacheState, promptCacheText, suggestsCompaction, uncachedCostText, useMinuteClock } from '../lib/promptCache'
-import type { ContextSettings } from '../../shared/settings'
 import { formatBinding } from '../../shared/commands'
 import { shortcutTitle, useCommandBindings } from '../commands/commandRegistry'
 import { useAppStore } from '../stores/appStore'
@@ -83,8 +82,6 @@ export interface ComposerRunProps {
   modelReadOnly?: boolean
   onOpenSettings: () => void
   contextUsage: ContextUsageSnapshot
-  /** The Compact context setting; the ring marks where it compacts once it is read. */
-  contextCompactionSetting?: ContextSettings
   contextOpen: boolean
   onContextOpenChange: (open: boolean) => void
   /** Compacts the thread's context now (`threads.compact`); absent where the composer cannot (a new chat). */
@@ -460,18 +457,13 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
  */
 function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runActive: boolean }) {
   const ringOn = useContextRingInComposer()
-  const { providers, selectedProviderId, selectedInstanceId, contextUsage, contextCompactionSetting, contextOpen, onContextOpenChange, onCompactNow, compacting = false } = run
+  const { providers, selectedProviderId, selectedInstanceId, contextUsage, contextOpen, onContextOpenChange, onCompactNow, compacting = false } = run
   const cache = contextUsage.promptCache
   const now = useMinuteClock(Boolean(cache), cache?.lastRequestAt)
-  const idleSetting = contextCompactionSetting?.idleCompaction ?? 'suggest'
   const contextBtnRef = useRef<HTMLButtonElement>(null)
   const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   // No ring while the context's fill is unknown: a new chat, a provider that reports none, no capacity.
   const contextShown = showsContextGauge(selectedProvider) && contextUsageKnown(contextUsage)
-  // Mousse does not compact a runtime that reports only its window's fill: its popover names no compaction point.
-  const compaction = contextCompactionSetting && !contextUsage.providerContext
-    ? contextCompaction(contextCompactionSetting, contextUsage)
-    : undefined
   // The popover goes with the ring, so it does not reopen by itself when the ring comes back.
   useEffect(() => {
     if (!(contextShown && ringOn) && contextOpen) onContextOpenChange(false)
@@ -480,13 +472,13 @@ function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runAct
   const estimatedHistory = contextUsage.historyEstimate !== undefined
   if (!contextShown && !estimatedHistory) return null
   const cacheState = cache ? promptCacheState(cache, now) : undefined
-  const canCompact = Boolean(onCompactNow)
-  const chip = idleCompactionChip({ usage: contextUsage, now, setting: idleSetting, canCompact, runActive, compacting })
+  const canCompact = Boolean(onCompactNow) && contextUsage.canCompact === true
+  const chip = idleCompactionChip({ usage: contextUsage, now, canCompact, runActive, compacting })
   const history = historyTokens(contextUsage)
   const cacheLine: ContextCacheLine | undefined = cacheState && {
     text: promptCacheText(cacheState),
     tone: cacheState.kind === 'warm' ? 'warm' : cacheGoneCold(cacheState) ? 'cold' : 'unknown',
-    ...(canCompact && !runActive && !compacting && suggestsCompaction(contextUsage, now, idleSetting) ? { onCompactNow } : {})
+    ...(canCompact && !runActive && !compacting && suggestsCompaction(contextUsage, now) ? { onCompactNow } : {})
   }
   return (<>
     {chip && cache && cacheLine ? (
@@ -511,7 +503,6 @@ function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runAct
           open={contextOpen}
           onClose={() => onContextOpenChange(false)}
           usage={contextUsage}
-          compaction={compaction}
           providerId={selectedProviderId}
           anchorRef={contextBtnRef}
           cache={cacheLine}

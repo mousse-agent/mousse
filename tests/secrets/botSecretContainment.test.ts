@@ -230,7 +230,7 @@ describe('a bot\'s secret is masked in what a turn of its work keeps', () => {
     orch.setPersistCallback((threadId) => {
       if (!threadId) return
       const existing = store.loadThreadData(threadId)
-      store.saveThreadData(threadId, { messages: orch.liveMessagesForSave(threadId) as never, agents: existing.agents, tasks: existing.tasks, llmContext: orch.getNativeContext(threadId) })
+      store.saveThreadData(threadId, { messages: orch.liveMessagesForSave(threadId) as never, agents: existing.agents, tasks: existing.tasks, contextState: orch.getContextStateForSave(threadId) })
     })
     const results: Array<string | undefined> = []
     const markTerminal = engine.markTerminal.bind(engine)
@@ -245,7 +245,7 @@ describe('a bot\'s secret is masked in what a turn of its work keeps', () => {
     const journal = createBotJournal({ store: memory.store, readThread: id => store.loadThreadData(id), listThreads: () => [] })
     await journal.syncThread({ botId: 'alpha', threadId: work.id, lane: 'run', activationId: 'act' })
     requests.dispose()
-    return { journal: JSON.stringify(memory.store.journal('alpha')), reply: JSON.stringify(reply), messages: JSON.stringify(orch.getMessages(work.id)), native: JSON.stringify(orch.getNativeContext(work.id)), result: results.join('\n') }
+    return { journal: JSON.stringify(memory.store.journal('alpha')), reply: JSON.stringify(reply), messages: JSON.stringify(orch.getMessages(work.id)), native: JSON.stringify(orch.getContextStateForSave(work.id) ?? null), result: results.join('\n') }
   }
 
   it.each([false, true])('in its messages, recorded result, native history, reply and profile files (bound: %s)', async bound => {

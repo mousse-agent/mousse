@@ -16,7 +16,7 @@ import { AmbientGlow } from './AmbientGlow'
 import { EmptyThreadHeading } from './EmptyThreadHeading'
 import { endWarmEmptyView, warmEmptyViewOf } from '../lib/warmHandover'
 import { emptyThreadHeadline } from '../utils/emptyThreadHeadline'
-import { normalizeContextSettings, type ContextSettings, type LlmProviderOption } from '../../shared/settings'
+import type { LlmProviderOption } from '../../shared/settings'
 import type {
   BrowserElementAttachment,
   ChatImageAttachment,
@@ -688,7 +688,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }, [chatMode])
   /** The thread measured last; a thread opened since is measured at once, without the typing debounce. */
   const measuredContextKey = useRef<string | undefined>(undefined)
-  const [contextCompactionSetting, setContextCompactionSetting] = useState<ContextSettings>()
   // The open thread's agent questions; a question from another thread never shows or takes a message here.
   const [pendingQuestions, setPendingQuestions] = usePendingQuestions(activeThreadId, sidePanel)
   // The question card's answer on its way, or why it did not go through (the card still waits then).
@@ -1092,13 +1091,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     optionsRequest.catch(() => undefined)
     const settings = await window.mousse.settings.get()
     setReadDefaultMode({ profileId, mode: normalizePermissionMode(settings.permissions?.defaultMode) })
-    const compaction = normalizeContextSettings(settings.context)
-    setContextCompactionSetting((current) =>
-      current?.compactionEnabled === compaction.compactionEnabled && current.compactionTokens === compaction.compactionTokens &&
-        current.idleCompaction === compaction.idleCompaction
-        ? current
-        : compaction
-    )
     // The thread's model, else the one the composer starts on; with neither yet, the shown model stays.
     // Only the newest read (and no pick since it began) sets the model shown: settings read before a pick are older than it.
     if (selectionRequest === selectionRequestRef.current) {
@@ -2787,7 +2779,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         {emptyThread && newChatAnimations && <AmbientGlow since={continuesWarmEmpty ? warmEmpty.since : undefined} />}
         <SubagentParentBar />
         <ThreadComputerBar />
-        <ThreadOpeningView />
+        <ThreadOpeningView key={activeThreadId ?? 'no-thread'} working={chatStatus === 'streaming' || chatStatus === 'submitted'} />
         <ThreadStartedByBar />
         <ThreadModeBar />
         <EarlierMessagesBar />
@@ -3004,7 +2996,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 // The models of a chat that runs on another computer are set up there, as is where it compacts.
                 onOpenSettings: () => (remoteNode ? openProvidersOf(remoteNode) : openSettingsSection('providers')),
                 contextUsage,
-                contextCompactionSetting: remoteNode ? remoteOptions.context : contextCompactionSetting,
                 contextOpen,
                 onContextOpenChange: setContextOpen,
                 ...(!newChat && activeThreadId && !subagentsWorking ? { onCompactNow: handleCompactNow } : {}),

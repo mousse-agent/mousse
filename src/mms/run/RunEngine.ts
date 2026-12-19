@@ -19,7 +19,6 @@ import { RemoteArchiveRecords } from './delegation/remoteArchive'
 import { RunTimeLimitRecords } from './runTimeLimits'
 import { Delegations } from './Delegations'
 import { EffectOutbox } from './EffectOutbox'
-import { HandoffService } from './handoff/HandoffService'
 import { ContextTransfers } from './handoff/Transfers'
 import { Inbox } from './Inbox'
 import { MessageQueue } from './MessageQueue'
@@ -48,6 +47,7 @@ import {
   type DelegationWake,
   type DelegationWorkspace,
   type EffectRecord,
+  type ProviderCheckpoint,
   type ProviderRef,
   type ReceiptRecord,
   type DaemonEndCause,
@@ -59,7 +59,8 @@ import {
   type RunStatus,
   type SteerTurnPayload,
   type ThreadEvent,
-  type TransferRecord
+  type TransferRecord,
+  type TransferType
 } from './types'
 
 export type RunCommand =
@@ -600,8 +601,6 @@ un_time_limits). */
   readonly chains: AgentChains
   /** Questions agents asked without waiting (`question_ask` with `wait: false`). */
   readonly openQuestions: OpenQuestions
-  /** Context handoffs (SPEC §16.1). */
-  readonly handoffs: HandoffService
   /** Fork and merge-back transfers (SPEC §16.2). */
   readonly transfers: ContextTransfers
   private delegationHost: DelegationHost | null = null
@@ -644,7 +643,6 @@ un_time_limits). */
     this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox })
     this.chains = new AgentChains(opts.store)
     this.openQuestions = new OpenQuestions(opts.store)
-    this.handoffs = new HandoffService(opts.store)
     this.transfers = new ContextTransfers(opts.store)
     this.pid = opts.pid ?? process.pid
     this.heartbeatMs = opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
@@ -902,6 +900,108 @@ un_time_limits). */
   }
 
   /**
+   * Publishes a provider checkpoint (session ID, conversation head, runtime key, optional native cut point)
+   * atomically onto `attemptId`, gated on `(attemptId, expectedEpoch)` and non-terminal run status.
+   * Rejects late writes after Stop/Cancel/timeout or superseded epochs (`stale_write` / `bad_request`).
+   * Optionally marks claimed transfers (`consumeTransferIds`) consumed in the same SQLite transaction.
+   */
+  publishCheckpoint(input: {
+    runId: string
+    attemptId: string
+    expectedEpoch: number
+    checkpoint: ProviderCheckpoint
+    consumeTransferIds?: readonly string[]
+  }): AttemptRecord {
+    return this.store.db.transaction(() => {
+      const run = this.store.getRun(input.runId)
+      if (!run) fail('bad_request', `Unknown run ${input.runId}.`)
+      if (TERMINAL_RUN_STATUSES.has(run.status))
+        fail('bad_request', `Run ${input.runId} is ${run.status}; its attempt is closed.`)
+      const trackedEpoch = this.epochs.get(input.runId)
+      if (run.epoch !== input.expectedEpoch || (trackedEpoch !== undefined && trackedEpoch !== input.expectedEpoch))
+        fail('stale_write', `Run ${input.runId} is at epoch ${run.epoch}, not ${input.expectedEpoch}.`)
+      if (run.activeAttemptId !== input.attemptId)
+        fail('stale_write', `Attempt ${input.attemptId} is not active on run ${input.runId}.`)
+      const attempt = this.store.getAttempt(input.attemptId)
+      if (!attempt) fail('bad_request', `Unknown attempt ${input.attemptId}.`)
+
+      const prior = input.checkpoint.headEntryId === undefined
+        ? this.latestCheckpoint(run.threadId, input.checkpoint.instanceId)?.providerRef
+        : undefined
+      const resolvedHead = input.checkpoint.headEntryId !== undefined
+        ? input.checkpoint.headEntryId
+        : prior?.headEntryId
+      const resolvedRuntimeKey = input.checkpoint.runtimeKey ?? prior?.runtimeKey
+      const resolvedPreambleHash = input.checkpoint.preambleHash ?? prior?.preambleHash
+
+      const nextRef: ProviderRef = {
+        ...(attempt.providerRef ?? {}),
+        provider: input.checkpoint.provider,
+        instanceId: input.checkpoint.instanceId,
+        sessionId: input.checkpoint.sessionId,
+        ...(input.checkpoint.model !== undefined ? { model: input.checkpoint.model } : {}),
+        ...(resolvedHead !== undefined ? { headEntryId: resolvedHead } : {}),
+        ...(resolvedRuntimeKey !== undefined ? { runtimeKey: resolvedRuntimeKey } : {}),
+        ...(input.checkpoint.nativeCutId !== undefined ? { nativeCutId: input.checkpoint.nativeCutId } : {}),
+        ...(resolvedPreambleHash !== undefined ? { preambleHash: resolvedPreambleHash } : {})
+      }
+
+      const updated = this.store.setAttemptStatus({
+        attemptId: attempt.attemptId,
+        status: attempt.status,
+        providerRef: nextRef
+      })
+      if (input.consumeTransferIds?.length) {
+        this.transfers.acknowledgeClaimed({
+          transferIds: input.consumeTransferIds,
+          attemptId: input.attemptId,
+          runId: input.runId
+        })
+      }
+      this.store.appendEvent({
+        threadId: run.threadId,
+        runId: run.runId,
+        type: 'session.checkpoint',
+        payload: { attemptId: attempt.attemptId, providerRef: nextRef }
+      })
+      return updated
+    })
+  }
+
+  /**
+   * Returns the latest published session checkpoint for `(threadId, instanceId)` across the thread's
+   * immutable attempts (most recent run/attempt first). `runStatus` distinguishes clean (`completed`)
+   * from interrupted (`interrupted` / `uncertain`) sessions without a separate binding store.
+   */
+  latestCheckpoint(
+    threadId: string,
+    instanceId: string
+  ): {
+    runId: string
+    attemptId: string
+    runStatus: RunStatus
+    providerRef: ProviderRef
+    executionBinding?: ExecutionBinding
+  } | null {
+    const runs = [...this.store.listRuns(threadId)].sort((a, b) => b.ordinal - a.ordinal)
+    for (const run of runs) {
+      const attempts = [...this.store.listAttempts(run.runId)].sort((a, b) => b.ordinal - a.ordinal)
+      for (const attempt of attempts) {
+        if (attempt.providerRef?.instanceId === instanceId && attempt.providerRef.sessionId) {
+          return {
+            runId: run.runId,
+            attemptId: attempt.attemptId,
+            runStatus: run.status,
+            providerRef: attempt.providerRef,
+            executionBinding: attempt.executionBinding
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  /**
    * Records the provider session reference on the run's active attempt (SPEC §13.1). Not a run
    * status write: the run epoch is checked against the one this engine last wrote, never bumped,
    * and the attempt keeps its status.
@@ -1052,6 +1152,8 @@ un_time_limits). */
       }
       const orphanedChildren = this.settleOrphanedChildren()
       const recoveredWakes = recoverWakesOnBoot(this.store, this.outbox, now)
+      // Release any transfer claims left behind by attempts that died with the previous daemon.
+      this.transfers.releaseStaleClaims(new Set())
       // After children and wakes are settled their own way: what is still queued with a claimed send was cut off.
       for (const effect of claimedStarts) {
         const run = effect.runId ? this.store.getRun(effect.runId) : null
@@ -2121,9 +2223,111 @@ un_time_limits). */
     }))
   }
 
-  /** The thread's pending `merge_back` transfer, or null (SPEC §16.2: queueing is refused meanwhile). */
+  /** All pending `merge_back` transfers waiting on `threadId`, oldest first. */
+  pendingMergeBacks(threadId: string): TransferRecord[] {
+    return this.transfers.listPending(threadId, 'merge_back')
+  }
+
+  /** The thread's latest pending `merge_back` transfer, or null. */
   pendingMergeBack(threadId: string): TransferRecord | null {
-    return this.transfers.listPending(threadId, 'merge_back').at(-1) ?? null
+    return this.pendingMergeBacks(threadId).at(-1) ?? null
+  }
+
+  /**
+   * Claims all eligible pending transfers for an attempt. Only `submit` turns may claim and deliver
+   * transfers — `continue` and autonomous `join` wakes never consume pending merge-backs.
+   */
+  claimPendingTransfers(input: {
+    threadId: string
+    attemptId: string
+    mode: 'submit' | 'continue' | 'join'
+    type?: TransferType
+  }): TransferRecord[] {
+    if (input.mode !== 'submit') return []
+    const types: TransferType[] = input.type ? [input.type] : ['fork', 'merge_back']
+    return this.store.db.transaction(() => {
+      const claimed: TransferRecord[] = []
+      for (const type of types) {
+        claimed.push(...this.transfers.claimPending({ targetThreadId: input.threadId, type, attemptId: input.attemptId }))
+      }
+      return claimed
+    })
+  }
+
+  /**
+   * Serializes manual `/compact` as a durable `'compact'` run in SQLite and publishes any resulting
+   * `ProviderCheckpoint` (including a replacement `sessionId`) atomically under `(attemptId, expectedEpoch)`.
+   * If the compaction run is stopped or cancelled before publication, late results are rejected and never
+   * overwrite the active session checkpoint.
+   */
+  async runCompaction(
+    input: { threadId: string; instanceId: string; clientRequestId?: string },
+    compact: (ctx: {
+      run: RunRecord
+      attemptId: string
+      expectedEpoch: number
+      prior: ProviderRef | null
+      signal: AbortSignal
+    }) => Promise<ProviderCheckpoint | null>,
+    options: { gate?: () => void; signal?: AbortSignal } = {}
+  ): Promise<{ runId: string; status: 'compacted' | 'unchanged' | 'stopped'; checkpoint: ProviderRef | null }> {
+    const prior = this.latestCheckpoint(input.threadId, input.instanceId)?.providerRef ?? null
+    const controller = new AbortController()
+    const onExternalAbort = (): void => controller.abort(options.signal?.reason)
+    if (options.signal) {
+      if (options.signal.aborted) controller.abort(options.signal.reason)
+      else options.signal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+    let published: ProviderRef | null = null
+    let status: 'compacted' | 'unchanged' | 'stopped' = 'unchanged'
+    try {
+      const { runId } = await this.runLocalAction(
+        { threadId: input.threadId, source: 'compact', clientRequestId: input.clientRequestId },
+        async (running) => {
+          const attemptId = running.activeAttemptId!
+          const expectedEpoch = running.epoch
+          let checkpoint: ProviderCheckpoint | null
+          try {
+            checkpoint = await compact({ run: running, attemptId, expectedEpoch, prior, signal: controller.signal })
+          } catch (error) {
+            if (controller.signal.aborted) {
+              status = 'stopped'
+              return
+            }
+            throw error
+          }
+          if (controller.signal.aborted) {
+            status = 'stopped'
+            return
+          }
+          if (!checkpoint) {
+            status = 'unchanged'
+            return
+          }
+          try {
+            const updated = this.publishCheckpoint({
+              runId: running.runId,
+              attemptId,
+              expectedEpoch,
+              checkpoint
+            })
+            published = updated.providerRef
+            status = 'compacted'
+          } catch (error) {
+            if (error instanceof RunStoreError && (error.code === 'stale_write' || error.code === 'bad_request')) {
+              status = 'stopped'
+              published = null
+              return
+            }
+            throw error
+          }
+        },
+        { gate: options.gate }
+      )
+      return { runId, status, checkpoint: published }
+    } finally {
+      options.signal?.removeEventListener('abort', onExternalAbort)
+    }
   }
 
   /**
@@ -2276,7 +2480,6 @@ un_time_limits). */
     if (this.outbox.listForThread(threadId, { status: 'pending' }).length || this.outbox.listForThread(threadId, { status: 'running' }).length) return 'effect not done'
     if (this.inbox.listByStatus(threadId, 'pending').length || this.inbox.listByStatus(threadId, 'delivered').length) return 'inbox not acknowledged'
     if (this.approvals.listPending(threadId).length) return 'approval waiting'
-    if (this.handoffs.pendingForThread(threadId)) return 'handoff pending'
     if (this.transfers.listPending(threadId).length) return 'context transfer pending'
     return undefined
   }
@@ -2689,7 +2892,9 @@ un_time_limits). */
     outcome?: RunOutcome,
     resultText?: string
   ): RunRecord {
-    return writeTerminalRun(this.store, run, expectedEpoch, status, outcome, this.now(), { resultText })
+    const ended = writeTerminalRun(this.store, run, expectedEpoch, status, outcome, this.now(), { resultText })
+    if (run.activeAttemptId) this.transfers.releaseClaimsForAttempt(run.activeAttemptId)
+    return ended
   }
 
   /**

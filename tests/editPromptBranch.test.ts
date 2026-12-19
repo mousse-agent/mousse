@@ -35,8 +35,8 @@ describe('editing a prompt through the daemon', { timeout: 60_000 }, () => {
     const actions = new ThreadActionService(directory)
     const record = async (turnId: string, start: number, file: string, conversationBranchId = 'main') => (await actions.runCheckpointedAction({
       ...actionOptions(cwd, turnId), threadId: thread.id, conversationBranchId, presentationMessageStart: start, presentationMessageEnd: start + 2,
-      nativeContextStartBoundary: { messageIndex: start, compactionGeneration: 0, fidelity: 'exact', safeBoundaryProof: 'test' },
-      nativeContextBoundary: { messageIndex: start + 2, compactionGeneration: 0, fidelity: 'exact', safeBoundaryProof: 'test' }
+      conversationStartBoundary: { headEntryId: start === 0 ? null : `msg-${start}` },
+      conversationBoundary: { headEntryId: `msg-${start + 2}` }
     }, () => writeFileSync(join(cwd, file), `${turnId}\n`))).action
     const first = await record('t1', 0, 'first.txt')
     const second = await record('t2', 2, 'second.txt')

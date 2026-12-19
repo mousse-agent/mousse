@@ -122,7 +122,6 @@ export const GIT_ACCESS = {
   'runs.effects': 'none',
   'runs.credentials': 'none',
   'runs.transfers': 'none',
-  'runs.handoffs': 'none',
   'runs.resumeNow': 'owned',
   'runs.cancelPause': 'none',
   // Setting or continuing a goal queues a turn.

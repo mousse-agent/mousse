@@ -89,14 +89,14 @@ async function turn(runtime: DriverRuntime, project: string, options: TurnOption
     {
       runId: 'r', attemptId: 'a', threadId: options.threadId ?? 't1', instanceId: 'opencode:opencode', llmProvider: '',
       model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: options.mode ?? 'ask',
-      prompt: 'fix it', messages: [], cwd: project, nativeHistory: options.history ?? '', signal: options.signal ?? new AbortController().signal
+      prompt: 'fix it', messages: [], cwd: project, headEntryId: options.history || null, priorHistory: options.history ?? '', signal: options.signal ?? new AbortController().signal
     } as never,
     { text: () => {}, thinking: () => {}, tool: (event: { phase: string; callId?: string; title: string }) => tools.push(event), progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
     { drainSteer: () => undefined, heartbeat: () => {} } as never,
     {
       tools: {},
       ...(options.prompter ? { bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: options.prompter } } : {}),
-      context: { nativeHistoryAfterTurn: (text: string) => { committed = `${options.history ?? ''}|${text}`; return committed } }
+      context: { headEntryIdAfterTurn: (text: string) => { committed = `${options.history ?? ''}|${text}`; return committed } }
     } as never
   )
   return { result, tools, committed }

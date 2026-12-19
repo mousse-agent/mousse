@@ -38,19 +38,12 @@ import {
 export type QueueOwnership = 'queued' | 'dispatched' | 'provider_owned' | 'consumed' | 'held' | 'uncertain'
 type QueueRowIntent = 'next_turn' | 'steer'
 
-/** What a consumed message still owes thread.db: its transcript rows and model-context rows, keyed by `msgId`. */
+/** What a consumed message still owes thread.db: its transcript rows, keyed by `msgId`. */
 export interface ConsumedWrite {
   /** The transcript message whose presence in thread.db (`items.msg_id`) proves the write happened. */
   msgId: string
   /** Transcript rows (`ChatMessage`), in order. */
   transcript: unknown[]
-  /** Model-context rows appended to the thread's active context, in order. */
-  context: unknown[]
-  /**
-   * The thread's model-context header (`collections.ts` state `context`) as it is with `context` appended: written
-   * when the thread has no model context yet (its first message), so the rows are never left without a header.
-   */
-  contextHeader?: unknown
 }
 
 export interface ConsumedRow {

@@ -70,7 +70,7 @@ class VendorAdapter implements ProviderAdapter {
     const text = await this.script(input, host, this)
     const aborted = this.abortedRuns.has(input.runId)
     if (!aborted) sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    if (!aborted) host.context.nativeHistoryAfterTurn(text)
+    if (!aborted) host.context.headEntryIdAfterTurn(text)
     return {
       text: aborted ? '' : text,
       aborted,

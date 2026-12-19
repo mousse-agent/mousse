@@ -146,6 +146,107 @@ export class ContextTransfers {
     })
   }
 
+  /**
+   * Claims all eligible `pending` transfers of `type` on `targetThreadId` for `attemptId`, oldest first.
+   * Idempotent for transfers already claimed by `attemptId`; transfers currently claimed by another live
+   * attempt are left alone.
+   */
+  claimPending(input: { targetThreadId: string; type: TransferType; attemptId: string }): TransferRecord[] {
+    return this.db.transaction(() => {
+      const pending = this.listPending(input.targetThreadId, input.type)
+      const claimed: TransferRecord[] = []
+      for (const record of pending) {
+        const owner = typeof record.payload.claimedByAttemptId === 'string' ? record.payload.claimedByAttemptId : undefined
+        if (owner && owner !== input.attemptId) continue
+        if (owner === input.attemptId) {
+          claimed.push(record)
+          continue
+        }
+        claimed.push(this.patchPayload(record.transferId, { claimedByAttemptId: input.attemptId }))
+      }
+      return claimed
+    })
+  }
+
+  /**
+   * Marks claimed transfers `consumed` atomically when `claimedByAttemptId === attemptId`.
+   * Transfers not owned by `attemptId` or no longer `pending` are ignored (idempotent on retry).
+   */
+  acknowledgeClaimed(input: {
+    transferIds: readonly string[]
+    attemptId: string
+    runId: string
+    payloadPatchByTransferId?: ReadonlyMap<string, Record<string, unknown>>
+  }): TransferRecord[] {
+    return this.db.transaction(() => {
+      const consumed: TransferRecord[] = []
+      for (const transferId of input.transferIds) {
+        const current = this.get(transferId)
+        if (!current || current.status !== 'pending') continue
+        if (current.payload.claimedByAttemptId !== input.attemptId) continue
+        const extra = input.payloadPatchByTransferId?.get(transferId)
+        const payload: Record<string, unknown> = { ...current.payload, ...(extra ?? {}), consumedBy: input.runId }
+        delete payload.claimedByAttemptId
+        const next: TransferRecord = {
+          ...current,
+          status: 'consumed',
+          payload,
+          consumedAt: this.now()
+        }
+        this.db
+          .statement('UPDATE context_transfers SET status = ?, payload = ?, consumed_at = ? WHERE transfer_id = ? AND status = ?')
+          .run(next.status, stableStringify(next.payload), next.consumedAt, next.transferId, 'pending')
+        this.recorded(next)
+        consumed.push(next)
+      }
+      return consumed
+    })
+  }
+
+  /** Releases pending transfer claims held by `attemptId` when an attempt ends without consuming them. */
+  releaseClaimsForAttempt(attemptId: string): number {
+    return this.db.transaction(() => {
+      const rows = this.db
+        .statement("SELECT * FROM context_transfers WHERE status = 'pending' AND json_extract(payload, '$.claimedByAttemptId') = ?")
+        .all(attemptId)
+        .map(toTransfer)
+      for (const record of rows) {
+        const payload = { ...record.payload }
+        delete payload.claimedByAttemptId
+        const next: TransferRecord = { ...record, payload }
+        this.db
+          .statement('UPDATE context_transfers SET payload = ? WHERE transfer_id = ?')
+          .run(stableStringify(next.payload), record.transferId)
+        this.recorded(next)
+      }
+      return rows.length
+    })
+  }
+
+  /** Releases pending transfer claims owned by attempts not in `activeAttemptIds` (boot recovery). */
+  releaseStaleClaims(activeAttemptIds: ReadonlySet<string>): number {
+    return this.db.transaction(() => {
+      const rows = this.db
+        .statement("SELECT * FROM context_transfers WHERE status = 'pending' AND json_extract(payload, '$.claimedByAttemptId') IS NOT NULL")
+        .all()
+        .map(toTransfer)
+      let released = 0
+      for (const record of rows) {
+        const owner = typeof record.payload.claimedByAttemptId === 'string' ? record.payload.claimedByAttemptId : undefined
+        if (!owner || activeAttemptIds.has(owner)) continue
+        const payload = { ...record.payload }
+        delete payload.claimedByAttemptId
+        const next: TransferRecord = { ...record, payload }
+        this.db
+          .statement('UPDATE context_transfers SET payload = ? WHERE transfer_id = ?')
+          .run(stableStringify(next.payload), record.transferId)
+        this.recorded(next)
+        released += 1
+      }
+      return released
+    })
+  }
+
   private recorded(record: TransferRecord): void {
     this.store.appendEvent({ threadId: record.targetThreadId, type: 'transfer.status', payload: record })
     if (record.sourceThreadId !== record.targetThreadId)

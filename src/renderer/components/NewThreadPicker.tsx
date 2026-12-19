@@ -1,3 +1,4 @@
+import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { FolderPlus, Laptop, Monitor, Search, Star, X } from '../lib/icons'
 import { useCommandOverlay } from '../commands/commandRegistry'
@@ -188,7 +189,7 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   const mod = platform === 'darwin' ? '⌘' : 'Ctrl+'
 
   return (
-    <div className="ui-modal-overlay thread-search-overlay new-thread-picker-overlay" onClick={onClose} role="presentation">
+    <div ref={coverMotion} className="ui-modal-overlay thread-search-overlay new-thread-picker-overlay" onClick={onClose} role="presentation">
       <div
         className="ui-modal-surface thread-search-dialog new-thread-picker"
         onClick={(event) => event.stopPropagation()}

@@ -6,6 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Opening a thread that takes a moment to load now shows a quiet loading indicator instead of a blank screen.
+- Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
+- Mousse uses less graphics power while replies stream and dialogs cover running tasks.
+- You can finish creating a Group on Mousse servers after updating the desktop app.
 - Antigravity turns no longer stop after 15 minutes while a long command runs, and a command that never ends is named in the error.
 - Provider launch settings and sign-out state are saved with each provider entry.
 - Antigravity uses agy, and Grok Build is the Grok agent in Providers.
@@ -16,6 +20,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Empty Projects sidebar and new chats now offer direct Open folder and Clone repository actions.
 - Worktree cleanup can now remove large ignored dependency and build folders while preserving other ignored files.
 - Computers can reconnect when their clocks differ by up to 30 seconds.
+- Computers signed in with your Mousse ID connect automatically. Change access in Settings → Devices.
 - Sidebar filter: "All projects" toggles all, Bot picks several bots, and Archived hides unticked projects.
 - In bot chats, a reply quote shows a photo icon and "photo" or "3 photos" instead of the file names.
 - Read Aloud starts playing right away, pauses smoothly, and reads markdown, links, dates, numbers, and nested brackets naturally without speaking punctuation or paths.

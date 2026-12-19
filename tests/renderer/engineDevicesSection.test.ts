@@ -608,6 +608,31 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.retry')).toEqual([])
   })
 
+  it('identifies an automatic computer and shows its own mode and bot controls', async () => {
+    const d = daemon({
+      devices: [device({ node: 'n1', fromAccount: true, automaticComputer: true, route: 'relay' })],
+      plus: { configured: true, linked: true, plan: 'active' },
+      automaticComputers: true
+    }, {
+      'bridge.nodes': () => ({
+        nodes: [{
+          node: 'n1', name: 'Studio', self: false, revoked: false, caps: ['read', 'chat', 'write'],
+          kind: 'computer', state: 'open', source: 'engine', routes: [],
+          policy: { blocked: false, ...accessPreset('work').fields, bots: 'off' }
+        }]
+      })
+    })
+    await mount()
+    expect(host.textContent).toContain('Your computer (Mousse ID)')
+    expect(detailText()).toContain('Auto-accept edits')
+    const bots = host.querySelector('[aria-label="Bots on this computer for Studio"]')
+    expect(bots?.querySelector('[aria-checked="true"]')?.textContent).toBe('Off')
+    await click(button('Use'))
+    expect(d.called('bridge.policy')).toEqual([{ node: 'n1', bots: 'use' }])
+    await click(button('Limits…'))
+    expect(document.body.textContent).toContain('Limits for Studio on this computer')
+  })
+
   it('closes the Limits dialog of a device when it is found cut off for its version', async () => {
     const d = daemon({ devices: [device({ node: 'n1' })] })
     await mount()
@@ -648,7 +673,7 @@ describe('Settings → Devices, new networking', () => {
           node: 'n1',
           route: 'relay',
           online: true,
-          addresses: ['wss://studio.example.com/mousse-net/1', 'tcp://100.101.7.9:47100', 'quic'],
+          addresses: ['wss://studio.example.com/mousse-net/1', 'tcp://100.101.7.9:47100', 'quic://direct'],
           relay: { allowed: ['relay://relay.example.net:443'] }
         })
       ]
@@ -1927,6 +1952,25 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(host.querySelector('[aria-label="Routes to Studio"]')?.textContent).not.toContain('no UDP reply')
   })
 
+  it('shows Direct QUIC saved earlier as quic once, as Direct QUIC', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          via: 'relay.example.net:443',
+          viaDestination: DESTINATION,
+          transport: 'relay',
+          relay: { allowed: [DESTINATION] },
+          addresses: ['quic', 'quic://direct']
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows().filter((row) => row.startsWith('Direct QUIC'))).toHaveLength(1)
+    expect(routeRows().some((row) => /Internet\s*quic/.test(row))).toBe(false)
+  })
+
   it('puts a QUIC attempt’s result on the owner-added Direct QUIC row and keeps its Remove', async () => {
     daemon({
       devices: [
@@ -1937,7 +1981,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
           viaDestination: DESTINATION,
           transport: 'relay',
           relay: { allowed: [DESTINATION] },
-          addresses: ['quic'],
+          addresses: ['quic://direct'],
           directMisses: [{ kind: 'quic', why: 'no_answer', reason: 'no direct path: Deadline', at: 1 }]
         })
       ]

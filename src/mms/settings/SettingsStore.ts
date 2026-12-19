@@ -1,7 +1,7 @@
 import { normalizeErrorReportSettings } from '../../shared/bugReports'
 import type { MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
 import { THEME_CSS_MAX_LENGTH, themeCssTooLong } from '../../shared/themes/cssSafety'
-import { getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings, normalizeSpeechSettings } from '../../shared/settings'
+import { getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings, normalizeSpeechSettings } from '../../shared/settings'
 import { MOUSSE_BUILTIN_TOOL_IDS } from '../../shared/integrations'
 import { canonicalToolName } from '../../shared/toolAliases'
 import { normalizeShortcuts } from '../../shared/commands'
@@ -104,7 +104,7 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
   const enabledSet = new Set([...storedTools, ...newlyAvailable])
   const enabledTools = MOUSSE_BUILTIN_TOOL_IDS.filter((id) => enabledSet.has(id))
   const skills = settings.integrations?.skills
-  const { pill: rawPill, ...otherSettings } = settings
+  const { pill: rawPill, context: _retiredContext, ...otherSettings } = settings as MousseSettings & { context?: unknown }
   const pill = parsePillSettings(rawPill, process.platform)
   const profile = { ownerAddress: settings.profile?.ownerAddress ?? { name: null, invitation: null } }
   return {
@@ -113,7 +113,6 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
     ...(pill ? { pill } : {}),
     ...(settings.speech ? { speech: normalizeSpeechSettings(settings.speech) } : {}),
     appearance: normalizeAppearance(settings.appearance),
-    context: normalizeContextSettings(settings.context),
     // The daemon and the desktop run on one machine, so its platform resolves the defaults.
     shortcuts: normalizeShortcuts(settings.shortcuts, process.platform),
     permissions: normalizePermissionSettings(settings.permissions),
@@ -168,7 +167,7 @@ export class SettingsStore {
     // `bots` (the removed "What bots may do here" switches) is ignored when an older window or script still sends it.
     // So is `profile`: what bots call the owner has one writer (`OwnerAddress`), and the old random username none, so
     // `settings.set`, `mousse config set` and a whole settings object sent back by an older window can't change either.
-    const { bots: _retired, profile: _profile, ...partial } = update as MousseSettingsUpdate & { bots?: unknown; profile?: unknown }
+    const { bots: _retired, profile: _profile, context: _context, ...partial } = update as MousseSettingsUpdate & { bots?: unknown; profile?: unknown; context?: unknown }
     // A theme's CSS over the limit is refused, never cut, and nothing in the update is saved.
     const themes = (partial.appearance as { userThemes?: unknown } | undefined)?.userThemes
     if (Array.isArray(themes)) {

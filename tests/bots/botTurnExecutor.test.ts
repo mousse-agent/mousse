@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
 import type { BotTurnDispatcher } from '../../src/mms/bots/activation/dispatcher'
-import { clearNativeContext, createNativeContext } from '../../src/mms/orchestrator/nativeContext'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
@@ -115,9 +114,8 @@ describe('a prepared bot turn', () => {
     skills: [],
     history
   })
-  type Session = { messages: unknown[]; nativeContext: ReturnType<typeof createNativeContext> }
+  type Session = { messages: Array<Record<string, unknown>> }
   const session = (threadId = 'bot-thread') => (orch as unknown as { getOrCreateSession(threadId: string): Session }).getOrCreateSession(threadId)
-  const old = () => createNativeContext([{ role: 'user', content: 'ZEBRA-7731', timestamp: 0 } as never])
 
   it.each([
     ['its main turn', 1],
@@ -189,8 +187,10 @@ describe('a prepared bot turn', () => {
     runTurn.mockImplementation(async () => ({ message: 'Hello again.', actions: [] }))
     const effect = await queuedBotRun()
     const home = session()
-    home.messages.push({ role: 'user', content: 'ZEBRA-7731' })
-    home.nativeContext = clearNativeContext(old())
+    home.messages.push(
+      { id: 'u1', role: 'user', content: 'ZEBRA-7731', timestamp: new Date().toISOString() },
+      { id: 'c1', role: 'assistant', kind: 'context_cleared', content: 'Context cleared', timestamp: new Date().toISOString() }
+    )
     await execute(effect)
     expect(runTurn).toHaveBeenCalledTimes(1)
     expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Hello again.' } }])
@@ -199,7 +199,7 @@ describe('a prepared bot turn', () => {
   it('a "cleared" turn whose home context still holds history is refused before anything is sent', async () => {
     orch.setBotDispatcher({ prepare: prepare('cleared'), settle: (payload, outcome) => { settled.push({ payload, outcome }) }, ownerOf: () => 'Site editor' })
     const effect = await queuedBotRun()
-    session().nativeContext = old()
+    session().messages.push({ id: 'u1', role: 'user', content: 'ZEBRA-7731', timestamp: new Date().toISOString() })
     await execute(effect)
     expect(runTurn).not.toHaveBeenCalled()
     expect(engine.getRun(effect.runId!)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_state_invalid' } })

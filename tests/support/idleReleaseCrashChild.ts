@@ -37,7 +37,7 @@ const daemon = (pid: number) => {
   const d = phase6Daemon(home, [adapter], { pid })
   d.orch.setPersistCallback((threadId) => {
     if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
-    d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], llmContext: d.orch.getNativeContext(threadId) }))
+    d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], contextState: d.orch.getContextStateForSave(threadId) ?? null }))
   })
   return d
 }

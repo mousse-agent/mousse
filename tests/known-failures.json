@@ -1,4 +1,9 @@
 [
+  { "file": "tests/browserReliability-electron.test.ts", "issue": 3415, "how": "The Electron reliability fixture times out during setup on master c21d301acf", "platform": "linux" },
+  { "file": "tests/applet-preview-electron.test.ts", "test": "stops a page that eats memory, and says the page did it", "issue": 3415, "how": "The preview reports an unresponsive page instead of a memory stop on master c21d301acf", "platform": "linux" },
+  { "file": "tests/applet-runtime-input-electron.test.ts", "test": "that nothing in the applet can scroll goes on to the page around it", "issue": 3415, "how": "The host scroll position stays at zero on master c21d301acf", "platform": "linux" },
+  { "file": "tests/applet-runtime-input-electron.test.ts", "test": "scrolls an inner scroller that still has room", "issue": 3415, "how": "The inner scroll position stays at zero on master c21d301acf", "platform": "linux" },
+  { "file": "tests/applet-runtime-input-electron.test.ts", "test": "goes on to the conversation once the inner scroller is at its end", "issue": 3415, "how": "The host scroll position stays at zero at the boundary on master c21d301acf", "platform": "linux" },
   { "file": "tests/pullRequestUntrustedCheckout.test.ts", "test": "control: an ordinary worktree of the same commit runs the filters and the hooks of the checkout", "issue": 3409, "how": "Plain git worktree add fails during the process filter handshake on master with Git 2.53.", "platform": "linux" },
   { "file": "tests/gitNoRepoPrograms.test.ts", "test": "a process filter: plain Git runs it", "issue": 3409, "how": "Plain git add fails during the process filter handshake on master with Git 2.53.", "platform": "linux" },
   { "file": "tests/gitNoRepoPrograms.test.ts", "test": "a hook defined in config: plain Git runs it", "issue": 3323, "how": "Git 2.53 ignores the config-defined hook in the plain Git control on master.", "platform": "linux" },

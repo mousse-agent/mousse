@@ -95,8 +95,8 @@ export interface ThreadDataChange {
   messages?: StoredThreadData['messages']
   agents?: StoredThreadData['agents']
   tasks?: StoredThreadData['tasks']
-  /** null removes the model context. */
-  llmContext?: StoredThreadData['llmContext'] | null
+  /** null removes the context state. */
+  contextState?: StoredThreadData['contextState'] | null
   /** null removes every subagent session. */
   mousseAgentSessions?: StoredThreadData['mousseAgentSessions'] | null
 }
@@ -406,7 +406,7 @@ export class ThreadDbStore {
     let data: StoredThreadData | undefined
     const get = (): StoredThreadData => (data ??= this.materialize(dir, entry))
     const lazy = {} as StoredThreadData
-    for (const key of ['messages', 'agents', 'tasks', 'llmContext', 'mousseAgentSessions'] as const) {
+    for (const key of ['messages', 'agents', 'tasks', 'contextState', 'mousseAgentSessions'] as const) {
       Object.defineProperty(lazy, key, { enumerable: true, configurable: true, get: () => get()[key] })
     }
     return lazy
@@ -630,14 +630,8 @@ export class ThreadDbStore {
     if (change.messages !== undefined) target.set(TRANSCRIPT, change.messages)
     if (change.agents !== undefined) targetState.set('agents', change.agents)
     if (change.tasks !== undefined) targetState.set('tasks', change.tasks)
-    if (change.llmContext !== undefined) {
-      replacedPrefixes.push('c:')
-      targetState.set('context', null)
-      if (change.llmContext !== null) {
-        const parts = decompose({ messages: [], agents: [], tasks: [], llmContext: change.llmContext })
-        for (const [coll, items] of parts.collections) if (coll.startsWith('c:')) target.set(coll, items)
-        targetState.set('context', parts.state.get('context'))
-      }
+    if (change.contextState !== undefined) {
+      targetState.set('contextState', change.contextState ?? null)
     }
     if (change.mousseAgentSessions !== undefined) {
       replacedPrefixes.push('s:')

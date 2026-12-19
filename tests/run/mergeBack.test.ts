@@ -66,23 +66,50 @@ describe('merge-back (SPEC §16.2)', () => {
     const turn = pi.turns.at(-1)!
     expect(turn.threadId).toBe(parent.id)
     // The parent keeps its own history and receives the fork's runs 1–2 before the new message.
-    expect(turn.nativeHistory).toContain('Design the API')
-    expect(turn.prompt.startsWith('<handoff strategy="fork_delta_summary" covered="1-2"')).toBe(true)
+    expect(turn.priorHistory).toContain('Design the API')
+    expect(turn.prompt.startsWith('<transfer label="merge-back (runs 1-2)">')).toBe(true)
     expect(turn.prompt).toContain('Try variant B')
     expect(turn.prompt).toContain('reply to Polish variant B')
     expect(turn.prompt.endsWith('What did the fork find?')).toBe(true)
 
-    expect(d.engine.transfers.get(second.transferId)).toMatchObject({ status: 'consumed', payload: { strategy: 'fork_delta_summary' } })
-    const handoff = d.engine.handoffs.listForThread(parent.id).at(-1)!
-    expect(handoff).toMatchObject({ strategy: 'fork_delta_summary', status: 'delivered', coveredFromOrdinal: 1, coveredToOrdinal: 2 })
+    expect(d.engine.transfers.get(second.transferId)).toMatchObject({ status: 'consumed' })
     expect(d.engine.pendingMergeBack(parent.id)).toBeNull()
     expect(() => d.orch.assertQueueOpen(parent.id)).not.toThrow()
 
-    // Delivered once: the delta stays in the parent's transcript, no second handoff is planned, and
-    // nothing new can be merged.
+    // Delivered once: no second transfer is injected on the next turn, and nothing new can be merged.
     await d.orch.send('Next step', false, { threadId: parent.id, clientRequestId: 'p-3' })
-    expect(JSON.stringify(pi.turns.at(-1)!.messages)).toContain('fork_delta_summary')
-    expect(d.engine.handoffs.listForThread(parent.id)).toHaveLength(1)
+    expect(pi.turns.at(-1)!.prompt).toBe('Next step')
     expect(reason(await d.engine.mergeBack({ forkThreadId, clientRequestId: 'm-3' }).catch((e) => e))).toBe('nothing_to_merge')
+  })
+
+  it('delivers all pending merge-backs from multiple forks oldest-first and does not consume them on autonomous wakes', async () => {
+    const { pi, d } = setup()
+    const parent = d.store.createThread('Parent')
+    d.orch.setThreadModelOverride(parent.id, PI)
+    await d.orch.send('Seed parent', false, { threadId: parent.id, clientRequestId: 'mp-1' })
+
+    const forkA = await d.engine.forkThread({ sourceThreadId: parent.id, clientRequestId: 'mf-a' })
+    const forkB = await d.engine.forkThread({ sourceThreadId: parent.id, clientRequestId: 'mf-b' })
+    await d.orch.send('Work from fork A', false, { threadId: forkA.threadId, clientRequestId: 'mfa-1' })
+    await d.orch.send('Work from fork B', false, { threadId: forkB.threadId, clientRequestId: 'mfb-1' })
+    const mergeA = await d.engine.mergeBack({ forkThreadId: forkA.threadId, clientRequestId: 'mm-a' })
+    const mergeB = await d.engine.mergeBack({ forkThreadId: forkB.threadId, clientRequestId: 'mm-b' })
+
+    // Autonomous join wake (`provider-continuation`) must not claim or consume pending merge-backs.
+    await d.orch.send('Autonomous wake', false, { threadId: parent.id, clientRequestId: 'mw-1', source: 'provider-continuation' })
+    expect(d.engine.transfers.get(mergeA.transferId)?.status).toBe('pending')
+    expect(d.engine.transfers.get(mergeB.transferId)?.status).toBe('pending')
+    expect(pi.turns.at(-1)!.prompt).not.toContain('Work from fork A')
+
+    // The next user submit turn claims and delivers both merge-backs oldest-first.
+    await d.orch.send('Combine both forks', false, { threadId: parent.id, clientRequestId: 'mp-2' })
+    const prompt = pi.turns.at(-1)!.prompt
+    const idxA = prompt.indexOf('Work from fork A')
+    const idxB = prompt.indexOf('Work from fork B')
+    expect(idxA).toBeGreaterThan(-1)
+    expect(idxB).toBeGreaterThan(idxA)
+    expect(prompt.endsWith('Combine both forks')).toBe(true)
+    expect(d.engine.transfers.get(mergeA.transferId)?.status).toBe('consumed')
+    expect(d.engine.transfers.get(mergeB.transferId)?.status).toBe('consumed')
   })
 })

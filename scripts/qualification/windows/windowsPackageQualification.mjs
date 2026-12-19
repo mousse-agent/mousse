@@ -17,7 +17,6 @@ import {
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
 import { homedir } from 'node:os'
 import { ensureConsoleCliExe } from '../../windows-console-exe.mjs'
 import { loadLocalMmsClient } from '../../load-local-mms-client.mjs'
@@ -887,18 +886,4 @@ function assertNotDefaultUserHome(workRoot) {
   }
 }
 
-export function parseRunnerArgs(args) {
-  const { values } = parseArgs({
-    args,
-    options: {
-      package: { type: 'string' },
-      'work-root': { type: 'string' },
-      help: { type: 'boolean', short: 'h' }
-    }
-  })
-  if (values.help) return { help: true }
-  if (!values.package || !values['work-root']) {
-    throw new Error('--package and --work-root are required')
-  }
-  return { packageDir: values.package, workRoot: values['work-root'] }
-}
+export { parseRunnerArgs } from './runner-args.mjs'

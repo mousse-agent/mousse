@@ -194,7 +194,6 @@ export const OPENCODE_CAPS: HarnessCaps = Object.freeze({
   fork: 'portable',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'isolated_only',
   contextUsage: 'none',
@@ -213,7 +212,6 @@ const OPENCODE_CAPABILITIES: ProviderCapabilities = Object.freeze({
   fork: OPENCODE_CAPS.fork,
   events: OPENCODE_CAPS.events,
   containment: OPENCODE_CAPS.containment,
-  historyInjection: OPENCODE_CAPS.historyInjection,
   mcp: OPENCODE_CAPS.mcp,
   childPolicy: OPENCODE_CAPS.childPolicy
 })
@@ -450,13 +448,13 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   const client: AcpTurnClient = {
     // A bot's turn runs on the bots' server; both share the entry's saved sessions, one per thread.
     chat: (input) => (input.botAuthority ? botSessions : sessions).chat(input),
-    commitConversation: (threadId, history) => {
-      sessions.commitConversation(threadId, history)
-      botSessions.commitConversation(threadId, history)
+    commitConversation: (threadId, headEntryId) => {
+      sessions.commitConversation(threadId, headEntryId)
+      botSessions.commitConversation(threadId, headEntryId)
     },
-    commitInterrupted: (threadId, history) => {
-      sessions.commitInterrupted(threadId, history)
-      botSessions.commitInterrupted(threadId, history)
+    commitInterrupted: (threadId, headEntryId) => {
+      sessions.commitInterrupted(threadId, headEntryId)
+      botSessions.commitInterrupted(threadId, headEntryId)
     },
     standaloneWorkspace,
     configured: () => runtime.configured(),

@@ -125,9 +125,9 @@ describe('question answers as visible user messages', () => {
       expect(visible.map((m) => m.content)).toEqual(['Q: Which scope?\nA: Backend only'])
       // ...broadcast to subscribers...
       expect(seen.map((s) => s.threadId)).toEqual([thread.id])
-      // ...but never injected into the model's native context mid-turn.
+      // ...and kept in the session transcript without triggering a model turn.
       const session = localOrch.getOrCreateSession(thread.id)
-      expect(session.nativeContext.messages).toHaveLength(0)
+      expect(session.messages).toHaveLength(1)
     } finally {
       rmSync(home, { recursive: true, force: true })
       delete process.env.MOUSSE_HOME

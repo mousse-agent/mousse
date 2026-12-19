@@ -34,6 +34,24 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('declines a hosted preview without interrupting private joins on the same pipe', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const preview = (locator: string) => groups.call('groups.join.preview', { locator })
+    const hosted = preview('L')
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.connect', 'groups.pass.supply'] } })
+    await tick()
+    child.receive({ re: 2, result: { kind: 'managed', expires: 42 } })
+    await expect(hosted).rejects.toMatchObject({ code: 'unsupported' })
+    const next = preview('P')
+    await tick()
+    const result = { kind: 'standalone', host: 'spaces.example', fingerprint: 'ab', expires: 42 }
+    child.receive({ re: 3, result })
+    await expect(next).resolves.toEqual(result)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
   it('a newer client may list operations MMS does not know, and a hosted-only profile may leave joins out', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)

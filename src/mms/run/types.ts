@@ -164,7 +164,34 @@ export interface ProviderRef {
   model?: string
   sessionId?: string
   nativeTurnId?: string
+  /** Immutable `ChatMessage.id` of the last model-delivered entry held by this session (`null` = empty/cleared). */
+  headEntryId?: string | null
+  /** Adapter-owned runtime compatibility key (credential/account, workspace/sandbox, runtime config). */
+  runtimeKey?: string
+  /** Provider-native fork/undo cut point (Claude message UUID, Pi leaf entry ID). */
+  nativeCutId?: string
+  /** Hash of the last dynamic preamble delivered to this session (suppresses unchanged Running now / Mousse tools). */
+  preambleHash?: string
 }
+
+/** Explicit provider checkpoint published atomically by `RunEngine` for a turn or compaction attempt. */
+export interface ProviderCheckpoint {
+  provider: string
+  instanceId: string
+  sessionId: string
+  model?: string
+  /** `null` means cleared/empty; `undefined` preserves the prior head (e.g. compaction of unchanged head). */
+  headEntryId?: string | null
+  runtimeKey?: string
+  nativeCutId?: string
+  preambleHash?: string
+}
+
+/** Truth returned when opening a provider session before prompt assembly. */
+export type SessionOpenResult =
+  | { state: 'resumed'; sessionId: string; headEntryId: string | null; runtimeKey: string; preambleHash?: string }
+  | { state: 'interrupted'; sessionId: string; headEntryId: string | null; runtimeKey: string; preambleHash?: string }
+  | { state: 'fresh'; reason: 'no_session' | 'runtime_changed' | 'session_missing' | 'cleared' | 'head_diverged' }
 
 export interface AttemptRecord {
   attemptId: string
@@ -739,34 +766,7 @@ export function isSendTurnPayload(payload: unknown): payload is SendTurnPayload 
   return typeof value.runId === 'string' && typeof value.threadId === 'string' && value.input !== undefined && value.input !== null
 }
 
-// Phase 6: context handoffs and thread transfers (docs/run-engine/SPEC.md §16).
-
-/**
- * How a turn learns what happened before it (SPEC §16.1): `native_resume` sends nothing (the
- * provider still holds its session); `delta` sends the runs since the target provider's last turn;
- * `full_summary` rebuilds the context; `fork_delta_summary` is what a fork did since its fork point
- * (merge-back, §16.2); `legacy_import` is reserved for threads imported without runs.
- */
-export type HandoffStrategy = 'native_resume' | 'delta' | 'full_summary' | 'fork_delta_summary' | 'legacy_import'
-
-export type HandoffStatus = 'pending' | 'delivered' | 'failed'
-
-export interface HandoffRecord {
-  handoffId: string
-  threadId: string
-  targetRunId: string
-  fromRef: ProviderRef | null
-  toRef: ProviderRef
-  strategy: HandoffStrategy
-  coveredFromOrdinal: number | null
-  coveredToOrdinal: number | null
-  budgetTokens: number
-  selectedItems: number
-  omittedItems: number
-  status: HandoffStatus
-  createdAt: string
-  deliveredAt: string | null
-}
+// Phase 6: thread transfers (docs/run-engine/SPEC.md §16.2).
 
 export type TransferType = 'fork' | 'merge_back'
 

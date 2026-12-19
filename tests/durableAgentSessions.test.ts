@@ -5,11 +5,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import { userMessage } from '../src/mms/orchestrator/nativeContext'
+import type { UserMessage } from '../src/shared/transcript'
 import type { ChatMessage, MousseAgentSessionSnapshot } from '../src/shared/types'
 
 const timestamp = '2026-01-01T00:00:00.000Z'
-const archived = userMessage('Archived setup')
+const userMessage = (content: string): UserMessage => ({ role: 'user', content, timestamp: Date.parse(timestamp) })
 const recent = userMessage('Ship it')
 const snapshot: MousseAgentSessionSnapshot = {
   version: 2,
@@ -22,13 +22,6 @@ const snapshot: MousseAgentSessionSnapshot = {
     { id: 'w', role: 'system', kind: 'warning', content: 'Budget warning', timestamp }
   ],
   history: [recent],
-  nativeContext: {
-    version: 2,
-    messages: [archived, recent],
-    fidelity: 'native',
-    activeStartIndex: 1,
-    revision: 3
-  },
   runState: 'failed',
   lastError: 'safety budget',
   warnings: ['Budget warning'],
@@ -65,12 +58,11 @@ describe('durable subagent sessions in SQLite', () => {
     rmSync(home, { recursive: true, force: true })
   })
 
-  it('reopens the presentation timeline, archive, active history, and checkpoint separately', () => {
+  it('reopens the presentation timeline and active history separately', () => {
     const loaded = store.loadThreadData(threadId)
     expect(loaded.messages).toEqual([parentMessage])
     expect(loaded.mousseAgentSessions).toEqual([snapshot])
     expect(loaded.mousseAgentSessions?.[0]?.history).toEqual([recent])
-    expect(loaded.mousseAgentSessions?.[0]?.nativeContext?.messages).toEqual([archived, recent])
   })
 
   it('leaves the thread transcript intact when durable sessions are cleared', async () => {

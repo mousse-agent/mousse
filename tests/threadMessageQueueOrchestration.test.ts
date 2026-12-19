@@ -104,10 +104,10 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const drained = (orch as unknown as { drainSteerForSession: (s: unknown, t: unknown) => { entries: Array<{ text: string; itemId?: string }> } | undefined }).drainSteerForSession(session, session.activeTurn)
     expect(drained?.entries).toEqual([expect.objectContaining({ text: 'please prefer tests', itemId: item.id })])
     // Drain alone is not an acknowledgement: a crash here must leave the steer
-    // recoverable. It is removed only after the native checkpoint is durable.
+    // recoverable. It is removed only after durable steer acceptance is persisted.
     expect(orch.listQueue(thread.id).find((i) => i.id === item.id)?.state).toBe('steering')
-    session.nativeContext.acceptedSteerItemIds = [item.id]
-    store.mutateThreadData(thread.id, () => ({ llmContext: session.nativeContext }))
+    session.messages.push({ id: 'steer-accepted', role: 'user', content: 'please prefer tests', timestamp: new Date().toISOString(), steered: true, steerItemId: item.id, steerAccepted: true })
+    store.mutateThreadData(thread.id, () => ({ messages: session.messages }))
     const internals = orch as unknown as { acknowledgeDrainedSteers: (s: unknown) => void }
     internals.acknowledgeDrainedSteers(session)
     expect(orch.listQueue(thread.id).find((i) => i.id === item.id)).toBeUndefined()
