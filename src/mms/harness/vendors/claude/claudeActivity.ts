@@ -450,6 +450,8 @@ export function claudeActivityComplete(
       const agentId = str(result?.agentId) ?? str(result?.taskId)
       const duration = num(result?.totalDurationMs)
       const agentType = str(result?.agentType)
+      // A background agent's transcript, written as it works: its page reads it there once its turn is over.
+      const outputFile = launched ? str(result?.outputFile) : undefined
       return {
         // A launch placeholder is not the agent's result: the row stays open for its notification.
         handedOff: !isError && (launched || detached),
@@ -457,6 +459,7 @@ export function claudeActivityComplete(
           kind: 'subagent',
           ...(launched || detached ? { background: true } : {}),
           ...(agentId ? { nativeId: agentId } : {}),
+          ...(outputFile ? { outputFile } : {}),
           ...(duration !== undefined ? { durationMs: duration } : {}),
           ...(agentType ? { agentType } : {}),
           ...status
