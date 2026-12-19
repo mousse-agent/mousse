@@ -16,7 +16,8 @@ import { keepImagesWithin } from '../../protocol/transcriptPaging'
 import { ThreadIndex, type IndexHit, type IndexSearchRequest, type IndexTarget } from './threadIndex'
 import { latestModelHeadEntryId } from '../../orchestrator/sliceRecentExchanges'
 import type { ChatMessage } from '../../../shared/types'
-import { collectBlobs, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { skeletonOf } from './jsonSkeleton'
 
 export const THREAD_DB_FILE = 'thread.db'
 export const THREAD_DB_FORMAT = 2
@@ -533,6 +534,40 @@ export class ThreadDbEngine {
     const visible = this.statement(connection, "SELECT 1 FROM items WHERE coll = 'm' AND hidden = 0 AND msg_id = ? LIMIT 1")
     const removed = [...gone].filter((id) => !visible.get(id))
     return { info: changes.info, reset: false, messages, removed }
+  }
+
+  /**
+   * Appends a consumed queued message's transcript rows (`m`), once. When a transcript row with `msgId` is already
+   * there (the save that wrote it committed before a crash), nothing is written: `items_msg` lets an id repeat, so the
+   * check is made here, in the same transaction as the insert.
+   */
+  appendConsumed(dir: string, request: { msgId: string; transcript: unknown[] }): { written: boolean; info: DbInfo } {
+    const connection = this.open(dir)
+    const { db } = connection
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const info = readInfo(db)
+      if (this.statement(connection, "SELECT 1 AS found FROM items WHERE coll = 'm' AND msg_id = ? LIMIT 1").get(request.msgId)) {
+        db.exec('ROLLBACK')
+        return { written: false, info }
+      }
+      const seq = info.seq + 1
+      const insert = this.statement(connection, 'INSERT INTO items(coll, ord, msg_id, role, kind, ts, hidden, changed_seq, payload, blob_paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      let ord = Number((this.statement(connection, "SELECT max(ord) AS o FROM items WHERE coll = 'm'").get() as { o: number | null }).o ?? 0)
+      for (const value of request.transcript) {
+        ord += ORD_STEP
+        const fields = rowFields('m', value)
+        const encoded = encodeRow(skeletonOf(value) ?? null)
+        for (const blob of encoded.blobs) writeBlob(dir, blob)
+        insert.run('m', ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, encoded.payload, encoded.paths ? JSON.stringify(encoded.paths) : null)
+      }
+      this.statement(connection, 'INSERT INTO info(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('seq', String(seq))
+      db.exec('COMMIT')
+      return { written: true, info: { ...info, seq } }
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   /** One transcript message, whole (images included), by id; its last occurrence when an id repeats. */

@@ -191,7 +191,7 @@ describe('threads answered as a bot', () => {
       const backend = new MmsRemoteBackend(mms)
       await expect(backend.execute('orchestrator.answerQuestions', { threadId: thread.id, requestId, answers: { permission: 'allow' } }, { node: 'phone' as NodeId }))
         .resolves.toEqual({ ok: true })
-      await vi.waitFor(() => expect(mms.threads.loadMessageQueue(thread.id)).toContainEqual(expect.objectContaining({
+      await vi.waitFor(() => expect(mms.runEngine.queue.list(thread.id)).toContainEqual(expect.objectContaining({
         source: 'lease-race', content: 'Continue where you left off.'
       })))
       await sendLocally(thread.id, 'Local question while the lease is held')
