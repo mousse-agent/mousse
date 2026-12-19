@@ -76,9 +76,6 @@ interface TurnKind {
   credential?: { binding?: McpTurnBinding; provider?: string }
 }
 
-/** A turn's browser binding that allows the read tools and opening a page, on a model without vision. */
-const BROWSER = { mode: 'structured', vision: false, execution: { threadId: THREAD }, policy: { allowedTools: ['browser_open', 'browser_observe', 'browser_screenshot', 'browser_tabs'] } } as unknown as AppToolTurn['browser']
-
 const CHAT_BOT_TOOLS: CompileInput['botTools'] = {
   workWaiting: false, escalate: true, consult: false, memory: true, scheduled: false, frontDesk: true, watcherStart: true, threads: 'all', profiler: true,
   themes: true, owner: true, images: false, applets: true, subagents: false, questions: true, cards: true, bots: true
@@ -92,7 +89,6 @@ const SUBAGENT_BOT_TOOLS: CompileInput['botTools'] = { escalate: false, consult:
 const KINDS: Record<string, () => TurnKind> = {
   'person, Ask': () => ({ turn: {}, permissionMode: 'ask' }),
   'person, Full access': () => ({ turn: {}, permissionMode: 'full' }),
-  'person, browser bound without vision': () => ({ turn: { browser: BROWSER }, permissionMode: 'ask' }),
   'build-mode turn': () => ({ turn: { mode: 'build', modeFacts: { readOnly: false, agent: false, build: true } }, permissionMode: 'edit' }),
   // A subagent of a person's turn: it holds what its parent holds.
   'delegated subagent': () => ({ turn: { subagent: true }, permissionMode: 'edit', thread: { subagent: true } }),
@@ -111,8 +107,7 @@ const KINDS: Record<string, () => TurnKind> = {
         grants: { skills: [], mcpTools: [{ id: 'srv__read', source: 'definition' as never }], builtinTools: ['task_create', 'task_list', 'question_ask', 'thread_fork', 'thread_read', 'browser_open', 'theme_set'].map((id) => ({ id, source: 'definition' as never })), denied: [] },
         mcpTools: [userMcpTool('read')],
         approve: async () => ({ status: 'denied', reason: 'definition approval asked' })
-      } as unknown as DefinitionAuthority,
-      browser: BROWSER
+      } as unknown as DefinitionAuthority
     },
     permissionMode: 'ask'
   }),
@@ -149,7 +144,7 @@ async function snapshotOf(kind: TurnKind, told: string[] = []) {
       parentThread: (id) => (id === 'thread-child' ? THREAD : undefined),
       listThreads: () => [],
       listProjects: () => [],
-      browserRuntime: () => ({ resolveTarget: () => ({ backend: 'managed-chromium' }), dispatch: async () => ({}) }) as never,
+      browser: () => ({ available: true }) as never,
       skills: () => ({}) as never,
       web: {} as never,
       quickActions: { projectOf: () => undefined } as never,

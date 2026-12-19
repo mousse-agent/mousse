@@ -30,15 +30,14 @@ import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
-import type { BrowserBounds } from '../../shared/browser/types'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
 import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
+import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
 import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD } from '../../shared/bots/personal/deviceAccess'
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
-import { BOTS_BROWSER_METHODS } from '../../shared/bots/personal/browser'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
@@ -82,7 +81,8 @@ import {
   bridgeProtocolEvent,
   broadcastThreadSnapshot,
   registryListOf,
-  threadListPayload
+  threadListPayload,
+  threadRowPayload
 } from '../mms/protocolEventBridge'
 import { SettingsStore } from '../../mms/settings/SettingsStore'
 import { listEditors, openInEditor, openRemoteInEditor } from '../editors'
@@ -94,12 +94,10 @@ import { askForEditorAccess } from '../remoteEditorAsk'
 import { refreshApplicationMenu } from '../applicationMenu'
 import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
-import { BrowserViewManager } from '../browser/BrowserViewManager'
-import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
-import { DomainRpcError, domainObject, type TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
+import { DomainRpcError, type TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
-import { clearedPartition } from '../../shared/browser/remoteTabs'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
+import { registerNativeBrowserIpc, type NativeBrowserHost } from '../browser/NativeBrowserHost'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechRelay'
 import { windowConnectionEventChannel } from './windowConnectionEvents'
@@ -118,11 +116,6 @@ import { kokoroOnnxFile, spawnVoiceEngine, voiceEnginePath } from '../readAloud/
 import type { KokoroFrontEnd } from '../readAloud/kokoroText'
 import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platform'
 import { WORKFLOW_RUN_METHODS } from '../../shared/workflowRunPlatform'
-import { BROWSER_GUI_METHODS } from '../../shared/browser/host'
-import { BROWSER_VIEW_CLOSE_METHOD, BROWSER_VIEW_METHODS } from '../../shared/browser/threadView'
-import { BROWSER_TAB_REQUEST_METHODS, type BrowserTabRequests } from '../../shared/browser/tabRequests'
-import { purgeBotBrowserPartition } from '../browser/botPartitions'
-import { BROWSER_SETUP_METHODS } from '../../shared/browser/setup'
 import {
   appearanceUsesAcrylic,
   normalizeAppearance,
@@ -138,8 +131,7 @@ import { fileFullScreenFor } from '../fileFullScreen'
 import { pickExecutable } from './pickExecutable'
 import { systemClipboard } from '../clipboard/systemClipboard'
 import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
-import { chooseBrowserViewFiles, readFileUpTo, type BrowserViewFilesDeps } from './browserViewFiles'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expandFolderPath, makeProjectFolder } from './projectFolders'
 import { openExternalSafely } from '../safeExternalUrl'
@@ -266,8 +258,8 @@ export interface GuiIpcServices {
    * settings:get/set always route to the daemon; this mirror is updated from protocol.
    */
   settings: SettingsStore
-  browserView: BrowserViewManager
-  attachedBrowserHost?: AttachedBrowserHost
+  /** The main window's native browser tabs (`browser:*`); absent in fixtures without one. */
+  nativeBrowser?: NativeBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
   systemAudio?: SystemAudioHost
@@ -349,13 +341,13 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BOTS_LOCAL_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
   ...BOTS_ELSEWHERE_METHODS,
+  ...REMOTE_THREAD_BROWSER_METHODS,
   ...BOT_MARK_METHODS,
   ...BOTS_WORK_METHODS,
   ...BOT_DEVICE_METHODS,
   BOT_OFFERS_SWITCH_METHOD,
   ...BOT_OFFER_METHODS,
   ...BOT_GRANT_METHODS,
-  ...BOTS_BROWSER_METHODS,
   ...AUTOMATIONS_METHODS,
   ...SECRET_METHODS,
   ...COMPUTER_USE_METHODS,
@@ -370,11 +362,6 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
-  ...BROWSER_TAB_REQUEST_METHODS,
-  ...BROWSER_GUI_METHODS,
-  ...BROWSER_VIEW_METHODS,
-  BROWSER_VIEW_CLOSE_METHOD,
-  ...BROWSER_SETUP_METHODS,
   ...WORKFLOW_RUN_METHODS,
   'workflows.list', 'workflows.get', 'workflows.getRevision', 'workflows.create',
   'workflows.saveDraft', 'workflows.publish', 'workflows.archive', 'workflows.unarchive',
@@ -634,7 +621,6 @@ export function registerGuiIpc(
     guiMms,
     presentation,
     settings,
-    browserView,
     repoRoot,
     warmStart
   } = services
@@ -668,34 +654,8 @@ export function registerGuiIpc(
   activeGuiMms = guiMms
   registerLinuxWindowResizeIpc(getMainWindow)
   registerAppletIpc(registerHandler, guiMms, () => [getMainWindow()])
+  if (services.nativeBrowser) registerNativeBrowserIpc(registerHandler, services.nativeBrowser)
   registerMemoryDiagnosticsIpc(registerHandler, guiMms, { acrylic: () => appearanceUsesAcrylic(normalizeAppearance(settings.get().appearance)) })
-
-  const browserHost = (event: Electron.IpcMainInvokeEvent): AttachedBrowserHost => {
-    if (event.senderFrame !== event.sender.mainFrame || !services.attachedBrowserHost) throw new Error('In-app browser automation is unavailable')
-    return services.attachedBrowserHost
-  }
-  registerHandler('browser:register-tab', async (event, raw: unknown) => {
-    const input = domainObject(raw, ['localTabId', 'webContentsId', 'threadId', 'openRequestId', 'agentOpened'])
-    return browserHost(event).registerTab(event.sender, input as unknown as Parameters<AttachedBrowserHost['registerTab']>[1])
-  })
-  registerHandler('browser:select-tab', async (event, raw: unknown) => {
-    const input = domainObject(raw, ['localTabId', 'threadId'])
-    return browserHost(event).selectTab(event.sender, input.localTabId as string, input.threadId as string)
-  })
-  registerHandler('browser:resume-agent', async (event, localTabId: unknown) => browserHost(event).resumeAgent(event.sender, localTabId as string))
-  registerHandler('browser:user-activity', async (event, raw: unknown) => {
-    const input = domainObject(raw, ['localTabId', 'kind', 'pin'])
-    browserHost(event).reportActivity(event.sender, input as unknown as Parameters<AttachedBrowserHost['reportActivity']>[1])
-  })
-  registerHandler('browser:tab-owner', async (event, raw: unknown) => {
-    const input = domainObject(raw, ['localTabId', 'threadId'])
-    browserHost(event).setTabOwner(event.sender, input.localTabId as string, input.threadId === null ? null : input.threadId as string)
-  })
-  registerHandler('browser:bot-tab', async (event, raw: unknown) => {
-    const input = domainObject(raw, ['localTabId', 'blank', 'kept'])
-    await browserHost(event).setBotTab(event.sender, input.localTabId as string, { ...(input.blank === undefined ? {} : { blank: input.blank as boolean }), ...(input.kept === undefined ? {} : { kept: input.kept as boolean }) })
-  })
-  registerHandler('browser:capture-tab', async (event, localTabId: unknown) => browserHost(event).captureTab(event.sender, localTabId as string))
 
   async function sendWithSpokenHint<T>(
     method: 'orchestrator.send' | 'queue.enqueue' | 'bots.chat.send',
@@ -1684,6 +1644,17 @@ export function registerGuiIpc(
       : undefined, senderId)
     // A thread that finishes while a focused window shows it was seen as it finished.
     if (event.type === 'activity' || event.type === 'activity.snapshot') reportSeenIfDone(win)
+    if (isMain && !replay && services.nativeBrowser) {
+      if (event.type === 'threads.row') {
+        const row = threadRowPayload(event.data)
+        if (row?.removed) services.nativeBrowser.threadRemoved(binding.profileId, row.removed)
+        else if (row?.thread?.archivedAt) services.nativeBrowser.threadArchived(binding.profileId, row.thread.id)
+      } else if (event.type === 'threads.updated') {
+        const data = event.data as { threads?: unknown } | null
+        const threads = Array.isArray(data) ? data : data?.threads
+        if (Array.isArray(threads)) services.nativeBrowser.threadList(binding.profileId, threads)
+      }
+    }
     if (event.type === 'threads.updated') notificationThreads.note(binding.profileId, event.data)
     if (event.type === 'threads.row') notificationThreads.noteRow(binding.profileId, event.data)
     if (event.type === 'projects.updated') notificationThreads.noteProjects(binding.profileId, event.data)
@@ -2533,8 +2504,6 @@ export function registerGuiIpc(
     }
     void resnapshotBase('base')
   })
-
-  browserView.init(getMainWindow, (state) => broadcast('browser:state', state))
 
   // ── Orchestrator / queue (protocol) ──────────────────────────────────────
 
@@ -4787,76 +4756,6 @@ export function registerGuiIpc(
     return { project: response.project }
   })
 
-  const boundBrowserProfile = (): string => {
-    const profileId = guiMms.getWindowBinding()?.profileId
-    if (!profileId) throw new Error('Bind this window to a profile before using browser storage')
-    return profileId
-  }
-
-  registerHandler('browser:navigate', (_e, url: string) => {
-    browserView.setProfile(boundBrowserProfile())
-    browserView.navigate(url)
-    return browserView.getState()
-  })
-  registerHandler('browser:goBack', () => {
-    browserView.setProfile(boundBrowserProfile())
-    browserView.goBack()
-    return browserView.getState()
-  })
-  registerHandler('browser:goForward', () => {
-    browserView.setProfile(boundBrowserProfile())
-    browserView.goForward()
-    return browserView.getState()
-  })
-  registerHandler('browser:reload', () => {
-    browserView.setProfile(boundBrowserProfile())
-    browserView.reload()
-    return browserView.getState()
-  })
-  registerHandler('browser:getState', () => {
-    browserView.setProfile(boundBrowserProfile())
-    return browserView.getState()
-  })
-  // A tab of a thread on another computer browses in that computer's session; the window names the computer (`node`).
-  const clearedSession = (node: unknown) => {
-    const partition = clearedPartition(boundBrowserProfile(), node)
-    if (!partition) throw new Error('Unknown computer for this browser tab')
-    return session.fromPartition(partition)
-  }
-  registerHandler('browser:clearCookies', async (_e, node?: unknown) => {
-    await clearedSession(node).clearStorageData({
-      storages: ['cookies']
-    })
-  })
-  registerHandler('browser:clearCache', async (_e, node?: unknown) => {
-    await clearedSession(node).clearCache()
-  })
-  // A deleted bot's in-app browser data: the service names the partitions (never the page), each checked to be a bot
-  // partition of this window's profile before anything is cleared; the folder goes at the next start.
-  registerHandler('browser:purgeDeletedBots', async () => {
-    const profileId = boundBrowserProfile()
-    const state = await guiMms.request<BrowserTabRequests>('browser.tabRequests', { profileId })
-    let purged = 0
-    for (const partition of state.botPurges ?? []) {
-      try {
-        await purgeBotBrowserPartition({ userDataPath: app.getPath('userData'), fromPartition: (name) => session.fromPartition(name) }, profileId, partition)
-        await guiMms.request('browser.botPurged', { profileId, partition })
-        purged++
-      } catch (error) {
-        console.warn('a deleted bot\'s browser data could not be erased', { error: error instanceof Error ? error.message : String(error) })
-      }
-    }
-    return purged
-  })
-  registerHandler('browser:setVisible', (_e, visible: boolean) => {
-    browserView.setProfile(boundBrowserProfile())
-    browserView.setVisible(visible)
-  })
-  registerHandler('browser:setBounds', (_e, bounds: BrowserBounds) => {
-    browserView.setProfile(boundBrowserProfile())
-    browserView.setBounds(bounds)
-  })
-
   // Daemon-owned settings/providers — chrome cache is updated from protocol only.
   registerHandler('settings:get', async () => {
     const res = await guiMms.request<{ settings: MousseSettings }>('settings.get')
@@ -5178,19 +5077,6 @@ export function registerGuiIpc(
   }, threadId, path))
   // That copy, for a message that was certainly not sent (refused, or stopped before it went): removed again.
   registerHandler('attachments:discard', async (_event, path: unknown) => discardKeptFile(path))
-  // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
-  // picks them, and the window's renderer gets a one-time token for them, never the paths.
-  const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {
-    const win = BrowserWindow.fromWebContents(event.sender)
-    return {
-      showOpenDialog: (options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)),
-      stat: (path) => stat(path),
-      readFile: readFileUpTo,
-      request: ((method: string, params: unknown) => guiMms.request(method as never, params as never)) as BrowserViewFilesDeps['request']
-    }
-  }
-  registerHandler('bots:chooseBrowserFiles', async (event, request: unknown) => chooseBrowserViewFiles(request, 'botId', browserFilesDeps(event)))
-  registerHandler('browser:chooseViewFiles', async (event, request: unknown) => chooseBrowserViewFiles(request, 'threadId', browserFilesDeps(event)))
   registerHandler('dialog:pickExecutable', async (event, request: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     return pickExecutable((options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)), request)

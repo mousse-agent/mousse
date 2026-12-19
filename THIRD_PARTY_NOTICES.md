@@ -185,24 +185,6 @@ Adapted from `misaki` 0.9.4 (Apache-2.0; hexgrad), `misaki/en.py` and `misaki/es
 
 Shipped unchanged from `misaki` 0.9.4: `misaki/data/us_gold.json` and `misaki/data/gb_gold.json`, as `resources/misaki/`, with the full Apache License 2.0 text in `resources/misaki/LICENSE`.
 
-## Playwright (the macOS editing commands of an agent's key presses)
-
-Copied unchanged from Playwright (Apache-2.0; Google Inc. and Microsoft Corporation), `packages/playwright-core/src/server/macEditingCommands.ts` (unchanged there since commit `0c6a0f40`, November 2022):
-
-- `src/browser-worker/action/macEditingCommands.ts`: the editing command each key combination stands for on macOS.
-
-Playwright's notice:
-
-```
-Playwright
-Copyright (c) Microsoft Corporation
-
-This software contains code derived from the Puppeteer project (https://github.com/puppeteer/puppeteer),
-available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/blob/master/LICENSE).
-```
-
-The full Apache License 2.0 text is at https://www.apache.org/licenses/LICENSE-2.0.
-
 ## ONNX Runtime and the ort crate (read aloud's voice engine)
 
 The packages carry `resources/voice-engine/mousse-voice` (`mousse-voice.exe` on Windows), built from `native/voice-engine` (Mousse's own code, in Rust). It links ONNX Runtime 1.31 from the prebuilt libraries the `ort` crate downloads while building, the Rust standard library and these crates, unmodified and pinned in `native/voice-engine/Cargo.lock`. The crates offered under MIT or Apache-2.0 are used under MIT. On Windows, the Visual C++ runtime DLLs (`msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`) from Visual Studio's redistributable folder sit beside the engine, under Microsoft's terms for redistributable code.

@@ -19,7 +19,6 @@ import {
   syncReviewChips
 } from '../lib/composerReviewChips'
 import type {
-  BrowserElementAttachment,
   FileSearchResponse,
   SkillChatMode
 } from '../../shared/types'
@@ -48,11 +47,9 @@ import { CommandRowContent, ComposerSuggestionList, MarkedText, markQuery, Menti
 import { ComposerFooter, STEER_BINDING, formatRecordingTime as formatDuration, isSteerKey, type ComposerRunProps } from './ComposerFooter'
 import { markSteerKey, steersOnEnter, type SendMode } from '../lib/steerKey'
 import { useThreadSendMode } from '../lib/sendMode'
-import { BrowserElementPill } from './BrowserElementPill'
 import { FileAttachment } from '../chat/components/agent-elements/input/file-attachment'
 import { viewKindForPath } from '../utils/fileEditor'
 import { ImageGalleryProvider } from '../chat/components/agent-elements/image-gallery'
-import { formatBrowserElementBlock } from '../utils/messageAttachments'
 import { compactBitmap } from '../lib/pastedBitmap'
 import { dataTransferFiles, isBitmapStandIn, nameDataTransferFiles, withClipboardOriginal } from '../utils/imageAttachments'
 import { fileAttachments } from '../lib/composerFilePaths'
@@ -251,8 +248,6 @@ export interface ChatComposerProps {
   onAttachedFilesChange: (files: AttachedFile[]) => void
   voiceMessages: VoiceMessage[]
   onVoiceMessagesChange: (voices: VoiceMessage[]) => void
-  browserElements?: BrowserElementAttachment[]
-  onRemoveBrowserElement?: (id: string) => void
   references?: ChatReference[]
   /** Without it the composer takes no references: a dragged chat or thread is not dropped here (see `dropThreadsAsLinks`). */
   onAddReference?: (reference: ChatReference) => void | Promise<void>
@@ -462,8 +457,6 @@ export function ChatComposer({
   onAttachedFilesChange,
   voiceMessages,
   onVoiceMessagesChange,
-  browserElements = [],
-  onRemoveBrowserElement = () => {},
   references = [],
   onAddReference,
   dropThreadsAsLinks = false,
@@ -841,7 +834,7 @@ export function ChatComposer({
   const [chipHover, setChipHover] = useState<ChipHit | null>(null)
   const chipPressRef = useRef<ChipHit | null>(null)
 
-  const hasAttachments = attachedFiles.length > 0 || voiceMessages.length > 0 || browserElements.length > 0 || references.length > 0
+  const hasAttachments = attachedFiles.length > 0 || voiceMessages.length > 0 || references.length > 0
   const rowHasImages = attachedFiles.some((attached) => attached.previewUrl !== undefined && !attachmentStatus?.get(attached.id)?.noPreview)
   const trimmedInput = removeInlineSkillToken(input, skillsPickerDisabled ? [] : enabledSkills).trim()
   const skillsPickerQuery = skillsPickerDisabled ? null : parseSkillsPickerQuery(input)
@@ -2071,11 +2064,6 @@ export function ChatComposer({
       removeReference(references[references.length - 1].id)
       return
     }
-    if (e.key === 'Backspace' && input.length === 0 && browserElements.length > 0) {
-      e.preventDefault()
-      onRemoveBrowserElement(browserElements[browserElements.length - 1].id)
-      return
-    }
     const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
     // Up in an empty box brings back the last prompt, caret at its end.
     if (e.key === 'ArrowUp' && plainKey && input.length === 0) {
@@ -2330,13 +2318,6 @@ export function ChatComposer({
             </ImageGalleryProvider>
             {references.map((reference) => (
               <ChatReferencePill key={reference.id} reference={reference} tile={rowHasImages} onRemove={() => removeReference(reference.id)} />
-            ))}
-            {browserElements.map((element) => (
-              <BrowserElementPill
-                key={element.id}
-                element={element}
-                onRemove={() => onRemoveBrowserElement(element.id)}
-              />
             ))}
             {voiceMessages.map(({ id, duration }) => (
               <div key={id} className="composer-attachment-pill composer-attachment-pill-voice">
@@ -2646,7 +2627,6 @@ export function buildComposerMessageContent(
   input: string,
   attachedFiles: AttachedFile[],
   voiceMessages: VoiceMessage[],
-  browserElements: BrowserElementAttachment[] = [],
   references: ChatReference[] = [],
   filePaths: ReadonlyMap<string, string> = new Map(),
   pastedTexts: ReadonlyArray<{ name: string; text: string }> = []
@@ -2667,10 +2647,6 @@ export function buildComposerMessageContent(
       .map((v) => `Voice message (${formatDuration(v.duration)})`)
       .join(', ')
     parts.push(`[${voiceList}]`)
-  }
-
-  if (browserElements.length) {
-    parts.push(browserElements.map((element) => formatBrowserElementBlock(element)).join('\n\n'))
   }
 
   if (references.length) parts.push(formatChatReferences(references))

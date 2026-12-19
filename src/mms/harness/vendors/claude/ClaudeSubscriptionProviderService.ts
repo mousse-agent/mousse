@@ -121,7 +121,8 @@ export const CLAUDE_SUBSCRIPTION_PROVIDER_ID = 'claude-subscription'
  * Code reconnects a server whose header changed and adds the tools it gains, but keeps offering the model the ones it
  * lost.
  * A bot's chat turn adds what its process was started with (`claudeBotLaunchKey`): a change of any of it, the model
- * and effort included, needs a new process. So does another account: a process holds the sign-in it started with.
+ * included, needs a new process; its effort switches in place, as a thread's does (a spoken turn runs lower). So does
+ * another account: a process holds the sign-in it started with.
  */
 const HARD_PARTS = ['instance', 'folder', 'instructions', 'Mousse server or its tools', 'read-only policy', 'bot launch', 'account', 'turn credentials']
 /** Where the account is in the key (`HARD_PARTS`). */
@@ -143,12 +144,15 @@ export const BOT_LIVE_IDLE_CLOSE_MS = 5 * 60_000
 /**
  * What a bot's warm chat process is started with, as one digest (`HARD_PARTS`' `bot launch`): the bot's own key (lane,
  * turn kind, compiled grant: `BotAuthority.warm`), the locked launch options (folder, environment, tools, the settings
- * file's content, its system text) and the model and effort. A turn reuses the process only while all of it is equal.
- * Functions (the grant gate, the spawn) are not part of it: they are read from the current turn on every call.
+ * file's content, its system text) and the model. A turn reuses the process only while all of it is equal. The effort
+ * is not part of it: the process switches it in place (`switchLiveFlags`), so a spoken turn's lower level and the
+ * typed turn after it keep the warm process. Functions (the grant gate, the spawn) are not part of it: they are read
+ * from the current turn on every call.
  */
 export function claudeBotLaunchKey(warm: string, launch: Partial<Options>, flags: LiveFlags): string {
   const plain = Object.fromEntries(Object.entries(launch).filter(([, value]) => typeof value !== 'function' && !(value instanceof AbortController)))
-  return createHash('sha256').update(JSON.stringify([warm, plain, flags])).digest('hex')
+  const { effort: _effort, ...started } = flags
+  return createHash('sha256').update(JSON.stringify([warm, plain, started])).digest('hex')
 }
 
 /** The MCP servers registered on a live process (`LiveSession.meta.mcp`), and the Mousse attachment among them. */
@@ -2109,21 +2113,27 @@ export class ClaudeSubscriptionProviderService {
   }
   /**
    * The sign-in a turn starts on. Every turn waits for a reading of its own, started after it was asked for (`since`,
-   * or its setup's `warm`) and under `TURN_SIGN_IN_FRESH_MS` old, never one taken for an earlier turn. A turn of the
-   * instance's own account takes the one its setup started, or the check its start ran (`status`), when nothing that
-   * names the account changed since: no other reading since, and the same account subject read now
-   * (`claudeAccountSubject`). Any other turn, a bot's included, reads again.
+   * or its setup's `warm`) and under `TURN_SIGN_IN_FRESH_MS` old, never one taken for an earlier turn. A turn on the
+   * instance's own account (a thread's, or a bot's on the owner's entry) takes the one its setup started, or the check
+   * its start ran (`status`), when nothing that names the account changed since: no other reading since, and the same
+   * account subject read now under the turn's own environment (`claudeAccountSubject`). Any other turn (a bot's on an
+   * entry of its own) reads again.
    */
   /** `seen.unanswered`: a check this turn depends on gave no answer, set before its retry starts (a Stop can end that). */
-  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, own: boolean, seen: { unanswered: boolean } = { unanswered: false }) {
+  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, seen: { unanswered: boolean } = { unanswered: false }) {
     const warmed = this.warmReadings.get(threadId)
     this.warmReadings.delete(threadId)
     /** A check that gave no answer is tried once more for the turn: one already taken since it began counts as its first. */
     let retried = false
-    if (own) {
+    if (owner) {
       if (warmed) {
-        await warmed.reading
+        // A Stop ends the wait; the shared reading goes on for whoever else waits on it.
         signal.throwIfAborted()
+        await new Promise<void>((settle, reject) => {
+          const stop = (): void => reject(signal.reason)
+          signal.addEventListener('abort', stop, { once: true })
+          void warmed.reading.then(() => settle(), reject).finally(() => signal.removeEventListener('abort', stop))
+        })
       }
       const reading = this.cliProbe
       if (
@@ -4062,7 +4072,7 @@ export class ClaudeSubscriptionProviderService {
       const seen = { unanswered: false }
       let signIn: Awaited<ReturnType<ClaudeSubscriptionProviderService['turnSignIn']>>
       try {
-        signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, !locked, seen)
+        signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, seen)
       } catch (error) {
         // Stopped during the retry of a check that gave no answer: nothing was sent either.
         if (seen.unanswered && controller.signal.aborted) keepUnsentBoundary()

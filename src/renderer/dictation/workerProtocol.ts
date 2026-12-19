@@ -1,6 +1,7 @@
 import type { CoherePromptStyle } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import type { ModelFileRequest, ModelFileResponse } from '../speechModels/workerSupport'
+import type { SpeechGateOutcome } from './speechGate'
 
 /**
  * Messages from the page to a local speech-to-text worker. `init` comes first and names the model
@@ -24,8 +25,8 @@ export type LocalSttWorkerRequest =
     }
   | ModelFileResponse
 
-/** Messages from a local speech-to-text worker to the page. */
+/** Messages from a local speech-to-text worker to the page. A transcription's `result` says what the speech gate decided. */
 export type LocalSttWorkerEvent =
   | ModelFileRequest
-  | { type: 'result'; id: number; text: string }
+  | { type: 'result'; id: number; text: string; gate?: SpeechGateOutcome }
   | { type: 'error'; id: number; message: string }

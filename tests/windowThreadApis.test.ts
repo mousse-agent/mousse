@@ -16,9 +16,9 @@
  * with why, so a new one has to be classified on purpose.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import ts from 'typescript'
@@ -60,7 +60,6 @@ vi.mock('electron', () => ({
   Notification: class { static isSupported() { return false } },
   // Files main writes for a drag go to a folder of the test's own.
   app: { getPath: () => electron.temp, getVersion: () => '0.0.0', on() {} },
-  // A file picked for a page of the thread's browser (`browser.chooseViewFiles`).
   dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [__filename] }) },
   shell: {},
   clipboard: {},
@@ -72,6 +71,7 @@ vi.mock('electron', () => ({
 
 import { EventEmitter } from 'node:events'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { NativeBrowserHost } from '../src/main/browser/NativeBrowserHost'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
@@ -99,6 +99,15 @@ const LOCAL_ONLY: Readonly<Record<string, string>> = {
 
 /** APIs that name a thread and never call the service: the window or main does the work on its own. */
 const WINDOW_LOCAL: Readonly<Record<string, string>> = {
+  // Remote bot viewers use bots.remote.browserView and bots.remote.browserControl.
+  'nativeBrowser.state': 'Reads the tabs in this Electron process.',
+  'nativeBrowser.open': 'Rejects a remote thread before looking up a local session.',
+  'nativeBrowser.select': 'Selects a tab in this window.',
+  'nativeBrowser.close': 'Closes a local WebContentsView.',
+  'nativeBrowser.navigate': 'Navigates a local tab.',
+  'nativeBrowser.history': 'Uses the history of a local tab.',
+  'nativeBrowser.control': 'Only a tab in this window can be taken over here.',
+  'nativeBrowser.place': 'Mounts a local view in this window.',
   'threads.attachmentPath': 'A file picked in this window is a file of this computer; the window reads its path (a pasted one is staged by main).',
   'fileDrag.start': 'Drags a file of this computer out of the window.',
   'fileDrag.startComposerFile': 'Drags a file of this computer, attached in the composer, out of the window.',
@@ -116,9 +125,6 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
   'applets.get': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'applets.mount': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'applets.export': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
-  'inAppBrowser.registerTab': 'Goes through the window’s attached browser host, on the window’s own connection (tests/browserIpcHandlers.test.ts).',
-  'inAppBrowser.selectTab': 'Goes through the window’s attached browser host, on the window’s own connection (tests/browserIpcHandlers.test.ts).',
-  'inAppBrowser.setTabOwner': 'Goes through the window’s attached browser host, on the window’s own connection (tests/browserIpcHandlers.test.ts).',
   'extensions.setConnection': 'Registered via registerExtensionIpc; extensions stay on this computer (src/shared/bridge/routed.ts, tests/extensions/panelRuntimeSecurity.test.ts).'
 }
 
@@ -134,10 +140,10 @@ const ATTACHED = '/tmp/mousse-attachments/thread-1/1a2b3c4d-notes.txt'
 
 /** Arguments for APIs the types alone do not give enough to reach the service with. */
 const ARGS: Readonly<Record<string, (thread: string) => unknown[]>> = {
+  'nativeBrowser.control': (thread) => [thread, 'tab-1', 'take', 1],
   'threads.applySettings': (thread) => [thread, { permissionMode: 'default' }, 1],
   // An automation of another computer is named the way its threads are.
   'scheduled.update': (thread) => [qualifyId(NODE, 'job-1'), { threadId: thread }],
-  'browser.chooseViewFiles': (thread) => [{ threadId: thread, viewId: 'view-1', holdId: 'hold_1', multiple: false }],
   // A file in the thread's attachment folder there: main takes no other path for it.
   'threads.attachedFile': (thread) => [thread, ATTACHED],
   // Only a video streams.
@@ -242,7 +248,6 @@ const forwarded = (): void => { const call = forwarding.getStore(); if (call) ca
 let advertised: Record<string, number> = routedVersions()
 /** The calls that reached the thread's computer, and what it answers them with. */
 const peerCalls: Array<{ node: string; method: string; params: unknown }> = []
-const PEER_REPLIES: Readonly<Record<string, unknown>> = { 'browser.view.files': { token: 'files_0123', count: 1 } }
 const router = new ThreadRouter({
   // Terminal output the router reads goes to this computer's windows as events.
   services: { events: { emit() {} } } as never,
@@ -257,7 +262,7 @@ const router = new ThreadRouter({
     call: async (node: string, method: string, params: unknown) => {
       forwarded()
       peerCalls.push({ node, method, params })
-      return PEER_REPLIES[method] ?? {}
+      return {}
     },
     openStream: async () => { forwarded(); throw new Error('This test opens no streams.') },
     // Asking which rows that computer takes is not reaching it with the call: only a call counts as routed.
@@ -320,7 +325,14 @@ let apis: ThreadApi[]
 
 beforeAll(async () => {
   electron.temp = mkdtempSync(join(tmpdir(), 'mousse-window-apis-'))
-  registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
+  const mainWindow = Object.assign(new EventEmitter(), { webContents: sender, isDestroyed: () => false })
+  const nativeBrowser = new NativeBrowserHost({
+    window: () => mainWindow as unknown as import('electron').BrowserWindow,
+    profileOf: () => windowBinding?.profileId ?? null,
+    thread: async () => { throw new Error('Unexpected local thread lookup') },
+    createTabs: () => { throw new Error('Unexpected local tab creation') }
+  })
+  registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: inert(), nativeBrowser, repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
   await import('../src/preload/index')
   api = electron.expose.mock.calls.find(([name]) => name === 'mousse')![1]
   apis = threadApis()
@@ -378,6 +390,9 @@ describe('window APIs that name a thread', () => {
       const { outcome, calls: made, error } = await outcomeOf(entry)
       const listed = Object.entries(lists).filter(([, list]) => Object.hasOwn(list, entry.path)).map(([name]) => name)
       const seen = `${outcome}${made.length ? `: ${made.join(', ')}` : ''}${error ? ` [failed: ${error}]` : ''}`
+      if (entry.path.startsWith('nativeBrowser.') && !error?.includes('A thread of another computer has no browser here')) {
+        problems.push(`${entry.path} did not explicitly refuse the remote thread (${seen}).`)
+      }
       if (listed.length > 1) problems.push(`${entry.path} is listed in ${listed.join(' and ')}; keep one.`)
       if (outcome === 'failed') {
         problems.push(`${entry.path} failed before the router could route it (${seen}). Give it arguments that reach the router in ARGS in ${THIS_FILE}, or fix the call.`)
@@ -417,32 +432,6 @@ describe('window APIs that name a thread', () => {
         if (!known.has(path)) problems.push(`${path} in ${name} is not a window API that takes a thread any more. Remove it from ${THIS_FILE}.`)
     expect(problems).toEqual([])
   }, 60_000)
-})
-
-describe('files for a page in the browser of a thread on another computer', () => {
-  const ask = () => (api.browser as { chooseViewFiles(request: unknown): Promise<unknown> }).chooseViewFiles({ threadId: REMOTE, viewId: 'view-1', holdId: 'hold_1', multiple: false })
-
-  it('go there as names and bytes, and its token reaches the window', async () => {
-    peerCalls.length = 0
-    // The dialog picks this file (the electron stub above).
-    expect(await ask()).toEqual({ token: 'files_0123', count: 1 })
-    expect(peerCalls).toEqual([{
-      node: NODE,
-      method: 'browser.view.files',
-      params: { threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', files: [{ name: basename(__filename), data: readFileSync(__filename).toString('base64') }] }
-    }])
-  })
-
-  it('to a computer whose Mousse takes none, say to update it there, and nothing goes', async () => {
-    peerCalls.length = 0
-    advertised = { 'browser.view.get': 1 }
-    try {
-      expect(await ask()).toEqual({ refused: 'Update Mousse on Studio PC to give its pages files.' })
-      expect(peerCalls).toEqual([])
-    } finally {
-      advertised = routedVersions()
-    }
-  })
 })
 
 describe('a refusal that names the computer', () => {

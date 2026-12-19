@@ -10,7 +10,7 @@ export interface SecretBinding {
   headers?: Record<string, string>
   /**
    * A password for signing in at `origin` in the bot's own browser: typed only into a password field of a page there
-   * (`browser_act` fill with `secret`), never sent in a request (no `header`).
+   * (`browser_act` type with `secret`), never sent in a request (no `header`).
    */
   signIn?: true
 }

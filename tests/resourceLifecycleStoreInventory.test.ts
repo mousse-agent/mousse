@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
-import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
+import { FileArtifactStore } from '../src/mms/execution/ArtifactStore'
+import { canonicalJson, sha256Hex } from '../src/shared/agents/hashes'
 import { readThreadRecord, readThreadRecordSync } from '../src/mms/data/threadRecords'
 import { getExternalResourceClaims } from '../src/mms/lifecycle/LifecycleClaims'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
@@ -95,10 +96,13 @@ describe('source-derived lifecycle resource inventory', () => {
     await expect(getExternalResourceClaims(store, new Set(['another-task']))).rejects.toThrow(/Shared ownership cannot be proven/)
   })
 
-  it('includes actual browser artifact payload and worker-container associations without scanning cache data', async () => {
+  it('includes a browser artifact index record\'s payload and worker-container associations without scanning cache data', async () => {
     const { home, inventory } = fixture()
-    const service = new BrowserArtifactService({ profileId: '11111111-1111-4111-8111-111111111111', profileRoot: home, workerArtifactRoot: join(home, 'browser', 'worker-artifacts') })
-    const artifact = await service.put({ profileId: '11111111-1111-4111-8111-111111111111', threadId: 'task', sessionId: 'session' }, { bytes: Buffer.from('image'), mediaType: 'image/png', displayName: 'image.png' }, 1024)
+    // A record an older version's browser left in its artifact index: the artifact, owned by the task's session.
+    const profileId = '11111111-1111-4111-8111-111111111111'
+    const artifact = await new FileArtifactStore({ profileId, profileRoot: home }).put({ profileId, bytes: Buffer.from('image'), mediaType: 'image/png', displayName: 'image.png' })
+    const body = { version: 1, scope: { profileId, threadId: 'task', sessionId: 'session' }, ref: artifact }
+    json(join(home, 'browser', 'artifact-index', `${artifact.id}.json`), { ...body, integrity: sha256Hex(canonicalJson(body)) })
     json(join(home, 'browser', 'cache', 'unrelated.json'), { malformed: true })
     const result = (await inventory())
     expect(result.blockers).toEqual([])
@@ -106,7 +110,6 @@ describe('source-derived lifecycle resource inventory', () => {
     expect(result.resources.some((item) => item.identity === join(home, 'artifacts', artifact.id))).toBe(true)
     expect(result.resources.some((item) => item.identity === join(home, 'browser', 'worker-artifacts', '11111111-1111-4111-8111-111111111111', 'session'))).toBe(true)
     expect(result.sources.some((item) => item.path.includes('cache'))).toBe(false)
-    await service.dispose()
   })
 
   it('covers invocation ownership, run containers, request links and explicitly pinned snapshots', async () => {

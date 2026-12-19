@@ -1,5 +1,4 @@
 import { AGENT_DEFINITION_SCHEMA_VERSION } from '../shared/agents/types'
-import { BROWSER_CONTRACT_VERSION } from '../shared/browser/types'
 import { EXECUTION_CONTRACT_VERSION } from '../shared/execution/types'
 import { ENVELOPE_VERSION, NET_PROTO_MAJOR, NET_PROTO_MINOR } from '../shared/net/limits'
 import { INSTALLATION_SCHEMA_VERSION, PROFILE_CONTRACT_VERSION } from '../shared/profiles/types'
@@ -39,6 +38,5 @@ export const CONTRACT_VERSIONS = {
   workflowFormat: WORKFLOW_FORMAT_SCHEMA_VERSION,
   agentDefinition: AGENT_DEFINITION_SCHEMA_VERSION,
   resourceLifecycle: RESOURCE_LIFECYCLE_VERSION,
-  execution: EXECUTION_CONTRACT_VERSION,
-  browserWorker: BROWSER_CONTRACT_VERSION
+  execution: EXECUTION_CONTRACT_VERSION
 } as const

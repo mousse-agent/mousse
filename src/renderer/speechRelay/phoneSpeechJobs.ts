@@ -76,6 +76,11 @@ export interface PhoneSpeechDeps {
     }
   ): Promise<void>
   synthesizeProvider(request: ProviderSpeechRequest): Promise<ProviderSpeechResult>
+  /**
+   * Starts loading a downloaded local model in the background and returns at once; the engine keeps it
+   * loaded while idle for its usual few minutes. A failure is left for the next real request to report.
+   */
+  warmLocal(kind: PhoneSpeechKind, modelId: string, voice: string | undefined): void
   /** Reaches the computer chosen under "Run on"; without it every job runs in this window. */
   route?: PhoneSpeechRoute
 }
@@ -438,6 +443,22 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   }
 }
 
+/**
+ * Loads the chosen local model now, so the phone's first turn of voice mode does not wait for it.
+ * Answers as soon as loading has started. A provider model has nothing to load; nothing is downloaded.
+ */
+async function warm(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<unknown> {
+  if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
+  const selection = selectionOf(kind, deps)
+  if (!selection) return refuse('no_model', `No ${kind === 'dictation' ? 'dictation model' : 'read aloud voice'} is chosen on this computer yet.`)
+  if (selection.source !== 'local') return { ok: true }
+  const missing = await localModelReady(kind, selection, deps)
+  if (missing) return missing
+  const voice = kind === 'readAloud' ? deps.voiceFor(deps.preferences(), selection as ReadAloudSelection) : undefined
+  deps.warmLocal(kind, selection.modelId, voice)
+  return { ok: true }
+}
+
 const REFUSAL_CODES: ReadonlySet<string> = new Set<PhoneSpeechErrorCode>(['no_host', 'no_model', 'unavailable', 'invalid', 'busy', 'failed'])
 
 /**
@@ -511,6 +532,9 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
         })
         return { ok: true, text: text.trim() }
       }
+      case 'warm':
+        answer = await call(PHONE_SPEECH_METHODS.warm, { kind })
+        break
       case 'speak': {
         // Each piece of audio goes on to the phone in order; a phone that stopped listening stops the reading there.
         let sending: Promise<void> = Promise.resolve()
@@ -570,6 +594,8 @@ export async function runPhoneSpeechJob(job: SpeechJobInput, deps: PhoneSpeechDe
         return await transcribe(job, deps, io)
       case 'speak':
         return await speak(job, deps, io)
+      case 'warm':
+        return await warm(job.kind, deps)
     }
     return refuse('invalid', 'Unknown speech request.')
   } catch (error) {

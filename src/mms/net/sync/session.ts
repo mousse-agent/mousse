@@ -84,7 +84,7 @@ export interface SessionRpcPort {
     peer: SyncSession['peer'],
     signal: AbortSignal,
     progress: (data: unknown) => void | Promise<void>,
-    session?: { carrier?: string }
+    session?: { carrier?: string; connection?: AbortSignal }
   ): Promise<unknown>
   result(id: RpcId, peer: SyncSession['peer']): Promise<unknown>
   cancel(id: RpcId, peer: SyncSession['peer']): Promise<void>
@@ -318,6 +318,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   private pending = new Map<string, Pending>()
   private uploads = new Map<BlobId, Upload>()
   private downloads = new Map<BlobId, Download>()
+  private readonly lifetime = new AbortController()
   private rpcControllers = new Map<RpcId, AbortController>()
   private spaceProofJobs = new Map<number, { space: SpaceId; controller: AbortController }>()
   private readonly archiveFences = new Map<SpaceId, Set<StreamId>>()
@@ -2290,7 +2291,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         this.peer,
         controller.signal,
         (data) => this.send({ t: 'rpc.progress', id: h.id, data }),
-        { carrier: this.options.carrier }
+        { carrier: this.options.carrier, connection: this.lifetime.signal }
       )
       await this.sendRpcResult(resultMessage(h.id, result), controller.signal)
     } catch (error) {
@@ -2609,6 +2610,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
             ? cause
             : new NetError('internal')
     this.currentState = 'closing'
+    this.lifetime.abort()
     this.handshakeTimer.cancel()
     this.pingTimer?.cancel()
     this.expiryTimer?.cancel()

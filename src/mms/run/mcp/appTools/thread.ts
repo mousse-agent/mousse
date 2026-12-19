@@ -51,7 +51,7 @@ import {
 import { refused, remoteRefusal as remoteRefused } from './refusal'
 import { OWNER_REPLY_SCHEMA } from './requestAnswer'
 import { isBotHere, ownerBotsFrom, reachableBotsOf, taggedBotPlace, type TaggedBot } from './taggedBots'
-import { rootedInWebhook, runEngineTreeFacts } from '../../../platform/browserTreeGrants'
+import { rootedInWebhook, runEngineTreeFacts } from '../../webhookProvenance'
 
 const THREAD_READ_DEFAULT_LIMIT = 200
 

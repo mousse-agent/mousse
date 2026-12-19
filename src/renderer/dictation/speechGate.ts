@@ -150,6 +150,12 @@ async function defaultModel(): Promise<Uint8Array> {
 }
 
 /**
+ * What the speech gate decided for a clip: `speech`, `none` (the model was not run), or `off` (no
+ * gate for this model, or the detector could not run, so the whole clip went to the model).
+ */
+export type SpeechGateOutcome = 'speech' | 'none' | 'off'
+
+/**
  * Runs the speech gate before the model: a clip with no speech returns '' without reaching the
  * model (which would invent text for room noise), and Whisper gets the clip cut to the speech plus
  * half a second on each side. A gate that throws is ignored and the whole clip is transcribed.
@@ -161,12 +167,15 @@ export async function gatedTranscribe(
   samples: Float32Array,
   vocabulary: readonly DictationVocabularyTerm[],
   options: Parameters<SttEngine['transcribe']>[2]
-): Promise<string> {
+): Promise<{ text: string; gate: SpeechGateOutcome }> {
   let audio = samples
+  let outcome: SpeechGateOutcome = 'off'
   if (gate) {
     try {
       const result = await gate.analyze(samples, model.sampleRate)
-      if (!result.hasSpeech) return ''
+      if (!result.hasSpeech) return { text: '', gate: 'none' }
+      // A detector that could not run fails open without a range.
+      if (result.range) outcome = 'speech'
       if (model.runtime === 'whisper' && result.range) {
         audio = trimSamplesToSpeech(samples, model.sampleRate, result.range, SPEECH_MARGIN_SECONDS)
       }
@@ -174,5 +183,5 @@ export async function gatedTranscribe(
       console.warn('Speech detection failed; transcribing the whole clip', error)
     }
   }
-  return engine.transcribe(audio, vocabulary, options)
+  return { text: await engine.transcribe(audio, vocabulary, options), gate: outcome }
 }
