@@ -455,6 +455,20 @@ function steerImageBlocks(images: readonly ChatImageAttachment[]): Array<{ type:
  */
 export const PROMPT_SILENCE_MS = 15 * 60_000
 
+/**
+ * How long a prompt may stay quiet while the agent waits on a command of its own that is still running
+ * (`quirks.backgroundWork`). Antigravity holds `session/prompt` open, with no update at all, until a command it sent
+ * to the background ends (only an `IsDaemon` one lets the prompt end first), so a build or capture that runs past
+ * `PROMPT_SILENCE_MS` is not a hung agent. It still has to be finite: a command that never exits holds the turn.
+ */
+export const COMMAND_SILENCE_MS = 60 * 60_000
+
+/** A command line short enough to name in a message. */
+function shortCommand(command: string): string {
+  const line = command.replace(/\s+/g, ' ').trim()
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line
+}
+
 /** A prompt that is a slash command: the agent expands it only when it opens the first block. */
 const SLASH_COMMAND = /^\/([A-Za-z][\w:-]*)(\s|$)/
 
@@ -715,6 +729,8 @@ export interface AcpSessionsOptions {
   loadIdleMs?: number
   /** Test seam: how long a prompt may get no sign of life before the turn fails (`PROMPT_SILENCE_MS`); 0 turns it off. */
   promptSilenceMs?: number
+  /** Test seam: how long a prompt may stay quiet while the agent waits on its own running command (`COMMAND_SILENCE_MS`). */
+  commandSilenceMs?: number
   /** Test seam: settle wait after `usage_update` in a reactive continuation (`CONTINUATION_SETTLE_MS`). */
   continuationSettleMs?: number
   /** Test seam: fallback quiet window in a reactive continuation (`CONTINUATION_QUIET_MS`). */
@@ -1914,12 +1930,52 @@ export class AcpSessions {
       for (const entry of [...carried.splice(0), ...unconfirmed, ...pendingSteers.splice(0)]) if (entry.token) input.returnSteer?.(entry.text, entry.token)
     }
     const silenceMs = this.options.promptSilenceMs ?? PROMPT_SILENCE_MS
+    const commandSilenceMs = Math.max(silenceMs, this.options.commandSilenceMs ?? COMMAND_SILENCE_MS)
     let silenceTimer: ReturnType<typeof setTimeout> | undefined
     let silenceFailure: Error | undefined
+    // When the agent last showed a sign of life: the silence is counted from it.
+    let heardAt = Date.now()
+    /**
+     * A command of this prompt the agent still waits on: an Antigravity `run_command` that has not ended (a daemon does
+     * not hold the prompt, so it does not count). Its command line, or its title when none came.
+     */
+    const runningCommand = (): string | undefined => {
+      if (quirks.backgroundWork !== true) return undefined
+      for (const tracked of openTools.values()) {
+        if (tracked.name !== 'run_command' || tracked.isDaemon || isDaemonCommand(tracked.rawInput)) continue
+        return tracked.command ?? (commandLine(tracked.rawInput) || tracked.description || tracked.title)
+      }
+      return undefined
+    }
+    /** The agent was quiet for its whole window: the turn fails and its process ends, unless it is waiting on a person. */
+    const silenceExpired = () => {
+      silenceTimer = undefined
+      // A question may have been asked since the timer started: look again before giving up.
+      if ((current.openRequests ?? 0) > 0 || questions.listPendingForThread(input.threadId).length > 0) return watchSilence()
+      const command = runningCommand()
+      // A command it waits on gets the longer window, from the same last sign of life.
+      const left = command ? heardAt + commandSilenceMs - Date.now() : 0
+      if (left > 0) {
+        silenceTimer = setTimeout(silenceExpired, left)
+        silenceTimer.unref?.()
+        return
+      }
+      silenceFailure = harnessAppError({
+        code: 'timeout',
+        message: command
+          ? `${label} was still waiting on its command \`${shortCommand(command)}\` after ${describeDuration(commandSilenceMs)} with no update, so it was stopped. The command may not exit on its own (for example, a server or browser it started kept running): ask ${label} to make sure it ends, then send the message again.`
+          : `${label} did not answer: it sent no reply and no update for ${describeDuration(silenceMs)}, so it was stopped. Send the message again.`,
+        instanceId,
+        // The agent had the prompt the whole time and may have acted on it without saying so.
+        promptTaken: true
+      })
+      closeAcpConnection(current)
+    }
     /** Restarts the silence timer on a sign of life; it does not run while the agent waits on a request of its own. */
     const watchSilence = () => {
       clearTimeout(silenceTimer)
       silenceTimer = undefined
+      heardAt = Date.now()
       if (!prompting || !(silenceMs > 0) || (current.openRequests ?? 0) > 0) return
       // Mousse's own tools (`question_ask`, approvals) ask the user through the thread's
       // questions, not through the ACP connection, and may wait up to an hour: the agent is not
@@ -1929,18 +1985,7 @@ export class AcpSessions {
         silenceTimer.unref?.()
         return
       }
-      silenceTimer = setTimeout(() => {
-        // A question may have been asked since the timer started: look again before giving up.
-        if ((current.openRequests ?? 0) > 0 || questions.listPendingForThread(input.threadId).length > 0) return watchSilence()
-        silenceFailure = harnessAppError({
-          code: 'timeout',
-          message: `${label} did not answer: it sent no reply and no update for ${describeDuration(silenceMs)}, so it was stopped. Send the message again.`,
-          instanceId,
-          // The agent had the prompt the whole time and may have acted on it without saying so.
-          promptTaken: true
-        })
-        closeAcpConnection(current)
-      }, silenceMs)
+      silenceTimer = setTimeout(silenceExpired, silenceMs)
       silenceTimer.unref?.()
     }
     const onUpdate = (update: unknown, sessionId?: string) => {
