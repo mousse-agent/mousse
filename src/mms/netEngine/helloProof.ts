@@ -1,4 +1,5 @@
 import type { ComputerIdentity } from '../identity/computer'
+import { accountLabel } from './account'
 import type { HelloProofPort } from './computerProof'
 import { EngineComputers } from './computers'
 import type { EnginePeerRow, EnginePeerStore } from './store'
@@ -19,6 +20,8 @@ export function helloProofPort(options: {
    * fenced in the same write as the new pin; `retired` then ends its work and takes its grant.
    */
   holder?: { mayRetire(holder: NodeId): boolean; retired(holder: EnginePeerRow): void }
+  /** Called when a proven hello updates a peer row's displayed name. */
+  changed?(): void
   now?(): number
 }): HelloProofPort {
   const computers = new EngineComputers(options.peers)
@@ -49,7 +52,18 @@ export function helloProofPort(options: {
       )
       if (outcome === 'taken') return 'computer_taken'
       if (outcome === 'changed' || outcome === 'not_serving') return 'computer_changed'
-      if (options.peers.get(pairing)?.proofRefused) options.peers.update(pairing, { proofRefused: null })
+      const row = options.peers.get(pairing)
+      if (row) {
+        // User-set nicknames live in deviceNicknames and always win over row.name.
+        const cleaned = name ? accountLabel(name) : ''
+        const changes: { proofRefused?: null; name?: string } = {}
+        if (row.proofRefused) changes.proofRefused = null
+        if (cleaned && row.source === 'account' && row.name !== cleaned) changes.name = cleaned
+        if (changes.proofRefused !== undefined || changes.name !== undefined) {
+          options.peers.update(pairing, changes)
+          if (changes.name !== undefined) options.changed?.()
+        }
+      }
       return undefined
     },
     refused: (pairing, reason, computer) => {
