@@ -1442,6 +1442,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setFileOpened((count) => count + 1)
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
+  // A web link in the chat opens in the bot's own browser, whichever browser the panel showed.
+  const openBrowser = useCallback(() => showSide('browser'), [showSide])
   const composerArea = useRef<HTMLDivElement>(null)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
@@ -1684,7 +1686,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, at: message.at, files: messageFiles(shownRow(message, answering), remote, bot.id) }))), [messages, remote, bot.id, answering])
   const sameFiles = useMemo((): BotSameFiles => ({ first: firstFiles, show: (id, key) => { void showFile(bot.id, id, key) } }), [firstFiles, bot.id])
 
-  return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
+  return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} openBrowser={openBrowser} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
     <div className="bot-chat-pane">
     {/* The bot's colour tints the quotes of its messages. */}
@@ -1762,9 +1764,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             : day
           if (exchange && !exchangeOpen) return lead && <Fragment key={key}>{lead}{null}</Fragment>
           const sending = index >= rows.length
-          // A reply shows what it answers unless that is the message right above it.
+          // The owner's reply always shows what it answers, so its quote stays from sending to sent. The bot's reply
+          // shows it unless that is the message right above it.
           const above = shown[index - 1]
-          const quote = Boolean(message.replyTo) && (sending || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
+          const quote = Boolean(message.replyTo) && (sending || message.author === 'owner' || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
           return <Fragment key={key}>
             {lead}
             {message.author === 'owner'
@@ -1854,13 +1857,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             disableSkillsPicker
             slashCommands={false}
             placeholder={`Message ${bot.name}`}
-            stoppable={working && !bot.chat?.fromBot}
+            stoppable={working}
             extraActions={<>
               {remote && <BotChatGrantButton botId={bot.id} botName={bot.name} grant={chatGrant.grant} onGrant={setGrant} field={composerField} />}
               <BotEmojiButton field={composerField} value={draft} onChange={pasted.change} />
             </>}
             onSend={() => { if (pasted.beforeSend()) void submitBotChat(bot.id) }}
-            onStop={() => void store().stop(bot.id)}
+            onStop={() => void store().stop(bot.id, bot.chat?.activationId)}
             lastPrompt={lastPrompt}
             voiceChat={voiceChat}
             onVoiceChatStateChange={setVoiceState}

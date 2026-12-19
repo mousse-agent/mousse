@@ -8,6 +8,7 @@ import { findUnstartedThread, isThreadStarted } from '../../shared/threadTitle'
 import { isTurnActivePhase, type NewThreadChoice, type Project, type Thread } from '../../shared/types'
 import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from '../stores/appStore'
+import type { ThreadListTab } from '../stores/sidebarTabFollow'
 import { useChatsStore } from '../stores/chatsStore'
 import { orderedThreadIds, threadAfterArchive } from './threadOrder'
 import { afterNextPaint, newChatHeld, newChatReleased, startingThreadIds } from './pendingThreadRows'
@@ -99,14 +100,19 @@ export function saveThreadModel(threadId: string, override: NonNullable<Thread['
   return saved
 }
 
-/** Opens a thread in the main workspace after the navigation guards agree. */
-export async function selectThread(threadId: string): Promise<void> {
+/**
+ * Opens a thread in the main workspace after the navigation guards agree. `reveal` shows that thread list in the sidebar
+ * for now, in the same update as the switch out of Chats, so the saved list view (`lastThreadListView`) stays as it is.
+ */
+export async function selectThread(threadId: string, options?: { reveal?: ThreadListTab }): Promise<void> {
   if (!await confirmNavigation()) return
-  const store = useAppStore.getState()
-  store.setSidebarMode('projects')
   // A page opened from the rail covers the workspace; the thread has to be visible.
-  store.setScheduledOpen(false)
-  store.setUsageOpen(false)
+  useAppStore.setState({
+    sidebarMode: 'projects',
+    scheduledOpen: false,
+    usageOpen: false,
+    ...(options?.reveal ? { threadsSidebarView: options.reveal } : {})
+  })
   await openAndSelect(threadId)
 }
 

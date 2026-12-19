@@ -453,10 +453,11 @@ describe('the chat of a bot of another computer', () => {
     expect(actions.find((item) => item.getAttribute('aria-label')?.startsWith('Ask'))?.disabled).toBe(false)
   })
 
-  it('sends words and files to it by its qualified id, and none of this computer\'s threads', async () => {
+  it('sends words, files and the quoted message to it by its qualified id, and none of this computer\'s threads', async () => {
     await open(remote())
     // A thread of this computer held for it some other way than its composer: never sent there.
     await act(async () => {
+      useBotsStore.getState().setReplyingTo('n_laptop:b_inbox', { id: 'm1', author: 'bot', text: 'Three new invoices.' })
       useBotsStore.getState().setAttachments('n_laptop:b_inbox', [{ id: 'f1', file: new File(['x'], 'notes.txt', { type: 'text/plain' }) }])
       useBotsStore.getState().addReference('n_laptop:b_inbox', { id: 'r1', kind: 'thread', threadId: 't_local', title: 'Local thread' } as never)
     })
@@ -467,9 +468,13 @@ describe('the chat of a bot of another computer', () => {
     expect(sent.slice(0, 2)).toEqual(['send', 'n_laptop:b_inbox'])
     expect(sent[2]).toBe('Clear the old drafts')
     expect(sent[4]).toEqual([{ name: 'notes.txt', path: '/home/me/Desktop/notes.txt' }])
+    expect(sent[5]).toBe('m1')
     // The sent message names the file by its place there; it is no path to read here, and not a picture to fetch.
     const shown = useBotsStore.getState().chats['n_laptop:b_inbox']!.messages.at(-1)!
     expect(shown.attachments).toEqual([{ name: 'notes.txt', path: '', remote: 'attachments/2026-11-08/notes.txt' }])
+    // Sent right under the message it answers, it still shows its quote.
+    expect(shown.replyTo?.id).toBe('m1')
+    expect(transcript().querySelector(`article[data-message-id="${shown.id}"] .bot-reply-quote`)).not.toBeNull()
     expect(fake.calls.some(([name]) => name === 'remoteFile')).toBe(false)
   })
 
@@ -1075,6 +1080,39 @@ describe('what it keeps on its own computer, done from here', () => {
     await act(async () => fake.emit.message('n_laptop:b_inbox', sent(3, 'c'.repeat(64))))
     await settle()
     expect(asked()).toEqual(['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)])
+  })
+
+  it('keeps the copy of the newest read of a picture when an older, slower read answers after it', async () => {
+    const sent = (seq: number, hash: string) => message(seq, { text: 'The chart.', attachments: [{ name: 'chart.png', path: 'images/chart.png' }], pictures: { 'images/chart.png': { width: 800, height: 600, hash } } })
+    let answerFirst: () => void = () => {}
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path, hash) => {
+      const copy = { path: `/home/me/.mousse/bots/remote-files/${hash?.slice(0, 1)}-${path.split('/').pop()}`, name: 'chart.png', size: 4 }
+      if (hash === 'a'.repeat(64)) await new Promise<void>((resolve) => { answerFirst = resolve })
+      return copy
+    })
+    await open(remote(), [sent(1, 'a'.repeat(64))])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', sent(2, 'b'.repeat(64))))
+    await settle()
+    await act(async () => answerFirst())
+    await settle()
+    const { knownRemoteCopy } = await import('../../src/renderer/stores/remoteBotFiles')
+    expect(knownRemoteCopy('n_laptop:b_inbox', 'images/chart.png')).toBe('/home/me/.mousse/bots/remote-files/b-chart.png')
+  })
+
+  it('shows no older copy for a newer picture whose own read failed, though the older read answered first', async () => {
+    const sent = (seq: number, hash: string) => message(seq, { text: 'The chart.', attachments: [{ name: 'chart.png', path: 'images/chart.png' }], pictures: { 'images/chart.png': { width: 800, height: 600, hash } } })
+    const answers = new Map<string, { resolve: () => void; reject: (error: unknown) => void }>()
+    vi.mocked(fake.client.remoteFile).mockImplementation((_botId, path, hash) => new Promise((resolve, reject) => {
+      answers.set(hash!, { resolve: () => resolve({ path: `/home/me/.mousse/bots/remote-files/${hash!.slice(0, 1)}-${path.split('/').pop()}`, name: 'chart.png', size: 4 }), reject })
+    }))
+    await open(remote(), [sent(1, 'a'.repeat(64))])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', sent(2, 'b'.repeat(64))))
+    await settle()
+    await act(async () => answers.get('a'.repeat(64))!.resolve())
+    await act(async () => answers.get('b'.repeat(64))!.reject({ code: 'stream_unknown', message: 'This file is no longer on the computer.' }))
+    await settle()
+    const { knownRemoteCopy } = await import('../../src/renderer/stores/remoteBotFiles')
+    expect(knownRemoteCopy('n_laptop:b_inbox', 'images/chart.png')).toBeUndefined()
   })
 
   it('reads no file here for a full path or a file link its reply names, and offers none to open', async () => {
@@ -1719,7 +1757,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64, undefined]])
   })
 
-  it('keeps each picture’s box as it first drew when the same message is described later, and reads it no again', async () => {
+  it('keeps each picture’s box as it first drew when the same message is described later, reading it once by the bytes named', async () => {
     const address = 'https://example.com/ferry.jpg'
     const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
     const ferryText = `The ferry:\n\n![Ferry](${address})`
@@ -1737,7 +1775,11 @@ describe('a picture a bot of another computer names in its words by its full pat
     await settle()
     // The same boxes, the same size: nothing moves.
     expect(frame()).toEqual(before)
-    expect([vi.mocked(fake.client.remoteFile).mock.calls.length, vi.mocked(fake.client.remoteWebPicture).mock.calls.length]).toEqual(reads)
+    // The file is read once more, by the bytes now named (a copy read before may be older than them); the picture from
+    // the web is not read again.
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.length).toBe(reads[0] + 1)
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.at(-1)?.slice(1, 3)).toEqual(['mocks/panel.png', 'c'.repeat(64)])
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls.length).toBe(reads[1])
     // The picture it kept still opens from its menu.
     await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
     await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
@@ -1749,6 +1791,67 @@ describe('a picture a bot of another computer names in its words by its full pat
     await settle()
     expect(vi.mocked(fake.client.remoteFile).mock.calls.at(-1)?.slice(1, 3)).toEqual(['mocks/panel.png', 'e'.repeat(64)])
     expect(vi.mocked(fake.client.remoteFile).mock.calls.length).toBe(opened + 1)
+  })
+
+  it('opens a picture from its menu while it is read again by newly named bytes, showing the picture it had', async () => {
+    const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+    const panel = () => host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
+    await open(maker(), [message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'c'.repeat(64) } } })])
+    await settle()
+    // The newer bytes take a while to come.
+    vi.mocked(fake.client.remoteFile).mockImplementation(() => new Promise(() => {}))
+    await act(async () => fake.emit.message(BOT, message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'e'.repeat(64) } } })))
+    await settle()
+    expect(panel().querySelector('img')).not.toBeNull()
+    await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+    await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
+    expect(document.querySelector('.image-preview-overlay')?.getAttribute('aria-label')).toContain('System instructions')
+  })
+
+  it('opens a picture from a menu left open while it was read again as it shows when Open is chosen', async () => {
+    const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+    const panel = () => host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
+    let made = 0
+    URL.createObjectURL = vi.fn(() => `blob:picture-${++made}`)
+    // The drawings come at once; the picture itself, for the preview, never does, so the preview shows the drawing.
+    vi.mocked(fake.client.remoteFile).mockImplementation((_botId, path, hash, width) => width
+      ? Promise.resolve({ path: `/home/me/.mousse/bots/remote-files/thumb-${hash?.slice(0, 1)}-${path.split('/').pop()}`, name: 'panel.png', size: 4 })
+      : new Promise(() => {}))
+    await open(maker(), [message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'c'.repeat(64) } } })])
+    await settle()
+    await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+    // Described with other bytes while the menu is open: the picture shown changes.
+    const before = panel().querySelector('img')!.getAttribute('src')
+    await act(async () => fake.emit.message(BOT, message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'e'.repeat(64) } } })))
+    await settle()
+    const now = panel().querySelector('img')!.getAttribute('src')
+    expect(now).not.toBe(before)
+    await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
+    expect(document.querySelector('.image-preview-overlay img')?.getAttribute('src')).toBe(now)
+  })
+
+  it("keeps the copy the newest message's file shows when the preview opens an older message's picture at the same place", async () => {
+    const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+    const newest = 'b'.repeat(64)
+    let answerNewest: () => void = () => {}
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path, hash, width) => {
+      const copy = { path: `/home/me/.mousse/bots/remote-files/${width ? 'thumb-' : ''}${hash?.slice(0, 1)}-${path.split('/').pop()}`, name: 'panel.png', size: 4 }
+      if (!width && hash === newest) await new Promise<void>((resolve) => { answerNewest = resolve })
+      return copy
+    })
+    await open(maker(), [message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'a'.repeat(64) } } })])
+    await settle()
+    // A newer message sends the file written again at the same place; its copy is still coming.
+    await act(async () => fake.emit.message(BOT, message(2, { text: 'Updated.', attachments: [{ name: 'panel.png', path: 'mocks/panel.png' }], pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: newest } } })))
+    await settle()
+    // The older message's picture opened meanwhile reads its own bytes.
+    await click(host.querySelector<HTMLElement>('button[aria-label="Open picture: System instructions"]'))
+    await settle()
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.some(([, ref, hash, width]) => ref === 'mocks/panel.png' && hash === 'a'.repeat(64) && width === undefined)).toBe(true)
+    await act(async () => answerNewest())
+    await settle()
+    const { knownRemoteCopy } = await import('../../src/renderer/stores/remoteBotFiles')
+    expect(knownRemoteCopy(BOT, 'mocks/panel.png')).toBe('/home/me/.mousse/bots/remote-files/b-panel.png')
   })
 
   it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {

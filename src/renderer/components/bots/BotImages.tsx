@@ -5,7 +5,7 @@ import { useImageGallery } from '../../chat/components/agent-elements/image-gall
 import { ImageLightbox, type LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
 import { routeLink } from '../../utils/chatLinks'
 import { botImageSource, fileNameOf, isImageAttachment } from './imageSources'
-import { fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
+import { askFileImageVersion, fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
 import { useBotFiles } from './botFilesHost'
 import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureId, remoteBotPictureRef, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
 import { PictureRetry } from './PictureRetry'
@@ -59,18 +59,21 @@ export const botWebPictureId = (messageId: string, src: string): string => `web:
 
 /**
  * An image file's picture, kept for the window and read again when the file changed (the Files pane shows it too).
- * `near`: it is in or close to the chat's view (`useNearViewport`); one that is not is read once it is.
+ * `near`: it is in or close to the chat's view (`useNearViewport`); one that is not is read once it is. `version`: the
+ * content hash the message showing it gives (`PictureInfo.hash`); a new one reads the file again (`loadFileImage`). It
+ * counts from the moment the picture is shown, so the first read of the file (whoever asks for it) reads for it.
  */
-export function useFileImage(path: string | undefined, near = true): FileImage | undefined {
+export function useFileImage(path: string | undefined, near = true, version?: string): FileImage | undefined {
   const [image, setImage] = useState(() => (path ? fileImages.get(path) : undefined))
   useEffect(() => {
     if (!path) return
     const update = () => setImage(fileImages.get(path))
     listeners.add(update)
     update()
-    if (near) void loadFileImage(path)
+    if (near) void loadFileImage(path, version)
+    else if (version) askFileImageVersion(path, version)
     return () => { listeners.delete(update) }
-  }, [path, near])
+  }, [path, near, version])
   return image
 }
 
@@ -128,11 +131,14 @@ function Thumb({ id, url, name, failed, className, broken: whenBroken, style, bo
   </>
 }
 
-/** An image file's thumbnail, read once it is near the chat's view. */
-function FileThumb({ path, name, className, info }: { path: string; name: string; className?: string; info?: PictureInfo }) {
+/**
+ * An image file's thumbnail, read once it is near the chat's view. `copy`: the copy here of a file of a bot of another
+ * computer, which is read again by its message's bytes where it is copied (`remoteBotFiles.ts`), not here.
+ */
+function FileThumb({ path, name, className, info, copy = false }: { path: string; name: string; className?: string; info?: PictureInfo; copy?: boolean }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
-  const image = useFileImage(path || undefined, near)
+  const image = useFileImage(path || undefined, near, copy ? undefined : info?.hash)
   const shape = useHeldShape(path, info)
   return <Thumb id={path} url={image?.url} name={name} failed={image?.failed} className={className} style={className === 'is-inline' ? inlineBox(shape, info) : undefined} boxRef={setBox} />
 }
@@ -202,7 +208,7 @@ export function BotImageFiles({ files, pictures }: { files: BotFiles; pictures?:
       ? <Thumb key={`${index}:${file.name}`} id={file.previewUrl} url={file.previewUrl} name={file.name} />
       : !file.path && file.remote
       ? <RemoteCopyThumb key={`${index}:${file.name}`} remote={file.remote} name={file.name} />
-      : <FileThumb key={`${index}:${file.path || file.name}`} path={file.path} name={file.name} info={asPictureInfo(pictures?.[file.remote ?? file.path])} />))}
+      : <FileThumb key={`${index}:${file.path || file.name}`} path={file.path} name={file.name} info={asPictureInfo(pictures?.[file.remote ?? file.path])} copy={!!file.remote} />))}
   </div>
 }
 
