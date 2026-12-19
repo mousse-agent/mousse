@@ -85,18 +85,19 @@ const threads = [
 ]
 const activity: ThreadActivitySnapshot = { fix: 'completed', build: 'processing', watch: 'waiting', reviewer: 'processing', ask: 'awaiting_input' }
 
-async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean; activity?: ThreadActivitySnapshot } = {}) {
+async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean; activity?: ThreadActivitySnapshot; threads?: Thread[]; workingOpen?: boolean } = {}) {
+  const shown = options.threads ?? threads
   useAppStore.setState({
     projects: [project],
-    threads,
+    threads: shown,
     threadActivity: options.activity ?? activity,
     // The list's own order, top first, as if dragged so.
-    threadFeedOrder: threads.map((entry) => entry.id),
+    threadFeedOrder: shown.map((entry) => entry.id),
     activeThreadId: null,
     threadsSidebarView: options.view ?? 'threads',
     sidebarMode: 'projects',
     threadFeedGroupByStatus: options.byStatus ?? false,
-    threadFeedWorkingOpen: false
+    threadFeedWorkingOpen: options.workingOpen ?? false
   })
   act(() => root.render(createElement(ThreadsSidebar)))
   // Until the bridge says who a waiting thread waits on, it counts as at work (useSupervisedWaits).
@@ -137,5 +138,23 @@ describe('Group by status', () => {
     } finally {
       rowsHeight.mockRestore()
     }
+  })
+})
+
+describe('Pinned threads in the Threads list', () => {
+  const listed = () => [...host.querySelectorAll<HTMLElement>('.threads-sidebar-feed-list [data-thread-id]')].map((row) => row.dataset.threadId)
+  const inWorking = () => [...(working()?.querySelectorAll<HTMLElement>('[data-thread-id]') ?? [])].map((row) => row.dataset.threadId)
+
+  it.each([false, true])('lead the list once, at work or not, with Group by status %s', async (byStatus) => {
+    // Build works and Watch waits on background work: both pinned, but last in the dragged order.
+    const pinned = new Set(['build', 'watch'])
+    const order = [...threads.filter((entry) => !pinned.has(entry.id)), ...threads.filter((entry) => pinned.has(entry.id))]
+    await show({ byStatus, workingOpen: true, threads: order.map((entry) => (pinned.has(entry.id) ? { ...entry, pinnedAt: at } : entry)) })
+
+    expect(listed().slice(0, 2)).toEqual(['build', 'watch'])
+    expect(listed().filter((id) => pinned.has(id!))).toHaveLength(2)
+    expect(inWorking().filter((id) => pinned.has(id!))).toEqual([])
+    // Unpinned work still folds into Working while Group by status is on.
+    expect(inWorking().includes('review')).toBe(byStatus)
   })
 })
