@@ -410,6 +410,37 @@
   gap: 6px;
 }
 
+/* Settings CSS loads lazily with SettingsPage, so keep these action buttons styled in chat from first load. */
+.side-thread-takeaway-actions .settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--settings-control-h, 28px);
+  padding: 0 12px;
+  border: 1px solid var(--ui-line-strong, var(--border));
+  border-radius: var(--ui-control-radius, 8px);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.side-thread-takeaway-actions .settings-btn:hover:not(:disabled) {
+  background: var(--ui-hover);
+}
+
+.side-thread-takeaway-actions .settings-btn:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.side-thread-takeaway-actions .settings-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .side-thread-takeaway-error {
   flex-basis: 100%;
   margin: 0;
