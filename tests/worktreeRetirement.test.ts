@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, expect, test, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, renameSync, cpSync, readFileSync, readdirSync, lstatSync, readlinkSync, symlinkSync, unlinkSync, chmodSync, openSync, closeSync, writeSync, ftruncateSync, constants as fsConstants } from 'node:fs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -45,6 +45,7 @@ function initializeRepo(repo: string, kind: 'one file' | 'two files' | 'two file
 const oneFileRepo = committedGitTemplate((repo) => initializeRepo(repo, 'one file'))
 const twoFileRepo = committedGitTemplate((repo) => initializeRepo(repo, 'two files'))
 const crlfRepo = committedGitTemplate((repo) => initializeRepo(repo, 'two files and CRLF'))
+afterAll(() => { for (const template of [oneFileRepo, twoFileRepo, crlfRepo]) template.remove() })
 async function fixture(sparse = false, crlf = false) {
   const root = mkdtempSync(join(tmpdir(), 'mousse-retire-')); roots.push(root)
   const repo = join(root, 'repo'); (crlf ? crlfRepo : twoFileRepo)(repo)
