@@ -2665,7 +2665,8 @@ export class NetEngineService implements EngineDirectoryPort {
           holder: {
             mayRetire: (holder) => !sessions.online(holder) && !sessions.serving(holder),
             retired: (holder) => pairing.retiredOlder(holder)
-          }
+          },
+          changed: () => this.changed()
         })
       : undefined
     const sessions: EngineSessions = new EngineSessions({

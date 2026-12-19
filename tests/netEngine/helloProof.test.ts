@@ -585,11 +585,27 @@ describe('account computer name from hello proof', () => {
   it('replaces the generic platform name on an account row when the peer proves its hostname', async () => {
     const caller = computer({ own: CALLER_ENDPOINT, other: OWNER_ENDPOINT })
     const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT, automatic: true })
+    let notified = 0
+    const proof = helloProofPort({ identity: owner.identity, peers: owner.peers, endpoint: () => OWNER_ENDPOINT, changed: () => { notified++ } })
     owner.peers.update(owner.row, { name: 'Linux x64' })
-    const { link } = connect(caller, owner)
+    const { link } = connect(caller, owner, { ownerProof: proof })
     const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
-    await client.hello('agibook')
+    await client.hello('  agibook\n')
     expect(owner.peers.get(owner.row)?.name).toBe('agibook')
+    expect(notified).toBe(1)
+  })
+
+  it('caps sanitized hello names to 64 bytes and ignores empty names', () => {
+    const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT, automatic: true })
+    let notified = 0
+    const proof = helloProofPort({ identity: owner.identity, peers: owner.peers, endpoint: () => OWNER_ENDPOINT, changed: () => { notified++ } })
+    owner.peers.update(owner.row, { name: 'Linux x64' })
+    expect(proof.proven(owner.row, 'cmp_aaaaaaaaaaaaaaaaaaaaaaaaaa', '  \n\t ')).toBeUndefined()
+    expect(owner.peers.get(owner.row)?.name).toBe('Linux x64')
+    expect(notified).toBe(0)
+    expect(proof.proven(owner.row, 'cmp_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'h'.repeat(80))).toBeUndefined()
+    expect(owner.peers.get(owner.row)?.name).toBe('h'.repeat(64))
+    expect(notified).toBe(1)
   })
 
   it('keeps an existing row name when a non-account pairing proves its hello', async () => {

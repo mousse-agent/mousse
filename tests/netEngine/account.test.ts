@@ -88,6 +88,9 @@ describe('account computer labels', () => {
     const members = [
       { identity: 'c1', kind: 'computer', platform: 'Linux x64', endpoint: 'ec1', label: '  agibook\n' },
       { identity: 'c2', kind: 'computer', platform: 'macOS arm64', endpoint: 'ec2' },
+      { identity: 'c3', kind: 'computer', platform: 'Linux x64', endpoint: 'ec3', label: '\n\t  \u0007' },
+      { identity: 'c4', kind: 'computer', platform: 'Linux x64', endpoint: 'ec4', label: 'a'.repeat(80) },
+      { kind: 'computer', platform: 'Linux x64', endpoint: 'ec5', label: 'missing-id' },
       client('p1', 'ios')
     ]
     const h = helper({ 'account.status': ACTIVE, 'account.devices': () => ({ members }) })
@@ -99,6 +102,9 @@ describe('account computer labels', () => {
     })
     account.attach(h.stub)
     await settle()
-    expect(seen).toEqual([[{ identity: 'c1', label: 'agibook' }]])
+    expect(seen).toEqual([[
+      { identity: 'c1', label: 'agibook' },
+      { identity: 'c4', label: 'a'.repeat(64) }
+    ]])
   })
 })
