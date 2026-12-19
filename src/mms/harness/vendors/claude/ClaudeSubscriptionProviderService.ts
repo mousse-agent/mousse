@@ -33,6 +33,7 @@ import { AppError } from '../../../../shared/errors'
 import { PROVIDER_TURN_CAP, harnessAppError } from '../../../../shared/harness/types'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
 import type { ProviderBackgroundTask } from '../../../../shared/backgroundWork'
+import type { ProviderCheckpoint } from '../../../run/types'
 import { CLAUDE_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { catalogModelsOnRoute, MODEL_CATALOG_FORMAT, type ModelCatalog, type ModelCatalogEntry, type ModelCatalogRoute } from '../../../../shared/modelCatalog'
 import { bundledModelCatalog, catalogForThisMousse } from '../../../models/modelCatalog'
@@ -196,7 +197,7 @@ type SavedSession = {
   sessionId: string
   cwd: string
   model?: string
-  historyKey?: string
+  headEntryId?: string | null
   usageBaseline?: ClaudeUsageBaseline
   /** Provider instance that owns the session; absent on sessions saved before instances existed. */
   instanceId?: string
@@ -257,7 +258,18 @@ export type ClaudeSubscriptionChatInput = {
   prompt: string
   /** Prefixed to the prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
+  /** Immutable head entry ID before this turn (`latestModelHeadEntryId`), or `null`. */
+  headEntryId?: string | null
+  /** Bounded prior turns; injected as a preamble only when starting a fresh session. */
   history?: string
+  /** Latest durable attempt checkpoint for `(threadId, instanceId)` from `RunEngine.latestCheckpoint`. */
+  priorCheckpoint?: {
+    sessionId?: string
+    headEntryId?: string
+    runtimeKey?: string
+    nativeCutId?: string
+    runStatus: 'completed' | 'interrupted' | 'uncertain'
+  }
   /** The prompt carries history handed over from elsewhere (`TurnInput.historyHandedOver`): a fork's branch is not resumed beside it. */
   historyHandedOver?: boolean
   /** Planning this turn's handoffs failed (`TurnInput.handoffUnplanned`): a fork's branch is not trusted. */
@@ -1055,7 +1067,7 @@ function ordinaryExit(error: unknown): boolean {
   const exit = (error as { exit?: { killed?: unknown; signal?: unknown; code?: unknown } } | undefined)?.exit
   return exit === undefined || (exit.killed !== true && !exit.signal && typeof exit.code === 'number')
 }
-const historyKey = (history: string) => createHash('sha256').update(history).digest('hex')
+const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex')
 /**
  * Whether a saved session may be resumed by a turn on `instanceId`. Sessions saved before
  * instances existed belong to the default `claude` instance.
@@ -1065,29 +1077,30 @@ function sessionBoundTo(saved: SavedSession, instanceId: string): boolean {
 }
 
 function sessionCredentialIdentity(identity: string | undefined, subject: string | undefined, credentialKey: string | undefined): string | null {
-  return credentialKey ? historyKey(JSON.stringify([identity, subject, credentialKey])) : null
+  return credentialKey ? sha256Hex(JSON.stringify([identity, subject, credentialKey])) : null
 }
 
 function sessionUsesCredential(saved: SavedSession, identity: string | null): boolean {
   // Legacy sessions have no proof of which credential opened them. Opaque settings cannot prove a match either.
   return identity !== null && saved.credentialIdentity === identity
 }
-/** The session now holds `history`: the next turn resumes it, and an undo back to here can cut it after its latest turn. */
-function fingerprintSession(saved: SavedSession, history: string): void {
-  saved.historyKey = historyKey(history)
+/** The session now holds up through `headEntryId`: the next turn resumes it, and an undo back to here can cut it after its latest turn. */
+function recordSessionHead(saved: SavedSession, headEntryId: string | null): void {
+  saved.headEntryId = headEntryId
   const latest = saved.turns?.[saved.turns.length - 1]
-  if (latest) latest.key = saved.historyKey
+  if (latest) latest.headEntryId = headEntryId
 }
 /**
- * Where to resume when the history is what an earlier turn of the session left (an undo, an edit):
+ * Where to resume when `headEntryId` matches what an earlier turn of the session left (an undo, an edit):
  * the session cut before the prompt of the turn after it, with the turns kept. Undefined when no
- * remembered turn left this history, the turn after it has no prompt of Mousse's, or the session's
+ * remembered turn left this head, the turn after it has no prompt of Mousse's, or the session's
  * file does not hold that prompt.
  */
-function cutForHistory(saved: SavedSession, key: string, home: string): { at: string; turns: SessionTurn[] } | undefined {
+function cutForHead(saved: SavedSession, headEntryId: string | null, home: string): { at: string; turns: SessionTurn[] } | undefined {
+  if (headEntryId === null) return undefined
   const turns = saved.turns ?? []
   for (let index = turns.length - 2; index >= 0; index -= 1) {
-    if (turns[index].key !== key) continue
+    if (turns[index].headEntryId !== headEntryId) continue
     const next = turns[index + 1].prompt
     const at = next ? cutBefore(home, saved.sessionId, next) : undefined
     return at ? { at, turns: turns.slice(0, index + 1) } : undefined
@@ -1321,9 +1334,9 @@ export class ClaudeSubscriptionProviderService {
    * read uncached either way: prompt caching is off for this one process, so it is not written back to a cache the
    * summary replaces at once (a one-hour write costs twice an uncached read). The next turn caches as usual.
    */
-  async compactConversation(threadId: string, history: string, instanceId: string | undefined, focus: string | undefined, signal: AbortSignal, options: { cacheCold?: boolean } = {}): Promise<boolean> {
+  async compactConversation(threadId: string, headEntryId: string | null, instanceId: string | undefined, focus: string | undefined, signal: AbortSignal, options: { cacheCold?: boolean } = {}): Promise<ProviderCheckpoint | null> {
     const saved = this.settings.sessions?.[threadId]
-    if (!saved || !sessionBoundTo(saved, instanceId ?? CLAUDE_INSTANCE_ID) || saved.historyKey !== historyKey(history)) return false
+    if (!saved || !sessionBoundTo(saved, instanceId ?? CLAUDE_INSTANCE_ID) || headEntryId === null || saved.headEntryId !== headEntryId) return null
     if (this.activeThreads.has(threadId)) throw new Error('A Claude turn is already running for this thread')
     // The thread is held, and a Stop heard, from here on: a Stop during the sign-in check is not lost.
     this.activeThreads.add(threadId)
@@ -1344,10 +1357,10 @@ export class ClaudeSubscriptionProviderService {
     let compacted = false
     try {
       throwIfStopped()
-      if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return false
+      if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return null
       const policy = await this.dependencies.turnSettings?.(saved.cwd)
       throwIfStopped()
-      if (policy?.refuse) return false
+      if (policy?.refuse) return null
       const compactionEnv = () => this.finalEnv({
         ...this.environment(),
         ...this.compactionEntrypoint(saved),
@@ -1356,13 +1369,13 @@ export class ClaudeSubscriptionProviderService {
       const env = compactionEnv()
       const signIn = await this.readSignIn(env, controller.signal)
       throwIfStopped()
-      if (signIn.result.kind !== 'signed_in') return false
+      if (signIn.result.kind !== 'signed_in') return null
       const subject = this.probedSubject(env, signIn.result)
       const canResume = () => this.settings.sessions?.[threadId] === saved &&
         !this.stopped && !this.signedOut() && signIn.epoch === this.signInEpoch &&
         subject === this.accountSubject(compactionEnv()) &&
         sessionUsesCredential(saved, sessionCredentialIdentity(signIn.identity, subject, this.turnCredentialKey(saved.cwd, policy?.settings)))
-      if (!canResume()) return false
+      if (!canResume()) return null
       // A live process holds the conversation as it was; it is closed so the next turn resumes the compacted one.
       const live = this.live.get(threadId)
       if (live && !live.dead) {
@@ -1382,20 +1395,26 @@ export class ClaudeSubscriptionProviderService {
         if (!canResume()) throw new Error('The Claude Code session or sign-in changed before compaction could start. Try again.')
         sent = true
       })
+      let nextSessionId = saved.sessionId
       for await (const message of query) {
         if (message.type === 'system' && message.subtype === 'compact_boundary') compacted = true
         if (message.type !== 'result') continue
         const failure = resultFailure(message)
         if (failure) throw failure
         answered = true
-        if (message.session_id && message.session_id !== saved.sessionId) {
-          saved.sessionId = message.session_id
-          this.save()
-        }
+        if (message.session_id) nextSessionId = message.session_id
         break
       }
       throwIfStopped()
       return compacted
+        ? {
+            provider: CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+            instanceId: saved.instanceId ?? instanceId ?? CLAUDE_INSTANCE_ID,
+            sessionId: nextSessionId,
+            ...(saved.model ? { model: saved.model } : {}),
+            headEntryId
+          }
+        : null
     } catch (error) {
       if (!stopped()) throw error
       // Stopped: a compaction is never taken. A session that changed, or may have, is not resumed.
@@ -2079,7 +2098,7 @@ export class ClaudeSubscriptionProviderService {
    */
   private authLaunchKey(): string {
     const launch = this.launchTarget()
-    return launch ? historyKey(JSON.stringify([launch.command, launch.args, storedCliArgs(this.launchSettings())])) : ''
+    return launch ? sha256Hex(JSON.stringify([launch.command, launch.args, storedCliArgs(this.launchSettings())])) : ''
   }
   /**
    * A turn of `threadId` is being set up (`DriverRuntime.warm`, before its workspace and snapshots): its own sign-in
@@ -2862,53 +2881,45 @@ export class ClaudeSubscriptionProviderService {
     this.readyToCommit.clear()
     return oneShotsStopped
   }
-  commitConversation(threadId: string, history: string): void {
+  commitConversation(threadId: string, headEntryId: string | null): void {
     // The turn committed, so the background-task notifications it consumed are done.
     this.commitObligations(threadId)
     if (!this.readyToCommit.delete(threadId)) return
     const saved = this.settings.sessions?.[threadId]
     if (saved) {
-      fingerprintSession(saved, history)
+      recordSessionHead(saved, headEntryId)
       this.save()
     }
   }
   /**
-   * A stopped turn leaves its session resumable. `history` is the canonical history exactly as the
-   * stopped turn left it (its request included, no reply), which is what the next turn will send
-   * as its history; saving its fingerprint with the session lets that turn resume the native
-   * session instead of replaying the conversation. A stop before the SDK had a session saves nothing.
-   * A thread whose live query is still open reuses it on the next turn instead of resuming.
+   * A stopped turn leaves its session resumable at `headEntryId`.
    */
-  commitInterrupted(threadId: string, history: string): void {
+  commitInterrupted(threadId: string, headEntryId: string | null): void {
     this.liveCommits.delete(threadId)
-    this.recordBoundary(threadId, history)
-    this.fingerprintInterruptedSession(threadId, history)
+    this.recordBoundary(threadId, headEntryId)
+    this.recordInterruptedSession(threadId, headEntryId)
   }
-  private fingerprintInterruptedSession(threadId: string, history: string): void {
+  private recordInterruptedSession(threadId: string, headEntryId: string | null): void {
     const sessionId = this.interruptedSessions.get(threadId)
     this.interruptedSessions.delete(threadId)
     const saved = this.settings.sessions?.[threadId]
     if (!sessionId || !saved || saved.sessionId !== sessionId) return
-    fingerprintSession(saved, history)
+    recordSessionHead(saved, headEntryId)
     this.save()
   }
   /**
-   * A turn failed (not a stop) after its message reached Claude. `history` is the canonical history as
-   * the failed turn left it, which is what the next request will carry unless something is undone first.
-   * A turn a usage limit ended also leaves its session resumable, like a stopped one.
-   *
-   * True when the thread's live process holds the turn up to the failure: a request that carries `history` continues it
-   * there (`reusableLive`), with what Claude answered and every tool result.
+   * A turn failed (not a stop) after its message reached Claude. True when the thread's live
+   * process holds the turn up to `headEntryId` so the next request can continue it in place.
    */
-  commitFailed(threadId: string, history: string): boolean {
-    const kept = this.recordBoundary(threadId, history)
-    this.fingerprintInterruptedSession(threadId, history)
+  commitFailed(threadId: string, headEntryId: string | null): boolean {
+    const kept = this.recordBoundary(threadId, headEntryId)
+    this.recordInterruptedSession(threadId, headEntryId)
     return kept
   }
-  private recordBoundary(threadId: string, history: string): boolean {
+  private recordBoundary(threadId: string, headEntryId: string | null): boolean {
     const live = this.live.get(threadId)
     if (!live || live.dead || live.meta.pushedFailed !== true) return false
-    live.meta.expectedKey = historyKey(history)
+    live.meta.expectedHeadEntryId = headEntryId
     return true
   }
   private commitObligations(threadId: string): void {
@@ -3090,14 +3101,11 @@ export class ClaudeSubscriptionProviderService {
    * or when the last turn on the process ended without saving one (a failure, a stop) and this
    * request's history is the boundary that turn left: the process holds exactly that, nothing was undone.
    */
-  private reusableLive(threadId: string, hard: readonly unknown[], resume: string | undefined, historyNow: string): LiveSession<TurnContext> | undefined {
+  private reusableLive(threadId: string, hard: readonly unknown[], resume: string | undefined, headNow: string | null): LiveSession<TurnContext> | undefined {
     const live = this.live.get(threadId)
     if (!hard[ACCOUNT_PART] || !hard[TURN_CREDENTIALS_PART] || !live || live.dead || live.sessionId === undefined) return undefined
     if (JSON.stringify(hard) !== JSON.stringify(live.meta.hardParts)) return undefined
-    // The history this request carries must be the one the process holds: the saved fingerprint says
-    // so, or, after a turn that did not finish, the boundary that turn left (`expectedKey`). A history
-    // that differs (an undo, an edit) is not what the process remembers.
-    return resume === live.sessionId || (live.meta.expectedKey !== undefined && live.meta.expectedKey === historyNow) ? live : undefined
+    return resume === live.sessionId || (headNow !== null && live.meta.expectedHeadEntryId === headNow) ? live : undefined
   }
   /**
    * The thread's live query for this turn: the open one when it is still the right one, a new one
@@ -3112,7 +3120,7 @@ export class ClaudeSubscriptionProviderService {
    */
   private async acquireLive(
     threadId: string,
-    key: { hard: readonly unknown[]; soft: string; mode: PermissionMode; flags: LiveFlags; historyNow: string; entrypoint?: string },
+    key: { hard: readonly unknown[]; soft: string; mode: PermissionMode; flags: LiveFlags; headNow: string | null; entrypoint?: string },
     resume: string | undefined,
     create: (live: LiveSession<TurnContext>) => Options,
     mcp: Omit<LaunchContext, 'threadId'> & { servers: () => TurnMcp; mousse: McpAttachment | null },
@@ -3126,7 +3134,7 @@ export class ClaudeSubscriptionProviderService {
       live = undefined
     }
     if (live) {
-      const reusable = this.reusableLive(threadId, key.hard, resume, key.historyNow)
+      const reusable = this.reusableLive(threadId, key.hard, resume, key.headNow)
       // Launch settings and integrations apply the next time the process starts; pending work keeps this one.
       const keep = reusable !== undefined && (live.meta.softKey === key.soft || live.obligations.size > 0)
       let switchFailed = false
@@ -3749,16 +3757,16 @@ export class ClaudeSubscriptionProviderService {
       stored = undefined
     }
     const candidate = stored && sessionBoundTo(stored, instanceId) ? stored : undefined
-    const historyNow = historyKey(input.history ?? '')
+    const headNow = input.headEntryId ?? null
     let saved: SavedSession | undefined
     let resume: string | undefined
     let branch: { from: string; at: string; id: string; turns: SessionTurn[]; fork: boolean } | undefined
     let credentialIdentity: SavedSession['credentialIdentity']
     const metrics = new ClaudeMetricsCollector()
     const editCounter = new ClaudeNativeEditCounter(input.cwd, input.onLineEdits)
-    const savedHistoryKey = stored?.historyKey
+    const savedHeadEntryId = stored?.headEntryId
     if (stored) {
-      delete stored.historyKey
+      delete stored.headEntryId
       this.save()
     }
     const frames = new TurnFrames(input, metrics)
@@ -4027,15 +4035,15 @@ export class ClaudeSubscriptionProviderService {
        * only when the history before it is what the process holds. An undo or an edit stays refused.
        */
       const keepUnsentBoundary = () => {
-        if (stored && savedHistoryKey !== undefined && this.settings.sessions?.[input.threadId] === stored && stored.historyKey === undefined) {
-          stored.historyKey = savedHistoryKey
+        if (stored && savedHeadEntryId !== undefined && this.settings.sessions?.[input.threadId] === stored && stored.headEntryId === undefined) {
+          stored.headEntryId = savedHeadEntryId
           this.save()
         }
         if (input.continuation) return
         const kept = this.live.get(input.threadId)
         const historyHeld =
-          (savedHistoryKey !== undefined && savedHistoryKey === historyNow && stored?.sessionId === kept?.sessionId) ||
-          (kept?.meta.expectedKey !== undefined && kept.meta.expectedKey === historyNow)
+          (headNow !== null && savedHeadEntryId === headNow && stored?.sessionId === kept?.sessionId) ||
+          (headNow !== null && kept?.meta.expectedHeadEntryId === headNow)
         if (kept && !kept.dead && historyHeld) kept.meta.pushedFailed = true
       }
       const seen = { unanswered: false }
@@ -4073,14 +4081,25 @@ export class ClaudeSubscriptionProviderService {
       // Settings and sign-in can change during setup, even if the adapter admitted the turn on the
       // previous account. Compare with the credential that actually opened the saved session.
       credentialIdentity = sessionCredentialIdentity(signIn.identity, probedSubject, credentialKey)
-      if (candidate && sessionUsesCredential(candidate, credentialIdentity)) saved = candidate
+      if (candidate && sessionUsesCredential(candidate, credentialIdentity)) {
+        saved = candidate
+        // Adopt a compacted replacement session ID published atomically by RunEngine.runCompaction.
+        if (
+          input.priorCheckpoint?.sessionId &&
+          input.priorCheckpoint.headEntryId &&
+          input.priorCheckpoint.headEntryId === headNow &&
+          saved.sessionId !== input.priorCheckpoint.sessionId
+        ) {
+          saved.sessionId = input.priorCheckpoint.sessionId
+        }
+      }
       const sameSetup = saved?.cwd === resolve(input.cwd)
       // A model change can still continue the same session (issue #359).
-      if (!fresh && saved && !saved.fork && sameSetup && savedHistoryKey === historyNow) resume = saved.sessionId
+      if (!fresh && saved && !saved.fork && sameSetup && headNow !== null && savedHeadEntryId === headNow) resume = saved.sessionId
       // Issue #360: fork from a saved boundary or cut back to an earlier turn on undo or edit.
       if (saved?.fork && branching) branch = { ...saved.fork, id: saved.sessionId, turns: saved.turns ?? [], fork: true }
       else if (saved && !saved.fork && !resume && sameSetup && branching && !input.continuation && !locked) {
-        const cut = cutForHistory(saved, historyNow, claudeHomeOf(env))
+        const cut = cutForHead(saved, headNow, claudeHomeOf(env))
         if (cut) branch = { from: saved.sessionId, at: cut.at, id: randomUUID(), turns: cut.turns, fork: false }
       }
       metrics.beginQuery(resume ?? branch?.from, saved?.usageBaseline)
@@ -4122,7 +4141,7 @@ export class ClaudeSubscriptionProviderService {
         signIn.identity ?? null,
         credentialKey ?? null
       ]
-      const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, historyNow)
+      const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, headNow)
       if (!resume && !branch && !reusable && candidate) {
         const reason = !saved
           ? 'credential_changed'
@@ -4304,7 +4323,7 @@ export class ClaudeSubscriptionProviderService {
         assertSignIn('live')
         liveRun.attach(observe)
       } else {
-        const key = { hard, soft: this.launchKey(env, integrations, launchSettings, input.mcp?.relay ?? null), mode: permissionMode, flags, historyNow, entrypoint: env.CLAUDE_CODE_ENTRYPOINT }
+        const key = { hard, soft: this.launchKey(env, integrations, launchSettings, input.mcp?.relay ?? null), mode: permissionMode, flags, headNow, entrypoint: env.CLAUDE_CODE_ENTRYPOINT }
         try {
           // A bot's chat turn on the owner's entry runs on its warm process (`botWarm`); every other bot turn is one query.
           // The warm process's settings file lives as long as it does, in a folder of its own.
@@ -4333,17 +4352,14 @@ export class ClaudeSubscriptionProviderService {
           // it; the adapter reports that boundary (`commitFailed`), and the process, which never saw the
           // message, continues from there without replaying it.
           if (error instanceof AppError && error.code === 'claude_background_work_blocks_change') {
-            if (stored && savedHistoryKey) {
-              stored.historyKey = savedHistoryKey
+            if (stored && savedHeadEntryId !== undefined) {
+              stored.headEntryId = savedHeadEntryId
               this.save()
             }
             const refusing = this.live.get(input.threadId)
-            // Only when the history before the refused request is what the process holds (only the new message
-            // differs) may the next request continue from the boundary the refusal leaves. An undo or an edit
-            // changed what the process remembers: that stays refused until the helpers finish or Stop.
             const historyHeld =
-              (savedHistoryKey !== undefined && savedHistoryKey === historyKey(input.history ?? '') && stored?.sessionId === refusing?.sessionId) ||
-              (refusing?.meta.expectedKey !== undefined && refusing.meta.expectedKey === historyKey(input.history ?? ''))
+              (headNow !== null && savedHeadEntryId === headNow && stored?.sessionId === refusing?.sessionId) ||
+              (headNow !== null && refusing?.meta.expectedHeadEntryId === headNow)
             if (refusing && !refusing.dead && historyHeld) refusing.meta.pushedFailed = true
           }
           throw error
@@ -4441,7 +4457,7 @@ export class ClaudeSubscriptionProviderService {
         }
         frames.sessionId ??= live.sessionId
         success = true
-        live.meta.expectedKey = undefined
+        live.meta.expectedHeadEntryId = undefined
         live.meta.pushedFailed = false
       } else {
         // A one-shot query: the prompt ends with the turn, which ends the process.

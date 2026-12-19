@@ -14,8 +14,8 @@ import { compose, rowFields, type StoredThreadData } from './collections'
 import { formatCursor, parseCursor } from '../../../shared/pageCursor'
 import { keepImagesWithin } from '../../protocol/transcriptPaging'
 import { ThreadIndex, type IndexHit, type IndexSearchRequest, type IndexTarget } from './threadIndex'
-import { estimateMessage, withoutMissingImages, type MessageEstimate } from '../../orchestrator/contextEstimate'
-import type { Message } from '../../../shared/transcript'
+import { latestModelHeadEntryId } from '../../orchestrator/sliceRecentExchanges'
+import type { ChatMessage } from '../../../shared/types'
 import { collectBlobs, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
 
 export const THREAD_DB_FILE = 'thread.db'
@@ -46,7 +46,7 @@ export type SaveResult = { ok: true; info: DbInfo; rids: number[] } | { ok: fals
 
 export interface ThreadDbSummary { seq: number; messages: number }
 /** See `ThreadDbEngine.gauge`. */
-export interface ThreadDbGauge { context?: string; estimates: MessageEstimate[]; latest?: string }
+export interface ThreadDbGauge { contextState?: string; headEntryId?: string | null; latest?: string }
 /** How many of the newest transcript messages the gauge looks through for the newest token count. */
 export const GAUGE_TOKEN_LOOKBACK = 500
 
@@ -170,8 +170,8 @@ function loadFrom(db: DatabaseSync, dir: string): DbLoad {
   db.exec('BEGIN')
   try {
     const info = readInfo(db)
-    const rows = hydrateRows(dir, db.prepare('SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items ORDER BY coll, ord, rid').all() as never)
-    const state = db.prepare('SELECT key, payload FROM state').all() as unknown as DbStateRow[]
+    const rows = hydrateRows(dir, db.prepare("SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items WHERE coll NOT IN ('c:a', 'c:r') ORDER BY coll, ord, rid").all() as never)
+    const state = db.prepare("SELECT key, payload FROM state WHERE key != 'context'").all() as unknown as DbStateRow[]
     return { info, rows, state }
   } finally {
     db.exec('COMMIT')
@@ -299,29 +299,33 @@ export class ThreadDbEngine {
   }
 
   /**
-   * What the context gauge measures, without the transcript: the model context's header (`context` state), the
-   * estimate of each active message (those from `activeStartIndex`, see `estimateMessage`), and the newest transcript
-   * message that reports the tokens its turn used, among the newest `GAUGE_TOKEN_LOOKBACK` messages. The messages are
-   * parsed and estimated here, so the daemon's loop only sums the estimates. Image data is not read (an image counts
-   * the same whatever its size); an image whose file is missing counts as the note the model is sent instead, as in
-   * a full read. `context` is absent when the thread has no model context, which the gauge then estimates from the
-   * whole transcript.
+   * What the context gauge measures, without loading the transcript: the lightweight `contextState`
+   * row, the latest model-delivered `headEntryId` (found by scanning newest transcript rows backwards),
+   * and the newest transcript message that reports the tokens its turn used within `GAUGE_TOKEN_LOOKBACK`.
+   * Returns empty when the thread has no stored `contextState`.
    */
   gauge(dir: string): ThreadDbGauge {
     const { db } = this.open(dir)
     db.exec('BEGIN')
     try {
-      const header = db.prepare("SELECT payload FROM state WHERE key = 'context'").get() as { payload: string } | undefined
-      if (!header) return { estimates: [] }
-      const parsed = JSON.parse(header.payload) as { activeStartIndex?: unknown }
-      const start = Number.isInteger(parsed.activeStartIndex) ? Math.max(0, parsed.activeStartIndex as number) : 0
-      const rows = db.prepare("SELECT rid, coll, ord, payload, blob_paths FROM items WHERE coll = 'c:a' ORDER BY ord, rid LIMIT -1 OFFSET ?").all(start) as unknown as Array<DbRow & { blob_paths: string | null }>
+      const header = db.prepare("SELECT payload FROM state WHERE key = 'contextState'").get() as { payload: string } | undefined
+      if (!header) return {}
+      // Find the latest model-delivered entry ID by walking newest transcript rows in small pages.
+      let headEntryId: string | null = null
+      const pageSize = 64
+      for (let offset = 0; ; offset += pageSize) {
+        const recent = db.prepare("SELECT payload FROM items WHERE coll = 'm' ORDER BY ord DESC, rid DESC LIMIT ? OFFSET ?").all(pageSize, offset) as Array<{ payload: string }>
+        if (recent.length === 0) break
+        const parsed = recent.map((row) => JSON.parse(row.payload) as ChatMessage).reverse()
+        headEntryId = latestModelHeadEntryId(parsed)
+        if (headEntryId !== null || parsed.some((message) => message.kind === 'context_cleared') || recent.length < pageSize) break
+      }
       // Only the newest messages are looked at: a runtime that never reports tokens would otherwise walk the whole
       // transcript.
       const latest = db.prepare(`SELECT rid, coll, ord, payload, blob_paths FROM (SELECT rid, coll, ord, payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord DESC, rid DESC LIMIT ${GAUGE_TOKEN_LOOKBACK}) WHERE json_extract(payload, '$.responseMetadata.tokensUsed') IS NOT NULL ORDER BY ord DESC, rid DESC LIMIT 1`).get() as (DbRow & { blob_paths: string | null }) | undefined
       return {
-        context: header.payload,
-        estimates: hydrateRows(dir, rows, { images: 'presence' }).map((row) => estimateMessage(withoutMissingImages([JSON.parse(row.payload) as Message])[0]!)),
+        contextState: header.payload,
+        headEntryId,
         ...(latest ? { latest: hydrateRows(dir, [latest], { images: false })[0]!.payload } : {})
       }
     } finally {
@@ -347,8 +351,8 @@ export class ThreadDbEngine {
         const full = loadFrom(db, dir)
         return { ...full, removed: [], removedState: [], reset: true }
       }
-      const rows = hydrateRows(dir, db.prepare('SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items WHERE changed_seq > ? ORDER BY coll, ord, rid').all(since) as never)
-      const state = db.prepare('SELECT key, payload FROM state WHERE changed_seq > ?').all(since) as unknown as DbStateRow[]
+      const rows = hydrateRows(dir, db.prepare("SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items WHERE changed_seq > ? AND coll NOT IN ('c:a', 'c:r') ORDER BY coll, ord, rid").all(since) as never)
+      const state = db.prepare("SELECT key, payload FROM state WHERE changed_seq > ? AND key != 'context'").all(since) as unknown as DbStateRow[]
       const removedRows = db.prepare('SELECT rid, coll FROM removed WHERE changed_seq > ?').all(since) as Array<{ rid: number; coll: string }>
       const removed = removedRows.filter((row) => !row.coll.startsWith('$state:'))
       const removedState = removedRows.filter((row) => row.coll.startsWith('$state:')).map((row) => row.coll.slice('$state:'.length))

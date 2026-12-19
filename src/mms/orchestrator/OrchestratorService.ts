@@ -44,7 +44,6 @@ import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../s
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
 import type { UserAction } from '../git/gitPolicy'
 import {
-  contextCompactionPoint,
   normalizeAgentAccessSettings,
   normalizeBranchNamingSettings,
   normalizeExperimentalSettings,
@@ -98,7 +97,6 @@ import type { EffectiveAgentGrants } from '../../shared/agents/types'
 import { agentModelEntries, agentModelRefusal, botThreadModelChoice, type AgentModelEntry } from './agentModelOptions'
 import type { InstanceSnapshot } from '../../shared/harness/status'
 import { EventEmitter } from 'events'
-import { nativeAgentAssistantMessage, nativeAgentHistory } from '../providers/nativeAgentHistory'
 import { v4 as uuidv4 } from 'uuid'
 import { LAUNCHER_STOP_REASON, TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
 import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
@@ -169,7 +167,7 @@ import type { ContinuationInfo, NamingOrigin, OneShotTask, ProviderTaskEnd } fro
 import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, taskEndSummary, type AgentActivityItem } from '../../shared/agentActivity'
 import type { AgentWorkflowProgress } from '../../shared/agentWorkflow'
 import { AgentWorkflowRuns, orphanedWorkflowProgress } from '../run/agentWorkflowRuns'
-import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type RecoveredContext, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
+import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
 import { piDriver } from '../harness/drivers/pi'
 import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
 import type { BotThreads, OwnerReplyState } from '../../shared/bots/personal/authority'
@@ -201,11 +199,9 @@ import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import { isRunningSubagent, isWorkingSubagent, type BackgroundTaskNoticeItem, type SubagentNoticeItem, type SubagentSummary } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
 import type { DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/RunEngine'
-import type { HandoffItem } from '../run/handoff/budget'
-import { committedTransfers, TurnHandoffs, type PlannedHandoff } from './turnHandoffs'
+import { latestModelHeadEntryId, sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
 import { nestedUnderSubagentOrBackground, stoppedReplyText, TranscriptAssembler, unshownReplyText } from '../run/transcript/TranscriptAssembler'
-import { forkStrategy, handoffDelivery, isSubagentRefusal, mcpAttachable, subagentTargetRefusal, type ChildPreflight, type SubagentRefusal } from '../run/policy/featureGates'
-import { isContextOverflowError, retryContextOverflowOnce } from '../run/transcript/retryContextOverflow'
+import { forkStrategy, isSubagentRefusal, mcpAttachable, subagentTargetRefusal, type ChildPreflight, type SubagentRefusal } from '../run/policy/featureGates'
 import {
   TERMINAL_RUN_STATUSES,
   isChildQuestionRow,
@@ -247,7 +243,7 @@ import {
   type MessageModelSelection,
   type CliType,
   type ContextUsageSnapshot,
-  type NativeLlmContext,
+  type ThreadContextState,
   type OrchestratorAction,
   type OrchestratorContextUsageInput,
   type OrchestratorResponse,
@@ -316,8 +312,7 @@ import {
   readHostBrowserRuntime,
   snapshotBrowserExecutionBinding
 } from './browser'
-import { computeContextUsage, contextBaseTokens } from './contextUsage'
-import { estimateMessage } from './contextEstimate'
+import { computeContextUsage, nextCacheObservation } from './contextUsage'
 import { getToolCallDisplay } from '../../shared/toolCallDisplay'
 import type { SettingsStore } from '../settings/SettingsStore'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
@@ -427,18 +422,6 @@ import {
 } from '../queue/ThreadExecutionLease'
 import { isProcessAlive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import {
-  clearQueueHold,
-  clearStaleQueueHold,
-  isQueueHoldLive,
-  QUEUE_HOLD_RENEW_MS,
-  readQueueHold,
-  renewQueueHold,
-  requestQueueHoldStop,
-  setQueueHold,
-  takeQueueHold,
-  type QueueHold
-} from '../queue/queueHold'
-import {
   completeClaimDurable,
   mutateDurableQueue,
   peekUnchangedDurableQueue,
@@ -455,25 +438,6 @@ import { UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
 import { ResourceLifecycleError } from '../lifecycle/ResourceLifecycleStore'
 import { AppError, errorCauseText, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError, type AppErrorShape } from '../../shared/errors'
-import {
-  clearNativeContext,
-  compactMessagesAtSafeBoundary,
-  commitNativeMessages,
-  compactNativeContext,
-  createNativeContext,
-  appendNativeMessage,
-  estimateActiveContextTokens,
-  getActiveMessages,
-  getCompactionSummary,
-  hasConversationHistory,
-  NATIVE_HISTORY_UNAVAILABLE,
-  nativeContextFromTranscript,
-  nextPromptCache,
-  normalizeNativeContext,
-  promptCacheOf,
-  userMessage,
-  type NativeMessageCheckpoint
-} from './nativeContext'
 import { INCOGNITO_LAUNCH_REFUSAL } from '../lifecycle/IncognitoThreadReaper'
 import { isIncognitoThread, isLocalOnlyThread, ownBotOf, sideChatsOf, subagentDescendants } from '../../shared/threadLineage'
 import { isThreadExpired } from '../../shared/threadExpiry'
@@ -684,9 +648,6 @@ function normalizeContextUsageRequest(
     mode: normalizeChatMode(request.mode)
   }
 }
-
-// Owned by the provider adapters (SPEC §13.4); re-exported for existing callers.
-export { isContextOverflowError, retryContextOverflowOnce }
 
 /** The readable copies of a thread's secrets, as turns start (`SecretVault.allowCopies` and `holdCopies`). */
 export interface SecretCopyControl {
@@ -2103,7 +2064,7 @@ export class OrchestratorService extends EventEmitter {
   /**
    * One model turn of a definition run (PR 4 §6), next to `executeTurn`: the same binding, app-tool
    * registration, turn bridge and run marks, without what the host owns (the queue, the thread's
-   * messages, workspace resolution, checkpoints, titles and `nativeContext`).
+   * messages, workspace resolution, checkpoints, titles and context state).
    *
    * - Lease: `borrowed` (agent chats) is checked live and never taken, stored or released; `own`
    *   (Try Run, workflow nodes, bridge dispatch) is taken here or the turn fails `operation_busy`,
@@ -2277,7 +2238,9 @@ export class OrchestratorService extends EventEmitter {
       const loadedSkills = this.appToolTurns.get(runId)?.loadedSkills ?? []
       const systemPrompt = [turn.systemPrompt, ...loadedSkills.map((skill) => `Granted skill ${skill.name}:\n${skill.content}`)].filter(Boolean).join('\n\n')
       // Prior turns only, as a runtime that takes history in its prompt reads them.
-      const preamble = turn.conversation.length ? nativeAgentHistory(createNativeContext(definitionMessages(turn.conversation, '').slice(0, -1))) : ''
+      const preamble = turn.conversation.length
+        ? turn.conversation.map((entry) => `${entry.role === 'user' ? 'User' : 'Assistant'}: ${entry.content}`).join('\n\n')
+        : ''
       const input: TurnInput = {
         runId,
         attemptId: engine.getRun(runId)?.activeAttemptId ?? runId,
@@ -2292,7 +2255,8 @@ export class OrchestratorService extends EventEmitter {
         permissionMode: binding.policy.permissionMode ?? 'ask',
         prompt: turn.userMessage,
         messages: definitionMessages(turn.conversation, turn.userMessage),
-        nativeHistory: preamble,
+        headEntryId: null,
+        priorHistory: preamble,
         signal
       }
       const sink: TurnSink = {
@@ -2303,7 +2267,6 @@ export class OrchestratorService extends EventEmitter {
           if (event.phase === 'start' && event.kind !== 'skill_loaded') turn.onDispatched()
           record.tool(event)
         },
-        nativeMessages: () => {},
         compaction: () => {},
         retry: () => {},
         progress: () => {},
@@ -2339,10 +2302,8 @@ export class OrchestratorService extends EventEmitter {
           secretMasker: () => this.secretMaskerFor?.(threadId)
         },
         context: {
-          recoverOverflow: () => null,
-          prepareNativeContext: () => null,
-          nativeHistoryAfterTurn: () => preamble,
-          nativeHistoryNow: () => preamble
+          headEntryIdAfterTurn: () => null,
+          headEntryIdNow: () => null
         }
       }
       if (signal.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
@@ -3273,10 +3234,6 @@ export class OrchestratorService extends EventEmitter {
   private readonly takenCompactions = new WeakSet<AbortController>()
   /** How long a `/compact` waits for the runtime's own compaction (tests shorten it). */
   private nativeCompactTimeoutMs = CONTEXT_COMPACTION_TIME_LIMIT_MS
-  /** How often a running compaction renews its saved queue hold (tests shorten it). */
-  private queueHoldRenewMs = QUEUE_HOLD_RENEW_MS
-  /** The clock saved queue holds are renewed and judged by (tests move it). */
-  private queueHoldClock: () => number = () => Date.now()
 
   /** The turn state a thread was in when it asked the person something (`setAwaitingInput`, `inputAnswered`). */
   private readonly phaseBeforeInput = new Map<string, { state: TurnState; blockedOnWait?: boolean }>()
@@ -3600,16 +3557,6 @@ export class OrchestratorService extends EventEmitter {
     this.session.messages = value
   }
 
-  private get nativeContext(): NativeLlmContext {
-    return this.session.nativeContext
-  }
-  private set nativeContext(value: NativeLlmContext) {
-    // The history a runtime is sent again (and compacts) never holds a secret the thread may use, even one the
-    // provider's own reply repeated.
-    const mask = this.secretMaskerFor?.(this.session.threadId)
-    this.session.nativeContext = mask ? maskedCopy(value, mask) : value
-  }
-
   private get activeTurn(): ThreadSession['activeTurn'] {
     return this.session.activeTurn
   }
@@ -3630,41 +3577,6 @@ export class OrchestratorService extends EventEmitter {
 
   private get lastCompletedAssistantContent(): string {
     return this.session.lastCompletedAssistantContent
-  }
-
-  private get lastMeasuredInput(): number | null {
-    return this.session.lastMeasuredInput
-  }
-  private set lastMeasuredInput(value: number | null) {
-    this.session.lastMeasuredInput = value
-  }
-
-  private get lastMeasuredCacheRead(): number | null {
-    return this.session.lastMeasuredCacheRead
-  }
-  private set lastMeasuredCacheRead(value: number | null) {
-    this.session.lastMeasuredCacheRead = value
-  }
-
-  private get lastMeasuredCacheWrite(): number | null {
-    return this.session.lastMeasuredCacheWrite
-  }
-  private set lastMeasuredCacheWrite(value: number | null) {
-    this.session.lastMeasuredCacheWrite = value
-  }
-
-  private get lastMeasuredContextSignature(): string | null {
-    return this.session.lastMeasuredContextSignature
-  }
-  private set lastMeasuredContextSignature(value: string | null) {
-    this.session.lastMeasuredContextSignature = value
-  }
-
-  private get measuredAtHistoryLength(): number {
-    return this.session.measuredAtHistoryLength
-  }
-  private set measuredAtHistoryLength(value: number) {
-    this.session.measuredAtHistoryLength = value
   }
 
   private get failedConnectionRequest(): OrchestratorSendInput | null {
@@ -3859,7 +3771,6 @@ export class OrchestratorService extends EventEmitter {
     this.questionRouterOff = null
     this.settleNotices?.stop()
     this.settleNotices = undefined
-    this.runEngine.handoffs.setTranscriptSource(null)
     this.unbindApprovals()
     this.remoteSubagents?.close()
     this.remoteSubagents = undefined
@@ -3965,7 +3876,6 @@ export class OrchestratorService extends EventEmitter {
     // The cards of chains held before a restart, and the watches of held messages Continue sent before it.
     for (const root of engine.chains.heldRoots()) this.showChainHold(root)
     for (const hold of engine.chains.pendingWatchHolds()) this.makeHoldWatches(hold.holdId)
-    engine.handoffs.setTranscriptSource((threadId) => this.handoffTranscript(threadId))
     engine.setDelegationHost({
       createThread: (creation) =>
         creation.kind === 'delegation' ? this.createChildThread(creation.request) : this.createForkThread(creation),
@@ -4828,28 +4738,24 @@ export class OrchestratorService extends EventEmitter {
           const messages = movedOn
             ? [...current.messages]
             : current.messages.map((message) => (message.role === 'assistant' && message.streaming ? { ...message, streaming: false, incomplete: true } : message))
-          let llmContext = current.llmContext
           const has = (runId: string, role: ChatMessage['role'], content?: string): boolean =>
             messages.some((message) => message.turnId === runId && message.role === role && (content === undefined || message.content === content))
           for (const { run, request } of unsent) {
             if (has(run.runId, 'user')) continue
-            // The durable request is the source for an interrupted first prompt, including before a context was saved.
-            if (!movedOn && !llmContext && !hasConversationHistory(messages)) llmContext = createNativeContext()
             messages.push({ id: uuidv4(), role: 'user', content: request.content, timestamp, mode: request.mode, turnId: run.runId, ...(movedOn ? { notSent: true } : {}) })
             if (movedOn) {
               // Out of order beats lost; the model is not given a message it never had in its turn.
               messages.push({ id: uuidv4(), role: 'system', content: RESTART_UNSENT_TEXT, timestamp, turnId: run.runId })
-            } else if (llmContext) llmContext = appendNativeMessage(llmContext, userMessage(request.content))
+            }
           }
           if (!movedOn && !has(lastRun.runId, 'system', RESTART_INTERRUPTED_TEXT))
             messages.push({ id: uuidv4(), role: 'system', content: RESTART_INTERRUPTED_TEXT, timestamp, turnId: lastRun.runId, turnEnd })
-          return { messages, ...(llmContext ? { llmContext } : {}) }
+          return { messages }
         })
         for (const run of runs) engine.markRestartTranscriptWritten(run)
         const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
         if (session && !session.isTurnRunning()) {
           session.messages = saved.messages
-          if (saved.llmContext) session.nativeContext = normalizeNativeContext(saved.llmContext)
         }
         if (movedOn) continue
         // As after a Stop: the thread shows its last turn stopped, with Continue, until another turn runs. Like every
@@ -8860,7 +8766,6 @@ export class OrchestratorService extends EventEmitter {
     // bots prepare anything.
     if (!engine.botPort) return cancel('bot_port_missing')
     const session = this.getOrCreateSession(payload.threadId)
-    if (!session.nativeContextIfAvailable) return cancel('native_context_unavailable')
     // A continuation can be sent while the walled turn is still letting go of the thread: wait for
     // it (briefly) before anything is prepared, so no time is charged to a turn that cannot start.
     const busy = (): boolean => session.deleted || session.turnAdmitted || session.isTurnRunning()
@@ -8875,10 +8780,10 @@ export class OrchestratorService extends EventEmitter {
       return cancel('bot_prepare_failed')
     }
     if ('refused' in prepared) return cancel(prepared.code)
-    // History 'none': a fresh activation thread has no transcript, native context or summary.
+    // History 'none': a fresh activation thread has no transcript.
     // 'cleared': the home thread's context was just cleared, so none of its transcript is sent. A
     // continuation or a consult runs on the thread's own history ('thread').
-    const cleared = getActiveMessages(session.nativeContext).length === 0 && !getCompactionSummary(session.nativeContext)
+    const cleared = latestModelHeadEntryId(session.messages) === null
     const fresh = session.messages.length === 0 && cleared
     if (busy() || (prepared.history === 'cleared' ? !cleared : prepared.history !== 'thread' && !fresh)) return cancel('bot_state_invalid')
     let text: string | undefined
@@ -10280,38 +10185,30 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The thread's visible conversation as handoff items (SPEC §16.1), oldest first. Each item carries
-   * the ordinal of the run it belongs to (from the message's `turnId`); messages before the first
-   * known run have none. Markers, notes and hidden inputs are not conversation, nor is a message no model
-   * ever had (`notSent`).
+   * Messages of `threadId` belonging to runs in `(afterOrdinal, throughOrdinal]`, stopping at the
+   * latest `/clear` marker so cleared history is never transferred.
    */
-  private handoffTranscript(threadId: string): HandoffItem[] {
+  private threadMessagesInOrdinalRange(
+    threadId: string,
+    range: { afterOrdinal?: number; throughOrdinal?: number }
+  ): ChatMessage[] {
     const engine = this.runEngine
-    const items: HandoffItem[] = []
+    const kept: ChatMessage[] = []
     let ordinal: number | null = null
     for (const message of this.getMessagesForPersistence(threadId)) {
       if (message.turnId) {
         const run = engine.getRun(message.turnId)
         if (run && run.threadId === threadId) ordinal = run.ordinal
       }
-      // `/clear` started the context again: what came before is not handed over either.
       if (message.kind === 'context_cleared' && !message.hidden) {
-        items.length = 0
+        kept.length = 0
         continue
       }
-      // A message a restart cut off before its turn started, after the thread had moved on: no model ever had it.
-      if (message.hidden || message.kind || message.notSent || (message.role !== 'user' && message.role !== 'assistant')) continue
-      // A published applet goes over as one line, not its source: the handoff's budget is for the conversation.
-      const text = modelFacingReplyText(message).trim()
-      if (!text) continue
-      items.push({
-        runOrdinal: ordinal,
-        role: message.role,
-        text,
-        ...(message.images?.length ? { attachments: { images: message.images.length } } : {})
-      })
+      if (range.afterOrdinal !== undefined && (ordinal === null || ordinal <= range.afterOrdinal)) continue
+      if (range.throughOrdinal !== undefined && ordinal !== null && ordinal > range.throughOrdinal) continue
+      kept.push(message)
     }
-    return items
+    return kept
   }
 
   /** The provider reference of the latest run before `runId` on the thread, when one was recorded. */
@@ -10327,44 +10224,121 @@ export class OrchestratorService extends EventEmitter {
     return null
   }
 
+  /** Publishes the durable `Attempt.providerRef` checkpoint with the finalized `headEntryId`. */
+  private publishAttemptCheckpoint(runId: string, attemptId: string, messages: readonly ChatMessage[]): void {
+    try {
+      const run = this.runEngine.getRun(runId)
+      const attempt = this.runEngine.store.getAttempt(attemptId)
+      const ref = attempt?.providerRef
+      if (!run || !ref?.sessionId || !ref.instanceId) return
+      const headEntryId = latestModelHeadEntryId(messages)
+      this.runEngine.publishCheckpoint({
+        runId,
+        attemptId,
+        expectedEpoch: run.epoch,
+        checkpoint: {
+          provider: ref.provider,
+          instanceId: ref.instanceId,
+          sessionId: ref.sessionId,
+          ...(ref.model ? { model: ref.model } : {}),
+          headEntryId,
+          ...(ref.nativeTurnId ? { nativeCutId: ref.nativeTurnId } : {})
+        }
+      })
+    } catch (error) {
+      logDebug('OrchestratorService', 'could not publish attempt checkpoint', error, { runId, attemptId })
+    }
+  }
+
   /**
-   * SPEC §16.1-§16.2: the handoffs this turn delivers. A pending fork transfer (the fork's first
-   * message) resolves natively when the adapter can branch the source session, otherwise as a
-   * `full_summary` of the source up to the fork point; otherwise a provider change since the
-   * previous turn plans a switch handoff. A pending merge-back adds the fork's delta. Planning
-   * failures are logged and the turn runs with its raw history.
+   * Prepares fork, merge-back, and provider-switch transfers for a turn.
+   * Claims eligible transfers via `RunEngine.claimPendingTransfers` (only `submit` turns claim;
+   * autonomous `join` wakes never claim or consume pending transfers). Uses `sliceRecentExchanges`
+   * directly on `ChatMessage[]` with a bounded character budget.
    */
-  private async planTurnHandoffs(input: {
+  private async prepareTurnTransfers(input: {
     session: ThreadSession
     runId: string | undefined
+    attemptId: string
+    mode: 'submit' | 'continue' | 'join'
     resolved: ResolvedTurnSelection
     previousModel: { provider: string; model: string } | undefined
-    content: string
-    images: ChatImageAttachment[] | undefined
-    mode: ChatMode
-    modelOverride: ThreadSession['modelOverride']
-    /**
-     * Set when planning failed and the turn keeps its raw history, and when a native fork branch was
-     * made for this turn (its runtime resumes it, planned or not).
-     */
+    priorMessages: readonly ChatMessage[]
     planning?: { failed: boolean; nativeFork?: boolean }
-  }): Promise<TurnHandoffs | null> {
+  }): Promise<{
+    promptPrefix: string
+    replaceHistory: boolean
+    historyHandedOver: boolean
+    claimedTransferIds: string[]
+    transferMeta: Map<string, Record<string, unknown>>
+    markers: Array<{
+      kind: 'fork' | 'merge_back' | 'switch'
+      transfer?: TransferRecord
+      fromRef: ProviderRef | null
+      strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
+      selectedItems: number
+      omittedItems: number
+    }>
+  } | null> {
     const engine = this.runEngine
     const runId = input.runId
     if (!runId) return null
     const threadId = input.session.threadId
     const to: ProviderRef = { instanceId: input.resolved.instanceId, provider: input.resolved.llmProvider, model: input.resolved.model }
     const caps = input.resolved.caps
-    const current = { text: input.content, ...(input.images?.length ? { attachments: { images: input.images.length } } : {}) }
-    const planned: PlannedHandoff[] = []
+    const measurement = input.session.contextMeasurement
+    const modelWindow = measurement.kind === 'reported' && measurement.selectedModel === to.model ? measurement.contextWindow : undefined
+    const budgetChars = modelWindow && Number.isFinite(modelWindow) && modelWindow > 0
+      ? Math.max(8_000, Math.min(Math.floor(modelWindow * 0.4), 60_000) * 4)
+      : 96_000
+    const unwrapConversation = (block: string): string =>
+      block.replace(/^<recent_conversation>\n/, '').replace(/\n<\/recent_conversation>$/, '')
+
+    const markers: Array<{
+      kind: 'fork' | 'merge_back' | 'switch'
+      transfer?: TransferRecord
+      fromRef: ProviderRef | null
+      strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
+      selectedItems: number
+      omittedItems: number
+    }> = []
+    const transferMeta = new Map<string, Record<string, unknown>>()
+    let claimedTransferIds: string[] = []
+    let replaceHistory = false
+    let historyHandedOver = false
+    let promptPrefix = ''
+
     try {
-      const capacity = this.nativeContext.nativeProviderModel
-      const modelWindow = capacity?.selectedModel === to.model ? capacity?.contextWindow : undefined
-      // A transfer whose history an earlier (aborted) turn already committed is consumed, not resent.
-      const inTranscript = committedTransfers(this.nativeContext.messages)
-      const pendingTransfer = (transfer: TransferRecord | undefined | null): TransferRecord | null =>
-        transfer && !this.consumeCommittedTransfer(transfer, inTranscript, runId) ? transfer : null
-      const fork = pendingTransfer(engine.transfers.listPending(threadId, 'fork')[0])
+      const claimed = engine.claimPendingTransfers({ threadId, attemptId: input.attemptId, mode: input.mode })
+      claimedTransferIds = claimed.map((transfer) => transfer.transferId)
+      const fork = claimed.find((transfer) => transfer.type === 'fork')
+      const merges = claimed.filter((transfer) => transfer.type === 'merge_back')
+
+      const mergeBlocks: SliceTransferBlock[] = []
+      const mergeBudget = merges.length > 0 ? Math.max(4_000, Math.floor(budgetChars / Math.max(1, merges.length + (fork ? 1 : 0)))) : budgetChars
+      for (const merge of merges) {
+        const fromOrdinal = Number(merge.payload.fromOrdinal ?? 1)
+        const toOrdinal = Number(merge.payload.toOrdinal ?? merge.sourceRunOrdinal)
+        const forkMessages = this.threadMessagesInOrdinalRange(merge.sourceThreadId, {
+          afterOrdinal: fromOrdinal - 1,
+          throughOrdinal: toOrdinal
+        })
+        const sliced = sliceRecentExchanges({ messages: forkMessages, budgetChars: mergeBudget })
+        const body = unwrapConversation(sliced.promptBlock)
+        if (body) {
+          const covered = fromOrdinal === toOrdinal ? `run ${fromOrdinal}` : `runs ${fromOrdinal}-${toOrdinal}`
+          mergeBlocks.push({ label: `merge-back (${covered})`, body })
+        }
+        markers.push({
+          kind: 'merge_back',
+          transfer: merge,
+          fromRef: null,
+          strategy: 'fork_delta_summary',
+          selectedItems: sliced.includedEntryIds.length,
+          omittedItems: sliced.omittedCount
+        })
+      }
+
       if (fork) {
         const sourceRun = engine.getRun(String(fork.payload.sourceRunId ?? ''))
         const sourceRef = sourceRun?.activeAttemptId ? engine.store.getAttempt(sourceRun.activeAttemptId)?.providerRef ?? null : null
@@ -10378,71 +10352,83 @@ export class OrchestratorService extends EventEmitter {
             branched = await this.harness.forkSession(sourceRef, fork.sourceRunOrdinal, { threadId })
             if (branched?.sessionId && input.planning) input.planning.nativeFork = true
           } catch (error) {
-            console.warn('native fork failed; using a portable handoff', { runId, error: error instanceof Error ? error.message : String(error) })
+            console.warn('native fork failed; using a portable transfer', { runId, error: error instanceof Error ? error.message : String(error) })
           }
         }
-        planned.push(branched?.sessionId
-          ? { kind: 'fork', transfer: fork, forkStrategy: 'native', plan: engine.handoffs.plan({ threadId, targetRunId: runId, from: branched, to: { ...to, sessionId: branched.sessionId }, caps, sourceThreadId: fork.sourceThreadId }) }
-          : {
-              kind: 'fork',
-              transfer: fork,
-              forkStrategy: 'portable',
-              plan: engine.handoffs.plan({
-                threadId, targetRunId: runId, from: sourceRef, to, caps, current, modelWindow,
-                sourceThreadId: fork.sourceThreadId, strategy: 'full_summary', throughOrdinal: fork.sourceRunOrdinal
-              })
-            })
+        if (branched?.sessionId) {
+          transferMeta.set(fork.transferId, { forkStrategy: 'native' })
+          markers.push({
+            kind: 'fork',
+            transfer: fork,
+            fromRef: branched,
+            strategy: 'native_resume',
+            selectedItems: 0,
+            omittedItems: 0
+          })
+          if (mergeBlocks.length > 0) {
+            promptPrefix = sliceRecentExchanges({ messages: [], budgetChars, transfers: mergeBlocks }).promptBlock
+          }
+        } else {
+          transferMeta.set(fork.transferId, { forkStrategy: 'portable' })
+          const sourceMessages = this.threadMessagesInOrdinalRange(fork.sourceThreadId, { throughOrdinal: fork.sourceRunOrdinal })
+          const forkSlice = sliceRecentExchanges({ messages: sourceMessages, budgetChars })
+          const forkBody = unwrapConversation(forkSlice.promptBlock)
+          const transferBlocks: SliceTransferBlock[] = [
+            ...(forkBody ? [{ label: `fork (runs 1-${fork.sourceRunOrdinal})`, body: forkBody }] : []),
+            ...mergeBlocks
+          ]
+          promptPrefix = transferBlocks.length > 0
+            ? sliceRecentExchanges({ messages: [], budgetChars, transfers: transferBlocks }).promptBlock
+            : ''
+          replaceHistory = true
+          historyHandedOver = true
+          markers.push({
+            kind: 'fork',
+            transfer: fork,
+            fromRef: sourceRef,
+            strategy: 'full_summary',
+            selectedItems: forkSlice.includedEntryIds.length,
+            omittedItems: forkSlice.omittedCount
+          })
+        }
       } else if (input.previousModel) {
         const from: ProviderRef = this.previousProviderRef(threadId, runId) ?? input.previousModel
-        if (from.instanceId ? from.instanceId !== to.instanceId : from.provider !== to.provider)
-          planned.push({ kind: 'switch', plan: engine.handoffs.plan({ threadId, targetRunId: runId, from, to, caps, current, modelWindow }) })
-      }
-      const merge = pendingTransfer(engine.pendingMergeBack(threadId))
-      if (merge) {
-        planned.push({
-          kind: 'merge_back',
-          transfer: merge,
-          plan: engine.handoffs.plan({
-            threadId, targetRunId: runId, from: null, to, caps, current, modelWindow,
-            sourceThreadId: merge.sourceThreadId,
-            strategy: 'fork_delta_summary',
-            afterOrdinal: Number(merge.payload.fromOrdinal ?? 1) - 1,
-            throughOrdinal: Number(merge.payload.toOrdinal ?? merge.sourceRunOrdinal),
-            nativeTokens: 0
+        if (from.instanceId ? from.instanceId !== to.instanceId : from.provider !== to.provider) {
+          const sliced = sliceRecentExchanges({
+            messages: input.priorMessages,
+            budgetChars,
+            transfers: mergeBlocks
           })
-        })
+          promptPrefix = sliced.promptBlock
+          replaceHistory = true
+          historyHandedOver = true
+          markers.push({
+            kind: 'switch',
+            fromRef: from,
+            strategy: 'full_summary',
+            selectedItems: sliced.includedEntryIds.length,
+            omittedItems: sliced.omittedCount
+          })
+        } else if (mergeBlocks.length > 0) {
+          promptPrefix = sliceRecentExchanges({ messages: [], budgetChars, transfers: mergeBlocks }).promptBlock
+        }
+      } else if (mergeBlocks.length > 0) {
+        promptPrefix = sliceRecentExchanges({ messages: [], budgetChars, transfers: mergeBlocks }).promptBlock
       }
     } catch (error) {
+      if (claimedTransferIds.length > 0) {
+        try { engine.transfers.releaseClaimsForAttempt(input.attemptId) } catch { /* boot recovery releases stale claims */ }
+      }
       if (input.planning) input.planning.failed = true
-      console.warn('run engine handoff planning failed; the turn keeps its raw history', {
+      console.warn('turn transfer preparation failed; the turn keeps its raw history', {
         runId,
         error: error instanceof Error ? error.message : String(error)
       })
+      return null
     }
-    return planned.length ? new TurnHandoffs(engine, planned, false) : null
-  }
 
-  /**
-   * Idempotent transfer delivery (SPEC §16.2): when the canonical transcript already holds a pending
-   * transfer's marked history (a turn committed it, then the consume write was lost), the transfer
-   * is consumed now instead of injected twice. True when it was.
-   */
-  private consumeCommittedTransfer(transfer: TransferRecord, inTranscript: ReadonlyMap<string, { handoffId: string }>, runId: string): boolean {
-    const marker = inTranscript.get(transfer.transferId)
-    if (!marker) return false
-    const engine = this.runEngine
-    try {
-      const handoff = engine.handoffs.get(marker.handoffId)
-      engine.transfers.setStatus({
-        transferId: transfer.transferId,
-        from: 'pending',
-        to: 'consumed',
-        payloadPatch: { handoffId: marker.handoffId, consumedBy: handoff?.targetRunId ?? runId, repairedBy: runId }
-      })
-    } catch (error) {
-      console.warn('run engine transfer repair failed', { transferId: transfer.transferId, error: error instanceof Error ? error.message : String(error) })
-    }
-    return true
+    if (!markers.length && !claimedTransferIds.length && !promptPrefix) return null
+    return { promptPrefix, replaceHistory, historyHandedOver, claimedTransferIds, transferMeta, markers }
   }
 
   /**
@@ -10610,25 +10596,28 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The transcript markers of this turn's handoffs (SPEC §16.1: "context rebuilt (N of M items)"):
-   * the provider-switch marker gains the handoff artifact; a fork's first message and a merge-back
-   * each get their own marker.
+   * The transcript markers of this turn's transfers (provider switch, fork, merge-back).
    */
-  private recordHandoffMarkers(
+  private recordTransferMarkers(
     session: ThreadSession,
-    handoffs: TurnHandoffs,
+    markers: ReadonlyArray<{
+      kind: 'fork' | 'merge_back' | 'switch'
+      transfer?: TransferRecord
+      fromRef: ProviderRef | null
+      strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
+      selectedItems: number
+      omittedItems: number
+    }>,
     switchMarker: ChatMessage | undefined,
     turnId: string,
     selection: { llmProvider: string; model: string }
   ): void {
     const to = { provider: selection.llmProvider, model: selection.model }
-    for (const entry of handoffs.planned) {
-      const { plan } = entry
+    for (const entry of markers) {
       const artifact = {
-        handoffId: plan.handoffId,
-        strategy: plan.strategy,
-        selectedItems: plan.record.selectedItems,
-        omittedItems: plan.record.omittedItems
+        strategy: entry.strategy,
+        selectedItems: entry.selectedItems,
+        omittedItems: entry.omittedItems
       }
       if (entry.kind === 'switch') {
         if (!switchMarker?.contextHandoff) continue
@@ -10636,9 +10625,8 @@ export class OrchestratorService extends EventEmitter {
         this.emitMessageUpdated(switchMarker)
         continue
       }
-      const from = plan.record.fromRef
-      // The transfer names the thread the history came from; the plan's own source is the target for a native fork.
-      const sourceThreadId = entry.transfer?.sourceThreadId ?? plan.sourceThreadId
+      const from = entry.fromRef
+      const sourceThreadId = entry.transfer?.sourceThreadId ?? session.threadId
       const sourceName = this.threadStore?.getThread(sourceThreadId)?.name ?? sourceThreadId
       const contextHandoff = {
         from: { provider: from?.provider ?? to.provider, model: from?.model ?? to.model },
@@ -10648,7 +10636,7 @@ export class OrchestratorService extends EventEmitter {
       }
       // A fork made its marker when it was created, between the conversation it carries and its own.
       const made = entry.kind === 'fork'
-        ? session.messages.find((message) => message.kind === 'context_handoff' && !message.inherited && message.contextHandoff?.transfer === 'fork' && !message.contextHandoff.handoffId)
+        ? session.messages.find((message) => message.kind === 'context_handoff' && !message.inherited && message.contextHandoff?.transfer === 'fork' && !message.contextHandoff.strategy)
         : undefined
       if (made) {
         made.content = `Forked from ${sourceName}`
@@ -12542,7 +12530,7 @@ export class OrchestratorService extends EventEmitter {
       this.recoverApplets(threadId, data.messages)
       session.load(
         data.messages,
-        data.llmContext,
+        data.contextState,
         data.messageQueue,
         data.agents,
         data.tasks,
@@ -12597,10 +12585,8 @@ export class OrchestratorService extends EventEmitter {
     const previousInstance = backgroundBinding?.instanceId ?? previous.instanceId
     const switched = previousInstance !== target.instanceId
     const modelChanged = switched || (backgroundBinding?.model ?? previous.model) !== target.model
-    // SPEC §16.1: one provider switch at a time. A pending handoff belongs to the turn that is delivering it, which
-    // is still running: the switch waits for that turn like any other (below), and the turn after it plans its own
-    // handoff to the newest choice, so a second switch replaces the first.
-    const turnLive = switched && (busy || Boolean(engine.handoffs.pendingForThread(threadId)))
+    // A switch waits for a running turn like any other, and the next turn starts on the newest choice.
+    const turnLive = switched && busy
     // The running turn finishes on the provider it started on; ending that provider's process or credentials now would
     // fail its stream and its tool calls. The switch applies to the next turn and the old provider is cleaned up when
     // this one settles (`endSwitchedProvider`). A second switch keeps the instance the turn is really on.
@@ -12670,7 +12656,7 @@ export class OrchestratorService extends EventEmitter {
   bindThread(
     threadId: string,
     messages: ChatMessage[],
-    nativeContext?: NativeLlmContext,
+    contextState?: ThreadContextState,
     queue?: QueuedMessage[]
   ): void {
     // Preserve an in-flight background session for the previous bound thread.
@@ -12690,7 +12676,7 @@ export class OrchestratorService extends EventEmitter {
       this.boundSession = new ThreadSession(threadId)
       this.boundSession.load(
         messages,
-        nativeContext,
+        contextState,
         queue ?? (this.threadStore ? this.threadStore.loadMessageQueue(threadId) : []),
         undefined,
         undefined,
@@ -12798,10 +12784,10 @@ export class OrchestratorService extends EventEmitter {
     this.resumeLeaseWaitAfterRestore(threadId)
   }
 
-  loadMessages(messages: ChatMessage[], nativeContext?: NativeLlmContext, queue?: QueuedMessage[]): void {
+  loadMessages(messages: ChatMessage[], contextState?: ThreadContextState, queue?: QueuedMessage[]): void {
     this.boundSession.load(
       messages,
-      nativeContext,
+      contextState,
       queue
     )
   }
@@ -12826,8 +12812,8 @@ export class OrchestratorService extends EventEmitter {
     // A `/compact` this daemon runs keeps its row open until it ends.
     if (session.isTurnRunning() || this.compactions.has(session.threadId)) return
     let open = session.messages.filter(isOpenActivityRow)
-    // A compaction another live process runs (its saved queue hold) keeps its row open too.
-    if (open.some((message) => message.kind === 'context_compaction') && session.threadId !== '__unbound__' && this.peerCompactionHold(session.threadId))
+    // A compaction currently serialized as an active SQLite `'compact'` run keeps its row open too.
+    if (open.some((message) => message.kind === 'context_compaction') && session.threadId !== '__unbound__' && this.compactionHoldsQueue(session.threadId))
       open = open.filter((message) => message.kind !== 'context_compaction')
     const stale = new Set(open.map((message) => message.id))
     if (!stale.size) return
@@ -12963,10 +12949,9 @@ export class OrchestratorService extends EventEmitter {
       const timer = this.persistTimers.get(threadId)
       const owed = (): boolean => {
         if (store.threadDataUnsaved(threadId, { messages: session.messages })) return true
-        const context = session.nativeContextIfAvailable
-        if (!context) return false
-        if (isDeepStrictEqual(context, createNativeContext()) && !store.threadDataHasContext(threadId)) return false
-        return store.threadDataUnsaved(threadId, { llmContext: context })
+        const contextState = this.getContextStateForSave(threadId)
+        if (contextState === undefined && !store.threadDataHasContextState(threadId)) return false
+        return store.threadDataUnsaved(threadId, { contextState: contextState ?? null })
       }
       if (timer || owed()) {
         if (timer) clearTimeout(timer)
@@ -13466,10 +13451,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Send now on a message the queue holds while a compaction runs: the message moves to the front of the queue and
-   * the compaction stops, with nothing cut ("Compaction stopped · full history kept"). Its hold lifts as it ends, and
-   * the queue drains as usual from the front, so this message is the first to go, with the full history. A
-   * compaction another process runs is asked to stop through its saved hold, which that process reads when it
-   * renews the hold.
+   * the compaction stops, with nothing cut ("Compaction stopped · full history kept"). Once the compaction run ends,
+   * the queue drains from the front so this message goes first with the full history.
    */
   private sendNowSkippingCompaction(session: ThreadSession, itemId: string, expectedRevision?: string): SendNowOutcome {
     const threadId = session.threadId
@@ -13477,9 +13460,8 @@ export class OrchestratorService extends EventEmitter {
     // Too late once its result was taken: the message then goes first with the compacted context, and says so.
     const running = this.compactions.get(threadId)
     if (running && this.takenCompactions.has(running)) return { ok: true, notice: 'compaction_finished' }
-    // A Stop already on its way ends it the same way.
-    if (this.stopCompaction(threadId)) return { ok: true }
-    return this.requestPeerCompactionStop(threadId) === 'taken' ? { ok: true, notice: 'compaction_finished' } : { ok: true }
+    this.stopCompaction(threadId)
+    return { ok: true }
   }
 
   /**
@@ -13817,23 +13799,6 @@ export class OrchestratorService extends EventEmitter {
     const toFront = (items: QueuedMessage[]): QueuedMessage[] => (opts?.releaseStopHold ? releaseStopHold(move(items)) : move(items))
     session.queue = this.threadStore ? mutateDurableQueue(this.threadStore, session.threadId, toFront) : toFront(session.queue)
     this.emitQueueUpdated(session.threadId, session.queue)
-  }
-
-  /**
-   * Asks the process that runs the thread's compaction (its saved queue hold names it) to stop it. `taken` when
-   * that compaction's result was already taken: too late to stop.
-   */
-  private requestPeerCompactionStop(threadId: string): 'requested' | 'taken' | 'gone' {
-    const threadDir = this.resolveThreadDir(threadId)
-    if (!threadDir) return 'gone'
-    try {
-      const hold = readQueueHold(threadDir)
-      return hold && hold.ownerInstance !== PROCESS_INSTANCE_ID ? requestQueueHoldStop(threadDir, hold.id) : 'gone'
-    } catch (error) {
-      // The message is first in the queue all the same, and goes when the compaction ends.
-      console.warn('[orchestrator] the compaction in another process could not be asked to stop', { threadId, error: error instanceof Error ? error.message : String(error) })
-      return 'gone'
-    }
   }
 
   /**
@@ -15193,60 +15158,20 @@ export class OrchestratorService extends EventEmitter {
     })()
   }
 
-  getNativeContext(threadId = this.boundSession.threadId): NativeLlmContext {
-    const context = this.getNativeContextForSave(threadId)
-    if (!context) throw new Error(NATIVE_HISTORY_UNAVAILABLE)
-    return context
-  }
-
-  getNativeContextForSave(threadId: string): NativeLlmContext | undefined {
+  getContextStateForSave(threadId: string): ThreadContextState | undefined {
     const session = threadId === this.boundSession.threadId ? this.boundSession : this.getOrCreateSession(threadId)
-    const saved = session.nativeContextIfAvailable
-    if (!saved) return undefined
-    const context = structuredClone(saved)
-    const mask = this.keptSecretMaskerFor?.(threadId)
-    if (mask) maskInPlace(context, mask)
-    return context
+    const measurement = session.contextMeasurement
+    const cache = session.cacheObservation
+    if (measurement.kind === 'unknown' && cache.kind === 'unknown') return undefined
+    return {
+      ...(measurement.kind !== 'unknown' ? { measurement: structuredClone(measurement) } : {}),
+      ...(cache.kind !== 'unknown' ? { cache: structuredClone(cache) } : {})
+    }
   }
 
   private clearLastTurnUsage(): void {
     this.providerContexts.delete(this.session.threadId)
-    this.lastMeasuredInput = null
-    this.lastMeasuredCacheRead = null
-    this.lastMeasuredCacheWrite = null
-    this.lastMeasuredContextSignature = null
-    this.measuredAtHistoryLength = 0
-    if (this.nativeContext.lastTurnUsage) {
-      const { lastTurnUsage: _stale, ...rest } = this.nativeContext
-      this.nativeContext = rest
-    }
-  }
-
-  private recordLastTurnUsage(usage: NonNullable<NativeLlmContext['lastTurnUsage']>): void {
-    this.lastMeasuredInput = usage.input
-    this.lastMeasuredCacheRead = usage.cacheRead
-    this.lastMeasuredCacheWrite = usage.cacheWrite
-    this.lastMeasuredContextSignature = usage.signature
-    this.measuredAtHistoryLength = usage.measuredAtHistoryLength
-    // What the request carried beyond the messages (system prompt, tools, added instructions): it stays counted
-    // while the history moves on and no new measurement fits it yet.
-    const measuredMessages = getActiveMessages(this.nativeContext).slice(0, usage.measuredAtHistoryLength)
-    const contextBase = {
-      modelKey: usage.modelKey ?? usage.signature,
-      tokens: contextBaseTokens(usage.input + usage.cacheRead + usage.cacheWrite, measuredMessages.map((message) => estimateMessage(message)), getCompactionSummary(this.nativeContext))
-    }
-    this.nativeContext = {
-      ...this.nativeContext,
-      lastTurnUsage: { ...usage },
-      contextBase
-    }
-  }
-
-  private commitActiveNativeMessages(
-    activeMessages: Parameters<typeof commitNativeMessages>[1],
-    checkpoint?: NativeMessageCheckpoint
-  ): void {
-    this.nativeContext = commitNativeMessages(this.nativeContext, activeMessages, checkpoint)
+    this.session.contextMeasurement = { kind: 'unknown' }
   }
 
   async getContextUsage(
@@ -15273,21 +15198,16 @@ export class OrchestratorService extends EventEmitter {
         caps = undefined
       }
       const canCompact = instanceId ? this.harness.canCompactConversation(instanceId) : false
-      if (!caps || !this.session.nativeContextIfAvailable) return { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [], canCompact }
-      const prefix = `${selectedModel.llmProvider}:`
+      if (!caps) return { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [], canCompact }
+      const currentHead = this.session.gaugeHeadEntryId !== undefined
+        ? this.session.gaugeHeadEntryId
+        : latestModelHeadEntryId(this.session.messages)
+      const promptContextKey = `${selectedModel.llmProvider}:${selectedModel.model}`
       const measured = (model: string | undefined) => model === selectedModel.model
-      // The cache of the history as it is now, on the instance and model the composer would send to (another
-      // instance, a second Claude account, or another model has its own). A record that names no instance is cold.
-      const cache = promptCacheOf(this.nativeContext)
-      const cacheKey = cache?.modelKey
-      const cached = cache && instanceId !== undefined && cache.instanceId === instanceId &&
-        (cacheKey === undefined || (cacheKey.startsWith(prefix) && measured(cacheKey.slice(prefix.length))))
-      // A copy read for the gauge brings its messages' estimates from the read worker instead of the messages.
-      const estimates = this.session.gaugeEstimates
-      const activeHistory = estimates ? { messageEstimates: estimates } : { messages: getActiveMessages(this.nativeContext) }
-      // A runtime that reports only its window's fill shows the current run's sample. It and the runtimes that report no
-      // context (an ACP agent, Cursor) also carry Mousse's history estimate with their prompt cache, for the idle
-      // Compact suggestion.
+      const cache = this.session.cacheObservation
+      const cached = cache.kind !== 'unknown' && instanceId !== undefined &&
+        cache.instanceId === instanceId && cache.modelKey === promptContextKey &&
+        cache.headEntryId === currentHead
       const gauge = contextGauge(caps)
       if (gauge !== 'reported') {
         const report = gauge === 'window' ? this.providerContexts.get(this.session.threadId) : undefined
@@ -15300,37 +15220,24 @@ export class OrchestratorService extends EventEmitter {
             }
           : { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [] }
         if (!cached) return { ...usage, canCompact }
-        const history = computeContextUsage({
-          ...activeHistory, draftInput: '', contextLimit: 0, modelName: selectedModel.model,
-          lastMeasuredInput: null, lastMeasuredCacheRead: null, lastMeasuredCacheWrite: null,
-          summaryText: getCompactionSummary(this.nativeContext)
-        }).used
         return {
           ...usage,
           canCompact,
-          promptCache: { lastRequestAt: cache.lastRequestAt, ...(cache.ttlMs ? { ttlMs: cache.ttlMs } : {}) },
-          ...(history > 0 ? { historyEstimate: history } : {})
+          promptCache: { lastRequestAt: cache.lastRequestAt, ...(cache.kind === 'expiry' ? { ttlMs: cache.ttlMs } : {}) }
         }
       }
-      const stored = this.nativeContext.lastTurnUsage
-      const capacity = this.nativeContext.nativeProviderModel
-      const storedKey = stored?.modelKey ?? ''
-      const matches = stored !== undefined && storedKey.startsWith(prefix) && measured(storedKey.slice(prefix.length)) && stored.contextRevision === (this.nativeContext.revision ?? 0)
-      const limit = measured(capacity?.selectedModel) ? capacity!.contextWindow ?? 0 : 0
-      // Without a measurement of the history as it is now, the last one's system prompt, tools and instructions
-      // still count, when it was taken on this model.
-      const baseRecord = this.nativeContext.contextBase
-      const base = !matches && baseRecord?.modelKey.startsWith(prefix) && measured(baseRecord.modelKey.slice(prefix.length)) ? baseRecord.tokens : null
+      const measurement = this.session.contextMeasurement
+      const sameModel = measurement.kind === 'reported' &&
+        measurement.provider === selectedModel.llmProvider &&
+        measured(measurement.selectedModel) &&
+        (!measurement.instanceId || !instanceId || measurement.instanceId === instanceId)
+      const matches = sameModel && measurement.headEntryId === currentHead
+      const limit = sameModel ? (measurement.contextWindow ?? 0) : 0
       const usage = computeContextUsage({
-        ...activeHistory, draftInput: request.draftInput,
-        contextLimit: limit, modelName: measured(capacity?.selectedModel) ? capacity!.modelName : selectedModel.model,
-        lastMeasuredInput: matches ? stored.input : null,
-        lastMeasuredCacheRead: matches ? stored.cacheRead : null,
-        lastMeasuredCacheWrite: matches ? stored.cacheWrite : null,
-        baseTokens: base,
-        measuredAtMessageLength: matches ? stored.measuredAtHistoryLength : 0,
-        summaryText: getCompactionSummary(this.nativeContext),
-        systemPromptText: '', legacyEstimated: this.nativeContext.fidelity === 'legacy-estimated'
+        draftInput: request.draftInput,
+        contextLimit: limit,
+        modelName: sameModel ? measurement.modelName : selectedModel.model,
+        measurement: matches ? { input: measurement.input, cacheRead: measurement.cacheRead, cacheWrite: measurement.cacheWrite } : null
       })
       const latestResponse = [...this.session.messages].reverse().find((message) => message.responseMetadata?.tokensUsed !== undefined)
       // A price only where the thread pays per token: a pi instance (`pi:<provider>`) with a saved API key and a priced model.
@@ -15340,13 +15247,11 @@ export class OrchestratorService extends EventEmitter {
       return {
         ...usage, limit, modelLimit: limit, percent: limit > 0 ? usage.percent : 0, processedTokens: latestResponse?.responseMetadata?.tokensUsed,
         canCompact,
-        // A runtime that compacts its own session near the window gets only the on/off; the other
-        // runtimes reporting context go through `prepareNativeContext` and the Compact context size.
         ...(compactsNearWindow ? { compactedByRuntime: true } : {}),
         ...(cached ? {
           promptCache: {
             lastRequestAt: cache.lastRequestAt,
-            ...(cache.ttlMs ? { ttlMs: cache.ttlMs } : {}),
+            ...(cache.kind === 'expiry' ? { ttlMs: cache.ttlMs } : {}),
             ...(price ? { uncachedUsdPerMTok: price } : {})
           }
         } : {})
@@ -15364,9 +15269,9 @@ export class OrchestratorService extends EventEmitter {
    * thread it shows; a registered session holds the whole thread and stays until the daemon stops, so measuring
    * used to keep every thread a person looked at in memory. Measuring only reads, so a copy is enough.
    *
-   * A thread in `thread.db` is read in the read worker, and only what the gauge needs: the estimates of the model
-   * context's active messages (parsed and estimated in the worker) and the newest message that reports its turn's
-   * tokens. The transcript stays on disk, including when there is no saved model context.
+   * A thread in `thread.db` is read in the read worker, and only what the gauge needs: the lightweight
+   * `contextState` row, the newest model-delivered `headEntryId`, and the newest message that reports its
+   * turn's tokens. The transcript stays on disk.
    */
   private async measuredSession(threadId: string): Promise<ThreadSession> {
     const store = this.threadStore
@@ -15379,8 +15284,8 @@ export class OrchestratorService extends EventEmitter {
     if (store && thread) {
       const modelOverride = this.harness.instanceMap.normalize(thread.modelOverride)
       const gauge = await store.readGaugeData(threadId)
-      session.load(gauge?.messages ?? [], gauge?.llmContext, [], undefined, undefined, modelOverride)
-      session.gaugeEstimates = gauge?.estimates
+      session.load(gauge?.messages ?? [], gauge?.contextState, [], undefined, undefined, modelOverride)
+      session.gaugeHeadEntryId = gauge?.headEntryId ?? null
     }
     // A session loaded meanwhile is what the gauge reads from now; this copy is not kept for it.
     if (!this.sessions.has(threadId)) this.measured = { threadId, version, session }
@@ -15501,10 +15406,11 @@ export class OrchestratorService extends EventEmitter {
     subagentNotice?: SubagentNoticeItem[],
     steered?: boolean,
     origin?: AgentOrigin,
-    steerItemId?: string
+    steerItemId?: string,
+    explicitId?: string
   ): ChatMessage {
     const msg: ChatMessage = {
-      id: uuidv4(),
+      id: explicitId ?? uuidv4(),
       role,
       content,
       timestamp: new Date().toISOString(),
@@ -15595,7 +15501,6 @@ export class OrchestratorService extends EventEmitter {
     settleNotice?: SettleNoticeItem[]
   ): { claimAccepted: boolean } {
     const messagesBefore = this.messages.length
-    const nativeBefore = structuredClone(this.nativeContext)
     // A mid-chat mode switch must reach the model even though the transcript UI
     // shows no marker: inject a hidden notice into both durable stores before
     // the visible user message. Internal wakes (hidden) never advance the
@@ -15666,36 +15571,17 @@ export class OrchestratorService extends EventEmitter {
     }
     // Hidden internal inputs remain in the durable transcript for queue-claim provenance,
     // while presentation APIs and events omit them from the UI.
-    if (modeNotice) {
-      this.messages.push(modeNotice)
-      this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(modeNotice.content))
-    }
-    if (permissionNotice) {
-      this.messages.push(permissionNotice)
-      this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(permissionNotice.content))
-    }
-    if (decisionNotice) {
-      this.messages.push(decisionNotice)
-      this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(decisionNotice.content))
-    }
-    if (silentNotice) {
-      this.messages.push(silentNotice)
-      this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(silentNotice.content))
-    }
+    if (modeNotice) this.messages.push(modeNotice)
+    if (permissionNotice) this.messages.push(permissionNotice)
+    if (decisionNotice) this.messages.push(decisionNotice)
+    if (silentNotice) this.messages.push(silentNotice)
     this.messages.push(addedMessage)
-    this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(userContent, images))
     // Queue provenance and the durable run link must become visible together.
     const workflowMessage: ChatMessage | undefined = workflowRun ? {
       id: uuidv4(), role: 'assistant', timestamp: new Date().toISOString(), workflowRun,
       content: `Workflow: ${workflowRun.title}\nRun: ${workflowRun.runId}\nRevision: ${workflowRun.revisionId}\nState at admission: ${workflowRun.state}`
     } : undefined
-    if (workflowMessage) {
-      this.messages.push(workflowMessage)
-      this.nativeContext = appendNativeMessage(
-        this.nativeContext,
-        userMessage('[Mousse workflow admission]\n' + workflowMessage.content)
-      )
-    }
+    if (workflowMessage) this.messages.push(workflowMessage)
 
     try {
       this.persist(true)
@@ -15711,7 +15597,6 @@ export class OrchestratorService extends EventEmitter {
       }
       // Roll back speculative mutations. For unavailable provenance, do not mutate durable claim.
       this.messages.splice(messagesBefore)
-      this.nativeContext = nativeBefore
       this.emitThreadMessages(session.threadId, session.messages)
       if (status === 'unavailable' && queueItemId) {
         this.emit('queue-drain-failed', {
@@ -16731,7 +16616,6 @@ export class OrchestratorService extends EventEmitter {
           opts?.bindCheck?.()
           if (opts?.refuseQueue && this.busyForBoundSend(session, threadId, opts?.forceQueue === true, queueBehindPause))
             throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
-          if (!session.nativeContextIfAvailable) throw new DomainRpcError('native_context_unavailable', NATIVE_HISTORY_UNAVAILABLE)
           this.assertSendableSelection(session, input, opts?.modelOverride, opts?.origin === 'schedule')
           if (steerRunId && this.threadStore) {
             if (expectedBranch || opts?.refuseQueue) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
@@ -17123,10 +17007,6 @@ export class OrchestratorService extends EventEmitter {
     // While a scheduled occurrence's turn runs, its thread's end-of-work notice is the automation's to give (Tell me).
     if (opts?.schedule) this.scheduledTurnThreads.add(session.threadId)
     try {
-      if (!session.nativeContextIfAvailable) {
-        if (opts?.queueItemId) this.releaseSessionClaim(session, opts.queueItemId, opts.claimOwnerToken)
-        throw new DomainRpcError('native_context_unavailable', NATIVE_HISTORY_UNAVAILABLE)
-      }
       // A bot's turn is named by its thread, so a trash of that thread can tell it from other work. Every turn is
       // counted under its thread, and so is the work it starts (an MCP call, a chat run).
       turnResponse = await this.lifecycle.run(opts?.bot ? `bot-turn:${session.threadId}` : 'turn', () => this.sessionAls
@@ -17394,10 +17274,6 @@ export class OrchestratorService extends EventEmitter {
         const content = `Workflow: ${run.title}\nRun: ${run.runId}\nRevision: ${run.revisionId}\nState at admission: ${run.state}`
         const message: ChatMessage = { id: uuidv4(), role: 'assistant', content, workflowRun: run, timestamp: new Date().toISOString() }
         this.messages.push(message)
-        this.nativeContext = appendNativeMessage(
-          this.nativeContext,
-          userMessage('[Mousse workflow admission]\n' + content)
-        )
         this.persist(true)
         this.emitMessageAdded(message)
       }
@@ -17699,9 +17575,9 @@ export class OrchestratorService extends EventEmitter {
       turnTimingMark(session.threadId, 'recoveryUndo')
       await new ConversationBranchService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, (branch) => {
         const path = join(recoveryDirectory, 'conversation-contexts', `${encodeURIComponent(branch.id)}.json`)
-        const saved = JSON.parse(readFileSync(path, 'utf8')) as { schemaVersion: number; messages: ChatMessage[]; nativeContext: NativeLlmContext }
-        if (saved.schemaVersion !== 1 || !Array.isArray(saved.messages) || !saved.nativeContext) throw new Error('Conversation recovery snapshot is invalid')
-        this.replaceConversationState(session.threadId, saved.messages, saved.nativeContext)
+        const saved = JSON.parse(readFileSync(path, 'utf8')) as { schemaVersion?: number; messages?: ChatMessage[] }
+        if ((saved.schemaVersion !== 2 && saved.schemaVersion !== 1) || !Array.isArray(saved.messages)) throw new Error('Conversation recovery snapshot is invalid')
+        this.replaceConversationState(session.threadId, saved.messages)
       }, heldLease, setupSignal)
     }
     turnTimingMark(session.threadId, 'recovery')
@@ -17832,12 +17708,11 @@ export class OrchestratorService extends EventEmitter {
     const externalEffects = mode === 'agent' || mode === 'build' || typeof mode === 'object'
       ? [{ kind: 'unknown' as const, description: 'Agent tools may affect processes, ignored files, or external services; code undo only restores tracked workspace changes.', reversible: false as const }]
       : []
-    const previousModel = previousTurnModel(session.messages, this.nativeContext)
+    const previousModel = previousTurnModel(session.messages)
     // An older thread names its previous model only in its replies: the level it ran at is not known.
     const previousLevelKnown = admittedSelection(session.messages) !== undefined
     const turnPresentationStart = session.messages.length
     const turnStartBoundary = conversationBoundaryOf(session.messages, turnPresentationStart)
-    const turnNativeStartIndex = this.nativeContext.messages.length
     let turnStartSha: string | undefined
     /** The snapshot just made or found the start's commit there: it is not checked again (`OutsideChangesResult`). */
     let recordedStartCheck: TurnStartCheck | undefined
@@ -18153,11 +18028,6 @@ export class OrchestratorService extends EventEmitter {
     let answeredAt = 0
     /** The runtime or Mousse compacted the history inside the turn: the turn is never sent again as it was. */
     let providerCompacted = false
-    /**
-     * The runtime checkpointed its native history inside the turn: a provider reply (and any tool it ran) is part of the
-     * thread now, so the turn is never sent again as it was.
-     */
-    let nativeCheckpointed = false
     const noteRetry = (attempt: number, maxAttempts: number | undefined, cause: string | undefined): void => {
       pendingRetries = { attempt, ...(maxAttempts ? { max: maxAttempts } : {}) }
       const state: ProviderRetryState = { status: 'retrying', attempt, ...(maxAttempts ? { maxAttempts } : {}), ...(cause ? { cause } : {}) }
@@ -18219,8 +18089,10 @@ export class OrchestratorService extends EventEmitter {
         this.persist(true)
       }
     }
-    // SPEC §16.1-§16.2: context handed over this turn (provider switch, fork, merge-back).
-    let handoffs: TurnHandoffs | null = null
+    // Context transfers prepared for this turn (provider switch, fork, merge-back).
+    let preparedTransfers: Awaited<ReturnType<OrchestratorService['prepareTurnTransfers']>> = null
+    let reservedAssistantMessageId: string | undefined
+    const activeAttemptId = this.runEngine.getRun(engineRunId)?.activeAttemptId ?? turnId
     const onCompaction = (phase: 'start' | 'complete' | 'unchanged'): void => {
       if (phase === 'start') {
         compactionNote = { id: uuidv4(), role: 'assistant', kind: 'context_compaction',
@@ -18235,28 +18107,8 @@ export class OrchestratorService extends EventEmitter {
       }
       this.persist(true)
     }
-    /** Finishes a compaction opened with `onCompaction('start')`; true when the transcript changed. */
-    const compactTranscript = (): boolean => {
-      const compacted = compactNativeContext(this.nativeContext)
-      if (compacted === this.nativeContext) {
-        onCompaction('unchanged')
-        return false
-      }
-      this.nativeContext = compacted
-      // The turn's input no longer matches the history: it is never sent again as it was.
-      providerCompacted = true
-      this.clearLastTurnUsage()
-      this.persist(true)
-      onCompaction('complete')
-      return true
-    }
-    const compactedContext = (): RecoveredContext => ({
-      messages: getActiveMessages(this.nativeContext),
-      contextSummary: getCompactionSummary(this.nativeContext),
-      nativeHistory: nativeAgentHistory(this.nativeContext, turnNativeStartIndex)
-    })
-    // Prompt-injected runtimes keep their own transcript; their reply and reported metrics reach
-    // the canonical transcript once, through `commitPromptTurn`.
+    // Prompt-injected runtimes keep their own transcript; their reported context metrics and
+    // prompt-cache observation reach the session once, through `commitPromptTurn`.
     let promptMetrics: ProviderMetrics | undefined
     /** When the runtime last reported usage this turn: its last request, for runtimes that do not say when it was answered. */
     let lastUsageAt: number | undefined
@@ -18264,30 +18116,48 @@ export class OrchestratorService extends EventEmitter {
     const promptContextKey = `${selectedModel.llmProvider}:${selectedModel.model}`
     /** The instance the turn runs on, once resolved: the prompt cache is that instance's. */
     let promptCacheInstanceId: string | undefined
-    const commitPromptTurn = (text: string): void => {
+    const resolveTurnHeadEntryId = (text: string, options?: { noReply?: boolean }): string | null => {
+      if (options?.noReply && !text.trim()) return latestModelHeadEntryId(session.messages)
+      if (this.activeAssistantMessageId) return this.activeAssistantMessageId
+      const replyOnly = stripActionBlocks(text)
+      if (this.lastCompletedAssistantMessageId && stripActionBlocks(this.lastCompletedAssistantContent) === replyOnly) {
+        return this.lastCompletedAssistantMessageId
+      }
+      if (!replyOnly.trim()) return latestModelHeadEntryId(session.messages)
+      reservedAssistantMessageId ??= uuidv4()
+      return reservedAssistantMessageId
+    }
+    const commitPromptTurn = (headEntryId: string | null): void => {
       if (promptTurnCommitted) return
       promptTurnCommitted = true
       const { llmProvider: provider, model } = selectedModel
-      this.nativeContext = appendNativeMessage(this.nativeContext, nativeAgentAssistantMessage(text, promptMetrics?.realModelName ?? model, provider, promptMetrics?.usage))
       const context = promptMetrics?.context
       if (context) {
-        const previousCapacity = this.nativeContext.nativeProviderModel
-        this.nativeContext.nativeProviderModel = { provider, selectedModel: model, modelName: context.modelName ?? promptMetrics?.realModelName ?? model, contextWindow: context.contextWindow ?? (previousCapacity?.selectedModel === model ? previousCapacity.contextWindow : undefined) }
-        this.recordLastTurnUsage({
-          input: context.input, cacheRead: context.cacheRead, cacheWrite: context.cacheWrite,
-          signature: promptContextKey, modelKey: promptContextKey,
-          contextRevision: this.nativeContext.revision ?? 0,
-          measuredAtHistoryLength: Math.max(0, getActiveMessages(this.nativeContext).length - 1)
+        const prev = session.contextMeasurement
+        const contextWindow = context.contextWindow ??
+          (prev.kind === 'reported' && prev.selectedModel === model ? prev.contextWindow : undefined)
+        session.contextMeasurement = {
+          kind: 'reported',
+          ...(promptCacheInstanceId ? { instanceId: promptCacheInstanceId } : {}),
+          provider,
+          selectedModel: model,
+          modelName: context.modelName ?? promptMetrics?.realModelName ?? model,
+          input: context.input,
+          cacheRead: context.cacheRead,
+          cacheWrite: context.cacheWrite,
+          ...(contextWindow !== undefined ? { contextWindow } : {}),
+          headEntryId
+        }
+      }
+      if (promptCacheInstanceId) {
+        session.cacheObservation = nextCacheObservation(session.cacheObservation, {
+          instanceId: promptCacheInstanceId,
+          modelKey: promptContextKey,
+          at: promptMetrics?.promptCache?.at ?? lastUsageAt ?? Date.now(),
+          ...(promptMetrics?.promptCache?.ttlMs ? { ttlMs: promptMetrics.promptCache.ttlMs } : {}),
+          headEntryId
         })
       }
-      // The provider's cache now holds this history (its revision includes the reply): when the last
-      // request was answered (else the turn's end) and the lifetime the turn wrote, if the runtime says.
-      this.nativeContext.promptCache = nextPromptCache(this.nativeContext, {
-        at: promptMetrics?.promptCache?.at ?? lastUsageAt ?? Date.now(),
-        ...(promptMetrics?.promptCache?.ttlMs ? { ttlMs: promptMetrics.promptCache.ttlMs } : {}),
-        modelKey: promptContextKey,
-        ...(promptCacheInstanceId ? { instanceId: promptCacheInstanceId } : {})
-      })
       this.persist(true)
     }
     // The turn's steer hold, once its provider is known; the turn's end clears it.
@@ -18314,15 +18184,15 @@ export class OrchestratorService extends EventEmitter {
         // Read-only with no folder to hold it in: refuse rather than run with every tool.
         throw new AppError({ code: 'read_only_needs_folder', message: 'This read-only subagent has no folder to be held read-only in, so it cannot run.', errorInfo: { category: 'unavailable', retryable: false } })
       }
-      // SPEC §16.1-§16.2: planned before the binding is made (that can take a while), so the switch marker shows its
-      // strategy as soon as the turn starts. A turn that fails from here settles the handoff as failed.
+      // Prepare fork, merge-back, and provider-switch transfers before binding.
       const modelOverride = opts?.modelOverride ?? session.modelOverride
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
-      handoffs = await this.planTurnHandoffs({
-        session, runId: engineRunId, resolved: instance, previousModel,
-        content: userContent, images, mode, modelOverride, planning
+      const transferMode = opts?.source === 'provider-continuation' ? 'join' : 'submit'
+      preparedTransfers = await this.prepareTurnTransfers({
+        session, runId: engineRunId, attemptId: activeAttemptId, mode: transferMode,
+        resolved: instance, previousModel, priorMessages: session.messages.slice(0, turnPresentationStart), planning
       })
-      if (handoffs) this.recordHandoffMarkers(session, handoffs, switchMarker, turnId, selectedModel)
+      if (preparedTransfers?.markers.length) this.recordTransferMarkers(session, preparedTransfers.markers, switchMarker, turnId, selectedModel)
       turnTimingMark(session.threadId, 'handoffs')
       // A bot's subagent is checked again now that its runtime is set up: a grant narrowed or a work ended meanwhile
       // fails it before it binds, and it binds to the policy compiled now, never the one captured before.
@@ -18364,10 +18234,32 @@ export class OrchestratorService extends EventEmitter {
       const workspaceNote = folderNote && folderNote !== session.workspaceNoteGiven ? folderNote : undefined
       session.workspaceNoteGiven = folderNote ?? null
       const prompted = [modelNote, goalText, workspaceNote, userContent].filter(Boolean).join('\n\n')
-      const activeMessages = getActiveMessages(this.nativeContext)
+      const priorMessages = session.messages.slice(0, turnPresentationStart)
+      const turnStartHeadEntryId = latestModelHeadEntryId(priorMessages)
+      const latestCp = this.runEngine.latestCheckpoint(session.threadId, instance.instanceId)
+      const priorCheckpoint = latestCp
+        ? {
+            ...(latestCp.providerRef.sessionId ? { sessionId: latestCp.providerRef.sessionId } : {}),
+            ...(latestCp.providerRef.headEntryId ? { headEntryId: latestCp.providerRef.headEntryId } : {}),
+            ...(latestCp.providerRef.runtimeKey ? { runtimeKey: latestCp.providerRef.runtimeKey } : {}),
+            ...(latestCp.providerRef.nativeCutId ? { nativeCutId: latestCp.providerRef.nativeCutId } : {}),
+            runStatus: (latestCp.runStatus === 'completed' ? 'completed' : latestCp.runStatus === 'interrupted' ? 'interrupted' : 'uncertain') as 'completed' | 'interrupted' | 'uncertain'
+          }
+        : undefined
+      const prevMeasurement = session.contextMeasurement
+      const modelWindow = prevMeasurement.kind === 'reported' && prevMeasurement.selectedModel === binding.model ? prevMeasurement.contextWindow : undefined
+      const coldBudgetChars = modelWindow && Number.isFinite(modelWindow) && modelWindow > 0
+        ? Math.max(8_000, Math.min(Math.floor(modelWindow * 0.4), 60_000) * 4)
+        : 96_000
+      const priorMask = this.secretMaskerFor?.(session.threadId)
+      const rawPriorHistory = preparedTransfers?.replaceHistory
+        ? ''
+        : sliceRecentExchanges({ messages: priorMessages, budgetChars: coldBudgetChars }).promptBlock
+      const priorHistory = priorMask && rawPriorHistory ? maskedCopy(rawPriorHistory, priorMask) : rawPriorHistory
+      const priorImageCount = preparedTransfers?.replaceHistory ? 0 : countPriorChatImages(priorMessages)
       const turnInput: TurnInput = {
         runId: engineRunId,
-        attemptId: this.runEngine.getRun(engineRunId)?.activeAttemptId ?? turnId,
+        attemptId: activeAttemptId,
         threadId: session.threadId,
         // A bot works in its activation's private scratch folder, never a root or a project folder.
         cwd: opts?.bot ? opts.bot.scratch : session.projectCwd ?? null,
@@ -18384,14 +18276,14 @@ export class OrchestratorService extends EventEmitter {
         child: this.childTurnPolicy(session),
         ...(opts?.source === 'provider-continuation' ? { continuation: true, continuationId: opts.continuationId } : {}),
         ...(opts?.agent ? { fromAgent: true as const } : {}),
-        prompt: (editNote ? `${editNote}\n\n` : '') + (handoffs ? handoffs.prompt(prompted) : prompted),
-        messages: handoffs ? handoffs.messages(activeMessages) : activeMessages,
-        // A switch handoff stands in for the transcript, including its compaction memory.
-        contextSummary: handoffs?.replaceHistory ? undefined : getCompactionSummary(this.nativeContext),
+        prompt: (editNote ? `${editNote}\n\n` : '') + (preparedTransfers?.promptPrefix ? `${preparedTransfers.promptPrefix}\n\n${prompted}` : prompted),
+        priorImageCount,
         images,
         appletInstructions: this.appletStore ? this.appletCatalogue() : undefined,
-        nativeHistory: handoffs?.replaceHistory ? '' : nativeAgentHistory(this.nativeContext, turnNativeStartIndex),
-        ...(handoffs?.historyHandedOver ? { historyHandedOver: true } : {}),
+        headEntryId: turnStartHeadEntryId,
+        priorHistory,
+        ...(priorCheckpoint ? { priorCheckpoint } : {}),
+        ...(preparedTransfers?.historyHandedOver ? { historyHandedOver: true } : {}),
         // A branch forked for this very turn holds the parent's history: it stays trusted even when
         // planning failed after it was made.
         ...(planning.failed && !planning.nativeFork ? { handoffUnplanned: true } : {}),
@@ -18575,25 +18467,6 @@ export class OrchestratorService extends EventEmitter {
         },
         boundary: (at) => hold.boundary(at),
         providerTurn: () => hold.providerTurn(),
-        nativeMessages: (nativeMessages, checkpoint) => {
-          nativeCheckpointed = true
-          // A completed-turn measurement becomes stale as soon as the live loop
-          // appends or compacts native history. Estimate until the final provider
-          // response supplies a new authoritative prompt measurement.
-          this.clearLastTurnUsage()
-          this.commitActiveNativeMessages(handoffs && !checkpoint ? handoffs.canonical(nativeMessages) : nativeMessages, checkpoint)
-          if (session.drainedExternalSteerIds.size > 0) {
-            this.recordAcceptedSteers(session, [...session.drainedExternalSteerIds])
-          }
-          this.persist(true)
-          // The fork or merge-back history this turn was handed is canonical now (SPEC §16.2).
-          handoffs?.committed()
-          this.acknowledgeDrainedSteers(session)
-          acceptTakenDrains()
-          if (session.executionLease) {
-            heartbeatExecutionLease(session.executionLease)
-          }
-        },
         compaction: (phase) => {
           // A person's steer waits for a compaction the provider runs inside the turn ("Waits for compaction").
           providerCompacted = true
@@ -18698,8 +18571,6 @@ export class OrchestratorService extends EventEmitter {
           const savedText = entry
             ? entry.entries.map((steer) => steer.text.trim()).join('\n').trim()
             : stripSpokenSteerPreamble(text).text
-          // The saved history keeps the images with the text, so a later turn sees them too.
-          this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(savedText, images))
           this.recordAcceptedSteers(session, ids, savedText, images)
           this.persist(true)
           if (token !== undefined) {
@@ -18921,29 +18792,17 @@ export class OrchestratorService extends EventEmitter {
         },
         // The runtime asks these from inside its turn and needs their answers: never dropped.
         context: this.inTurn<AdapterHost['context']>(session, turn, turnId, 'context', {
-          recoverOverflow: () => {
-            if (conversationToolsUsed || providerProgress) return null
-            onCompaction('start')
-            return compactTranscript() ? compactedContext() : null
+          headEntryIdAfterTurn: (text, options) => {
+            const headEntryId = resolveTurnHeadEntryId(text, options)
+            commitPromptTurn(headEntryId)
+            return headEntryId
           },
-          prepareNativeContext: (provider, model) => {
-            const capacity = this.nativeContext.nativeProviderModel
-            const knownLimit = capacity?.selectedModel === model ? capacity.contextWindow : undefined
-            const previous = session.lastMeasuredContextSignature === `${provider}:${model}`
-              ? (session.lastMeasuredInput ?? 0) + (session.lastMeasuredCacheRead ?? 0) + (session.lastMeasuredCacheWrite ?? 0)
-              : 0
-            const activeTokens = Math.max(previous, estimateActiveContextTokens(getActiveMessages(this.nativeContext), getCompactionSummary(this.nativeContext)))
-            const compactsAt = knownLimit ? contextCompactionPoint(knownLimit) : undefined
-            if (compactsAt === undefined || !Number.isFinite(compactsAt) || !Number.isFinite(activeTokens) || activeTokens < compactsAt) return null
-            onCompaction('start')
-            const recovered = compactTranscript() ? compactedContext() : null
-            return recovered && handoffs?.replaceHistory ? { ...recovered, nativeHistory: '' } : recovered
-          },
-          nativeHistoryAfterTurn: (text) => {
-            commitPromptTurn(text)
-            return nativeAgentHistory(this.nativeContext)
-          },
-          nativeHistoryNow: () => nativeAgentHistory(this.nativeContext)
+          headEntryIdNow: () => {
+            if (this.activeAssistantMessageId && this.transcript.openAssistantContent()?.trim()) {
+              return this.activeAssistantMessageId
+            }
+            return latestModelHeadEntryId(session.messages)
+          }
         }, { dropLate: false })
       }
       const previous = this.runEngine.previousBinding(session.threadId, engineRunId, binding.instanceId)
@@ -18989,7 +18848,7 @@ export class OrchestratorService extends EventEmitter {
           const plan = turn.abort.signal.aborted ? undefined : turnRetryPlan(error, {
             retries,
             failingMs: now - failingSince,
-            progressed: providerProgress || providerCompacted || nativeCheckpointed || conversationToolsUsed ||
+            progressed: providerProgress || providerCompacted || conversationToolsUsed ||
               drains > 0 || acceptedDrains.size > 0 || takenDrains.size > 0 || attemptInput !== turnInput,
             sessionKept,
             runtimeRetried,
@@ -19012,12 +18871,14 @@ export class OrchestratorService extends EventEmitter {
             // The session holds the turn and its history as it is now: the continuation carries that history, a note in
             // place of the request, and nothing it handed over or attached the first time.
             const { images: _images, historyHandedOver: _handedOver, handoffUnplanned: _unplanned, ...base } = turnInput
+            const continueHead = this.activeAssistantMessageId && this.transcript.openAssistantContent()?.trim()
+              ? this.activeAssistantMessageId
+              : latestModelHeadEntryId(session.messages)
             attemptInput = {
               ...base,
               prompt: continuationPrompt(cause),
-              messages: getActiveMessages(this.nativeContext),
-              contextSummary: getCompactionSummary(this.nativeContext),
-              nativeHistory: nativeAgentHistory(this.nativeContext),
+              headEntryId: continueHead,
+              priorHistory: '',
               continuesFailedRequest: true
             }
           }
@@ -19027,7 +18888,18 @@ export class OrchestratorService extends EventEmitter {
         }
         await waitOrAbort(delay, turn.abort.signal)
       }
-      handoffs?.settle(result.aborted || turn.abort.signal.aborted ? 'aborted' : 'completed')
+      if (preparedTransfers?.claimedTransferIds.length) {
+        if (!result.aborted && !turn.abort.signal.aborted) {
+          this.runEngine.transfers.acknowledgeClaimed({
+            transferIds: preparedTransfers.claimedTransferIds,
+            attemptId: activeAttemptId,
+            runId: engineRunId,
+            payloadPatchByTransferId: preparedTransfers.transferMeta
+          })
+        } else {
+          this.runEngine.transfers.releaseClaimsForAttempt(activeAttemptId)
+        }
+      }
       assistantText = result.text
       aborted = Boolean(result.aborted)
       noReply = Boolean(result.noReply)
@@ -19038,12 +18910,14 @@ export class OrchestratorService extends EventEmitter {
         tokensUsed: result.totalTokensUsed,
         tokensPerSecond: result.tokensPerSecond
       }
-      // No-op when the adapter already committed through `nativeHistoryAfterTurn`.
-      commitPromptTurn(result.text)
+      // No-op when the adapter already committed through `headEntryIdAfterTurn`.
+      commitPromptTurn(resolveTurnHeadEntryId(result.text, { noReply }))
     } catch (err) {
       const normalized = normalizeAppError(err, 'orchestrator_turn_failed')
       const isAbort = turn.abort.signal.aborted || normalized.errorInfo.category === 'cancelled'
-      handoffs?.settle('failed', err instanceof Error ? err.message : String(err))
+      if (preparedTransfers?.claimedTransferIds.length) {
+        try { this.runEngine.transfers.releaseClaimsForAttempt(activeAttemptId) } catch { /* boot recovery releases stale claims */ }
+      }
       if (!isAbort) {
         failureDiagnostic = errorDiagnostic(normalized, 'orchestrator.chat')
         // A bot's owner sees the provider's redacted message on one capped line; the daemon log keeps the full cause.
@@ -19252,6 +19126,7 @@ export class OrchestratorService extends EventEmitter {
       const outOfRoom = wall && isBotRoomAbort(turn.abort.signal.reason)
       const response: OrchestratorResponse = { message: stoppedReplyText(opts?.bot ? unshown : partial, replies.map((reply) => stripActionBlocks(reply.content)), outOfRoom), actions: [] }
       this.setTurnPhase(session.threadId, 'stopped')
+      this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       const stoppedResult = partial && redactAppletTail(turnRows, partial)
       markRunTerminal('interrupted', { interruptedBy: restart ? 'daemon_restart' : wall ? 'bot_wall' : 'user' }, stoppedResult)
       try {
@@ -19330,7 +19205,7 @@ export class OrchestratorService extends EventEmitter {
         responseMetadata
       )
     } else {
-      finalMessageId = this.addMessage('assistant', finalText || 'Done.', undefined, responseMetadata).id
+      finalMessageId = this.addMessage('assistant', finalText || 'Done.', undefined, responseMetadata, undefined, undefined, undefined, undefined, undefined, undefined, reservedAssistantMessageId).id
     }
 
     // No reply row (a Send now cut): an earlier turn's "Done." is not this turn's.
@@ -19452,6 +19327,7 @@ export class OrchestratorService extends EventEmitter {
       // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
       // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next
       // turn waits for it (its end snapshot is this turn's alone), and a parent's delegation publishes only with it.
+      this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       this.setTurnPhase(session.threadId, 'completed')
       this.markRun(engineRunId, (engine, id) => engine.markFinalizing(id))
     }
@@ -19834,11 +19710,6 @@ export class OrchestratorService extends EventEmitter {
       settle('idle')
       return
     }
-    if (!session.nativeContextIfAvailable) {
-      this.emit('queue-drain-failed', { threadId: session.threadId, error: NATIVE_HISTORY_UNAVAILABLE })
-      settle('failed')
-      return
-    }
     this.reclaimStaleThreadLease(session.threadId)
     if (this.isThreadLeaseHeldExternally(session.threadId, session.executionLease?.owner.token)) {
       settle('idle')
@@ -20075,79 +19946,17 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether a compaction holds the thread's queue: one runs here (`/compact`, Compact now), its run has not
-   * ended yet (the local action ends a moment after the compaction), or another live process saved a hold for
-   * one it runs. Nothing queued starts meanwhile, so nothing is sent with the history the compaction replaces.
+   * Whether a compaction holds the thread's queue: one runs here (`/compact`, Compact now) or a durable
+   * `'compact'` run is active in SQLite. Nothing queued starts meanwhile, so nothing is sent with the
+   * history the compaction replaces.
    */
   private compactionHoldsQueue(threadId: string): boolean {
     if (this.compactions.has(threadId)) return true
     try {
-      if (this.runEngine.getActiveRun(threadId)?.source === 'compact') return true
-    } catch (error) {
-      console.warn('the active run of a thread could not be read; the saved hold decides', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return this.runEngine.getActiveRun(threadId)?.source === 'compact'
+    } catch {
+      return false
     }
-    return this.peerCompactionHold(threadId)
-  }
-
-  /**
-   * A hold another live process saved on the thread's queue and still renews. A hold its process left behind, or
-   * that nobody renewed in time (a hung process, a pid another program now has), is removed and holds nothing.
-   */
-  private peerCompactionHold(threadId: string): boolean {
-    const threadDir = this.resolveThreadDir(threadId)
-    if (!threadDir) return false
-    const hold = readQueueHold(threadDir)
-    if (!hold) return false
-    const live = (current: QueueHold): boolean => isQueueHoldLive(current, () => this.compactions.has(threadId), this.queueHoldClock())
-    if (live(hold)) return true
-    try {
-      // Read again under the lock: the owner may have renewed it meanwhile, or a new hold replaced it.
-      if (!clearStaleQueueHold(threadDir, hold.id, live)) {
-        const current = readQueueHold(threadDir)
-        return current !== null && live(current)
-      }
-      // Outside the caller's locks (a drain reads this under the queue lock).
-      setImmediate(() => {
-        try {
-          this.settleLeftCompactionRow(threadId, hold.id)
-        } catch (error) {
-          logDebug('OrchestratorService', 'the row of a compaction left behind could not be settled', error, { threadId })
-        }
-      })
-    } catch (error) {
-      logDebug('OrchestratorService', 'a stale queue hold could not be removed', error, { threadId })
-    }
-    return false
-  }
-
-  /**
-   * The row of a compaction whose saved hold was left behind (its process gone, or no longer renewing it): that
-   * compaction never finished, so the row says so (interrupted, full history kept), on disk and in a loaded session.
-   */
-  private settleLeftCompactionRow(threadId: string, rowId: string): void {
-    const settle = (messages: readonly ChatMessage[]): Map<string, ChatMessage> =>
-      closeStaleActivity(messages.filter((message) => message.id === rowId && message.kind === 'context_compaction'), new Date().toISOString())
-    let saved: ChatMessage | undefined
-    const store = this.threadStore
-    if (store?.getThread(threadId)) {
-      try {
-        store.mutateThreadData(threadId, (current) => {
-          const closed = settle(current.messages)
-          if (!closed.size) throw new StaleActivitySkipped()
-          saved = closed.get(rowId)
-          return { messages: current.messages.map((message) => closed.get(message.id) ?? message) }
-        })
-      } catch (error) {
-        if (!(error instanceof StaleActivitySkipped)) throw error
-      }
-    }
-    const session = this.sessions.get(threadId)
-    const row = session?.messages.find((message) => message.id === rowId)
-    if (!session || !row || !isOpenActivityRow(row)) return
-    const closed = saved ?? settle([row]).get(rowId)
-    if (!closed) return
-    session.messages = session.messages.map((message) => (message.id === rowId ? closed : message))
-    this.sessionAls.run(session, () => this.emitMessageUpdated(closed))
   }
 
   /**
@@ -21007,9 +20816,9 @@ export class OrchestratorService extends EventEmitter {
       } catch (error) {
         console.warn('the kept answers of an undone turn could not be removed', { threadId, error: error instanceof Error ? error.message : String(error) })
       }
-      const nextRevision = (session.nativeContextIfAvailable?.revision ?? 0) + 1
-      session.nativeContext = nativeContextFromTranscript(session.messages, nextRevision)
-      // The window the runtime reported was of the history before this.
+      // The window and measurement reported before undo no longer match this head.
+      session.contextMeasurement = { kind: 'unknown' }
+      session.cacheObservation = { kind: 'unknown' }
       this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
@@ -21038,9 +20847,9 @@ export class OrchestratorService extends EventEmitter {
           hidden: hiddenBeforeUndo ? true : undefined
         }
       }
-      const nextRevision = (session.nativeContextIfAvailable?.revision ?? 0) + 1
-      session.nativeContext = nativeContextFromTranscript(session.messages, nextRevision)
-      // The window the runtime reported was of the history before this.
+      // The window and measurement reported before redo no longer match this head.
+      session.contextMeasurement = { kind: 'unknown' }
+      session.cacheObservation = { kind: 'unknown' }
       this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
@@ -21051,15 +20860,15 @@ export class OrchestratorService extends EventEmitter {
   /**
    * `/clear`: the thread's next turn starts a fresh provider session with no earlier context. The transcript
    * stays, with a divider where the context starts again. Every runtime resumes its native session only while
-   * the history Mousse sends is the one it saved after the last turn; with no earlier message or summary
-   * left to send, each starts a new session instead.
+   * `headEntryId` matches what it saved after the last turn; after `context_cleared`, `headEntryId` is null
+   * so each runtime starts a new session instead.
    */
   clearConversationContext(threadId: string): void {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot clear the context while a turn is running.')
     this.sessionAls.run(session, () => {
-      this.nativeContext = clearNativeContext(session.nativeContextIfAvailable ?? createNativeContext())
       this.clearLastTurnUsage()
+      session.cacheObservation = { kind: 'unknown' }
       const marker: ChatMessage = { id: uuidv4(), role: 'assistant', kind: 'context_cleared', content: 'Context cleared', timestamp: new Date().toISOString() }
       session.messages.push(marker)
       this.emitMessageAdded(marker)
@@ -21098,8 +20907,9 @@ export class OrchestratorService extends EventEmitter {
       throw new Error('Compaction is not supported for this provider.')
     }
     if (this.compactions.has(threadId)) throw new Error('The context is already being compacted.')
-    // Check the context before taking the queue hold. A result taken but not saved is undone to it.
-    const original = session.nativeContext
+    // Keep the prior measurement/cache so a failed persist after taking a result restores them cleanly.
+    const originalMeasurement = structuredClone(session.contextMeasurement)
+    const originalCache = structuredClone(session.cacheObservation)
     const stop = new AbortController()
     this.compactions.set(threadId, stop)
     const timeout = setTimeout(() => stop.abort(), this.nativeCompactTimeoutMs)
@@ -21113,69 +20923,61 @@ export class OrchestratorService extends EventEmitter {
       this.emitMessageUpdated(note)
       this.persist(true)
     })
-    // The queue waits while the compaction runs (see `compactionHoldsQueue`); the hold is saved, so another process
-    // that drains this thread's queue waits too.
-    const threadDir = this.resolveThreadDir(threadId)
-    try {
-      if (threadDir) setQueueHold(threadDir, { kind: 'compaction', id: note.id }, this.queueHoldClock())
-    } catch (error) {
-      this.compactions.delete(threadId)
-      clearTimeout(timeout)
-      throw error
-    }
-    // The hold is renewed while the compaction runs: one nobody renews is taken as left behind.
-    const renewal = threadDir ? setInterval(() => this.renewCompactionHold(threadId, threadDir, note.id, stop), this.queueHoldRenewMs) : undefined
-    renewal?.unref?.()
     let native = false
-    let instanceId: string | undefined
     let taken = false
-    // From here on the hold and the Stop are released however this ends, a failed write of the row included.
+    let rowAdded = false
     try {
-      this.sessionAls.run(session, () => {
-        session.messages.push(note)
-        this.emitMessageAdded(note)
-        this.persist(true)
-      })
-      native = false
-      instanceId = targetInstanceId
-      if (instanceId) {
-        // Cold only when the cache record is this instance's and its lifetime ran out; with no such record nothing is
-        // known, and the runtime keeps caching (a warm history read uncached costs ten times its cached read).
-        const cache = promptCacheOf(session.nativeContext)
-        const cacheCold = cache?.instanceId === instanceId && promptCacheGoneCold(cache, Date.now()) === true
-        try {
-          native = await this.harness.compactConversation({
-            threadId, instanceId, focus,
-            history: nativeAgentHistory(session.nativeContext),
-            ...(cacheCold ? { cacheCold: true } : {}),
-            signal: stop.signal
+      const instanceId = targetInstanceId
+      const headEntryId = latestModelHeadEntryId(session.messages)
+      // Cold only when the cache record is this instance's for the current head and its lifetime ran out; with no
+      // such record nothing is known, and the runtime keeps caching (a warm history read uncached costs ten times).
+      const cache = session.cacheObservation
+      const cacheCold = cache.kind !== 'unknown' && cache.instanceId === instanceId && cache.headEntryId === headEntryId &&
+        promptCacheGoneCold(
+          { lastRequestAt: cache.lastRequestAt, ...(cache.kind === 'expiry' ? { ttlMs: cache.ttlMs } : {}) },
+          Date.now()
+        ) === true
+      const ran = await this.runEngine.runCompaction(
+        { threadId, instanceId },
+        async ({ signal }) => {
+          this.sessionAls.run(session, () => {
+            session.messages.push(note)
+            rowAdded = true
+            this.emitMessageAdded(note)
+            this.persist(true)
           })
-        } catch (error) {
-          if (!stop.signal.aborted) throw error
-        }
-      }
-      // Stopped or out of time before the runtime finished: nothing is cut.
-      if (!native && stop.signal.aborted) {
+          let checkpoint: Awaited<ReturnType<HarnessGateway['compactConversation']>>
+          try {
+            checkpoint = await this.harness.compactConversation({
+              threadId,
+              instanceId,
+              focus,
+              headEntryId,
+              ...(cacheCold ? { cacheCold: true } : {}),
+              signal
+            })
+          } catch (error) {
+            if (!signal.aborted) throw error
+            return null
+          }
+          if (!checkpoint || signal.aborted) return null
+          this.takenCompactions.add(stop)
+          taken = true
+          return checkpoint
+        },
+        { signal: stop.signal }
+      )
+      if (ran.status === 'stopped' || (ran.status !== 'compacted' && stop.signal.aborted)) {
+        if (taken) this.forgetNativeCompaction(threadId, instanceId)
         finish(COMPACTION_STOPPED_TEXT, 'stopped')
         return 'stopped'
       }
-      // The result stands only while this compaction still owns its hold and nobody asked it to stop (a Stop here,
-      // Send now in another process), checked under the queue lock just before it is taken. A runtime session it
-      // compacted is then dropped: the next turn starts a new one with the full history.
-      if (!this.takeCompactionResult(threadId, threadDir, note.id, stop)) {
-        if (native && instanceId) this.forgetNativeCompaction(threadId, instanceId)
-        finish(COMPACTION_STOPPED_TEXT, 'stopped')
-        return 'stopped'
-      }
-      taken = true
+      native = ran.status === 'compacted'
       const outcome = native ? 'native' as const : 'unchanged' as const
       if (outcome !== 'unchanged') this.sessionAls.run(session, () => {
         // The measured size is the context before compaction, and the provider's cache held that context.
         this.clearLastTurnUsage()
-        if (this.nativeContext.promptCache) {
-          const { promptCache: _cold, ...rest } = this.nativeContext
-          this.nativeContext = rest
-        }
+        session.cacheObservation = { kind: 'unknown' }
       })
       finish(outcome === 'unchanged'
         ? 'Context checked — no active session to compact yet'
@@ -21183,37 +20985,31 @@ export class OrchestratorService extends EventEmitter {
       return outcome
     } catch (error) {
       // The row says why; the queue then goes on with the full history. A result taken but not saved is undone:
-      // Mousse's context goes back to what it was, and a runtime session the compaction changed is dropped.
+      // Mousse's context state goes back to what it was, and a runtime session the compaction changed is dropped.
       if (taken) {
         try {
           this.sessionAls.run(session, () => {
-            this.nativeContext = original
-            if (original.lastTurnUsage) this.recordLastTurnUsage(original.lastTurnUsage)
+            session.contextMeasurement = originalMeasurement
+            session.cacheObservation = originalCache
           })
         } catch (restoreError) {
           logDebug('OrchestratorService', 'the context before a failed compaction could not be restored', restoreError, { threadId })
         }
-        if (native && instanceId) this.forgetNativeCompaction(threadId, instanceId)
+        if (native) this.forgetNativeCompaction(threadId, targetInstanceId)
       }
-      const reason = error instanceof Error ? error.message : String(error)
-      try {
-        finish(reason ? `Context not compacted · ${reason}` : 'Context not compacted', 'failed')
-      } catch (finishError) {
-        // The write that failed first may fail again; the caller gets the first error.
-        logDebug('OrchestratorService', 'the row of a failed compaction could not be saved', finishError, { threadId })
+      if (rowAdded) {
+        const reason = error instanceof Error ? error.message : String(error)
+        try {
+          finish(reason ? `Context not compacted · ${reason}` : 'Context not compacted', 'failed')
+        } catch (finishError) {
+          // The write that failed first may fail again; the caller gets the first error.
+          logDebug('OrchestratorService', 'the row of a failed compaction could not be saved', finishError, { threadId })
+        }
       }
       throw error
     } finally {
       clearTimeout(timeout)
-      clearInterval(renewal)
       this.compactions.delete(threadId)
-      try {
-        if (threadDir) clearQueueHold(threadDir, note.id)
-      } catch (error) {
-        // Left behind, the hold names this process, which no longer runs the compaction: it holds nothing.
-        logDebug('OrchestratorService', 'the queue hold of a compaction could not be removed', error, { threadId })
-      }
-      // After the callers' own steps (the run of `threads.compact` ends once this returns).
       setImmediate(() => {
         try {
           this.drainQueueAfterCompaction(threadId)
@@ -21222,56 +21018,6 @@ export class OrchestratorService extends EventEmitter {
         }
       })
     }
-  }
-
-  /**
-   * The heartbeat of a running compaction's queue hold. A hold that is gone was found stale by another process,
-   * whose queue may already have gone on with the full history: the compaction stops, so nothing it cut follows. A
-   * hold another process asked to stop (Send now there) stops it too.
-   */
-  private renewCompactionHold(threadId: string, threadDir: string, holdId: string, stop: AbortController): void {
-    if (stop.signal.aborted) return
-    try {
-      const hold = renewQueueHold(threadDir, holdId, this.queueHoldClock())
-      if (!hold) {
-        console.warn('[orchestrator] the queue hold of a running compaction was lifted elsewhere; stopping the compaction', { threadId })
-        stop.abort()
-      } else if (hold.stopRequested) {
-        // Send now on a held message in another process: stopped as a Stop here would.
-        this.stopCompaction(threadId)
-      }
-    } catch (error) {
-      // A missed renewal is retried on the next beat; the hold stays well within its lifetime meanwhile.
-      logDebug('OrchestratorService', 'the queue hold of a compaction could not be renewed', error, { threadId })
-    }
-  }
-
-  /**
-   * Whether a finished compaction's result may be taken: it was not stopped, and its saved hold is still its own
-   * with no stop asked for. The hold is then marked taken, so a stop asked for later comes too late instead of being
-   * lost. A stop found here ends the compaction as a Stop would.
-   */
-  private takeCompactionResult(threadId: string, threadDir: string | null | undefined, holdId: string, stop: AbortController): boolean {
-    if (stop.signal.aborted) return false
-    if (!threadDir) {
-      this.takenCompactions.add(stop)
-      return true
-    }
-    let taken: ReturnType<typeof takeQueueHold>
-    try {
-      taken = takeQueueHold(threadDir, holdId, this.queueHoldClock())
-    } catch (error) {
-      console.warn('[orchestrator] the queue hold of a compaction could not be checked; its result is not taken', { threadId, error: error instanceof Error ? error.message : String(error) })
-      taken = 'gone'
-    }
-    if (taken !== 'taken') {
-      if (taken === 'gone') console.warn('[orchestrator] the queue hold of a compaction was lifted elsewhere; its result is not taken', { threadId })
-      if (!stop.signal.aborted) stop.abort()
-      return false
-    }
-    if (stop.signal.aborted) return false
-    this.takenCompactions.add(stop)
-    return true
   }
 
   /** A runtime's compaction whose result was not taken: its session is dropped, so the next turn has the full history. */
@@ -21293,16 +21039,15 @@ export class OrchestratorService extends EventEmitter {
 
   replaceConversationState(
     threadId: string,
-    messages: ChatMessage[],
-    nativeContext: NativeLlmContext
+    messages: ChatMessage[]
   ): void {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot activate a conversation branch while a turn is running.')
     this.sessionAls.run(session, () => {
       session.messages = structuredClone(messages)
-      // Another history: the prompt cache recorded with it (a snapshot saved before it was dropped there) is cold.
-      const { promptCache: _cold, ...context } = nativeContext
-      session.nativeContext = normalizeNativeContext(context)
+      // Another history: any earlier measurement or prompt cache record no longer applies.
+      session.contextMeasurement = { kind: 'unknown' }
+      session.cacheObservation = { kind: 'unknown' }
       this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
@@ -21615,7 +21360,7 @@ export class OrchestratorService extends EventEmitter {
       const session = this.getOrCreateSession(threadId)
       session.load(
         data.messages,
-        data.llmContext,
+        data.contextState,
         data.messageQueue,
         data.agents,
         data.tasks,
@@ -21823,7 +21568,7 @@ export class OrchestratorService extends EventEmitter {
       const data = this.threadStore.loadThreadData(session.threadId)
       session.load(
         data.messages,
-        data.llmContext,
+        data.contextState,
         data.messageQueue,
         data.agents,
         data.tasks,
@@ -21846,4 +21591,22 @@ export class OrchestratorService extends EventEmitter {
 /** A phase in which a steer may be held and shown as waiting: an active one, or a wait for the person's answer. */
 function holdsSteerPhase(phase: TurnPhase): boolean {
   return isTurnActivePhase(phase) || phase === 'awaiting_input'
+}
+
+/** Count images attached to prior model-visible messages after the latest `/clear` divider. */
+function countPriorChatImages(messages: readonly ChatMessage[]): number {
+  let start = 0
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]!.kind === 'context_cleared') {
+      start = index + 1
+      break
+    }
+  }
+  let count = 0
+  for (let index = start; index < messages.length; index += 1) {
+    const message = messages[index]!
+    if (message.notSent || message.hidden) continue
+    count += message.images?.length ?? 0
+  }
+  return count
 }

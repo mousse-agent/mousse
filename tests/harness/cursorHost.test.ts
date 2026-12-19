@@ -71,7 +71,7 @@ function setup() {
       usage: () => {}
     } as never,
     { drainSteer: () => undefined, heartbeat: () => {} } as never,
-    { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+    { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
   )
   return { runtime, calls, turn, tools, thinking, stateDir }
 }

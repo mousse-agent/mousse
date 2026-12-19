@@ -298,7 +298,7 @@ html[data-theme='light'] {
    data-streaming, so opening a finished thread replays nothing. */
 .an-markdown[data-streaming] > div > *,
 .an-markdown[data-streaming] li {
-  transition: opacity calc(320ms * var(--ui-motion-scale, 1)) ease-out;
+  transition: opacity calc(160ms * var(--ui-motion-scale, 1)) steps(4, end);
 }
 @starting-style {
   .an-markdown[data-streaming] > div > *,
@@ -319,6 +319,11 @@ html[data-theme='light'] {
     opacity: 0;
     filter: blur(2px);
   }
+}
+
+/* New text behind a blurred dialog should appear without redrawing the blur for every fade step. */
+body:has([data-motion-foreground]) .an-markdown:not([data-motion-foreground] *) {
+  &[data-streaming] > div > *, &[data-streaming] li, &[data-reveal-words] .an-word { transition: none; }
 }
 
 /* Universal reset lives in `base` (with Tailwind preflight) so `utilities`

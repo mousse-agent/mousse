@@ -22,7 +22,7 @@ describe("a Claude turn's secret masker", () => {
     let current: ((text: string) => string) | undefined
     const host: AdapterHost = {
       tools: { secretMasker: () => current },
-      context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' }
+      context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' }
     }
     await new ClaudeSubscriptionAdapter(() => client).startTurn(turnInput, sink(), { drainSteer: () => undefined, heartbeat: noop }, host)
     const handed = inputs[0]!.secretMasker!

@@ -1,4 +1,4 @@
-import type { AssistantMessage, Message } from '../../shared/transcript'
+import type { AssistantMessage, Message, UserMessage } from '../../shared/transcript'
 import { countLimited } from '../../shared/agents/defaults'
 import { AgentDefinitionError, type AgentDefinitionIssue } from '../../shared/agents/errors'
 import { definitionAuthorityDigest, type DefinitionAuthority } from './definitionGate'
@@ -22,7 +22,6 @@ import type { AgentDefinitionSettings, AgentFallbackRetryCategory, AgentModelRef
 import { AppError } from '../../shared/errors'
 import { isRetriesExhausted, type HarnessCaps, type RunPolicy } from '../../shared/harness/types'
 import { RunCounters, RunSpend, type CounterScope, type SpendScope } from '../harness/budget'
-import { userMessage } from '../orchestrator/nativeContext'
 import type { ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import {
   addAttemptUsage,
@@ -305,6 +304,10 @@ export function definitionCheckIssues(
     }
   }
   return issues
+}
+
+function userMessage(content: string): UserMessage {
+  return { role: 'user', content, timestamp: Date.now() }
 }
 
 function historyAssistant(content: string, at: string): AssistantMessage {

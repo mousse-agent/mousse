@@ -49,7 +49,7 @@ const bridge = (permission: PermissionPrompter): TurnBridge => ({ mcp: null, tur
 const host = (permission?: PermissionPrompter): AdapterHost => ({
   tools: {},
   ...(permission ? { bridge: bridge(permission) } : {}),
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' }
+  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' }
 })
 
 describe('the gateway mints the bridge from the binding\'s approvals', () => {

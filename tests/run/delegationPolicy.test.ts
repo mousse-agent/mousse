@@ -40,7 +40,6 @@ class PolicyAdapter implements ProviderAdapter {
       totalResponseTimeMs: 1,
       usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
       contextSignature: 'scripted',
-      nativeMessages: [...input.messages, { role: 'assistant', content: [{ type: 'text', text }], timestamp: Date.now() } as never],
       providerRef: { provider: input.llmProvider, model: input.model }
     }
   }

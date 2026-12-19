@@ -28,6 +28,7 @@ import { transcriptSink } from '../support/transcriptSink'
 import type { UserQuestion } from '../../src/shared/types'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
+import { sliceRecentExchanges } from '../../src/mms/orchestrator/sliceRecentExchanges'
 import { appTurn } from './appToolsFixture'
 import { phase6Daemon, piAdapter, type Phase6Daemon } from './phase6Fixture'
 
@@ -267,15 +268,10 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
     await asked.result
     w.d.engine.markTerminal(w.run.runId, 'completed')
 
-    // A handoff to another provider: the conversation goes, the relayed words do not.
-    const sent = await w.d.engine.dispatch({ kind: 'send', threadId: w.job.id, clientRequestId: 'send-next', source: 'gui' })
-    if (sent.status !== 'accepted') throw new Error('send rejected')
-    w.d.engine.markStarting(sent.runId)
-    const target = w.d.engine.markRunning(sent.runId)
-    const plan = w.d.engine.handoffs.plan({ threadId: w.job.id, targetRunId: target.runId, from: { provider: 'openai' }, to: { provider: 'claude-subscription', model: 'sonnet' }, caps: CLAUDE_SUBSCRIPTION_CAPABILITIES })
-    expect(plan.history.map((item) => item.text)).toContain('Fix the login page')
-    expect(JSON.stringify(plan.history)).not.toContain('staging')
-    w.d.engine.markTerminal(target.runId, 'completed')
+    // A cold restore / provider switch: the conversation goes, the relayed words do not.
+    const sliced = sliceRecentExchanges({ messages: w.d.orch.getMessagesForPersistence(w.job.id), budgetChars: 64_000 })
+    expect(sliced.promptBlock).toContain('Fix the login page')
+    expect(sliced.promptBlock).not.toContain('staging')
 
     // A fork: the conversation is copied, the relayed answer stays in its thread.
     const forked = await w.d.engine.forkThread({ sourceThreadId: w.job.id, clientRequestId: 'fork-relay' })

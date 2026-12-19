@@ -1,3 +1,4 @@
+import { watchOffscreen } from '../../../lib/offscreenMotion'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { botEyeColourOf, botEyesOf, botKindOf, type BotEyes, type KnownBotLook } from '../../../../shared/bots/personal/look'
 import { EYELESS, FEATURES_ONLY, FRONT_ONLY, hop } from './facePoses'
@@ -80,11 +81,18 @@ export function MascotFace({ look, state, size }: MascotFaceProps) {
   const live = useRef(geometry)
   live.current = geometry
 
-  useEffect(() => animateMascot(state, () => live.current, stage, looks, blinks, halves), [state])
+  const [paused, setPaused] = useState(true)
+  useLayoutEffect(() => {
+    if (stage.current) return watchOffscreen(stage.current, setPaused)
+  }, [])
+  useEffect(() => {
+    if (!paused) return animateMascot(state, () => live.current, stage, looks, blinks, halves)
+  }, [state, paused])
 
   // Following the pointer: one listener, read once a frame, moving only the eyes' transforms. The eyes ease
   // towards it and drift back to the middle when it stops or leaves the window.
   useEffect(() => {
+    if (paused) return
     let frame = 0
     let rest: ReturnType<typeof setTimeout> | undefined
     let at: { x: number; y: number } | null = null
@@ -125,7 +133,7 @@ export function MascotFace({ look, state, size }: MascotFaceProps) {
       if (frame) cancelAnimationFrame(frame)
       clearTimeout(rest)
     }
-  }, [])
+  }, [paused])
 
   const mouse = botKindOf(look) !== 'mousse'
   // A soft shadow under each of the Mousse's eyes where there are pixels to show it. The mouse's 3D eyes have none.
@@ -328,10 +336,8 @@ function animateMascot(state: MascotFaceProps['state'], geometry: () => EyeGeome
     timers.add(id)
   }
   const between = (a: number, b: number): number => a + Math.random() * (b - a)
-  /** A window nobody sees gets no moves; the timers keep their rhythm. */
-  const unseen = (): boolean => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   const play = (element: HTMLElement | null, frames: Keyframe[], duration: number): void => {
-    if (!element || typeof element.animate !== 'function' || unseen()) return
+    if (!element || typeof element.animate !== 'function') return
     element.animate(frames, { duration, easing: 'linear' })
   }
   const centre = (): void => {

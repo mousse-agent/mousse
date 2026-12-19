@@ -2,8 +2,7 @@
  * The composer's `/clear` and `/compact` under the real orchestrator and Run Engine, with an ACP agent
  * that keeps its own sessions: what the agent is sent after each.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
@@ -26,12 +25,10 @@ import { TaskQueue } from '../src/mms/tasks/TaskQueue'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
 import { getDefaultSettings } from '../src/shared/settings'
-import { createNativeContext, userMessage } from '../src/mms/orchestrator/nativeContext'
-import { nativeAgentAssistantMessage } from '../src/mms/providers/nativeAgentHistory'
+import { latestModelHeadEntryId } from '../src/mms/orchestrator/sliceRecentExchanges'
 import type { ChatMessage } from '../src/shared/types'
 import { mutateDurableQueue } from '../src/mms/queue/durableQueue'
 import { enqueueMessage } from '../src/mms/queue/ThreadMessageQueue'
-import { getQueueHoldPath, readQueueHold, requestQueueHoldStop } from '../src/mms/queue/queueHold'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 
 const cleanups: Array<() => void | Promise<void>> = []
@@ -117,26 +114,24 @@ async function setup() {
   return { orch, thread, sessions, prompts, send, harness, store, engine }
 }
 
-/** A thread long enough that Mousse's own cut would compact it. */
+/** A long thread for `/compact` tests. */
 function longThread(orch: OrchestratorService, threadId: string) {
-  const native = []
   const shown: ChatMessage[] = []
   for (let index = 0; index < 12; index += 1) {
     const question = `question ${index} ${'q'.repeat(12_000)}`
     const answer = `answer ${index} ${'a'.repeat(12_000)}`
-    native.push(userMessage(question), nativeAgentAssistantMessage(answer, 'default', 'acp'))
     shown.push(
       { id: `u${index}`, role: 'user', content: question, timestamp: new Date().toISOString() },
       { id: `a${index}`, role: 'assistant', content: answer, timestamp: new Date().toISOString() }
     )
   }
-  orch.replaceConversationState(threadId, shown, createNativeContext(native))
-  return orch.getNativeContext(threadId)
+  orch.replaceConversationState(threadId, shown)
+  return { headEntryId: latestModelHeadEntryId(shown), count: shown.length }
 }
 /** The runtime's compaction never finishes on its own; it rejects once stopped. */
-const hangs = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<boolean> }) => {
+const hangs = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<unknown> }) => {
   harness.canCompactConversation = () => true
-  harness.compactConversation = (request) => new Promise<boolean>((_resolve, reject) => {
+  harness.compactConversation = (request) => new Promise((_resolve, reject) => {
     request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
   })
 }
@@ -156,16 +151,16 @@ describe('/compact beside work in progress', () => {
     dispatchMethod({ mms: { threads: store, orchestrator: orch, runEngine: engine }, globalSequence: () => 0 } as never, 'threads.compact', { threadId })
   /** The runtime's compaction, recorded. */
   const recordRuntime = ({ harness }: Setup) => {
-    const runtime = vi.fn(async () => true)
+    const runtime = vi.fn(async () => ({ provider: 'acp', instanceId: 'acp:echo', sessionId: 's-compacted', headEntryId: null }))
     ;(harness as unknown as { canCompactConversation: () => boolean }).canCompactConversation = () => true
     ;(harness as unknown as { compactConversation: typeof runtime }).compactConversation = runtime
     return runtime
   }
   /** Nothing of a compaction started: no row, the runtime not asked, the history as it was. */
-  const nothingStarted = ({ orch }: Setup, threadId: string, revision: number, runtime: ReturnType<typeof recordRuntime>) => {
+  const nothingStarted = ({ orch }: Setup, threadId: string, headEntryId: string | null, runtime: ReturnType<typeof recordRuntime>) => {
     expect(orch.getMessagesForPersistence(threadId).some((message) => message.kind === 'context_compaction')).toBe(false)
     expect(runtime).not.toHaveBeenCalled()
-    expect(orch.getNativeContext(threadId).revision).toBe(revision)
+    expect(latestModelHeadEntryId(orch.getMessagesForPersistence(threadId))).toBe(headEntryId)
   }
 
   it('is refused while a turn runs on the thread: nothing starts, and the turn ends as it would', async () => {
@@ -176,11 +171,11 @@ describe('/compact beside work in progress', () => {
     replyGate = new Promise((resolve) => { reply = resolve })
     const turn = s.send('keep working')
     await until(() => s.prompts.length === 1)
-    const { revision } = s.orch.getNativeContext(s.thread.id)
+    const headEntryId = latestModelHeadEntryId(s.orch.getMessagesForPersistence(s.thread.id))
 
     await expect(compactRequest(s, s.thread.id)).rejects.toMatchObject({ code: 'thread_busy', message: 'Wait for the turn to finish before compacting.' })
     await expect(s.orch.compactConversationContext(s.thread.id)).rejects.toThrow('Wait for the turn to finish before compacting.')
-    nothingStarted(s, s.thread.id, revision, runtime)
+    nothingStarted(s, s.thread.id, headEntryId, runtime)
 
     reply()
     await turn
@@ -199,7 +194,7 @@ describe('/compact beside work in progress', () => {
   ]
   it.each(SUBAGENT_RUNS)('with a subagent whose run is $status: compacts = $compacts', async ({ status, compacts }) => {
     const s = await setup()
-    const { revision } = longThread(s.orch, s.thread.id)
+    const { headEntryId } = longThread(s.orch, s.thread.id)
     const runtime = recordRuntime(s)
     const child = s.store.createThread('Reviewer', s.thread.projectId)
     s.engine.delegations.createLineage({ threadId: child.id, parentThreadId: s.thread.id, parentRunId: 'run-parent', relationship: 'subagent' })
@@ -216,7 +211,7 @@ describe('/compact beside work in progress', () => {
     const refusal = "Wait for this thread's subagents to finish before compacting."
     await expect(compactRequest(s, s.thread.id)).rejects.toMatchObject({ code: 'thread_busy', message: refusal })
     await expect(s.orch.compactConversationContext(s.thread.id)).rejects.toThrow(refusal)
-    nothingStarted(s, s.thread.id, revision, runtime)
+    nothingStarted(s, s.thread.id, headEntryId, runtime)
   }, 30_000)
 })
 
@@ -230,10 +225,7 @@ describe('/compact that is stopped or runs out of time', () => {
     expect(lastRow(orch, thread.id)).toMatchObject({ kind: 'context_compaction', streaming: true, compaction: { manual: true } })
     expect(orch.stopCompaction(thread.id)).toBe(true)
     expect(await running).toBe('stopped')
-    const after = orch.getNativeContext(thread.id)
-    expect(after.revision).toBe(before.revision)
-    expect(after.activeStartIndex).toBe(before.activeStartIndex)
-    expect(after.compaction).toBeUndefined()
+    expect(latestModelHeadEntryId(orch.getMessagesForPersistence(thread.id))).toBe(before.headEntryId)
     expect(lastRow(orch, thread.id)).toMatchObject({ content: 'Compaction stopped · full history kept', streaming: false, compaction: { manual: true, kept: 'stopped' } })
     // Nothing runs any more: a second Stop has nothing to stop.
     expect(orch.stopCompaction(thread.id)).toBe(false)
@@ -245,7 +237,7 @@ describe('/compact that is stopped or runs out of time', () => {
     hangs(harness as never)
     ;(orch as unknown as { nativeCompactTimeoutMs: number }).nativeCompactTimeoutMs = 30
     expect(await orch.compactConversationContext(thread.id)).toBe('stopped')
-    expect(orch.getNativeContext(thread.id).revision).toBe(before.revision)
+    expect(latestModelHeadEntryId(orch.getMessagesForPersistence(thread.id))).toBe(before.headEntryId)
     expect(lastRow(orch, thread.id)).toMatchObject({ content: 'Compaction stopped · full history kept', compaction: { kept: 'stopped' } })
 
     ;(orch as unknown as { nativeCompactTimeoutMs: number }).nativeCompactTimeoutMs = 60_000
@@ -253,7 +245,7 @@ describe('/compact that is stopped or runs out of time', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect((await orch.stopThread(thread.id, 'user')).ok).toBe(true)
     expect(await running).toBe('stopped')
-    expect(orch.getNativeContext(thread.id).compaction).toBeUndefined()
+    expect(latestModelHeadEntryId(orch.getMessagesForPersistence(thread.id))).toBe(before.headEntryId)
   }, 30_000)
 })
 
@@ -271,26 +263,27 @@ describe('a compaction row a restart cut short', () => {
 
 describe('a message sent while the context compacts', () => {
   /** The runtime's compaction, finished by the test: `true` (the runtime compacted), `false` (no active session), or an error. */
-  const controlled = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<boolean> }) => {
+  const controlled = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<unknown> }) => {
     let finish!: (result: boolean | Error) => void
     harness.canCompactConversation = () => true
-    harness.compactConversation = (request) => new Promise<boolean>((resolve, reject) => {
-      finish = (result) => (result instanceof Error ? reject(result) : resolve(result))
+    harness.compactConversation = (request) => new Promise((resolve, reject) => {
+      finish = (result) => (result instanceof Error
+        ? reject(result)
+        : resolve(result ? { provider: 'acp', instanceId: 'acp:echo', sessionId: 's-compacted', headEntryId: null } : null))
       request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
     })
     return (result: boolean | Error) => finish(result)
   }
-  /** `threads.compact`: the compaction is its own run, and the queue goes on once that run has ended. */
-  const compactNow = (orch: OrchestratorService, engine: RunEngine, threadId: string) =>
-    engine.runLocalAction({ threadId, source: 'compact' }, () => orch.compactConversationContext(threadId))
-      .finally(() => orch.drainQueueAfterCompaction(threadId))
-      .then((ran) => ran.result)
+  /** `threads.compact`: serialized directly through `RunEngine.runCompaction`. */
+  const compactNow = (orch: OrchestratorService, threadId: string) =>
+    orch.compactConversationContext(threadId)
   const settle = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms))
   const sentWith = (prompts: Array<{ text: string }>, text: string) => prompts.find((prompt) => prompt.text.includes(text))
-  /** Whether the thread's context is still the full history: no compaction recorded, nothing cut. */
-  const fullHistory = (orch: OrchestratorService, threadId: string, before: { activeStartIndex?: number }) => {
-    const context = orch.getNativeContext(threadId)
-    return context.compaction === undefined && context.activeStartIndex === before.activeStartIndex
+  /** Whether the thread's transcript head is intact with no `/clear` or compaction checkpoint published. */
+  const fullHistory = (orch: OrchestratorService, threadId: string, before: { headEntryId: string | null }) => {
+    const messages = orch.getMessagesForPersistence(threadId)
+    return messages.every((message) => message.kind !== 'context_cleared') &&
+      messages.some((message) => message.id === before.headEntryId)
   }
   /** Every way the queue may be drained, each of which must leave a held queue alone. */
   const drainEverywhere = (orch: OrchestratorService, threadId: string) => {
@@ -300,14 +293,15 @@ describe('a message sent while the context compacts', () => {
     orch.recoverAndDrainPendingQueues()
   }
 
-  it('waits in the queue, from every drain, and goes with the compacted context once the compaction is done', async () => {
+  it('waits in the queue, from every drain, serialized by SQLite without queue-hold.json, and goes once compaction finishes', async () => {
     const { orch, thread, harness, engine, prompts, store } = await setup()
     longThread(orch, thread.id)
     const finish = controlled(harness as never)
-    const compaction = compactNow(orch, engine, thread.id)
+    const compaction = compactNow(orch, thread.id)
     await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-    // The hold is saved with the queue, for every process that drains it.
-    expect(readQueueHold(store.getThreadDir(thread.id))).toMatchObject({ kind: 'compaction', ownerPid: process.pid })
+    // Serialized in SQLite via RunEngine.runCompaction, never a queue-hold.json sidecar.
+    expect(engine.getActiveRun(thread.id)?.source).toBe('compact')
+    expect(existsSync(join(store.getThreadDir(thread.id), 'queue-hold.json'))).toBe(false)
 
     const response = await orch.send('sent while compacting', false, { threadId: thread.id, clientRequestId: 'held-1' })
     expect(response).toMatchObject({ queued: true, queueItem: { content: 'sent while compacting' } })
@@ -319,7 +313,8 @@ describe('a message sent while the context compacts', () => {
 
     finish(true)
     expect(await compaction).toBe('native')
-    expect(existsSync(getQueueHoldPath(store.getThreadDir(thread.id)))).toBe(false)
+    expect(engine.getActiveRun(thread.id)).toBeNull()
+    expect(engine.latestCheckpoint(thread.id, 'acp:echo')?.providerRef.sessionId).toBe('s-compacted')
     await until(() => Boolean(sentWith(prompts, 'sent while compacting')))
     expect(orch.listQueue(thread.id)).toEqual([])
   }, 30_000)
@@ -331,86 +326,44 @@ describe('a message sent while the context compacts', () => {
     expect((await orch.getContextUsage('', thread.id)).canCompact).toBe(false)
     await expect(orch.compactConversationContext(thread.id)).rejects.toThrow('Compaction is not supported for this provider.')
 
-    // Native provider returns false (nothing to compact yet): unchanged, no synthetic compaction.
+    // Native provider returns null (nothing to compact yet): unchanged, no synthetic compaction.
     ;(harness as unknown as { canCompactConversation: () => boolean }).canCompactConversation = () => true
-    ;(harness as unknown as { compactConversation: () => Promise<boolean> }).compactConversation = async () => false
+    ;(harness as unknown as { compactConversation: () => Promise<null> }).compactConversation = async () => null
     expect((await orch.getContextUsage('', thread.id)).canCompact).toBe(true)
     expect(await orch.compactConversationContext(thread.id)).toBe('unchanged')
     expect(fullHistory(orch, thread.id, before)).toBe(true)
 
     // Native provider throws: fails visibly, no synthetic compaction fallback.
-    ;(harness as unknown as { compactConversation: () => Promise<boolean> }).compactConversation = async () => { throw new Error('provider compact failed') }
+    ;(harness as unknown as { compactConversation: () => Promise<null> }).compactConversation = async () => { throw new Error('provider compact failed') }
     await expect(orch.compactConversationContext(thread.id)).rejects.toThrow('provider compact failed')
     expect(fullHistory(orch, thread.id, before)).toBe(true)
   }, 30_000)
 
-  it('renews its saved hold while it runs, and stops when the hold was lifted elsewhere', async () => {
-    const { orch, thread, harness, engine, store } = await setup()
+  it('rejects a late compaction result when the SQLite compact run was cancelled/bumped before publication, and drops the native compacted session', async () => {
+    const { orch, thread, harness, engine } = await setup()
     const before = longThread(orch, thread.id)
-    controlled(harness as never)
-    ;(orch as unknown as { queueHoldRenewMs: number }).queueHoldRenewMs = 20
-    let now = Date.now()
-    ;(orch as unknown as { queueHoldClock: () => number }).queueHoldClock = () => now
-    const compaction = compactNow(orch, engine, thread.id)
+    const finish = controlled(harness as never)
+    const forget = vi.fn()
+    ;(harness as unknown as { forgetConversation: typeof forget }).forgetConversation = forget
+    const compaction = compactNow(orch, thread.id)
     await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-    const dir = store.getThreadDir(thread.id)
-    const set = readQueueHold(dir)!
-    now += 10_000
-    await until(() => readQueueHold(dir)?.renewedAt === new Date(now).toISOString())
-    expect(readQueueHold(dir)!.since).toBe(set.since)
-
-    // Another process found it out of date (this one hung) and lifted it; its queue may have gone on.
-    rmSync(getQueueHoldPath(dir))
-    expect(await compaction).toBe('stopped')
-    expect(fullHistory(orch, thread.id, before)).toBe(true)
-  }, 30_000)
-
-  it('stops when another process asks it to through the hold (Send now there), and keeps the full history', async () => {
-    const { orch, thread, harness, engine, store } = await setup()
-    const before = longThread(orch, thread.id)
-    controlled(harness as never)
-    ;(orch as unknown as { queueHoldRenewMs: number }).queueHoldRenewMs = 20
-    const compaction = compactNow(orch, engine, thread.id)
-    await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-    const dir = store.getThreadDir(thread.id)
-    expect(requestQueueHoldStop(dir, readQueueHold(dir)!.id)).toBe('requested')
+    const active = engine.getActiveRun(thread.id)!
+    expect(active.source).toBe('compact')
+    // Simulate a Stop advancing the run epoch in SQLite before publication.
+    engine.store.casRunStatus({ runId: active.runId, expectedEpoch: active.epoch, status: 'cancelled', patch: { completedAt: new Date().toISOString() } })
+    finish(true)
     expect(await compaction).toBe('stopped')
     expect(lastRow(orch, thread.id)).toMatchObject({ content: 'Compaction stopped · full history kept', compaction: { kept: 'stopped' } })
     expect(fullHistory(orch, thread.id, before)).toBe(true)
-    expect(existsSync(getQueueHoldPath(dir))).toBe(false)
+    expect(engine.latestCheckpoint(thread.id, 'acp:echo')).toBeNull()
+    expect(forget.mock.calls).toEqual([[{ threadId: thread.id, instanceId: 'acp:echo' }]])
   }, 30_000)
 
-  it('does not take a result that ends right after a stop was asked for, or after its hold was lifted elsewhere, before any renewal', async () => {
-    for (const ending of ['stop asked', 'hold lifted'] as const) {
-      for (const runtimeCompacted of [true, false]) {
-        const { orch, thread, harness, engine, store } = await setup()
-        const before = longThread(orch, thread.id)
-        const finish = controlled(harness as never)
-        const forget = vi.fn()
-        ;(harness as unknown as { forgetConversation: typeof forget }).forgetConversation = forget
-        // No renewal runs in between: the check happens as the result is taken.
-        ;(orch as unknown as { queueHoldRenewMs: number }).queueHoldRenewMs = 60_000
-        const compaction = compactNow(orch, engine, thread.id)
-        await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-        const dir = store.getThreadDir(thread.id)
-        if (ending === 'stop asked') expect(requestQueueHoldStop(dir, readQueueHold(dir)!.id)).toBe('requested')
-        else rmSync(getQueueHoldPath(dir))
-        finish(runtimeCompacted)
-        expect(await compaction).toBe('stopped')
-        expect(lastRow(orch, thread.id)).toMatchObject({ content: 'Compaction stopped · full history kept', compaction: { kept: 'stopped' } })
-        expect(fullHistory(orch, thread.id, before)).toBe(true)
-        // The runtime's compacted session is dropped: the next turn starts a new one with the full history.
-        expect(forget.mock.calls).toEqual(runtimeCompacted ? [[{ threadId: thread.id, instanceId: 'acp:echo' }]] : [])
-        expect(existsSync(getQueueHoldPath(dir))).toBe(false)
-      }
-    }
-  }, 60_000)
-
   it('Send now on the first held message stops the compaction, cuts nothing, and sends that message first with the full history', async () => {
-    const { orch, thread, harness, engine, prompts } = await setup()
+    const { orch, thread, harness, prompts } = await setup()
     const before = longThread(orch, thread.id)
     controlled(harness as never)
-    const compaction = compactNow(orch, engine, thread.id)
+    const compaction = compactNow(orch, thread.id)
     await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
     await orch.send('first held', false, { threadId: thread.id, clientRequestId: 'first' })
     await orch.send('second held', false, { threadId: thread.id, clientRequestId: 'second' })
@@ -428,29 +381,19 @@ describe('a message sent while the context compacts', () => {
   }, 30_000)
 })
 
-describe('a compaction hold found at startup', () => {
-  /** The thread as a daemon left it: a queued message, a compaction row still running, and the hold saved for it. */
-  const leftBehind = (store: ThreadDataStore, threadId: string, owner: { pid: number; instance: string }, renewedAt = Date.now()) => {
-    mutateDurableQueue(store, threadId, (items) => enqueueMessage(items, { threadId, content: 'queued before the restart', intent: 'normal', source: 'gui' }).items)
-    store.mutateThreadData(threadId, () => ({
+describe('a compaction left open at startup', () => {
+  it('settles the open compaction row as interrupted and drains the pending queue', async () => {
+    const { orch, thread, store, prompts } = await setup()
+    mutateDurableQueue(store, thread.id, (items) => enqueueMessage(items, { threadId: thread.id, content: 'queued before the restart', intent: 'normal', source: 'gui' }).items)
+    store.mutateThreadData(thread.id, () => ({
       messages: [
         { id: 'u1', role: 'user', content: 'hello', timestamp: new Date().toISOString() },
         { id: 'compacting', role: 'assistant', kind: 'context_compaction', content: 'Compacting context…', streaming: true, compaction: { manual: true }, timestamp: new Date().toISOString() }
-      ],
-      llmContext: createNativeContext([userMessage('hello')])
+      ]
     }))
-    writeFileSync(getQueueHoldPath(store.getThreadDir(threadId)), JSON.stringify({ kind: 'compaction', id: 'compacting', since: new Date(renewedAt).toISOString(), renewedAt: new Date(renewedAt).toISOString(), ownerPid: owner.pid, ownerInstance: owner.instance }))
-  }
-
-  it('of a daemon that is gone: the row is settled as interrupted, the hold lifts and the queue drains', async () => {
-    const { orch, thread, store, prompts } = await setup()
-    // A process that has exited.
-    const gone = spawnSync(process.execPath, ['-e', '']).pid
-    leftBehind(store, thread.id, { pid: gone, instance: 'earlier-daemon' })
     orch.recoverAndDrainPendingQueues()
     await until(() => prompts.some((prompt) => prompt.text.includes('queued before the restart')))
     expect(store.loadThreadData(thread.id).messages.find((message) => message.id === 'compacting'))
       .toMatchObject({ content: 'Compaction interrupted · full history kept', streaming: false })
-    expect(existsSync(getQueueHoldPath(store.getThreadDir(thread.id)))).toBe(false)
   }, 30_000)
 })

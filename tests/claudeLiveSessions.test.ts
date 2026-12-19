@@ -54,7 +54,11 @@ function fixture(
   const host = { backgroundWork: vi.fn<(threadId: string, active: boolean) => void>(), backgroundTasks: vi.fn<NonNullable<ClaudeLiveHost['backgroundTasks']>>(), continuationStarted: vi.fn<NonNullable<ClaudeLiveHost['continuationStarted']>>(), notice: vi.fn<NonNullable<ClaudeLiveHost['notice']>>() }
   service.setLiveHost(host)
   const chat = (extra: Partial<ClaudeSubscriptionChatInput> = {}) =>
-    service.chat({ threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(), ...extra })
+    service.chat({
+      threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(),
+      ...(extra.headEntryId === undefined ? { headEntryId: extra.history ?? '' } : {}),
+      ...extra
+    })
   /** One finished turn, committed the way the adapter commits it. */
   const turn = async (extra: Partial<ClaudeSubscriptionChatInput> = {}, history = '') => {
     const text = await chat({ history, ...extra })

@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { antigravityAssistantMessage, antigravityHistory } from '../src/mms/harness/acp/presets/antigravity/history'
 import { LoginSession } from '../src/mms/providers/LoginSession'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { resolveBoundServices } from '../src/mms/profiles/admission'
@@ -12,7 +11,6 @@ import { decideUsageLimit } from '../src/mms/run/pausePolicy'
 import { pausedLine } from '../src/mms/run/pauseText'
 import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
-import type { NativeLlmContext } from '../src/shared/types'
 import type { AppError } from '../src/shared/errors'
 import { VERIFICATION_REQUIRED_CODE } from '../src/shared/harness/verification'
 import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from './fixtures/agyVerification'
@@ -93,13 +91,13 @@ describe('Antigravity turn lifecycle', () => {
 
   it('reuses only committed matching history and rebuilds after undo or provider switch', async () => {
     const { service, input, processes } = fixture()
-    await service.chat({ ...input, history: 'previous provider history' })
+    await service.chat({ ...input, headEntryId: 'previous provider history', history: 'previous provider history' })
     expect(processes[0].connection.agent.request.mock.calls.find(([name]) => name === methods.agent.session.prompt)?.[1].prompt?.[0].text).toContain('previous provider history')
     service.commitConversation(input.threadId, 'completed history')
-    await service.chat({ ...input, history: 'completed history' })
+    await service.chat({ ...input, headEntryId: 'completed history', history: 'completed history' })
     expect(processes).toHaveLength(1)
     service.commitConversation(input.threadId, 'longer completed history')
-    await service.chat({ ...input, history: 'restored branch history' })
+    await service.chat({ ...input, headEntryId: 'restored branch history', history: 'restored branch history' })
     expect(processes).toHaveLength(2)
     expect(processes[0].connection.close).toHaveBeenCalled()
     expect(processes[1].connection.agent.request.mock.calls.find(([name]) => name === methods.agent.session.prompt)?.[1].prompt?.[0].text).toContain('restored branch history')
@@ -107,12 +105,12 @@ describe('Antigravity turn lifecycle', () => {
 
   it('replaces an idle agent process after the launch settings change, resuming its session', async () => {
     const { service, input, processes } = fixture()
-    await service.chat({ ...input, history: '' })
+    await service.chat({ ...input, headEntryId: null, history: '' })
     service.commitConversation(input.threadId, 'committed')
     // The gateway saved new launch settings to the instance config and tells the service.
     service.launchChanged()
     expect(processes[0].connection.close).toHaveBeenCalled()
-    await service.chat({ ...input, history: 'committed' })
+    await service.chat({ ...input, headEntryId: 'committed', history: 'committed' })
     expect(processes).toHaveLength(2)
     expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
   })
@@ -152,14 +150,14 @@ describe('Antigravity after a turn that did not finish', () => {
   it('resumes the session after a failed prompt, sending only the new message', async () => {
     let failing = false
     const { service, input, processes } = fixture(undefined, false, (method) => failing && method === methods.agent.session.prompt && quota())
-    await service.chat({ ...input, prompt: 'first', history: 'old history' })
+    await service.chat({ ...input, prompt: 'first', headEntryId: 'old history', history: 'old history' })
     service.commitConversation(input.threadId, 'after first')
     failing = true
-    await expect(service.chat({ ...input, prompt: 'second', history: 'after first' })).rejects.toThrow()
-    // The adapter reports the history the failed turn left: its request, no reply.
+    await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first' })).rejects.toThrow()
+    // The adapter reports the head cursor the failed turn left: its request, no reply.
     service.commitInterrupted(input.threadId, 'after first + second')
     failing = false
-    await service.chat({ ...input, prompt: 'third', history: 'after first + second' })
+    await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes).toHaveLength(2)
     expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.new, expect.anything())
@@ -181,9 +179,9 @@ describe('Antigravity after a turn that did not finish', () => {
         stop.abort()
       })
     })
-    await expect(service.chat({ ...input, prompt: 'second', history: 'after first', signal: stop.signal })).rejects.toThrow()
+    await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first', signal: stop.signal })).rejects.toThrow()
     service.commitInterrupted(input.threadId, 'after first + second')
-    await service.chat({ ...input, prompt: 'third', history: 'after first + second' })
+    await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes[1].connection.agent.request).toHaveBeenCalledWith(methods.agent.session.resume, expect.objectContaining({ sessionId: 'session-1' }))
     expect(promptsOf(processes[1])).toEqual(['third'])
   })
@@ -192,10 +190,10 @@ describe('Antigravity after a turn that did not finish', () => {
     // That prompt carried the handed-over history; the agent may never have kept it.
     let failing = true
     const { service, input, processes } = fixture(undefined, false, (method) => failing && method === methods.agent.session.prompt && quota())
-    await expect(service.chat({ ...input, prompt: 'first', history: 'old history' })).rejects.toThrow()
+    await expect(service.chat({ ...input, prompt: 'first', headEntryId: 'old history', history: 'old history' })).rejects.toThrow()
     service.commitInterrupted(input.threadId, 'old history + first')
     failing = false
-    await service.chat({ ...input, prompt: 'second', history: 'old history + first' })
+    await service.chat({ ...input, prompt: 'second', headEntryId: 'old history + first', history: 'old history + first' })
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.resume, expect.anything())
     expect(promptsOf(processes[1])[0]).toContain('old history + first')
   })
@@ -209,11 +207,11 @@ describe('Antigravity after a turn that did not finish', () => {
     failing = true
     let steer: { text: string; token: string } | undefined = { text: 'also check the tests', token: 'steer-1' }
     const returnSteer = vi.fn()
-    await expect(service.chat({ ...input, prompt: 'second', history: 'after first', drainSteerEntry: () => { const entry = steer; steer = undefined; return entry }, returnSteer })).rejects.toThrow()
+    await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first', drainSteerEntry: () => { const entry = steer; steer = undefined; return entry }, returnSteer })).rejects.toThrow()
     expect(returnSteer).toHaveBeenCalledWith('also check the tests', 'steer-1')
     service.commitInterrupted(input.threadId, 'after first + second')
     failing = false
-    await service.chat({ ...input, prompt: 'third', history: 'after first + second' })
+    await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.resume, expect.anything())
     expect(promptsOf(processes[1])[0]).toContain('after first + second')
   })
@@ -380,24 +378,6 @@ describe('Antigravity auth-required answers', () => {
     await expect(service.chat(input)).rejects.toThrow('Sign in to Antigravity in Settings before chatting')
     expect(changed).not.toHaveBeenCalled()
     expect(service.llmProvider()).toBeDefined()
-  })
-})
-
-describe('Antigravity canonical history', () => {
-  it('keeps selected text lineage while excluding retired history, images and reasoning', () => {
-    const context: NativeLlmContext = {
-      version: 2, fidelity: 'native', activeStartIndex: 1,
-      messages: [
-        { role: 'user', content: 'compacted text', timestamp: 1 },
-        { role: 'user', content: [{ type: 'text', text: 'selected question' }, { type: 'image', data: 'private-binary', mimeType: 'image/png' }], timestamp: 2 },
-        { ...antigravityAssistantMessage('selected answer', 'account-model'), content: [{ type: 'thinking', thinking: 'private-reasoning' }, { type: 'text', text: 'selected answer' }] },
-        { role: 'user', content: 'current request', timestamp: 3 }
-      ]
-    }
-    const history = antigravityHistory(context, 3)
-    expect(history).toContain('selected question')
-    expect(history).toContain('selected answer')
-    for (const excluded of ['compacted text', 'private-binary', 'private-reasoning', 'current request']) expect(history).not.toContain(excluded)
   })
 })
 

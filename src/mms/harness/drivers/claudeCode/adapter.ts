@@ -19,7 +19,6 @@ import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/
 import { AppError } from '../../../../shared/errors'
 import { claudeCommands, type ClaudeCommands, type ClaudeLockedTurn } from '../../claude/locked'
 import { systemTempDirs } from '../../../bots/grants/compile'
-import { retryContextOverflowOnce } from '../../../run/transcript/retryContextOverflow'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
 import { wallMessage } from '../../../../shared/bots/personal/walls'
@@ -57,7 +56,6 @@ export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.fre
   fork: 'native',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced'
 })
@@ -188,11 +186,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const locked = await this.lockedTurn(input, host, service)
     const cwd = locked ? locked.cwd : input.cwd ?? service.standaloneWorkspace(input.threadId)
-    // A turn that continues a failed one goes on in the live process that failure left, at the history the turn carries
-    // now: nothing is compacted in between, so it matches the boundary that process holds.
-    let history = input.continuesFailedRequest
-      ? input.nativeHistory
-      : host.context.prepareNativeContext(input.llmProvider, input.model)?.nativeHistory ?? input.nativeHistory
+    const headEntryId = input.headEntryId ?? null
+    const history = input.priorHistory
     const streams = promptStreams(sink)
     // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
     const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
@@ -240,7 +235,9 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
+      headEntryId,
       history,
+      ...(input.priorCheckpoint ? { priorCheckpoint: input.priorCheckpoint } : {}),
       ...(input.historyHandedOver ? { historyHandedOver: true } : {}),
       ...(input.handoffUnplanned ? { handoffUnplanned: true } : {}),
       onSession: ({ sessionId, promptId }) => {
@@ -344,16 +341,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       },
       onLineEdits: (lines) => sink.lineEdits(lines)
     })
-    const run = (): Promise<string> => retryContextOverflowOnce(
-      () => service.chat(chatInput()),
-      () => {
-        const recovered = host.context.recoverOverflow()
-        if (!recovered) return false
-        history = recovered.nativeHistory
-        return true
-      },
-      () => !progressed && !toolStarted && !input.signal.aborted
-    )
+    const run = (): Promise<string> => service.chat(chatInput())
     let text: string
     try {
       text = await run().catch((error: unknown) => {
@@ -371,17 +359,17 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     } catch (error) {
 
       // A stopped turn keeps its native session: the next turn resumes it (the stopped request is in it).
-      if (host.context.nativeHistoryNow) {
-        const history = host.context.nativeHistoryNow()
-        if (input.signal.aborted) service.commitInterrupted?.(input.threadId, history)
+      if (host.context.headEntryIdNow) {
+        const head = host.context.headEntryIdNow()
+        if (input.signal.aborted) service.commitInterrupted?.(input.threadId, head)
         // A turn that failed leaves the same boundary: the next request continues the live process from it, and so does
         // a turn that continues this one (`continuesFailedRequest`).
-        else if (service.commitFailed?.(input.threadId, history)) sink.sessionKept?.()
+        else if (service.commitFailed?.(input.threadId, head)) sink.sessionKept?.()
       }
       throw error
     }
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(text))
+    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text, sendNowCut ? { noReply: true } : undefined))
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -399,7 +387,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       },
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef,
       ...(sendNowCut ? { noReply: true } : {}),
       ...(steerUnanswered ? { steerUnanswered: true } : {})

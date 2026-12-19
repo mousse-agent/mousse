@@ -54,7 +54,7 @@ class SharedProcessAdapter implements ProviderAdapter {
       sink.text({ phase: 'start', content: '', contentIndex: 0 })
       sink.text({ phase: 'delta', content: reply, contentIndex: 0 })
       sink.text({ phase: 'complete', content: reply, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(reply)
+      host.context.headEntryIdAfterTurn(reply)
     })
     return {
       text: reply,

@@ -8,7 +8,6 @@ import type { AgentToolAccess } from '../agents/WorkspaceAccessPolicy'
 import type { BrowserExecutionBinding } from '../orchestrator/browser'
 import type { DelegationToolHost } from '../run/mcp/appTools/delegation'
 import type { StreamingLlmTextEvent, StreamingLlmThinkingEvent, StreamingLlmToolEvent } from './turnEvents'
-import type { NativeMessageCheckpoint } from '../orchestrator/nativeContext'
 import type { ChildPreflight, ChildPreflightContext, SubagentRefusal } from '../run/policy/featureGates'
 import type { PermissionPrompter } from './acp/permissions'
 import type { TurnBudget } from './budget'
@@ -56,8 +55,6 @@ export interface ProviderCapabilities {
   events: 'rich' | 'sparse'
   /** `featureGates.restoreMode` (Phase 6): weak containment restores the worktree's files only. */
   containment: 'strong' | 'weak'
-  /** `featureGates.handoffDelivery` (Phase 6). */
-  historyInjection: 'native' | 'prompt'
   /** `featureGates.mcpAttachable` (Phase 5). */
   mcp: boolean
   /**
@@ -131,14 +128,11 @@ export interface TurnInput {
   fromAgent?: true
   /** Text of the admitted user message; prompt-based adapters send it as the turn's prompt. */
   prompt: string
-  /** Active pi-ai transcript, ending with the admitted user message. */
-  messages: Message[]
-  /** Generated compaction memory for the active transcript. */
-  contextSummary?: string
-  /**
-   * Images of the admitted user message. Transcript-native adapters (pi) already carry them in
-   * `messages`; prompt-based adapters send them with the prompt.
-   */
+  /** Ephemeral definition turn messages (absent on regular thread turns). */
+  messages?: Message[]
+  /** Number of images in prior turns of the active conversation (for provider image-sizing rules). */
+  priorImageCount?: number
+  /** Images of the admitted user message. */
   images?: ChatImageAttachment[]
   /**
    * Catalogue of this conversation's applets for the pi loop's system prompt, which already carries
@@ -147,27 +141,44 @@ export interface TurnInput {
    */
   appletInstructions?: string
   /**
-   * Prior turns serialised for prompt injection (`nativeAgentHistory`, ending before the admitted
-   * user message). Read by adapters whose `historyInjection` is `prompt`; a compaction during the
-   * turn hands back a fresh copy (`RecoveredContext.nativeHistory`).
+   * Immutable `ChatMessage.id` of the latest model-delivered entry strictly before this turn
+   * (`latestModelHeadEntryId`), or `null` when none exists (fresh chat or right after `/clear`).
+   * Runtimes match their saved native session against this cursor instead of hashing transcript text.
    */
-  nativeHistory?: string
+  headEntryId?: string | null
+  /**
+   * Bounded cold-restore prompt preamble (`sliceRecentExchanges`) used only when a runtime starts a
+   * fresh session instead of resuming an existing one. Empty when none exists or when
+   * `historyHandedOver` already prepended a transfer block to `prompt`.
+   */
+  priorHistory?: string
+  /**
+   * Latest durable attempt checkpoint for `(threadId, instanceId)` from `RunEngine.latestCheckpoint`,
+   * so a runtime adopts a compacted replacement session ID published in SQLite even after a restart.
+   */
+  priorCheckpoint?: {
+    sessionId?: string
+    headEntryId?: string
+    runtimeKey?: string
+    nativeCutId?: string
+    runStatus: 'completed' | 'interrupted' | 'uncertain'
+  }
   /**
    * The orchestrator handed history over in the prompt this turn (a provider switch's handover,
-   * which then stands in for the transcript and leaves `nativeHistory` empty, or a fork's portable
+   * which then stands in for the transcript and leaves `priorHistory` empty, or a fork's portable
    * handover of its parent): no native session the runtime kept for the thread may be resumed in
    * its place.
    */
   historyHandedOver?: boolean
   /**
-   * Planning this turn's handoffs failed, so the turn carries its raw history only: whether a native
+   * Planning this turn's transfers failed, so the turn carries its raw history only: whether a native
    * session the runtime kept for the thread is still current (a fork's branch, with turns elsewhere
    * since) is unknown, and such a session is not resumed.
    */
   handoffUnplanned?: boolean
   /**
    * `ephemeral`: the turn runs in a session of its own, made for this turn and not kept for the
-   * thread (an agent definition's turn, PR 4 §6); `messages` and `nativeHistory` carry its whole
+   * thread (an agent definition's turn, PR 4 §6); `messages` and `priorHistory` carry its whole
    * conversation. Only an `exact` runtime is given one (`TurnSpec.session`).
    */
   session?: 'thread' | 'ephemeral'
@@ -188,8 +199,7 @@ export interface TurnSink {
   text(event: StreamingLlmTextEvent): void
   thinking(event: StreamingLlmThinkingEvent): void
   tool(event: StreamingLlmToolEvent): void
-  /** The adapter's live native transcript after each append (crash-safe checkpointing). */
-  nativeMessages(messages: Message[], checkpoint?: NativeMessageCheckpoint): void
+  nativeMessages?(messages: Message[]): void
   compaction(phase: 'start' | 'complete' | 'unchanged'): void
   /**
    * A failed provider request is tried again; `detail` says how many attempts there are and how long until this one
@@ -377,11 +387,8 @@ export interface TurnResult {
   contextSignature: string
   /** Model key paired with `contextSignature`. */
   contextModelKey?: string
-  /**
-   * Complete native active transcript after the turn. Empty for prompt-injected runtimes: their
-   * reply reaches the canonical transcript through `AdapterHost.context.nativeHistoryAfterTurn`.
-   */
-  nativeMessages: Message[]
+  /** Optional legacy field left unused by prompt-injected runtimes. */
+  nativeMessages?: Message[]
   providerRef: ProviderRef
   /**
    * What the runtime announced of its Mousse MCP calls this turn, for a `drained_turn` bearer (PR 2
@@ -442,14 +449,6 @@ export interface ToolHost {
    * runs its own tools masks their results with it before its model sees them or its session file keeps them.
    */
   secretMasker?: () => ((text: string) => string) | undefined
-}
-
-/** One compaction of the thread's transcript: the compacted context to (re)send. */
-export interface RecoveredContext {
-  messages: Message[]
-  contextSummary?: string
-  /** `TurnInput.nativeHistory` recomputed from the compacted transcript. */
-  nativeHistory: string
 }
 
 /**
@@ -529,29 +528,15 @@ export interface AdapterHost {
   prepareImages?: (images: readonly ChatImageAttachment[]) => Promise<ChatImageAttachment[]>
   context: {
     /**
-     * Compacts the thread's transcript after a context-overflow failure. Returns the compacted
-     * active transcript to retry with, or null when it cannot (compaction disabled or a no-op, or
-     * the turn already had side effects the host knows about).
+     * Commits the turn's reply (with metrics reported through `TurnSink.providerMetrics`) and
+     * returns the immutable `ChatMessage.id` head cursor that the runtime stores for session resume.
      */
-    recoverOverflow(): RecoveredContext | null
+    headEntryIdAfterTurn(text: string, options?: { noReply?: boolean }): string | null
     /**
-     * Pre-turn compaction for a runtime that measures its own context: compacts when the last
-     * measured usage of `provider:model` (or the transcript estimate) crosses the configured
-     * threshold. Returns the compacted context, or null when nothing changed.
+     * The current immutable `ChatMessage.id` head cursor without appending a reply. A runtime that
+     * keeps its session after a stopped or failed turn records this cursor so the next turn resumes.
      */
-    prepareNativeContext(provider: string, model: string): RecoveredContext | null
-    /**
-     * Appends the turn's reply (with the metrics reported through `TurnSink.providerMetrics`) to
-     * the canonical transcript, once, persists it and returns the serialised history the runtime
-     * fingerprints for session resume (`commitConversation`).
-     */
-    nativeHistoryAfterTurn(text: string): string
-    /**
-     * The serialised canonical history as the next turn will see it, without appending a reply. A
-     * runtime that resumes a native session fingerprints it after a stopped turn, so the next turn
-     * can resume.
-     */
-    nativeHistoryNow?(): string
+    headEntryIdNow?(): string | null
   }
 }
 

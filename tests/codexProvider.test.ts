@@ -494,7 +494,7 @@ describe('CodexProviderService', () => {
 
   it('disconnects in Mousse only: never sends account/logout and keeps reporting disconnected', async () => {
     const server = scriptedServer(() => chatgpt)
-    const service = create(server, { threads: { t: { codexThreadId: 'thr', cwd: home, historyKey: 'k' } } })
+    const service = create(server, { threads: { t: { codexThreadId: 'thr', cwd: home, headEntryId: 'k' } } })
     await service.status()
     // The gateway sets the flag, then the service stops its work.
     signedOut = true
@@ -707,7 +707,11 @@ describe('CodexProviderService options (managed Codex)', () => {
   }
 
   const chat = (service: CodexProviderService, patch: Record<string, unknown> = {}) =>
-    service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {}, ...patch })
+    service.chat({
+      threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {},
+      ...(typeof patch.history === 'string' && patch.headEntryId === undefined ? { headEntryId: patch.history || null } : {}),
+      ...patch
+    })
 
   /** Start, then fork (another MCP token on the loaded thread), then resume (a new process). */
   async function allRoutes(service: CodexProviderService, server: ReturnType<typeof turnServer>): Promise<void> {
@@ -1028,7 +1032,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       const service = create(server)
       await chat(service)
       service.commitConversation('t', 'h')
-      expect(await compact(service, 'h')).toBe(true)
+      expect(await compact(service, 'h')).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h' })
       expect(server.requests('thread/compact/start').map((message) => message.params)).toEqual([{ threadId: 'thr-1' }])
       await chat(service, { history: 'h' })
       expect(server.requests('thread/start')).toHaveLength(1)
@@ -1040,20 +1044,20 @@ describe('CodexProviderService options (managed Codex)', () => {
       await chat(service)
       service.commitConversation('t', 'h')
       await service.stopAll('test')
-      expect(await compact(service, 'h')).toBe(true)
+      expect(await compact(service, 'h')).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h' })
       const threadCalls = ['thread/start', 'thread/resume', 'thread/compact/start', 'thread/unsubscribe']
       expect(server.methods().filter((method) => threadCalls.includes(method ?? ''))).toEqual(threadCalls)
     })
 
-    it('leaves it to Mousse when no saved thread holds the history or Codex has no compaction', async () => {
+    it('returns null when no saved thread holds the head entry or Codex has no compaction', async () => {
       const server = turnServer({ compact: () => 'unknown' })
       const service = create(server)
-      expect(await compact(service, 'h')).toBe(false)
+      expect(await compact(service, 'h')).toBeNull()
       await chat(service)
       service.commitConversation('t', 'h')
-      expect(await compact(service, 'other')).toBe(false)
+      expect(await compact(service, 'other')).toBeNull()
       expect(server.requests('thread/compact/start')).toHaveLength(0)
-      expect(await compact(service, 'h')).toBe(false)
+      expect(await compact(service, 'h')).toBeNull()
       expect(server.requests('thread/compact/start')).toHaveLength(1)
     })
 
@@ -1170,7 +1174,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       await expect(chat(service, { history: 'h' })).rejects.toThrow('A Codex turn is already running for this thread')
       release()
-      expect(await compaction).toBe(true)
+      expect(await compaction).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h' })
       expect(server.requests('turn/start')).toHaveLength(1)
       vi.restoreAllMocks()
     })
@@ -1219,7 +1223,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       expect(await stopped).toBeInstanceOf(Error)
       service.commitInterrupted('t', 'h2')
       // At once: the stopped turn is still being interrupted.
-      expect(await compact(service, 'h2')).toBe(true)
+      expect(await compact(service, 'h2')).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h2' })
       const order = server.messages.map((message) => message.method)
       expect(order.indexOf('thread/compact/start')).toBeGreaterThan(order.indexOf('turn/interrupt'))
     })
@@ -2468,7 +2472,7 @@ describe('a usage limit on a Codex turn', () => {
     return server
   }
   const chat = (service: CodexProviderService, history = '') =>
-    service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', history, onText: () => {} })
+    service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', headEntryId: history || null, history, onText: () => {} })
 
   it('a usageLimitExceeded failure takes its reset and window from account/rateLimits/read', async () => {
     const reset = inHours(2)

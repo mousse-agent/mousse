@@ -766,34 +766,7 @@ export function isSendTurnPayload(payload: unknown): payload is SendTurnPayload 
   return typeof value.runId === 'string' && typeof value.threadId === 'string' && value.input !== undefined && value.input !== null
 }
 
-// Phase 6: context handoffs and thread transfers (docs/run-engine/SPEC.md §16).
-
-/**
- * How a turn learns what happened before it (SPEC §16.1): `native_resume` sends nothing (the
- * provider still holds its session); `delta` sends the runs since the target provider's last turn;
- * `full_summary` rebuilds the context; `fork_delta_summary` is what a fork did since its fork point
- * (merge-back, §16.2); `legacy_import` is reserved for threads imported without runs.
- */
-export type HandoffStrategy = 'native_resume' | 'delta' | 'full_summary' | 'fork_delta_summary' | 'legacy_import'
-
-export type HandoffStatus = 'pending' | 'delivered' | 'failed'
-
-export interface HandoffRecord {
-  handoffId: string
-  threadId: string
-  targetRunId: string
-  fromRef: ProviderRef | null
-  toRef: ProviderRef
-  strategy: HandoffStrategy
-  coveredFromOrdinal: number | null
-  coveredToOrdinal: number | null
-  budgetTokens: number
-  selectedItems: number
-  omittedItems: number
-  status: HandoffStatus
-  createdAt: string
-  deliveredAt: string | null
-}
+// Phase 6: thread transfers (docs/run-engine/SPEC.md §16.2).
 
 export type TransferType = 'fork' | 'merge_back'
 

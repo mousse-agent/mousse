@@ -2,21 +2,22 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import type {
   Agent,
   AgentOrigin,
+  CacheObservation,
   ChatImageAttachment,
   ChatMessage,
   ChatMode,
-  NativeLlmContext,
+  ContextMeasurement,
   QueuedMessage,
   Task,
-  Thread
+  Thread,
+  ThreadContextState
 } from '../../shared/types'
 import type { SubagentNoticeItem } from '../../shared/subagents'
 import type { ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import type { WorkspaceExecutionContext } from '../../shared/workspace'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
-import type { MessageEstimate } from './contextEstimate'
-import { createNativeContext, hasConversationHistory, isNativeContextBase, isNativeLastTurnUsage, isNativePromptCache, NATIVE_HISTORY_UNAVAILABLE, normalizeNativeContext } from './nativeContext'
+import { normalizeContextState } from './contextUsage'
 
 /**
  * Where a delegated `shared` child works: its parent's folder. `access: 'write'` is a general-purpose child with every
@@ -114,25 +115,15 @@ export class ThreadSession {
     this.transcriptRows = value
     this.noteTranscriptChanged()
   }
-  private modelHistory: NativeLlmContext | undefined = createNativeContext()
-
-  get nativeContextIfAvailable(): NativeLlmContext | undefined {
-    return this.modelHistory
-  }
-
-  get nativeContext(): NativeLlmContext {
-    if (!this.modelHistory) throw new Error(NATIVE_HISTORY_UNAVAILABLE)
-    return this.modelHistory
-  }
-
-  set nativeContext(context: NativeLlmContext) {
-    this.modelHistory = context
-  }
+  /** Last authoritative provider context measurement for this thread. */
+  contextMeasurement: ContextMeasurement = { kind: 'unknown' }
+  /** Last prompt-cache observation for this thread. */
+  cacheObservation: CacheObservation = { kind: 'unknown' }
   /**
-   * Only on a copy read for the context gauge (`measuredSession`): the estimate of each active message, made in the
-   * read worker. Its `nativeContext` then holds no messages, and the gauge sums these instead.
+   * Only on a copy read for the context gauge (`measuredSession`): the thread's latest model-delivered
+   * `headEntryId` computed in the read worker without loading the full transcript.
    */
-  gaugeEstimates?: MessageEstimate[]
+  gaugeHeadEntryId?: string | null
   /** Per-thread model selection; absent means use global settings. */
   modelOverride: Thread['modelOverride'] | undefined
   activeTurn: ActiveTurnControl | null = null
@@ -186,11 +177,6 @@ export class ThreadSession {
   activeAssistantMessageId: string | null = null
   lastCompletedAssistantMessageId: string | null = null
   lastCompletedAssistantContent = ''
-  lastMeasuredInput: number | null = null
-  lastMeasuredCacheRead: number | null = null
-  lastMeasuredCacheWrite: number | null = null
-  lastMeasuredContextSignature: string | null = null
-  measuredAtHistoryLength = 0
   failedConnectionRequest: import('../../shared/types').OrchestratorSendInput | null = null
   /** The mode limit the failed request was sent under (a device's), so its Retry runs under it too. */
   failedConnectionLimit: import('../../shared/permissionMode').PermissionMode | null = null
@@ -257,7 +243,7 @@ export class ThreadSession {
 
   load(
     messages: ChatMessage[],
-    nativeContext?: NativeLlmContext,
+    contextState?: ThreadContextState,
     queue?: QueuedMessage[],
     agents?: Agent[],
     tasks?: Task[],
@@ -265,29 +251,13 @@ export class ThreadSession {
   ): void {
     this.messages = [...messages]
     this.modelOverride = modelOverride ? structuredClone(modelOverride) : undefined
-    const context = nativeContext
-      ? normalizeNativeContext(nativeContext)
-      : hasConversationHistory(messages) ? undefined : createNativeContext()
-    this.modelHistory = context
+    const normalized = normalizeContextState(contextState)
+    this.contextMeasurement = normalized.measurement
+    this.cacheObservation = normalized.cache
+    this.gaugeHeadEntryId = undefined
     this.queue = queue ? structuredClone(queue) : []
     if (agents) this.agents.load(agents)
     if (tasks) this.tasks.load(tasks)
-    const savedUsage = context?.lastTurnUsage
-    const lastTurnUsage = isNativeLastTurnUsage(savedUsage) ? savedUsage : undefined
-    this.lastMeasuredInput = lastTurnUsage?.input ?? null
-    this.lastMeasuredCacheRead = lastTurnUsage?.cacheRead ?? null
-    this.lastMeasuredCacheWrite = lastTurnUsage?.cacheWrite ?? null
-    this.lastMeasuredContextSignature = lastTurnUsage?.signature ?? null
-    this.measuredAtHistoryLength = lastTurnUsage?.measuredAtHistoryLength ?? 0
-    if (!lastTurnUsage && context?.lastTurnUsage) {
-      delete context.lastTurnUsage
-    }
-    if (context?.promptCache !== undefined && !isNativePromptCache(context.promptCache)) {
-      delete context.promptCache
-    }
-    if (context?.contextBase !== undefined && !isNativeContextBase(context.contextBase)) {
-      delete context.contextBase
-    }
     this.activeToolCallMessageIds.clear()
     this.callToMessage.clear()
     this.activeThinkingMessageId = null

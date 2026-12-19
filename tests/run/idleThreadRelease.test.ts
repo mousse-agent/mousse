@@ -49,7 +49,7 @@ class HoldingAdapter implements ProviderAdapter {
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     this.prompts.push(input.prompt)
-    this.histories.set(input.prompt, input.messages.map((message) => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content))))
+    this.histories.set(input.prompt, [input.priorHistory ?? '', input.prompt].filter(Boolean))
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     let aborted = false
@@ -85,7 +85,7 @@ class HoldingAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return {
       text,
@@ -129,7 +129,7 @@ describe('idle threads are released from memory and reload exactly as they were'
       if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
       d.store.mutateThreadData(threadId, () => ({
         messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[],
-        llmContext: d.orch.getNativeContext(threadId)
+        contextState: d.orch.getContextStateForSave(threadId) ?? null
       }))
     })
     return d
@@ -206,7 +206,7 @@ describe('idle threads are released from memory and reload exactly as they were'
     await w.settled('first turn')
     const session = w.d.orch.getOrCreateSession(w.thread.id)
     const messages = JSON.stringify(session.messages)
-    const context = JSON.stringify(session.nativeContext)
+    const context = JSON.stringify({ measurement: session.contextMeasurement, cache: session.cacheObservation })
     const updatedAt = w.d.store.getThread(w.thread.id)!.updatedAt
     const emitted: string[] = []
     const emit = w.d.orch.emit.bind(w.d.orch)
@@ -227,7 +227,7 @@ describe('idle threads are released from memory and reload exactly as they were'
     const reloaded = await w.d.orch.ensureSessionLoaded(w.thread.id)
     expect(reloaded).not.toBe(session)
     expect(JSON.stringify(reloaded.messages)).toBe(messages)
-    expect(reloaded.nativeContext).toEqual(JSON.parse(context))
+    expect({ measurement: reloaded.contextMeasurement, cache: reloaded.cacheObservation }).toEqual(JSON.parse(context))
     expect(emitted).toEqual([])
     expect(touched).toEqual([])
     expect(w.d.store.getThread(w.thread.id)!.updatedAt).toBe(updatedAt)

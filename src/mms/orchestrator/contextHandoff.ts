@@ -1,5 +1,5 @@
 import { modelChoiceOf, reasoningChange } from '../../shared/modelChoice'
-import type { ChatMessage, NativeLlmContext } from '../../shared/types'
+import type { ChatMessage } from '../../shared/types'
 
 type Selection = NonNullable<ChatMessage['modelSelection']>
 
@@ -12,14 +12,9 @@ export function admittedSelection(messages: readonly ChatMessage[]): Selection |
   return undefined
 }
 
-/** Find the last admitted selection; native assistant identity supports older threads. */
-export function previousTurnModel(messages: ChatMessage[], context: NativeLlmContext): Selection | undefined {
-  const admitted = admittedSelection(messages)
-  if (admitted) return admitted
-  for (const message of [...context.messages].reverse()) {
-    if (message.role === 'assistant' && message.model !== 'legacy-text-only') return { provider: message.provider, model: message.model }
-  }
-  return undefined
+/** Find the last admitted model selection in the transcript. */
+export function previousTurnModel(messages: readonly ChatMessage[]): Selection | undefined {
+  return admittedSelection(messages)
 }
 
 function switchedModel(from: Selection, to: Selection): boolean {

@@ -40,7 +40,7 @@ import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnS
 import { mcpAttachable, type ChildPreflight, type ChildPreflightContext, type SubagentRefusal } from '../run/policy/featureGates'
 import type { McpAttachmentProvider } from '../run/mcp/MousseMcpServer'
 import type { TurnSettlement } from '../run/mcp/McpCredentials'
-import type { ProviderRef } from '../run/types'
+import type { ProviderCheckpoint, ProviderRef } from '../run/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
@@ -105,7 +105,6 @@ export type {
   AdapterHost,
   ChildTurnPolicy,
   ProviderMetrics,
-  RecoveredContext,
   ToolHost,
   TurnBridge,
   TurnControl,
@@ -300,9 +299,10 @@ export interface HarnessGateway {
   canCompactConversation(instanceId: string): boolean
   /**
    * `/compact` on the instance a thread runs on: its own compaction of the thread's native session.
-   * False when it has none or compacted nothing (`DriverRuntime.compactConversation`).
+   * Returns the resulting `ProviderCheckpoint` for durable publication, or `null` when it has none
+   * or compacted nothing (`DriverRuntime.compactConversation`).
    */
-  compactConversation(request: NativeCompactRequest): Promise<boolean>
+  compactConversation(request: NativeCompactRequest): Promise<ProviderCheckpoint | null>
   /**
    * Drops the thread's native session on `instanceId`, so its next turn starts a new one with the full history
    * (a runtime compaction whose result Mousse did not take).
@@ -1596,7 +1596,7 @@ export class Harness implements HarnessGateway {
         const wallMs = spec.binding.policy.budget?.maxWallMs
         if (wallMs !== undefined) signal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, wallMs))])
         // The agent is given the model with its reasoning level attached (`modelSelection.ts`).
-        let priorImageCount = countPriorTranscriptImages(spec.input.messages)
+        let priorImageCount = spec.input.priorImageCount ?? countPriorTranscriptImages(spec.input.messages)
         const deliveryTarget = { driver: record.driver.kind, instanceId: record.instanceId, model: spec.binding.model }
         const preparedImages = spec.input.images?.length
           ? await prepareImagesForDelivery(
@@ -2383,10 +2383,10 @@ export class Harness implements HarnessGateway {
     return Boolean(this.recordOrUndefined(instanceId)?.runtime.compactConversation)
   }
 
-  async compactConversation(request: NativeCompactRequest): Promise<boolean> {
+  async compactConversation(request: NativeCompactRequest): Promise<ProviderCheckpoint | null> {
     const record = this.recordOrUndefined(request.instanceId)
     const runtime = record?.runtime
-    return runtime?.compactConversation ? runtime.compactConversation(request) : false
+    return runtime?.compactConversation ? runtime.compactConversation(request) : null
   }
 
   forgetConversation(request: { threadId: string; instanceId: string }): void {
@@ -4627,7 +4627,7 @@ function recordKey(driver: HarnessDriver, revision: number, config: InstanceConf
  */
 export function loopCaps(caps: HarnessCaps): boolean {
   const stored = caps as unknown as Record<string, unknown>
-  return stored.definitionLimits === 'in_loop' || stored.contextUsage === 'measured' || stored.historyInjection === 'native'
+  return stored.definitionLimits === 'in_loop' || stored.contextUsage === 'measured'
 }
 
 function setOrDelete(target: Record<string, unknown>, key: string, value: unknown): void {

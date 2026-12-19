@@ -42,7 +42,6 @@ export const PI_RPC_CAPS: HarnessCaps = Object.freeze({
   fork: 'native',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced',
   contextUsage: 'reported',
@@ -188,7 +187,6 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
       fork: capabilities.fork,
       events: capabilities.events,
       containment: capabilities.containment,
-      historyInjection: capabilities.historyInjection,
       mcp: capabilities.mcp,
       childPolicy: capabilities.childPolicy
     },

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { BLOB_TEXT_THRESHOLD, blobPath, collectBlobs, encodeRow, missingPlaceholder, readBlob, writeBlob } from '../src/mms/data/threadDb/threadBlobs'
-import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
+import type { ChatMessage } from '../src/shared/types'
 
 const image = (bytes = 150_000): string => randomBytes(bytes).toString('base64')
 const message = (id: string, content: string, extra: Record<string, unknown> = {}): ChatMessage =>
@@ -135,12 +135,15 @@ describe('thread blobs', () => {
     expect(blobFiles(dir)).toHaveLength(0)
   })
 
-  it('moves images in the model context too', () => {
+  it('moves images in subagent session messages too', () => {
     const data = image()
-    const llmContext = { version: 2, messages: [{ role: 'user', content: [{ type: 'image', data, mimeType: 'image/png' }] }], fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
-    store.save(dir, { messages: [], llmContext })
+    const mousseAgentSessions = [{
+      version: 2 as const, agentId: 'a1', worktreePath: '/w', task: 't', assignment: {}, runState: 'idle' as const, updatedAt: 'x',
+      messages: [message('s1', 'sub', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })]
+    }]
+    store.save(dir, { messages: [], mousseAgentSessions })
     expect(rawPayloads(dir).some((payload) => payload.includes(data.slice(0, 200)))).toBe(false)
-    expect(new ThreadDbStore(client).load(dir).llmContext).toEqual(llmContext)
+    expect(new ThreadDbStore(client).load(dir).mousseAgentSessions).toEqual(mousseAgentSessions)
   })
 
   it('opens a thread whose blob is gone, and a later save keeps the reference', () => {

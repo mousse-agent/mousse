@@ -43,7 +43,8 @@ export interface SeenTurn {
   threadId: string
   prompt: string
   messages: Array<{ role: string; content: unknown }>
-  nativeHistory?: string
+  headEntryId?: string | null
+  priorHistory?: string
   cwd: string | null
 }
 
@@ -72,8 +73,9 @@ export class ScriptedAdapter implements ProviderAdapter {
     this.turns.push({
       threadId: input.threadId,
       prompt: input.prompt,
-      messages: input.messages.map((message) => ({ role: message.role, content: message.content })),
-      nativeHistory: input.nativeHistory,
+      messages: (input.messages ?? []).map((message) => ({ role: message.role, content: message.content })),
+      headEntryId: input.headEntryId,
+      priorHistory: input.priorHistory,
       cwd: input.cwd
     })
     const providerRef: ProviderRef = { instanceId: input.instanceId, provider: input.llmProvider, model: input.model, ...(this.sessionId ? { sessionId: this.sessionId } : {}) }
@@ -85,13 +87,7 @@ export class ScriptedAdapter implements ProviderAdapter {
     }
     const text = await this.script(input)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    const native = this.capabilities.historyInjection === 'native'
-    if (!native) host.context.nativeHistoryAfterTurn(text)
-    const reply = {
-      role: 'assistant', content: [{ type: 'text', text }], api: 'openai-completions', provider: input.llmProvider,
-      model: input.model, stopReason: 'stop', timestamp: Date.now(),
-      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
-    } as Message
+    host.context.headEntryIdAfterTurn(text)
     return {
       text,
       aborted: false,
@@ -99,7 +95,7 @@ export class ScriptedAdapter implements ProviderAdapter {
       totalResponseTimeMs: 1,
       usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
       contextSignature: 'scripted',
-      nativeMessages: native ? [...input.messages, reply] : [],
+      nativeMessages: [],
       providerRef
     }
   }
@@ -114,11 +110,11 @@ export class ScriptedAdapter implements ProviderAdapter {
   }
 }
 
-/** A pi-shaped adapter (`historyInjection: 'prompt'`, as Pi's RPC engine runs; `caps` may change it). */
+/** A pi-shaped adapter (as Pi's RPC engine runs; `caps` may change it). */
 export const piAdapter = (script: Script, caps: Partial<ProviderCapabilities> = {}, sessionId?: string): ScriptedAdapter =>
   new ScriptedAdapter('pi', { ...PI_TEST_CAPABILITIES, ...caps }, script, sessionId)
 
-/** A Claude-subscription-shaped adapter (`historyInjection: 'prompt'`, weak containment). */
+/** A Claude-subscription-shaped adapter (weak containment). */
 export const claudeAdapter = (script: Script): ScriptedAdapter =>
   new ScriptedAdapter('claude', CLAUDE_SUBSCRIPTION_CAPABILITIES, script)
 

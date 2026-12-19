@@ -402,13 +402,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
         }
       ],
       agents: [],
-      tasks: [],
-      llmContext: {
-        version: 2,
-        messages: [{ role: 'user', content: 'held', timestamp: Date.now() }],
-        fidelity: 'native',
-        activeStartIndex: 0
-      }
+      tasks: []
     })
 
     const realSave = store.saveMessageQueue.bind(store)

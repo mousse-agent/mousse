@@ -89,7 +89,7 @@ export class VendorAdapter implements ProviderAdapter {
     const mcp = bridge.mcp ? { ...bridge.mcp, turnToken: bridge.turnToken } : null
     const text = await this.script({ input, host, bridge, mcp })
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return {
       text, aborted: false, modelName: 'vendor', totalResponseTimeMs: 1,
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'vendor', nativeMessages: [], providerRef
