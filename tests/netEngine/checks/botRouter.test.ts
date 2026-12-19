@@ -508,8 +508,10 @@ describe('a window’s calls about a bot of another computer', () => {
     mkdirSync(mine, { recursive: true })
     const picture = png(70 * 1024, 1)
     writeFileSync(join(mine, 'pic.png'), picture)
+    // A reply with a picture keeps the message it answers.
+    const asked = owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Send me a picture.' })
     const from = fabric.crossed.length
-    const { message } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look', clientRequestId: 'router-pic-1', attachments: [{ name: 'pic.png', path: join(mine, 'pic.png') }] })
+    const { message } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look', clientRequestId: 'router-pic-1', attachments: [{ name: 'pic.png', path: join(mine, 'pic.png') }], replyTo: asked.id })
     // One send, with "Work on threads" off on the owner: the send opened, the file's bytes on the bulk lane (no file
     // ahead of the message), then the message naming it; the bot's computer has it in the bot's files.
     expect(sent(from)).toEqual(['bots.send.open', 'bots.chat.send'])
@@ -519,6 +521,8 @@ describe('a window’s calls about a bot of another computer', () => {
     const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Look')!
     expect(there.attachments).toEqual([{ name: 'pic.png', path: join(folder, message.attachments[0].path) }])
     expect(readFileSync(there.attachments![0]!.path).equals(picture)).toBe(true)
+    expect(message.replyTo).toMatchObject({ id: asked.id, text: 'Send me a picture.' })
+    expect(there.replyTo).toMatchObject({ id: asked.id })
     // The window shows it from a file of this computer, the same bytes.
     const shown = await viewer.dispatch('bots.remote.file', { botId: q, path: message.attachments[0].path })
     expect(shown).toMatchObject({ name: 'pic.png', size: picture.length })

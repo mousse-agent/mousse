@@ -1762,9 +1762,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             : day
           if (exchange && !exchangeOpen) return lead && <Fragment key={key}>{lead}{null}</Fragment>
           const sending = index >= rows.length
-          // A reply shows what it answers unless that is the message right above it.
+          // The owner's reply always shows what it answers, so its quote stays from sending to sent. The bot's reply
+          // shows it unless that is the message right above it.
           const above = shown[index - 1]
-          const quote = Boolean(message.replyTo) && (sending || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
+          const quote = Boolean(message.replyTo) && (sending || message.author === 'owner' || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
           return <Fragment key={key}>
             {lead}
             {message.author === 'owner'

@@ -993,8 +993,12 @@ export class BotChatService {
    * answer is then an ordinary reply to the chat. `undefined` when the question is no longer open (answered on another
    * device, or withdrawn): nothing is written.
    */
-  /** `saved`: the message's files, already copied (`copyBotAttachments`); kept for the chat on `'chat'`, else removed on failure. */
-  private answerWork(input: { botId: string; text: string; clientRequestId: string }, saved: SavedBotAttachment[], question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
+  /**
+   * `saved`: the message's files, already copied (`copyBotAttachments`); kept for the chat on `'chat'`, else removed on failure.
+   * `input.replyTo`: the bubble the owner replied on, already checked to be this bot's message of this question (the
+   * question's own bubble or a nudge of it), kept as their message's quote; a tap quotes the question's bubble.
+   */
+  private answerWork(input: { botId: string; text: string; clientRequestId: string; replyTo?: string }, saved: SavedBotAttachment[], question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
     if (this.workAnswerMode(question) === 'chat') return 'chat'
     const closed = new Error('question no longer open')
     const toChat = new Error('work ended')
@@ -1014,7 +1018,7 @@ export class BotChatService {
           clientRequestId: input.clientRequestId,
           activationId: current.activationId,
           lane: 'run',
-          replyTo: current.messageId,
+          replyTo: input.replyTo ?? current.messageId,
           questionId: current.id
         })
         const answered = mode === 'answer'
@@ -1102,7 +1106,7 @@ export class BotChatService {
     let workSaved: SavedBotAttachment[] | undefined
     if (workQuestion && (workMode === 'answer' || workMode === 'late')) {
       workSaved = await copyFiles()
-      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId }, workSaved, workQuestion)
+      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId, replyTo: onWork!.id }, workSaved, workQuestion)
       if (answered && answered !== 'chat') return { message: answered, started: Promise.resolve() }
       // Not taken by the work: an answer no longer open removed its copies, one to the chat keeps them.
       if (answered !== 'chat') workSaved = undefined
