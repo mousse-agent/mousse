@@ -164,6 +164,17 @@
       "expiresAt": "2026-12-19T07:58:12.365Z"
     },
     {
+      "task": "mousse/fix-spaces-group-creation-hang",
+      "session": "agibook-17616a",
+      "machine": "agibook",
+      "branch": "mousse/fix-spaces-group-creation-hang",
+      "paths": [
+        "native/spaces-client/SPACES_COMMIT"
+      ],
+      "claimedAt": "2026-12-19T06:41:24.837Z",
+      "expiresAt": "2026-12-19T08:41:24.837Z"
+    },
+    {
       "task": "native-compaction-only",
       "session": "animatrix-k-b2be9b",
       "machine": "animatrix-k",
