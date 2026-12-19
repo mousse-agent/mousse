@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agent notes fold behind the turn summary and group into one expandable row when shown.
 - Empty Projects sidebar and new chats now offer direct Open folder and Clone repository actions.
 - Computers can reconnect when their clocks differ by up to 30 seconds.
 - Sidebar filter: "All projects" toggles all, Bot picks several bots, and Archived hides unticked projects.
