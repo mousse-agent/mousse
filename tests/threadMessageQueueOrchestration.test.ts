@@ -288,13 +288,43 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const leasePath = getExecutionLeasePath(store.getThreadDir(thread.id))
     const persistedWithLease: boolean[] = []
     orch.setPersistCallback(() => persistedWithLease.push(existsSync(leasePath)))
+    // The turn's awaited saves are written off the event loop; the lease is held until each is done, not just sent.
+    const awaitedWithLease: boolean[] = []
+    orch.setPersistInBackgroundCallback(async () => {
+      await new Promise((resolve) => setImmediate(resolve))
+      awaitedWithLease.push(existsSync(leasePath))
+    })
 
     await orch.send('run', false, { threadId: thread.id })
 
     expect(persistedWithLease.length).toBeGreaterThan(0)
     expect(persistedWithLease.every(Boolean)).toBe(true)
+    expect(awaitedWithLease.length).toBeGreaterThan(0)
+    expect(awaitedWithLease.every(Boolean)).toBe(true)
     expect(existsSync(leasePath)).toBe(false)
     expect(chatCalls).toBe(1)
+  })
+
+  it('a turn whose final save fails ends failed, never announced or marked complete', async () => {
+    const thread = store.createThread('Final save fails')
+    orch.bindThread(thread.id, [], undefined, [])
+    scriptTurns(() => 'the answer')
+    orch.setPersistCallback(() => undefined)
+    // Fails once the reply is in the transcript: the turn's end, not its start.
+    orch.setPersistInBackgroundCallback(async (threadId) => {
+      await new Promise((resolve) => setImmediate(resolve))
+      if (orch.getMessages(threadId).some((message) => message.role === 'assistant' && message.content === 'the answer')) throw new Error('disk full on the final save')
+    })
+    const responses: unknown[] = []
+    orch.on('response', (response) => responses.push(response))
+
+    const result = await orch.send('run', false, { threadId: thread.id })
+    expect(result.error?.code).toBe('orchestrator_turn_failed')
+    // Not announced, and the run's stored outcome is not a completed turn.
+    const runs = (orch as unknown as { runEngine: { listRuns(id: string): Array<{ status: string }> } }).runEngine.listRuns(thread.id)
+    expect(runs.map((run) => run.status)).toEqual(['failed'])
+    expect(responses).toEqual([])
+    expect(existsSync(getExecutionLeasePath(store.getThreadDir(thread.id)))).toBe(false)
   })
 
   it('queue drain claims FIFO and emits diagnostics instead of system messages on failure', async () => {

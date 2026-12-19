@@ -3734,9 +3734,10 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The save the 500 ms timer runs, which nothing waits on: the database worker commits it while the event loop runs
-   * on. Every save that is waited on (`persist(true)`, a release, shutdown) still uses the synchronous one, which first
-   * finishes a background save of the same thread.
+   * The save the database worker commits while the event loop runs on: the 500 ms timer's, which nothing waits on, and
+   * `persistDurable`'s, which its caller awaits. A save that must be on disk before a synchronous caller goes on
+   * (`persist(true)`, a release, shutdown) still uses the synchronous one, which first finishes a background save of the
+   * same thread.
    */
   setPersistInBackgroundCallback(fn: (threadId: string) => Promise<void>): void {
     this.persistInBackgroundFn = fn
@@ -4248,15 +4249,15 @@ export class OrchestratorService extends EventEmitter {
     if (this.lifecycle.stopping) throw new Error('The daemon is stopping')
     if (this.threadStore?.lifecycleStore?.get(threadId)) this.threadStore.assertThreadAdmission(threadId)
     const session = this.getOrCreateSession(threadId)
-    return this.sessionAls.run(session, () => {
+    return this.sessionAls.run(session, async () => {
       const held = session.messages.some((message) => message.id === opts.messageId)
       if (!held) {
         const message: ChatMessage = { id: opts.messageId, role: 'system', ...(opts.kind ? { kind: opts.kind } : {}), content: text, timestamp: new Date().toISOString() }
         session.messages.push(message)
         this.emitMessageAdded(message)
       }
-      // Immediate, and not swallowed: the caller records the delivery as done only after this returns.
-      this.persist(true)
+      // Immediate, and not swallowed: the caller records the delivery as done only after this is on disk.
+      await this.persistDurable()
       return held ? 'already' : 'delivered'
     })
   }
@@ -12170,6 +12171,32 @@ export class OrchestratorService extends EventEmitter {
     this.persistTimers.set(timerKey, timer)
   }
 
+  /**
+   * `persist(true)` for a caller that can wait: the session's thread (or `threadId`) is saved by the database worker
+   * while the event loop runs on, so a turn's end does not stop the daemon while another thread's write is still under
+   * way. It resolves once the save is committed (SQLite `synchronous=FULL`) and rejects with the save's own error (a
+   * failed write, the thread's lifecycle gate), so nothing the caller marks done afterwards runs ahead of it. A timed
+   * save still owed is folded into it. Saves of one thread keep the order they were made in, and every synchronous
+   * barrier (a waited save, a queue change, trash, archive, delete, an idle release, shutdown) finishes it first.
+   * Without a background saver (a test that wires only `setPersistCallback`) it saves synchronously, as `persist(true)`.
+   */
+  private async persistDurable(threadId?: string | null): Promise<void> {
+    // Read before any await: the session comes from the async context, and the save is for the thread this call was made in.
+    const id = threadId === undefined ? (this.session.threadId === '__unbound__' ? null : this.session.threadId) : threadId
+    const timerKey = id ?? '__unbound__'
+    const existing = this.persistTimers.get(timerKey)
+    if (existing) {
+      clearTimeout(existing)
+      this.persistTimers.delete(timerKey)
+    }
+    const background = id ? this.persistInBackgroundFn : undefined
+    if (!background || !id) {
+      this.persistFn?.(id)
+      return
+    }
+    await background(id)
+  }
+
   /** Threads whose timed save was refused by their lifecycle gate, with the message last logged for each. */
   private readonly refusedTimedSaves = new Map<string, string>()
 
@@ -18086,7 +18113,7 @@ export class OrchestratorService extends EventEmitter {
           this.emitMessageAdded(marker)
           switchMarker = marker
         }
-        this.persist(true)
+        await this.persistDurable()
       }
     }
     // Context transfers prepared for this turn (provider switch, fork, merge-back).
@@ -19031,7 +19058,7 @@ export class OrchestratorService extends EventEmitter {
         }
       })
       await checkpointTurn('stopped')
-      this.persist(true)
+      await this.persistDurable()
       this.emitTurnMessages(session, rowsAtStart)
       settleOnce(false, false, true)
       this.releaseSessionExecutionLease(session)
@@ -19074,7 +19101,7 @@ export class OrchestratorService extends EventEmitter {
       this.setTurnPhase(session.threadId, 'failed', { error: message, errorDescriptor: providerError })
       markRunTerminal('failed', { error: message, ...(scheduledLimitUntil ? { usageLimitUntil: scheduledLimitUntil, ...(scheduledLimitKind ? { usageLimitKind: scheduledLimitKind } : {}) } : {}) })
       await checkpointTurn('failed')
-      this.persist(true)
+      await this.persistDurable()
       const response: OrchestratorResponse = { message, actions: [], error: providerError, ...(capped ? { partial: capped } : {}) }
       this.emit('response', response)
       settleOnce(false, true)
@@ -19138,7 +19165,7 @@ export class OrchestratorService extends EventEmitter {
         // next turn's recovery (its checkpoint stays pending in the journal).
         console.warn('a stopped turn ended without recording its checkpoint', { threadId: session.threadId, turnId, error: error instanceof Error ? error.message : String(error) })
       }
-      this.persist(true)
+      await this.persistDurable()
       // Cross-channel IPC delivery and an in-flight renderer snapshot can otherwise leave
       // the persisted stopped message invisible until the thread is reopened.
       this.emitTurnMessages(session, rowsAtStart)
@@ -19213,9 +19240,10 @@ export class OrchestratorService extends EventEmitter {
       const finalMessage = [...session.messages].reverse().find(message => message.role === 'assistant' && !message.kind && message.content === (finalText || 'Done.'))
       if (finalMessage) {
         finalMessage.turnId = turnId
-        this.persist(true)
+        // On disk with its turn before any applet names it; then with the applets it published.
+        await this.persistDurable()
         finalMessage.presentationParts = publishAppletPresentation(this.appletStore, { threadId: session.threadId, messageId: finalMessage.id, turnId, content: finalMessage.content })
-        this.persist(true)
+        await this.persistDurable()
         this.emitMessageUpdated(finalMessage)
         // The text the model wrote again, with the last row's published applets named by their reference lines.
         // Each published applet is named on the fence that published it, found as publication read the stored reply.
@@ -19348,11 +19376,11 @@ export class OrchestratorService extends EventEmitter {
       if (!executionFailed) {
         const reason = error instanceof Error ? error.message : String(error)
         this.addSystemMessage(`The answer is complete, but this turn's checkpoint could not be recorded: ${reason}`, undefined, 'warning')
-        this.persist(true)
+        await this.persistDurable()
       }
       throw error
     }
-    this.persist(true)
+    await this.persistDurable()
     if (!executionFailed) markRunTerminal('completed', undefined, resultText || 'Done.')
     if (!executionFailed && endAction && turnStartSha && checkpointCwd && !snapshotFolder && !session.sharedWorkspace && !session.primaryCheckout && session.workspace) {
       this.recordTurnHandoff(session, { runId: turnId, workspace: session.workspace })
@@ -20940,11 +20968,11 @@ export class OrchestratorService extends EventEmitter {
       const ran = await this.runEngine.runCompaction(
         { threadId, instanceId },
         async ({ signal }) => {
-          this.sessionAls.run(session, () => {
+          await this.sessionAls.run(session, () => {
             session.messages.push(note)
             rowAdded = true
             this.emitMessageAdded(note)
-            this.persist(true)
+            return this.persistDurable()
           })
           let checkpoint: Awaited<ReturnType<HarnessGateway['compactConversation']>>
           try {
@@ -21581,7 +21609,7 @@ export class OrchestratorService extends EventEmitter {
       if (!message) return
       message.content = text
       message.workflowRun = run
-      this.sessionAls.run(session, () => this.persist(true))
+      await this.sessionAls.run(session, () => this.persistDurable())
     } finally {
       releaseExecutionLeaseHandle(lease)
     }

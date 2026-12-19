@@ -2103,10 +2103,11 @@ export class ThreadDataStore extends EventEmitter {
   private readonly backgroundSaves = new Map<string, Promise<void>>()
 
   /**
-   * `mutateThreadData` for a save nothing waits on (a streaming thread's timed save). The read worker is asked whether
-   * another writer moved the thread; then the thread's data lock is taken, the change worked out from the thread as it
-   * is then and sent to the database worker, and the event loop runs on while the worker commits it with the same
-   * durability (SQLite `synchronous=FULL`). The lock file stays held until the worker answered and memory took the
+   * `mutateThreadData` without making the event loop wait: for a streaming thread's timed save, and for a save its caller
+   * awaits (`OrchestratorService.persistDurable`). The read worker reads the thread in when it is not in memory, or
+   * catches up with another writer's changes; then the thread's data lock is taken, the change worked out from the
+   * thread as it is then and sent to the database worker, and the event loop runs on while the worker commits it with
+   * the same durability (SQLite `synchronous=FULL`). The lock file stays held until the worker answered and memory took the
    * result. Saves of one thread run in the order they were made.
    *
    * The save is registered from the moment it is made (`backgroundSaves.ts`): anything else in this process that takes
@@ -2153,7 +2154,8 @@ export class ThreadDataStore extends EventEmitter {
     registerBackgroundSave(threadDir, finish)
     void (async () => {
       if (previous) await this.backgroundSaves.get(threadDir)
-      // Off the event loop: whether another writer moved the thread, so the save need not ask the busy write worker.
+      // Off the event loop: the thread read in when it is not in memory, or caught up with another writer's changes, so
+      // the save need not ask the write worker, which may be busy writing another thread.
       await this.threadDb().checkInBackground(threadDir).catch(() => undefined)
       if (stage !== 'waiting') return
       previous?.()
@@ -2166,7 +2168,7 @@ export class ThreadDataStore extends EventEmitter {
       try {
         withThreadLifecyclePath(threadDir, 'write', () => {
           release = holdThreadDataMutationLock(threadDir)
-            const stored = this.threadDb().loadLazy(threadDir, { checked: true })
+          const stored = this.threadDb().loadLazy(threadDir, { checked: true })
           const queue = this.readMessageQueueFile(threadDir, id)
           const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
           const patch = mutator(current)
@@ -2200,7 +2202,10 @@ export class ThreadDataStore extends EventEmitter {
             // A thread fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
             try {
               withThreadLifecyclePath(threadDir, 'write', () => {
-                this.touchAfterSave(threadDir, messagesSaved ? hasMessages : this.threadDb().messageCount(threadDir) > 0)
+                // The save just left the thread in memory: its count needs no worker call (which would wait for
+                // other threads' writes still on their way).
+                const count = messagesSaved ? undefined : this.threadDb().cachedMessageCount(threadDir)
+                this.touchAfterSave(threadDir, messagesSaved ? hasMessages : (count ?? this.threadDb().messageCount(threadDir)) > 0)
               })
             } catch { /* see above */ }
           }

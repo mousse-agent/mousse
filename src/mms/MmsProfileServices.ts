@@ -4117,8 +4117,11 @@ export class MmsProfileServices {
   }
 
   /**
-   * `persistOrchestratorThread` for the timed save, which nothing waits on: the database worker writes it while the
-   * event loop runs on (`ThreadDataStore.mutateThreadDataInBackground`). Same checks, same data, same failures.
+   * `persistOrchestratorThread` without making the event loop wait: the database worker writes it while the loop runs on
+   * (`ThreadDataStore.mutateThreadDataInBackground`). Used by the timed save and by `OrchestratorService.persistDurable`,
+   * whose caller awaits it. Same checks, same data, same failures: a missing, deleted or released thread is a no-op, as
+   * in the synchronous save (asked again when the save starts; a release saves the thread itself before it lets go), and
+   * a failed write or a lifecycle gate's refusal rejects the returned promise once the save is known not to be on disk.
    */
   private async persistOrchestratorThreadInBackground(id: string): Promise<void> {
     const owed = (): boolean => Boolean(this.threads.getThread(id)) && this.orchestrator.hasSession(id)
