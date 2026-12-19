@@ -96,7 +96,7 @@ function scriptedAgent(script: AgentScript) {
   return { ...agentApp, calls, cancels }
 }
 
-function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
+function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; commandSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
   const saved = new Map<string, SavedAcpSession>()
   let models: LlmModelOption[] = []
   const questions = new UserQuestionService()
@@ -110,6 +110,7 @@ function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { c
     ...(options.closeSessions ? { closeSessions: true } : {}),
     ...(options.cancelDeadlineMs !== undefined ? { cancelDeadlineMs: options.cancelDeadlineMs } : {}),
     ...(options.promptSilenceMs !== undefined ? { promptSilenceMs: options.promptSilenceMs } : {}),
+    ...(options.commandSilenceMs !== undefined ? { commandSilenceMs: options.commandSilenceMs } : {}),
     ...(options.continuationSettleMs !== undefined ? { continuationSettleMs: options.continuationSettleMs } : {}),
     ...(options.continuationQuietMs !== undefined ? { continuationQuietMs: options.continuationQuietMs } : {}),
     ...(options.wakeGraceMs !== undefined ? { wakeGraceMs: options.wakeGraceMs } : {}),
@@ -351,6 +352,53 @@ describe('ACP sessions', () => {
       stop.abort()
       await failed
       expect(agent.connections[0].killed).toBe(true)
+    })
+
+    // agy holds the prompt open, with no update, until a non-daemon command it sent to the background ends.
+    const runCommand = (rawInput: Record<string, unknown>) => ({ sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', title: 'Run command', rawInput, status: 'in_progress' })
+    it.each([
+      ['waits the longer window on a running command, then names only its program', {}, 'was still waiting on a command it ran (`node`) after'],
+      ['keeps the short window when the open command is a daemon', { IsDaemon: true }, 'did not answer: it sent no reply and no update']
+    ])('%s', async (_name, extra, message) => {
+      const rawInput = { CommandLine: 'API_KEY=s3cret node scratch/verify_render.mjs --token s3cret', WaitMsBeforeAsync: 10000, ...extra }
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update(runCommand(rawInput))
+          await ctx.notify('Waiting for the last screenshot.')
+          return new Promise<string>(() => {})
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true, promptSilenceMs: 300, commandSilenceMs: 900 })
+      const started = performance.now()
+      const error = await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'capture', onText: vi.fn() }).catch((caught: unknown) => caught)
+      const elapsed = performance.now() - started
+      expect(error).toMatchObject({ code: 'timeout', message: expect.stringContaining(message) })
+      expect((error as Error).message).not.toContain('s3cret')
+      // The longer window runs from the last sign of life once, not afresh when the short one ends (300 + 900).
+      if ('IsDaemon' in extra) {
+        expect(elapsed).toBeLessThan(850)
+      } else {
+        expect(elapsed).toBeGreaterThanOrEqual(850)
+        expect(elapsed).toBeLessThan(1150)
+      }
+      expect(agent.connections[0].killed).toBe(true)
+    })
+
+    it('a command of a prompt cut for a steer does not hold the prompt sent after it', async () => {
+      const agent = scriptedAgent({
+        prompt: async (text, ctx) => {
+          if (text !== 'capture') return new Promise<string>(() => {})
+          await ctx.update(runCommand({ CommandLine: 'node scratch/verify_render.mjs' }))
+          await ctx.cancelled
+          return 'cancelled'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true, promptSilenceMs: 300, commandSilenceMs: 5_000 })
+      let steer: string | undefined
+      const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'capture', onText: vi.fn(), drainSteer: () => { const value = steer; steer = undefined; return value } })
+      await vi.waitFor(() => expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1))
+      steer = 'skip the screenshots'
+      await expect(turn).rejects.toMatchObject({ code: 'timeout', message: expect.stringContaining('did not answer: it sent no reply and no update') })
     })
   })
 
