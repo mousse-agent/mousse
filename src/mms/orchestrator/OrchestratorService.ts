@@ -101,7 +101,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { LAUNCHER_STOP_REASON, TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
 import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from '../run/delegation/sources'
-import { childBusy, deleteRunResults, readRunResultText } from '../run/delegation/hold'
+import { childBusy, childHoldReasons, currentRun, deleteRunResults, readRunResultText } from '../run/delegation/hold'
 import { SettleNotices, type PlannedSettleNotice } from './settleNotices'
 import { decideUsageLimit, usageLimitOf, type UsageLimitDecision } from '../run/pausePolicy'
 import { boundedResetIso, estimatedReset } from './providerErrors'
@@ -109,7 +109,7 @@ import { TURN_RETRY, continuationPrompt, turnRetryCause, turnRetryPlan, waitOrAb
 import { providerRetryText, type ProviderRetries, type ProviderRetryState } from '../../shared/providerRetry'
 import { CONTINUE_TEXT, MANUAL_CONTINUE_TEXT, pausedLine } from '../run/pauseText'
 import { currentStopGeneration, runStopGeneration } from '../run/stopGeneration'
-import { buildSubagentView } from '../run/delegation/subagentView'
+import { buildSubagentView, runStandingOf } from '../run/delegation/subagentView'
 import { resolveSubagent, subagentsTitled, type SubagentAddressSources } from '../run/delegation/subagentAddress'
 import { reservedAddressTitle } from '../run/addressing'
 import { cancelRequestKey, delegationRequestKey, followUpRequestKey } from '../run/delegation/policy'
@@ -196,7 +196,7 @@ import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
 import { RemoteSubagents } from './RemoteSubagents'
 import { RunTimeLimits } from './RunTimeLimits'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
-import { isRunningSubagent, isWorkingSubagent, type BackgroundTaskNoticeItem, type SubagentNoticeItem, type SubagentSummary } from '../../shared/subagents'
+import { isRunningSubagent, isWorkingSubagent, type BackgroundTaskNoticeItem, type RunStanding, type SubagentHoldReason, type SubagentNoticeItem, type SubagentSummary } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
 import type { DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/RunEngine'
 import { latestModelHeadEntryId, sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
@@ -11472,10 +11472,14 @@ export class OrchestratorService extends EventEmitter {
       status: delegation.status,
       childRunStatus: engine.getRun(delegation.childRunId)?.status ?? null,
       ...(row ? { state: row.state } : {}),
-      // A task whose subagent is waiting on its own subagents is still `running`; it has no result yet.
+      // A task whose subagent's turn ended while something still holds it is still `running`; it has no result yet.
+      // `workState` keeps its one name for every cause; `holdReasons` says which hold (`subagents` is the one `waitingOn` names).
       ...(row?.tasks.find((entry) => entry.delegationId === delegationId)?.outcome === 'waiting_for_subagents'
         ? { workState: 'waiting_for_subagents' as const, waitingOn: row.waitingOn }
         : {}),
+      ...(row?.holdReasons ? { holdReasons: row.holdReasons } : {}),
+      // The subagent's live run, else its latest: paused, continuing an earlier run, or why it failed or was interrupted.
+      ...(row?.currentRun ? { currentRun: row.currentRun } : {}),
       // A subagent that waits on a question or an approval says so at once, and how it is answered (#657).
       ...(pending.length
         ? {
@@ -11569,15 +11573,35 @@ export class OrchestratorService extends EventEmitter {
   /** The delegations a thread made, oldest first. */
   listDelegations(parentThreadId: string) {
     const engine = this.runEngine
-    return engine.delegations.listForParentThread(parentThreadId).map((delegation) => ({
-      delegationId: delegation.delegationId,
-      childThreadId: delegation.childThreadId,
-      title: this.threadStore?.getThread(delegation.childThreadId)?.name ?? null,
-      status: delegation.status,
-      wake: delegation.wake,
-      childRunStatus: engine.getRun(delegation.childRunId)?.status ?? null,
-      createdAt: delegation.createdAt
-    }))
+    // Read once per child: several tasks can share one subagent.
+    const children = new Map<string, { currentRun?: RunStanding; holdReasons?: SubagentHoldReason[] }>()
+    const childOf = (childThreadId: string) => {
+      let child = children.get(childThreadId)
+      if (!child) {
+        const run = currentRun(engine.store, childThreadId)
+        // A hold is read only with no live run: a live run is what the child is doing.
+        const holdReasons = run && !TERMINAL_RUN_STATUSES.has(run.status) ? [] : childHoldReasons(engine.store, childThreadId)
+        child = { ...(run ? { currentRun: runStandingOf(run) } : {}), ...(holdReasons.length ? { holdReasons } : {}) }
+        children.set(childThreadId, child)
+      }
+      return child
+    }
+    return engine.delegations.listForParentThread(parentThreadId).map((delegation) => {
+      // An open task says where its subagent stands now, unless it runs on another computer: its runs here are stand-ins
+      // that stay `queued`. A finished task says how it ended by its published result, not by its first run.
+      const child = delegation.status === 'running' && !this.remoteSubagentComputer(delegation) ? childOf(delegation.childThreadId) : {}
+      return {
+        delegationId: delegation.delegationId,
+        childThreadId: delegation.childThreadId,
+        title: this.threadStore?.getThread(delegation.childThreadId)?.name ?? null,
+        status: delegation.status,
+        wake: delegation.wake,
+        childRunStatus: engine.getRun(delegation.childRunId)?.status ?? null,
+        ...(delegation.result ? { resultRunStatus: delegation.result.runStatus } : {}),
+        ...child,
+        createdAt: delegation.createdAt
+      }
+    })
   }
 
   /** `list_subagents`: one row per subagent, from the same read model the app shows. */

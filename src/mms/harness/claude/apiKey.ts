@@ -26,19 +26,23 @@ export const CLAUDE_BASE_URL_VARIABLE = 'ANTHROPIC_BASE_URL'
 const USE_NOT_A_ROUTE: ReadonlySet<string> = new Set(['CLAUDE_CODE_USE_POWERSHELL_TOOL', 'CLAUDE_CODE_USE_NATIVE_FILE_SEARCH', 'CLAUDE_CODE_USE_COWORK_PLUGINS'])
 
 /**
- * Names of the shipped Claude Code's credential and route inputs (read from its binary,
- * `claudeEnv` test): tokens, keys, secrets, file-descriptor credentials, OAuth and workload
+ * Names of the shipped Claude Code's credential and route inputs (read from its binary and from the Agent
+ * SDK's own tables, `claudeEnv` test): tokens, keys, secrets, file-descriptor credentials, OAuth and workload
  * identity, profiles and config dirs, every base URL, a Unix socket, custom headers, host-managed
- * auth, and account and organization ids.
+ * auth, and account and organization ids; sign-in switches, delegated sessions and their owner, the
+ * sockets and services model requests can go through, every route switch (not a tool's route), the host's
+ * gateway that rides on `ANTHROPIC_BASE_URL`, and the account facts a host passes with its sign-in.
  */
-const CREDENTIAL_OR_ROUTE = /TOKEN(?!S)|SECRET|PASSPHRASE|_KEY(?:_|$)|CREDS|CREDENTIAL|IDENTITY|FEDERATION|OAUTH|_PROFILE$|CONFIG_DIR|BASE_URL|UNIX_SOCKET|CUSTOM_HEADERS|HOST_AUTH|ORGANIZATION_ID|ORGANIZATION_UUID|ACCOUNT_UUID|ACCOUNT_TAGGED_ID|SERVICE_ACCOUNT|WORKSPACE_ID|_SCOPE$|PROVIDER_MANAGED|PIN_STORED_LOGIN|REMOTE_SDK_URL|_API_HOST$|FILE_DESCRIPTOR|SKIP_\w*AUTH$/
+const CREDENTIAL_OR_ROUTE = /TOKEN(?!S)|SECRET|PASSPHRASE|_KEY(?:_|$)|CREDS|CREDENTIAL|IDENTITY|FEDERATION|OAUTH|_PROFILE$|CONFIG_DIR|BASE_URL|UNIX_SOCKET|CUSTOM_HEADERS|HOST_AUTH|ORGANIZATION_ID|ORGANIZATION_UUID|ACCOUNT_UUID|ACCOUNT_TAGGED_ID|SERVICE_ACCOUNT|WORKSPACE_ID|_SCOPE$|PROVIDER_MANAGED|PIN_STORED_LOGIN|REMOTE_SDK_URL|_API_HOST$|FILE_DESCRIPTOR|SKIP_\w*AUTH$|SIGN_IN|USER_DELEGATED_SESSION|SESSION_OWNER|MODEL_SOCKET|WORKER_SOCKET|_VIA_SESSION|ROUTES_TO_PROVIDER|(?<!_TOOL)_ROUTE$|CLOUD_PLATFORM|HOST_GATEWAY$|USER_EMAIL|SUBSCRIPTION_TYPE|RATE_LIMIT_TIER/
 
-/** Names the pattern matches that only tune Claude Code (token counts, a shape): kept. */
+/** Names the pattern matches that only tune Claude Code (token counts, a shape, a retry scope, a helper's cache time): kept. */
 const NOT_A_CREDENTIAL: ReadonlySet<string> = new Set([
   'CLAUDE_CODE_IDLE_TOKEN_THRESHOLD',
   'CLAUDE_CODE_RESUME_TOKEN_THRESHOLD',
   'CLAUDE_CODE_ENABLE_TOKEN_USAGE_ATTACHMENT',
-  'CLAUDE_CODE_ARG_KEY_SHAPE'
+  'CLAUDE_CODE_ARG_KEY_SHAPE',
+  'CLAUDE_CODE_RETRY_WATCHDOG_SCOPE',
+  'CLAUDE_CODE_CUSTOM_HEADERS_HELPER_TTL_MS'
 ])
 
 /**
