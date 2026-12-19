@@ -28,6 +28,7 @@ import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/hand
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import type { ChatMessage, PendingUserQuestions } from '../../src/shared/types'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { readOffers } from '../support/deliveryControl'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -58,21 +59,15 @@ class SteeringAdapter implements ProviderAdapter {
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     let aborted = false
-    const take = (): void => {
-      if (aborted) return
-      const entry = ctl.drainSteerEntry ? ctl.drainSteerEntry() : undefined
-      const text = entry ? entry.text : ctl.drainSteer()
-      if (!text) return
-      this.steers.push(text)
-      ctl.steerTaken?.(entry?.token)
-      sink.steerAccepted(text)
-    }
+    const unregister = readOffers(ctl, (batch) => {
+      if (aborted) return false
+      this.steers.push(batch.text)
+      return true
+    })
     const held = [...this.holdPrompts].find((prompt) => input.prompt.includes(prompt))
     if (held) {
       await new Promise<void>((resolve) => {
-        const timer = setInterval(take, 5)
         const done = (): void => {
-          clearInterval(timer)
           this.releases.delete(held)
           resolve()
         }
@@ -85,7 +80,8 @@ class SteeringAdapter implements ProviderAdapter {
         else input.signal.addEventListener('abort', onAbort, { once: true })
       })
     }
-    take()
+    if (!aborted) await ctl.delivery.atBoundary()
+    unregister()
     const text = aborted ? '' : `reply ${this.prompts.length}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })

@@ -2736,15 +2736,23 @@ export function registerGuiIpc(
     }
   })
 
-  registerHandler('orchestrator:steerNow', async (_e, request: { threadId: string; runId: string; holdGeneration: number; itemIds: string[]; clientRequestId: string }) => {
-    const res = await guiMms.request<{ ok: boolean; reason?: string }>('orchestrator.steerNow', {
+  registerHandler('queue:interrupt', async (_e, request: { threadId: string; runId: string; waitRev: number }) => {
+    const res = await guiMms.request<{ ok: boolean; reason?: string }>('queue.interrupt', {
       threadId: String(request?.threadId ?? ''),
       runId: String(request?.runId ?? ''),
-      holdGeneration: Number(request?.holdGeneration),
-      itemIds: Array.isArray(request?.itemIds) ? request.itemIds.map(String) : [],
-      clientRequestId: String(request?.clientRequestId ?? '')
+      waitRev: Number(request?.waitRev)
     })
     return { ok: res.ok === true, ...(res.reason ? { reason: res.reason } : {}) }
+  })
+
+  registerHandler('queue:resolveUncertain', async (_e, threadId: string, itemId: string, action: 'resend' | 'dismiss', clientRequestId: string) => {
+    const res = await guiMms.request<{ outcome: 'resent' | 'dismissed' }>('queue.resolveUncertain', {
+      threadId: String(threadId ?? ''),
+      itemId: String(itemId ?? ''),
+      action: action === 'resend' ? 'resend' : 'dismiss',
+      clientRequestId: String(clientRequestId ?? '')
+    })
+    return { outcome: res.outcome }
   })
 
   registerHandler('orchestrator:isTurnActive', async (_e, threadId?: string) => {

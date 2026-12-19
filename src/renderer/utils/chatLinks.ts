@@ -14,6 +14,7 @@ import { parseRef } from '../../shared/ref'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
+import type { HandedFileTarget } from '../stores/filesStore'
 
 const UNSAFE_SCHEME = /^(?:javascript|data|vbscript|blob):/i
 
@@ -219,11 +220,10 @@ export function openLinkedThread(linked: string): void {
     void readUnlistedThread(threadId).then((thread) => (thread === null ? missing(threadId) : unreachable(threadId)), () => unreachable(threadId))
   }
   const open = (threadId: string): void => {
-    // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
-    // navigation guards agree and together with the thread it opens, so the history records that thread and not the one
-    // the workspace showed before (see trackThreadHistory).
-    useAppStore.setState({ lastThreadListView: 'projects' })
-    void selectThread(threadId).catch(() => failed(threadId))
+    // The sidebar shows Projects for now, keeping the saved list view. selectThread sets it with the switch out of Chats,
+    // after the navigation guards agree and together with the thread it opens, so a cancelled link changes nothing and
+    // the history records that thread and not the one the workspace showed before (see trackThreadHistory).
+    void selectThread(threadId, { reveal: 'projects' }).catch(() => failed(threadId))
   }
   // Still the click that counts: the same profile, nothing else shown since, and no newer link clicked.
   const current = (): boolean => click === linkClicks && sameProfile() && navigationMark() === shown
@@ -313,8 +313,11 @@ function navigationMark(): string {
   return JSON.stringify([app.profileId, app.activeThreadId, app.sidebarMode, chats.activeChatId, chats.activeBotId])
 }
 
-/** Opens a file in the Files panel; a relative path is read from the thread's folder. */
-export function openFileInPanel(detail: { path: string; line?: number; column?: number; threadId?: string; projectId?: string }): void {
+/**
+ * Opens a file in the Files panel; a relative path is read from the thread's folder. With `handed`, a file a reply of
+ * another computer's thread handed the person opens read-only, read there by the reply and the file's id.
+ */
+export function openFileInPanel(detail: { path: string; line?: number; column?: number; threadId?: string; projectId?: string; handed?: HandedFileTarget }): void {
   window.dispatchEvent(new CustomEvent('mousse:open-file', { detail }))
 }
 

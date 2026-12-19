@@ -282,6 +282,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
         reject(new Error('timeout'))
       }, 10_000)
       let helloDone = false
+      let replayed = false
       socket.on('connect', () => {
         socket.write(
           encodeFrame({
@@ -313,8 +314,10 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
               ok: env.ok,
               code: env.error?.code
             })
-            if (out.length === 1) {
-              // Replay same id after completion — completed-response cache, no re-execute.
+            if (env.ok && !replayed) {
+              // Replay same id after completion — completed-response cache, no re-execute. The in-flight duplicate's
+              // answer may come before or after the first send's, which ends once its turn's saves are on disk.
+              replayed = true
               socket.write(
                 encodeFrame({
                   kind: 'req',
@@ -324,7 +327,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
                 })
               )
             }
-            if (out.length >= 2) {
+            // The first send, its in-flight duplicate and the replay are each answered once.
+            if (out.length >= 3) {
               clearTimeout(timer)
               socket.destroy()
               resolve(out)
@@ -1299,7 +1303,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     expect(sendResult.queued || sendResult.message).toBeTruthy()
 
     const session = mms.orchestrator.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     await client.request('orchestrator.send', {
       threadId: thread.id,
       content: 'queued-msg',
@@ -1335,7 +1339,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     await client.connect()
     mockLlm(mms)
     const thread = mms.threads.createThread('Edit')
-    mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController() }
     const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
     const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { source: 'gui' })
     const list = () => client.request<{ items: { id: string; content: string }[]; claimed: unknown[]; revision: string; open: boolean }>('queue.list', { threadId: thread.id })

@@ -49,6 +49,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
     live: string[]
     runs: Array<{ clientRequestId: string | null; status: string; interruptedBy: string | null }>
     queue: number
+    uncertain: string[]
     active: boolean
     nonTerminal: string[]
     restarted: string[]
@@ -63,6 +64,8 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
   /** What the provider was sent in the first process: `cut` reached it unless the turn died before its start. */
   const sentFirst = (scenario: string): string[] => (scenario === 'starting' || scenario === 'accepted' ? ['first:earlier'] : ['first:earlier', 'first:cut'])
   const CONTINUE = 'Continue where you left off.'
+  const readPrompts = (home: string): string[] =>
+    readFileSync(join(home, 'prompts.log'), 'utf-8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as string)
 
   for (const scenario of SCENARIOS) {
     const taken = scenario === 'steer-taken'
@@ -81,7 +84,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', restarted.stderr).toBe('')
       expect(restarted.status).toBe(0)
       const result = JSON.parse(readFileSync(join(home, 'result.json'), 'utf-8')) as Result
-      const prompts = readFileSync(join(home, 'prompts.log'), 'utf-8').trim().split('\n')
+      const prompts = readPrompts(home)
       expect(result.timedOut).toBe(false)
 
       // The saved approval outlives the restart and the queued message waits behind it, unsent; it never answers the card.
@@ -89,8 +92,13 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       expect(result.held).toEqual(asking ? { queue: 1, sent: [], pending: 1 } : null)
 
       // Nothing reaches the provider twice: the cut-off turn is not sent again, and the queued message runs once
-      // (a steer the provider took runs no more). Once the person allows the request, its continue turn runs first.
-      expect(prompts).toEqual([...sentFirst(scenario), ...(asking ? [`restart:${CONTINUE}`] : []), ...(taken ? [] : ['restart:next'])])
+      // (a steer the provider took runs no more). Once the person allows the request, its continue turn runs first
+      // carrying the approval decision ahead of the continuation prompt.
+      expect(prompts).toEqual([
+        ...sentFirst(scenario),
+        ...(asking ? [expect.stringMatching(/^restart:[\s\S]*The user approved[\s\S]*\n\nContinue where you left off\.$/)] : []),
+        ...(taken ? [] : ['restart:next'])
+      ])
       expect(result.restarted).toEqual([])
       // The cut-off run ends by the restart, not left queued; the queued message's run completed.
       // A steered message's own run ended when it joined the turn; back in the queue, it runs as a new one.
@@ -98,8 +106,9 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       const queuedRun = scenario === 'steer' || scenario === 'steer-held' ? [['c-2', 'cancelled', 'user'], ['queue', 'completed', null]]
         : scenario === 'steer-held-device' ? [['queue', 'completed', null]]
         : taken ? [['c-2', 'cancelled', 'user']] : [['c-2', 'completed', null]]
-      // A steer held for a compaction was never drained before the kill (docs/design/steer-and-interruptions.md §2.8).
+      // A steer held for a compaction was never offered before the kill (docs/design/steer-and-interruptions.md §2.8).
       if (scenario === 'steer-held' || scenario === 'steer-held-device') expect(existsSync(join(home, 'cuts.log'))).toBe(false)
+      expect(result.uncertain).toEqual([])
       const label = (id: string | null) => (id?.startsWith('queue:') ? 'queue' : id?.startsWith('approval-run:') ? 'continue' : id)
       expect(result.runs.map(({ clientRequestId, status, interruptedBy }) => [label(clientRequestId), status, interruptedBy]).sort()).toEqual([
         ['c-0', 'completed', null],
@@ -123,7 +132,11 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
           expect(transcript.at(-1)).toBe(INTERRUPTED)
         } else {
           expect(transcript.indexOf('user:next')).toBeGreaterThan(transcript.indexOf(INTERRUPTED))
-          if (asking) expect(transcript.indexOf('user:next')).toBeGreaterThan(transcript.indexOf(`assistant:reply to ${CONTINUE}`))
+          if (asking) {
+            const replyIndex = transcript.findIndex((row) => row.startsWith('assistant:reply to ') && row.includes('The user approved') && row.endsWith(CONTINUE))
+            expect(replyIndex).toBeGreaterThan(transcript.indexOf(INTERRUPTED))
+            expect(transcript.indexOf('user:next')).toBeGreaterThan(replyIndex)
+          }
           expect(transcript.at(-1)).toBe('assistant:reply to next')
         }
       }
@@ -136,12 +149,12 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
     }, 120_000)
   }
 
-  // Acceptance per token (docs/design/steer-and-interruptions.md §2.6): accepting `next` must not acknowledge `later`,
-  // which was drained separately and is still unread when the daemon dies. Killed after the acceptance, and inside it
-  // (its text and id saved, its queue row not yet dropped).
+  // Reads per token (docs/design/steer-and-interruptions.md §2.6): reading `next` must not read `later`, which was offered
+  // separately and is owned by the provider, unread, when the daemon dies. Killed after the read, and inside it (its
+  // row `consumed` with its transcript write, not yet dropped).
   for (const scenario of ['steer-two-drains', 'steer-two-drains-ack'] as const) {
     const insideAck = scenario === 'steer-two-drains-ack'
-    it(`killed with two steers drained and only the first accepted${insideAck ? ', inside its acceptance' : ''}: the first stays read, the second runs once after the restart`, () => {
+    it(`killed with two steers owned and only the first read${insideAck ? ', inside its read' : ''}: the first stays read, the second waits for the person as uncertain`, () => {
       const home = mkdtempSync(join(tmpdir(), `mousse-restart-${scenario}-`))
       homes.push(home)
       expect(spawnSync('git', ['-C', home, 'rev-parse', '--git-dir'], { encoding: 'utf-8' }).status, `${home} is inside a git repository`).not.toBe(0)
@@ -149,30 +162,30 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', killed.stderr).toBe('')
       expect(killed.status === 0).toBe(false)
       if (insideAck) {
-        // Only `next` was saved as accepted and was being acknowledged; both rows were still `steering` on disk.
-        const atKill = JSON.parse(readFileSync(join(home, 'at-kill.json'), 'utf-8')) as { next: string; later: string; acknowledging: string[]; accepted: string[]; steering: string[] }
-        expect(atKill.acknowledging).toEqual([atKill.next])
-        expect(atKill.accepted).toEqual([atKill.next])
-        expect([...atKill.steering].sort()).toEqual([atKill.next, atKill.later].sort())
+        // Only `next` was read and was being finished; `later` was still owned by the provider.
+        const atKill = JSON.parse(readFileSync(join(home, 'at-kill.json'), 'utf-8')) as { next: string; later: string; finishing: string; states: { next: string; later: string } }
+        expect(atKill.finishing).toBe(atKill.next)
+        expect(atKill.states).toEqual({ next: 'consumed', later: 'provider_owned' })
       }
 
       const restarted = runChild(['restart', home])
       expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', restarted.stderr).toBe('')
       expect(restarted.status).toBe(0)
       const result = JSON.parse(readFileSync(join(home, 'result.json'), 'utf-8')) as Result
-      const prompts = readFileSync(join(home, 'prompts.log'), 'utf-8').trim().split('\n')
+      const prompts = readPrompts(home)
       expect(result.timedOut).toBe(false)
 
-      // `next` was read and is not sent again; `later` was not, and runs once, as its own turn.
-      expect(prompts).toEqual(['first:earlier', 'first:cut', 'restart:later'])
+      // `next` was read and is not sent again; `later` may have reached the provider: it is never sent again by itself,
+      // and waits for the person to resend or dismiss it.
+      expect(prompts).toEqual(['first:earlier', 'first:cut'])
+      expect(result.uncertain).toEqual(['later'])
       for (const transcript of [result.transcript, result.live]) {
         const at = transcript.indexOf('user:cut')
         expect(transcript.filter((row) => row === 'user:next')).toHaveLength(1)
         expect(transcript.indexOf('user:next')).toBeGreaterThan(at)
         expect(transcript.filter((row) => row === INTERRUPTED)).toHaveLength(1)
-        expect(transcript.filter((row) => row === 'user:later')).toHaveLength(1)
-        expect(transcript.indexOf('user:later')).toBeGreaterThan(transcript.indexOf(INTERRUPTED))
-        expect(transcript.at(-1)).toBe('assistant:reply to later')
+        expect(transcript).not.toContain('user:later')
+        expect(transcript.at(-1)).toBe(INTERRUPTED)
       }
       expect(result.open).toBe(0)
       expect(result.queue).toBe(0)

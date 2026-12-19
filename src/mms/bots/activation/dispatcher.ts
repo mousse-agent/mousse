@@ -88,6 +88,8 @@ export interface PreparedBotTurn {
   history: 'none' | 'cleared' | 'thread'
   /** The activation's lane: the owner's chat on the home thread, or a run. */
   lane?: BotLane
+  /** A chat turn the owner's message (or tapped answer) started: when it was taken. The turn's logged wait counts from it. */
+  askedAt?: string
   /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
   preamble?: string
   /** A chat turn the owner spoke (voice chat): its Mousse tools include the voice settings tools. */
@@ -134,6 +136,8 @@ export interface BotTurnSteer {
   compacted(): void
   /** The runtime starts (`true`) or ends compacting the turn's context: a note waits for it (`work_note` says so). */
   compacting?(active: boolean): void
+  /** Calls `listener` whenever what waits may have changed (a note came, a compaction asks for the pack again). */
+  onChange?(listener: () => void): () => void
 }
 
 /** A bot turn's browser: its trusted binding, and the runtime that holds it to the bot's own browser. */

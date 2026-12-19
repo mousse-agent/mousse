@@ -20,7 +20,6 @@ export function isModelDeliveredMessage(message: ChatMessage): boolean {
   if (message.hidden || message.streaming || message.notSent) return false
   if (message.ownerRelay || message.launchedThread || message.secretShare) return false
   if (message.kind && NON_MODEL_KINDS.has(message.kind)) return false
-  if (message.role === 'user' && message.steered && message.steerItemId && message.steerAccepted !== true) return false
   return Boolean(modelFacingReplyText(message).trim() || message.images?.length)
 }
 

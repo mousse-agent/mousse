@@ -20,6 +20,7 @@ import { observeHarnessSpawns } from '../../src/mms/harness/spawn'
 import { WorkedVersions } from '../../src/mms/harness/workedVersions'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { PiStubAdapter } from '../support/piStub'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const homes: string[] = []
 afterEach(() => {
@@ -78,8 +79,8 @@ function fixture(options: { own: true; installs?: string } | { own: false; runti
     return harness.startTurn({
       binding,
       input: { runId: 'r', attemptId: `a-${Math.random()}`, threadId: 't', cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
-      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-      control: { drainSteer: () => undefined, heartbeat: noop },
+      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+      control: { delivery: noDelivery(), heartbeat: noop },
       host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
     }).result
   }

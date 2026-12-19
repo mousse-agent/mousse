@@ -27,6 +27,32 @@ export type SubagentState =
   | Exclude<SubagentTaskOutcome, 'running' | 'waiting_for_subagents'>
   | 'idle'
 
+/**
+ * Why a child whose own turn ended is still held (it reads as `waiting`, its task as `waiting_for_subagents`): every
+ * cause that holds now, in this order. `subagents`: a task it gave a subagent of its own is still open. `inbox`: a
+ * result, notice or message addressed to it is not consumed yet. `delivery`: a wake or steer for it is on its way.
+ * `unread_steers`: its turn holds steers it has not read; they run as its next turn. `background_work`: its agent left a
+ * monitor, background command or hold running. `provider_background_work`: its provider still runs background work.
+ */
+export type SubagentHoldReason = 'subagents' | 'inbox' | 'delivery' | 'unread_steers' | 'background_work' | 'provider_background_work'
+
+/**
+ * A thread's current run (its live one, else its latest), as status tools report it, so a run that is paused, continues
+ * another or ended badly is told apart from plain `active`/`idle`. Never inferred from elapsed time.
+ */
+export interface RunStanding {
+  runId: string
+  status: string
+  /** A `paused` run: when its usage limit resets, and whether it continues by itself then. */
+  pausedUntil?: string
+  autoResume?: boolean
+  /** This run continues an earlier one: the run it continues, and who resumed it after a pause. */
+  continues?: string
+  resumedBy?: 'auto' | 'user'
+  /** A run that ended `failed`, `uncertain`, `interrupted` or `cancelled`: why, as far as it is known. */
+  endReason?: string
+}
+
 /** One subagent a waiting subagent is waiting on. */
 export interface SubagentWaitingOn {
   title: string
@@ -75,6 +101,14 @@ export interface SubagentSummary {
    * otherwise, and when it waits on something that is not a subagent.
    */
   waitingOn: SubagentWaitingOn[]
+  /**
+   * While it is waiting with no live run (`activity` `waiting`, or its latest task `waiting_for_subagents`), every cause
+   * that holds it, `subagents` included. Absent otherwise. `waitingOn` names the subagents; this says why it waits when
+   * it waits on something else.
+   */
+  holdReasons?: SubagentHoldReason[]
+  /** Its live run, else its latest; absent when it has none. */
+  currentRun?: RunStanding
   /**
    * Set while the subagent is idle with a wake-up of its own still to come (`wake`): it reads as `waiting`, not
    * finished, though its task already reported back.

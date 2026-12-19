@@ -1,27 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { validateRemoteParams } from '../../../../src/mms/bridge/remote'
-import { cleanup } from '../hub/fixture'
-
-let logs: string
-beforeEach(() => {
-  // The other computer's own Claude Code log: one call an hour ago.
-  logs = mkdtempSync(join(tmpdir(), 'usage-history-remote-'))
-  const file = join(logs, '.claude', 'projects', 'secret-project', 'session.jsonl')
-  mkdirSync(join(file, '..'), { recursive: true })
-  writeFileSync(file, `${JSON.stringify({
-    type: 'assistant', sessionId: 's1', timestamp: new Date(Date.now() - 3_600_000).toISOString(),
-    message: { id: 'msg_1', model: 'claude-sonnet-5-5', usage: { input_tokens: 12, cache_read_input_tokens: 3000, cache_creation_input_tokens: 0, output_tokens: 88 } }
-  })}\n`)
-  process.env.MOUSSE_USAGE_LOG_HOME = logs
-})
-afterEach(async () => {
-  await cleanup()
-  delete process.env.MOUSSE_USAGE_LOG_HOME
-  rmSync(logs, { recursive: true, force: true })
-})
+import { describe, expect, it } from 'vitest'
+import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 
 describe('remote usage.history', () => {
   it('takes a range, and optionally a time zone and a provider, and nothing else', () => {

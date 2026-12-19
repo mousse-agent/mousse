@@ -5,9 +5,9 @@ import { tellMeOf, type ScheduledJob } from '../../src/shared/types'
  * (docs/plans/bot-architecture.md §7.1): the model resolver, the context packs and capture, the
  * journal, chips, memory, and the host's thread operations. Shared by the Bot Phase 1 engine tests.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { BotEngine, type BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
 import { BotDefinitionStore } from '../../src/mms/bots/definitions/BotDefinitionStore'
@@ -65,7 +65,7 @@ export interface BotFixture {
   /** A pick that can't run, and why (the resolver then answers `pick_unavailable` with `missed`). */
   pickMiss?: (pick: BotModelPick) => BotPickMiss | undefined
   /** The threads the bot's threads started that still work (`BotEngineHost.launchedThreads`); absent: none. */
-  launched?: (creators: ReadonlySet<string>) => BotLaunchedThread[]
+  launched?: (creators: ReadonlySet<string>, botId: string) => BotLaunchedThread[]
   journal: BotJournalInput[]
   /** Journal rows written outside a transaction (must stay empty). */
   outsideTx: BotJournalInput[]
@@ -94,10 +94,34 @@ export interface BotFixture {
   close(): void
 }
 
+/**
+ * `bots.db` and the run database as a new profile's migrations leave them, made once per test file. Each fixture starts
+ * from its own copy of these bytes rather than running every migration again, which took most of a fixture's setup.
+ */
+let migrated: Array<[file: string, bytes: Buffer]> | undefined
+function migratedDatabases(): Array<[file: string, bytes: Buffer]> {
+  if (migrated) return migrated
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-schema-')))
+  try {
+    new BotStore({ profileHome: home, clock: () => T0 }).close()
+    const runDb = new ProfileDatabase({ profileHome: home, clock: () => T0 })
+    new RunStore(runDb)
+    runDb.close()
+    migrated = ['bots/bots.db', 'run/run.db'].map((file) => [file, readFileSync(join(home, file))])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+  return migrated
+}
+
 export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
+  for (const [file, bytes] of migratedDatabases()) {
+    mkdirSync(dirname(join(profile, file)), { recursive: true, mode: 0o700 })
+    writeFileSync(join(profile, file), bytes, { mode: 0o600 })
+  }
   const clock = { now: T0 }
   let store = new BotStore({ profileHome: profile, clock: () => clock.now })
   let runDb = new ProfileDatabase({ profileHome: profile, clock: () => clock.now })
@@ -124,7 +148,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     definitions: new BotDefinitionStore(store.directory, (botId) => fixture.store.registry(botId)?.revision ?? null),
     threads: { ensureExecutionThread: (key) => ({ id: `thread:${key}` }), discardUnusedThread: () => {} },
     runs: () => runs,
-    launchedThreads: (creators) => fixture.launched?.(creators) ?? [],
+    launchedThreads: (creators, botId) => fixture.launched?.(creators, botId) ?? [],
     harness: {
       checkPolicy: () => ({ ok: true }),
       nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) }),

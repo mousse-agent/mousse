@@ -813,7 +813,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       ? { messages: page.messages, ...(page.earlier ? { earlier: page.earlier } : {}) }
       : newestForSnapshot(s.orchestrator.getMessages(threadId), limits)
     const queue = page
-      ? listPendingQueue(s.threads.loadMessageQueue(threadId)).filter((item) => !item.internal)
+      ? listPendingQueue(s.runEngine.queue.list(threadId)).filter((item) => !item.internal)
       : s.orchestrator.listQueue(threadId)
     return mmsJson(
       {
@@ -875,6 +875,17 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     return this.services.orchestrator.answeredAsSteerRefusal(threadId, { sentFrom: { node: caller } })
   }
 
+  steer(threadId: string, text: string, options: { caller: NodeId; spoken?: true }): boolean {
+    if (!this.remoteThread(threadId) || !text.trim()) return false
+    try {
+      const result = this.services.orchestrator.steerThreadOrEnqueueExternal(threadId, text, { source: 'remote', sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
+      return result.steered || result.queued
+    } catch (error) {
+      console.warn('a remote steer could not reach its turn', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return false
+    }
+  }
+
   async run(
     threadId: string,
     content: string,
@@ -892,13 +903,6 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     return mmsJson(
       await this.services.orchestrator.runRemoteTurn(threadId, content, this.services.threads, {
         signal: control.signal,
-        drainSteer: () => {
-          if (control.drainSteerEntry) {
-            const entry = control.drainSteerEntry()
-            return entry ? [entry] : undefined
-          }
-          return control.drainSteer()
-        },
         onUserInputAccepted: control.onAccepted,
         ...(control.caller ? { sentFrom: { node: control.caller } } : {}),
         ...(control.verifiedOwner === true ? { verifiedOwner: true as const } : {}),

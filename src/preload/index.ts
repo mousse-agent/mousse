@@ -547,23 +547,6 @@ const api = {
       ipcRenderer.on('orchestrator:turn-steered', handler)
       return () => ipcRenderer.removeListener('orchestrator:turn-steered', handler)
     },
-    /** A Send now request's outcome (`steerNow`): the held steer went in, or the click matched nothing. */
-    onSteerNow: (
-      cb: (payload: { threadId?: string; requestId: string; outcome: 'applied' | 'stale' }) => void
-    ): (() => void) => {
-      const handler = (
-        _: Electron.IpcRendererEvent,
-        payload: { threadId?: string; requestId: string; outcome: 'applied' | 'stale' }
-      ) => cb(payload)
-      ipcRenderer.on('orchestrator:steer-now', handler)
-      return () => ipcRenderer.removeListener('orchestrator:steer-now', handler)
-    },
-    /**
-     * Send now on a held steer (`TurnState.heldSteer`): stops the tool it waits for and sends it at once. `ok` false:
-     * the run is no longer the thread's active one.
-     */
-    steerNow: (request: { threadId: string; runId: string; holdGeneration: number; itemIds: string[]; clientRequestId: string }): Promise<{ ok: boolean; reason?: string }> =>
-      invoke('orchestrator:steerNow', request),
     /** `threadId` names the thread that asked; a thread on another computer needs it. */
     answerQuestions: (requestId: string, answers: UserQuestionAnswers, threadId?: string): Promise<boolean> =>
       invoke('orchestrator:answerQuestions', requestId, answers, threadId),
@@ -647,6 +630,15 @@ const api = {
     /** `notice: 'compaction_finished'`: the compaction it would skip had finished; the message goes first with the compacted context. */
     promoteToSteer: (threadId: string, itemId: string): Promise<{ ok: boolean; notice?: 'compaction_finished' }> =>
       invoke('queue:promoteToSteer', threadId, itemId),
+    /**
+     * Interrupt & send on the live turn's waiting steers (`TurnState.steerWait`), for the wait `waitRev` it was shown
+     * for. `ok` false: the wait changed (`stale`), cannot be interrupted, or the run is no longer live.
+     */
+    interrupt: (request: { threadId: string; runId: string; waitRev: number }): Promise<{ ok: boolean; reason?: string }> =>
+      invoke('queue:interrupt', request),
+    /** A person's answer to a queued message that may have been delivered: send it again, or dismiss it. */
+    resolveUncertain: (threadId: string, itemId: string, action: 'resend' | 'dismiss', clientRequestId: string): Promise<{ outcome: 'resent' | 'dismissed' }> =>
+      invoke('queue:resolveUncertain', threadId, itemId, action, clientRequestId),
     onUpdated: (
       cb: (payload: { threadId: string; items: QueuedMessage[] }) => void
     ): (() => void) => {

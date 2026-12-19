@@ -36,7 +36,7 @@ describe('thread-scoped orchestrator conversation events', () => {
     delete process.env.MOUSSE_HOME
   })
 
-  it('keeps internal queue provenance durable but out of transcript presentation', () => {
+  it('keeps an internal input durable but out of transcript presentation', () => {
     const thread = store.createThread('Internal')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
@@ -50,20 +50,18 @@ describe('thread-scoped orchestrator conversation events', () => {
         content: string,
         images: undefined,
         display: boolean,
-        runId: string | undefined,
-        queueItemId: string
+        runId: string | undefined
       ) => void
     }
     internal.sessionAls.run(session, () => {
-      internal.acceptTurnUserInput(session, 'automatic report', undefined, false, undefined, 'internal-queue-id')
+      internal.acceptTurnUserInput(session, 'automatic report', undefined, false, undefined)
     })
 
     expect(orch.getMessages(thread.id)).toEqual([])
     expect(orch.getMessagesForPersistence(thread.id)).toEqual([
       expect.objectContaining({
         content: 'automatic report',
-        hidden: true,
-        queueItemId: 'internal-queue-id'
+        hidden: true
       })
     ])
     expect(added).toEqual([])
@@ -86,8 +84,8 @@ describe('thread-scoped orchestrator conversation events', () => {
     expect(text(selected.id)).toEqual(['selected update'])
     expect(text(background.id)).toEqual(['background update'])
     expect(engine.inbox.listPending(selected.id)[0].kind).toBe('reconcile_notice')
-    expect(store.loadMessageQueue(selected.id)).toEqual([])
-    expect(store.loadMessageQueue(background.id)).toEqual([])
+    expect(engine.queue.list(selected.id)).toEqual([])
+    expect(engine.queue.list(background.id)).toEqual([])
   })
 
   it("ends a turn in a long thread by sending only the turn's rows, to merge, never the whole transcript", async () => {

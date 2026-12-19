@@ -6,7 +6,8 @@ import type { ProviderAdapter, ProviderCapabilities } from '../../src/mms/harnes
  * on it use `PiStubAdapter`.
  */
 export const PI_TEST_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'native',
+  humanSteerMode: 'cut_on_announce',
+  agentNoticeDelivery: 'native_background',
   interrupt: true,
   rollback: 'none',
   fork: 'portable',

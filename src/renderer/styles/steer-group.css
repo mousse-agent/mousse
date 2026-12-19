@@ -77,3 +77,19 @@
 .steer-group-item > .chat-message-toolbar {
   flex: none;
 }
+
+/* A steer the turn has not read yet: its bubble is quieter until the turn takes it. */
+.steer-group-item[data-steer-pending] > :first-child {
+  opacity: 0.72;
+}
+
+/* A message that may have been delivered: the line and its two actions sit under the bubble, at the right. */
+.steer-uncertain {
+  flex-basis: 100%;
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: color-mix(in oklab, var(--color-an-foreground-muted) 80%, transparent);
+}

@@ -421,7 +421,6 @@ export const PROTOCOL_METHODS = [
   'computers.threadFiles',
   'orchestrator.abort',
   'orchestrator.steer',
-  'orchestrator.steerNow',
   'orchestrator.retry',
   'orchestrator.retrySetup',
   'orchestrator.trustSetupFolder',
@@ -456,6 +455,8 @@ export const PROTOCOL_METHODS = [
   'queue.reorder',
   'queue.remove',
   'queue.promoteToSteer',
+  'queue.interrupt',
+  'queue.resolveUncertain',
   'agents.list',
   'agents.stop',
   'workspace.getStatus',
@@ -756,7 +757,6 @@ export type ProtocolEventType =
   | 'turn.aborted'
   | 'turn.paused'
   | 'turn.steered'
-  | 'steer.now'
   | 'connection.failed'
   | 'activity'
   | 'activity.snapshot'

@@ -145,22 +145,20 @@ async function newThread(name: string): Promise<string> {
   return thread.id
 }
 
-/** Holds the service's answer to a thread read after it read the turns, until `release`. */
+/** Holds the service's answer to a thread snapshot after it prepared the response, until `release`. */
 function holdThreadReads(): { entered: Promise<void>; release: () => void; restore: () => void } {
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })
   let entered!: () => void
   const reading = new Promise<void>((resolve) => { entered = resolve })
-  const threads = mms.threads as unknown as Record<'warmThread' | 'readMessagePage', (...args: unknown[]) => Promise<unknown>>
-  const spies = (['warmThread', 'readMessagePage'] as const).map((name) => {
-    const original = threads[name].bind(mms.threads)
-    return vi.spyOn(threads, name).mockImplementation(async (...args: unknown[]) => {
-      entered()
-      await gate
-      return original(...args)
-    })
+  const original = gui.snapshotThreadForSender.bind(gui)
+  const spy = vi.spyOn(gui, 'snapshotThreadForSender').mockImplementation(async (...args) => {
+    const answer = await original(...args)
+    entered()
+    await gate
+    return answer
   })
-  return { entered: reading, release, restore: () => spies.forEach((spy) => spy.mockRestore()) }
+  return { entered: reading, release, restore: () => spy.mockRestore() }
 }
 
 describe('an answer to a read and an update sent while the service prepared it', () => {

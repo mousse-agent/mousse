@@ -25,6 +25,7 @@ import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { FakeClaudeCli, roster } from '../run/fakeClaudeCli'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const KEY = 'sk-ant-api03-fake-key-for-tests'
 const OTHER_KEY = 'sk-ant-api03-another-fake-key'
@@ -200,8 +201,8 @@ function turn(runtime: DriverRuntime, cwd: string, threadId = 't') {
       runId: `r-${threadId}`, attemptId: `a-${threadId}`, threadId, cwd, instanceId: 'claude:api', model: 'sonnet', llmProvider: 'claude-subscription', modelPinned: true,
       mode: 'agent', prompt: 'hello', messages: [], nativeHistory: '', signal: new AbortController().signal
     } as never,
-    { text: () => {}, thinking: () => {}, tool: () => {}, nativeMessages: () => {}, compaction: () => {}, retry: () => {}, progress: () => {}, usage: () => {}, providerRef: () => {}, steerAccepted: () => {}, providerMetrics: () => {}, lineEdits: () => {} } as never,
-    { drainSteer: () => undefined, heartbeat: () => {} } as never,
+    { text: () => {}, thinking: () => {}, tool: () => {}, nativeMessages: () => {}, compaction: () => {}, retry: () => {}, progress: () => {}, usage: () => {}, providerRef: () => {}, providerMetrics: () => {}, lineEdits: () => {} } as never,
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
     { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } } as never
   )
 }

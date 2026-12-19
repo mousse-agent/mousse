@@ -1,7 +1,7 @@
 import { MarkdownFileSpeechControls } from '../readAloud/MarkdownFileSpeechControls'
 import { setReferenceDragData } from '../../shared/chatReferences'
 import { filesEntryReference } from '../utils/fileReference'
-import { useFileWorkspaceStore } from '../stores/filesStore'
+import { fileTabTarget, useFileWorkspaceStore } from '../stores/filesStore'
 import { closeFileTab, fileTabRoot, useFileTabStatus } from '../services/fileTabs'
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useEffect, type DragEvent } from 'react'
@@ -252,14 +252,16 @@ function ThreadViewTabs() {
     const icon = item.everyThread ? BrowserTab : item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
       : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : TAB_ICONS[item.view]
     const dirty = Boolean(item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId))
-    const file = item.view === 'files' && item.resourceId ? item.resourceId : null
+    // A handed file of another computer's thread is named by its path there, and is not a file here to drag or read aloud.
+    const handed = item.view === 'files' && item.resourceId ? fileTabTarget(workspace, item.resourceId)?.handed : undefined
+    const file = item.view === 'files' && item.resourceId && !handed ? item.resourceId : null
     const tab: PanelStripTab & { item: SurfaceTabItem } = {
       item,
       key: item.key,
       label: item.label,
       dirty,
       ...(item.detail ? { detail: item.detail } : {}),
-      title: dirty ? `${item.title} (unsaved)` : item.title ?? (item.everyThread ? 'Kept in every thread' : item.label),
+      title: handed ? handed.path : dirty ? `${item.title} (unsaved)` : item.title ?? (item.everyThread ? 'Kept in every thread' : item.label),
       icon,
       selected: active(item),
       closable: Boolean(item.closable),

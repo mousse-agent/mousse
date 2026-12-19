@@ -1,5 +1,7 @@
 import {
   SUBAGENT_WAITING_ON_LIMIT,
+  type RunStanding,
+  type SubagentHoldReason,
   type SubagentActivity,
   type SubagentState,
   type SubagentSummary,
@@ -13,7 +15,7 @@ import { stoppedByPerson, TERMINAL_RUN_STATUSES, type DelegationRecord, type Run
 import { botWorkActivationOf, listBotWork } from './botWork'
 import { forkOriginOf, isTakeawayTransfer, subagentForkOf, takeawayOf } from './forkedSubagent'
 import { ContextTransfers } from '../handoff/Transfers'
-import { childBusyInputs, isChildBusy, type ChildBusyInputs } from './hold'
+import { childBusyInputs, holdReasonsOf, isChildBusy, pickCurrentRun, type ChildBusyInputs } from './hold'
 import type { RemoteSubagentOverlay } from './remoteSubagents'
 
 /** What the view reads besides the run store. */
@@ -92,6 +94,52 @@ export function childActivity(runs: readonly RunRecord[], pendingQuestion: boole
   return inputs && isChildBusy(runs, inputs) ? 'waiting' : 'idle'
 }
 
+/** Why a run that did not complete ended, as far as its outcome says; undefined for a completed or live run. */
+function endReasonOf(run: Pick<RunRecord, 'status' | 'outcome'>): string | undefined {
+  const outcome = run.outcome
+  switch (run.status) {
+    case 'failed':
+      return outcome?.error ?? 'failed'
+    case 'uncertain':
+      return outcome?.uncertainReason ?? outcome?.error ?? 'its outcome is uncertain'
+    case 'cancelled':
+      return outcome?.error ?? 'cancelled'
+    case 'interrupted': {
+      // Resume (or Resume now) handed a paused run over to its continuation: an end, not a failure.
+      if (outcome?.pause?.endedBy === 'resume' || outcome?.pause?.endedBy === 'resume_now') return undefined
+      const by = outcome?.interruptedBy
+      if (by === 'user') return 'stopped by a person'
+      if (by === 'agent') return 'stopped by an agent'
+      if (by === 'launcher') return 'stopped with the thread that launched it'
+      if (by === 'daemon_restart') return outcome?.restartCause && outcome.restartCause !== 'unknown' ? `interrupted by a restart (${outcome.restartCause})` : 'interrupted by a restart'
+      if (by === 'provider') return outcome?.error ? `interrupted by its provider: ${outcome.error}` : 'interrupted by its provider'
+      if (by === 'bot_wall') return 'ended at a bot limit'
+      return outcome?.error ?? 'interrupted'
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Where a run stands for status tools (`RunStanding`): its status, and what plain `active`/`idle` hides, a pause and
+ * when it ends, the run it continues, why it ended badly. Read from the run's record only, never from how long ago
+ * anything happened.
+ */
+export function runStandingOf(run: Pick<RunRecord, 'runId' | 'status' | 'outcome'>): RunStanding {
+  const outcome = run.outcome
+  const pause = run.status === 'paused' ? outcome?.pause : undefined
+  const endReason = endReasonOf(run)
+  return {
+    runId: run.runId,
+    status: run.status,
+    ...(pause ? { pausedUntil: pause.until, autoResume: pause.autoResume } : {}),
+    ...(outcome?.continuationOf ? { continues: outcome.continuationOf } : {}),
+    ...(outcome?.resumedFromPause ? { resumedBy: outcome.resumedFromPause } : {}),
+    ...(endReason ? { endReason } : {})
+  }
+}
+
 /** One row per subagent of `parentThreadId`, oldest first. */
 export function buildSubagentView(sources: SubagentViewSources, parentThreadId: string): SubagentSummary[] {
   return buildView(sources, parentThreadId, new Set([parentThreadId]))
@@ -154,8 +202,9 @@ function summarize(
 ): SubagentSummary {
   const runs = sources.store.listRuns(childThreadId)
   const runById = new Map(runs.map((run) => [run.runId, run]))
-  // The same inputs the engine publishes by (`settleWaitingDelegations`), so the row and the task agree.
-  const busyInputs = childBusyInputs(sources.store, childThreadId)
+  // The same inputs the engine publishes by (`settleWaitingDelegations`), so the row and the task agree. Read in full
+  // once: the busy flag and the hold reasons both come from it.
+  const busyInputs = childBusyInputs(sources.store, childThreadId, { complete: true })
   const busy = isChildBusy(runs, busyInputs)
   const remote = sources.remote?.(childThreadId)
   const local = childActivity(runs, sources.hasPendingQuestion(childThreadId), busyInputs)
@@ -201,6 +250,10 @@ function summarize(
   const transfers = new ContextTransfers(sources.store).listForThread(childThreadId)
   const fork = transfers.map((transfer) => (transfer.targetThreadId === childThreadId ? subagentForkOf(transfer) : undefined)).find(Boolean)
   const takeaway = transfers.filter((transfer) => transfer.sourceThreadId === childThreadId && transfer.status === 'pending' && isTakeawayTransfer(transfer)).at(-1)
+  const held = activity === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
+  const holdReasons: SubagentHoldReason[] = held ? holdReasonsOf(busyInputs) : []
+  // A remote subagent's runs here are stand-ins that stay `queued`: its computer says what it does (`computer`).
+  const current = remote ? undefined : pickCurrentRun(runs)
   const stamps = [latest.completedAt ?? latest.createdAt, ...runs.slice(0, 1).map((run) => run.completedAt ?? run.startedAt ?? run.requestedAt)]
   return {
     childThreadId,
@@ -217,6 +270,8 @@ function summarize(
     createdAt: first.createdAt,
     updatedAt: stamps.reduce((a, b) => (a > b ? a : b)),
     waitingOn: waiting ? waitingOn(sources, childThreadId, visited) : [],
+    ...(holdReasons.length ? { holdReasons } : {}),
+    ...(current ? { currentRun: runStandingOf(current) } : {}),
     ...(wakeSet ? { wakeSet: true as const } : {}),
     tasks,
     ...(fork ? { forkedFrom: forkOriginOf(fork) } : {}),

@@ -189,8 +189,8 @@ describe('P3 real MMS remote Bridge', () => {
     expect(exposed.filter((method) => /permission/i.test(method))).toEqual([])
   })
 
-  it('never exposes Send now: a phone steers only its own runs, which never hold a steer', () => {
-    expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain('orchestrator.steerNow')
+  it('never exposes Interrupt & send: a phone steers only its own runs', () => {
+    expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain('queue.interrupt')
   })
 
   it('never exposes a thread\'s "Always for this thread" rules: a remote client can answer a request, not list or revoke the rules', () => {

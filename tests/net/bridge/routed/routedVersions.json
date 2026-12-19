@@ -479,11 +479,6 @@
     "digest": "6c9cc9a1ac4cab72",
     "security": "da503b52b5c83a71"
   },
-  "orchestrator.steerNow": {
-    "version": 1,
-    "digest": "17e18b3b34ebef49",
-    "security": "56bf730c16aa9cd1"
-  },
   "orchestrator.trustSetupFolder": {
     "version": 1,
     "digest": "83b9cedb5d27da5e",
@@ -874,6 +869,11 @@
     "digest": "1317d168a42c0e6a",
     "security": "be5412b6059d3319"
   },
+  "queue.interrupt": {
+    "version": 1,
+    "digest": "c5f7ab0ca54ddcae",
+    "security": "56bf730c16aa9cd1"
+  },
   "queue.list": {
     "version": 1,
     "digest": "2a27f073e7829290",
@@ -892,6 +892,11 @@
   "queue.reorder": {
     "version": 1,
     "digest": "5f3aa347f2d9c8ad",
+    "security": "926c4af141d1208d"
+  },
+  "queue.resolveUncertain": {
+    "version": 1,
+    "digest": "edb32bfcfc11d08b",
     "security": "926c4af141d1208d"
   },
   "quickActions.list": {

@@ -143,13 +143,13 @@ describe('thread runtimes are released', () => {
     const ptys = new PtyManager()
     coldRuntimes.attach({ threadStore: store, orchestrator: orch, ptyManager: ptys, questions, unseenDone: new UnseenDoneStore(home) })
     const makeCtx = () => ({
-      mms: { threads: store, threadRuntimes: coldRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: undefined },
+      mms: { threads: store, threadRuntimes: coldRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: (orch as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine },
       globalSequence: () => 1
     } as never)
 
     const syncWorkSpy = vi.spyOn(store, 'loadThreadWorkState')
     const syncRegSpy = vi.spyOn(store, 'loadThreadRegistries')
-    const queueSpy = vi.spyOn(store, 'loadMessageQueue')
+    const queueSpy = vi.spyOn((orch as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine.queue, 'list')
     const snapshot = await dispatchMethod(makeCtx(), 'thread.snapshot', { threadId: id, newest: 200 }) as {
       agents: Array<{ id: string }>; tasks: Array<{ id: string }>; messages: Array<{ id: string }>
     }
@@ -168,7 +168,7 @@ describe('thread runtimes are released', () => {
     const racedRuntimes = new ThreadRuntimeManager()
     racedRuntimes.attach({ threadStore: store, orchestrator: orch, ptyManager: ptys, questions, unseenDone: new UnseenDoneStore(home) })
     const racedCtx = {
-      mms: { threads: store, threadRuntimes: racedRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: undefined },
+      mms: { threads: store, threadRuntimes: racedRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: (orch as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine },
       globalSequence: () => 2
     } as never
     const origPage = store.readMessagePage.bind(store)
@@ -188,7 +188,7 @@ describe('thread runtimes are released', () => {
     const goneRuntimes = new ThreadRuntimeManager()
     goneRuntimes.attach({ threadStore: store, orchestrator: orch, ptyManager: ptys, questions, unseenDone: new UnseenDoneStore(home) })
     const goneCtx = {
-      mms: { threads: store, threadRuntimes: goneRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: undefined },
+      mms: { threads: store, threadRuntimes: goneRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: (orch as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine },
       globalSequence: () => 3
     } as never
     let deleted = false

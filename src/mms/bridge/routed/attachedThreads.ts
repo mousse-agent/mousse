@@ -714,7 +714,6 @@ export class AttachedThreads {
       case 'workspace.updated':
       case 'git.selectionChanged':
       case 'thread.title-generation-failed':
-      case 'steer.now':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
       // The whole picture, with the thread's id qualified; one too large to send says only that it changed
       // (`omitted`), and the window reads it again.

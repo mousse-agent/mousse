@@ -25,7 +25,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import { NETWORKING_RESTART_MESSAGE } from '../../src/mms/net/NetService'
-import { NON_KEEPER_MESSAGE } from '../../src/mms/netEngine/NetEngineService'
+import { NEEDS_BRIDGE_MESSAGE, NON_KEEPER_MESSAGE } from '../../src/mms/netEngine/NetEngineService'
 import { Channel } from '../../src/mms/netEngine/session/transport'
 import type { DomainConnectionContext } from '../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
@@ -802,6 +802,32 @@ describe('a profile that joined another computer’s v1 network', () => {
       details: { reason: 'not_keeper' }
     })
     expect(t.caller.net.v1On()).toBe(false)
+    // Turned on to create a Group (the window's netEngine.enable with leaveBridge) needs only the engine: it is refused
+    // here, before the switch moves, and Bridge stays off.
+    const local = {
+      id: 'groups-window',
+      clientType: 'gui' as const,
+      capabilities: new Set([NET_LOCAL_CAPABILITY]),
+      binding: { profileId: t.caller.profileId, epoch: 1 }
+    }
+    const forGroups = () =>
+      dispatchMethod({ mms: t.caller, connection: local, globalSequence: () => 0 }, 'netEngine.enable', { leaveBridge: true })
+    // Each row: the switch as it stands, and what the refusal says to do about it.
+    for (const [switchOn, message] of [
+      [true, NON_KEEPER_MESSAGE],
+      [false, NEEDS_BRIDGE_MESSAGE]
+    ] as const) {
+      if (!switchOn) await engine.disable()
+      const switchBefore = engine.settings()
+      const statusBefore = engine.helperStatus()
+      expect(switchBefore?.enabled).toBe(switchOn)
+      await expect(forGroups()).rejects.toMatchObject({ message, details: { reason: 'needs_bridge' } })
+      expect(t.caller.net.v1On()).toBe(false)
+      // Nothing moved: the switch, and what it shows (no problem text, no retry).
+      expect(engine.settings()).toEqual(switchBefore)
+      expect(engine.helperStatus()).toEqual(statusBefore)
+      expect(engine.on()).toBe(false)
+    }
     // The switch turns v1 back on, and the engine starts.
     await engine.enable()
     expect(engine.on()).toBe(true)

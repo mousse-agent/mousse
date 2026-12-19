@@ -21,7 +21,6 @@ import {
   QueueConflictError,
   queueRevision,
   QueueValidationError,
-  reclaimAbandonedClaims,
   releaseClaim,
   releaseStopHold,
   removeQueuedMessage,
@@ -338,56 +337,6 @@ describe('ThreadMessageQueue domain', () => {
     ['a face that is not a look', { ...sender, bot: { ...bot, look: 'teal' } }, bot],
     ['a bot with no id', { ...sender, bot: { name: 'Alpha' } }, undefined]
   ]
-
-  it('reclaims only abandoned claims; protects live unaccepted owners', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'dead-owner' }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'live-owner' }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'accepted-dead' }).items
-
-    const dead = claimNextNormal(items, {
-      ownerPid: 2_147_000_010,
-      ownerToken: 'dead'
-    })
-    items = dead.items
-    const live = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 'live'
-    })
-    items = live.items
-    const accepted = claimNextNormal(items, {
-      ownerPid: 2_147_000_011,
-      ownerToken: 'accepted-dead'
-    })
-    items = accepted.items
-
-    const acceptedId = accepted.claimed!.id
-    const result = reclaimAbandonedClaims(items, {
-      isOwnerLive: (claim) => claim.ownerToken === 'live',
-      isAccepted: (item) => item.id === acceptedId
-    })
-
-    expect(result.released.map((i) => i.content)).toEqual(['dead-owner'])
-    expect(result.completed.map((i) => i.id)).toEqual([acceptedId])
-    expect(result.items.find((i) => i.id === live.claimed!.id)?.state).toBe('claimed')
-    expect(result.items.find((i) => i.content === 'dead-owner')?.state).toBe('pending')
-    expect(result.items.find((i) => i.id === acceptedId)).toBeUndefined()
-  })
-
-  it('completes accepted provenance before owner liveness (live owner safe to remove)', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'accepted-live' }).items
-    const claimed = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 'still-alive'
-    })
-    items = claimed.items
-    const result = reclaimAbandonedClaims(items, {
-      isOwnerLive: () => true,
-      isAccepted: (item) => item.id === claimed.claimed!.id
-    })
-    expect(result.completed.map((i) => i.id)).toEqual([claimed.claimed!.id])
-    expect(result.released).toHaveLength(0)
-    expect(result.items).toHaveLength(0)
-  })
 })
 
 describe('ThreadMessageQueue fixed ids and the front of the queue (the continue message of a paused run)', () => {
@@ -561,23 +510,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       const promoted = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a', permissionMode: 'ask' })
       expect(promoted.item).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-a', permissionMode: 'ask' })
       expect(promoteQueuedMessageToSteer(items, first.id).item.steerRunId).toBeUndefined()
-    })
-
-    it('marks an item this build promotes, keeps the mark on disk, and reads an older file\'s item as unmarked', () => {
-      const { items, first } = seed()
-      // Every promotion of a pending item is marked, bound to a run or not: copies this build writes name the item.
-      const promoted = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a' }).item
-      expect(promoted.promotedWithCopyId).toBe(true)
-      expect(promoteQueuedMessageToSteer(items, first.id).item.promotedWithCopyId).toBe(true)
-      expect(normalizeQueuedMessages(JSON.parse(JSON.stringify([promoted])), 't1')[0].promotedWithCopyId).toBe(true)
-      // An item an older build promoted has no mark, and promoting it again leaves it unmarked.
-      const { promotedWithCopyId: _mark, ...older } = promoted
-      const [loadedOlder] = normalizeQueuedMessages(JSON.parse(JSON.stringify([older])), 't1')
-      expect(loadedOlder.promotedWithCopyId).toBeUndefined()
-      expect(promoteQueuedMessageToSteer([loadedOlder], first.id, { steerRunId: 'run-a' }).item.promotedWithCopyId).toBeUndefined()
-      // Only a steering item carries the mark; a demoted one loses it with its run.
-      expect(normalizeQueuedMessages([{ ...promoted, state: 'pending', intent: 'normal' }], 't1')[0].promotedWithCopyId).toBeUndefined()
-      expect(demoteSteerItems([promoted])[0].promotedWithCopyId).toBeUndefined()
     })
 
     it('demotes the named items only, clears the bound run, and keeps origin and mode limit', () => {

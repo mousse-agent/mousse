@@ -80,13 +80,13 @@ describe('reversible lifecycle moves and recovery', () => {
     expect(coordinator.getOperationResult('task', 'newer-request')).toMatchObject({ state: 'trashed', generation: 2 })
   })
 
-  it('does not carry unsettled lock files or clear queued input on a failed move', async () => {
+  it('does not carry unsettled lock files or clear thread data on a failed move', async () => {
     const { location, store, coordinator } = fixture()
-    atomicWriteJsonSync(join(location, 'queue.json'), [{ id: 'queued-user-input' }])
+    atomicWriteJsonSync(join(location, 'messages.json'), [{ id: 'user-input' }])
     writeFileSync(join(location, 'execution.lease'), 'unsettled')
     await expect(coordinator.trash({ taskId: 'task', operationId: 'move' })).rejects.toThrow('not settled')
     expect(existsSync(location)).toBe(true)
-    expect(JSON.parse(readFileSync(join(location, 'queue.json'), 'utf8'))).toEqual([{ id: 'queued-user-input' }])
+    expect(JSON.parse(readFileSync(join(location, 'messages.json'), 'utf8'))).toEqual([{ id: 'user-input' }])
     expect(store.require('task').operations.at(-1)?.phase).toBe('drained')
     rmSync(join(location, 'execution.lease'))
     expect((await coordinator.recover('task')).state).toBe('trashed')
@@ -110,7 +110,7 @@ describe('reversible lifecycle moves and recovery', () => {
     await coordinator.trash({ taskId: 'task', operationId: 'trash' })
     let attempts = 0
     const restore = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: (record) => {
-      atomicWriteJsonSync(join(record.location, 'queue.json'), [])
+      atomicWriteJsonSync(join(record.location, 'messages.json'), [])
       expect(() => store.withPathAdmission(record.location, 'execution', () => undefined)).toThrow('fenced')
       if (++attempts === 1) throw new Error('index interrupted')
     } })
@@ -118,7 +118,7 @@ describe('reversible lifecycle moves and recovery', () => {
     expect(store.require('task').state).toBe('restore-moving')
     expect(() => atomicWriteJsonSync(join(location, 'late.json'), {})).toThrow('fenced')
     expect((await restore.recover('task')).state).toBe('active')
-    expect(JSON.parse(readFileSync(join(location, 'queue.json'), 'utf8'))).toEqual([])
+    expect(JSON.parse(readFileSync(join(location, 'messages.json'), 'utf8'))).toEqual([])
   })
 
   it('rejects concurrent lifecycle operations during drain without holding the stable gate', async () => {

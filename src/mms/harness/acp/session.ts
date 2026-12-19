@@ -7,6 +7,7 @@ import type { PermissionMode } from '../../../shared/permissionMode'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { prepareSteerImages, sendWithPreparedImages, type PrepareImages } from '../steerImages'
+import type { DeliveryBatch, DeliveryTrigger, TurnDeliveryPort } from '../adapter'
 import { providerTaskCommand, type ProviderBackgroundTask } from '../../../shared/backgroundWork'
 import { IMAGE_MAX_DATA_CHARS } from '../../../shared/imageLimits'
 import type { UserQuestionService } from '../../orchestrator/UserQuestionService'
@@ -425,10 +426,10 @@ async function reaped(process: AcpProcess): Promise<void> {
 /** Session updates that show the agent working on the prompt in flight (not session bookkeeping). */
 const PROMPT_WORK_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'])
 
-/** A steer the turn drained; `token` names its drain when it had one. */
+/** A batch of queued messages the turn took (`TurnDelivery.offer`), by its token. */
 interface DrainedSteer {
   text: string
-  token?: string
+  token: string
   /** The images sent with it: the prompt that carries the text carries them too. */
   images?: ChatImageAttachment[]
 }
@@ -669,26 +670,17 @@ export interface AcpChatInput {
   onTextSeparator?: (atOffset: number, sep: string) => void
   /** The agent's thoughts so far this turn (`agent_thought_chunk`), cumulative like `onText`. */
   onThinking?: (text: string) => void
-  drainSteer?: () => string | undefined
-  /**
-   * A steer drain with its token (`TurnControl.drainSteerEntry`). With `expect`, it takes only when the decision now is
-   * one of those deliveries. A drain is taken (`steerTaken`, then `onSteer` with its token) only once the prompt that
-   * carries it reached the agent, and handed back (`returnSteer`) when that never happens.
-   */
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
   prepareImages?: PrepareImages
-  drainSteerEntry?: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => { text: string; token: string; images?: ChatImageAttachment[] } | undefined
-  /** The hold (`TurnControl.peekSteer`): what a drain now would do, without taking anything. */
-  peekSteer?: () => { delivery: 'cut' | 'native' | 'hold' } | undefined
-  /** The check right before `session/cancel` for a drained steer (`TurnControl.mayCut`): false hands it back. */
-  mayCut?: (token: string) => boolean
-  steerTaken?: (token: string) => void
-  returnSteer?: (text: string, token: string) => void
-  /** The steer is read: the prompt carrying it reached the agent. `token` names its drain, when it had one. */
-  onSteer?: (text: string, token?: string) => void
-  /** The prompt ended and nothing of it runs (`TurnSink.boundary`). */
-  onBoundary?: () => void
-  /** Another prompt of the turn was sent (`TurnSink.providerTurn`). */
+  /**
+   * The turn's queued messages (`TurnControl.delivery`). A batch is reported read (`consumed`) only once the agent works
+   * on the prompt that carries it, or answers it; one no prompt delivered goes back (`rejected`, `held` after a Stop),
+   * and one a prompt carried that the agent never showed it read is `uncertain`.
+   */
+  delivery?: TurnDeliveryPort
+  /** A batch is read: the reply's rows split there (what came before stays above it). */
+  onSteerRead?: () => void
+  /** Another prompt of the turn was sent. */
   onProviderTurn?: () => void
   /** A person is asked about the call `callId` (a permission request); false once it is answered. */
   onToolAwaiting?: (callId: string, waiting: boolean) => void
@@ -1902,7 +1894,9 @@ export class AcpSessions {
     const openTools = new Map<string, TrackedTool>()
     const launchedSubagents = new Map<string, LaunchedSubagent>()
     let resumed = !freshProcess
-    let steerTimer: ReturnType<typeof setInterval> | undefined
+    let unregister: (() => void) | undefined
+    // The prompt loop is over: a batch offered now would ride no prompt, so it waits for the next turn.
+    let loopDone = false
     let steerFailure: unknown
     // A prompt is in flight, and the agent's silence is counted (`PROMPT_SILENCE_MS`).
     let prompting = false
@@ -1910,8 +1904,8 @@ export class AcpSessions {
     let promptSent = false
     let worked = false
     // Steers drained for the next prompt, and those the prompt in flight carries that the agent has not shown it has.
-    // A drain with a token is read (`steerTaken`, `onSteer`) only once the agent works on the prompt that carries it,
-    // or answers it; until then a failure hands it back (`returnSteer`), so it is never lost
+    // A batch is read (`consumed`) only once the agent works on the prompt that carries it, or answers it; until then a
+    // failure hands it back, so it is never lost
     // (docs/design/steer-and-interruptions.md §2.6, §2.7).
     const pendingSteers: DrainedSteer[] = []
     const carried: DrainedSteer[] = []
@@ -1919,23 +1913,23 @@ export class AcpSessions {
     // prompt's answer shows the agent took it in: from then on it is the prompt in flight, and its end ends the turn.
     let riding: { reply: Promise<unknown>; steers: DrainedSteer[] } | undefined
     const readCarried = (): void => {
-      for (const entry of carried.splice(0)) {
-        if (!entry.token) continue
-        input.steerTaken?.(entry.token)
-        try {
-          input.onSteer?.(entry.text, entry.token)
-        } catch (error) {
-          // Not saved: it goes back, and the turn fails rather than going on without it.
-          input.returnSteer?.(entry.text, entry.token)
-          steerFailure ??= error
-          closeAcpConnection(current)
-        }
-      }
+      const read = carried.splice(0)
+      if (!read.length) return
+      input.onSteerRead?.()
+      for (const entry of read) input.delivery?.consumed(entry.token)
     }
+    /**
+     * The turn ends with batches it took: one no prompt carried goes back (held after a Stop); one a prompt carried that
+     * the agent never showed it read is uncertain, never sent again on its own.
+     */
     const handBack = (): void => {
       const unconfirmed = riding?.steers.splice(0) ?? []
       riding = undefined
-      for (const entry of [...carried.splice(0), ...unconfirmed, ...pendingSteers.splice(0)]) if (entry.token) input.returnSteer?.(entry.text, entry.token)
+      for (const entry of [...carried.splice(0), ...unconfirmed]) input.delivery?.uncertain(entry.token)
+      for (const entry of pendingSteers.splice(0)) {
+        if (input.signal?.aborted) input.delivery?.held(entry.token)
+        else input.delivery?.rejected(entry.token)
+      }
     }
     const silenceMs = this.options.promptSilenceMs ?? PROMPT_SILENCE_MS
     const commandSilenceMs = Math.max(silenceMs, this.options.commandSilenceMs ?? COMMAND_SILENCE_MS)
@@ -2303,22 +2297,10 @@ export class AcpSessions {
       })
       let cancelSent = false
       const turnProcess = active
-      // The hold (docs/design/steer-and-interruptions.md §2.7): a person's steer waits while a tool runs. While a prompt
-      // runs only a cut is taken, unless the agent steers natively: then whatever may go in now joins the running work as
-      // a second prompt. Between prompts (the boundary), whatever can go in joins the next prompt.
-      const holds = Boolean(input.peekSteer && input.drainSteerEntry)
+      // While a prompt runs, an agent that steers natively takes a batch as a second prompt into the running work; any
+      // other refuses it until the prompt ends. Interrupt & send cancels the running prompt; between prompts (the
+      // boundary), a batch joins the next prompt.
       const native = () => prompting && !cancelSent && steersNatively(quirks, turnProcess)
-      const drain = (): DrainedSteer | undefined => {
-        if (holds) {
-          const delivery = input.peekSteer!()?.delivery
-          const now: Array<'cut' | 'native'> = prompting && !native() ? ['cut'] : ['cut', 'native']
-          if (!delivery || delivery === 'hold' || !now.includes(delivery)) return undefined
-          return input.drainSteerEntry!({ expect: now })
-        }
-        if (input.drainSteerEntry) return input.drainSteerEntry()
-        const text = input.drainSteer?.()
-        return text ? { text } : undefined
-      }
       /** Cancels the running prompt for the drained steers: the next prompt carries them. */
       const cut = (): void => {
         cancelSent = true
@@ -2365,39 +2347,59 @@ export class AcpSessions {
           if (riding !== sent || typeof code !== 'number' || input.signal?.aborted) return
           riding = undefined
           turnProcess.nativeSteerRefused = true
-          console.warn('[acp] the agent refused a steer sent as a second prompt; it is cut in instead', { code })
-          for (const entry of sent.steers.splice(0)) {
-            if (entry.token) input.returnSteer?.(entry.text, entry.token)
-            else pendingSteers.push(entry)
-          }
-          if (pendingSteers.length && prompting && !cancelSent) cut()
+          console.warn('[acp] the agent refused a steer sent as a second prompt; it waits for the prompt to end', { code })
+          // The agent never took it: it waits for the prompt's end (or Interrupt & send).
+          for (const entry of sent.steers.splice(0)) input.delivery?.rejected(entry.token, { until: 'turn_end' })
         })
       }
-      const collectSteer = () => {
-        if (input.signal?.aborted || steerFailure) return
-        // One second prompt at a time: the next steer waits until the running prompt shows the agent took this one.
-        if (prompting && riding) return
+      const offer = (batch: DeliveryBatch, trigger: DeliveryTrigger): void => {
+        const entry: DrainedSteer = { text: batch.text, token: batch.token, ...(batch.images.length ? { images: [...batch.images] } : {}) }
+        if (input.signal?.aborted || steerFailure || loopDone) {
+          if (input.signal?.aborted) input.delivery?.held(batch.token)
+          else input.delivery?.rejected(batch.token, { until: 'turn_end' })
+          return
+        }
         try {
-          const nativeNow = native()
-          const entry = drain()
-          const steer = entry?.text.trim()
-          if (!entry || !steer) return
-          const drained: DrainedSteer = { text: steer, ...(entry.token ? { token: entry.token } : {}), ...(entry.images?.length ? { images: entry.images } : {}) }
-          // The check at dispatch: a tool that started since the decision is not cancelled for this steer (a native
-          // steer cancels nothing).
-          if (prompting && !cancelSent && !nativeNow && drained.token && input.mayCut && !input.mayCut(drained.token)) {
-            input.returnSteer?.(drained.text, drained.token)
+          // Between prompts, at the boundary, or behind a cancel already sent: the next prompt carries it.
+          if (trigger === 'boundary' || !prompting || cancelSent) {
+            pendingSteers.push(entry)
+            input.delivery?.providerOwned(batch.token)
             return
           }
-          // A drain without a token keeps the old rule: read when it is drained.
-          if (!drained.token) input.onSteer?.(steer)
-          pendingSteers.push(drained)
-          if (nativeNow) sendNative()
-          else if (prompting && !cancelSent) cut()
-        } catch (error) { steerFailure = error; this.close(turnProcess) }
+          if (trigger === 'interrupt') {
+            // Checked right before the cancel: a question or a compaction since the click keeps the prompt running.
+            if (!batch.canProceed()) return input.delivery?.rejected(batch.token)
+            // Interrupt & send for what the agent already holds carries nothing of its own.
+            if (!batch.messages.length) input.delivery?.consumed(batch.token)
+            else {
+              pendingSteers.push(entry)
+              input.delivery?.providerOwned(batch.token)
+            }
+            cut()
+            return
+          }
+          // One second prompt at a time: a batch that comes while one rides goes with the prompt after it.
+          if (riding) {
+            pendingSteers.push(entry)
+            input.delivery?.providerOwned(batch.token)
+            return
+          }
+          if (native()) {
+            if (!batch.canProceed()) return input.delivery?.rejected(batch.token)
+            pendingSteers.push(entry)
+            input.delivery?.providerOwned(batch.token)
+            sendNative()
+            return
+          }
+          // An agent that takes nothing into a running prompt (an older one, or one that refused): its end.
+          input.delivery?.rejected(batch.token, { until: 'turn_end' })
+        } catch (error) {
+          input.delivery?.rejected(batch.token)
+          steerFailure = error
+          this.close(turnProcess)
+        }
       }
-      steerTimer = setInterval(collectSteer, 100)
-      steerTimer.unref?.()
+      unregister = input.delivery?.register({ offer })
       const history = !resumed && input.history
         ? `Previous conversation (context only; do not repeat earlier actions):\n${input.history}\n\nCurrent request:\n`
         : ''
@@ -2454,8 +2456,7 @@ export class AcpSessions {
           watchSilence()
           input.signal?.throwIfAborted()
           if (steerFailure) throw steerFailure
-          input.onBoundary?.()
-          collectSteer()
+          await input.delivery?.atBoundary()
           if (steerFailure) throw steerFailure
           if (pendingSteers.length) {
             const steers = pendingSteers.splice(0)
@@ -2477,7 +2478,6 @@ export class AcpSessions {
           reply = adopted
           adopted = undefined
         } else {
-          collectSteer()
           if (pendingSteers.length) {
             const steers = pendingSteers.splice(0)
             carried.push(...steers)
@@ -2571,10 +2571,8 @@ export class AcpSessions {
         showText(true)
         input.signal?.throwIfAborted()
         if (steerFailure) throw steerFailure
-        // The prompt is over and none of its tools runs: a held steer goes in as the next prompt, with no cancel
-        // (strict release waits for this).
-        input.onBoundary?.()
-        collectSteer()
+        // The prompt is over and none of its tools runs: what waits for the turn's end goes in as the next prompt.
+        await input.delivery?.atBoundary()
         if (steerFailure) throw steerFailure
         if (!pendingSteers.length) {
           // A bot's turn whose authority refused something: the agent is told and goes on (it may have stopped there).
@@ -2594,6 +2592,7 @@ export class AcpSessions {
         attachments = steerImageBlocks(await prepareSteerImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? [])))
         appendTextSeparator()
       }
+      loopDone = true
       for (const sub of launchedSubagents.values()) {
         if (sub.sawTextInStep) {
           sub.textResponses += 1
@@ -2655,6 +2654,7 @@ export class AcpSessions {
       if (turnUsage) input.onUsage?.(turnUsage)
       // The turn ended as an answer (a reactive continuation's words too): nothing of it is held back.
       showText(true)
+      handBack()
       return text
     } catch (error) {
       // A prompt that ended any other way than with agy's notice keeps what it wrote: held words are its own.
@@ -2665,7 +2665,7 @@ export class AcpSessions {
       // first prompt carries the handed-over history, which the agent may not have kept if it never started), and no
       // steer is in doubt (one a prompt carried that the agent never showed it read goes back and runs again, so
       // Mousse's history lacks what the agent may hold). The adapter then fingerprints it (`commitInterrupted`).
-      const steerInDoubt = steerFailure !== undefined || carried.some((entry) => entry.token)
+      const steerInDoubt = steerFailure !== undefined || carried.length > 0
       const sessionId = current.sessionId
       if (quirks.preferResume && promptSent && (resumed || worked) && !steerInDoubt && sessionId && store.saved(input.threadId)?.sessionId === sessionId)
         this.interrupted.set(input.threadId, sessionId)
@@ -2682,7 +2682,7 @@ export class AcpSessions {
     } finally {
       clearTimeout(silenceTimer)
       current.activity = undefined
-      if (steerTimer) clearInterval(steerTimer)
+      unregister?.()
       input.signal?.removeEventListener('abort', abort)
       current.onUpdate = (update, sessionId) => this.handleRestingUpdate(current, update, sessionId)
       current.turnSignal = undefined
