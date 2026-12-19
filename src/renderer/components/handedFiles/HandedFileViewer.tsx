@@ -184,7 +184,8 @@ export function HandedFileTab({ file }: { file: HandedFileTarget }) {
       live = false
       if (url) release(url)
     }
-  }, [threadId, messageId, fileId, path, name, computer, video, attempt])
+    // A new target (the file opened again from its reply) reads it again, so Save as… names the version now shown.
+  }, [file, threadId, messageId, fileId, path, name, computer, video, attempt])
   const save: SaveFile = (shown, onProgress) => window.mousse.threads.saveHandedFile(threadId, messageId, fileId, name, shown, onProgress)
   const saveAs = <SaveAs name={name} save={save} shown={read.state === 'ready' ? read.shown : undefined} className="btn btn-sm"
     failureText={(error) => saveFailureText(error, name, computer)} />

@@ -26,7 +26,8 @@ export interface FileTabTarget {
   handed?: HandedFileTarget
 }
 
-const HANDED_TAB_PREFIX = 'handed:'
+/** Starts with a character no file path has, so no file of a folder is taken for a handed one. */
+const HANDED_TAB_PREFIX = '\0handed:'
 const HANDED_TYPES: ReadonlySet<string> = new Set<HandedFileType>(['image', 'pdf', 'text', 'document', 'other'])
 
 /**
@@ -121,7 +122,8 @@ export const useFileWorkspaceStore = create<FileWorkspaceState>()(persist(
       const workspace = current(state, scope)
       const next = openFileInSnapshot(workspace, path)
       const previous = fileTabTarget(workspace, path)
-      if (target && (!workspace.openPaths.includes(path) || (fromBrowsedFolder && target.root && !previous?.root))) {
+      // A handed file opened again is read again: its new target tells its tab to.
+      if (target && (target.handed || !workspace.openPaths.includes(path) || (fromBrowsedFolder && target.root && !previous?.root))) {
         next.targets = { ...workspace.targets, [path]: target }
       }
       return { workspaces: { ...state.workspaces, [scope]: next } }

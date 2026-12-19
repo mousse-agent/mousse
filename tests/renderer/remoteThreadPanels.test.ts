@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FileEntry } from '../../src/shared/types'
 import { qualifyId } from '../../src/shared/threadRef'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { useFileWorkspaceStore } from '../../src/renderer/stores/filesStore'
+import { handedFileTabPath, useFileWorkspaceStore } from '../../src/renderer/stores/filesStore'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { openFileInPanel } from '../../src/renderer/utils/chatLinks'
 
@@ -215,6 +215,33 @@ describe('Opening and saving a file of a thread on another computer', () => {
       expect(mousse.fs.readFileDetails).not.toHaveBeenCalled()
     })
 
+    // Save as… refuses a file that changed since it was shown; opening it again from its reply shows the new version.
+    it('reads it again when opened again, and saves the version now shown', async () => {
+      const { handedFile, saveHandedFile } = handedBridge(async () => READY)
+      await showFiles()
+      await act(async () => openFileInPanel({ path: '/etc/notes.txt', threadId: REMOTE, handed: handed('hf_1', '/etc/notes.txt') }))
+      await flush()
+      handedFile.mockResolvedValue({ data: new TextEncoder().encode('hello!'), mimeType: 'text/plain', size: 6, mtimeMs: 8, changed: true })
+      await act(async () => openFileInPanel({ path: '/etc/notes.txt', threadId: REMOTE, handed: handed('hf_1', '/etc/notes.txt') }))
+      await flush()
+      expect(handedFile).toHaveBeenCalledTimes(2)
+      await vi.waitFor(() => expect(editor.props?.value).toBe('hello!'))
+      await act(async () => button('Save as…')!.click())
+      await flush()
+      expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_1', 'notes.txt', { size: 6, mtimeMs: 8 }, expect.any(Function))
+    })
+
+    // A file of the folder whose name starts like a handed tab's is still a file of the folder.
+    it('leaves a file of the folder named handed:… to open from the folder', async () => {
+      const { handedFile, readFileInWorkspace } = handedBridge(async () => READY)
+      await showFiles()
+      await act(async () => openFileInPanel({ path: 'handed:report.md', threadId: REMOTE }))
+      await flush()
+      expect(readFileInWorkspace).toHaveBeenCalledWith('handed:report.md', REMOTE, undefined)
+      expect(handedFile).not.toHaveBeenCalled()
+      expect(host.textContent).not.toContain('can’t be opened here any more')
+    })
+
     it('says one too large to show here can be saved, and saves it', async () => {
       const { handedFile, saveHandedFile } = handedBridge(async () => READY)
       handedFile.mockRejectedValue(Object.assign(new Error('too large'), { code: 'file_too_large' }))
@@ -231,7 +258,7 @@ describe('Opening and saving a file of a thread on another computer', () => {
     it('reopens a kept tab by the reply and its id, never by its path', async () => {
       const { handedFile, readFileInWorkspace, mousse } = handedBridge(async () => READY)
       const file = handed('hf_1', '/etc/notes.txt')
-      const path = 'handed:message-1:hf_1/notes.txt'
+      const path = handedFileTabPath(file)
       useFileWorkspaceStore.setState({ workspaces: { [`default::${qualifyId(NODE, 'p1')}::${REMOTE}`]: { openPaths: [path], activePath: path, targets: { [path]: { path: file.path, handed: file } } } } })
       await showFiles()
       expect(handedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_1')
