@@ -41,6 +41,7 @@ import {
 } from './permissions'
 import type { AcpQuirks } from './quirks'
 import { answerBotPermission, checkBotFileRequest } from './botApprovals'
+import { answerReadOnlyChildPermission } from './readOnlyChild'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import { acpAgentError, acpErrorNoticeReply, acpQuotaReply, acpVerificationReply, agentCancelledError, mayBeNoticeReply, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
@@ -318,9 +319,14 @@ export interface AcpProcess extends AcpConnection {
   /** The running turn is a bot's: its authority answers every permission and file request, and nobody is asked. */
   turnBot?: Pick<BotAuthority, 'check' | 'sandbox'>
   botMcp?: AcpChatInput['mcp']
-  /** An ACP permission request can refer to a tool by id alone. */
+  /** The running turn is a read-only subagent's (`AcpChatInput.readOnlyChild`), set again on every turn. */
+  readOnlyChild?: boolean
+  /** An ACP permission request can refer to a tool by id alone (a bot's or a read-only subagent's turn). */
   botToolName?(callId: string): string | undefined
-  /** What the bot's authority refused in the prompt running now, for the follow-up that tells the agent (`BOT_REFUSAL_FOLLOW_UPS`). */
+  /**
+   * What the bot's authority (or the read-only rule) refused in the prompt running now, for the follow-up that tells the
+   * agent (`BOT_REFUSAL_FOLLOW_UPS`).
+   */
   botRefusals?: string[]
 }
 
@@ -330,10 +336,10 @@ export interface AcpProcess extends AcpConnection {
  */
 export const BOT_REFUSAL_FOLLOW_UPS = 3
 
-/** The follow-up prompt after refusals in a bot's turn. */
-export function botRefusalFollowUp(refusals: readonly string[]): string {
+/** The follow-up prompt after refusals in a bot's turn, or a read-only subagent's (`readOnly`). */
+export function botRefusalFollowUp(refusals: readonly string[], readOnly = false): string {
   return [
-    "Mousse refused these tool calls because this bot isn't allowed to make them:",
+    readOnly ? 'Mousse refused these tool calls because this subagent is read-only:' : "Mousse refused these tool calls because this bot isn't allowed to make them:",
     ...refusals.map((refusal) => `- ${refusal}`),
     "Don't retry them. Carry on with the rest of the request without them, and say in your reply what you could not do."
   ].join('\n')
@@ -665,6 +671,11 @@ export interface AcpChatInput {
   botAuthority?: Pick<BotAuthority, 'check' | 'sandbox'>
   /** True when the thread is a delegated child (`TurnInput.child`): shorter idle grace and evicted first under cap pressure. */
   delegated?: true
+  /**
+   * A read-only subagent's turn (`TurnInput.child.readOnly`): its permission requests are answered by the read-only
+   * rule (`readOnlyChild.ts`), never by the permission mode or a person, and its client file writes are refused.
+   */
+  readOnlyChild?: true
   onText: (text: string) => void
   /** Mousse put `sep` into the cumulative text at `atOffset` (between prompts' replies): not the agent's words. */
   onTextSeparator?: (atOffset: number, sep: string) => void
@@ -1281,6 +1292,18 @@ export class AcpSessions {
           if (answer.outcome.outcome === 'cancelled') active.cancelRequested = true
           return answer
         }
+        // A read-only subagent's turn: the read-only rule answers, before the permission mode or anyone, so no mode
+        // (Full access included) and no "Always" widens it.
+        if (active?.readOnlyChild) {
+          if (scope.aborted() || active.sessionId !== request.sessionId) return { outcome: { outcome: 'cancelled' } }
+          const process = active
+          const answer = answerReadOnlyChildPermission(request, classify, {
+            toolName: active.botToolName?.(request.toolCall.toolCallId),
+            onRefused: (reason) => (process.botRefusals ??= []).push(`${request.toolCall.title ?? 'Tool'}: ${reason}`)
+          })
+          if (answer.outcome.outcome === 'cancelled') active.cancelRequested = true
+          return answer
+        }
         // A read confined to the turn's folder goes ahead unasked, as Claude Code's and Codex's do; a run that refuses
         // approvals refuses it too.
         if (scope.cwd && scope.approvals !== 'never' && !scope.aborted() && this.options.allowsUnasked?.(request, scope.cwd)) {
@@ -1317,6 +1340,7 @@ export class AcpSessions {
             stopIdle()
             throw RequestError.invalidRequest(undefined, `${label} cannot write files outside a turn`)
           }
+          if (active?.readOnlyChild) throw RequestError.invalidRequest(undefined, 'This subagent is read-only; file writes are disabled.')
           if (active?.turnBot) {
             scope.throwIfAborted()
             if (active.sessionId !== request.sessionId) throw RequestError.invalidRequest(undefined, 'File request belongs to another session')
@@ -1795,7 +1819,8 @@ export class AcpSessions {
       next.permissionMode = input.permissionMode ?? 'ask'
       next.turnBot = input.botAuthority
       next.botMcp = input.botAuthority ? input.mcp : undefined
-      next.botToolName = input.botAuthority ? (id) => openTools.get(id)?.name : undefined
+      next.readOnlyChild = Boolean(input.readOnlyChild)
+      next.botToolName = input.botAuthority || input.readOnlyChild ? (id) => openTools.get(id)?.name : undefined
       next.botRefusals = undefined
       next.delegated = Boolean(input.delegated)
       this.disarmIdleClose(next)
@@ -2575,11 +2600,12 @@ export class AcpSessions {
         await input.delivery?.atBoundary()
         if (steerFailure) throw steerFailure
         if (!pendingSteers.length) {
-          // A bot's turn whose authority refused something: the agent is told and goes on (it may have stopped there).
-          const refusals = active.turnBot ? active.botRefusals?.splice(0) ?? [] : []
+          // A bot's turn whose authority refused something, or a read-only subagent's: the agent is told and goes on (it
+          // may have stopped there).
+          const refusals = active.turnBot || active.readOnlyChild ? active.botRefusals?.splice(0) ?? [] : []
           if (!refusals.length || botFollowUps >= BOT_REFUSAL_FOLLOW_UPS) break
           botFollowUps += 1
-          blocks = [botRefusalFollowUp(refusals)]
+          blocks = [botRefusalFollowUp(refusals, !active.turnBot)]
           commandTurn = false
           attachments = []
           appendTextSeparator()
@@ -2691,6 +2717,7 @@ export class AcpSessions {
       current.permissionMode = undefined
       current.turnBot = undefined
       current.botMcp = undefined
+      current.readOnlyChild = undefined
       current.botToolName = undefined
       current.botRefusals = undefined
       this.turning.delete(current)

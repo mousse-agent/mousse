@@ -11015,7 +11015,9 @@ export class OrchestratorService extends EventEmitter {
     })
     if (!spec.ok) return { started: false, code: spec.code, message: spec.message }
     const preflight = await this.delegationRefusal(parentThreadId, spec.fork.instanceId, readOnly)
-    if (preflight && 'started' in preflight) return { started: false, code: 'instance_unavailable', message: preflight.message }
+    // A target that cannot be held read-only says so, so the person can run it without read-only instead.
+    if (preflight && 'started' in preflight)
+      return { started: false, code: preflight.code === 'shared_unsupported_for_provider' ? preflight.code : 'instance_unavailable', message: preflight.message }
     this.requireEffectWorker()
     const named = request.title?.trim()
     const base = named || `${spec.fork.model} review`

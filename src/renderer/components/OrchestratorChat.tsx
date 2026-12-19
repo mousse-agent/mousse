@@ -103,6 +103,7 @@ import { showQuote, usePendingRequestFocus } from '../stores/chatNavigationStore
 import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
 import { composerReviewTargetFor, hasFinishedReply, pickComposerReviewTarget, reviewEligible, sendComposerReview, setComposerReviewTarget, updateComposerReviewTarget, useComposerReviewTarget, type ComposerReviewTarget } from '../lib/composerReview'
 import { useReviewModels } from '../lib/modelReviewTargets'
+import { stripReviewChips } from '../lib/composerReviewChips'
 import { ApprovalNotice, SEND_AFTER_ANSWER_LABEL } from './ApprovalNotice'
 import {
   findQuickActionCardForApproval,
@@ -1866,7 +1867,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return
     }
     const draft = storedDraft(threadId)
-    const prompt = buildComposerMessageContent(draft, [], [])
+    // The review chip names who reviews; it is not part of what they are asked.
+    const prompt = buildComposerMessageContent(stripReviewChips(draft), [], [])
     reviewSendingRef.current = true
     try {
       const outcome = await sendComposerReview({ threadId, prompt, target, fork: (request) => window.mousse.subagents.fork(request) })
