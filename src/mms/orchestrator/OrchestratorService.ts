@@ -18130,10 +18130,16 @@ export class OrchestratorService extends EventEmitter {
     const turnAwaitingPerson = new Set<string>()
     // The hosting run as its native helpers' mirror threads follow it; absent on a runtime Mousse does not mirror.
     let mirroredRun: MirroredRun | undefined
+    // A spoken turn: the person talks with the agent (voice mode, a bot's voice chat). The reply is read aloud.
+    const spokenTurn = (request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && opts?.source !== 'provider-continuation') || opts?.bot?.spoken === true
     try {
+      // A spoken turn runs at the model's lowest reasoning level, so its reply starts sooner. Only this turn's binding
+      // carries it: the saved choice and the transcript keep the chosen level, so moving between typed and spoken turns
+      // adds no marker, and a warm process switches its level in place.
+      const spokenLevel = spokenTurn ? this.harness.spokenReasoningLevel(selectedModel.instanceId, selectedModel.model, selectedModel.effort) : undefined
       // Instance id → driver → adapter; an unknown or disabled instance, or a blank explicit
       // override, fails the turn here.
-      const instance = this.harness.resolveStored(selectedModel, {
+      const instance = this.harness.resolveStored(spokenLevel ? { ...selectedModel, effort: spokenLevel } : selectedModel, {
         purpose: 'turn',
         scope: this.threadScope(session.threadId)
       })
@@ -18443,7 +18449,7 @@ export class OrchestratorService extends EventEmitter {
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
-        ...((request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && !turnInput.continuation) || opts?.bot?.spoken ? { spoken: true } : {}),
+        ...(spokenTurn ? { spoken: true } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),

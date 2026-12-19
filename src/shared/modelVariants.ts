@@ -57,6 +57,19 @@ export function lowestReasoningLevel(efforts: readonly string[] | undefined): st
   if (!efforts?.length) return undefined
   return REASONING_LEVELS.find((level) => efforts.includes(level)) ?? efforts.find((level) => level !== 'off')
 }
+
+/**
+ * The level a spoken turn runs at instead of `current` (the level it would run at: the saved one, else the model's
+ * default), so a spoken reply starts sooner: the lowest level the model offers. Undefined when the turn keeps
+ * `current`: it is already that low, thinking is off, or the model lists no levels. Never a level above `current`.
+ */
+export function spokenReasoningLevel(levels: readonly string[], current: string | undefined): string | undefined {
+  const lowest = lowestReasoningLevel(levels)
+  if (!lowest || current === 'off' || current === lowest) return undefined
+  const rank = (level: string): number => (REASONING_LEVELS as readonly string[]).indexOf(level)
+  if (current !== undefined && rank(current) !== -1 && rank(lowest) !== -1 && rank(current) < rank(lowest)) return undefined
+  return lowest
+}
 const SPEED_SUFFIXES = new Set(['fast', 'slow'])
 
 /** Legacy Antigravity advertises Gemini levels as distinct IDs, which must reach ACP intact. */

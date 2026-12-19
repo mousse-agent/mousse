@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat replies start sooner: spoken messages think at the lowest level, and a bot's chat keeps its warm Claude process.
 - Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
 - The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
 - A long message sent into a running reply no longer leaves the chat on blank space when it folds.

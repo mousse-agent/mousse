@@ -11,7 +11,9 @@ import { systemClock } from '../../src/mms/net/clock'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { spokenReasoningLevel } from '../../src/shared/modelVariants'
+import type { LlmModelOption } from '../../src/shared/settings'
 import { newId, type NodeId } from '../../src/shared/net/ids'
 import type { Thread } from '../../src/shared/types'
 
@@ -87,9 +89,11 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
     rmSync(home, { recursive: true, force: true })
   })
 
-  const setup = async (script: (turn: ScriptedTurn, index: number) => Promise<string> | string) => {
+  const setup = async (script: (turn: ScriptedTurn, index: number) => Promise<string> | string, models?: LlmModelOption[]) => {
     const adapter = new ScriptedAdapter(script)
-    const harness = testHarness({ adapters: [adapter], profileHome: home })
+    const harness = models
+      ? testHarness({ drivers: [adapterDriver(adapter, { runtime: { models: () => models } })], profileHome: home })
+      : testHarness({ adapters: [adapter], profileHome: home })
     mms.harness = harness
     mms.orchestrator.setHarness(harness)
     await mms.start()
@@ -160,5 +164,46 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
 
     const userMessages = mms.threads.loadThreadData(thread.id).messages.filter((m) => m.role === 'user').map((m) => m.content)
     expect(userMessages).toEqual(['Check logs', 'Keep it brief', 'Check again', 'Show the trace'])
+  })
+
+  it('runs a spoken message at the lowest level and a typed one at the chosen level, with no marker between them', async () => {
+    const { adapter, thread } = await setup(() => 'Reply.', [{ id: 'scripted-model', label: 'Scripted', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }])
+    mms.orchestrator.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'scripted-model', effort: 'high' })
+    const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+    const send = (content: string, spoken?: true) => api.methods().find((entry) => entry.method === 'orchestrator.send')!.handle(
+      { threadId: thread.id, content, ...(spoken ? { spoken } : {}) },
+      { id: newId('rpc'), caller: { node: 'phone-1' as NodeId, user: 'owner' }, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 } as unknown as RpcContext
+    )
+
+    await send('Typed first')
+    await send('Spoken next', true)
+    await send('Typed again')
+
+    // What reached the agent: the spoken turn alone ran lower.
+    expect(adapter.turns.map((turn) => turn.input.model)).toEqual(['scripted-model:high', 'scripted-model:low', 'scripted-model:high'])
+    // The chosen level is kept: on the thread, and on every message, so no reasoning marker splits the conversation.
+    const messages = mms.threads.loadThreadData(thread.id).messages
+    expect(messages.filter((m) => m.kind === 'context_handoff')).toEqual([])
+    expect(messages.filter((m) => m.role === 'user').map((m) => m.modelSelection?.effort)).toEqual(['high', 'high', 'high'])
+    expect(mms.threads.getThread(thread.id)?.modelOverride?.effort).toBe('high')
+  })
+})
+
+// The level a spoken turn runs at, from the model's levels and the one it would run at otherwise.
+describe('spokenReasoningLevel', () => {
+  const CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode']
+  it.each([
+    ['lowers a chosen level to the lowest offered', CLAUDE, 'high', 'low'],
+    ['lowers the model default (no level chosen)', CLAUDE, undefined, 'low'],
+    ['lowers Ultracode too', CLAUDE, 'ultracode', 'low'],
+    ['keeps a level that is already the lowest', CLAUDE, 'low', undefined],
+    ['keeps thinking off', CLAUDE, 'off', undefined],
+    ['never raises a level below the lowest listed', ['medium', 'high'], 'low', undefined],
+    ['uses minimal where the model offers it', ['minimal', 'low', 'medium', 'high'], 'medium', 'minimal'],
+    ['uses none where the model offers it (Codex)', ['none', 'low', 'medium', 'high', 'xhigh'], 'xhigh', 'none'],
+    ['keeps the level of a model listed without levels', [], 'high', undefined],
+    ['takes the first of levels Mousse does not know', ['fast', 'deep'], 'deep', 'fast']
+  ] as const)('%s', (_name, levels, current, expected) => {
+    expect(spokenReasoningLevel(levels, current)).toBe(expected)
   })
 })
