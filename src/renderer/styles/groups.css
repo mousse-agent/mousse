@@ -364,3 +364,67 @@
 .group-pending-invites .settings-group { padding-top: 8px; }
 .group-pending-invites .settings-item-control { display: inline-flex; align-items: center; gap: 6px; }
 .group-pending-invites > p { margin-top: 6px; }
+
+/* Your bots here: text keeps the full row width beside the avatar, and actions wrap cleanly below. */
+.group-bots .settings-group-head {
+  flex-wrap: wrap;
+  row-gap: var(--space-8, 8px);
+}
+.group-details .group-bot-row {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: var(--space-8, 8px);
+}
+.group-details .group-bot-row .settings-item-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.group-details .group-bot-row .settings-item-title,
+.group-details .group-bot-row .settings-item-desc {
+  overflow-wrap: break-word;
+}
+.group-details .group-bot-row .settings-item-body {
+  padding-left: 40px;
+}
+.group-bot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8, 8px);
+}
+.group-bot-empty,
+.group-bot-notice,
+.group-bot-alert {
+  margin: 0;
+  padding: var(--space-12, 12px) 0;
+  font-size: var(--settings-fs-small, 12.5px);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.group-bot-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8, 8px);
+  border-top: 1px solid var(--ui-line);
+}
+.group-bot-alert {
+  color: var(--danger);
+  border-top: 1px solid var(--ui-line);
+}
+.group-bots .settings-group-rows > :first-child {
+  border-top: 0;
+}
+.group-bot-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8, 8px);
+}
+.group-bot-dialog-field .ui-select {
+  width: 100%;
+}
+.group-bot-dialog-note {
+  margin: 0;
+  font-size: var(--settings-fs-small, 12.5px);
+  color: var(--text-secondary);
+}
