@@ -9,7 +9,9 @@ import { useSubagentCardModels } from '../../hooks/useSubagentCards'
 import { AgentChat } from './agent-elements/agent-chat'
 import { watchComposerStackHeight } from './agent-elements/composer-stack-height'
 import { WorkspaceRecoveryBanner } from './WorkspaceRecoveryBanner'
-import { SubagentCardsContext, SubagentInheritedProviderContext } from './agent-elements/tools/subagent-cards-context'
+import { ForkedReviewsContext, SubagentCardsContext, SubagentInheritedProviderContext } from './agent-elements/tools/subagent-cards-context'
+import { useSubagents } from '../../hooks/useSubagents'
+import { directReviewsOf } from '../adapters/directReviews'
 import { useThreadProviderId } from '../../components/SubagentAvatar'
 import type { CustomToolRendererProps } from './agent-elements/types'
 import {
@@ -186,6 +188,9 @@ export function MousseAgentChatShell({
     []
   )
   const subagentCards = useSubagentCardModels(threadId, messages)
+  // Reviews a person started have no call in the transcript: the list draws them where their fork ends.
+  const subagents = useSubagents(threadId)
+  const directReviews = useMemo(() => directReviewsOf(subagents), [subagents])
   const threadProvider = useThreadProviderId(threadId)
   const queued = useMemo(() => (queue ? <QueuedMessages queue={queue} /> : null), [queue])
   // The queued message taken for the turn now starting shows as that turn's prompt, above its Working row.
@@ -237,6 +242,7 @@ export function MousseAgentChatShell({
       <PermissionRequestContext.Provider value={permissionRequests ?? NO_PERMISSION_REQUESTS}>
       <SubagentCardsContext.Provider value={subagentCards}>
       <SubagentInheritedProviderContext.Provider value={threadProvider}>
+      <ForkedReviewsContext.Provider value={directReviews}>
       <TurnActionsContext.Provider value={turnActions ?? null}>
       <TurnProgressProvider threadId={threadId} startingSince={startingSince}>
       <SteerWaitProvider threadId={threadId}>
@@ -263,6 +269,7 @@ export function MousseAgentChatShell({
       </SteerWaitProvider>
       </TurnProgressProvider>
       </TurnActionsContext.Provider>
+      </ForkedReviewsContext.Provider>
       </SubagentInheritedProviderContext.Provider>
       </SubagentCardsContext.Provider>
       </PermissionRequestContext.Provider>

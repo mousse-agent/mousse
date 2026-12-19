@@ -1,5 +1,5 @@
 import { usePastedBotSecret } from './usePastedBotSecret'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { ArrowDown, Brain, ChevronRight, CircleAlert, Clock, Image as ImageIcon, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
 import { findSentChips } from '../../../shared/inlineAttachments'
 import { isImageFile } from '../../../shared/replyImages'
@@ -71,6 +71,7 @@ import { BotMemoryDialog } from './BotMemoryDialog'
 import { BotBrowserPreview } from './BotBrowser'
 import { useBotBrowser } from '../../stores/botBrowserStore'
 import { ChatComposer, type AttachedFile, type VoiceMessage } from '../ChatComposer'
+import type { VoiceChatSource } from '../../voice/useVoiceChat'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import type { ChatReference } from '../../../shared/chatReferences'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
@@ -1250,6 +1251,101 @@ function voiceFaceState(state: VoiceSessionState | null): BotFaceState | null {
 /** Why a bot chat's `#` row can't be picked: the short line of `botThreadRefusal`. */
 const botTagRefusal = (threadId: string): string | null => botThreadRefusal(threadId)?.row ?? null
 
+interface BotChatComposerProps {
+  bot: BotSummary
+  canSetup: boolean
+  working: boolean
+  files: AttachedFile[]
+  references: ChatReference[]
+  mentionBots: TaggableBot[]
+  field: () => HTMLTextAreaElement | null
+  lastPrompt: () => string | undefined
+  voiceChat: VoiceChatSource
+  onVoiceChatStateChange: (state: VoiceSessionState | null) => void
+  /** Chat access for a bot of another computer, beside emoji. */
+  grant: ReactNode
+  /** The notices above the composer, drawn by the chat: the same elements on every keystroke, so they are not drawn again. */
+  notices: ReactNode
+}
+
+/**
+ * The bot chat's composer and everything that reads what is typed (the draft, a pasted key's offer, `/model`'s models,
+ * an `@` tag's bots). A keystroke draws only this, never the messages above it or the transcript's scroll.
+ */
+function BotChatComposer({ bot, canSetup, working, files, references, mentionBots, field, lastPrompt, voiceChat, onVoiceChatStateChange, grant, notices }: BotChatComposerProps) {
+  const storedDraft = useBotsStore((s) => s.drafts[bot.id] ?? '')
+  const pasted = usePastedBotSecret(bot, storedDraft)
+  const draft = pasted.draft
+  const store = useBotsStore.getState
+  const remote = Boolean(bot.lives)
+  // `/` commands: the list follows what is typed; after `/model` it offers the bot's slots and models, read once.
+  const modelInfo = useBotsStore((s) => s.modelInfo[bot.id])
+  const wantsModels = /^\/model\s/i.test(draft)
+  useEffect(() => { if (wantsModels && !modelInfo && canSetup) void store().loadModelInfo(bot.id) }, [wantsModels, modelInfo, bot.id, store, canSetup])
+  // A bot of another computer at Use there, or that computer offline: the commands that set it up show greyed, saying why.
+  const setupBlocked = botSetupBlock(bot)
+  const commandSuggestions = useCallback((input: string) => botCommandSuggestions(input, {
+    ...(modelInfo?.custom ? { custom: modelInfo.custom } : {}),
+    slotModels: slotModels(modelInfo),
+    ...(modelInfo?.providers ? { providers: modelInfo.providers } : {}),
+    ...(modelInfo?.imageProviders ? { imageProviders: modelInfo.imageProviders } : {}),
+    ...(setupBlocked ? { setupBlocked } : {})
+  }), [modelInfo, setupBlocked])
+  // The bots `@` can tag are read again as a tag starts.
+  const tagging = /(^|\s)@\S*$/.test(draft)
+  useEffect(() => { if (tagging) void store().loadReach(bot.id) }, [bot.id, tagging, store])
+  return <>
+    {/* A pasted key: kept as a secret (for a bot of another computer, in that computer's store) or sent as text. */}
+    {pasted.offer}
+    <ComposerNoticeProvider>
+      {notices}
+      {/* A bot picks its own model: no model picker, context ring, permission mode or skills. Its `/` commands are
+          the owner's, run by Mousse and never sent (runBotCommand.ts). */}
+      <ChatComposer
+        key={bot.id}
+        input={draft}
+        onInputChange={pasted.change}
+        keyHint={pasted.keyHint}
+        attachedFiles={files}
+        onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
+        mentionBots={mentionBots}
+        chipTypedBots
+        commandSuggestions={commandSuggestions}
+        // A bot of another computer takes words, files and the `/` commands (run there): no dropped references (a
+        // dropped thread goes in as its link instead), and a pasted key is offered to keep in its computer's secret
+        // store, as `/secform` does. Every bot takes thread links and `#` tags, whose links name each thread's computer,
+        // and none is given a private thread.
+        {...(!remote ? {
+          references,
+          onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
+          onRemoveReference: (id: string) => store().removeReference(bot.id, id)
+        } : { dropThreadsAsLinks: true })}
+        onReferenceError={(message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id })}
+        pastedThreadRefusal={botThreadReferenceRefusal}
+        threadTagRefusal={botTagRefusal}
+        // A bot of another computer takes what its computer checks: fewer bytes than this computer's own bots.
+        messageLimit={remote ? MAX_REMOTE_BOT_CHAT_BYTES : MAX_BOT_CHAT_TEXT}
+        voiceMessages={NO_VOICE}
+        onVoiceMessagesChange={ignore}
+        enabledSkills={NO_SKILLS}
+        disableSkillsPicker
+        slashCommands={false}
+        placeholder={`Message ${bot.name}`}
+        stoppable={working}
+        extraActions={<>
+          {grant}
+          <BotEmojiButton field={field} value={draft} onChange={pasted.change} />
+        </>}
+        onSend={() => { if (pasted.beforeSend()) void submitBotChat(bot.id) }}
+        onStop={() => void store().stop(bot.id, bot.chat?.activationId)}
+        lastPrompt={lastPrompt}
+        voiceChat={voiceChat}
+        onVoiceChatStateChange={onVoiceChatStateChange}
+      />
+    </ComposerNoticeProvider>
+  </>
+}
+
 export function BotChatView({ bot }: { bot: BotSummary }) {
   const chat = useBotsStore((s) => s.chats[bot.id])
   const load = useBotsStore((s) => s.chatLoad[bot.id])
@@ -1257,9 +1353,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const unsent = useBotsStore((s) => s.unsent)
   const retrySend = useCallback((bubbleId: string) => void useBotsStore.getState().retryUnsent(bot.id, bubbleId), [bot.id])
   const happy = useBotsStore((s) => s.happy[bot.id])
-  const storedDraft = useBotsStore((s) => s.drafts[bot.id] ?? '')
-  const pasted = usePastedBotSecret(bot, storedDraft)
-  const draft = pasted.draft
   const references = useBotsStore((s) => s.references[bot.id]) ?? NO_REFERENCES
   const attachments = useBotsStore((s) => s.attachments[bot.id])
   const replying = useBotsStore((s) => s.replyingTo[bot.id])
@@ -1558,7 +1651,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')?.focus())
   }, [bot.id, store])
   // Up in an empty composer brings back the owner's last message, as in a thread.
-  const lastPrompt = () => [...pending, ...messages].reverse().find((message) => message.author === 'owner' && message.text)?.text
+  const lastPrompt = useCallback(() => [...pending, ...messages].reverse().find((message) => message.author === 'owner' && message.text)?.text, [pending, messages])
   // The preview steps through every picture of this chat that has loaded, read only when one opens.
   const chatImages = () => botChatImages([...messages, ...pending], botFileImageUrl, remote, (path, messageId, pictures) => {
     const ref = remoteBotPictureRef(bot.id, path, messageId)
@@ -1619,19 +1712,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // The face and the name open Agent settings in the side panel, and close it there.
   const toggleAbout = () => (side.open && side.view === 'settings' ? side.close() : side.show('settings'))
   const pictureActions = useCallback((image: LightboxImage) => <BotPictureActions image={image} />, [])
-  // `/` commands: the list follows what is typed; after `/model` it offers the bot's slots and models, read once.
-  const modelInfo = useBotsStore((s) => s.modelInfo[bot.id])
-  const wantsModels = /^\/model\s/i.test(draft)
-  useEffect(() => { if (wantsModels && !modelInfo && canSetup) void store().loadModelInfo(bot.id) }, [wantsModels, modelInfo, bot.id, store, canSetup])
-  // A bot of another computer at Use there, or that computer offline: the commands that set it up show greyed, saying why.
-  const setupBlocked = botSetupBlock(bot)
-  const commandSuggestions = useCallback((input: string) => botCommandSuggestions(input, {
-    ...(modelInfo?.custom ? { custom: modelInfo.custom } : {}),
-    slotModels: slotModels(modelInfo),
-    ...(modelInfo?.providers ? { providers: modelInfo.providers } : {}),
-    ...(modelInfo?.imageProviders ? { imageProviders: modelInfo.imageProviders } : {}),
-    ...(setupBlocked ? { setupBlocked } : {})
-  }), [modelInfo, setupBlocked])
   // `@` tags the owner's other bots on this computer, the ones this bot can message (`bot_list`): the message carries
   // each tag, so the bot reads exactly which one the owner means.
   const ownBots = useBotsStore((s) => s.bots)
@@ -1654,14 +1734,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       if (timer) clearInterval(timer)
     }
   }, [bot.id, reachMessages, reachWaits, store])
-  // Read again as `@` starts a tag, and when the window comes back (a switch changed elsewhere, a reconnect).
-  const tagging = /(^|\s)@\S*$/.test(draft)
+  // Read again when the window comes back (a switch changed elsewhere, a reconnect); the composer reads it as `@` starts a tag.
   useEffect(() => {
-    if (tagging) void store().loadReach(bot.id)
     const onFocus = () => void store().loadReach(bot.id)
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [bot.id, tagging, store])
+  }, [bot.id, store])
   const mentionBots = useMemo<TaggableBot[]>(() => [
     ...ownBots
       .filter((other) => other.id !== bot.id && !other.lives?.offline && (!botNode || other.lives?.node === botNode))
@@ -1812,63 +1890,32 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         )}
         {/* Computer use one of the bot's turns asked to set up: whatever is chosen applies from its next turn. */}
         {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} />}
-        {/* A pasted key: kept as a secret (for a bot of another computer, in that computer's store) or sent as text. */}
-        {!unreachable && pasted.offer}
-        {!unreachable && <ComposerNoticeProvider>
-          <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
-          {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
-          <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
-          {remote && <BotChatGrantNotice botName={bot.name} state={chatGrant} onEnd={endGrant} />}
-          <ComposerNoticeSlot />
-          <BotBackgroundWork key={`background:${bot.id}`} bot={bot} />
-          {replying && <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying, byId.get(replying.id))}`}>
-            <QuoteLine quote={replying} botName={bot.name} source={byId.get(replying.id)} />
-            <button type="button" aria-label="Don't reply to this message" title="Cancel reply" onClick={() => store().setReplyingTo(bot.id, null)}><X size={14} aria-hidden /></button>
-          </div>}
-          {/* A bot picks its own model: no model picker, context ring, permission mode or skills. Its `/` commands are
-              the owner's, run by Mousse and never sent (runBotCommand.ts). */}
-          <ChatComposer
-            key={bot.id}
-            input={draft}
-            onInputChange={pasted.change}
-            keyHint={pasted.keyHint}
-            attachedFiles={files}
-            onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
-            mentionBots={mentionBots}
-            chipTypedBots
-            commandSuggestions={commandSuggestions}
-            // A bot of another computer takes words, files and the `/` commands (run there): no dropped references (a
-            // dropped thread goes in as its link instead), and a pasted key is offered to keep in its computer's secret
-            // store, as `/secform` does. Every bot takes thread links and `#` tags, whose links name each thread's computer,
-            // and none is given a private thread.
-            {...(!remote ? {
-              references,
-              onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
-              onRemoveReference: (id: string) => store().removeReference(bot.id, id)
-            } : { dropThreadsAsLinks: true })}
-            onReferenceError={(message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id })}
-            pastedThreadRefusal={botThreadReferenceRefusal}
-            threadTagRefusal={botTagRefusal}
-            // A bot of another computer takes what its computer checks: fewer bytes than this computer's own bots.
-            messageLimit={remote ? MAX_REMOTE_BOT_CHAT_BYTES : MAX_BOT_CHAT_TEXT}
-            voiceMessages={NO_VOICE}
-            onVoiceMessagesChange={ignore}
-            enabledSkills={NO_SKILLS}
-            disableSkillsPicker
-            slashCommands={false}
-            placeholder={`Message ${bot.name}`}
-            stoppable={working}
-            extraActions={<>
-              {remote && <BotChatGrantButton botId={bot.id} botName={bot.name} grant={chatGrant.grant} onGrant={setGrant} field={composerField} />}
-              <BotEmojiButton field={composerField} value={draft} onChange={pasted.change} />
-            </>}
-            onSend={() => { if (pasted.beforeSend()) void submitBotChat(bot.id) }}
-            onStop={() => void store().stop(bot.id, bot.chat?.activationId)}
-            lastPrompt={lastPrompt}
-            voiceChat={voiceChat}
-            onVoiceChatStateChange={setVoiceState}
-          />
-        </ComposerNoticeProvider>}
+        {/* What is typed lives in the composer alone, so a keystroke draws only the composer, never the chat above it. */}
+        {!unreachable && <BotChatComposer
+          bot={bot}
+          canSetup={canSetup}
+          working={working}
+          files={files}
+          references={references}
+          mentionBots={mentionBots}
+          field={composerField}
+          lastPrompt={lastPrompt}
+          voiceChat={voiceChat}
+          onVoiceChatStateChange={setVoiceState}
+          grant={remote ? <BotChatGrantButton botId={bot.id} botName={bot.name} grant={chatGrant.grant} onGrant={setGrant} field={composerField} /> : null}
+          notices={<>
+            <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
+            {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
+            <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
+            {remote && <BotChatGrantNotice botName={bot.name} state={chatGrant} onEnd={endGrant} />}
+            <ComposerNoticeSlot />
+            <BotBackgroundWork key={`background:${bot.id}`} bot={bot} />
+            {replying && <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying, byId.get(replying.id))}`}>
+              <QuoteLine quote={replying} botName={bot.name} source={byId.get(replying.id)} />
+              <button type="button" aria-label="Don't reply to this message" title="Cancel reply" onClick={() => store().setReplyingTo(bot.id, null)}><X size={14} aria-hidden /></button>
+            </div>}
+          </>}
+        />}
       </div>
     </section>
     {appletOpen && <BotAppletPane botId={bot.id} applet={appletOpen} onClose={() => setAppletOpen(null)} {...(appletsRemote ? { remote: appletsRemote } : {})} />}

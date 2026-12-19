@@ -81,6 +81,7 @@ import { countRender } from '../chat/components/agent-elements/render-counts'
 import { SubagentParentBar } from './SubagentParentBar'
 import { findSubagentEntry, isSubagentStartingOptimistically } from './subagentStatus'
 import { useSubagents } from '../hooks/useSubagents'
+import { ComposerTakeaways } from './ComposerTakeaways'
 import { useBackgroundWork } from '../hooks/useBackgroundWork'
 import { BackgroundWorkRow } from './BackgroundWorkRow'
 import { hasStoppableWork } from '../../shared/backgroundWork'
@@ -97,6 +98,8 @@ import { usePendingQuestions } from '../hooks/usePendingQuestions'
 import { isWaitingPermissionRequest } from '../chat/components/agent-elements/tools/permission-request'
 import { showQuote, usePendingRequestFocus } from '../stores/chatNavigationStore'
 import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
+import { composerReviewTargetFor, hasFinishedReply, pickComposerReviewTarget, reviewEligible, sendComposerReview, setComposerReviewTarget, updateComposerReviewTarget, useComposerReviewTarget, type ComposerReviewTarget } from '../lib/composerReview'
+import { useReviewModels } from '../lib/modelReviewTargets'
 import { ApprovalNotice, SEND_AFTER_ANSWER_LABEL } from './ApprovalNotice'
 import {
   findQuickActionCardForApproval,
@@ -172,6 +175,15 @@ import type { SecformField } from '../../shared/secform'
 
 /** The chat's custom tool rows: drafts and run reports, and a secret request's row (#595). */
 const THREAD_TOOL_RENDERERS = { ...CHAT_TOOL_RENDERERS, secret_request: SecretRequestRow }
+
+/** The review target without the reply or text it was anchored at: it then reads up to the latest finished turn. */
+function withoutAnchor({ anchor: _anchor, excerpt: _excerpt, refusal: _refusal, ...rest }: ComposerReviewTarget): ComposerReviewTarget {
+  return rest
+}
+
+function withoutRefusal({ refusal: _refusal, ...rest }: ComposerReviewTarget): ComposerReviewTarget {
+  return rest
+}
 
 /** A steer whose request got no answer: it may have reached the reply, so it is not sent again. */
 export const STEER_UNCONFIRMED = 'The steer was not confirmed. Checking whether it reached the reply…'
@@ -461,6 +473,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // the composer: `replyFocusKey` counts the presses.
   const composerReply = useComposerReply(activeThreadId)
   const [replyFocusKey, setReplyFocusKey] = useState(0)
+  // A direct review the next message starts (issue #3456): kept per thread, set from the composer or Review with….
+  const composerReviewTarget = useComposerReviewTarget(activeThreadId)
+  const reviewModels = useReviewModels()
   // The composer keeps the draft as it is typed and gives it to the store once typing rests (`draftKey`). Anything here
   // that reads or replaces the stored draft takes what was typed so far first.
   const composerDraftFlushRef = useRef<(() => void) | null>(null)
@@ -746,7 +761,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
   useEffect(() => { setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<QueuedMessage[]>([])
-  const [lastSteer, setLastSteer] = useState<{ text: string; at: number } | null>(null)
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
   const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void }>())
@@ -919,28 +933,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     return undefined
   }, [messages])
-
-  // Visible steer feedback: the daemon emits turn-steered when prompt text is
-  // injected mid-turn. Show the steered text as a notice above the composer so
-  // the steer is visible in the transcript even before the next drain.
-  useEffect(() => {
-    const unsub = window.mousse.orchestrator.onTurnSteered?.((payload) => {
-      if (payload.threadId && payload.threadId !== activeThreadId) return
-      if (!payload.text?.trim()) return
-      setLastSteer({ text: payload.text.trim(), at: Date.now() })
-    })
-    return () => unsub?.()
-  }, [activeThreadId])
-  useEffect(() => {
-    setLastSteer(null)
-  }, [activeThreadId])
-  // The "Steered" notice hides once the steered message lands in the transcript, or when the turn ends.
-  useEffect(() => {
-    if (!lastSteer) return
-    if (!turnActive || messages.some((m) => m.role === 'user' && m.content.trim() === lastSteer.text)) {
-      setLastSteer(null)
-    }
-  }, [messages, lastSteer, turnActive])
 
   // Quick-action approvals render inline on the PlanTool-style card instead
   // of the generic question modal. Bridge the pending question (requestId)
@@ -1660,6 +1652,19 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // An approval request waits (read at the click; set below once the requests are known).
   const approvalWaitingNow = useRef(false)
   const watchOnly = isWatchOnlyThread(activeThread)
+  // Direct reviews fork this thread after a finished turn: only a local agent thread of this window's own pane, not a
+  // new chat, an incognito chat, a bot's thread or one only watched (`reviewEligible`).
+  // A reply that is not the running turn's (any reply, with none running): `hasFinishedReply`.
+  const hasFinishedTurn = useMemo(() => hasFinishedReply(messages, { busy: turnBusy, turnId: turnRunId }), [messages, turnBusy, turnRunId])
+  const reviewOn = !sidePanel && reviewEligible({
+    threadId: activeThreadId,
+    newChat,
+    remote: Boolean(remoteNode),
+    watchOnly,
+    incognito: Boolean(activeThread?.incognito),
+    botOwned: Boolean(activeThread?.botOwned),
+    hasFinishedTurn
+  })
   const turnActions = useMemo<TurnActions | null>(() => {
     if (!activeThreadId) return null
     const actions = createTurnActions({
@@ -1739,6 +1744,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           setReplyFocusKey((count) => count + 1)
         }
       }),
+      // Review with… on a finished reply: that model and account become the composer's review target, anchored at the
+      // reply, and the composer takes focus for what to ask.
+      ...(reviewOn ? {
+        reviewWith: ({ messageId, text }, pick) => {
+          pickComposerReviewTarget(activeThreadId, pick, { anchor: { messageId, text: replyOpening(text) || 'This reply' } })
+          setReplyFocusKey((count) => count + 1)
+        }
+      } satisfies Pick<TurnActions, 'reviewWith'> : {}),
       // A reply's quote of an older message of a long thread loads the pages before the loaded ones, one at a time.
       // The thread pane's store keeps no pages of its own.
       ...(pane === useAppStore ? {
@@ -1751,7 +1764,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         }
       } : {})
     }
-  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback, watchOnly, pane])
+  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback, watchOnly, reviewOn, pane])
 
   // Compact now (the composer's chip, the context popover): it starts at once and runs while the person types.
   // Until the daemon's compaction row arrives, and while the request is out, the chip reads Compacting….
@@ -1824,6 +1837,41 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
    * questions or a composer command was taken; anything else was refused or stopped and said so. `onThread` names the
    * thread a new chat's send made, just before the chat moves to it.
    */
+  // Send with a review target: the draft's words go to a read-only forked subagent on exactly the chosen model and
+  // account (`window.mousse.subagents.fork`), and no turn of this thread starts. A refusal stays on the target with what
+  // can be done; nothing else is tried. The draft and target clear only once the review started.
+  const reviewSendingRef = useRef(false)
+  const handleReviewSend = async () => {
+    const threadId = activeThreadId
+    const target = composerReviewTargetFor(threadId)
+    if (!threadId || !target || reviewSendingRef.current) return
+    const refuse = (message: string) =>
+      updateComposerReviewTarget(threadId, (current) => ({ ...current, refusal: { code: 'not_sent', message, remedy: null } }))
+    if (attachedFiles.length || voiceMessages.length || browserElements.length || references.length) {
+      refuse('A review takes text only. Remove the attachments, or remove the review to send them here.')
+      return
+    }
+    const draft = storedDraft(threadId)
+    const prompt = buildComposerMessageContent(draft, [], [])
+    reviewSendingRef.current = true
+    try {
+      const outcome = await sendComposerReview({ threadId, prompt, target, fork: (request) => window.mousse.subagents.fork(request) })
+      // A target picked or removed meanwhile is the person's newer choice: left as it is.
+      if (composerReviewTargetFor(threadId) !== target) return
+      if (!outcome.started) {
+        setComposerReviewTarget(threadId, outcome.target)
+        return
+      }
+      setComposerReviewTarget(threadId, null)
+      flushComposerDraft()
+      if (pane.getState().composerDrafts[threadId] === draft) clearComposerDraft(threadId)
+    } finally {
+      reviewSendingRef.current = false
+    }
+  }
+  const handleReviewSendRef = useRef(handleReviewSend)
+  handleReviewSendRef.current = handleReviewSend
+
   const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }): Promise<boolean | undefined> => {
     if (!pane.getState().workspaceReady) return
     // A first message for another computer runs in a mode its rules decide. Send is held until they are read; a message
@@ -2799,7 +2847,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <GoalNotice threadId={newChat ? null : activeThreadId} />
         {commandInfo && <CommandInfoNotice message={commandInfo} onDismiss={() => setCommandInfo(null)} />}
         <ServiceLostNotice lost={connectionFailed} onReconnect={retryConnection} onDismiss={() => setConnectionFailed(false)} />
-        <ComposerNoticeSource notice={lastSteer ? { tone: 'info', title: 'Steered', detail: lastSteer.text, onDismiss: () => setLastSteer(null) } : null} />
         <ApprovalNotice
           request={approvalRequest}
           composerHasText={composerHasContent}
@@ -3003,6 +3050,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               banner={<>
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
+                {!newChat && activeThreadId && <ComposerTakeaways threadId={activeThreadId} subagents={threadSubagents} />}
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
@@ -3013,6 +3061,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 text: composerReply.text,
                 onCancel: () => setComposerReply(activeThreadId, null),
                 onShow: () => showQuote({ threadId: activeThreadId, messageId: composerReply.messageId, text: composerReply.text })
+              } : undefined}
+              review={reviewOn && activeThreadId && !composerHeld ? {
+                models: reviewModels,
+                ...(composerReviewTarget ? { target: composerReviewTarget } : {}),
+                onPick: (pick, anchor) => pickComposerReviewTarget(activeThreadId, pick, anchor),
+                onRemove: () => setComposerReviewTarget(activeThreadId, null),
+                onRemoveAnchor: () => updateComposerReviewTarget(activeThreadId, withoutAnchor),
+                onRunWithoutReadOnly: () => {
+                  updateComposerReviewTarget(activeThreadId, (current) => ({ ...withoutRefusal(current), readOnly: false }))
+                  void handleReviewSendRef.current()
+                },
+                onSubmit: () => void handleReviewSendRef.current()
               } : undefined}
             />
         {newThreadSettings && (

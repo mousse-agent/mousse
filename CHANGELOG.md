@@ -6,12 +6,21 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
+- A long message sent into a running reply no longer leaves the chat on blank space when it folds.
+- Typing in a bot chat no longer lags in long chats.
+- Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.
+- Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.
+- A review shows right in the chat with its answer, and you can send its takeaways to your next message.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
+- A message you send while the agent works no longer also shows a "Steered" banner above the composer; it shows in the reply.
 - Switching back to a thread now opens it where you left off reading, instead of at the bottom.
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.
 - A file a reply on another computer handed you now opens in the Files side panel instead of a popup.
 - A bot's picture saved again under the same name now shows the new version instead of the old one.
+- Opening a thread from a link now keeps the sidebar on the list you picked and scrolls to that thread.
+- Subagents keep the icon and model they ran on after you switch the parent thread's model.
 - The Threads tab's project filter now takes several projects, and "All projects" unticks or ticks them all.
 - The sidebar keeps the list you picked (Projects or Threads) after a project path, a bot's "See all" or a thread link shows another one.
 - Links in a bot chat open in that bot's browser, and Ctrl/Cmd+click opens them in your own browser.
@@ -31,6 +40,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can finish creating a Group on Mousse servers after updating the desktop app.
 - Create a Group from the Groups list with no setup first: it turns on networking for you, never the old Bridge.
 - Antigravity turns no longer stop after 15 minutes while a long command runs, and a command that never ends is named in the error.
+- Uploads from another device report progress sooner and save it in larger batches.
 - Provider launch settings and sign-out state are saved with each provider entry.
 - Antigravity uses agy, and Grok Build is the Grok agent in Providers.
 - Requests to another computer now ask for an update when that computer cannot do what you asked.

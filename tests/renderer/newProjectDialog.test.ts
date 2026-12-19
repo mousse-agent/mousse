@@ -89,8 +89,12 @@ afterEach(() => {
 const show = async () => {
   await act(async () => root.render(createElement('div', null, createElement(TitleBar), createElement(NewProjectDialog), createElement(ToastHost))))
 }
+// New project… in the pencil's menu, opened from the keyboard.
 const openDialog = async () => {
-  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Add project"]')!.click())
+  const pencil = host.querySelector<HTMLButtonElement>('button[aria-label="New thread"]')!
+  await act(async () => { pencil.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')].find((entry) => entry.textContent?.startsWith('New project…'))!
+  await act(async () => item.click())
 }
 const dialog = () => host.querySelector<HTMLElement>('[role="dialog"][aria-label="New project"]')
 const input = () => dialog()!.querySelector<HTMLInputElement>('input')!
