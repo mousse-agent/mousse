@@ -159,6 +159,7 @@ it("says it can't confirm a lost registration yet, and checks again under the sa
   s.failRegister('uncertain')
   await click('Add')
   await flush()
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   expect(host.querySelector('[role="status"]')?.textContent).toContain("Can't confirm yet")
   const opId = (s.request.mock.calls.find(([m]) => m === 'groups.bots.register')![1] as { opId: string }).opId
   await click('Check again')

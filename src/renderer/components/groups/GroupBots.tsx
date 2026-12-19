@@ -189,6 +189,9 @@ export function GroupBots({
         })
       } catch (error) {
         if (UNCERTAIN.has(codeOf(error) ?? '')) {
+          setForm(null)
+          setMemberQuery('')
+          setDialogError(null)
           setAlert('Can’t confirm yet that this bot finished setup. Check again in a moment.')
           return
         }
@@ -215,7 +218,13 @@ export function GroupBots({
 
   // A refusal is final: the write is forgotten. Anything that may have committed stays frozen.
   function settle(action: 'add' | 'remove', error: unknown, name: string) {
-    if (UNCERTAIN.has(codeOf(error) ?? '')) return
+    if (UNCERTAIN.has(codeOf(error) ?? '')) {
+      // Close the dialog so the "Can't confirm yet" status and Check again button are visible right away.
+      setForm(null)
+      setMemberQuery('')
+      setDialogError(null)
+      return
+    }
     freeze(null)
     const message = botError(action, error, name)
     if (action === 'add' && form) setDialogError(message)
