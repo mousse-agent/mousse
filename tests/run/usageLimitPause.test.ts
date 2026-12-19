@@ -15,6 +15,8 @@ import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import { CONTINUE_TEXT } from '../../src/mms/run/pauseText'
 import { BRIDGE_THREAD_EVENT_TYPES } from '../../src/shared/net/envelope'
 import { Reconciler } from '../../src/mms/run/Reconciler'
+import { currentRun } from '../../src/mms/run/delegation/hold'
+import { runStandingOf } from '../../src/mms/run/delegation/subagentView'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import type { EffectRecord, RunRecord } from '../../src/mms/run/types'
 import { AppError } from '../../src/shared/errors'
@@ -339,6 +341,41 @@ describe('a usage limit pauses the run', () => {
         ['protocol', 'interrupted'], ['gui', 'completed'], ['gui', 'completed'], ['resume_now', 'completed']
       ])
       expect(queueOf(d, thread.id)).toEqual([])
+    })
+
+    it('a subagent resumed with a message held: its current run is the continuation, and its task ends by its result, not as an interruption', async () => {
+      const gate = deferred()
+      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }, { gate: gate.promise }])
+      const d = boot(newHome(), [pi])
+      const parent = d.store.createThread('Parent')
+      const child = d.store.createThread('Child', undefined, undefined, { lineage: { parentThreadId: parent.id, rootThreadId: parent.id, relationship: 'subagent' } })
+      d.orch.setThreadModelOverride(child.id, PI)
+      const first = await d.orch.send('Do the subtask', false, { threadId: child.id, clientRequestId: 'first' })
+      const run = d.engine.getRun(first.runId!)!
+      expect(run.status).toBe('paused')
+      if (!d.engine.delegations.getLineage(child.id))
+        d.engine.delegations.createLineage({ threadId: child.id, parentThreadId: parent.id, parentRunId: 'run-p', relationship: 'subagent' })
+      const task = d.engine.delegations.create({ parentRunId: 'run-p', parentThreadId: parent.id, childThreadId: child.id, childRunId: run.runId, prompt: 'Do the subtask', wake: 'settled_only' })
+      const held = await personSends(d, child.id, 'try another way', 'person-1')
+
+      await d.orch.resumePausedRun(run.runId)
+      await waitFor(() => pi.turns.length === 2, 'the continue turn')
+      const continuation = d.engine.getActiveRun(child.id)!
+      expect(continuation).toMatchObject({ source: 'resume_now', status: 'running' })
+      // The held message is the oldest live run, but the continuation is the one working.
+      expect(d.engine.getRun(held.runId!)).toMatchObject({ status: 'queued', ordinal: expect.any(Number) })
+      expect(d.engine.getRun(held.runId!)!.ordinal).toBeLessThan(continuation.ordinal)
+      expect(currentRun(d.engine.store, child.id)?.runId).toBe(continuation.runId)
+      expect(d.orch.listDelegations(parent.id)[0]).toMatchObject({ status: 'running', currentRun: { runId: continuation.runId, status: 'running', resumedBy: 'user' } })
+
+      gate.release()
+      await waitFor(() => d.engine.delegations.get(task.delegationId)!.status !== 'running' && settled(d, child.id), 'the published task')
+      const row = d.orch.listDelegations(parent.id)[0]!
+      // Its first run was handed over, not interrupted by its provider: the result says how the task ended.
+      expect(row).toMatchObject({ childRunStatus: 'interrupted', resultRunStatus: 'completed' })
+      expect(row).not.toHaveProperty('childRunEndReason')
+      expect(row).not.toHaveProperty('currentRun')
+      expect(runStandingOf(d.engine.getRun(run.runId)!)).not.toHaveProperty('endReason')
     })
 
     it('a scheduled run admitted before the pause waits: starting it neither ends the pause nor runs beside it', async () => {
