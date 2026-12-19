@@ -1,4 +1,5 @@
 import { ERROR_INFO_CAPABILITY, parseErrorInfo, type ErrorInfo } from '../../shared/errors'
+import { BROWSER_HOST_CAPABILITY, BROWSER_HOST_CONNECTION_EVENT } from '../../shared/browserHostTransport'
 /**
  * Local framed duplex MMS client + narrow MmsClient interface.
  */
@@ -9,8 +10,6 @@ import { EnvelopeAssembler, requestFrames } from './envelopeChunks'
 import { FrameDecoder, encodeFrame, FrameDecodeError, FrameTooLargeError } from './framing'
 import { parseEnvelope } from './validators'
 import { APPEND_TRACKED_MESSAGES, appendKey, applyAppend, MESSAGE_APPENDED_EVENT, RecentMap, streamedText, type MessageAppend, type StreamedText } from './messageAppend'
-import { BOTS_BROWSER_STREAM_CAPABILITY } from '../../shared/bots/personal/browser'
-import { BROWSER_VIEW_CAPABILITY } from '../../shared/browser/threadView'
 import {
   GIT_OPERATIONS_CAPABILITY,
   MMS_PROTOCOL_CHUNK_CAPABILITY,
@@ -20,7 +19,6 @@ import {
   MMS_PROTOCOL_GIT_OPERATION_TIMEOUT_MS,
   MMS_PROTOCOL_COMPACT_TIMEOUT_MS,
   MMS_PROTOCOL_LOGIN_TIMEOUT_MS,
-  MMS_PROTOCOL_MAX_OUTBOUND_QUEUED_BYTES,
   MMS_PROTOCOL_MAX_PENDING_REQUESTS,
   MMS_PROTOCOL_ORCHESTRATOR_SEND_TIMEOUT_MS,
   MMS_PROTOCOL_VERSION,
@@ -33,10 +31,6 @@ import {
 } from './types'
 import { resolveLocalEndpoint } from './endpoint'
 import { engineLimits } from '../netEngine/limits'
-import {
-  ClientCommandReceiver,
-  type AttachedBrowserCommandHandler
-} from './connectionCommands'
 
 export interface MmsClient {
   connect(): Promise<ProtocolHelloOk>
@@ -73,8 +67,6 @@ export function isProtocolVersionMismatch(error: unknown): boolean {
  */
 export function requestTimeoutFor(method: string): number {
   if (method === 'orchestrator.send' || method === 'bridge.hub.send') return MMS_PROTOCOL_ORCHESTRATOR_SEND_TIMEOUT_MS
-  // Files for a page of another computer's thread go up first (up to 18 MB over a slow link), then the token comes.
-  if (method === 'browser.view.files') return MMS_PROTOCOL_ORCHESTRATOR_SEND_TIMEOUT_MS
   if (method === 'mcp.beginAuth' || method === 'mcp.authenticate') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
   // Fetches the pull request's head from the network and builds a worktree, or clones a repository.
   if (
@@ -103,8 +95,7 @@ export function requestTimeoutFor(method: string): number {
 /** The capability a daemon must have advertised for a connection event type to be believed. */
 function connectionEventCapability(type: ProtocolConnectionEvent['type']): string {
   if (type === 'mcp.auth-url') return 'integrations.lifecycle.v1'
-  if (type === 'bots.browser.frame') return BOTS_BROWSER_STREAM_CAPABILITY
-  if (type === 'browser.view.frame') return BROWSER_VIEW_CAPABILITY
+  if (type === BROWSER_HOST_CONNECTION_EVENT) return BROWSER_HOST_CAPABILITY
   return type === 'git.operation' ? GIT_OPERATIONS_CAPABILITY : 'net.v1'
 }
 
@@ -137,7 +128,6 @@ export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'actions.list',
   'agentDefinitions.list',
   'bridge.editorAsks',
-  'browser.tabRequests',
   'capabilities',
   'chats.snapshot',
   'files.root',
@@ -266,7 +256,6 @@ export class LocalMmsClient implements MmsClient {
   private eventHandlers = new Set<(event: ProtocolEvent, delivery?: { replay: boolean }) => void>()
   private connectionEventHandlers = new Set<(event: ProtocolConnectionEvent) => void>()
   private connectionClosedHandlers = new Set<(error: Error) => void>()
-  private readonly commands = new ClientCommandReceiver()
   private _hello: ProtocolHelloOk | null = null
   private _connected = false
   private _lastReceivedAt = 0
@@ -328,7 +317,6 @@ export class LocalMmsClient implements MmsClient {
     // Reconnect-safe: clear prior socket/listeners/state before a new attempt.
     // A new connection starts its appends from whole messages (`MESSAGE_APPEND_CAPABILITY`).
     this.streamedMessages.clear()
-    this.commands.unbindWriter()
     this.teardownSocket()
     this.closing = false
     this.decoder.reset()
@@ -369,18 +357,10 @@ export class LocalMmsClient implements MmsClient {
         socket.removeListener('data', onData)
         socket.removeListener('error', onError)
         socket.removeListener('close', onClose)
-        // Install session handlers after hello. Command writer must be live
-        // before residual same-chunk frames are processed.
+        // Install session handlers after hello.
         this._connected = true
         this._hello = hello
         this._lastReceivedAt = Date.now()
-        this.commands.bindWriter((envelope) => {
-          try {
-            this.write(envelope, MMS_PROTOCOL_MAX_OUTBOUND_QUEUED_BYTES)
-          } catch (error) {
-            this.onDisconnect(error instanceof Error ? error : new Error(String(error)))
-          }
-        })
         socket.on('data', (chunk) => this.onData(chunk))
         socket.on('error', (err) => this.onDisconnect(err))
         socket.on('close', () => this.onDisconnect(new Error('Connection closed')))
@@ -499,32 +479,11 @@ export class LocalMmsClient implements MmsClient {
   async close(): Promise<void> {
     const wasConnected = this._connected
     this.closing = true
-    this.commands.unbindWriter()
     this.rejectAllPending(new Error('Client closed'))
     this.teardownSocket()
     this._connected = false
     if (wasConnected) this.notifyConnectionClosed(new Error('Client closed'))
     // Keep priorConnection / lastSequence for reconnect identity checks.
-  }
-
-  /**
-   * Electron-main-only reverse-command handler. CLI/base clients must not
-   * install one; absence rejects `server_req` without dispatch.
-   */
-  setAttachedBrowserCommandHandler(handler: AttachedBrowserCommandHandler | null): void {
-    this.commands.setHandler(handler)
-  }
-
-  beginCommandShutdown(): void {
-    this.commands.beginShutdown()
-  }
-
-  getActiveCommandCount(): number {
-    return this.commands.getActiveCount()
-  }
-
-  awaitCommandShutdown(timeoutMs?: number): Promise<void> {
-    return this.commands.shutdown(timeoutMs)
   }
 
   onEvent(handler: (event: ProtocolEvent, delivery?: { replay: boolean }) => void): () => void {
@@ -761,11 +720,6 @@ export class LocalMmsClient implements MmsClient {
     }
     if (!env) {
       if (raw && typeof raw === 'object' && (raw as { kind?: unknown }).kind === 'envelope_chunk') throw new FrameDecodeError('Malformed envelope chunk')
-      this.commands.rejectMalformed(raw)
-      return
-    }
-    if (env.kind === 'server_req') {
-      this.commands.handleServerRequest(env)
       return
     }
     if (env.kind === 'connection_event') {
@@ -777,10 +731,6 @@ export class LocalMmsClient implements MmsClient {
           /* isolate display consumers */
         }
       }
-      return
-    }
-    if (env.kind === 'server_cancel') {
-      this.commands.handleCancel(env)
       return
     }
     if (env.kind === 'res') {
@@ -890,20 +840,6 @@ export class LocalMmsClient implements MmsClient {
     }
   }
 
-  private write(value: unknown, maxQueuedBytes?: number): void {
-    if (!this._connected || !this.socket || this.socket.destroyed) {
-      throw new Error('Socket not writable')
-    }
-    const frame = encodeFrame(value)
-    if (maxQueuedBytes !== undefined && this.socket.writableLength + frame.length > maxQueuedBytes) {
-      throw new Error('Command response outbound backlog exceeded')
-    }
-    this.socket.write(frame)
-    if (maxQueuedBytes !== undefined && this.socket.writableLength > maxQueuedBytes) {
-      throw new Error('Command response outbound backlog exceeded')
-    }
-  }
-
   /**
    * Writes a request: in chunks when it is larger than one frame and the service takes chunked requests (an older one
    * never receives a chunk). One larger than the service takes is refused here (`request_too_large`), not sent.
@@ -925,7 +861,6 @@ export class LocalMmsClient implements MmsClient {
 
   private onDisconnect(err: Error): void {
     const wasConnected = this._connected
-    this.commands.unbindWriter()
     if (this.closing) {
       this.rejectAllPending(new Error('Client closed'))
       this.teardownSocket()

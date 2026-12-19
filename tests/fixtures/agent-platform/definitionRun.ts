@@ -14,7 +14,6 @@ import { PtyManager } from '../../../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../../../src/mms/worktree/WorktreeManager'
 import type { AgentExecutionRequest, AgentExecutionResult } from '../../../src/shared/agents/execution'
 import type { ResolvedAgentDefinition } from '../../../src/shared/agents/types'
-import type { BrowserRuntimePort } from '../../../src/shared/browser/runtime'
 import { getDefaultSettings } from '../../../src/shared/settings'
 import { startOrchestratorWorker } from '../../run/testOrchestrator'
 import { installExactDefinitionRuntime, type ExactRuntime } from './exactDefinitionRuntime'
@@ -41,8 +40,6 @@ export function runDefinition(
   outputs: AssistantMessage[],
   request: Partial<Omit<AgentExecutionRequest, 'resolved'>> & {
     captured?: Context[]
-    /** The profile's own browser runtime (`OrchestratorService.setBrowserRuntime`). */
-    profileBrowser?: BrowserRuntimePort
   } = {}
 ): { captured: Context[]; turns: ExactRuntime['turns']; threadId: string; pending: Promise<AgentExecutionResult> } {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-defrun-')))
@@ -55,7 +52,6 @@ export function runDefinition(
   const orch = new OrchestratorService(engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => settings } as never, {} as never)
   orch.setThreadStore(store)
   orch.setMcpAttachment(mcpServer)
-  if (request.profileBrowser) orch.setBrowserRuntime(request.profileBrowser)
   const ref = snapshot.settings.primaryModel.ref
   const instanceId = ref.instanceId ?? `pi:${ref.providerId}`
   snapshot.settings.primaryModel.ref = { ...ref, instanceId }
@@ -73,7 +69,7 @@ export function runDefinition(
     else process.env.MOUSSE_HOME = previousHome
   })
   const threadId = store.createThread('definition run').id
-  const { captured: _captured, profileBrowser: _profileBrowser, context, ...rest } = request
+  const { captured: _captured, context, ...rest } = request
   const named = (id: string | undefined) => (id === NAMED_THREAD ? threadId : id)
   const pending = orch.runAgentDefinition({
     profileId: snapshot.profileId,

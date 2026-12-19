@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
 import type { MousseIntegrationsSettings, SkillDescriptor, SkillsRegistrySnapshot } from '../../../../shared/integrations'
 import type { IntegrationActor } from '../../../../shared/integrations/actor'
 import type { EffectiveAgentGrants } from '../../../../shared/agents/types'
@@ -19,6 +20,15 @@ import { truncateForModel, type ModeFacts } from './types'
  * mode allows, the Settings gate, the in-process tool selection, and the two instruction texts a
  * runtime with its own loop is given.
  */
+
+/**
+ * Whether a turn may use a Mousse tool by the profile's settings: a bot its owner allowed the browser uses the browser
+ * tools whatever the profile's tool list says (the owner allowing the bot the browser is its setting); everything else
+ * follows Settings → Skills & MCP.
+ */
+export function turnToolEnabled(tools: MousseIntegrationsSettings['tools'] | undefined, toolName: string, bot?: { appTools: ReadonlySet<string> }): boolean {
+  return (BOT_BROWSER_TOOLS.includes(toolName) && bot?.appTools.has(toolName) === true) || settingsToolEnabled(tools, toolName)
+}
 
 /** Settings → Skills & MCP: whether a Mousse tool is turned on (missing settings: all on). */
 export function settingsToolEnabled(tools: MousseIntegrationsSettings['tools'] | undefined, toolName: string): boolean {

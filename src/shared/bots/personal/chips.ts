@@ -199,7 +199,8 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
     case 'browser_find':
     case 'browser_act':
     case 'browser_wait':
-    case 'browser_extract': {
+    case 'browser_extract':
+    case 'browser_request_human': {
       // The page it goes to, when the call names one: a browser_open, a new tab or a navigate action.
       const action = record(args.action)
       const domain = domainOf(args.url) ?? (action.type === 'navigate' ? domainOf(action.url) : undefined)

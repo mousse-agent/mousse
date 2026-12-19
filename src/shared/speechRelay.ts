@@ -30,7 +30,8 @@ export const PHONE_SPEECH_METHODS = {
   configure: 'speech.configure',
   upload: 'speech.upload',
   transcribe: 'speech.transcribe',
-  speak: 'speech.speak'
+  speak: 'speech.speak',
+  warm: 'speech.warm'
 } as const
 export type PhoneSpeechMethod = (typeof PHONE_SPEECH_METHODS)[keyof typeof PHONE_SPEECH_METHODS]
 
@@ -44,6 +45,7 @@ export type SpeechJobOp =
   | 'configure'
   | 'transcribe'
   | 'speak'
+  | 'warm'
 
 /** Methods the window uses to serve remote speech requests (local GUI connection only). */
 export const SPEECH_HOST_METHODS = ['speech.host.wait', 'speech.host.take', 'speech.host.progress', 'speech.host.finish'] as const

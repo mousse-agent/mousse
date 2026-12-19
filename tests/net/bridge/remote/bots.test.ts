@@ -3,6 +3,8 @@
  * in the bot's files folder, plain refusals, no paths or instance ids in what they return) and the bots in the lists
  * stream.
  */
+import { BrowserHostTransportError } from '../../../../src/shared/browserHostTransport'
+import { TabControls } from '../../../../src/mms/browser/TabControl'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcRefusal } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { NetError, newId } from '../../../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
-import { REMOTE_BOT_METHODS, remoteBotMessage, remoteBotMethods, remoteBotSummary, remoteBotVersions, validateRemoteBotParams, type RemoteBotMethod, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
+import { REMOTE_BOT_METHODS, remoteBotMessage, remoteBotMethods, remoteBotSummary, validateRemoteBotParams, type RemoteBotMethod, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { BotStaging } from '../../../../src/mms/bridge/remote/botStaging'
 import { looksLikeSvg } from '../../../../src/mms/bridge/remote/botFiles'
@@ -314,20 +316,21 @@ describe('the bot level of the calling device', () => {
       'bots.model.setImage': { botId: BOT, pick: null },
       'bots.devices.get': { botId: BOT },
     'bots.devices.set': { botId: BOT, access: { mode: 'this_computer' } },
+    'bots.browser.control': { botId: BOT, tabId: 'a', op: 'take', epoch: 1, documentVersion: 1 },
+    'bots.browser.view': { botId: BOT },
     'bots.browser.get': { botId: BOT },
-    'bots.browser.open': { botId: BOT },
     'bots.browser.hold': { botId: BOT, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] },
+    'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'a' } },
+    'bots.browser.resume': { botId: BOT, viewId: 'v1', holdId: 'hold_1', requestId: 'ask_1' },
     'bots.transfer.prepare': { botId: BOT, transferId: 'trf_12345678' },
     'bots.transfer.read': { botId: BOT, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
     'bots.transfer.finalize': { botId: BOT, transferId: 'trf_12345678', action: 'abort' },
     'bots.transfer.import': { transferId: 'trf_12345678', op: 'abort' },
-    'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'new' } },
-    'bots.browser.resume': { botId: BOT, viewId: 'v1', holdId: 'hold_1', requestId: 'ask-1' }
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.view', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
@@ -569,8 +572,90 @@ function listsServices(bots: unknown): ListsServices {
   } as unknown as ListsServices
 }
 
-it('reports bots.browser.send at version 2, so a device sends typing for a focus, and keeps that focus', () => {
-  expect(remoteBotVersions()['bots.browser.send']).toBe(2)
-  const inputs = [{ seq: 1, focus: 3, input: { kind: 'back' } }]
-  expect(validateRemoteBotParams('bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs }).inputs).toEqual(inputs)
+describe('a live browser on the phone', () => {
+  const page = (id: string, threadId: string) => ({
+    id, threadId, title: 'Page', url: 'https://example.org/private', loading: false, canGoBack: false, canGoForward: false, documentVersion: 5
+  })
+  function viewer(level: 'use' | 'full' = 'use') {
+    const input = vi.fn()
+    let allowed = true
+    const capture = vi.fn(async (threadId: string, tabId: string) => ({
+      tabId, threadId, width: 800, height: 600, mimeType: 'image/jpeg' as const, documentVersion: 5, data: 'A'.repeat(90_000)
+    }))
+    const methods = remoteBotMethods({
+      bots: () => ({ get: () => ({ summary: { id: BOT } }) } as unknown as RemoteBotsPort),
+      reach: { level: () => level, canReach: () => allowed, isPhone: () => true },
+      browser: {
+        controls: new TabControls(),
+        input,
+        list: async () => [page('a', 'home'), page('b', 'run'), page('c', 'independent')],
+        owns: (botId, threadId) => botId === BOT && ['home', 'run'].includes(threadId),
+        capture
+      }
+    })
+    const view = (tabId?: string, progress = vi.fn()) => call(methods, 'bots.browser.view',
+      { botId: BOT, ...(tabId ? { tabId } : {}) }, { ...context, signal: new AbortController().signal, progress })
+    return { methods, input, view, capture, revoke: () => { allowed = false } }
+  }
+
+  it('shows only owned tabs and sends a bounded picture in order without URLs or thread ids', async () => {
+    const { view, capture } = viewer()
+    const progress = vi.fn()
+    const tabs = [{ id: 'a', title: 'Page' }, { id: 'b', title: 'Page' }]
+    expect(await view(undefined, progress)).toEqual({ tabs, frame: {
+      tabId: 'b', width: 800, height: 600, mimeType: 'image/jpeg', documentVersion: 5, parts: 3
+    } })
+    expect(progress.mock.calls.map(([v]) => v.part)).toEqual([0, 1, 2])
+    expect(progress.mock.calls.map(([v]) => v.data).join('')).toBe('A'.repeat(90_000))
+    expect(await view('c')).toEqual({ tabs })
+    expect(capture).toHaveBeenCalledTimes(1)
+    expect(await view('a')).toMatchObject({ frame: { tabId: 'a' } })
+  })
+
+  it('cancels pending input only on the tab another connection takes over', async () => {
+    const { methods, input } = viewer('full')
+    const device = () => ({ ...context, signal: new AbortController().signal,
+      connection: new AbortController().signal, progress: vi.fn() })
+    const phone = device()
+    const laptop = device()
+    const take = async (caller: RpcContext, tabId: string) => {
+      const view = await call(methods, 'bots.browser.view', { botId: BOT, tabId }, caller) as
+        { frame: { control: { epoch: number } } }
+      const result = await call(methods, 'bots.browser.control', {
+        botId: BOT, tabId, op: 'take', epoch: view.frame.control.epoch, documentVersion: 5
+      }, caller) as { epoch: number }
+      return result.epoch
+    }
+    const type = (caller: RpcContext, tabId: string, epoch: number) => call(methods, 'bots.browser.control', {
+      botId: BOT, tabId, op: 'input', epoch, documentVersion: 5, input: { kind: 'text', text: 'draft' }
+    }, caller)
+    const a = await take(phone, 'a')
+    const b = await take(laptop, 'b')
+    input.mockImplementationOnce((_thread, _tab, _version, _input, signal: AbortSignal) =>
+      new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })))
+    const pending = expect(type(phone, 'a', a)).rejects.toMatchObject({ code: 'conflict' })
+    await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(1))
+    await expect(type(laptop, 'b', b)).resolves.toEqual({ held: true, epoch: b })
+    const next = await take(laptop, 'a')
+    await pending
+    await expect(type(phone, 'a', next)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(type(laptop, 'a', next)).resolves.toEqual({ held: true, epoch: next })
+    expect(input).toHaveBeenCalledTimes(3)
+  })
+
+  it('lets a viewer retry a busy capture without sending partial data', async () => {
+    const { view, capture } = viewer()
+    const progress = vi.fn()
+    capture.mockRejectedValueOnce(new BrowserHostTransportError('busy', 'Input in progress'))
+    await expect(view('b', progress)).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(progress).not.toHaveBeenCalled()
+    await expect(view('b')).resolves.toMatchObject({ frame: { tabId: 'b' } })
+  })
+
+  it('stops sending immediately if the device loses access mid-picture', async () => {
+    const { view, revoke } = viewer()
+    const progress = vi.fn(revoke)
+    await expect(view('b', progress)).rejects.toMatchObject({ code: 'stream_unknown' })
+    expect(progress).toHaveBeenCalledTimes(1)
+  })
 })

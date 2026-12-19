@@ -20,7 +20,6 @@
     "build": "node scripts/ensure-deps.mjs && node scripts/build-net-native-reader.mjs && electron-vite build && node scripts/build-cli.mjs",
     "build:cli": "node scripts/build-cli.mjs",
     "codex:pin": "node scripts/codex-pin.mjs",
-    "build:browser-worker": "node scripts/build-browser-worker.mjs",
     "build:pi-runtime": "node scripts/build-pi-runtime.mjs",
     "check:pi-runtime": "node scripts/check-pi-runtime-install.mjs",
     "rebuild-native": "node scripts/rebuild-native.mjs",
@@ -205,6 +204,10 @@
       {
         "from": "native/voice-engine/target/package",
         "to": "voice-engine"
+      },
+      {
+        "from": "resources/misaki",
+        "to": "misaki"
       },
       {
         "from": "native/input-helper/target/package",

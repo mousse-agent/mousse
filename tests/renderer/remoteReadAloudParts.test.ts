@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PhoneSpeechAudioPart, SpeechRemoteProgressEvent } from '../../src/shared/speechRelay'
 import { PauseGate, type SpeakOptions } from '../../src/renderer/readAloud/playback'
-import { speakOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
+import { speakOnRemoteComputer, speakPiecesOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
+import type { SpeechPiece } from '../../src/renderer/readAloud/speechText'
 import { bytesToBase64 } from '../../src/renderer/speechRelay/audioEncoding'
 
 const NODE = 'node_pc'
@@ -136,5 +137,148 @@ describe('read aloud on another computer', () => {
     expect(played).toEqual([1_000, 3_000])
     // One try for the first and third parts, three for the second.
     expect(calls).toEqual(['First', 'Secon', 'Secon', 'Secon', 'Third'])
+  })
+})
+
+describe('reading a streamed reply with another computer\'s voice', () => {
+  /** Byte length of the one clip the other computer returns for each piece, so the speakers show which piece played. */
+  const BYTES: Record<string, number> = { One: 100, Two: 200, Three: 300 }
+  /** `speech.speak` requests in the order they were sent; each is answered only when the test says so. */
+  let asked: Array<{ text: string; requestId: string; answer: () => void }>
+  let cancelled: string[]
+  /** Clips that started playing and have not ended; the test ends them. */
+  let playing: Array<{ end: () => void; pause: ReturnType<typeof vi.fn> }>
+  let contexts: Array<{ close: ReturnType<typeof vi.fn> }>
+
+  const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+  async function* stream(pieces: SpeechPiece[]): AsyncGenerator<SpeechPiece> {
+    for (const piece of pieces) yield piece
+  }
+  const texts = (): string[] => asked.map((entry) => entry.text)
+  const answer = async (text: string): Promise<void> => {
+    asked.find((entry) => entry.text === text)!.answer()
+    await flush()
+  }
+  const endClip = async (): Promise<void> => {
+    playing.shift()!.end()
+    await flush()
+  }
+
+  beforeEach(() => {
+    asked = []
+    cancelled = []
+    playing = []
+    contexts = []
+    request.mockImplementation((method: string, params: Record<string, unknown>) => {
+      const requestId = String(params.requestId)
+      if (method === 'speech.remote.cancel') {
+        cancelled.push(requestId)
+        return Promise.resolve({ ok: true })
+      }
+      const text = String((params.params as { text: string }).text)
+      return new Promise((resolve) => {
+        asked.push({
+          text,
+          requestId,
+          answer: () => {
+            for (const data of partsFor([BYTES[text]!], 30 * 1024)) progress?.({ requestId, node: NODE, data })
+            resolve({ ok: true, clips: 1 })
+          }
+        })
+      })
+    })
+    const Base = (globalThis as unknown as { AudioContext: new () => { close: ReturnType<typeof vi.fn> } }).AudioContext
+    ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = class extends Base {
+      constructor() {
+        super()
+        contexts.push(this)
+      }
+    }
+    let lastBlob = 0
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      lastBlob = (blob as Blob).size
+      return 'blob:clip'
+    })
+    ;(globalThis as unknown as { Audio: unknown }).Audio = class {
+      preservesPitch = true
+      playbackRate = 1
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      private readonly bytes = lastBlob
+      pause = vi.fn()
+      removeAttribute = vi.fn()
+      load = vi.fn()
+      play() {
+        played.push(this.bytes)
+        playing.push({ end: () => this.onended?.(), pause: this.pause })
+        return Promise.resolve()
+      }
+    }
+  })
+
+  it('asks for the next piece while one plays, never two ahead, and plays them in order through one audio output', async () => {
+    const reading = speakPiecesOnRemoteComputer(NODE, stream([{ text: 'One' }, { text: 'Two' }, { text: 'Three' }]), options())
+    await flush()
+    expect(texts()).toEqual(['One'])
+    await answer('One')
+    // "One" plays while "Two" is fetched.
+    expect(played).toEqual([100])
+    expect(texts()).toEqual(['One', 'Two'])
+    await answer('Two')
+    // "Two" arrived, but "Three" waits until "Two" is the one playing.
+    expect(texts()).toEqual(['One', 'Two'])
+    await endClip()
+    expect(played).toEqual([100, 200])
+    expect(texts()).toEqual(['One', 'Two', 'Three'])
+    await answer('Three')
+    await endClip()
+    await endClip()
+    await reading
+    expect(played).toEqual([100, 200, 300])
+    expect(contexts).toHaveLength(1)
+    expect(contexts[0]!.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps each piece's pause as silence before the next one", async () => {
+    const waits: Array<{ ms: number; done: () => void }> = []
+    const wait = (ms: number): Promise<void> => new Promise((resolve) => waits.push({ ms, done: resolve }))
+    const reading = speakPiecesOnRemoteComputer(
+      NODE,
+      stream([{ text: 'One', pauseAfter: 0.4 }, { text: 'Two' }, { text: 'Three' }]),
+      options(),
+      { wait }
+    )
+    await flush()
+    await answer('One')
+    await answer('Two')
+    await endClip()
+    // "Two" is here, but the pause after "One" has not ended.
+    expect(waits.map((entry) => entry.ms)).toEqual([400])
+    expect(played).toEqual([100])
+    waits[0]!.done()
+    await flush()
+    expect(played).toEqual([100, 200])
+    await answer('Three')
+    await endClip()
+    // No pause where a piece has none.
+    expect(played).toEqual([100, 200, 300])
+    await endClip()
+    await reading
+    expect(waits).toHaveLength(1)
+  })
+
+  it('stops the clip playing and cancels the piece being fetched on Stop', async () => {
+    const stop = new AbortController()
+    const reading = speakPiecesOnRemoteComputer(NODE, stream([{ text: 'One' }, { text: 'Two' }]), options(stop.signal))
+    await flush()
+    await answer('One')
+    expect(texts()).toEqual(['One', 'Two'])
+    const clip = playing[0]!
+    stop.abort()
+    await reading
+    await flush()
+    expect(clip.pause).toHaveBeenCalled()
+    expect(cancelled).toEqual([asked[1]!.requestId])
+    expect(contexts[0]!.close).toHaveBeenCalledTimes(1)
   })
 })

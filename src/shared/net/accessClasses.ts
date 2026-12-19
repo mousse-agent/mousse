@@ -113,6 +113,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'speech.upload': 'speech',
   'speech.transcribe': 'speech',
   'speech.speak': 'speech',
+  'speech.warm': 'speech',
 
   // ---------------------------------------------------------------- Bridge: streams, lists, agent chats, hub
   'bridge.thread.open': 'view',
@@ -251,14 +252,12 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
     'pty.outputSince': 'terminal',
-    // A thread agent's browser: watching it is reading the thread; taking it and using it is work on it.
+    // A thread's browser: watching it is reading the thread; taking it and using it is work on it.
     'browser.view.get': 'view',
     'browser.view.hold': 'work',
+    'browser.view.resume': 'work',
     'browser.view.send': 'work',
     'browser.view.tab': 'work',
-    'browser.view.resume': 'work',
-    // Files for the page's file picker under the device's hold: work on the thread, as a message's files are.
-    'browser.view.files': 'work',
     'pty.bot.isAlive': 'terminal',
     'pty.bot.outputSince': 'terminal'
   }),

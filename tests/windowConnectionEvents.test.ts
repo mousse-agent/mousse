@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { windowConnectionEventChannel } from '../src/main/ipc/windowConnectionEvents'
 
 it('gives the pill nothing else sent on its connection', () => {
-  for (const type of ['git.operation', 'bots.browser.frame', 'browser.view.frame', 'mcp.auth-url']) {
+  for (const type of ['git.operation', 'mcp.auth-url']) {
     expect(windowConnectionEventChannel({ type, data: {} }, true)).toBeNull()
   }
 })

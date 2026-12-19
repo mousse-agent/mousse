@@ -12,7 +12,7 @@ interface PillTrayAction {
 
 /** Platforms where closing the last window keeps the app in the notification area. */
 export function usesServiceTray(platform: NodeJS.Platform = process.platform): boolean {
-  return platform === 'win32'
+  return platform === 'win32' || platform === 'linux'
 }
 
 /**

@@ -1,6 +1,6 @@
 import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL, catalogueLine, type CatalogueGroup } from '../../../../shared/bots/personal/catalogue'
 import { APPLET_GENERATION_GUIDANCE } from '../../../../shared/appletGuidance'
-import { BROWSER_AUTOMATION_TOOLS } from '../../../../shared/browser/automation'
+import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
 import { PROFILER_TOOL_NAMES } from '../../../../shared/diagnostics/profiler'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../../../shared/computerUse'
 import { DEV_GUI_TOOL_NAMES } from '../../../devgui/DevGuiTools'
@@ -130,7 +130,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   {
     id: 'browser',
     line: 'a browser to open pages, click, type and read them, when web_fetch is not enough',
-    tools: BROWSER_AUTOMATION_TOOLS,
+    tools: BOT_BROWSER_TOOLS,
     guidance: bullet(BROWSER_BULLET)
   },
   {

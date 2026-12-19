@@ -11,8 +11,8 @@ import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/person
 import { plainCards } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_TEXT, MAX_REMOTE_BOT_CHAT_BYTES } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
-import { botBrowserTabs, botHasNativeBrowser, botPreviewTab } from '../../lib/botNativeBrowser'
 import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
+import { showBotOwnBrowser } from '../../stores/nativeBrowserStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
 import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
@@ -68,8 +68,6 @@ import { ReportButton } from '../bugReports/ReportButton'
 import { BotSidePanel, REMOTE_SIDE_VIEWS, botFilesFolder, useBotSidePanel } from './BotSidePanel'
 import { botSetupBlock } from './botSetup'
 import { BotMemoryDialog } from './BotMemoryDialog'
-import { BotBrowserPreview } from './BotBrowser'
-import { useBotBrowser } from '../../stores/botBrowserStore'
 import { ChatComposer, type AttachedFile, type VoiceMessage } from '../ChatComposer'
 import type { VoiceChatSource } from '../../voice/useVoiceChat'
 import type { TaggableBot } from '../../lib/composerBotChips'
@@ -1495,24 +1493,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [bot.id])
   // The message each reply answers, for how long its work took.
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
-  // The docked preview and side panel share the bot's browser.
-  // A bot of another computer's too: watched from here at Use, taken over at Full (`botSetupBlock`).
-  const browser = useBotBrowser(bot.id)
-  const homeThreadId = bot.homeThreadId
-  // A bot of this computer shares one tab list with its owner (its in-app tabs, as its side panel shows them): the
-  // preview shows while one of them has a page, or while a run of the bot works in its browser. Any other bot's (another
-  // computer's, or one working in its browser without a window) shows while its browser is open, as a thread's does.
-  const profileId = useAppStore((s) => s.profileId)
-  const native = botHasNativeBrowser(bot, browser, profileId)
-  const browserWorking = Boolean(browser?.open)
-  const previewTab = useAppStore((s) => (native && homeThreadId ? botPreviewTab(s.browserTabs, homeThreadId, s.browserActiveTabByThread[homeThreadId], browserWorking)?.id : undefined))
-  const browserShown = (native ? previewTab !== undefined : browserWorking) && !unreachable
-  // Its pages: the in-app tabs of a bot of this computer, else the pages its browser lists.
-  const nativePages = useAppStore((s) => (homeThreadId ? botBrowserTabs(s.browserTabs, homeThreadId).map((tab) => tab.id).join('\n') : ''))
-  const browserPages = useMemo(() => [...(nativePages ? nativePages.split('\n') : []), ...(browser?.tabs ?? []).map((page) => page.id)], [nativePages, browser?.tabs])
-  // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx). The
-  // bot's browser in use is one of its tabs.
-  const side = useBotSidePanel(bot.id, browserShown, browserPages)
+  // The side panel docked beside the chat pane: the bot's files, terminal, Agent settings (BotSidePanel.tsx).
+  const side = useBotSidePanel(bot.id)
   // A bot of another computer has no files folder here.
   const filesFolder = useMemo(() => (remote ? null : botFilesFolder(messages, bot.id)), [messages, bot.id, remote])
   // A file a chip opened, in the side panel's Files view, and how many times one was opened: opened again, it is read
@@ -1536,7 +1518,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
   // A web link in the chat opens in the bot's own browser, whichever browser the panel showed.
-  const openBrowser = useCallback(() => showSide('browser'), [showSide])
+  const openBrowser = useCallback(() => {
+    if (!bot.homeThreadId || !showBotOwnBrowser(bot.id, bot.homeThreadId)) showSide('browser')
+  }, [showSide, bot.id, bot.homeThreadId])
   const composerArea = useRef<HTMLDivElement>(null)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
@@ -1860,7 +1844,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {/* A bot of another computer is resumed from here only with Full bot access there. */}
         {bot.state === 'paused' && <p className="bot-paused-line" role="status">{(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>
-        {browserShown && <BotBrowserPreview key={bot.id} bot={bot} anchor={composerArea} />}
       </div>
       <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
@@ -1920,8 +1903,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     </section>
     {appletOpen && <BotAppletPane botId={bot.id} applet={appletOpen} onClose={() => setAppletOpen(null)} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     </div>
-    {/* A bot of another computer: its browser, and its Agent settings at Full; its files folder stays on its computer, and a file it handed over opens from its copy here. */}
-    <BotSidePanel bot={bot} state={side} browser={browser} folder={filesFolder} file={file} opened={fileOpened} onFile={setFile} {...(remote ? { views: REMOTE_SIDE_VIEWS } : {})} />
+    {/* A bot of another computer: its terminal, files, and Agent settings at Full; a file it handed over opens from its copy here. */}
+    <BotSidePanel bot={bot} state={side} folder={filesFolder} file={file} opened={fileOpened} onFile={setFile} {...(remote ? { views: REMOTE_SIDE_VIEWS } : {})} />
     {memoryOpen && <BotMemoryDialog bot={bot} {...(memoryOpen.focus ? { focus: memoryOpen.focus } : {})} />}
   </ImageGalleryProvider></BotFilesProvider></BotSameFilesContext.Provider></SecretSharesContext.Provider>
 }

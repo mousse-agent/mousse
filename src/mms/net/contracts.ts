@@ -941,6 +941,8 @@ export function v1Caller(caller: RpcCaller): V1Peer {
 }
 
 export interface RpcContext {
+  /** Identity and lifetime of the authenticated connection, shared by its calls. Never supplied by the peer. */
+  connection?: AbortSignal
   id: RpcId
   /** Executor-minted stable ledger identity, present only after durable admission. */
   execution?: ExecutionId

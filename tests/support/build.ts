@@ -16,7 +16,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url'
 import { build, version as esbuildVersion, type BuildOptions } from 'esbuild'
 import { getCliBuildOptions, getCliBundleOptions, getLanFrontWorkerBuildOptions } from '../../scripts/build-cli.mjs'
-import { getBrowserWorkerBuildOptions } from '../../scripts/build-browser-worker.mjs'
 import { buildPackagedNativeReader } from '../../scripts/build-net-native-reader.mjs'
 
 /**
@@ -38,7 +37,6 @@ const CONFIG_FILES = [
   'tsconfig.json',
   'tsconfig.node.json',
   'scripts/build-cli.mjs',
-  'scripts/build-browser-worker.mjs',
   'scripts/build-net-native-reader.mjs',
   'tests/support/build.ts'
 ]
@@ -185,18 +183,16 @@ function publish(temporary: string, destination: string): void {
 }
 
 export interface ProductBuild {
-  /** Directory holding `cli/`, `browser-worker/` and, when requested, `net-native/`. */
+  /** Directory holding `cli/` and, when requested, `net-native/`. */
   readonly out: string
   /** The bundled CLI and daemon entry. */
   readonly entry: string
-  /** The bundled managed browser worker. */
-  readonly browserWorker: string
   /** Bundle another entry with the product's CLI build options into `out/<relativeOutput>`. */
   buildEntry(source: string, relativeOutput: string): Promise<string>
 }
 
 /**
- * The real CLI, daemon and browser worker bundles for the current source tree, built once.
+ * The real CLI and daemon bundles for the current source tree, built once.
  * Nothing here reads or writes the checkout's `out` directory, so a stale local build cannot
  * leak into a test and a test cannot clobber a developer's build.
  */
@@ -207,7 +203,6 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
   const directory = join(root, name)
   const out = join(directory, 'out')
   const entry = join(out, 'cli', 'index.js')
-  const browserWorker = join(out, 'browser-worker', 'index.mjs')
   if (!existsSync(join(directory, 'manifest.json'))) {
     await withLock(join(root, `${name}.lock`), async () => {
       if (existsSync(join(directory, 'manifest.json'))) return
@@ -218,13 +213,6 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
         await build({
           ...(getCliBundleOptions(projectRoot, join(temporary, 'out', 'cli')) as BuildOptions),
           absWorkingDir: projectRoot,
-          sourcemap: false,
-          logLevel: 'silent'
-        })
-        await build({
-          ...(getBrowserWorkerBuildOptions(projectRoot) as BuildOptions),
-          absWorkingDir: projectRoot,
-          outfile: join(temporary, 'out', 'browser-worker', 'index.mjs'),
           sourcemap: false,
           logLevel: 'silent'
         })
@@ -245,7 +233,6 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
   return {
     out,
     entry,
-    browserWorker,
     buildEntry: (source, relativeOutput) => productEntry(root, name, source, relativeOutput)
   }
 }

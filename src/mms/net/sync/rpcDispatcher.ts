@@ -176,11 +176,12 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     peer: SyncSession['peer'],
     signal: AbortSignal,
     progress: (data: unknown) => void | Promise<void>,
-    session?: { carrier?: string }
+    session?: { carrier?: string; connection?: AbortSignal }
   ): Promise<unknown> {
     return this.dispatch(message.method, message.params, message.idem, {
       id: message.id,
       caller: peer,
+      connection: session?.connection,
       ...(session?.carrier ? { carrier: session.carrier } : {}),
       signal,
       deadlineAt: this.options.clock.now() + message.deadlineMs,

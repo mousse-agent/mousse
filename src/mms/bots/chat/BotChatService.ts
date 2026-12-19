@@ -364,9 +364,13 @@ export class BotChatService {
     const access = this.options.deviceAccess?.get(summary.id).access
     const alone = access && (access.mode === 'this_computer' || (access.mode === 'chosen' && access.nodes.length === 0))
     const key = this.engine.facePictureKey(summary.id)
-    // Its open browser tab: title and host alone (`BotTabs.listed`).
-    const browser = this.engine.browserTab(summary.id)
-    return { ...summary, ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}), facePicture: key ? { key } : {}, ...(browser ? { browser } : {}) }
+    const browser = this.engine.browserTabSummary(summary.id)
+    return {
+      ...summary,
+      ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}),
+      facePicture: key ? { key } : {},
+      ...(browser ? { browser } : {})
+    }
   }
 
   /**
