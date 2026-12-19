@@ -10,7 +10,7 @@ import { describeApprovalRefusal } from '../../approvalRights'
 import { QueueAccessError, QueueConflictError } from '../../../queue/ThreadMessageQueue'
 import { childHoldReasons, currentRun, readRunResultText } from '../../delegation/hold'
 import { runStandingOf } from '../../delegation/subagentView'
-import type { RunStanding } from '../../../../shared/subagents'
+import type { RunStanding, SubagentHoldReason } from '../../../../shared/subagents'
 import { hostingTurn } from '../../nativeHelpers'
 import type { RunEngine } from '../../RunEngine'
 import { TERMINAL_RUN_STATUSES, isAgentNoteRow, type AgentActor, type AgentNotePayload, type DelegationRecord, type RunRecord, type ThreadEvent } from '../../types'
@@ -1624,29 +1624,27 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * Where a thread stands for `thread_list` and a bot's `thread_read`, its subagents counted as the sidebar rolls them up:
    * a question in it or in a subagent below it (`awaiting_input`), then a run of it or of a subagent below it (`active`),
    * else `idle`. `waitingOnSubagents`: only its subagents make it so (its own turn ended; they still work or ask).
-   * `currentRun` is its own live run, else its latest (`RunStanding`: paused until when, continuing an earlier run, why it
-   * failed or was interrupted), and `holdReasons`, with no live run, what it left running or still has to read
-   * (`childHoldReasons`), so an `idle` or `active` thread says what it is waiting on. Nothing here comes from elapsed time.
    */
   const standingOf = (threadId: string, below: readonly string[]) => {
     const activity = host.threadActivity?.(threadId) ?? { queuedCount: 0, pendingQuestions: [] }
     const activeRunId = engine.getActiveRun(threadId)?.runId ?? null
-    const current = currentRun(engine.store, threadId)
-    const run = current ? runStandingOf(current) : undefined
-    const holdReasons = current && !TERMINAL_RUN_STATUSES.has(current.status) ? [] : childHoldReasons(engine.store, threadId)
     const own = activity.pendingQuestions.length ? 'awaiting_input' : activeRunId ? 'active' : 'idle'
-    const result = (status: 'awaiting_input' | 'active' | 'idle', waitingOnSubagents = false) => ({
-      status,
-      activity,
-      activeRunId,
-      waitingOnSubagents,
-      ...(run ? { currentRun: run } : {}),
-      ...(holdReasons.length ? { holdReasons } : {})
-    })
+    const result = (status: 'awaiting_input' | 'active' | 'idle', waitingOnSubagents = false) => ({ status, activity, activeRunId, waitingOnSubagents })
     if (own === 'awaiting_input') return result(own)
     if (below.some((id) => (host.threadActivity?.(id)?.pendingQuestions.length ?? 0) > 0)) return result('awaiting_input', true)
     if (own === 'active') return result(own)
     return below.some((id) => engine.getActiveRun(id)) ? result('active', true) : result('idle')
+  }
+  /**
+   * What `standingOf`'s status hides, read separately so `thread_list` reads it only for the rows it keeps: `currentRun`,
+   * the thread's current run (`currentRun`, `RunStanding`: paused until when, continuing an earlier run, why it failed or
+   * was interrupted), and `holdReasons`, with no live run, what it left running or still has to read (`childHoldReasons`).
+   * Nothing here comes from elapsed time.
+   */
+  const runDetailsOf = (threadId: string): { currentRun?: RunStanding; holdReasons?: SubagentHoldReason[] } => {
+    const current = currentRun(engine.store, threadId)
+    const holdReasons = current && !TERMINAL_RUN_STATUSES.has(current.status) ? [] : childHoldReasons(engine.store, threadId)
+    return { ...(current ? { currentRun: runStandingOf(current) } : {}), ...(holdReasons.length ? { holdReasons } : {}) }
   }
   /**
    * `thread_create` with `computer` (issue #1160): a top-level thread on another of the user's computers, in its copy of
@@ -2399,7 +2397,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * rolls them up), never its content.
    */
   const localSummary = (meta: Thread, messages: number) => {
-    const { status, activeRunId, waitingOnSubagents, currentRun: run, holdReasons } = standingOf(meta.id, subagentDescendantsIn(host.listThreads?.() ?? [])(meta.id))
+    const { status, activeRunId, waitingOnSubagents } = standingOf(meta.id, subagentDescendantsIn(host.listThreads?.() ?? [])(meta.id))
+    const { currentRun: run, holdReasons } = runDetailsOf(meta.id)
     return {
       title: oneLine(meta.name),
       project: projectName(meta.projectId),
@@ -2641,8 +2640,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const models = args.includeModels === true && bot.appTools.has('thread_create') ? host.threadModels?.() ?? [] : undefined
           const projects = [...projectNames].map(([id, name]) => ({ id, name }))
           const listed = page((thread) => {
-            const { status, waitingOnSubagents, currentRun: run, holdReasons } = standingOf(thread.id, below(thread.id))
+            const { status, waitingOnSubagents } = standingOf(thread.id, below(thread.id))
             if (args.status !== undefined && args.status !== status) return undefined
+            const { currentRun: run, holdReasons } = runDetailsOf(thread.id)
             return {
               id: thread.id,
               link: linkOf(thread.id),
@@ -2663,8 +2663,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         }
         const projects = [...projectNames].map(([id, name]) => ({ id, name }))
         const listed = page((thread) => {
-          const { status, activity, activeRunId, waitingOnSubagents, currentRun: run, holdReasons } = standingOf(thread.id, below(thread.id))
+          const { status, activity, activeRunId, waitingOnSubagents } = standingOf(thread.id, below(thread.id))
           if (args.status !== undefined && args.status !== status) return undefined
+          const { currentRun: run, holdReasons } = runDetailsOf(thread.id)
           return {
             id: thread.id,
             link: linkOf(thread.id),

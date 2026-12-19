@@ -87,14 +87,20 @@ export function pickCurrentRun<R extends Pick<RunRecord, 'status' | 'ordinal'>>(
   )
 }
 
-/** `pickCurrentRun` of the thread's runs: its live runs (few), else its latest; null when it has none. */
+/**
+ * `pickCurrentRun` of the thread's runs, chosen in the query (the same order, `LIMIT 1`), so only the run it picks is
+ * loaded, however long the thread's queue is. Null when it has none.
+ */
 export function currentRun(store: RunStore, threadId: string): RunRecord | null {
   const live = store.db
-    .statement(`SELECT run_id FROM runs WHERE thread_id = ? AND status NOT IN (${TERMINAL_PLACEHOLDERS})`)
-    .all(threadId, ...TERMINAL_LIST)
-    .map((row) => (typeof row.run_id === 'string' ? store.getRun(row.run_id) : null))
-    .filter((run): run is RunRecord => run !== null)
-  return pickCurrentRun(live) ?? store.listRuns(threadId, { limit: 1 })[0] ?? null
+    .statement(
+      `SELECT run_id FROM runs WHERE thread_id = ? AND status NOT IN (${TERMINAL_PLACEHOLDERS})
+       ORDER BY CASE WHEN status IN ('starting', 'running', 'finalizing') THEN 0 WHEN status = 'paused' THEN 1 ELSE 2 END, ordinal
+       LIMIT 1`
+    )
+    .get(threadId, ...TERMINAL_LIST)
+  if (typeof live?.run_id === 'string') return store.getRun(live.run_id)
+  return store.listRuns(threadId, { limit: 1 })[0] ?? null
 }
 
 /**
