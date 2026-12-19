@@ -1,5 +1,7 @@
 import {
   SUBAGENT_WAITING_ON_LIMIT,
+  type RunStanding,
+  type SubagentHoldReason,
   type SubagentActivity,
   type SubagentState,
   type SubagentSummary,
@@ -11,7 +13,7 @@ import type { Inbox } from '../Inbox'
 import type { RunStore } from '../RunStore'
 import { stoppedByPerson, TERMINAL_RUN_STATUSES, type DelegationRecord, type RunRecord, type RunStatus } from '../types'
 import { botWorkActivationOf, listBotWork } from './botWork'
-import { childBusyInputs, isChildBusy, type ChildBusyInputs } from './hold'
+import { childBusyInputs, childHoldReasons, isChildBusy, type ChildBusyInputs } from './hold'
 import type { RemoteSubagentOverlay } from './remoteSubagents'
 
 /** What the view reads besides the run store. */
@@ -88,6 +90,56 @@ export function childActivity(runs: readonly RunRecord[], pendingQuestion: boole
   if (live.some((run) => run.status === 'paused')) return 'paused'
   if (live.some((run) => run.status === 'queued')) return 'queued'
   return inputs && isChildBusy(runs, inputs) ? 'waiting' : 'idle'
+}
+
+/** Why a run that did not complete ended, as far as its outcome says; undefined for a completed or live run. */
+function endReasonOf(run: Pick<RunRecord, 'status' | 'outcome'>): string | undefined {
+  const outcome = run.outcome
+  switch (run.status) {
+    case 'failed':
+      return outcome?.error ?? 'failed'
+    case 'uncertain':
+      return outcome?.uncertainReason ?? outcome?.error ?? 'its outcome is uncertain'
+    case 'cancelled':
+      return outcome?.error ?? 'cancelled'
+    case 'interrupted': {
+      const by = outcome?.interruptedBy
+      if (by === 'user') return 'stopped by a person'
+      if (by === 'agent') return 'stopped by an agent'
+      if (by === 'launcher') return 'stopped with the thread that launched it'
+      if (by === 'daemon_restart') return outcome?.restartCause && outcome.restartCause !== 'unknown' ? `interrupted by a restart (${outcome.restartCause})` : 'interrupted by a restart'
+      if (by === 'provider') return outcome?.error ? `interrupted by its provider: ${outcome.error}` : 'interrupted by its provider'
+      if (by === 'bot_wall') return 'ended at a bot limit'
+      return outcome?.error ?? 'interrupted'
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Where a run stands for status tools (`RunStanding`): its status, and what plain `active`/`idle` hides, a pause and
+ * when it ends, the run it continues, why it ended badly. Read from the run's record only, never from how long ago
+ * anything happened.
+ */
+export function runStandingOf(run: Pick<RunRecord, 'runId' | 'status' | 'outcome'>): RunStanding {
+  const outcome = run.outcome
+  const pause = run.status === 'paused' ? outcome?.pause : undefined
+  const endReason = endReasonOf(run)
+  return {
+    runId: run.runId,
+    status: run.status,
+    ...(pause ? { pausedUntil: pause.until, autoResume: pause.autoResume } : {}),
+    ...(outcome?.continuationOf ? { continues: outcome.continuationOf } : {}),
+    ...(outcome?.resumedFromPause ? { resumedBy: outcome.resumedFromPause } : {}),
+    ...(endReason ? { endReason } : {})
+  }
+}
+
+/** A thread's live run (the earliest one that has not ended), else its latest; `runs` newest first, as `listRuns` returns them. */
+export function currentRunOf<R extends Pick<RunRecord, 'status'>>(runs: readonly R[]): R | undefined {
+  for (let at = runs.length - 1; at >= 0; at -= 1) if (!TERMINAL_RUN_STATUSES.has(runs[at]!.status)) return runs[at]
+  return runs[0]
 }
 
 /** One row per subagent of `parentThreadId`, oldest first. */
@@ -195,6 +247,11 @@ function summarize(
   const wakeSet = activity === 'idle' && state === 'done' && sources.hasWake?.(childThreadId) === true
   if (wakeSet) state = 'waiting'
   const waiting = state === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
+  // Read in full only while it waits with no live run: the busy inputs above stop at the first cause.
+  const held = activity === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
+  const holdReasons: SubagentHoldReason[] = held ? childHoldReasons(sources.store, childThreadId) : []
+  // A remote subagent's runs here are stand-ins that stay `queued`: its computer says what it does (`computer`).
+  const current = remote ? undefined : currentRunOf(runs)
   const stamps = [latest.completedAt ?? latest.createdAt, ...runs.slice(0, 1).map((run) => run.completedAt ?? run.startedAt ?? run.requestedAt)]
   return {
     childThreadId,
@@ -211,6 +268,8 @@ function summarize(
     createdAt: first.createdAt,
     updatedAt: stamps.reduce((a, b) => (a > b ? a : b)),
     waitingOn: waiting ? waitingOn(sources, childThreadId, visited) : [],
+    ...(holdReasons.length ? { holdReasons } : {}),
+    ...(current ? { currentRun: runStandingOf(current) } : {}),
     ...(wakeSet ? { wakeSet: true as const } : {}),
     tasks,
     ...(remote

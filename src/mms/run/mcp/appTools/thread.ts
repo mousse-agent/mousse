@@ -8,7 +8,9 @@ import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { ThreadPullRequestLink } from '../../../../shared/pullRequests'
 import { describeApprovalRefusal } from '../../approvalRights'
 import { QueueAccessError, QueueConflictError } from '../../../queue/ThreadMessageQueue'
-import { readRunResultText } from '../../delegation/hold'
+import { childHoldReasons, currentRun, readRunResultText } from '../../delegation/hold'
+import { runStandingOf } from '../../delegation/subagentView'
+import type { RunStanding } from '../../../../shared/subagents'
 import { hostingTurn } from '../../nativeHelpers'
 import type { RunEngine } from '../../RunEngine'
 import { TERMINAL_RUN_STATUSES, isAgentNoteRow, type AgentActor, type AgentNotePayload, type DelegationRecord, type RunRecord, type ThreadEvent } from '../../types'
@@ -188,6 +190,16 @@ const THREAD_REMOTE_FIRST_MESSAGE_MAX_CHARS = ROUTED_AGENT_BODY_MAX
 /** `thread_wait` waits this long unless told otherwise (MCP clients give up on a call after about a minute) and never longer than the cap. */
 export const THREAD_WAIT_DEFAULT_MS = 45_000
 export const THREAD_WAIT_MAX_MS = 300_000
+
+/**
+ * Whether a thread's current run says more than `thread_list`'s `status` and `activeRunId`: it is paused, it continues
+ * an earlier run, or it ended without completing (failed, uncertain, interrupted, cancelled). A listed row carries it
+ * only then, so every row does not repeat its latest run.
+ */
+function notableRun(run: RunStanding): boolean {
+  return run.status === 'paused' || run.continues !== undefined || run.endReason !== undefined
+}
+
 /** A run's error text is cut to this many characters in `thread_wait`. */
 const THREAD_WAIT_ERROR_MAX_CHARS = 1_000
 /** A `manage` search reads the transcripts of this many threads at most (the most recently updated). */
@@ -1612,12 +1624,25 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * Where a thread stands for `thread_list` and a bot's `thread_read`, its subagents counted as the sidebar rolls them up:
    * a question in it or in a subagent below it (`awaiting_input`), then a run of it or of a subagent below it (`active`),
    * else `idle`. `waitingOnSubagents`: only its subagents make it so (its own turn ended; they still work or ask).
+   * `currentRun` is its own live run, else its latest (`RunStanding`: paused until when, continuing an earlier run, why it
+   * failed or was interrupted), and `holdReasons`, with no live run, what it left running or still has to read
+   * (`childHoldReasons`), so an `idle` or `active` thread says what it is waiting on. Nothing here comes from elapsed time.
    */
   const standingOf = (threadId: string, below: readonly string[]) => {
     const activity = host.threadActivity?.(threadId) ?? { queuedCount: 0, pendingQuestions: [] }
     const activeRunId = engine.getActiveRun(threadId)?.runId ?? null
+    const current = currentRun(engine.store, threadId)
+    const run = current ? runStandingOf(current) : undefined
+    const holdReasons = current && !TERMINAL_RUN_STATUSES.has(current.status) ? [] : childHoldReasons(engine.store, threadId)
     const own = activity.pendingQuestions.length ? 'awaiting_input' : activeRunId ? 'active' : 'idle'
-    const result = (status: 'awaiting_input' | 'active' | 'idle', waitingOnSubagents = false) => ({ status, activity, activeRunId, waitingOnSubagents })
+    const result = (status: 'awaiting_input' | 'active' | 'idle', waitingOnSubagents = false) => ({
+      status,
+      activity,
+      activeRunId,
+      waitingOnSubagents,
+      ...(run ? { currentRun: run } : {}),
+      ...(holdReasons.length ? { holdReasons } : {})
+    })
     if (own === 'awaiting_input') return result(own)
     if (below.some((id) => (host.threadActivity?.(id)?.pendingQuestions.length ?? 0) > 0)) return result('awaiting_input', true)
     if (own === 'active') return result(own)
@@ -2374,13 +2399,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * rolls them up), never its content.
    */
   const localSummary = (meta: Thread, messages: number) => {
-    const { status, activeRunId, waitingOnSubagents } = standingOf(meta.id, subagentDescendantsIn(host.listThreads?.() ?? [])(meta.id))
+    const { status, activeRunId, waitingOnSubagents, currentRun: run, holdReasons } = standingOf(meta.id, subagentDescendantsIn(host.listThreads?.() ?? [])(meta.id))
     return {
       title: oneLine(meta.name),
       project: projectName(meta.projectId),
       status,
       activeRunId,
       waitingOnSubagents,
+      ...(run ? { currentRun: run } : {}),
+      ...(holdReasons ? { holdReasons } : {}),
       model: modelOf(meta.modelOverride),
       lastCompletedAt: lastCompletedAt(engine.listRuns(meta.id, { limit: 20 })),
       pullRequest: pullRequestOf(meta.pullRequest),
@@ -2614,7 +2641,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const models = args.includeModels === true && bot.appTools.has('thread_create') ? host.threadModels?.() ?? [] : undefined
           const projects = [...projectNames].map(([id, name]) => ({ id, name }))
           const listed = page((thread) => {
-            const { status, waitingOnSubagents } = standingOf(thread.id, below(thread.id))
+            const { status, waitingOnSubagents, currentRun: run, holdReasons } = standingOf(thread.id, below(thread.id))
             if (args.status !== undefined && args.status !== status) return undefined
             return {
               id: thread.id,
@@ -2623,6 +2650,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
               project: (thread.projectId && projectNames.get(thread.projectId)) || null,
               status,
               ...(waitingOnSubagents ? { waitingOnSubagents: true } : {}),
+              ...(run && notableRun(run) ? { run } : {}),
+              ...(holdReasons ? { holdReasons } : {}),
               updatedAt: thread.updatedAt,
               ...(thread.createdByThreadId === ctx.caller.threadId ? { startedByYou: true } : {}),
               // Archived, or out of the owner's sidebar (`thread_update hidden`).
@@ -2634,7 +2663,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         }
         const projects = [...projectNames].map(([id, name]) => ({ id, name }))
         const listed = page((thread) => {
-          const { status, activity, activeRunId, waitingOnSubagents } = standingOf(thread.id, below(thread.id))
+          const { status, activity, activeRunId, waitingOnSubagents, currentRun: run, holdReasons } = standingOf(thread.id, below(thread.id))
           if (args.status !== undefined && args.status !== status) return undefined
           return {
             id: thread.id,
@@ -2650,6 +2679,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             status,
             ...(waitingOnSubagents ? { waitingOnSubagents: true } : {}),
             activeRunId,
+            // Only what `status` and `activeRunId` do not already say: a pause, a continued run, a run that ended badly.
+            ...(run && notableRun(run) ? { run } : {}),
+            ...(holdReasons ? { holdReasons } : {}),
             queuedCount: activity.queuedCount,
             pendingQuestionCount: activity.pendingQuestions.length,
             // The questions themselves (request ids, prompts, options) are for a manager.

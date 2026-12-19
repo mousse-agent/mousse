@@ -10,6 +10,7 @@ import {
   type InboxRecord,
   type RunRecord
 } from '../types'
+import type { SubagentHoldReason } from '../../../shared/subagents'
 import { BOT_WORK_ROW_SQL } from './botWork'
 import { FOLLOW_UP_SOURCES } from './sources'
 
@@ -65,6 +66,15 @@ export function hasLiveRun(store: RunStore, threadId: string): boolean {
       .statement(`SELECT 1 FROM runs WHERE thread_id = ? AND status NOT IN (${TERMINAL_PLACEHOLDERS}) LIMIT 1`)
       .get(threadId, ...TERMINAL_LIST)
   )
+}
+
+/** The thread's live run (the earliest that has not ended, paused included), else its latest; null when it has none. */
+export function currentRun(store: RunStore, threadId: string): RunRecord | null {
+  const live = store.db
+    .statement(`SELECT run_id FROM runs WHERE thread_id = ? AND status NOT IN (${TERMINAL_PLACEHOLDERS}) ORDER BY ordinal LIMIT 1`)
+    .get(threadId, ...TERMINAL_LIST)
+  if (typeof live?.run_id === 'string') return store.getRun(live.run_id)
+  return store.listRuns(threadId, { limit: 1 })[0] ?? null
 }
 
 /**
@@ -156,6 +166,24 @@ export function childBusyInputs(store: RunStore, threadId: string): ChildBusyInp
   const providerBackgroundWork =
     runningOutboundDelegation || unconsumedInbox || inFlightEffects || unreadSteers || threadBackgroundWork ? false : store.providerBackgroundWork(threadId)
   return { runningOutboundDelegation, unconsumedInbox, inFlightEffects, providerBackgroundWork, threadBackgroundWork, unreadSteers }
+}
+
+/**
+ * Every cause that holds `threadId` now, in `SubagentHoldReason` order, read in full: unlike `childBusyInputs`, which
+ * stops at the first cause it finds (that is all the hold needs), this reads each one, so a status view says why a
+ * thread waits and never names only the first. Empty when nothing holds it; a live run is not a hold reason (its
+ * status says so). Never throws for state it can read.
+ */
+export function childHoldReasons(store: RunStore, threadId: string): SubagentHoldReason[] {
+  const reasons: SubagentHoldReason[] = []
+  if (store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND status = 'running' AND NOT ${BOT_WORK_ROW_SQL} LIMIT 1`).get(threadId))
+    reasons.push('subagents')
+  if (actionableInbox(store, threadId)) reasons.push('inbox')
+  if (hasInFlightDeliveryEffect(store, threadId)) reasons.push('delivery')
+  if (store.hasUnreadSteers(threadId)) reasons.push('unread_steers')
+  if (store.threadBackgroundWork(threadId)) reasons.push('background_work')
+  if (store.providerBackgroundWork(threadId)) reasons.push('provider_background_work')
+  return reasons
 }
 
 /** Whether `threadId` is busy now: the hold of every delegation that waits on it. */
