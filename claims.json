@@ -25,18 +25,6 @@
       "expiresAt": "2026-12-18T23:34:03.419Z"
     },
     {
-      "task": "clickable-hidden-inputs",
-      "session": "animatrix-k-63acc1",
-      "machine": "animatrix-k",
-      "branch": "clickable-hidden-inputs",
-      "paths": [
-        "src/browser-worker/action/actionability.ts",
-        "src/browser-worker/observation/collect.ts"
-      ],
-      "claimedAt": "2026-12-17T20:48:06.365Z",
-      "expiresAt": "2026-12-17T22:48:06.365Z"
-    },
-    {
       "task": "consolidate-durable-turn-delivery",
       "session": "animatrix-k-0a0c7e",
       "machine": "animatrix-k",
@@ -123,6 +111,17 @@
       ],
       "claimedAt": "2026-12-18T04:06:18.848Z",
       "expiresAt": "2026-12-18T06:06:18.848Z"
+    },
+    {
+      "task": "inline-code-thread-chip",
+      "session": "animatrix-k-c74f28",
+      "machine": "animatrix-k",
+      "branch": "inline-code-thread-chip",
+      "paths": [
+        "src/renderer/chat/components/agent-elements/markdown.tsx"
+      ],
+      "claimedAt": "2026-12-19T04:28:08.003Z",
+      "expiresAt": "2026-12-19T06:28:08.003Z"
     },
     {
       "task": "mousse/mention-markers-live-updates",
