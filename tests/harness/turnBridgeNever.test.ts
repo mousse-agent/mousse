@@ -29,6 +29,7 @@ import { refused } from '../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
 import type { RunPolicy } from '../../src/shared/harness/types'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const homes: string[] = []
 afterEach(() => {
@@ -41,7 +42,7 @@ const tempHome = (prefix: string) => {
 }
 
 const noop = () => {}
-const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop })
+const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
 const turnInput = (patch: Partial<TurnInput> = {}): TurnInput => ({
   runId: 'run-1', attemptId: 'a', threadId: 'thread-1', cwd: '/work', instanceId: 'claude', model: 'm', llmProvider: 'claude', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal, ...patch
 })
@@ -76,7 +77,7 @@ describe('the gateway mints the bridge from the binding\'s approvals', () => {
         binding,
         input: turnInput(),
         sink: sink(),
-        control: { drainSteer: () => undefined, heartbeat: noop },
+        control: { delivery: noDelivery(), heartbeat: noop },
         host: host(),
         ...(options.app === false ? {} : { app: { turnToken: 'tt', mcpEligible: false, instructions: () => ({ sessionInstructions: '', turnPreamble: '' }) } })
       }

@@ -35,6 +35,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { RunCounters } from '../../src/mms/harness/budget'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const live = process.env.MOUSSE_LIVE_OPENCODE === '1'
 const TIMEOUT = 180_000
@@ -148,8 +149,8 @@ async function turn(runtime: DriverRuntime, project: string, mode: PermissionMod
       model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: mode,
       prompt: 'write the marker', messages: [], cwd: project, nativeHistory: '', signal: new AbortController().signal
     } as never,
-    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-    { drainSteer: () => undefined, heartbeat: () => {} } as never,
+    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
     {
       tools: {},
       ...(permission ? { bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission } } : {}),
@@ -176,8 +177,8 @@ async function botTurn(runtime: DriverRuntime, project: string, prompt: string, 
       model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: 'ask',
       prompt, messages: [], cwd: project, nativeHistory: history, signal: new AbortController().signal
     } as never,
-    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-    { drainSteer: () => undefined, heartbeat: () => {} } as never,
+    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
     {
       tools: {},
       bot,

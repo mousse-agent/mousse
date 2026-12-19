@@ -21,6 +21,7 @@ import { testHarness } from '../../src/mms/run/testkit/harness'
 import type { McpRelayRuntime } from '../../src/shared/integrations'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const homes: string[] = []
 const databases: ProfileDatabase[] = []
@@ -87,8 +88,8 @@ function setup() {
     return {
       binding,
       input: { runId, attemptId: 'a', threadId: 'thread-1', cwd: null, instanceId, model: 'm', llmProvider: instanceId, modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
-      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-      control: { drainSteer: () => undefined, heartbeat: noop },
+      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+      control: { delivery: noDelivery(), heartbeat: noop },
       host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
       app
     }

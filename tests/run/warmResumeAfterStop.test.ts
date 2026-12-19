@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { FakeClaudeCli, resultFrame, roster, taskStarted, textDelta, toolStart } from './fakeClaudeCli'
+import { FakeClaudeCli, resultFrame, roster, textDelta } from './fakeClaudeCli'
 import { CLAUDE, phase6Daemon, waitFor } from './phase6Fixture'
 
 describe('stopping a Claude turn and continuing the thread (issue #142)', () => {
@@ -156,15 +156,14 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
     return { cli, d, thread, service }
   }
 
-  it('two steers in flight when the result lands are each handed back with their own rows', async () => {
+  it('two notes in flight when the result lands are each handed back with their own rows', async () => {
     const { cli, d, thread } = await threadWithHelper()
     cli.reply = undefined
     const second = d.orch.send('two', false, { threadId: thread.id, clientRequestId: 'turn-2' })
     second.catch(() => undefined)
     await waitFor(() => cli.last.inputs.length === 2, 'the second run to start')
     const claude = cli.last
-    // A foreground subagent: a steer moves it to the background (by its id) before it is pushed.
-    claude.emit(toolStart('agent-1', 'Agent', claude.uuid(1)), taskStarted('agent-1', 'task-agent-1'), textDelta('working', claude.uuid(1)))
+    claude.emit(textDelta('working', claude.uuid(1)))
     const run = d.engine.listRuns(thread.id).find((candidate) => candidate.status === 'running')!
     const carry = (label: string) => {
       const row = d.engine.inbox.append({ threadId: thread.id, kind: 'reconcile_notice', payload: { text: `Helper ${label} finished.` } })
@@ -178,19 +177,19 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
     claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
     const a = carry('A')
     expect(d.orch.steerThread(thread.id, 'steer A', undefined, { inboxIds: [a.row.inboxId], effectId: a.effect.effectId })).toBe(true)
-    await waitFor(() => claude.backgrounded === 1, 'the first steer to be drained')
+    await waitFor(() => claude.inputs.length === 3, 'the first note to be pushed')
     const b = carry('B')
     expect(d.orch.steerThread(thread.id, 'steer B', undefined, { inboxIds: [b.row.inboxId], effectId: b.effect.effectId })).toBe(true)
-    await waitFor(() => claude.backgrounded === 2, 'the second steer to be drained')
-    expect([taken(a), taken(b)]).toEqual([true, true])
+    await waitFor(() => claude.inputs.length === 4, 'the second note to be pushed')
+    // Pushed is not read: neither row is marked read yet.
+    expect([taken(a), taken(b)]).toEqual([false, false])
     claude.emit(resultFrame({ uuids: [claude.uuid(1)], text: 'working' }))
     await new Promise((resolve) => setTimeout(resolve, 30))
     open()
     await second
-    // Each drain gave back its own rows: neither stays marked as read.
+    // Each batch gave back its own rows: neither is marked read.
     expect([taken(a), taken(b)]).toEqual([false, false])
-    await waitFor(() => claude.inputs.length === 3, 'the first returned steer to run as the next turn')
-    expect(claude.text(2)).toContain('Helper A finished.')
+    await waitFor(() => claude.inputs.some((_input, index) => index >= 4 && claude.text(index).includes('Helper A finished.')), 'the first returned note to run as the next turn')
   }, 30_000)
 
   it('replaying an old Stop does not close the process, and the helper, that a newer run started', async () => {

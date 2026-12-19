@@ -13,12 +13,12 @@ const running = { active: true, running: true }
 const thinking: TurnState = { threadId: 't1', turnId: 'run:1', phase: 'thinking', step: { kind: 'reasoning' }, updatedAt: NOW.toISOString() }
 
 describe('the turn state of a window that read its thread again', () => {
-  it("keeps the service's held steer, so the Steer block still shows what it waits for and Send now", () => {
+  it("keeps what the service's waiting steers wait for, so the steer rows still show it and Interrupt & send", () => {
     const own: TurnState = {
       threadId: 't1', turnId: 'run:1', phase: 'tool_running', updatedAt: NOW.toISOString(),
-      heldSteer: { waitsFor: 'Bash', detail: 'sleep 30', tools: 1, since: NOW.toISOString(), holdGeneration: 2, itemIds: ['item-1'], runId: 'run:1' }
+      steerWait: { runId: 'run:1', waitRev: 2, messageIds: ['item-1'], reason: { kind: 'tool', calls: [{ callId: 'c1', name: 'Bash', detail: 'sleep 30' }], interruptible: true }, since: NOW.toISOString() }
     }
-    expect(resnapshotTurnState('t1', { turnState: own, activeTurn: running }, thinking).heldSteer).toEqual(own.heldSteer)
+    expect(resnapshotTurnState('t1', { turnState: own, activeTurn: running }, thinking).steerWait).toEqual(own.steerWait)
   })
 
   it("is the service's own, with its phase, for a turn that runs but has not streamed yet (#873)", () => {

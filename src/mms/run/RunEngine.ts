@@ -23,7 +23,8 @@ import { EffectOutbox } from './EffectOutbox'
 import { ContextTransfers } from './handoff/Transfers'
 import { Inbox } from './Inbox'
 import { MessageQueue } from './MessageQueue'
-import { enqueueMessage, holdQueueAfterStop, insertQueuedMessage, markSteerNow, type EnqueueMessageInput } from '../queue/ThreadMessageQueue'
+import { enqueueMessage, holdQueueAfterStop, insertQueuedMessage, type EnqueueMessageInput } from '../queue/ThreadMessageQueue'
+import type { QueuedMessage } from '../../shared/types'
 import type { Answerer } from './approvalRights'
 import { DEFAULT_HEARTBEAT_MS } from './Reconciler'
 import type { RestartNote } from './restartNote'
@@ -97,7 +98,7 @@ export type RunCommand =
       /** A Steer target supplied by the caller must match the receipt on retry. */
       explicitSteerRunId?: string
       /** Recoverable queue payload of a person's Steer, written with the send's receipt. */
-      steer?: { runId: string; message: Omit<EnqueueMessageInput, 'threadId' | 'runId' | 'clientRequestId' | 'steerOnStart'> }
+      steer?: { runId: string; message: Omit<EnqueueMessageInput, 'threadId' | 'runId' | 'clientRequestId' | 'steerRunId' | 'intent'> }
       /**
        * SPEC §17.3: the run takes the answers of a dead run's approval requests that no turn was given yet, inside the
        * send's own admission, when no request of the thread still waits. A send never answers a request.
@@ -170,21 +171,6 @@ export type RunCommand =
        */
       ceiling?: PermissionMode
     }
-  | {
-      /**
-       * Send now on a held steer (docs/design/steer-and-interruptions.md §2.9): the hold `holdGeneration` of run `runId`
-       * goes in at once, stopping the tool it waits for. Only a person sends it. Committed with its receipt, its queue
-       * journal entry (`steer_now`) and the `steer.now_requested` event; the journal then marks the held items
-       * (`QueuedMessage.steerNow`), and the run that holds them forces the hold. A run that is not the active one is
-       * `ignored` (`run_not_active`) with no entry.
-       */
-      kind: 'steer_now'
-      threadId: string
-      clientRequestId: string
-      runId: string
-      holdGeneration: number
-      itemIds: string[]
-    }
 
 /** The delegation row a follow-up `send` writes with its run (the child thread is the command's). */
 export interface SendDelegation {
@@ -208,7 +194,7 @@ export type CommandResult =
       runId: string
       sequence: number
       replayed: boolean
-      steerItemId?: string
+      steerMessageId?: string
       steerDeliveredRunId?: string
       /** A send that ended the thread's pause in its transaction: the paused run, and the resume item it had (SPEC §5). */
       endedPause?: { runId: string; resumeItemId?: string }
@@ -561,7 +547,7 @@ const ACTIVE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
  *
  * Events: `event` (every ThreadEvent appended to the store, including outbox, tool-ledger and
  * reconciler events, after its commit and in `seq` order), `stop-requested` and `steer-accepted`
- * (`{threadId, runId}`, after the accepting commit), and `steer-now-stale` (a Send now that marked nothing).
+ * (`{threadId, runId}`, after the accepting commit).
  */
 export class RunEngine extends EventEmitter {
   readonly store: RunStore
@@ -579,11 +565,6 @@ export class RunEngine extends EventEmitter {
   readonly inbox: Inbox
   /** Every thread's queued and steered messages (`queue_messages`). */
   readonly queue: MessageQueue
-  /**
-   * Called inside the transaction of a Send now that named no message still held for its run: true when the run's own
-   * process forces the hold from memory (held text with no queue row), so the request is not stale.
-   */
-  private steerNowLocal: ((request: { threadId: string; runId: string; holdGeneration: number; requestId: string }) => boolean) | null = null
   readonly delegations: Delegations
   /** Remote subagents' tasks and the runs on other computers that do them (issue #469). */
   readonly remoteSubagents: RemoteSubagentRecords
@@ -1564,10 +1545,10 @@ un_time_limits). */
 
       // The queue holds commit with the Stop: a crash before the orchestrator acts on it never leaves a message the Stop
       // ended dispatchable. A thread whose turn this Stop ends holds everything waiting in it; every thread of the
-      // subtree holds its admitted steers (`steerOnStart`), which were sent to join a turn the Stop ends.
+      // subtree holds its steers, which were sent to join a turn the Stop ends.
       const stoppedTurns = new Set(activeRuns.map((run) => run.threadId))
       for (const id of threads)
-        this.queue.mutate(id, (items) => holdQueueAfterStop(items, stoppedTurns.has(id) ? undefined : (item) => Boolean(item.steerOnStart)))
+        this.queue.mutate(id, (items) => holdQueueAfterStop(items, stoppedTurns.has(id) ? undefined : (item) => item.intent === 'steer'))
 
       const stopped: StopResult = {
         status: 'stopped',
@@ -2525,9 +2506,7 @@ un_time_limits). */
     try {
       result = command.kind === 'send'
         ? this.commitSend(command, this.trackedFollowUp(command))
-        : command.kind === 'steer_now'
-          ? this.commitSteerNow(command)
-          : this.commitControl(command)
+        : this.commitControl(command)
     } catch (error) {
       if (command.kind === 'stop' && error instanceof RunStoreError && error.code === 'stale_write')
         return { status: 'rejected', reason: 'stale_write', sequence: store.maxSeq(threadId) }
@@ -2672,13 +2651,18 @@ un_time_limits). */
           runId: run.runId,
           ...(command.prompt !== undefined ? { length: command.prompt.length } : {})
         })
-      const steerItem = command.steer && enqueueMessage([], {
-        ...command.steer.message,
-        threadId: command.threadId,
-        runId: run.runId,
-        clientRequestId: command.clientRequestId,
-        steerOnStart: { runId: command.steer.runId }
-      }).item
+      // A person's Steer of a run still being set up: a steer row bound to that run, which its turn takes once it runs.
+      const steerItem: QueuedMessage | undefined = command.steer && {
+        ...enqueueMessage([], {
+          ...command.steer.message,
+          threadId: command.threadId,
+          runId: run.runId,
+          clientRequestId: command.clientRequestId,
+          intent: 'steer',
+          steerRunId: command.steer.runId
+        }).item,
+        state: 'steering'
+      }
       // The steer's queue row commits with its run and receipt: a crash leaves both or neither.
       if (steerItem) this.queue.mutate(command.threadId, (items) => items.some((item) => item.id === steerItem.id) ? items : insertQueuedMessage(items, steerItem).items)
       const sequence = store.maxSeq(command.threadId)
@@ -2688,9 +2672,9 @@ un_time_limits). */
         ...(endedPause ? { endedPause } : {}),
         ...(heldByPause ? { heldByPause } : {}),
         ...(command.prompt !== undefined ? { promptDigest: promptDigest(command.prompt) } : {}),
-        ...(steerItem ? { steerRunId: command.steer!.runId, steerItemId: steerItem.id } : {})
+        ...(steerItem ? { steerRunId: command.steer!.runId, steerMessageId: steerItem.id } : {})
       })
-      return { status: 'accepted', runId: run.runId, sequence, replayed: false, ...(steerItem ? { steerItemId: steerItem.id } : {}), ...(endedPause ? { endedPause } : {}), ...(heldByPause ? { heldByPause } : {}) }
+      return { status: 'accepted', runId: run.runId, sequence, replayed: false, ...(steerItem ? { steerMessageId: steerItem.id } : {}), ...(endedPause ? { endedPause } : {}), ...(heldByPause ? { heldByPause } : {}) }
     })
   }
 
@@ -2808,56 +2792,6 @@ un_time_limits). */
       store.db.afterCommit(() =>
         this.emit(kind === 'stop' ? 'stop-requested' : 'steer-accepted', { threadId, runId })
       )
-      return { status: 'accepted', runId, sequence, replayed: false }
-    })
-  }
-
-  /** The hook a Send now that marks nothing asks first (`steerNowLocal`); null removes it. */
-  setSteerNowLocal(hook: ((request: { threadId: string; runId: string; holdGeneration: number; requestId: string }) => boolean) | null): void {
-    this.steerNowLocal = hook
-  }
-
-  /**
-   * Send now, in one transaction: the receipt, the `steerNow` field on each named message still held for the run
-   * (`queue_messages`) and the `steer.now_requested` event. A request that marks nothing, and that the run's own process
-   * does not force from memory, is stale: its `steer.now_stale` event commits with it.
-   */
-  private commitSteerNow(command: Extract<RunCommand, { kind: 'steer_now' }>): CommandResult {
-    const { store } = this
-    const { threadId, runId } = command
-    return store.db.transaction((): CommandResult => {
-      const run = store.getRun(runId)
-      const activeRunId = store.getActiveRun(threadId)?.runId ?? null
-      if (!run || run.threadId !== threadId || activeRunId !== runId) {
-        const reason = 'run_not_active'
-        store.appendEvent({
-          threadId,
-          runId: run?.threadId === threadId ? runId : null,
-          type: 'command.ignored',
-          payload: { kind: command.kind, runId, activeRunId, reason }
-        })
-        const sequence = store.maxSeq(threadId)
-        this.putReceipt(command, 'ignored', { runId, activeRunId, reason, sequence })
-        return { status: 'ignored', reason, runId, activeRunId, sequence }
-      }
-      const request = { runId, holdGeneration: command.holdGeneration, itemIds: [...command.itemIds], requestId: command.clientRequestId }
-      let applied: string[] = []
-      this.queue.mutate(threadId, (items) => {
-        const marked = markSteerNow(items, request, activeRunId)
-        applied = marked.applied
-        return marked.items
-      })
-      store.appendEvent({ threadId, runId, type: 'steer.now_requested', payload: { ...request, itemIds: request.itemIds.join(','), now: true } })
-      const stale = { threadId, runId, holdGeneration: command.holdGeneration, requestId: command.clientRequestId }
-      if (!applied.length && !this.steerNowLocal?.(stale)) {
-        store.appendEvent({ threadId, runId, type: 'steer.now_stale', payload: { runId, holdGeneration: command.holdGeneration, requestId: command.clientRequestId } })
-        store.db.afterCommit(() => this.emit('steer-now-stale', stale))
-      }
-      // The audit record of a person's action on the run (agents cannot Send now): it ended the command the run waited for.
-      store.appendEvent({ threadId, runId, type: 'person.action', payload: { action: 'steered_run', runId, now: true, requestId: command.clientRequestId } })
-      const sequence = store.maxSeq(threadId)
-      this.putReceipt(command, 'accepted', { runId, sequence })
-      store.db.checkpoint('steerNow.beforeCommit')
       return { status: 'accepted', runId, sequence, replayed: false }
     })
   }
@@ -2997,7 +2931,7 @@ function replay(receipt: ReceiptRecord): CommandResult {
     sequence?: number
     reason?: string
     activeRunId?: string | null
-    steerItemId?: string
+    steerMessageId?: string
     steerDeliveredRunId?: string
     endedPause?: { runId: string; resumeItemId?: string }
     heldByPause?: { runId: string }
@@ -3009,7 +2943,7 @@ function replay(receipt: ReceiptRecord): CommandResult {
       runId: stored.runId ?? '',
       sequence,
       replayed: true,
-      ...(stored.steerItemId ? { steerItemId: stored.steerItemId } : {}),
+      ...(stored.steerMessageId ? { steerMessageId: stored.steerMessageId } : {}),
       ...(stored.steerDeliveredRunId ? { steerDeliveredRunId: stored.steerDeliveredRunId } : {}),
       ...(stored.endedPause ? { endedPause: stored.endedPause } : {}),
       ...(stored.heldByPause ? { heldByPause: stored.heldByPause } : {})

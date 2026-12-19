@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
 - Switching back to a thread now opens it where you left off reading, instead of at the bottom.
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.
 - A file a reply on another computer handed you now opens in the Files side panel instead of a popup.

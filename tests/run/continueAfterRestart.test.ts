@@ -300,43 +300,6 @@ describe('continue after restart (SPEC §16.4)', () => {
       expect(pi.turns).toEqual([])
     })
 
-    it('an older build\'s steer whose copy predates it: only the copy written since it was queued is hidden', async () => {
-      const dir = setupHome()
-      const first = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 1 })
-      const thread = first.store.createThread('Steer window')
-      first.orch.setThreadModelOverride(thread.id, PI)
-      const cut = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'steer-window', source: 'gui' })
-      if (cut.status !== 'accepted') throw new Error('send rejected')
-      first.engine.markStarting(cut.runId)
-      first.engine.markRunning(cut.runId)
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      const readAt = new Date().toISOString()
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      const queuedAt = new Date().toISOString()
-      first.store.mutateThreadData(thread.id, () => ({
-        messages: [
-          { id: 'u1', role: 'user', content: 'Build it', timestamp: readAt },
-          // Both copies an older build wrote, with no queue item named: the turn read the first before the second was queued.
-          { id: 'read-echo', role: 'user', content: 'Look at B', timestamp: readAt, steered: true },
-          { id: 'unread-echo', role: 'user', content: 'Look at B', timestamp: queuedAt, steered: true }
-        ] as ChatMessage[]
-      }))
-      first.engine.queue.mutate(thread.id, () => [
-        { id: 'steer-1', threadId: thread.id, content: 'Look at B', enqueuedAt: queuedAt, order: 1, intent: 'steer', state: 'steering', steerRunId: cut.runId }
-      ] as never)
-      await first.crash()
-
-      const pi = piAdapter((input) => `reply to ${input.prompt}`)
-      const second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true })
-      daemons.push(second)
-      second.orch.recoverAndDrainPendingQueues()
-      await waitFor(() => pi.turns.length === 1 && second.engine.getActiveRun(thread.id) === null && !second.orch.isActiveTurnRunning(thread.id), 'the steer run')
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Look at B'])
-      const messages = second.orch.getMessages(thread.id)
-      expect(messages.some((message) => message.id === 'read-echo')).toBe(true)
-      expect(messages.some((message) => message.id === 'unread-echo')).toBe(false)
-    })
-
     it('a thread that moved on keeps the unsent prompt separate from its later model history', async () => {
       const dir = setupHome()
       const first = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 1 })

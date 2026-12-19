@@ -229,7 +229,7 @@ describe('definitions through the gateway', () => {
     function mcpRuntime(calls: Array<{ name: string; args: Record<string, unknown> }>, seen: { tools?: string[]; results: Array<{ text: string; isError?: boolean }>; runId?: string; ran: string[] }, name: string): ProviderAdapter {
       return {
         driver: 'codex',
-        capabilities: { steer: 'none', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' },
+        capabilities: { humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' },
         configured: () => true,
         startTurn: async (input, sink) => {
           seen.ran.push(name)

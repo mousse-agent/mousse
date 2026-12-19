@@ -14,6 +14,7 @@ import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import type { AppError } from '../src/shared/errors'
 import { VERIFICATION_REQUIRED_CODE } from '../src/shared/harness/verification'
 import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from './fixtures/agyVerification'
+import { fakeDelivery } from './support/deliveryControl'
 
 const homes: string[] = []
 const services: AntigravityProviderService[] = []
@@ -117,13 +118,15 @@ describe('Antigravity turn lifecycle', () => {
 
   it('cancels an active ACP prompt and delivers accepted steer within the same turn', async () => {
     const { service, input, processes } = fixture(methods.agent.session.prompt)
-    let steer: string | undefined
-    const onSteer = vi.fn()
-    const pending = service.chat({ ...input, drainSteer: () => { const value = steer; steer = undefined; return value }, onSteer })
+    const delivery = fakeDelivery()
+    const onSteerRead = vi.fn()
+    const pending = service.chat({ ...input, delivery: delivery.port, onSteerRead })
     await vi.waitFor(() => expect(processes[0]?.connection.agent.request.mock.calls.some(([name]) => name === methods.agent.session.prompt)).toBe(true))
-    steer = 'Focus on the bug'
+    // Interrupt & send: the prompt is cancelled and the message goes in as the next prompt of the same turn.
+    const token = delivery.offer('Focus on the bug', 'interrupt')
     await pending
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('Focus on the bug')
+    expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]])
+    expect(onSteerRead).toHaveBeenCalledOnce()
     expect(processes[0].connection.agent.notify).toHaveBeenCalledWith(methods.agent.session.cancel, expect.anything())
     const prompts = processes[0].connection.agent.request.mock.calls.filter(([name]) => name === methods.agent.session.prompt)
     expect(prompts).toHaveLength(2)
@@ -200,17 +203,29 @@ describe('Antigravity after a turn that did not finish', () => {
 
   it('hands the history over again when the failed prompt carried a steer the agent never showed it read', async () => {
     // The steer goes back and runs again: the agent may hold it while Mousse's history does not.
-    let failing = false
-    const { service, input, processes } = fixture(undefined, false, (method) => failing && method === methods.agent.session.prompt && quota())
+    // While `carrying` counts the turn's prompts, the second one (the one that carries the steer) fails.
+    let carrying = -1
+    const { service, input, processes } = fixture(undefined, false, (method) => {
+      if (method !== methods.agent.session.prompt || carrying < 0) return undefined
+      carrying += 1
+      return carrying >= 2 && quota()
+    })
     await service.chat({ ...input, prompt: 'first' })
     service.commitConversation(input.threadId, 'after first')
-    failing = true
-    let steer: { text: string; token: string } | undefined = { text: 'also check the tests', token: 'steer-1' }
-    const returnSteer = vi.fn()
-    await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first', drainSteerEntry: () => { const entry = steer; steer = undefined; return entry }, returnSteer })).rejects.toThrow()
-    expect(returnSteer).toHaveBeenCalledWith('also check the tests', 'steer-1')
+    carrying = 0
+    const delivery = fakeDelivery()
+    let token: string | undefined
+    // Offered at the first prompt's end (the boundary): the next prompt of the turn carries it, and fails.
+    const port = { ...delivery.port, atBoundary: async () => {
+      if (token) return false
+      token = delivery.offer('also check the tests', 'boundary')
+      return true
+    } }
+    await expect(service.chat({ ...input, prompt: 'second', headEntryId: 'after first', history: 'after first', delivery: port })).rejects.toThrow()
+    expect(token).toBeDefined()
+    expect(delivery.reports.filter(([, reported]) => reported === token).map(([event]) => event)).not.toContain('consumed')
     service.commitInterrupted(input.threadId, 'after first + second')
-    failing = false
+    carrying = -1
     await service.chat({ ...input, prompt: 'third', headEntryId: 'after first + second', history: 'after first + second' })
     expect(processes[1].connection.agent.request).not.toHaveBeenCalledWith(methods.agent.session.resume, expect.anything())
     expect(promptsOf(processes[1])[0]).toContain('after first + second')

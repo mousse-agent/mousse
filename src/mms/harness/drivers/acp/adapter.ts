@@ -64,8 +64,8 @@ export interface AcpAdapterOptions {
  * An agent over the Agent Client Protocol (SPEC §13.4). The agent runs its own loop and tools
  * inside the project workspace (weak containment), reports text, thoughts, tool calls, and
  * turn usage when the agent includes `PromptResponse.usage`, and keeps its own ACP session, resumed while the history
- * fingerprint matches. Steers cancel the active prompt and are sent as the next one, or join it as a second prompt on an
- * agent that takes them so (`AcpQuirks.nativeSteerFrom`).
+ * fingerprint matches. Queued messages join the running prompt as a second prompt on an agent that takes them so
+ * (`AcpQuirks.nativeSteerFrom`), and are otherwise sent as the next prompt (Interrupt & send cancels the running one).
  *
  * The runtime is read through `client()` on every turn: a profile installs its services after the
  * orchestrator (and its adapter registry) is built.
@@ -145,30 +145,20 @@ export class AcpAdapter implements ProviderAdapter {
         ...(host.bot ? { bot: true as const, botAuthority: host.bot } : {}),
         ...(input.child && !host.bot ? { delegated: true as const } : {}),
         ...(host.bridge?.permission ? { prompter: host.bridge.permission } : {}),
-        drainSteer: () => ctl.drainSteer(),
-        // Per drain, with its token (docs/design/steer-and-interruptions.md §2.6, §2.7): read only once the prompt that
-        // carries it reached the agent, handed back otherwise.
-        ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => ctl.drainSteerEntry!(opts) } : {}),
+        // Queued messages: read only once the prompt that carries them reached the agent, handed back otherwise.
+        delivery: ctl.delivery,
         ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-        // The hold: offered only for a turn on it.
-        ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-        ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
-        steerTaken: (token) => ctl.steerTaken?.(token),
-        returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-        onBoundary: () => sink.boundary?.(),
         onProviderTurn: () => {
-          sink.providerTurn?.()
           // The prompt reached the agent, so its runtime is up and the model is next: the turn is no longer starting.
           // An agent that sends nothing until its reply (Antigravity) would otherwise read "Starting…" all through it.
           sink.status?.('waiting')
         },
         onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-        onSteer: (steer, token) => {
+        onSteerRead: () => {
           progress()
           // The reply goes on below the steered message: what it wrote before keeps its row, above it.
           streams.thinking.break()
           streams.text.break()
-          sink.steerAccepted(steer, token)
         },
         onText: (content) => {
           progress()

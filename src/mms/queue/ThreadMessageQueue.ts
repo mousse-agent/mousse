@@ -36,7 +36,10 @@ export interface EnqueueMessageInput {
   source?: string
   /** The sender's id for the send that queued it (`QueuedMessage.clientRequestId`). */
   clientRequestId?: string
-  steerOnStart?: QueuedMessage['steerOnStart']
+  /** The run a steer is bound to (`QueuedMessage.steerRunId`): only that run's turn takes it. */
+  steerRunId?: string
+  /** With `inboxIds` on a steer: the effect that delivered its rows (`QueuedMessage.inboxEffectId`). */
+  inboxEffectId?: string
   internal?: boolean
   runId?: string
   inboxIds?: string[]
@@ -309,57 +312,13 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
       ...(typeof item.sentFrom?.node === 'string' && item.sentFrom.node ? { sentFrom: { node: item.sentFrom.node } } : {}),
-      // Only a steering item is bound to a run.
-      ...(state === 'steering' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
-      // Absent (an older build's file) reads as promoted by an older build.
-      ...(state === 'steering' && item.promotedWithCopyId === true ? { promotedWithCopyId: true as const } : {}),
-      // Only a steering item can be sent now (Send now on its hold).
-      ...(state === 'steering' && isSteerNow(item.steerNow) ? { steerNow: { runId: item.steerNow.runId, holdGeneration: item.steerNow.holdGeneration, requestId: item.steerNow.requestId } } : {}),
-      // Keep the target until delivery is confirmed, including when a steer is returned to the queue unread.
-      ...(state !== 'claimed' && typeof item.steerOnStart?.runId === 'string' && item.steerOnStart.runId ? { steerOnStart: { runId: item.steerOnStart.runId } } : {}),
+      // Only a steer is bound to a run, whoever owns it now (waiting, handed to the provider, or uncertain).
+      ...(intent === 'steer' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
+      ...(intent === 'steer' && typeof item.inboxEffectId === 'string' && item.inboxEffectId ? { inboxEffectId: item.inboxEffectId } : {}),
       ...(origin ? { origin } : {})
     })
   }
   return sortQueue(out)
-}
-
-function isSteerNow(value: unknown): value is NonNullable<QueuedMessage['steerNow']> {
-  const field = value as Partial<NonNullable<QueuedMessage['steerNow']>> | null | undefined
-  return Boolean(field) && typeof field!.runId === 'string' && Boolean(field!.runId) &&
-    typeof field!.requestId === 'string' && Boolean(field!.requestId) &&
-    typeof field!.holdGeneration === 'number' && Number.isSafeInteger(field!.holdGeneration)
-}
-
-/** The item without its Send now request (`QueuedMessage.steerNow`). */
-export function withoutSteerNow(item: QueuedMessage): QueuedMessage {
-  if (!item.steerNow) return item
-  const { steerNow: _steerNow, ...rest } = item
-  return rest
-}
-
-/**
- * Send now on held steers (docs/design/steer-and-interruptions.md §2.9): sets `steerNow` on each named item that is
- * still `steering` and bound to `runId` (its `steerRunId`, or none while `runId` is the thread's active run).
- * Idempotent: an item that already carries this request is left alone. `applied`: the ids that carry it now.
- */
-export function markSteerNow(
-  items: QueuedMessage[],
-  request: { runId: string; holdGeneration: number; requestId: string; itemIds: readonly string[] },
-  activeRunId: string | null
-): { items: QueuedMessage[]; applied: string[] } {
-  const named = new Set(request.itemIds)
-  const applied: string[] = []
-  const next = items.map((item) => {
-    if (!named.has(item.id) || item.intent !== 'steer' || item.state !== 'steering') return item
-    const bound = item.steerRunId ? item.steerRunId === request.runId : activeRunId === request.runId
-    if (!bound) return item
-    applied.push(item.id)
-    // This request, or another click for the same hold: already asked for, nothing to change.
-    if (item.steerNow?.requestId === request.requestId) return item
-    if (item.steerNow?.runId === request.runId && item.steerNow.holdGeneration === request.holdGeneration) return item
-    return { ...item, steerNow: { runId: request.runId, holdGeneration: request.holdGeneration, requestId: request.requestId } }
-  })
-  return { items: applied.length ? next : items, applied }
 }
 
 export function sortQueue(items: QueuedMessage[]): QueuedMessage[] {
@@ -372,6 +331,15 @@ export function sortQueue(items: QueuedMessage[]): QueuedMessage[] {
 /** User-mutable pending work only — claimed items are excluded. */
 export function listPendingQueue(items: QueuedMessage[]): QueuedMessage[] {
   return sortQueue(items.filter((item) => item.state === 'pending' || item.state === 'steering'))
+}
+
+/**
+ * What windows show of a thread's queue: messages that wait (pending, or a steer a live turn has not taken), steers the
+ * turn's provider has and has not read yet (`claimed`), and messages whose delivery is uncertain. Internal items are
+ * left out.
+ */
+export function listShownQueue(items: QueuedMessage[]): QueuedMessage[] {
+  return sortQueue(items.filter((item) => !item.internal && (item.state === 'pending' || item.state === 'steering' || item.state === 'uncertain' || (item.intent === 'steer' && item.state === 'claimed'))))
 }
 
 /** Claimed normal items still reserved by an owner. */
@@ -415,10 +383,12 @@ export function enqueueMessage(
     enqueuedAt: new Date().toISOString(),
     order: input.atFront ? frontOrder(items) : nextOrder(items),
     intent: input.intent ?? 'normal',
-    state: 'pending',
+    // A steer bound to a run waits for that run's turn to take it.
+    state: input.intent === 'steer' && input.steerRunId ? 'steering' : 'pending',
     source: input.source,
     ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
-    ...(input.steerOnStart ? { steerOnStart: input.steerOnStart } : {}),
+    ...(input.intent === 'steer' && input.steerRunId ? { steerRunId: input.steerRunId } : {}),
+    ...(input.intent === 'steer' && input.inboxEffectId ? { inboxEffectId: input.inboxEffectId } : {}),
     internal: input.internal === true ? true : undefined,
     ...(input.runId ? { runId: input.runId } : {}),
     ...(input.continuationOfRunId ? { continuationOfRunId: input.continuationOfRunId } : {}),
@@ -440,14 +410,8 @@ export function enqueueMessage(
 
 /** Inserts a prepared item at the time it reaches the queue, preserving the order of messages sent to the same turn. */
 export function insertQueuedMessage(items: QueuedMessage[], saved: QueuedMessage): { items: QueuedMessage[]; item: QueuedMessage } {
-  const item = { ...saved, order: saved.steerOnStart ? nextOrder(items) : saved.order }
-  const next = sortQueue([...items, item])
-  if (!item.steerOnStart) return { items: next, item }
-  const pending = listPendingQueue(next).filter((entry) => !entry.internal)
-  const joining = pending.filter((entry) => entry.steerOnStart?.runId === item.steerOnStart?.runId)
-  const first = new Set(joining.map((entry) => entry.id))
-  const ordered = reorderQueuedMessages(next, [...first, ...pending.filter((entry) => !first.has(entry.id)).map((entry) => entry.id)])
-  return { items: ordered, item: ordered.find((entry) => entry.id === item.id)! }
+  const next = sortQueue([...items, saved])
+  return { items: next, item: saved }
 }
 
 export function removeQueuedMessage(
@@ -576,10 +540,8 @@ export function editQueuedMessage(
 }
 
 /**
- * Promote a pending normal queue item to steer intent for the active turn. `steerRunId` binds the promotion
- * to the run it was checked against; `permissionMode` is the (narrowed) mode the item keeps from here on.
- * A pending item promoted here is marked `promotedWithCopyId`, whether or not a copy is ever written for it; an
- * item that is already steering keeps what it had, so one an older build promoted stays unmarked.
+ * Promote a pending normal queue item to steer intent for a run. `steerRunId` binds the promotion to the run it was
+ * checked against (its turn takes it once it runs); `permissionMode` is the (narrowed) mode the item keeps from here on.
  */
 export function promoteQueuedMessageToSteer(
   items: QueuedMessage[],
@@ -598,36 +560,17 @@ export function promoteQueuedMessageToSteer(
   if (current.state !== 'pending' && current.state !== 'steering') {
     throw new QueueValidationError(`Queue item ${id} is not pending.`)
   }
-  const { steerOnStart, ...rest } = current
   const item: QueuedMessage = {
-    ...rest,
+    ...current,
     intent: 'steer',
     state: 'steering',
     claim: undefined,
-    ...(current.state === 'pending' ? { promotedWithCopyId: true as const } : {}),
     ...(bind?.steerRunId ? { steerRunId: bind.steerRunId } : {}),
-    ...(steerOnStart && steerOnStart.runId === bind?.steerRunId ? { steerOnStart } : {}),
     ...(bind?.permissionMode ? { permissionMode: bind.permissionMode } : {})
   }
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }
-}
-
-/**
- * Marks a pending item as steered into the run being set up (`QueuedMessage.steerOnStart`), or, without a run, clears the
- * mark. Other items are returned as they are.
- */
-export function markSteerOnStart(items: QueuedMessage[], id: string, runId: string | undefined): QueuedMessage[] {
-  return items.map((entry) => {
-    if (entry.id !== id) return entry
-    if (!runId) {
-      if (!entry.steerOnStart) return entry
-      const { steerOnStart: _steerOnStart, ...rest } = entry
-      return rest
-    }
-    return entry.state === 'pending' && entry.steerOnStart?.runId !== runId ? { ...entry, steerOnStart: { runId } } : entry
-  })
 }
 
 /** Convert a free-form steer text into a transient steer queue entry (not persisted after accept). */
@@ -778,8 +721,7 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
     items.map((item) => {
       // Only waiting steers: a claimed one is in flight, and an uncertain one waits for a person's resend or dismiss.
       if (item.intent !== 'steer' || (item.state !== 'pending' && item.state !== 'steering') || (only && !only.has(item.id))) return item
-      // A Send now request belongs to the run the steer was held in: it never follows the item out of `steering`.
-      const { steerRunId: _steerRunId, promotedWithCopyId: _promotedWithCopyId, steerNow: _steerNow, ...rest } = item
+      const { steerRunId: _steerRunId, inboxEffectId: _inboxEffectId, ...rest } = item
       demotedIds.add(item.id)
       return { ...rest, intent: 'normal' as const, state: 'pending' as const, claim: undefined }
     })

@@ -555,7 +555,7 @@ export class RunStore {
       `UPDATE receipts SET result = json_set(result, '$.steerDeliveredRunId', ?)
        WHERE client_request_id = ? AND thread_id = ? AND command_kind = 'send' AND status = 'accepted'
          AND json_extract(result, '$.steerRunId') = ?
-         AND (json_extract(result, '$.steerItemId') = ? OR json_extract(result, '$.steerItemId') IS NULL)
+         AND (json_extract(result, '$.steerMessageId') = ? OR json_extract(result, '$.steerMessageId') IS NULL)
          AND json_extract(result, '$.steerDeliveredRunId') IS NULL`
     ).run(runId, requestId, threadId, runId, itemId)
   }

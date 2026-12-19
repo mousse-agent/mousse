@@ -20,6 +20,8 @@ import { recordSessionReplaced } from '../sessionTelemetry'
 import { normalizeProviderError } from '../../orchestrator/providerErrors'
 import type {
   AdapterHost,
+  DeliveryBatch,
+  DeliveryTrigger,
   ModelInfo,
   ProviderAdapter,
   ProviderCapabilities,
@@ -455,9 +457,6 @@ async function killOrphans(pid: number, startedAt: number): Promise<void> {
   await Promise.allSettled([...found].map((child) => execFileAsync('taskkill', ['/PID', String(child), '/T', '/F'], { windowsHide: true, timeout: 10_000 })))
 }
 
-/** How often a running turn asks whether a person's steer should cut in (`TurnControl.peekSteer`). */
-export const PI_STEER_POLL_MS = 100
-
 /**
  * A steer the turn owns, in exactly one state (docs/design/steer-and-interruptions.md §3.2): `sending` (Pi's native
  * `steer` was sent and not answered), `queued` (Pi accepted it into its queue), `cutHeld` (a cut holds it for the
@@ -470,6 +469,10 @@ interface PiSteer {
   images?: ChatImageAttachment[]
   /** A person's message: once a reply started after it was sent, it cuts in rather than wait for Pi's next step. */
   person: boolean
+  /** The offer's check right before an abort (`DeliveryBatch.canProceed`); absent: always. */
+  canProceed?: () => boolean
+  /** Interrupt & send: the abort may stop a running tool. */
+  forced?: boolean
   state: 'sending' | 'queued' | 'cutHeld'
   /** An assistant reply started after the native send while it was still unread. */
   replyStarted?: boolean
@@ -557,9 +560,10 @@ class PiTurn {
   replyOpen = false
   /** Pi compacts its context: a person's steer waits for it, and never stops it. */
   compacting = false
-  poll: ReturnType<typeof setInterval> | undefined
+  /** Unregisters the turn's offer (`TurnDelivery`) once the turn ends. */
+  unregister: (() => void) | undefined
   /**
-   * Tool calls reported at their assistant message's end that Pi has not started yet (`steerBoundary: 'announce'`).
+   * Tool calls reported at their assistant message's end that Pi has not started yet (a person's steer waits for them).
    * After an abort Pi starts none of the rest of the batch: those still here at the step's `turn_end` never ran.
    */
   readonly announced = new Set<string>()
@@ -1961,17 +1965,14 @@ export class PiRpcEngine implements ProviderAdapter {
       // Pi answers a prompt after its preflight (auth, compaction, extensions): bounded, and Stop cancels the wait.
       await this.send(thread, { type: 'prompt', message, ...(images.length ? { images } : {}) }, this.options.promptDeadlineMs ?? PI_PROMPT_DEADLINE_MS, input.signal)
       turn.promptAccepted = true
-      // On the hold (docs/design/steer-and-interruptions.md §3): a person's steer cuts in while Pi writes.
-      if (ctl.peekSteer) {
-        turn.poll = setInterval(() => this.pollSteer(thread, turn), PI_STEER_POLL_MS)
-        turn.poll.unref?.()
-      }
+      // Queued messages from here on: a person's cuts in while Pi writes, an agent's goes into Pi's own queue.
+      turn.unregister = ctl.delivery.register({ offer: (batch, trigger) => this.offerSteer(thread, turn, batch, trigger) })
       await turn.done
     } catch (error) {
       failure = error
     } finally {
       input.signal.removeEventListener('abort', onAbort)
-      if (turn.poll) clearInterval(turn.poll)
+      turn.unregister?.()
     }
     const stopped = input.signal.aborted || turn.phase === 'stopping'
     if (stopped && failure !== undefined && !thread.dead) await turn.done.catch(() => {})
@@ -2080,7 +2081,7 @@ export class PiRpcEngine implements ProviderAdapter {
       // Pi runs an accepted-later prompt detached from `abort` (its preflight: compaction,
       // `before_agent_start`): the process goes, and its session with the half-started prompt.
       if (!thread.ephemeral) this.save(thread.threadId, undefined)
-      this.returnSteers(turn)
+      this.giveBackSteers(turn)
       await within(this.kill(thread), CLEANUP_DEADLINE_MS)
       turn.settled()
       return 'interrupted'
@@ -2092,7 +2093,7 @@ export class PiRpcEngine implements ProviderAdapter {
     await within(this.steerSendsAnswered(turn), this.options.commandDeadlineMs ?? COMMAND_DEADLINE_MS)
     if (thread.killed || !thread.alive) {
       // Its deadline killed Pi, and Pi's queue went with it: nothing goes to the dying process.
-      this.returnSteers(turn)
+      this.giveBackSteers(turn)
       await within(this.kill(thread), CLEANUP_DEADLINE_MS)
       turn.settled()
       return 'interrupted'
@@ -2106,7 +2107,7 @@ export class PiRpcEngine implements ProviderAdapter {
       // The command deadline killed the tree: the writer is released only once it is gone, and the
       // steers Pi still held come back once. A continuation Pi may have recorded goes with the session.
       if (cut?.continuation && !thread.ephemeral) this.save(thread.threadId, undefined)
-      this.returnSteers(turn)
+      this.giveBackSteers(turn)
       await within(this.kill(thread), CLEANUP_DEADLINE_MS)
     }
     // A cut's continuation prompt: Pi records its user message once it accepts it, even when the abort comes before
@@ -2124,16 +2125,16 @@ export class PiRpcEngine implements ProviderAdapter {
     }
     // What a cut still holds never reached Pi: it comes back once, before the turn ends (Pi settles before it answers
     // the abort, and a hand-back after the turn's end would land nowhere).
-    this.returnSteers(turn, 'cutHeld')
+    this.giveBackSteers(turn, 'cutHeld')
     turn.settled()
     return 'interrupted'
   }
 
   /** Hands back, once, every steer the turn owns that Pi did not take (only those in `state`, when given). */
-  private returnSteers(turn: PiTurn, state?: PiSteer['state']): void {
+  private giveBackSteers(turn: PiTurn, state?: PiSteer['state']): void {
     const back = turn.steers.filter((steer) => !state || steer.state === state)
     for (const steer of back) turn.steers.splice(turn.steers.indexOf(steer), 1)
-    for (const steer of back) turn.ctl.returnSteer?.(steer.text, steer.token)
+    for (const steer of back) this.giveBack(turn, steer)
   }
 
   async interrupt(ref: ProviderRef): Promise<'interrupted' | 'not_active'> {
@@ -2311,7 +2312,7 @@ export class PiRpcEngine implements ProviderAdapter {
     turn.cut?.barrier?.()
     turn.gateRelease.abort()
     turn.wake()
-    this.returnSteers(turn)
+    this.giveBackSteers(turn)
     if (turn.phase === 'stopping' || turn.input.signal.aborted) turn.settled()
     else if (thread.fatal) turn.failed(protocolError(this.options.instanceId, `${this.options.label} could not register its providers, so the turn was stopped before any request.`))
     else turn.failed(interruptedError(`${this.options.label} stopped unexpectedly during the turn (exit code ${child?.exitCode ?? 'none'}${child?.signalCode ? `, ${child.signalCode}` : ''}).`))
@@ -2374,8 +2375,6 @@ export class PiRpcEngine implements ProviderAdapter {
         this.compactionOver(turn)
         // A cut keeps its phase until its continuation is accepted; a retry's next attempt runs again.
         if (turn.phase !== 'stopping' && turn.phase !== 'cutting') turn.phase = 'running'
-        // Pi's next request is on its way: a steer from here cuts it rather than wait for the step after it.
-        if (turn.ctl.peekSteer) sink.boundary?.(false)
         if (turn.awaitingModel) {
           turn.awaitingModel = false
           sink.status?.('waiting')
@@ -2388,16 +2387,10 @@ export class PiRpcEngine implements ProviderAdapter {
         // Pi now takes a steer from its queue for the next step and shows it once that step is prepared. A failed
         // attempt's end is not a step: Pi retries the request.
         if (turn.pendingError === undefined) turn.stepGap = true
-        // Steers Mousse holds join the live turn at its next step. During a cut nothing new is sent to Pi.
-        if (turn.phase !== 'running') return
-        // On the hold, Pi's step boundary: a held steer goes in natively, with no cut (§2.2). A failed attempt's end
-        // is not one: Pi retries the request, and a person's steer cuts the backoff.
-        const onHold = turn.ctl.peekSteer !== undefined
-        if (onHold && turn.pendingError !== undefined) return
-        if (onHold) sink.boundary?.()
-        const entry = onHold ? turn.ctl.drainSteerEntry?.({ expect: 'native' }) : turn.ctl.drainSteerEntry?.()
-        // Off the hold a steer keeps Pi's next-step path whoever sent it: it never cuts.
-        if (entry) this.sendNativeSteer(thread, turn, { text: entry.text, token: entry.token, ...(entry.images?.length ? { images: entry.images } : {}), person: onHold && entry.cut === true, state: 'sending' })
+        // Pi's step boundary: what waits goes in natively, as Pi's next step, with no cut. During a cut nothing new is
+        // sent to Pi; a failed attempt's end is not a step (Pi retries the request).
+        if (turn.phase !== 'running' || turn.pendingError !== undefined) return
+        void turn.ctl.delivery.atBoundary()
         return
       }
       case 'message_start': {
@@ -2523,7 +2516,6 @@ export class PiRpcEngine implements ProviderAdapter {
         turn.maxRetries = Number(event.maxAttempts) || turn.maxRetries
         turn.piPhase = 'retrying'
         if (turn.phase === 'running' || turn.phase === 'ending') turn.phase = 'retrying'
-        if (turn.ctl.peekSteer) sink.boundary?.(false)
         sink.retry(Number(event.attempt) || 1, {
           ...(turn.maxRetries ? { maxAttempts: turn.maxRetries } : {}),
           ...(Number.isFinite(Number(event.delayMs)) && event.delayMs !== undefined ? { delayMs: Number(event.delayMs) } : {})
@@ -2551,9 +2543,7 @@ export class PiRpcEngine implements ProviderAdapter {
       }
       case 'compaction_start':
         turn.compacting = true
-        // Pi compacts while it prepares its next request: the step boundary is over, and a person's steer waits for the
-        // compaction ("Waits for compaction", with Send now) instead of going in natively.
-        if (turn.ctl.peekSteer) sink.boundary?.(false)
+        // Pi compacts while it prepares its next request: nothing goes in until it ends ("Waiting for compaction").
         sink.compaction('start')
         return
       case 'compaction_end': {
@@ -2680,14 +2670,57 @@ export class PiRpcEngine implements ProviderAdapter {
   /** Pi read `steer` from its queue (its user message): taken and accepted by its own token, once. */
   private steerRead(turn: PiTurn, steer: PiSteer): void {
     turn.steers.splice(turn.steers.indexOf(steer), 1)
-    turn.ctl.steerTaken?.(steer.token)
-    turn.sink.steerAccepted(steer.text, steer.token)
+    turn.ctl.delivery.consumed(steer.token)
+  }
+
+  /**
+   * A batch offered to the turn (`TurnDelivery.offer`). A person's batch while Pi writes, thinks or waits to retry cuts
+   * in (`clear_queue`, `abort`, then a continuation that carries it after what Pi already holds); once the step's tools
+   * have their results, Pi's next step reads it natively. An agent's note or a notice goes into Pi's own queue
+   * (`steer`), read at Pi's next step. Interrupt & send cuts in whatever runs. While a cut runs, a batch joins it.
+   * A batch is read only when Pi shows it (its user message), never on a native send's answer alone.
+   */
+  private offerSteer(thread: PiThreadProcess, turn: PiTurn, batch: DeliveryBatch, trigger: DeliveryTrigger): void {
+    const delivery = turn.ctl.delivery
+    if (turn.phase === 'stopping' || turn.input.signal.aborted) return delivery.held(batch.token)
+    if (!thread.alive || thread.turn !== turn || turn.phase === 'ending') return delivery.rejected(batch.token, { until: 'turn_end' })
+    const steer: PiSteer = {
+      text: batch.text,
+      token: batch.token,
+      ...(batch.images.length ? { images: [...batch.images] } : {}),
+      person: batch.person,
+      canProceed: () => batch.canProceed(),
+      ...(trigger === 'interrupt' ? { forced: true } : {})
+    } as PiSteer
+    // A cut is under way: the batch joins its continuation (cut on its own, it would only abort it).
+    if (turn.phase === 'cutting') {
+      turn.steers.push({ ...steer, state: 'cutHeld' })
+      return delivery.providerOwned(batch.token)
+    }
+    // A person's batch cuts in while Pi writes, and whenever Pi's own queue holds a note it has not read (the cut takes
+    // it back out and carries both, in order, into one continuation); once the step's tools have their results, Pi's
+    // next step reads it natively.
+    const ownedUnread = turn.steers.some((steer) => steer.state === 'sending' || steer.state === 'queued')
+    const stepEnding = turn.stepTools && turn.openTools.size === 0
+    // The step's tools have their results and its `turn_end` is a moment away: it goes in natively there.
+    if (batch.person && trigger === 'mid_turn' && stepEnding && !ownedUnread) return delivery.rejected(batch.token, { until: 'turn_end' })
+    const cuts = trigger === 'interrupt' || (batch.person && (ownedUnread || (trigger === 'mid_turn' && !stepEnding)))
+    if (cuts && !turn.compacting) {
+      if (!batch.canProceed()) return delivery.rejected(batch.token)
+      delivery.providerOwned(batch.token)
+      return this.startCut(thread, turn, { ...steer, state: 'cutHeld' })
+    }
+    // Pi's own queue: read at its next step.
+    this.sendNativeSteer(thread, turn, { ...steer, state: 'sending' })
   }
 
   /** A native `steer` (Pi's next step reads it). Its answer moves it to `queued` and checks the release condition. */
   private sendNativeSteer(thread: PiThreadProcess, turn: PiTurn, steer: PiSteer): void {
     turn.steers.push(steer)
     turn.awaitingModel = true
+    // Pi's queue owns it from the send: the next batch may be offered meanwhile (a person's cut then waits for this
+    // send's answer before it clears Pi's queue). It is read only when Pi shows it, never on the answer alone.
+    turn.ctl.delivery.providerOwned(steer.token)
     // A leading `/` would be expanded by Pi (a skill or prompt template), and the text it shows would match no steer.
     const message = steer.text.startsWith('/') ? ` ${steer.text}` : steer.text
     const sending: Promise<void> = sendWithPreparedImages(turn.host.prepareImages, steer.images ?? [], (prepared) => {
@@ -2701,12 +2734,8 @@ export class PiRpcEngine implements ProviderAdapter {
       const index = turn.steers.indexOf(steer)
       if (index < 0) return
       turn.steers.splice(index, 1)
-      // A hand-back that fails leaves the steer's row `steering`: the step before the next claim runs it.
-      try {
-        turn.ctl.returnSteer?.(steer.text, steer.token)
-      } catch (error) {
-        this.handBackFailed(thread, error)
-      }
+      // Pi refused it: it waits for Pi's next step boundary.
+      turn.ctl.delivery.rejected(steer.token, { until: 'turn_end' })
     }).finally(() => turn.steerSends.delete(sending))
     turn.steerSends.add(sending)
   }
@@ -2720,24 +2749,6 @@ export class PiRpcEngine implements ProviderAdapter {
     if (turn.phase !== 'running' || !turn.replyOpen || !thread.alive) return
     if (!turn.steers.some((steer) => steer.person && steer.replyStarted && (steer.state === 'sending' || steer.state === 'queued'))) return
     this.startCut(thread, turn)
-  }
-
-  /**
-   * The turn's poll on the hold: what a drain now would do. A person's steer while Pi writes, thinks or waits to
-   * retry cuts in; while a tool is announced or runs it is held (the orchestrator shows what it waits for); while Pi
-   * compacts it waits for the compaction, which a steer never stops. An agent's steer waits for Pi's next step.
-   */
-  private pollSteer(thread: PiThreadProcess, turn: PiTurn): void {
-    const ctl = turn.ctl
-    if (!ctl.peekSteer || !thread.alive || thread.turn !== turn) return
-    if (turn.phase !== 'running' && turn.phase !== 'retrying') return
-    const peek = ctl.peekSteer()
-    if (peek?.delivery !== 'cut' || turn.compacting) return
-    // The step's tools have their results and its `turn_end` is a moment away: the steer goes in natively there.
-    if (turn.stepTools && turn.openTools.size === 0) return
-    const entry = ctl.drainSteerEntry?.({ expect: 'cut' })
-    if (!entry) return
-    this.startCut(thread, turn, { text: entry.text, token: entry.token, ...(entry.images?.length ? { images: entry.images } : {}), person: entry.cut !== false, state: 'cutHeld' })
   }
 
   /** Starts a cut (§3.2 step 1): from here no native steer is sent, and the lane runs its steps. */
@@ -2780,9 +2791,10 @@ export class PiRpcEngine implements ProviderAdapter {
     await this.until(turn, () => !current() || over() || (!turn.stepGap && !turn.compacting))
     if (!current()) return
     if (over() || !held().length) return this.endCutWithoutAbort(thread, turn, cut)
-    // 2.3 The check at dispatch: a tool announced meanwhile holds the steer again, in the same hold.
-    const ctl = turn.ctl
-    if (ctl.mayCut && !held().some((steer) => ctl.mayCut!(steer.token))) return this.endCutWithoutAbort(thread, turn, cut)
+    // 2.3 The check right before the abort: a question or a compaction since the offer (or, for a person's steer, a
+    // tool announced meanwhile) keeps the steers back.
+    const toolsQuiet = turn.openTools.size === 0 && turn.announced.size === 0
+    if (!held().some((steer) => (steer.canProceed?.() ?? true) && (steer.forced || toolsQuiet))) return this.endCutWithoutAbort(thread, turn, cut)
     // 2.4–2.5 `abort`, then the settlement barrier, within one deadline together.
     const deadlineMs = this.options.interruptDeadlineMs ?? INTERRUPT_DEADLINE_MS
     cut.stage = 'aborting'
@@ -2811,8 +2823,8 @@ export class PiRpcEngine implements ProviderAdapter {
       if (steer.state === 'queued') steer.state = 'cutHeld'
       steer.cleared = false
     }
-    // Steers sent during the cut join its continuation: cut on their own, they would only abort it.
-    this.joinCutSteers(turn)
+    // An Interrupt & send that carries nothing new only cut for what Pi held: it has no text of its own to carry.
+    for (const steer of held()) if (!steer.text.trim() && !steer.images?.length) this.steerRead(turn, steer)
     const texts = held()
     if (!texts.length) {
       // Pi showed every steer before its prompt ended: the turn ends with what it has, and nothing goes in twice.
@@ -2842,7 +2854,7 @@ export class PiRpcEngine implements ProviderAdapter {
     if (outcome === 'refused') {
       // Refused: the steers come back and run as the next turn; the turn ends with what it has.
       turn.cut = undefined
-      this.returnSteers(turn, 'cutHeld')
+      this.giveBackSteers(turn, 'cutHeld')
       return this.settle(thread, turn)
     }
     // 4. Accepted: each steer is taken and accepted by its own token.
@@ -2862,18 +2874,8 @@ export class PiRpcEngine implements ProviderAdapter {
     if (turn.cut === cut) turn.cut = undefined
     if (turn.phase === 'cutting') turn.phase = turn.piPhase
     for (const steer of turn.steers) steer.cleared = false
-    this.returnSteers(turn, 'cutHeld')
+    this.giveBackSteers(turn, 'cutHeld')
     if (cut.settled) this.settle(thread, turn)
-  }
-
-  /** Person's steers that came while the cut ran, drained for its continuation (one drain joins them all). */
-  private joinCutSteers(turn: PiTurn): void {
-    const ctl = turn.ctl
-    for (let round = 0; round < 4 && ctl.peekSteer?.()?.delivery === 'cut'; round += 1) {
-      const entry = ctl.drainSteerEntry?.({ expect: 'cut' })
-      if (!entry) return
-      turn.steers.push({ text: entry.text, token: entry.token, ...(entry.images?.length ? { images: entry.images } : {}), person: entry.cut !== false, state: 'cutHeld' })
-    }
   }
 
   /** The gate lets go of every call of the prompt being aborted: Pi's abort waits for the gate. */
@@ -2904,15 +2906,16 @@ export class PiRpcEngine implements ProviderAdapter {
       if (steer) {
         steer.state = 'cutHeld'
         steer.cleared = true
-      } else turn.ctl.returnSteer?.(text)
+      } else logWarn('PiRpcEngine', 'Pi returned queued text no steer of the turn matches; it is dropped', undefined, { instanceId: this.options.instanceId, length: text.length })
     }
   }
 
   /** The abort or its settlement missed the deadline: the steers come back and the turn ends as a Stop would. */
   private async cutTimedOut(thread: PiThreadProcess, turn: PiTurn): Promise<void> {
-    turn.phase = 'stopping'
     turn.cut = undefined
-    this.returnSteers(turn)
+    // Not a person's Stop: what the cut held goes back to the queue, to run as the next turn.
+    this.giveBackSteers(turn)
+    turn.phase = 'stopping'
     await within(this.kill(thread), CLEANUP_DEADLINE_MS)
     turn.settled()
   }
@@ -2939,7 +2942,7 @@ export class PiRpcEngine implements ProviderAdapter {
     if (!turn.steers.length || turn.phase === 'stopping') return
     // A steer send past its deadline killed Pi, and its queue went with it: nothing goes to the dying process, the
     // steers come back, and the reply Pi finished stands.
-    if (thread.killed || !thread.alive) return this.returnSteers(turn)
+    if (thread.killed || !thread.alive) return this.giveBackSteers(turn)
     let cleared: { steering: string[]; followUp: string[] } | undefined
     try {
       cleared = await this.send<{ steering: string[]; followUp: string[] }>(thread, { type: 'clear_queue' })
@@ -2948,7 +2951,7 @@ export class PiRpcEngine implements ProviderAdapter {
     }
     this.returnCleared(turn, cleared)
     // Pi neither showed nor returned them: it does not have them.
-    this.returnSteers(turn)
+    this.giveBackSteers(turn)
   }
 
   /** Waits until every native `steer` the turn sent is answered or failed; each is bounded by the command deadline. */
@@ -2962,8 +2965,15 @@ export class PiRpcEngine implements ProviderAdapter {
       // A steer a cut holds is not in Pi's queue: only one Pi was sent can come out of it.
       const index = turn.steers.findIndex((steer) => steer.state !== 'cutHeld' && steer.text.trim() === text.trim())
       const steer = index >= 0 ? turn.steers.splice(index, 1)[0] : undefined
-      turn.ctl.returnSteer?.(text, steer?.token)
+      // Pi confirmed it unread: held after a Stop, queued again otherwise.
+      if (steer) this.giveBack(turn, steer)
     }
+  }
+
+  /** A steer Pi did not read goes back: held for the person after a Stop, queued again otherwise. */
+  private giveBack(turn: PiTurn, steer: PiSteer): void {
+    if (turn.phase === 'stopping' || turn.input.signal.aborted) turn.ctl.delivery.held(steer.token)
+    else turn.ctl.delivery.rejected(steer.token)
   }
 
   /** A steer hand-back threw: its row stays `steering`, and the step before the next claim runs it once. */

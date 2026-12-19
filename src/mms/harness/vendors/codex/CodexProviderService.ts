@@ -113,7 +113,7 @@ import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../
 import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
 import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
 import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox'
-import type { ChildTurnPolicy, PlanWindowUse } from '../../adapter'
+import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, PlanWindowUse, TurnDeliveryPort } from '../../adapter'
 import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
@@ -718,51 +718,28 @@ export type CodexChatInput = {
   onRetry?: (attempt: number, detail?: CodexRetryDetail) => void
   /** The Codex thread (and, once known, turn) serving this chat. */
   onSession?: (session: { codexThreadId: string; turnId?: string }) => void
-  drainSteer?: () => string | undefined
-  /**
-   * `drainSteer` that also says whether the text is a person's (`cut`): see `TurnControl.drainSteerEntry`. With
-   * `expect`, it takes only when the decision now is one of those deliveries.
-   */
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
   prepareImages?: PrepareImages
-  drainSteerEntry?: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
-  /** The note a cut of drain `token` carries, from the calls open now (`TurnControl.steerNote`). */
-  steerNote?: (token: string) => string | undefined
   /**
-   * The hold (`TurnControl.peekSteer`): what a drain now would do, without taking anything. With it, the turn drains
-   * only what it can deliver now: a cut, or a native steer (`turn/steer`, or the next turn at a boundary).
+   * The turn's queued messages (`TurnControl.delivery`): into the open server turn by `turn/steer` (read once its
+   * `userMessage` item starts, matched by `clientUserMessageId`), or carried by the next `turn/start` of the run.
    */
-  peekSteer?: () => { delivery: 'cut' | 'native' | 'hold' } | undefined
-  /** The check right before `turn/interrupt` for a drained cut (`TurnControl.mayCut`): false hands it back. */
-  mayCut?: (token: string) => boolean
-  /** The server turn ended inside the run (`turn/completed`), and no command of it runs (`TurnSink.boundary`). */
-  onBoundary?: () => void
-  /** The server accepted another turn of the run (`TurnSink.providerTurn`). */
+  delivery?: TurnDeliveryPort
+  /** A batch is read: the reply's rows split there. */
+  onSteerRead?: () => void
+  /** The server accepted another turn of the run. */
   onProviderTurn?: () => void
   /** A person is asked about the call `callId` (an approval or a question); false once it is answered. */
   onToolAwaiting?: (callId: string, waiting: boolean) => void
-  /** The drain `token` names was taken by a turn the server accepted; it will not be handed back. */
-  steerTaken?: (token?: string) => void
-  /** Hands back a drained steer no turn took (a Stop, a failed turn, a refused `turn/start`): it is not lost. */
-  returnSteer?: (text: string, token?: string) => void
-  /**
-   * A drained steer is read: Codex has it (`turn/steer` answered, or the `turn/start` that carries it accepted).
-   * `token` names its drain (`drainSteerEntry`), when it had one. If this throws, a drain with a token is handed back.
-   */
-  onSteer?: (text: string, token?: string) => void
   /** Liveness while the turn only waits for the native helpers it started. */
   onHeartbeat?: () => void
 }
 
-/** A steer `chat` drained, with the images sent with it; `token` names its drain (`drainSteerEntry`), when it had one. */
+/** A batch of queued messages the turn took (`TurnDelivery.offer`), with its images, by its token. */
 interface DrainedSteer {
   text: string
-  token?: string
+  token: string
   images?: ChatImageAttachment[]
-  /** The note the orchestrator put at the end of `text` at the drain (`TurnControl.steerNote`). */
-  note?: string
-  /** A person's message is among them: it answers what the person is being asked. */
-  person?: boolean
 }
 
 /** The images Codex takes: JPEG, PNG, GIF or WebP within the per-image size (`shared/imageLimits.ts`). */
@@ -948,6 +925,10 @@ class TurnRun {
   selfInterrupted = false
   /** Turns a person's steer cut (`turn/interrupt` for a steer): their `interrupted` end is expected, never a failure. */
   readonly cutTurns = new Set<string>()
+  /** A steered message's `userMessage` item started (its `clientId`): the turn read it. */
+  onUserMessage?: (clientId: string) => void
+  /** A turn the run adopted ended while the run waits for its helpers. */
+  onAdoptedEnd?: () => void
   /** The chat returned; late events only settle the turn and reach nobody. */
   private muted = false
   private readonly questionsDone = new AbortController()
@@ -1372,7 +1353,7 @@ class TurnRun {
         this.turnId = started.turn.id
         this.adoptedTurn = started.turn.id
         this.turnOpen = true
-        // A turn of the run, as one Mousse starts: a held steer now waits for its commands, and for its end.
+        // A turn of the run, as one Mousse starts.
         this.input.onProviderTurn?.()
       } else this.turnId ??= started.turn.id
       return
@@ -1392,9 +1373,10 @@ class TurnRun {
         // An interruption this run asked for itself (a cap or a Stop sweep) is how the run ends, not a failure. A person's
         // steer that cut the adopted turn is not a failure either: the steer goes in as the next turn of the run.
         const failed = completed.turn.status === 'failed' || (completed.turn.status === 'interrupted' && !this.selfInterrupted && !this.cutTurns.has(completed.turn.id))
-        // The adopted turn is over and none of its commands runs: a steer held for it (strict release) goes in now, as
-        // the next turn of the run, rather than waiting for the helpers.
-        if (current && !failed) this.input.onBoundary?.()
+        // The adopted turn is over and none of its commands runs: what waits for a turn's end goes in now, as the next
+        // turn of the run, rather than waiting for the helpers.
+        if (current) this.onAdoptedEnd?.()
+        if (current && !failed) void this.input.delivery?.atBoundary()
         if (current && failed) {
           this.adoptedFailure = completed.turn
           for (const waiter of this.adoptedFailureWaiters.splice(0)) waiter()
@@ -1454,6 +1436,10 @@ class TurnRun {
       if (item.type !== 'userMessage') {
         this.clearRetryTimer()
         this.retries = 0
+      } else {
+        // A steered message the turn read now (`turn/steer` `clientUserMessageId`).
+        const clientId = (item as { clientId?: unknown }).clientId
+        if (typeof clientId === 'string' && clientId) this.onUserMessage?.(clientId)
       }
       this.noteHelperItem(item)
       this.items.set(item.id, item)
@@ -4361,9 +4347,11 @@ export class CodexProviderService {
     let completedDelegateThread: { conn: CodexConnection; id: string } | undefined
     let releaseThreads: (() => Promise<void> | undefined) | undefined
     let unopened: { conn: CodexConnection; id: string } | undefined
-    let steerTimer: ReturnType<typeof setInterval> | undefined
-    // Hands back drained steers and cut messages Codex does not have (set once the turn's steer handling exists).
+    // Hands back the batches the turn took that Codex never read (set once the turn's delivery exists).
     let handBack: () => void = () => {}
+    let unregister: (() => void) | undefined
+    // The turn loop is over: a batch offered now rides no turn, and waits for the next one.
+    let loopDone = false
     const onAbort = (): void => {
       this.questions.dismissAllForThread(input.threadId)
       if (run) this.requestInterrupt(run)
@@ -4439,158 +4427,118 @@ export class CodexProviderService {
         summary: 'auto' as const
       }
 
-      // A drained steer counts as read only once Codex has it: `turn/steer` answered, or the `turn/start` that
-      // carries it accepted. Then it is saved as read, by its drain's token when it has one
-      // (`TurnSink.steerAccepted`). If that call throws, the drain is handed back by its token as well. The sink
-      // decides what that means: the orchestrator's sink settles the token, and appends the text to the model
-      // context, before it saves, so when its own save fails it ignores the hand-back and the next save keeps the
-      // text. A sink that throws before settling the drain gets it back, and it runs as the next turn.
-      const accept = (entry: DrainedSteer): void => {
-        input.steerTaken?.(entry.token)
-        try {
-          if (entry.token) input.onSteer?.(entry.text, entry.token)
-          else input.onSteer?.(entry.text)
-        } catch (error) {
-          // Without a token the sink cannot tell a saved drain from one it lost: nothing is handed back.
-          if (entry.token) input.returnSteer?.(entry.text, entry.token)
-          throw error
-        }
-      }
-      // Steers join the running turn (`turn/steer`); one that arrives after the turn ended
-      // starts the next turn instead. Steers that wait for the next turn (`hold`) and cut messages (`cut`) share this
-      // one list, in the order the steering chain settled them, which is the order they were drained: the next turn
-      // carries them in that order, whichever way each went.
+      // Queued messages (`TurnDelivery.offer`). One is read once Codex shows it has it: the `userMessage` item a
+      // `turn/steer` added (by its `clientUserMessageId`, the batch's token), or the `turn/start` that carries it accepted.
+      // `waiting`: for the next `turn/start`; `steered`: sent by `turn/steer`, not read yet; `nextSteers`: what the
+      // `turn/start` in flight carries. Codex waits for a running command by itself: no settle timer.
       const waiting: DrainedSteer[] = []
-      let steering: Promise<void> = Promise.resolve()
-      // Steers and cut messages handed to the `steering` chain that it has not settled yet: one whose `turn/steer`
-      // Codex has not answered, and every one queued behind it. They join the chain when drained, so a Stop or a
-      // dead process that ends the chat mid-request still hands each back (`handBack`).
-      const inFlight: DrainedSteer[] = []
-      // Takes an entry off `inFlight` when its step settles it. False when `handBack` already returned it: a late
-      // answer then neither accepts nor holds it, so it runs once, from the queue.
-      const land = (entry: DrainedSteer): boolean => {
-        const at = inFlight.indexOf(entry)
-        if (at < 0) return false
-        inFlight.splice(at, 1)
-        return true
-      }
-      // Wakes the wait for native helpers when a steer has to start a turn of its own.
+      const steered = new Map<string, DrainedSteer>()
+      // `turn/steer` requests not answered yet: Codex may have taken them.
+      const unanswered = new Set<string>()
+      let nextSteers: DrainedSteer[] = []
+      // Wakes the wait for native helpers when a batch has to start a turn of its own.
       let steerWake: (() => void) | undefined
-      const hold = (entry: DrainedSteer): void => {
-        if (!land(entry)) return
+      const read = (tokens: readonly string[]): void => {
+        if (!tokens.length) return
+        input.onSteerRead?.()
+        for (const token of tokens) input.delivery?.consumed(token)
+      }
+      current.onUserMessage = (clientId) => {
+        if (!steered.delete(clientId)) return
+        read([clientId])
+      }
+      // Steered input an adopted turn never read is not in it any more: the next turn of the run carries it.
+      current.onAdoptedEnd = () => {
+        if (!steered.size) return
+        const unread = [...steered.values()]
+        steered.clear()
+        waiting.unshift(...unread)
+        for (const entry of unread) input.delivery?.providerOwned(entry.token)
+        steerWake?.()
+      }
+      // The chat ends with batches Codex never showed it read. Codex drops unread input with the turn it interrupts, so
+      // after a Stop they wait for the person; a `turn/start` in flight when the chat failed may have carried its own.
+      handBack = (): void => {
+        for (const entry of [...steered.values(), ...waiting.splice(0)]) {
+          if (unanswered.has(entry.token)) input.delivery?.uncertain(entry.token)
+          else if (signal.aborted) input.delivery?.held(entry.token)
+          else input.delivery?.rejected(entry.token)
+        }
+        steered.clear()
+        for (const entry of nextSteers.splice(0)) input.delivery?.uncertain(entry.token)
+      }
+      const carryNext = (entry: DrainedSteer): void => {
         waiting.push(entry)
         steerWake?.()
       }
-      const deliver = (entry: DrainedSteer): void => {
-        inFlight.push(entry)
-        steering = steering.then(async () => {
-          if (!current.turnOpen || !current.turnId || signal.aborted) {
-            hold(entry)
-            return
-          }
-          try {
-            const preparedInput = await steerInput([entry], input.prepareImages)
-            if (!current.turnOpen || !current.turnId || signal.aborted) {
-              hold(entry)
-              return
-            }
-            this.assertAccount(conn)
-            await conn.request('turn/steer', { threadId: codexThreadId, expectedTurnId: current.turnId, input: preparedInput }, { signal })
-          } catch (error) {
-            // A Stop or a dead process: the entry stays in flight, and the chat's end hands it back.
-            if (!(error instanceof CodexRpcError)) throw error
-            hold(entry)
-            return
-          }
-          if (land(entry)) accept(entry)
-        })
-        steering.catch(() => controller.abort(new Error('Codex steer delivery failed')))
-      }
-      // A person's message is read now: `turn/steer` would wait for the reply or command in progress to end, so the
-      // server turn is interrupted and the next one starts with the message. What the turn wrote and the results of
-      // its finished tools stay; Codex's own helpers keep running (an interrupt of the parent leaves them), and their
-      // results join later. Subagent results and an agent's steer still join natively.
-      // A cut message is taken only once the `turn/start` that carries it is accepted. Until then it is held here,
-      // and handed back on any failure (a Stop, a failed turn, a refused start), so it never goes missing.
-      // What the next `turn/start` carries, in the order they were drained.
-      let nextSteers: DrainedSteer[] = []
-      // Oldest first: what the chain already settled comes before what is still on it.
-      handBack = (): void => {
-        for (const entry of [...nextSteers.splice(0), ...waiting.splice(0), ...inFlight.splice(0)])
-          input.returnSteer?.(entry.text, entry.token)
-      }
       const cutTurns = current.cutTurns
-      let cutWaiting = false
       const cutTurn = (): void => {
         const turnId = current.turnId
         if (!current.turnOpen || !turnId || cutTurns.has(turnId) || signal.aborted) return
         cutTurns.add(turnId)
-        cutWaiting = false
         void conn.request('turn/interrupt', { threadId: codexThreadId, turnId }, { timeoutMs: INTERRUPT_TIMEOUT_MS }).catch(() => {
-          /* the turn ended meanwhile: the held text starts the next turn all the same */
+          /* the turn ended meanwhile: the batch starts the next turn all the same */
         })
       }
-      const cut = (entry: DrainedSteer): void => {
-        inFlight.push(entry)
-        // In order behind native steers already on their way.
-        steering = steering.then(() => {
-          if (!land(entry)) return
-          // The check at dispatch (docs/design/steer-and-interruptions.md §2.3): a command that started while the cut
-          // waited behind earlier steers is not ended for it. The drain goes back, and the hold resumes.
-          if (entry.token && input.mayCut && !input.mayCut(entry.token)) {
-            input.returnSteer?.(entry.text, entry.token)
+      /** Sends a batch the turn owns into the open server turn; one that cannot go in waits for the next turn. */
+      const steerIn = async (entry: DrainedSteer, owned: boolean, check?: () => boolean): Promise<void> => {
+        const delivery = input.delivery
+        try {
+          const preparedInput = await steerInput([entry], input.prepareImages)
+          if (!current.turnOpen || !current.turnId || signal.aborted) {
+            carryNext(entry)
+            if (!owned) delivery?.providerOwned(entry.token)
             return
           }
-          // The note names the calls open as the cut goes out, not when the steer was drained.
-          if (entry.token && input.steerNote) {
-            const base = entry.note && entry.text.endsWith(`\n\n${entry.note}`) ? entry.text.slice(0, -(entry.note.length + 2)) : entry.text
-            const note = input.steerNote(entry.token)
-            entry.text = note ? `${base}\n\n${note}` : base
-            entry.note = note
+          // Checked right before the request: a question or a compaction since the offer keeps it back.
+          if (check && !check()) return delivery?.rejected(entry.token)
+          this.assertAccount(conn)
+          steered.set(entry.token, entry)
+          unanswered.add(entry.token)
+          await conn.request('turn/steer', { threadId: codexThreadId, expectedTurnId: current.turnId, input: preparedInput, clientUserMessageId: entry.token }, { signal })
+          unanswered.delete(entry.token)
+          if (!owned && steered.has(entry.token)) delivery?.providerOwned(entry.token)
+        } catch (error) {
+          // Only Codex's own refusal says it never took it; a Stop or a dead process leaves that unknown.
+          if (error instanceof CodexRpcError) unanswered.delete(entry.token)
+          if (!steered.delete(entry.token)) return
+          // Refused (the turn ended meanwhile): the next turn carries it. A Stop or a dead process: the chat's end decides.
+          if (!(error instanceof CodexRpcError)) {
+            if (!owned) delivery?.uncertain(entry.token)
+            else steered.set(entry.token, entry)
+            return
           }
-          waiting.push(entry)
-          cutWaiting = true
-          steerWake?.()
-          cutTurn()
-        })
-        steering.catch(() => controller.abort(new Error('Codex steer delivery failed')))
-      }
-      // The hold (docs/design/steer-and-interruptions.md §2.5): a person's steer waits while a command, MCP call or web
-      // search runs, and through the release window after it. Each poll asks first and takes only what can go in now.
-      const holds = Boolean(input.peekSteer && input.drainSteerEntry)
-      const collectSteer = (): void => {
-        if (signal.aborted) return
-        let entry: { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
-        let asCut: boolean
-        if (holds) {
-          const delivery = input.peekSteer!()?.delivery
-          if (!delivery || delivery === 'hold') return
-          entry = input.drainSteerEntry!({ expect: [delivery] })
-          // `native`: an agent's steer, or a held steer at the server turn's end, joins without a cut (`turn/steer`
-          // while a turn is open, else the next turn of the run). A person's steer never goes in by `turn/steer`
-          // (§2.5: Codex may drop a steer it has not read yet): at the boundary it goes through the cut, which carries it
-          // in the next `turn/start`, and cuts a turn that opened meanwhile.
-          asCut = delivery === 'cut' || entry?.cut === true
-        } else {
-          entry = input.drainSteerEntry ? input.drainSteerEntry() : undefined
-          asCut = entry?.cut === true
+          carryNext(entry)
+          if (!owned) delivery?.providerOwned(entry.token)
         }
-        const steer = (entry ? entry.text : holds ? undefined : input.drainSteer?.())?.trim()
-        if (!steer) return
-        const drainedSteer: DrainedSteer = { text: steer, ...(entry?.token ? { token: entry.token } : {}), ...(entry?.images?.length ? { images: entry.images } : {}), ...(entry?.note ? { note: entry.note } : {}), ...(entry && entry.cut === false ? { person: false } : {}) }
-        if (asCut) return cut(drainedSteer)
-        deliver(drainedSteer)
       }
-      if (input.drainSteer || input.drainSteerEntry) {
-        steerTimer = setInterval(() => {
-          try {
-            collectSteer()
-          } catch (error) {
-            controller.abort(error)
+      const offer = async (batch: DeliveryBatch, trigger: DeliveryTrigger): Promise<void> => {
+        const delivery = input.delivery
+        if (!delivery) return
+        if (signal.aborted) return delivery.held(batch.token)
+        if (loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
+        const entry: DrainedSteer = { text: batch.text, token: batch.token, ...(batch.images.length ? { images: [...batch.images] } : {}) }
+        // Between server turns (the boundary): the next `turn/start` carries it.
+        if (trigger === 'boundary' || !current.turnOpen || !current.turnId) {
+          carryNext(entry)
+          return delivery.providerOwned(batch.token)
+        }
+        if (trigger === 'interrupt') {
+          if (!batch.canProceed()) return delivery.rejected(batch.token)
+          // What Codex holds unread stays tracked until the cut turn completes: one it shows it read meanwhile (its
+          // `userMessage` item) is read, and only what it never read goes first into the next turn.
+          // Interrupt & send for what Codex already holds carries nothing of its own.
+          if (!batch.messages.length) delivery.consumed(batch.token)
+          else {
+            carryNext(entry)
+            delivery.providerOwned(batch.token)
           }
-        }, 100)
-        steerTimer.unref?.()
+          cutTurn()
+          return
+        }
+        await steerIn(entry, false, () => batch.canProceed())
       }
+      unregister = input.delivery?.register({ offer })
       const aborted = new Promise<never>((_resolve, reject) => {
         const fail = (): void => reject(signal.reason ?? new Error('Codex turn cancelled'))
         if (signal.aborted) fail()
@@ -4636,6 +4584,8 @@ export class CodexProviderService {
           },
           (error: unknown) => {
             current.startInFlight = false
+            // The server refused the turn: it never took what the turn carried.
+            if (error instanceof CodexRpcError) waiting.unshift(...nextSteers.splice(0))
             current.wakeIdle()
             throw error
           }
@@ -4643,41 +4593,29 @@ export class CodexProviderService {
         starting.catch(() => undefined)
         await Promise.race([starting, aborted])
         current.turnOpen = true
-        // A boundary the previous turn's end reported is over: a steer now waits for this turn's commands, or cuts.
         input.onProviderTurn?.()
-        // The server took the turn that carries the held steers and cut messages: they are read now, and the reply
-        // goes on below them. Each is saved or handed back on its own, so one failed save loses none of the others.
-        let unsaved: { error: unknown } | undefined
-        for (const entry of nextSteers.splice(0)) {
-          try {
-            accept(entry)
-          } catch (error) {
-            unsaved ??= { error }
-          }
-        }
-        if (unsaved) throw unsaved.error
+        // The server took the turn that carries the batches: they are read now, and the reply goes on below them.
+        read(nextSteers.splice(0).map((entry) => entry.token))
         input.onSession?.({ codexThreadId, turnId: current.turnId })
-        // A person's message drained before the turn existed cuts it at once; it goes next with everything held.
-        // Otherwise steers drained before the turn existed go in now.
-        if (cutWaiting) cutTurn()
-        else for (const steer of waiting.splice(0)) deliver(steer)
+        // Batches taken while the turn was being started go into it now.
+        for (const entry of waiting.splice(0)) void steerIn(entry, true)
         lastTurn = await Promise.race([completion, aborted])
         current.turnOpen = false
-        // The server turn is over and none of its commands runs: a held steer goes in as the next turn, with no
-        // interrupt (strict release waits for this).
-        if (lastTurn.status === 'completed' || (lastTurn.status !== 'failed' && !current.retryAbort)) input.onBoundary?.()
-        // Stop must not wait for a steer the server has not answered yet.
-        await Promise.race([steering, aborted])
-        collectSteer()
-        await Promise.race([steering, aborted])
+        // Steered input Codex never read is not in this turn any more: the next turn carries it first, before what came
+        // after it (owned from here, also when its `turn/steer` is still unanswered).
+        const unread = [...steered.values()]
+        steered.clear()
+        waiting.unshift(...unread)
+        for (const entry of unread) input.delivery?.providerOwned(entry.token)
+        // The server turn is over and none of its commands runs: what waits for the turn's end goes in as the next turn.
+        if (lastTurn.status === 'completed' || (lastTurn.status !== 'failed' && !current.retryAbort)) await Promise.race([input.delivery?.atBoundary(), aborted])
         if (current.retryAbort && lastTurn.status !== 'completed') throw await this.retryAbortFailure(current.retryAbort, current, conn, signal)
         if (lastTurn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(lastTurn.error, current.lastError), current, conn, signal)
         if (lastTurn.status === 'interrupted') {
           signal.throwIfAborted()
-          // Cut for a person's message: the run goes on with it.
-          if (!(cutTurns.has(lastTurn.id) && waiting.length)) throw new Error('Codex interrupted the turn')
+          // Cut for Interrupt & send: the run goes on with what waits, or ends with what it has when Codex had read it all.
+          if (!cutTurns.has(lastTurn.id)) throw new Error('Codex interrupted the turn')
         }
-        cutWaiting = false
         if (!waiting.length) {
           // Codex completes the parent's turn while the helpers it started keep running, so this chat
           // (the child's run) stays open until they settle: the thread's whole helper tree when the
@@ -4704,11 +4642,10 @@ export class CodexProviderService {
         }
         if (abandoned) afterCap = true
         nextSteers = waiting.splice(0)
-        // A cut taken while no turn was open (the run waited for its helpers) is carried by this next turn: there is
-        // nothing left to cut, and cutting would end the very turn that carries it.
-        cutWaiting = false
         nextInput = await abortable(steerInput(nextSteers, input.prepareImages), signal)
       }
+      loopDone = true
+      handBack()
       // A turn that ran after the cap (a held steer) does not wait for helpers; its own are interrupted
       // before the run ends.
       await this.throwAdoptedFailure(current, signal, conn)
@@ -4754,7 +4691,8 @@ export class CodexProviderService {
       if (stopped) throw input.signal?.reason ?? error
       throw error
     } finally {
-      if (steerTimer) clearInterval(steerTimer)
+      loopDone = true
+      unregister?.()
       signal.removeEventListener('abort', onAbort)
       input.signal?.removeEventListener('abort', forward)
       this.controllers.delete(controller)

@@ -52,7 +52,7 @@ import {
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../../mms/protocol/types'
 import { attachedFilesIn, formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { QUEUE_DRAFT_MOVED_NOTICE, sameQueuedSend, useThreadQueue, type RecoveredQueueDraft } from '../hooks/useThreadQueue'
-import { turnTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
+import { turnTakesSteer, withPendingSteers } from '../lib/pendingSteers'
 import { nextSteerableQueueItem } from '../lib/queuedContent'
 import { lostImagesLine, restoreQueuedDraft } from '../lib/queuedDraftRecovery'
 import { historyTokens as historyTokensOf } from '../lib/promptCache'
@@ -744,9 +744,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }, [pastedThreadRefusal, remoteNode, computerName, pane])
   const sendIds = useRef(new SendRetryIds<string>())
   const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
-  // Steers sent here and still on their way, by their request ids. One the running turn could not take yet is queued
-  // and then sent now: it shows in the reply it joins, never for a moment in the queue too.
-  const [steersOnTheWay, setSteersOnTheWay] = useState<ReadonlySet<string>>(() => new Set())
   useEffect(() => { setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<QueuedMessage[]>([])
   const [lastSteer, setLastSteer] = useState<{ text: string; at: number } | null>(null)
@@ -798,22 +795,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // here is on its way (shown last). Otherwise, while a turn is set up (a wake, the queue's next message, a prompt from
   // another window), it would land in the previous turn's finished reply: it waits first in the queue instead.
   const replyTakesSteer = usePane((s) => (s.activeThreadId ? turnTakesSteer(s.turnStates[s.activeThreadId]) : false))
-  const replyOpen = replyTakesSteer || (promptOnTheWay && Boolean(lastUserMessage?.id.startsWith('optimistic:')))
-  const replyOpenRef = useRef(replyOpen)
-  replyOpenRef.current = replyOpen
   const queue = useThreadQueue({
     threadId: activeThreadId,
     sidePanel,
-    replyOpen,
-    turnActive: isTurnStoppable(turnState),
     turnSettingUp: turnState?.phase === 'queued',
+    replyTakesSteer,
     optimisticItems: optimisticQueueItems,
     onQueueObserved,
     hold: compactionHold,
     onDraftToComposer: onQueueDraftToComposer,
     lastPromptId: lastUserMessage?.id ?? null,
-    lastPromptQueueItemId: lastUserMessage?.queueItemId ?? null,
-    hiddenRequestIds: steersOnTheWay
+    lastPromptQueueItemId: lastUserMessage?.queueItemId ?? null
   })
   // Read when a message is sent: whether something waits in the queue ahead of it.
   const queueItemsRef = useRef(queue.items)
@@ -849,7 +841,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const permissionRequests = usePermissionRequests(activeThreadId, setSendError, describeAnswerOutcome, sidePanel)
   const placePermissionRequests = permissionRequests.place
   // Steers sent here show in the reply from the click, until the copy the service writes there arrives.
-  const transcript = useMemo(() => withSteersOnTheWay(messages, queue.steersOnTheWay, queue.threadId), [messages, queue.steersOnTheWay, queue.threadId])
+  // The live turn's steers it has not read yet (and messages whose delivery is uncertain) show at the tail of the reply,
+  // until each one's own row arrives.
+  const transcript = useMemo(() => withPendingSteers(messages, queue.steers, queue.uncertain), [messages, queue.steers, queue.uncertain])
   const uiMessages = useMemo(() => mousseToUIMessages(transcript, turnSenders), [transcript, turnSenders])
   // Placed in a separate pass, so a permission request arriving or being answered does not convert the transcript again.
   // Messages a delta did not change stay the same objects, so only the turn that changed renders again.
@@ -1307,7 +1301,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
        * Steer: a message the running turn could not take yet (it is still being set up) is sent now once queued. `row`:
        * the copy painted in the reply since the click, which the send keeps instead of painting it again.
        */
-      steer?: boolean | { row: string | null },
+      steer?: boolean,
       /** The copy of this message shown since the click (a new chat's first message): it is kept, not painted again. */
       firstPrompt?: ShownFirstPrompt,
       steerTarget?: { runId?: string; retry?: SteerRetry },
@@ -1378,13 +1372,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (optimisticMessageId !== firstPrompt.id) pane.getState().dropMessage(targetThreadId, firstPrompt.id)
       }
       const finishPrompt = queuesNow ? undefined : shownState.beginPromptSend(profileId, targetThreadId)
-      // A steer queued first shows in the reply from now on, not only once it is sent now. One painted since the click
-      // stays the same row; it goes if the message starts a turn of its own instead. While the transcript's last turn
-      // is not the one it joins (a turn is still being set up), it shows in the queue, first, until a turn takes it.
-      const shownRow = typeof steer === 'object' ? steer.row : null
-      const paintsSteer = Boolean(steer) && queuesNow && targetThreadId === queue.threadId && replyOpenRef.current && (!request.steer || replyTakesSteer)
-      if (shownRow && !paintsSteer) queue.endComposerSteer(shownRow, false)
-      const steerRow = paintsSteer ? shownRow ?? queue.beginComposerSteer(shown, images) : null
       if (optimisticMessageId) {
         pane.getState().addMessage({
           id: optimisticMessageId,
@@ -1394,8 +1381,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           images
         })
       }
-      // A steered message painted in the reply is not painted in the queue too.
-      const optimisticQueueId = queuesNow && targetThreadId && !paintsSteer ? `optimistic:${crypto.randomUUID()}` : null
+      // A steer into a running reply shows there once the service lists it, not in the queue; one for a turn still being
+      // set up waits first in the queue.
+      const optimisticQueueId = queuesNow && targetThreadId && !(steer && turnTakesSteer(shownState.turnStates[targetThreadId]))
+        ? `optimistic:${crypto.randomUUID()}`
+        : null
       if (optimisticQueueId && targetThreadId) {
         setOptimisticQueueItems((current) => [...current, {
           id: optimisticQueueId,
@@ -1405,9 +1395,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           images,
           enqueuedAt: new Date().toISOString(),
           order: Number.MAX_SAFE_INTEGER,
-          intent: 'normal',
-          state: 'pending',
-          ...(request.steer ? { sendsNext: true as const } : {}),
+          ...(request.steer ? { intent: 'steer' as const, state: 'steering' as const } : { intent: 'normal' as const, state: 'pending' as const }),
           source: 'gui'
         }])
       }
@@ -1463,7 +1451,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const sentId = requestId
         const pendingQueue = targetThreadId ? { threadId: targetThreadId, observed: false, onObserved: admit } : undefined
         if (pendingQueue) sendsAwaitingQueue.current.set(sentId, pendingQueue)
-        if (paintsSteer) setSteersOnTheWay((current) => new Set(current).add(sentId))
         // The daemon's item carries the same id: whichever arrives first, the queue shows one.
         if (optimisticQueueId) setOptimisticQueueItems((current) => current.map((item) => item.id === optimisticQueueId ? { ...item, clientRequestId: sentId } : item))
         if (targetThreadId && !await waitForThreadModelSave(profileId, targetThreadId)) {
@@ -1497,7 +1484,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           }
         }
         if (!stillVisible()) return
-        if (steerRow) queue.endComposerSteer(steerRow, false)
         if (result.error) {
           // A failed turn shows its error in the transcript, with Retry. Only a lost connection to the service is a notice here.
           if (result.error.code === 'workspace_connection_lost') setSendError(sendErrorLine(result.error), result.error)
@@ -1611,14 +1597,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         return false
       } finally {
         sendsAwaitingQueue.current.delete(requestId)
-        if (steer) setSteersOnTheWay((current) => { const next = new Set(current); next.delete(requestId); return next })
-        if (steerRow) queue.endComposerSteer(steerRow, false)
         finishPrompt?.()
         stopWatchingStart?.()
         stopWatchingAdmission?.()
       }
     },
-    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, replyTakesSteer, refreshSelection, queue.threadId, queue.items.length, queue.steer, queue.beginComposerSteer, queue.endComposerSteer, pane]
+    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, refreshSelection, queue.threadId, queue.items.length, queue.steer, pane]
   )
 
   // The thread's subagents, and whether any still runs: the chat then shows "Waiting for subagents…".
@@ -2049,7 +2033,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     let steerQueued = false
     // A steer the turn could not take yet, painted in the reply since the click: the send below keeps that row.
-    let steerShown: string | null = null
     // `/goal <text>` on a new chat: the text is the first message, and the goal of the thread the send makes.
     let goalToAdopt: string | undefined
     if (command) {
@@ -2084,8 +2067,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       clearSent(false)
       const steerThread = activeThreadId
       const seenBefore = new Set(pane.getState().messages.map((message) => message.id))
-      // It shows in the reply at once, as sent, until the copy the service writes there arrives.
-      const steerRow = steerThread && steerThread === queue.threadId ? queue.beginComposerSteer(sentTrimmed) : null
       let steered: OrchestratorSteerResult
       mayHaveGone()
       try {
@@ -2095,9 +2076,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         // read again, and the text comes back to the composer only if it did not arrive.
         steered = 'uncertain'
       }
-      // Not taken yet: it stays in the reply while it is queued and sent now below (a timer takes it out if no send follows).
-      if (steerRow) queue.endComposerSteer(steerRow, steered === true || steered === false)
-      if (steerRow && steered === false) steerShown = steerRow
       if (steered && typeof steered === 'object' && steered.refused) {
         refusedForCertain()
         restoreReply()
@@ -2159,8 +2137,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return
     }
     if (asked && card && (text || images.length > 0)) {
-      // It answers a question instead: it is not on its way into the reply.
-      if (steerShown) queue.endComposerSteer(steerShown, false)
       mayHaveGone()
       const answered = card.answerWithMessage(text, images)
       if (!answered) {
@@ -2383,7 +2359,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     const routed = routedPayloads.length ? { files: routedPayloads } : undefined
     const sent = await sendMessage(text, skillMode ?? chatMode, images, targetThreadId, restoreUnsent, undefined, bound,
-      steerShown ? { row: steerShown } : steerQueued, firstPrompt, {
+      steerQueued, firstPrompt, {
         runId: hasAdmittedTurn ? turnRunId ?? undefined : undefined,
         retry: retrySteer
       }, undefined, { ...options, ...(routed ? { routed } : {}) })
@@ -3016,7 +2992,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               onSteerQueued={() => {
                 // A waiting approval or question is answered first: a steer would only wait for it.
                 if (approvalWaiting || questionsTakeMessage) return false
-                const next = nextSteerableQueueItem(queue.items, queue.busyIds, queue.sendingNext)
+                const next = nextSteerableQueueItem(queue.items, queue.busyIds)
                 if (!next) return false
                 void queue.steer(next.id)
                 return true

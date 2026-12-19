@@ -1,10 +1,12 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { harnessAppError } from '../../../shared/harness/types'
 import { acpPermissionKey } from '../../../shared/permissionKeys'
 import { permissionModeAllows, type PermissionMode } from '../../../shared/permissionMode'
 import type { ActivityPatch } from '../../../shared/agentActivity'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { AcpChatInput, AcpTurnUsage } from '../acp/session'
+import type { DeliveryBatch, DeliveryTrigger } from '../adapter'
+import type { ChatImageAttachment } from '../../../shared/types'
 import type { ClassifiedOption, PermissionPrompter } from '../acp/permissions'
 import { bearerHeader } from '../../run/mcp/attachment'
 import { recordSessionReplaced } from '../sessionTelemetry'
@@ -455,7 +457,19 @@ export class OpencodeSessions {
     const usage: AcpTurnUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, hasOutput: false }
     let reportedUsage = false
     let ending: ((value: Ending) => void) | undefined
-    const ended = new Promise<Ending>((resolve) => { ending = resolve })
+    let ended = new Promise<Ending>((resolve) => { ending = resolve })
+    // Queued messages sent into the running run (`delivery: 'steer'`), each under an inbox id Mousse gives it (the
+    // prompt's `id`): OpenCode holds it in the session's inbox (`session.inbox.enqueued`) until its loop reads it
+    // (`session.inbox.delivered`) or it is cancelled (`session.inbox.cancelled`), each event naming it by `inboxID`.
+    const steers: Array<{ token: string; inboxId: string; owned: boolean }> = []
+    // Called whenever a steer leaves `steers` (read or cancelled).
+    let steersChanged: (() => void) | undefined
+    // Batches for the next prompt of the turn (the run's end), and the ones it carries.
+    const nextPrompt: Array<{ token: string; text: string; images: readonly ChatImageAttachment[] }> = []
+    let running = false
+    // Interrupt & send is cutting the execution: OpenCode resumes with the steers in its inbox (`resume=true`).
+    let interrupting = false
+    let loopDone = false
 
     /** The turn's text so far: every block in the order it began. */
     const update = (map: Map<string, string>, key: string, value: string, separate: boolean) => {
@@ -653,6 +667,33 @@ export class OpencodeSessions {
           if (num(tokens.output) > 0) usage.hasOutput = true
           return
         }
+        case 'session.inbox.enqueued': {
+          // Only a steer of this turn, by the id Mousse gave it: another item's event (the turn's own prompt) is not one.
+          const steer = steers.find((entry) => entry.inboxId === str(data.inboxID))
+          if (!steer || steer.owned) return
+          steer.owned = true
+          input.delivery?.providerOwned(steer.token)
+          return
+        }
+        case 'session.inbox.delivered': {
+          const at = steers.findIndex((entry) => entry.inboxId === str(data.inboxID))
+          if (at < 0) return
+          const [steer] = steers.splice(at, 1)
+          input.onSteerRead?.()
+          input.delivery?.consumed(steer!.token)
+          steersChanged?.()
+          return
+        }
+        case 'session.inbox.cancelled': {
+          const at = steers.findIndex((entry) => entry.inboxId === str(data.inboxID))
+          if (at < 0) return
+          const [steer] = steers.splice(at, 1)
+          // Removed before OpenCode read it: after a Stop it waits for the person, otherwise it is queued again.
+          if (input.signal?.aborted) input.delivery?.held(steer!.token)
+          else input.delivery?.rejected(steer!.token, { until: 'turn_end' })
+          steersChanged?.()
+          return
+        }
         case 'permission.asked':
           void answer(data)
           return
@@ -670,12 +711,102 @@ export class OpencodeSessions {
           ending?.({ kind: 'failed', error: data.error })
           return
         case 'session.execution.interrupted':
+          // Interrupt & send: OpenCode resumes with the steers in its inbox, and the turn follows that execution. With
+          // none left unread there is nothing to resume.
+          if (interrupting && !input.signal?.aborted && steers.length) return
           ending?.({ kind: 'interrupted' })
+          return
+        case 'session.execution.started':
+          interrupting = false
           return
         case 'server.ended':
           ending?.({ kind: 'failed', error: { type: 'provider.transport', message: `${label}'s server ended.` } })
       }
     }
+
+    const filesOf = (images: readonly ChatImageAttachment[]) => images.map((image, index) => ({ uri: `data:${image.mimeType};base64,${image.data}`, name: `image-${index + 1}` }))
+    const offer = async (batch: DeliveryBatch, trigger: DeliveryTrigger): Promise<void> => {
+      const delivery = input.delivery
+      if (!delivery) return
+      if (input.signal?.aborted) return delivery.held(batch.token)
+      if (loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
+      // Between prompts (the run's end): the next prompt carries it.
+      if (trigger === 'boundary' || !running) {
+        nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images })
+        return delivery.providerOwned(batch.token)
+      }
+      if (trigger === 'interrupt') {
+        // Checked right before the steer and the interrupt: a question or a compaction since the click keeps the run going.
+        if (!batch.canProceed()) return delivery.rejected(batch.token)
+        // Its own messages go into OpenCode's inbox as steers; the interrupt then resumes with them and what it holds.
+        if (batch.messages.length && !(await steerIn(batch))) return
+        if (!batch.messages.length) delivery.providerOwned(batch.token)
+        if (!interrupting && batch.canProceed()) {
+          interrupting = true
+          try {
+            await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/interrupt`, { query: { resume: 'true' } })
+          } catch {
+            interrupting = false
+          }
+          // OpenCode confirms with `session.execution.interrupted`, then resumes; past the wait the run counts as ended.
+          const settle = ending
+          const timer = setTimeout(() => { if (interrupting) settle?.({ kind: 'interrupted' }) }, this.options.interruptWaitMs ?? 10_000)
+          timer.unref?.()
+        }
+        // Interrupt & send for what OpenCode already holds carries nothing of its own.
+        if (!batch.messages.length) delivery.consumed(batch.token)
+        return
+      }
+      if (!batch.canProceed()) return delivery.rejected(batch.token)
+      await steerIn(batch)
+    }
+    /** Into the running run: OpenCode's loop reads it at its next step and waits for a running tool by itself. */
+    const steerIn = async (batch: DeliveryBatch): Promise<boolean> => {
+      const delivery = input.delivery!
+      const steer = { token: batch.token, inboxId: `msg_${randomUUID().replace(/-/g, '')}`, owned: false }
+      steers.push(steer)
+      try {
+        const files = filesOf(batch.images)
+        await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body: { id: steer.inboxId, text: batch.text, ...(files.length ? { files } : {}), delivery: 'steer' } })
+        // Accepted: the session's inbox holds it, whether or not its event came first.
+        if (!steer.owned && steers.includes(steer)) {
+          steer.owned = true
+          delivery.providerOwned(batch.token)
+        }
+        return true
+      } catch {
+        // Refused (an older server, a run that just ended): it waits for the run's end.
+        const at = steers.indexOf(steer)
+        if (at >= 0) steers.splice(at, 1)
+        if (!steer.owned) delivery.rejected(batch.token, { until: 'turn_end' })
+        else delivery.uncertain(batch.token)
+        return false
+      }
+    }
+    /**
+     * A Stop: the steers OpenCode has not read are cancelled in its inbox, so none runs in the next turn of the session.
+     * One the server confirms it removed (`session.inbox.cancelled`) waits for the person; one it never confirms is in doubt.
+     */
+    const cancelUnread = async (): Promise<void> => {
+      const unread = [...steers]
+      if (!unread.length) return
+      await Promise.all(unread.map((steer) =>
+        client.request('DELETE', `/api/session/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(steer.inboxId)}`).catch(() => undefined)))
+      await new Promise<void>((resolve) => {
+        const done = (): void => {
+          clearTimeout(timer)
+          steersChanged = undefined
+          resolve()
+        }
+        const timer = setTimeout(done, this.options.interruptWaitMs ?? 10_000)
+        timer.unref?.()
+        steersChanged = () => {
+          if (!unread.some((steer) => steers.includes(steer))) done()
+        }
+        steersChanged()
+      })
+    }
+    const unregister = input.delivery?.register({ offer })
 
     this.listeners.set(sessionId, onEvent)
     this.running.set(input.threadId, sessionId)
@@ -691,25 +822,58 @@ export class OpencodeSessions {
     input.signal?.addEventListener('abort', stop, { once: true })
 
     return (async () => {
+      // Batches the prompt in flight carries: read once OpenCode took the prompt.
+      let carried: string[] = []
       try {
-        await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
-          .catch((error: unknown) => {
-            if (input.signal?.aborted) return
-            throw error
-          })
-        input.onProviderTurn?.()
-        if (input.signal?.aborted) stop()
-        const end = await ended
-        for (const callId of [...openTools.keys()]) closeTool(callId, 'unfinished')
-        if (reportedUsage) input.onUsage?.(usage)
-        if (end.kind === 'failed' && !input.signal?.aborted) {
-          // The run failed: the session holds the request, so the next turn resumes it.
-          this.interrupted.set(input.threadId, sessionId)
-          throw opencodeTurnError(label, end.error)
+        for (;;) {
+          running = true
+          await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
+            .catch((error: unknown) => {
+              if (input.signal?.aborted) return
+              throw error
+            })
+          input.onProviderTurn?.()
+          if (carried.length) {
+            input.onSteerRead?.()
+            for (const token of carried.splice(0)) input.delivery?.consumed(token)
+          }
+          if (input.signal?.aborted) stop()
+          const end = await ended
+          running = false
+          for (const callId of [...openTools.keys()]) closeTool(callId, 'unfinished')
+          if (end.kind === 'failed' && !input.signal?.aborted) {
+            if (reportedUsage) input.onUsage?.(usage)
+            // The run failed: the session holds the request, so the next turn resumes it.
+            this.interrupted.set(input.threadId, sessionId)
+            throw opencodeTurnError(label, end.error)
+          }
+          const cut = interrupting && end.kind === 'interrupted' && !input.signal?.aborted
+          interrupting = false
+          // The run is over: what waits for its end goes in as the next prompt (an Interrupt & send's batch already does).
+          if (!input.signal?.aborted && end.kind === 'succeeded') await input.delivery?.atBoundary()
+          if (input.signal?.aborted || !nextPrompt.length || (end.kind === 'interrupted' && !cut)) {
+            if (reportedUsage) input.onUsage?.(usage)
+            if (end.kind === 'interrupted' || input.signal?.aborted) this.interrupted.set(input.threadId, sessionId)
+            return text
+          }
+          const batches = nextPrompt.splice(0)
+          carried = batches.map((entry) => entry.token)
+          const files = filesOf(batches.flatMap((entry) => [...entry.images]))
+          body = { text: batches.map((entry) => entry.text).join('\n'), ...(files.length ? { files } : {}) }
+          ended = new Promise<Ending>((resolve) => { ending = resolve })
         }
-        if (end.kind === 'interrupted' || input.signal?.aborted) this.interrupted.set(input.threadId, sessionId)
-        return text
       } finally {
+        loopDone = true
+        unregister?.()
+        // Steers OpenCode never read are cancelled in its inbox, so none runs when the session next runs; one whose
+        // removal it never confirms is in doubt. What no prompt carried goes back (held after a Stop).
+        await cancelUnread()
+        for (const steer of steers.splice(0)) input.delivery?.uncertain(steer.token)
+        for (const token of carried.splice(0)) input.delivery?.uncertain(token)
+        for (const entry of nextPrompt.splice(0)) {
+          if (input.signal?.aborted) input.delivery?.held(entry.token)
+          else input.delivery?.rejected(entry.token)
+        }
         input.signal?.removeEventListener('abort', stop)
         this.listeners.delete(sessionId)
         if (this.running.get(input.threadId) === sessionId) this.running.delete(input.threadId)

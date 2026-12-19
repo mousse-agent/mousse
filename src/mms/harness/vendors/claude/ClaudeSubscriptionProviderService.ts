@@ -86,7 +86,7 @@ import { OneShotTurnOutput } from './oneShotTurn'
 import { providerApiError, providerReportedError, providerStatusError, readUsageLimit } from '../../../orchestrator/providerErrors'
 import type { ProviderRetries } from '../../../../shared/providerRetry'
 import { USAGE_LIMIT_HOLD_MS, usageLimitFromResult, usageLimitFromWindows, type RejectedWindows } from './usageLimit'
-import type { ChildTurnPolicy } from '../../adapter'
+import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, TurnDeliveryPort } from '../../adapter'
 import type { ContinuationInfo, OneShotSpec, ProviderTaskEnd } from '../../driver'
 import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type SessionTurn } from './sessionCuts'
 import { claudeMaskedToolOutput } from './secretOutput'
@@ -334,31 +334,20 @@ export type ClaudeSubscriptionChatInput = {
   onCompaction?: (phase: 'start' | 'complete') => void
   onMetrics?: (report: ClaudeSubscriptionMetrics) => void
   onLineEdits?: (lines: number) => void
-  drainSteer?: () => string | undefined
-  /** Claude Code read a drained steer: it is accepted. `token` names its drain (`drainSteerEntry`), when it had one. */
-  onSteer?: (text: string, token?: string) => void
-  /** A drained steer could not be pushed because the turn's result had already arrived: it is the next turn. */
-  returnSteer?: (text: string, token?: string) => void
-  /** The turn ended at the aborted result of Send now's interrupt (`LiveRun.sendNowAbort`): what it wrote is all it says. */
+  /**
+   * The turn's queued messages (`TurnControl.delivery`). A live turn takes a batch as a pushed user message (`now` while
+   * the model writes, `next` while a tool runs); a one-shot turn is interrupted and restarted with it. A batch is read
+   * (`consumed`) once the model answers it.
+   */
+  delivery?: TurnDeliveryPort
+  /** A batch is read: the reply's rows split there. */
+  onSteerRead?: () => void
+  /** The turn ended at the aborted result of an Interrupt & send's interrupt (`LiveRun.sendNowAbort`): what it wrote is all it says. */
   onSendNowCut?: () => void
   /** A one-shot turn restarted with a steer ended with no words of the model's after it (`TurnResult.steerUnanswered`). */
   onSteerUnanswered?: () => void
-  /** A drained steer was pushed to Claude: its token is spent. */
-  steerTaken?: (token?: string) => void
-  /**
-   * `drainSteer` with a token that `returnSteer` gets back, so several steers in flight are returned each with its own
-   * rows. With `expect`, it takes only when the orchestrator's decision is that one (`TurnControl.drainSteerEntry`);
-   * `forced`: Send now asked for it, so the running tool is stopped.
-   */
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
   prepareImages?: PrepareImages
-  drainSteerEntry?: (opts?: { expect?: 'cut' }) => { text: string; token: string; cut?: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
-  /** The note a cut of drain `token` carries, from the calls open now (`TurnControl.steerNote`). */
-  steerNote?: (token: string) => string | undefined
-  /** What a drain now would do, without taking anything (`TurnControl.peekSteer`): only `cut` is drained here. */
-  peekSteer?: () => { delivery: 'cut' | 'native' | 'hold' } | undefined
-  /** The check right before the cut is sent (`TurnControl.mayCut`): false hands the drain back, and the hold resumes. */
-  mayCut?: (token: string) => boolean
   /** A person is asked about the call `callId` (an approval or a question) and it waits for them, or no longer does. */
   onToolAwaiting?: (callId: string, waiting: boolean) => void
   onTool?: (event: ProviderToolEvent) => void
@@ -3820,15 +3809,21 @@ export class ClaudeSubscriptionProviderService {
       for (const steer of read?.steers ?? []) steer.steered()
     }
     /**
-     * A one-shot turn that ends by a Stop, an interrupt or a failure hands back every steer Claude Code has not read,
-     * by its token, oldest first: the ones the restarted query carried unread, then the ones not sent yet.
+     * A one-shot turn that ends by a Stop, an interrupt or a failure hands back every batch Claude Code has not read,
+     * oldest first: the ones the restarted query carried unread (its process is killed before it can send them, and
+     * what it wrote before it died shows whether it read them), then the ones not sent yet.
      */
     const returnUnreadOneShotSteers = (): void => {
       const unread = [...(carried?.steers ?? []), ...steers.splice(0)]
       carried = undefined
-      for (const steer of unread) input.returnSteer?.(steer.text, steer.token)
+      for (const steer of unread) {
+        if (input.signal?.aborted) input.delivery?.held(steer.token)
+        else input.delivery?.rejected(steer.token)
+      }
     }
-    let steerTimer: ReturnType<typeof setInterval> | undefined
+    // Checks the usage-limit hold of a live turn (not steers: those come through `delivery`).
+    let holdTimer: ReturnType<typeof setInterval> | undefined
+    let unregister: (() => void) | undefined
     let interruptRequested = false
     /**
      * Steers pushed into the live turn, by message id. Pushed is not read: a steer is accepted only once the model
@@ -3836,7 +3831,7 @@ export class ClaudeSubscriptionProviderService {
      * `started` lifecycle comes before that request goes out). One it has not answered when the turn ends is settled by
      * `settleUnreadSteers`.
      */
-    const pushedSteers = new Map<string, { text: string; token?: string; steered: () => void; settled: boolean; placed: boolean }>()
+    const pushedSteers = new Map<string, { token: string; steered: () => void; settled: boolean; placed: boolean }>()
     /** The model answered the steer pushed as `id`: it is accepted, and the reply goes on below it. */
     const steerRead = (id: string): void => {
       const entry = pushedSteers.get(id)
@@ -3871,8 +3866,8 @@ export class ClaudeSubscriptionProviderService {
      * its next request counts as read only when the turn finished (`success`, and not at Send now's cut): after a Stop, an interrupt or a failure
      * that request may never have gone out, so it is handed back (#928). Never throws.
      */
-    const pendingLiveSteers: Array<{ text: string; token?: string; returned: boolean }> = []
-    const dropPendingLiveSteer = (pending: { text: string; token?: string; returned: boolean }): void => {
+    const pendingLiveSteers: Array<{ token: string; returned: boolean }> = []
+    const dropPendingLiveSteer = (pending: { token: string; returned: boolean }): void => {
       const idx = pendingLiveSteers.indexOf(pending)
       if (idx >= 0) pendingLiveSteers.splice(idx, 1)
     }
@@ -3880,7 +3875,7 @@ export class ClaudeSubscriptionProviderService {
       if (live && liveRun) {
         for (const [id, entry] of pushedSteers) {
           if (entry.settled) continue
-          // Send now's interrupt aborted the request that would have carried a steer only taken: it is handed back.
+          // Interrupt & send's interrupt aborted the request that would have carried a steer only taken: not read.
           const fate = await live.unreadFate(liveRun, id, success && !sendNowCut)
           if (entry.settled) continue
           if (fate === 'read') {
@@ -3888,90 +3883,96 @@ export class ClaudeSubscriptionProviderService {
             continue
           }
           entry.settled = true
-          if (fate === 'unknown')
-            console.warn('[claude] a steer Claude Code had not read is handed back, but Claude Code could not confirm it dropped it; it may run twice', { threadId: input.threadId })
-          input.returnSteer?.(entry.text, entry.token)
+          // Claude Code could not confirm it dropped it (a cancel nobody confirmed): it may still run there.
+          if (fate === 'unknown' || liveRun.mayRunTwice.has(id)) input.delivery?.uncertain(entry.token)
+          else if (input.signal?.aborted) input.delivery?.held(entry.token)
+          else input.delivery?.rejected(entry.token)
         }
       }
-      // Return live steers still preparing images or waiting in `liveSteerChain`, oldest first, while this turn is active.
+      // Batches still preparing images or waiting in `liveSteerChain`, oldest first: never pushed.
       for (const pending of pendingLiveSteers.splice(0)) {
         if (pending.returned) continue
         pending.returned = true
-        input.returnSteer?.(pending.text, pending.token)
+        if (input.signal?.aborted) input.delivery?.held(pending.token)
+        else input.delivery?.rejected(pending.token)
       }
     }
-    // Serializes live steer preparation + dispatch in drain order whenever an image steer is being prepared.
+    // Serializes live steer preparation + dispatch in offer order whenever an image steer is being prepared.
     let liveSteerChain: Promise<void> | undefined
-    const collectSteer = () => {
-      if (controller.signal.aborted) return
-      if (liveRun && (liveRun.settled || liveRun.abandoned || liveRun.resultSeen)) return
-      // The hold (docs/design/steer-and-interruptions.md §2.4): while a foreground tool is announced or running, nothing
-      // is drained; a steer goes in as a cut once it has its result, or at once on Send now.
-      const holds = Boolean(input.peekSteer && input.drainSteerEntry)
-      if (holds && input.peekSteer!()?.delivery !== 'cut') return
-      const drained = input.drainSteerEntry ? input.drainSteerEntry(holds ? { expect: 'cut' } : undefined) : undefined
-      const steer = (drained ? drained.text : holds ? undefined : input.drainSteer?.())?.trim()
-      if (!steer) return
-      // A steer sent with images goes in with them.
-      const images = drained?.images ?? []
-      const forced = drained?.forced === true
-      // The check at dispatch, right before the cut is sent: a tool announced meanwhile keeps the steer waiting. On a
-      // bot's turn, so does a call its gate let start that Mousse has not seen announced yet (`ClaudeLockedGate.busy`).
-      /** The steer's text with the note of this moment in place of the one taken at its drain. */
-      const withNoteNow = (text: string, entry: { token: string; note?: string }): string => {
-        const base = entry.note && text.endsWith(`\n\n${entry.note}`) ? text.slice(0, -(entry.note.length + 2)) : text
-        const note = input.steerNote ? input.steerNote(entry.token) : entry.note
-        return note ? `${base}\n\n${note}` : base
-      }
-      const mayCut = (): boolean => !turn.locked?.busy && (!drained || !input.mayCut || input.mayCut(drained.token))
-      // Accepted by its drain's token, when the drain has one (`TurnSink.steerAccepted`).
+    /**
+     * A batch offered to the turn (`TurnDelivery.offer`). On a live turn it is pushed as a user message: `now` while the
+     * model writes (it cuts the reply), `next` while a tool runs (Claude Code takes it at its next step, and the tool
+     * ends on its own); Interrupt & send pushes `now` and stops the running tools. On a one-shot turn the query is
+     * interrupted and restarted with it. `canProceed` is asked right before the push and before an interrupt.
+     */
+    const offer = (batch: DeliveryBatch, trigger: DeliveryTrigger): void => {
+      const delivery = input.delivery
+      if (!delivery) return
+      // A Stop: it waits for the person. A turn that failed or ended takes nothing more.
+      if (input.signal?.aborted) return delivery.held(batch.token)
+      if (controller.signal.aborted) return delivery.rejected(batch.token, { until: 'turn_end' })
+      const token = batch.token
+      const images = [...batch.images]
       const steered = (): void => {
-        if (drained) input.onSteer?.(steer, drained.token)
-        else input.onSteer?.(steer)
+        input.onSteerRead?.()
+        delivery.consumed(token)
       }
+      // On a bot's turn a call its gate let start that Mousse has not seen announced yet keeps it back too.
+      const canProceed = (): boolean => !turn.locked?.busy && batch.canProceed()
       if (live && liveRun) {
-        // A live turn is steered without interrupting it: the text joins the stream as an immediate
-        // message, and background helpers keep running.
-        // Known from the moment of the push, so the turn's end settles it whenever it comes.
+        if (liveRun.settled || liveRun.abandoned || liveRun.resultSeen) return delivery.rejected(token, { until: 'turn_end' })
+        const interrupt = trigger === 'interrupt'
+        // Interrupt & send for messages Claude Code already holds (`next`): nothing new is pushed; the tools the turn
+        // waits for stop, and Claude Code reads them at its next request.
+        if (interrupt && !batch.messages.length) {
+          const owned = new Set(batch.owned.map((entry) => entry.token))
+          const ids = [...pushedSteers].filter(([, entry]) => owned.has(entry.token) && !entry.settled).map(([id]) => id)
+          if (!ids.length || !canProceed()) return delivery.rejected(token)
+          // Owned until the stop settles: the interrupt it may fall back to is checked against this batch then.
+          delivery.providerOwned(token)
+          void live.stopFor(liveRun, ids[ids.length - 1]!, frames.foregroundCalls(), canProceed).finally(() => delivery.consumed(token))
+          return
+        }
+        // A person's batch cuts the reply being written; one that comes while a tool runs, and an agent's note, wait
+        // for the next step.
+        const priority: 'now' | 'next' = interrupt || (batch.person && frames.foregroundCalls().length === 0) ? 'now' : 'next'
         const pushed = (id: string): void => {
-          // A steer never answers what the person is asked: the hold keeps it back while a call waits for them.
-          input.steerTaken?.(drained?.token)
-          pushedSteers.set(id, { text: steer, ...(drained ? { token: drained.token } : {}), steered, settled: false, placed: false })
+          pushedSteers.set(id, { token, steered, settled: false, placed: false })
           frames.atNextMessage(() => steerPlace(id))
+          delivery.providerOwned(token)
         }
         const liveSession = live
         const run = liveRun
         const queued = Boolean(liveSteerChain || (input.prepareImages && images.length))
-        const pending = queued ? { text: steer, ...(drained ? { token: drained.token } : {}), returned: false } : undefined
+        const pending = queued ? { token, returned: false } : undefined
         if (pending) pendingLiveSteers.push(pending)
         const dispatch = (prepared: readonly ChatImageAttachment[]): Promise<void> => {
           if (pending?.returned) return Promise.resolve()
-          // The note names the calls open at the push (image preparation or a subagent's move can take a while).
-          const content = () => steerContent(drained ? withNoteNow(steer, drained) : steer, prepared)
-          return liveSession.steer(run, content, (id) => {
+          return liveSession.steer(run, steerContent(batch.text, prepared), (id) => {
             if (pending) dropPendingLiveSteer(pending)
             pushed(id)
           }, {
-            forced,
-            subagents: frames.foregroundSubagents(),
+            interrupt,
+            priority,
+            subagents: priority === 'now' ? frames.foregroundSubagents() : [],
             // Moved once: a later steer does not ask again.
             moved: (callId) => frames.markBackgrounded(callId),
-            // Waited for from now on: the next peek holds, without trying the move again.
             notMovable: (callId) => {
               frames.markNotMovable(callId)
               const title = frames.tools.get(callId) ?? 'Agent'
               input.onTool?.({ phase: 'update', callId, title, toolName: title, activity: { notMovable: true } })
             },
-            mayCut,
+            canProceed,
             foreground: () => frames.foregroundCalls()
           }).then((id) => {
             if (pending) dropPendingLiveSteer(pending)
             if (id === false && !pending?.returned) {
               if (pending) pending.returned = true
-              input.returnSteer?.(steer, drained?.token)
+              delivery.rejected(token)
             }
           }, () => {
             if (pending) dropPendingLiveSteer(pending)
+            delivery.rejected(token)
             cancel()
           })
         }
@@ -3986,22 +3987,21 @@ export class ClaudeSubscriptionProviderService {
         }
         return
       }
-      // The check at dispatch, right before the interrupt that cuts: a tool announced meanwhile keeps the steer waiting.
-      if (!forced && !mayCut()) {
-        input.returnSteer?.(steer, drained?.token)
-        return
+      // A one-shot query: interrupted, then restarted with the batch. At the query's end (the boundary) it is the restart.
+      if (trigger !== 'boundary' && !canProceed()) return delivery.rejected(token)
+      // Interrupt & send for what the restart already carries brings nothing of its own.
+      if (!batch.messages.length) delivery.consumed(token)
+      else {
+        steers.push({ text: batch.text, token, ...(images.length ? { images } : {}), steered })
+        delivery.providerOwned(token)
       }
-      // Taken, not accepted: it is accepted only once the restarted query reads it, and handed back if the turn ends first.
-      input.steerTaken?.(drained?.token)
-      steers.push({ text: steer, ...(drained ? { token: drained.token } : {}), ...(images.length ? { images } : {}), steered })
-      if (query && !interruptRequested) {
+      if (trigger !== 'boundary' && query && !interruptRequested) {
         interruptRequested = true
-        // From the cut's check to the interrupt landing, a bot's gate lets no call start: none is cut mid-run.
+        // From the check to the interrupt landing, a bot's gate lets no call start: none is cut mid-run.
         turn.locked?.cut(true)
         // An interrupt that fails never ends the turn: the query had already answered (its input ends with its result,
         // and the SDK then rejects the interrupt as "Query closed before response received"), or it runs to its end.
-        // Either way the steer waits in `steers` and restarts the turn once the query ends, as an interrupted one would.
-        // Ending the turn here stopped a bot's chat reply as an error when the owner wrote just as it finished.
+        // Either way the batch waits in `steers` and restarts the turn once the query ends, as an interrupted one would.
         void query.interrupt().catch((error: unknown) => {
           console.warn('[claude] the interrupt for a steer did not land; the steer goes in once the query ends', { threadId: input.threadId, error: error instanceof Error ? error.message : String(error) })
         })
@@ -4288,13 +4288,13 @@ export class ClaudeSubscriptionProviderService {
         if (resume) options.resume = resume
         return options
       }
-      // A steer collected before the live run exists would have nowhere to go, so a live turn starts
-      // polling only once its message is pushed.
+      // A batch offered before the live run exists would have nowhere to go, so a turn takes queued messages only once
+      // its message is pushed.
       const startSteering = (): void => {
-        if (steerTimer) return
-        steerTimer = setInterval(() => {
+        unregister ??= input.delivery?.register({ offer })
+        if (holdTimer) return
+        holdTimer = setInterval(() => {
           try {
-            collectSteer()
             endHeldTurn()
           } catch {
             cancel()
@@ -4581,7 +4581,8 @@ export class ClaudeSubscriptionProviderService {
           if (frames.rateLimits.hold && !success && !controller.signal.aborted) throw usageLimitFromWindows(frames.rateLimits)
           const completed = query
           query = undefined
-          collectSteer()
+          // The query is over: what waits for the turn's end restarts it.
+          if (!interruptRequested && !controller.signal.aborted) await input.delivery?.atBoundary()
           if (!detached) completed.close()
           if (!steers.length) {
             if (steerUnanswered) input.onSteerUnanswered?.()
@@ -4674,7 +4675,9 @@ export class ClaudeSubscriptionProviderService {
       // A bot's warm process outlives only a turn that finished: one that failed, was stopped or reached its deadline ends
       // with its process, and the next turn starts a fresh one. So does one asked to close meanwhile (`releaseBotProcess`).
       if (live?.meta.bot && (!success || live.meta.closeAfterTurn)) this.closeLiveSession(input.threadId, live)
-      // No steer is collected after the abort above: a one-shot turn's steers Claude Code never read go back now.
+      // Nothing more is offered to this turn: a one-shot turn's batches Claude Code never read go back now.
+      unregister?.()
+      unregister = undefined
       returnUnreadOneShotSteers()
       // After the cancel above has started: a steer Claude Code has not read is accepted or handed back before the turn
       // ends, never left behind.
@@ -4695,7 +4698,7 @@ export class ClaudeSubscriptionProviderService {
       }
       if (exiting) void exiting.then(release)
       else release()
-      if (steerTimer) clearInterval(steerTimer)
+      if (holdTimer) clearInterval(holdTimer)
       input.signal?.removeEventListener('abort', cancel)
       const quota = (liveRun?.rateLimits ?? frames.rateLimits).planUse()
       // Asked to resume a session, Claude Code ran the turn in another one: the conversation it held is not there.
@@ -4822,7 +4825,7 @@ export class ClaudeSubscriptionProviderService {
 }
 
 /** A steer a one-shot query took: its text and images, its drain's token when it had one, and its acceptance. */
-type OneShotSteer = { text: string; token?: string; images?: ChatImageAttachment[]; steered: () => void }
+type OneShotSteer = { text: string; token: string; images?: ChatImageAttachment[]; steered: () => void }
 
 /** The images Claude takes: JPEG, PNG, GIF or WebP within the per-image size (`shared/imageLimits.ts`). */
 function claudeTakesImage(image: ChatImageAttachment): boolean {

@@ -144,7 +144,7 @@ describe('execution bindings', () => {
       accountId: expect.stringMatching(/^[0-9a-f]{32}$/),
       policy: { approvals: 'ask', permissionMode: 'accept_edits', origin: 'interactive' },
       // The caps the attempt runs on, frozen with the binding.
-      caps: expect.objectContaining({ steer: 'interrupt_restart', toolControl: 'approval_only' }),
+      caps: expect.objectContaining({ humanSteerMode: 'native', agentNoticeDelivery: 'tool_boundary', toolControl: 'approval_only' }),
       factsRevision: 0
     })
     // The account is a salted hash, never the vendor's id.

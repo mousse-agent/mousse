@@ -18,6 +18,7 @@ import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { ChatMessage } from '../../src/shared/types'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { readOffers } from '../support/deliveryControl'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -52,20 +53,14 @@ class HoldingAdapter implements ProviderAdapter {
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     let aborted = false
-    const take = (): void => {
-      if (!this.takeSteers || aborted) return
-      const entry = ctl.drainSteerEntry ? ctl.drainSteerEntry() : undefined
-      const text = entry ? entry.text : ctl.drainSteer()
-      if (!text) return
-      this.steers.push(text)
-      ctl.steerTaken?.(entry?.token)
-      sink.steerAccepted(text)
-    }
+    const unregister = readOffers(ctl, (batch) => {
+      if (!this.takeSteers || aborted) return false
+      this.steers.push(batch.text)
+      return true
+    })
     if (this.holdPrompts.has(input.prompt)) {
       await new Promise<void>((resolve) => {
-        const timer = setInterval(take, 5)
         const done = (): void => {
-          clearInterval(timer)
           this.releases.delete(input.prompt)
           this.interrupts.delete(onInterrupt)
           resolve()
@@ -80,7 +75,8 @@ class HoldingAdapter implements ProviderAdapter {
         else input.signal.addEventListener('abort', onInterrupt, { once: true })
       })
     }
-    take()
+    if (!aborted) await ctl.delivery.atBoundary()
+    unregister()
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
@@ -322,7 +318,6 @@ describe('idle threads are released from memory and reload exactly as they were'
       ['drainAfterSettle', () => { session.drainAfterSettle = true; return () => { session.drainAfterSettle = false } }],
       ['abortRequested', () => { session.abortRequested = true; return () => { session.abortRequested = false } }],
       ['stopping', () => { session.stopping = true; return () => { session.stopping = false } }],
-      ['sentAfterStop', () => { session.sentAfterStop.push('x'); return () => { session.sentAfterStop.length = 0 } }],
       ['setupStop', () => { session.setupStop = new AbortController(); return () => { session.setupStop = null } }],
       ['executionLease', () => { session.executionLease = {} as never; return () => { session.executionLease = null } }],
       ['failedConnectionRequest', () => { session.failedConnectionRequest = { content: 'retry' } as never; return () => { session.failedConnectionRequest = null } }],

@@ -47,7 +47,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'workspace.updated': ROUTED_EVENT_REFS['workspace.updated'],
   'git.selectionChanged': ROUTED_EVENT_REFS['git.selectionChanged'],
   'thread.title-generation-failed': ROUTED_EVENT_REFS['thread.title-generation-failed'],
-  'steer.now': ROUTED_EVENT_REFS['steer.now'],
   'thread.backgroundWork': ROUTED_EVENT_REFS['thread.backgroundWork'],
   'secrets.requests.changed': ROUTED_EVENT_REFS['secrets.requests.changed'],
   // ---------------------------------------------------------------- lists

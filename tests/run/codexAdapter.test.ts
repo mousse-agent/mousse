@@ -32,11 +32,12 @@ import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructi
 import { CODEX_APP_SERVER_BOUNDARY, replayCodexAppServer, replayCodexEnv } from '../../src/mms/run/testkit/codexAppServerReplay'
 import { parseTranscript, readTranscript, ReplayTransport, type TranscriptFrame } from '../../src/mms/run/testkit/ReplayTransport'
 import { CODEX_CAPS } from '../../src/mms/harness/drivers/codex'
-import { holdControl, type HoldControl } from '../support/steerHoldControl'
+import { deliveryControl, type DeliveryControl } from '../support/deliveryControl'
 import type { PendingUserQuestions, UserQuestionAnswers } from '../../src/shared/types'
 import { serializeAppError, type AppError } from '../../src/shared/errors'
 import { transcriptSink } from '../support/transcriptSink'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // ----- transcript frames (codex app-server JSON-RPC lines) -----------------------------------
 
@@ -179,7 +180,6 @@ function recordingSink(): TurnSink & { calls: Array<[string, unknown]> } {
     progress: record('progress'),
     usage: record('usage'),
     providerRef: record('providerRef'),
-    steerAccepted: record('steerAccepted'),
     providerMetrics: record('providerMetrics'),
     lineEdits: record('lineEdits')
   }
@@ -196,8 +196,8 @@ function host(mcp: { url: string; token: string } | null = null): AdapterHost {
   }
 }
 
-function control(steers: string[] = []): TurnControl {
-  return { drainSteer: () => steers.shift(), heartbeat: () => {} }
+function control(): TurnControl {
+  return { delivery: noDelivery(), heartbeat: () => {} }
 }
 
 /** Answers every question Mousse asks with `answer(request)`. */
@@ -217,10 +217,9 @@ describe('CodexAdapter', () => {
     const adapter = new CodexAdapter(() => null)
     expect(adapter.driver).toBe('codex')
     expect(adapter.capabilities).toEqual({
-      steer: 'native',
-      // On the steer hold: Codex reports a tool when it starts, and a held steer waits out S4's 232 ms window after it.
-      steerBoundary: 'start',
-      steerSettleMs: 232,
+      // A person's message goes in by turn/steer at once; Codex waits for a running command by itself.
+      humanSteerMode: 'native',
+      agentNoticeDelivery: 'native_background',
       interrupt: true,
       rollback: 'none',
       fork: 'portable',
@@ -1418,423 +1417,18 @@ describe('CodexAdapter', () => {
     replay.assertDone()
   })
 
-  it('steers the running turn natively, and starts a follow-up turn for a steer that arrives too late', async () => {
-    const steers: string[] = []
-    const replay = transport(
-      [
-        ...handshake(),
-        ...threadStart(4),
-        ...turnStart(5, 'hello'),
-        ...message('msg-1', ['Working']),
-        cue({ steer: 'Focus on tests' }),
-        out({ id: 6, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('Focus on tests') } }),
-        inn({ id: 6, result: { turnId: 'turn-1' } }),
-        ...message('msg-2', ['Tests pass']),
-        cue({ steer: 'And lint' }),
-        out({ id: 7, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('And lint') } }),
-        completed('completed'),
-        inn({ id: 7, error: { code: -32600, message: 'no active turn to steer' } }),
-        ...turnStart(8, 'And lint', 'turn-2'),
-        ...message('msg-3', ['Lint clean'], 'turn-2'),
-        completed('completed', 'turn-2')
-      ],
-      (frame) => void steers.push((frame as { steer: string }).steer)
-    )
-    const codex = service(replay)
-    const sink = recordingSink()
-    const result = await new CodexAdapter(() => codex).startTurn(input(), sink, control(steers), host())
-    replay.assertDone()
-    expect(result).toMatchObject({ text: 'Working\n\nTests pass\n\nLint clean', providerRef: { nativeTurnId: 'turn-2' } })
-    expect(sink.calls.filter(([name]) => name === 'steerAccepted').map(([, value]) => value)).toEqual(['Focus on tests', 'And lint'])
-  })
-
-  it("sends a steer's images with it: by turn/steer, and in the next turn when the steer arrives too late", async () => {
-    const png = (data: string) => ({ name: `${data}.png`, mimeType: 'image/png', data })
-    const image = (data: string) => ({ type: 'image', url: `data:image/png;base64,${data}` })
-    const steers: Array<{ text: string; images: ReturnType<typeof png>[] }> = []
-    const replay = transport(
-      [
-        ...handshake(),
-        ...threadStart(4),
-        ...turnStart(5, 'hello'),
-        cue({ steer: 'Match this', image: 'AAAA' }),
-        out({ id: 6, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: [...text('Match this'), image('AAAA')] } }),
-        inn({ id: 6, result: { turnId: 'turn-1' } }),
-        cue({ steer: 'And this', image: 'BBBB' }),
-        out({ id: 7, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: [...text('And this'), image('BBBB')] } }),
-        completed('completed'),
-        inn({ id: 7, error: { code: -32600, message: 'no active turn to steer' } }),
-        out({ id: 8, method: 'turn/start', params: { summary: 'auto', threadId: T, input: [...text('And this'), image('BBBB')], approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' } }),
-        inn({ id: 8, result: { turn: { id: 'turn-2', status: 'inProgress', error: null, items: [] } } }),
-        note('turn/started', { threadId: T, turn: { id: 'turn-2', status: 'inProgress', error: null } }),
-        completed('completed', 'turn-2')
-      ],
-      (frame) => {
-        const cued = frame as { steer: string; image: string }
-        steers.push({ text: cued.steer, images: [png(cued.image)] })
-      }
-    )
-    let drains = 0
-    const ctl: TurnControl = {
-      drainSteer: () => undefined,
-      drainSteerEntry: () => {
-        const entry = steers.shift()
-        return entry ? { ...entry, token: `drain-${++drains}`, cut: false } : undefined
-      },
-      heartbeat: () => {}
-    }
-    await new CodexAdapter(() => service(replay)).startTurn(input(), recordingSink(), ctl, host())
-    replay.assertDone()
-  })
-
-  describe('a native steer counts as read only once Codex has it', () => {
-    /** A control whose steers join the turn natively, with every take and hand-back recorded by token. */
-    function steerControl(queue: string[]) {
-      const taken: Array<string | undefined> = []
-      const returned: Array<[string, string | undefined]> = []
-      let drains = 0
-      const ctl: TurnControl = {
-        drainSteer: () => undefined,
-        drainSteerEntry: () => {
-          const text = queue.shift()
-          return text ? { text, token: `drain-${++drains}`, cut: false } : undefined
-        },
-        steerTaken: (token) => void taken.push(token),
-        returnSteer: (text, token) => void returned.push([text, token]),
-        heartbeat: () => {}
-      }
-      return { ctl, taken, returned }
-    }
-    const accepted = (sink: ReturnType<typeof recordingSink>) => sink.calls.filter(([name]) => name === 'steerAccepted').map(([, value]) => value)
-
-    it('is saved after Codex answers turn/steer, not before', async () => {
-      const steers: string[] = []
-      const sink = recordingSink()
-      const savedWhileSent: unknown[][] = []
-      const replay = transport(
-        [
-          ...handshake(),
-          ...threadStart(4),
-          ...turnStart(5, 'hello'),
-          cue({ steer: 'Focus on tests' }),
-          out({ id: 6, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('Focus on tests') } }),
-          cue({ check: true }),
-          inn({ id: 6, result: { turnId: 'turn-1' } }),
-          ...message('msg-1', ['Tests pass']),
-          completed('completed')
-        ],
-        (frame) => {
-          const steer = (frame as { steer?: string }).steer
-          if (steer) steers.push(steer)
-          else savedWhileSent.push(accepted(sink))
-        }
-      )
-      const { ctl, taken, returned } = steerControl(steers)
-      await new CodexAdapter(() => service(replay)).startTurn(input(), sink, ctl, host())
-      replay.assertDone()
-      expect(savedWhileSent).toEqual([[]])
-      expect(accepted(sink)).toEqual(['Focus on tests'])
-      expect(taken).toEqual(['drain-1'])
-      expect(returned).toEqual([])
-    })
-
-    it('is handed back, never read, when Stop lands before Codex has it', async () => {
-      const controller = new AbortController()
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...handshake(),
-          ...threadStart(4),
-          ...turnStart(5, 'hello'),
-          cue({ steer: 'Focus' }),
-          out({ id: 6, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('Focus') } }),
-          // Codex refuses it (the turn ended), so it waits for the next turn; Stop comes first.
-          completed('completed'),
-          inn({ id: 6, error: { code: -32600, message: 'no active turn to steer' } }),
-          cue({ stop: true })
-        ],
-        (frame) => {
-          const steer = (frame as { steer?: string }).steer
-          if (steer) steers.push(steer)
-          else controller.abort(new Error('stopped by the user'))
-        }
-      )
-      const { ctl, taken, returned } = steerControl(steers)
-      const sink = recordingSink()
-      await expect(new CodexAdapter(() => service(replay)).startTurn(input({ signal: controller.signal }), sink, ctl, host())).rejects.toThrow()
-      await replay.idle()
-      expect(accepted(sink)).toEqual([])
-      expect(taken).toEqual([])
-      expect(returned).toEqual([['Focus', 'drain-1']])
-    })
-
-    it('is handed back, with the steer queued behind it, when Stop lands before Codex answers turn/steer', async () => {
-      const controller = new AbortController()
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...handshake(),
-          ...threadStart(4),
-          ...turnStart(5, 'hello'),
-          cue({ steer: 'Focus' }),
-          out({ id: 6, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('Focus') } }),
-          // A second steer, drained while the first waits for Codex's answer, queues behind it.
-          cue({ steer: 'And lint' }),
-          cue({ stop: true })
-        ],
-        async (frame) => {
-          const steer = (frame as { steer?: string }).steer
-          if (steer) return void steers.push(steer)
-          // Stop once the second steer is drained, before Codex answers the first.
-          while (steers.length) await new Promise((resolve) => setTimeout(resolve, 10))
-          controller.abort(new Error('stopped by the user'))
-        }
-      )
-      const { ctl, taken, returned } = steerControl(steers)
-      const sink = recordingSink()
-      await expect(new CodexAdapter(() => service(replay)).startTurn(input({ signal: controller.signal }), sink, ctl, host())).rejects.toThrow()
-      await replay.idle()
-      expect(accepted(sink)).toEqual([])
-      expect(taken).toEqual([])
-      expect(returned).toEqual([
-        ['Focus', 'drain-1'],
-        ['And lint', 'drain-2']
-      ])
-    })
-
-    it('is handed back when the process dies before Codex answers turn/steer', async () => {
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...handshake(),
-          ...threadStart(4),
-          ...turnStart(5, 'hello'),
-          cue({ steer: 'Focus' }),
-          out({ id: 6, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('Focus') } }),
-          inn({ kind: 'exit', code: 1 })
-        ],
-        (frame) => void steers.push((frame as { steer: string }).steer)
-      )
-      const { ctl, taken, returned } = steerControl(steers)
-      const sink = recordingSink()
-      await expect(new CodexAdapter(() => service(replay)).startTurn(input(), sink, ctl, host())).rejects.toThrow()
-      await replay.idle()
-      expect(accepted(sink)).toEqual([])
-      expect(taken).toEqual([])
-      expect(returned).toEqual([['Focus', 'drain-1']])
-    })
-
-    it('is handed back by its token when its save fails', async () => {
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...handshake(),
-          ...threadStart(4),
-          ...turnStart(5, 'hello'),
-          cue({ steer: 'Focus' }),
-          out({ id: 6, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('Focus') } }),
-          inn({ id: 6, result: { turnId: 'turn-1' } })
-        ],
-        (frame) => void steers.push((frame as { steer: string }).steer)
-      )
-      const { ctl, taken, returned } = steerControl(steers)
-      const sink = recordingSink()
-      sink.steerAccepted = () => {
-        throw new Error('disk full')
-      }
-      await expect(new CodexAdapter(() => service(replay)).startTurn(input(), sink, ctl, host())).rejects.toThrow()
-      await replay.idle()
-      expect(taken).toEqual(['drain-1'])
-      expect(returned).toEqual([['Focus', 'drain-1']])
-    })
-  })
-
-  describe("a person's steer cuts the turn and is taken only by the turn that starts with it", () => {
-    /** A control whose steers are a person's (`cut`), with every take and hand-back recorded by token. */
-    function cutControl(queue: string[]) {
-      const taken: Array<string | undefined> = []
-      const returned: Array<[string, string | undefined]> = []
-      let drains = 0
-      const ctl: TurnControl = {
-        drainSteer: () => undefined,
-        drainSteerEntry: () => {
-          const text = queue.shift()
-          return text ? { text, token: `drain-${++drains}`, cut: true } : undefined
-        },
-        steerTaken: (token) => void taken.push(token),
-        returnSteer: (text, token) => void returned.push([text, token]),
-        heartbeat: () => {}
-      }
-      return { ctl, taken, returned }
-    }
-    const cutFrames = (): TranscriptFrame[] => [
-      ...handshake(),
-      ...threadStart(4),
-      ...turnStart(5, 'hello'),
-      ...message('msg-1', ['Working']),
-      cue({ steer: 'Use pnpm' }),
-      out({ id: 6, method: 'turn/interrupt', params: { threadId: T, turnId: 'turn-1' } })
-    ]
-    const steerCue = (steers: string[]) => (frame: unknown) => void steers.push((frame as { steer: string }).steer)
-
-    it('interrupts the turn and starts the next one with the message, which counts as read only then', async () => {
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...cutFrames(),
-          inn({ id: 6, result: {} }),
-          completed('interrupted'),
-          ...turnStart(7, 'Use pnpm', 'turn-2'),
-          ...message('msg-2', ['Using pnpm'], 'turn-2'),
-          completed('completed', 'turn-2')
-        ],
-        steerCue(steers)
-      )
-      const { ctl, taken, returned } = cutControl(steers)
-      const sink = recordingSink()
-      const result = await new CodexAdapter(() => service(replay)).startTurn(input(), sink, ctl, host())
-      replay.assertDone()
-      expect(result).toMatchObject({ providerRef: { nativeTurnId: 'turn-2' } })
-      expect(sink.calls.filter(([name]) => name === 'steerAccepted').map(([, value]) => value)).toEqual(['Use pnpm'])
-      expect(taken).toEqual(['drain-1'])
-      expect(returned).toEqual([])
-    })
-
-    it("starts the next turn with the message's images", async () => {
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...cutFrames(),
-          inn({ id: 6, result: {} }),
-          completed('interrupted'),
-          out({
-            id: 7,
-            method: 'turn/start',
-            params: { summary: 'auto', threadId: T, input: [...text('Use pnpm'), { type: 'image', url: 'data:image/png;base64,AAAA' }], approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' }
-          }),
-          inn({ id: 7, result: { turn: { id: 'turn-2', status: 'inProgress', error: null, items: [] } } }),
-          note('turn/started', { threadId: T, turn: { id: 'turn-2', status: 'inProgress', error: null } }),
-          completed('completed', 'turn-2')
-        ],
-        steerCue(steers)
-      )
-      const ctl: TurnControl = {
-        drainSteer: () => undefined,
-        drainSteerEntry: () => {
-          const text = steers.shift()
-          return text ? { text, token: 'drain-1', cut: true, images: [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }] } : undefined
-        },
-        heartbeat: () => {}
-      }
-      await new CodexAdapter(() => service(replay)).startTurn(input(), recordingSink(), ctl, host())
-      replay.assertDone()
-    })
-
-    it('hands the message back when Stop lands before the next turn starts', async () => {
-      const controller = new AbortController()
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...cutFrames(),
-          cue({ action: 'stop' }),
-          out({ id: 7, method: 'turn/interrupt', params: { threadId: T, turnId: 'turn-1' } }),
-          inn({ id: 6, result: {} }),
-          inn({ id: 7, result: {} }),
-          completed('interrupted')
-        ],
-        (frame) => {
-          const steer = (frame as { steer?: string }).steer
-          if (steer) steers.push(steer)
-          else controller.abort(new Error('stopped by the user'))
-        }
-      )
-      const { ctl, taken, returned } = cutControl(steers)
-      const sink = recordingSink()
-      await expect(new CodexAdapter(() => service(replay)).startTurn(input({ signal: controller.signal }), sink, ctl, host())).rejects.toThrow('stopped by the user')
-      await replay.idle()
-      expect(sink.calls.filter(([name]) => name === 'steerAccepted')).toEqual([])
-      expect(taken).toEqual([])
-      expect(returned).toEqual([['Use pnpm', 'drain-1']])
-    })
-
-    it('hands the message back when the interrupted turn ends failed', async () => {
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...cutFrames(),
-          inn({ id: 6, result: {} }),
-          completed('failed', 'turn-1', { message: 'Upstream overloaded', codexErrorInfo: null })
-        ],
-        steerCue(steers)
-      )
-      const { ctl, taken, returned } = cutControl(steers)
-      const sink = recordingSink()
-      await expect(new CodexAdapter(() => service(replay)).startTurn(input(), sink, ctl, host())).rejects.toThrow('Upstream overloaded')
-      await replay.idle()
-      expect(sink.calls.filter(([name]) => name === 'steerAccepted')).toEqual([])
-      expect(taken).toEqual([])
-      expect(returned).toEqual([['Use pnpm', 'drain-1']])
-    })
-
-    it('hands the message back when the server refuses the turn that would carry it', async () => {
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...cutFrames(),
-          inn({ id: 6, result: {} }),
-          completed('interrupted'),
-          out({ id: 7, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('Use pnpm'), approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' } }),
-          inn({ id: 7, error: { code: -32603, message: 'The app-server could not start the turn' } })
-        ],
-        steerCue(steers)
-      )
-      const { ctl, taken, returned } = cutControl(steers)
-      const sink = recordingSink()
-      await expect(new CodexAdapter(() => service(replay)).startTurn(input(), sink, ctl, host())).rejects.toThrow()
-      await replay.idle()
-      expect(sink.calls.filter(([name]) => name === 'steerAccepted')).toEqual([])
-      expect(taken).toEqual([])
-      expect(returned).toEqual([['Use pnpm', 'drain-1']])
-    })
-
-    it('accepts or hands back every message the next turn carries, even when one fails to save', async () => {
-      const steers: string[] = []
-      const replay = transport(
-        [
-          ...cutFrames(),
-          // A second message drained while the cut turn ends, under its own drain.
-          cue({ steer: 'And keep the lockfile' }),
-          inn({ id: 6, result: {} }),
-          completed('interrupted'),
-          ...turnStart(7, 'Use pnpm\nAnd keep the lockfile', 'turn-2')
-        ],
-        steerCue(steers)
-      )
-      const { ctl, taken, returned } = cutControl(steers)
-      const sink = recordingSink()
-      const record = sink.steerAccepted
-      sink.steerAccepted = (text, token) => {
-        if (text === 'Use pnpm') throw new Error('disk full')
-        record(text, token)
-      }
-      await expect(new CodexAdapter(() => service(replay)).startTurn(input(), sink, ctl, host())).rejects.toThrow('disk full')
-      await replay.idle()
-      expect(taken).toEqual(['drain-1', 'drain-2'])
-      // The one whose save failed is handed back; the other, which Codex has, is read.
-      expect(returned).toEqual([['Use pnpm', 'drain-1']])
-      expect(sink.calls.filter(([name]) => name === 'steerAccepted').map(([, value]) => value)).toEqual(['And keep the lockfile'])
-    })
-  })
-
-  describe("the hold: a person's steer waits for a running command; Send now interrupts it (docs/design/steer-and-interruptions.md §2.5)", () => {
+  describe('queued messages (TurnDelivery): Codex takes them by turn/steer and waits for a running command itself', () => {
     const STEER = 'Use pnpm, not npm'
     const commandItem = (id: string, command: string, status: string, extra: Record<string, unknown> = {}) => ({
       type: 'commandExecution', id, command, cwd: '/w', processId: '4242', status, commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null, ...extra
     })
     const started = (id: string, command = 'npm test', turn = 'turn-1') => note('item/started', { threadId: T, turnId: turn, item: commandItem(id, command, 'inProgress') })
-    const finished = (id: string, command = 'npm test', turn = 'turn-1') =>
-      note('item/completed', { threadId: T, turnId: turn, item: commandItem(id, command, 'completed', { aggregatedOutput: 'ok\n', exitCode: 0, durationMs: 5 }) })
     const interrupt = (id: number, turn = 'turn-1') => out({ id, method: 'turn/interrupt', params: { threadId: T, turnId: turn } })
+    const steerOut = (id: number, value: string, token: string, turn = 'turn-1', input: unknown[] = text(value)) =>
+      out({ id, method: 'turn/steer', params: { threadId: T, expectedTurnId: turn, input, clientUserMessageId: token } })
+    /** Codex reads a steered message: its `userMessage` item starts, echoing the batch token. */
+    const userRead = (token: string, value: string, turn = 'turn-1') =>
+      note('item/started', { threadId: T, turnId: turn, item: { type: 'userMessage', id: `user-${token}`, content: text(value), clientId: token } })
     /** The run goes on with the steer as its next turn, which answers it. */
     const answers = (id: number, steer = STEER): TranscriptFrame[] => [
       ...turnStart(id, steer, 'turn-2'),
@@ -1842,14 +1436,16 @@ describe('CodexAdapter', () => {
       completed('completed', 'turn-2')
     ]
 
-    /**
-     * Cue actions: `steer` (a person's message arrives), `held` (it must be held, not drained), `drained` (wait until
-     * the adapter drained it), `now` (Send now), `ask`, `answer` (the person answers the pending question on its card).
-     */
     /** Mousse's own questions asked in the thread (`ask` cue), as its MCP server's `question_ask` asks them. */
     const asked: Array<Promise<unknown>> = []
-    const cues = (hold: HoldControl) => async (frame: unknown) => {
-      const action = frame as { action: string; text?: string }
+    /**
+     * Cue actions: `steer` (a person's message arrives), `held` (it waits in the queue for the person), `owned` (Codex
+     * has it, unread), `waiting` (the wait shows the running command), `interrupt` (Interrupt & send), `stop`, `ask`,
+     * `answer` (the person answers the pending question on its card).
+     */
+    const cues = (dc: DeliveryControl, stop: AbortController) => async (frame: unknown) => {
+      const action = frame as { action: string; text?: string; image?: string }
+      const value = action.text ?? STEER
       if (action.action === 'ask') {
         const answer = questions.requestAnswers([{ id: 'q', prompt: 'Which package manager?', options: [{ id: 'npm', label: 'npm' }, { id: 'skip', label: 'Skip' }] }], 'thread-1')
         answer.catch(() => undefined)
@@ -1858,21 +1454,36 @@ describe('CodexAdapter', () => {
       } else if (action.action === 'answer') {
         const [pending] = questions.listPendingForThread('thread-1')
         expect(questions.settle(pending!.requestId, (frame as { answers: Record<string, string> }).answers, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
-      } else if (action.action === 'steer') hold.steer(action.text ?? STEER)
+      } else if (action.action === 'steer') dc.steer(value, action.image ? { images: [{ name: `${action.image}.png`, mimeType: 'image/png', data: action.image }] } : {})
       else if (action.action === 'held') {
-        await vi.waitFor(() => expect(hold.held()).toBe(true))
-        expect(hold.drained()).not.toContain(action.text ?? STEER)
-      } else if (action.action === 'drained') await vi.waitFor(() => expect(hold.drained()).toContain(action.text ?? STEER))
-      else if (action.action === 'now') hold.sendNow()
+        await vi.waitFor(() => expect(dc.wait()?.reason.kind).toBe('approval'))
+        expect(dc.state(value)).toBe('queued')
+      } else if (action.action === 'owned') {
+        await vi.waitFor(() => expect(dc.state(value)).toBe('provider_owned'))
+        expect(dc.read).toEqual([])
+      } else if (action.action === 'waiting') {
+        await vi.waitFor(() => expect(dc.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true }))
+        const reason = dc.wait()!.reason
+        expect(reason.kind === 'tool' && reason.calls.map((call) => call.callId)).toEqual(['cmd-1'])
+      } else if (action.action === 'interrupt') expect(dc.interrupt()).toEqual({ ok: true })
+      else if (action.action === 'stop') stop.abort(new Error('stopped by the user'))
       else throw new Error(`unknown cue ${JSON.stringify(frame)}`)
     }
-    const run = async (frames: TranscriptFrame[] | 'fixture', options: { strict?: boolean; settleMs?: number; steerNote?: (token: string) => string | undefined } = {}) => {
+    const controls: DeliveryControl[] = []
+    afterEach(() => {
+      for (const dc of controls.splice(0)) dc.close()
+    })
+    const run = async (frames: TranscriptFrame[] | 'fixture', options: { stopped?: boolean } = {}) => {
       // As in the orchestrator: a question pending in the thread means the turn waits for a person.
-      const hold = holdControl(CODEX_CAPS, { ...options, questions: { pending: () => questions.listPendingForThread('thread-1').length > 0 } })
+      const dc = deliveryControl(CODEX_CAPS, {
+        countedTokens: true,
+        questions: { pending: () => questions.listPendingForThread('thread-1').length > 0, on: (event, listener) => questions.on(event, listener), off: (event, listener) => questions.off(event, listener) }
+      })
+      const stop = new AbortController()
       const transcript = frames === 'fixture'
         ? readTranscript(join(__dirname, 'fixtures', 'steer-during-command', 'codex.ndjson'))
         : parseTranscript([{ kind: 'transcript', adapter: 'codex', scenario: 'unit', boundary: CODEX_APP_SERVER_BOUNDARY, recordedAt: 'hand-authored', version: 1 }, ...frames].map((line) => JSON.stringify(line)).join('\n'))
-      const replay = new ReplayTransport(transcript, { onCue: cues(hold), stallMs: 3_000 })
+      const replay = new ReplayTransport(transcript, { onCue: cues(dc, stop), stallMs: 3_000 })
       // Every request the adapter sent, by method (the replay also fails on any frame the transcript does not have).
       const sent: string[] = []
       const send = replay.send.bind(replay)
@@ -1880,11 +1491,21 @@ describe('CodexAdapter', () => {
         sent.push((frame as { method?: string }).method ?? '')
         send(frame)
       }
-      const sink = hold.wrap(recordingSink())
-      const result = await new CodexAdapter(() => service(replay)).startTurn(input({ prompt: 'Run the tests' }), sink, hold.ctl, host())
-      replay.assertDone()
-      const events = hold.log.map(([event, detail]) => `${event}:${detail}`)
-      return { hold, sink, result, events, sent }
+      const base = recordingSink()
+      const tool = base.tool
+      base.tool = (event) => {
+        dc.log.push(['tool', `${event.phase}:${event.callId}`])
+        tool(event)
+      }
+      const sink = dc.wrap(base)
+      const turn = new CodexAdapter(() => service(replay)).startTurn(input({ prompt: 'Run the tests', signal: stop.signal }), sink, dc.ctl, host())
+      const result = options.stopped ? await turn.then(() => undefined, (error: unknown) => error) : await turn
+      if (options.stopped) await replay.idle()
+      else replay.assertDone()
+      dc.endTurn()
+      controls.push(dc)
+      const events = dc.log.map(([event, detail]) => `${event}:${detail}`)
+      return { dc, sink, result, events, sent }
     }
     const before = (events: string[], a: string, b: string) => {
       expect(events).toContain(a)
@@ -1893,235 +1514,264 @@ describe('CodexAdapter', () => {
     }
     const head = (prompt = 'Run the tests'): TranscriptFrame[] => [...handshake(), ...threadStart(4), ...turnStart(5, prompt)]
 
-    it('the fixture: a steer during a command waits for its result and the window, then cuts once, taken by the next turn', async () => {
-      const { hold, sink, result, events, sent } = await run('fixture')
-      expect(result.text).toBe('Switching to pnpm')
-      // The command ran to its end: its result is in the transcript before the steer.
+    it('the fixture: a steer during a command goes in by turn/steer at once, and is read only when Codex shows it, after the command', async () => {
+      const { dc, sink, result, events, sent } = await run('fixture')
+      expect(result).toMatchObject({ text: 'Switching to pnpm', providerRef: { nativeTurnId: 'turn-1' } })
       const commandEnd = sink.calls.find(([name, value]) => name === 'tool' && (value as { phase: string; callId: string }).phase === 'complete' && (value as { callId: string }).callId === 'cmd-1')
       expect(commandEnd?.[1]).toMatchObject({ activity: { exitCode: 0 } })
-      before(events, 'tool:complete:cmd-1', `drain:${STEER}`)
-      // Not before the window after the result closed: a second command of the same response would start inside it.
-      expect(hold.at('drain')! - hold.at('tool', 'complete:cmd-1')!).toBeGreaterThanOrEqual(232 - 10)
-      expect(hold.at('drain')! - hold.at('tool', 'complete:cmd-1')!).toBeLessThan(232 + 500)
-      expect(sent.filter((method) => method === 'turn/interrupt')).toHaveLength(1)
-      expect(sent).not.toContain('turn/steer')
-      // Checked at dispatch, then taken only once the turn that carries it is accepted.
-      before(events, `drain:${STEER}`, 'mayCut:true')
-      before(events, 'mayCut:true', 'taken:drain-1')
-      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-      expect(events.filter((event) => event.startsWith('returned:'))).toEqual([])
+      // No settle timer and no hold: offered and owned by Codex while the command still runs.
+      before(events, `offer:mid_turn:${STEER}`, 'tool:complete:cmd-1')
+      before(events, 'providerOwned:batch-1', 'tool:complete:cmd-1')
+      // Read when its userMessage item starts (by its clientUserMessageId), not at the turn/steer answer.
+      before(events, 'tool:complete:cmd-1', 'consumed:batch-1')
+      expect(dc.read).toEqual([STEER])
+      expect(sent).not.toContain('turn/interrupt')
+      expect(sent.filter((method) => method === 'turn/start')).toHaveLength(1)
     })
 
-    it('Send now during the command interrupts at once, before the command\'s result', async () => {
-      const { events, sent } = await run([
+    it('a steer Codex holds is read when its userMessage item starts, not when Codex answers turn/steer', async () => {
+      const { dc, events } = await run([
         ...head(),
-        started('cmd-1', 'sleep 20'),
-        cue({ action: 'steer' }),
-        cue({ action: 'held' }),
-        cue({ action: 'now' }),
-        interrupt(6),
-        inn({ id: 6, result: {} }),
-        completed('interrupted'),
-        ...answers(7)
+        cue({ action: 'steer', text: 'Focus on tests' }),
+        steerOut(6, 'Focus on tests', 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        cue({ action: 'owned', text: 'Focus on tests' }),
+        userRead('batch-1', 'Focus on tests'),
+        ...message('msg-1', ['Tests pass']),
+        completed('completed')
       ])
-      // The command never reported a result: the cut ended it (its row is closed when the run ends).
-      if (events.includes('tool:complete:cmd-1')) before(events, `drain:${STEER}`, 'tool:complete:cmd-1')
-      before(events, `drain:${STEER}`, 'mayCut:true')
-      expect(sent.filter((method) => method === 'turn/interrupt')).toHaveLength(1)
-      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
+      expect(events.filter((event) => !event.startsWith('tool:'))).toEqual(['offer:mid_turn:Focus on tests', 'providerOwned:batch-1', 'consumed:batch-1'])
+      expect(dc.read).toEqual(['Focus on tests'])
     })
 
-    it('Send now: the cut carries the note of the moment it goes out (`TurnControl.steerNote`), not one taken at the drain', async () => {
-      const NOTE = '[Mousse: note at the cut]'
-      const { events } = await run([
+    it('a steer the turn could not take (it ended meanwhile) starts the next turn of the run', async () => {
+      const { dc, result } = await run([
         ...head(),
-        started('cmd-1', 'sleep 20'),
-        cue({ action: 'steer' }),
-        cue({ action: 'held' }),
-        cue({ action: 'now' }),
-        interrupt(6),
-        inn({ id: 6, result: {} }),
-        completed('interrupted'),
-        ...answers(7, `${STEER}\n\n${NOTE}`)
-      ], { steerNote: () => NOTE })
-      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}\n\n${NOTE}@drain-1`])
-    })
-
-    it('the boundary ends when the next server turn starts: a steer before that turn writes anything cuts it', async () => {
-      const LATER = 'And keep the lockfile'
-      const { events } = await run([
-        ...head(),
-        started('cmd-1'),
-        cue({ action: 'steer' }),
-        cue({ action: 'held' }),
-        finished('cmd-1'),
-        // The turn's end is a boundary: the held steer starts the next turn of the same run...
+        ...message('msg-1', ['Working']),
+        cue({ action: 'steer', text: 'Focus on tests' }),
+        steerOut(6, 'Focus on tests', 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        userRead('batch-1', 'Focus on tests'),
+        ...message('msg-2', ['Tests pass']),
+        cue({ action: 'steer', text: 'And lint' }),
+        steerOut(7, 'And lint', 'batch-2'),
         completed('completed'),
-        ...turnStart(6, STEER, 'turn-2'),
-        // Turn 2 has shown nothing yet: a person's steer is not a native one for the turn that ended.
-        cue({ action: 'steer', text: LATER }),
-        interrupt(7, 'turn-2'),
-        inn({ id: 7, result: {} }),
-        completed('interrupted', 'turn-2'),
-        ...turnStart(8, LATER, 'turn-3'),
-        ...message('msg-3', ['Keeping it'], 'turn-3'),
-        completed('completed', 'turn-3')
+        inn({ id: 7, error: { code: -32600, message: 'no active turn to steer' } }),
+        ...turnStart(8, 'And lint', 'turn-2'),
+        ...message('msg-3', ['Lint clean'], 'turn-2'),
+        completed('completed', 'turn-2')
       ])
-      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`, `accepted:${LATER}@drain-2`])
+      expect(result).toMatchObject({ text: 'Working\n\nTests pass\n\nLint clean', providerRef: { nativeTurnId: 'turn-2' } })
+      expect(dc.read).toEqual(['Focus on tests', 'And lint'])
     })
 
-    // The person's answer on the card is the only answer: the steer waits for it and for the call, then starts the next
-    // turn at the server turn's end. Nothing is interrupted, and the message is never read as an answer.
-    it('a change waiting for a person\'s approval holds the steer until they answer: no interrupt, and it goes in after the change', async () => {
+    it("sends a steer's images with it: by turn/steer, and in the next turn when the turn could not take it", async () => {
+      const image = (data: string) => ({ type: 'image', url: `data:image/png;base64,${data}` })
+      const { dc } = await run([
+        ...head(),
+        cue({ action: 'steer', text: 'Match this', image: 'AAAA' }),
+        steerOut(6, 'Match this', 'batch-1', 'turn-1', [...text('Match this'), image('AAAA')]),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        userRead('batch-1', 'Match this'),
+        cue({ action: 'steer', text: 'And this', image: 'BBBB' }),
+        steerOut(7, 'And this', 'batch-2', 'turn-1', [...text('And this'), image('BBBB')]),
+        completed('completed'),
+        inn({ id: 7, error: { code: -32600, message: 'no active turn to steer' } }),
+        out({ id: 8, method: 'turn/start', params: { summary: 'auto', threadId: T, input: [...text('And this'), image('BBBB')], approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' } }),
+        inn({ id: 8, result: { turn: { id: 'turn-2', status: 'inProgress', error: null, items: [] } } }),
+        note('turn/started', { threadId: T, turn: { id: 'turn-2', status: 'inProgress', error: null } }),
+        completed('completed', 'turn-2')
+      ])
+      expect(dc.read).toEqual(['Match this', 'And this'])
+    })
+
+    it('Interrupt & send while Codex holds the steer behind a command cuts the turn; the next turn carries it', async () => {
+      const { dc, events, sent } = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        steerOut(6, STEER, 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        cue({ action: 'waiting' }),
+        cue({ action: 'interrupt' }),
+        interrupt(7),
+        inn({ id: 7, result: {} }),
+        completed('interrupted'),
+        ...answers(8)
+      ])
+      // The click's own batch brings nothing new: it only cuts for what Codex holds.
+      expect(events).toContain('consumed:batch-2')
+      before(events, 'offer:interrupt:', 'consumed:batch-1')
+      expect(sent.filter((method) => method === 'turn/interrupt')).toHaveLength(1)
+      expect(dc.read).toEqual([STEER])
+    })
+
+    it('a steer Codex shows it read while its Interrupt & send lands is read once, never sent again by the next turn', async () => {
+      const { dc, sent } = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        steerOut(6, STEER, 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        cue({ action: 'waiting' }),
+        cue({ action: 'interrupt' }),
+        interrupt(7),
+        // Codex reads the steer as the interrupt arrives: its userMessage item starts before the turn ends.
+        userRead('batch-1', STEER),
+        inn({ id: 7, result: {} }),
+        completed('interrupted')
+      ])
+      expect(dc.read).toEqual([STEER])
+      expect(dc.log.filter(([event, token]) => event === 'consumed' && token === 'batch-1')).toHaveLength(1)
+      expect(sent.filter((method) => method === 'turn/start')).toHaveLength(1)
+    })
+
+    it('a steer that comes while the turn/start carrying a cut is on its way goes into that turn by turn/steer', async () => {
+      const SECOND = 'and keep the lockfile'
+      const [startOut, startReply, started2] = turnStart(8, STEER, 'turn-2')
+      const { dc } = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        steerOut(6, STEER, 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        cue({ action: 'waiting' }),
+        cue({ action: 'interrupt' }),
+        interrupt(7),
+        inn({ id: 7, result: {} }),
+        completed('interrupted'),
+        startOut!,
+        cue({ action: 'steer', text: SECOND }),
+        cue({ action: 'owned', text: SECOND }),
+        startReply!,
+        started2!,
+        steerOut(9, SECOND, 'batch-3', 'turn-2'),
+        inn({ id: 9, result: { turnId: 'turn-2' } }),
+        userRead('batch-3', SECOND, 'turn-2'),
+        ...message('msg-3', ['Keeping it'], 'turn-2'),
+        completed('completed', 'turn-2')
+      ])
+      expect(dc.read).toEqual([STEER, SECOND])
+    })
+
+    it("a change waiting for a person's approval holds the steer until they answer: no interrupt, then it goes in by turn/steer", async () => {
       const TEXT = 'Leave src/a.ts alone'
       const change = { type: 'fileChange', id: 'patch-1', changes: [{ path: 'src/a.ts', kind: { type: 'update' }, diff: '' }] }
-      const { events, sent } = await run([
+      const { dc, sent } = await run([
         ...head(),
         note('item/started', { threadId: T, turnId: 'turn-1', item: { ...change, status: 'inProgress' } }),
         inn({ id: 'srv-1', method: 'item/fileChange/requestApproval', params: { threadId: T, turnId: 'turn-1', itemId: 'patch-1', startedAtMs: 0, reason: null } }),
         cue({ action: 'steer', text: TEXT }),
         cue({ action: 'held', text: TEXT }),
         cue({ action: 'answer', answers: { permission: 'allow' } }),
+        steerOut(6, TEXT, 'batch-1'),
         out({ id: 'srv-1', result: { decision: 'accept' } }),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
         note('item/completed', { threadId: T, turnId: 'turn-1', item: { ...change, status: 'completed' } }),
-        completed('completed'),
-        ...answers(6, TEXT)
+        userRead('batch-1', TEXT),
+        completed('completed')
       ])
-      before(events, 'awaiting:patch-1:false', `drain:${TEXT}`)
       expect(sent).not.toContain('turn/interrupt')
+      expect(dc.read).toEqual([TEXT])
       expect(questions.listPendingForThread('thread-1')).toEqual([])
     })
 
-    describe('a question for the person holds the steer until they answer it', () => {
-      const mousseAsk = (status: string, extra: Record<string, unknown> = {}) => ({ type: 'mcpToolCall', id: 'mcp-ask', server: 'mousse', tool: 'question_ask', arguments: { questions: [] }, status, result: null, error: null, durationMs: null, ...extra })
-
-      it('Codex\'s own question (requestUserInput): the person\'s answer on the card goes to Codex, then the steer', async () => {
-        const ask = { type: 'dynamicToolCall', id: 'ask-1', tool: 'request_user_input', arguments: {}, contentItems: null, success: null, durationMs: null }
-        const { events, sent } = await run([
-          ...head(),
-          note('item/started', { threadId: T, turnId: 'turn-1', item: { ...ask, status: 'inProgress' } }),
-          inn({ id: 'srv-1', method: 'item/tool/requestUserInput', params: { threadId: T, turnId: 'turn-1', itemId: 'ask-1', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'q1', header: 'Scope', question: 'Which module?', isOther: false, isSecret: false, options: [{ label: 'run', description: '' }, { label: 'Skip', description: '' }] }] } }),
-          cue({ action: 'steer' }),
-          cue({ action: 'held' }),
-          cue({ action: 'answer', answers: { q1: 'run' } }),
-          out({ id: 'srv-1', result: { answers: { q1: { answers: ['run'] } } } }),
-          note('item/completed', { threadId: T, turnId: 'turn-1', item: { ...ask, status: 'completed', success: true } }),
-          completed('completed'),
-          ...answers(6)
-        ])
-        before(events, 'awaiting:ask-1:false', `drain:${STEER}`)
-        expect(sent).not.toContain('turn/interrupt')
-        expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-      })
-
-      it('Mousse\'s question_ask: the steer waits for the answer and the call, and is never the answer', async () => {
-        asked.length = 0
-        const { events, sent } = await run([
-          ...head(),
-          note('item/started', { threadId: T, turnId: 'turn-1', item: mousseAsk('inProgress') }),
-          cue({ action: 'ask' }),
-          cue({ action: 'steer' }),
-          cue({ action: 'held' }),
-          cue({ action: 'answer', answers: { q: 'npm' } }),
-          note('item/completed', { threadId: T, turnId: 'turn-1', item: mousseAsk('completed') }),
-          completed('completed'),
-          ...answers(6)
-        ])
-        await expect(asked[0]).resolves.toEqual({ q: 'npm' })
-        expect(sent).not.toContain('turn/interrupt')
-        expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-      })
-    })
-
-    it.each([['best effort', false], ['strict', true]] as const)('%s: a person\'s steer that arrives while the turn carrying a cut starts is never sent by turn/steer: it cuts that turn and starts the next', async (_name, strict) => {
-      const SECOND = 'and keep the lockfile'
-      const [startOut, startReply, started2] = turnStart(7, STEER, 'turn-2')
-      const { events } = await run([
+    it("Mousse's question_ask holds the steer until the person answers: it is never the answer", async () => {
+      asked.length = 0
+      const mousseAsk = (status: string) => ({ type: 'mcpToolCall', id: 'mcp-ask', server: 'mousse', tool: 'question_ask', arguments: { questions: [] }, status, result: null, error: null, durationMs: null })
+      const { dc, sent } = await run([
         ...head(),
-        ...message('msg-1', ['Looking around']),
+        note('item/started', { threadId: T, turnId: 'turn-1', item: mousseAsk('inProgress') }),
+        cue({ action: 'ask' }),
         cue({ action: 'steer' }),
-        interrupt(6),
-        inn({ id: 6, result: {} }),
-        completed('interrupted'),
-        // The turn/start carrying the first steer is on its way when the second arrives (Codex has not answered yet).
-        startOut!,
-        cue({ action: 'steer', text: SECOND }),
-        cue({ action: 'drained', text: SECOND }),
-        startReply!,
-        started2!,
-        // No turn/steer: the new turn is cut, and the next one carries the second steer.
-        interrupt(8, 'turn-2'),
-        inn({ id: 8, result: {} }),
-        completed('interrupted', 'turn-2'),
-        ...turnStart(9, SECOND, 'turn-3'),
-        ...message('msg-3', ['Keeping it'], 'turn-3'),
-        completed('completed', 'turn-3')
-      ], { strict })
-      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`, `accepted:${SECOND}@drain-2`])
-    })
-
-    it('two steers around a cut reach the next turn in the order they were sent', async () => {
-      const SECOND = 'and keep the lockfile'
-      const { events } = await run([
-        ...head(),
-        ...message('msg-1', ['Looking around']),
-        cue({ action: 'steer' }),
-        interrupt(6),
-        inn({ id: 6, result: {} }),
-        // The second arrives as the interrupted turn ends: it is taken at the boundary, after the cut one.
-        cue({ action: 'steer', text: SECOND }),
-        completed('interrupted'),
-        ...turnStart(7, `${STEER}\n${SECOND}`, 'turn-2'),
-        ...message('msg-2', ['Switching'], 'turn-2'),
-        completed('completed', 'turn-2')
+        cue({ action: 'held' }),
+        cue({ action: 'answer', answers: { q: 'npm' } }),
+        steerOut(6, STEER, 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        note('item/completed', { threadId: T, turnId: 'turn-1', item: mousseAsk('completed') }),
+        userRead('batch-1', STEER),
+        completed('completed')
       ])
-      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`, `accepted:${SECOND}@drain-2`])
+      await expect(asked[0]).resolves.toEqual({ q: 'npm' })
+      expect(sent).not.toContain('turn/interrupt')
+      expect(dc.read).toEqual([STEER])
     })
 
-    it('the turn\'s plan row is not a running tool: a steer while the model writes after it cuts at once', async () => {
-      const { events } = await run([
+    it('Stop while Codex holds the steer unread: the interrupted turn drops it, so it waits for the person', async () => {
+      const { dc } = await run([
         ...head(),
-        note('turn/plan/updated', { threadId: T, turnId: 'turn-1', explanation: null, plan: [{ step: 'Run the tests', status: 'inProgress' }] }),
-        ...message('msg-1', ['Running them now']),
         cue({ action: 'steer' }),
-        interrupt(6),
-        inn({ id: 6, result: {} }),
-        completed('interrupted'),
-        ...answers(7)
-      ])
-      expect(events).toContain('tool:start:plan:turn-1')
-      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
+        steerOut(6, STEER, 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        cue({ action: 'stop' }),
+        interrupt(7),
+        inn({ id: 7, result: {} }),
+        completed('interrupted')
+      ], { stopped: true })
+      expect(dc.read).toEqual([])
+      expect(dc.state(STEER)).toBe('held')
     })
-  })
 
-  it('stops at once while a steer is still unanswered after the turn completed', async () => {
-    const controller = new AbortController()
-    const steers: string[] = []
-    const replay = transport(
-      [
-        ...handshake(),
-        ...threadStart(4),
-        ...turnStart(5, 'hello'),
-        ...message('msg-1', ['Working']),
-        cue({ steer: 'Focus' }),
-        out({ id: 6, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('Focus') } }),
-        completed('completed'),
-        // The steer is never answered; Stop must settle without its 60 s timeout or an interrupt.
-        cue({ stop: true })
-      ],
-      (frame) => {
-        if ((frame as { steer?: string }).steer) steers.push((frame as { steer: string }).steer)
-        else controller.abort(new Error('stopped while steering'))
-      }
-    )
-    const codex = service(replay)
-    const startedAt = Date.now()
-    await expect(new CodexAdapter(() => codex).startTurn(input({ signal: controller.signal }), recordingSink(), control(steers), host())).rejects.toThrow(
-      'stopped while steering'
-    )
-    expect(Date.now() - startedAt).toBeLessThan(2_000)
-    await replay.idle()
-    replay.assertDone()
+    it('Stop before Codex answers turn/steer settles at once, and the steer may have been delivered', async () => {
+      const startedAt = Date.now()
+      const { dc, result } = await run([
+        ...head(),
+        cue({ action: 'steer' }),
+        steerOut(6, STEER, 'batch-1'),
+        cue({ action: 'stop' }),
+        interrupt(7),
+        inn({ id: 7, result: {} }),
+        completed('interrupted')
+      ], { stopped: true })
+      expect(result).toBeInstanceOf(Error)
+      expect(Date.now() - startedAt).toBeLessThan(2_000)
+      expect(dc.read).toEqual([])
+      expect(dc.state(STEER)).toBe('uncertain')
+    })
+
+    it('the process dying before Codex answers turn/steer leaves the steer uncertain', async () => {
+      const { dc, result } = await run([
+        ...head(),
+        cue({ action: 'steer' }),
+        steerOut(6, STEER, 'batch-1'),
+        inn({ kind: 'exit', code: 1 })
+      ], { stopped: true })
+      expect(result).toBeInstanceOf(CodexAppServerExitedError)
+      expect(dc.state(STEER)).toBe('uncertain')
+    })
+
+    it('a steer the cut turn carries is handed back when that turn ends failed, and when the server refuses the next turn', async () => {
+      const failed = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        steerOut(6, STEER, 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        cue({ action: 'waiting' }),
+        cue({ action: 'interrupt' }),
+        interrupt(7),
+        inn({ id: 7, result: {} }),
+        completed('failed', 'turn-1', { message: 'Upstream overloaded', codexErrorInfo: null })
+      ], { stopped: true })
+      expect(failed.result).toMatchObject({ message: expect.stringContaining('Upstream overloaded') })
+      expect(failed.dc.state(STEER)).toBe('queued')
+      const refused = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        steerOut(6, STEER, 'batch-1'),
+        inn({ id: 6, result: { turnId: 'turn-1' } }),
+        cue({ action: 'waiting' }),
+        cue({ action: 'interrupt' }),
+        interrupt(7),
+        inn({ id: 7, result: {} }),
+        completed('interrupted'),
+        out({ id: 8, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text(STEER), approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' } }),
+        inn({ id: 8, error: { code: -32603, message: 'The app-server could not start the turn' } })
+      ], { stopped: true })
+      expect(refused.result).toBeInstanceOf(Error)
+      expect(refused.dc.state(STEER)).toBe('queued')
+    })
   })
 
   it('fails the turn when the app-server exits mid-turn and restarts it for the next one', async () => {
