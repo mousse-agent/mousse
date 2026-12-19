@@ -234,7 +234,10 @@ export function ManageGroup({ view }: { view: GroupView }) {
     removal?.kind === 'bot.remove' ? group.bots.find((b) => b.botId === removal.botId) : undefined
   const affected = group.bots.filter((b) => b.ownerMemberId === person?.memberId)
   const rename = normalizeName(name) !== group.name
-  const policy = Number(days) !== group.retentionDays
+  const trimmedDays = days.trim()
+  const parsedDays = /^\d+$/.test(trimmedDays) ? Number(trimmedDays) : NaN
+  const retentionValid = Number.isSafeInteger(parsedDays) && parsedDays >= 0 && parsedDays <= 36500
+  const policy = trimmedDays !== String(group.retentionDays)
   const disabled = busy || !online
   const admin = group.role !== 'member'
   const changesPending = rename || policy || disabled
@@ -269,7 +272,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
   const submit = () => {
     if (rename) void save(view, { kind: 'rename', name })
     else if (!confirm) setConfirm(true)
-    else void save(view, { kind: 'retention', retentionDays: Number(days) })
+    else void save(view, { kind: 'retention', retentionDays: parsedDays })
   }
   return (
     <Modal
@@ -285,12 +288,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
         (rename || policy) && (
           <button
             className="settings-btn"
-            disabled={
-              disabled ||
-              (!rename && !policy) ||
-              !validName(name, false) ||
-              (policy && (!Number.isSafeInteger(Number(days)) || Number(days) < 1))
-            }
+            disabled={disabled || (!rename && !policy) || !validName(name, false) || (policy && !retentionValid)}
             onClick={submit}
           >
             {rename ? 'Rename Group' : confirm ? 'Confirm retention' : 'Change retention'}
@@ -310,20 +308,24 @@ export function ManageGroup({ view }: { view: GroupView }) {
         </label>
       )}
       {admin && canRetain && (
-        <label>
-          Keep messages for (days)
-          <input
-            aria-label="Retention days"
-            type="number"
-            min="1"
-            disabled={disabled || rename}
-            value={days}
-            onChange={(e) => {
-              setDays(e.target.value)
-              setConfirm(false)
-            }}
-          />
-        </label>
+        <>
+          <label>
+            Keep messages for (days)
+            <input
+              aria-label="Retention days"
+              type="number"
+              min="0"
+              max="36500"
+              disabled={disabled || rename}
+              value={days}
+              onChange={(e) => {
+                setDays(e.target.value)
+                setConfirm(false)
+              }}
+            />
+          </label>
+          <p>0 keeps messages forever.</p>
+        </>
       )}
       {!rename && !policy && (
         <>
@@ -373,8 +375,9 @@ export function ManageGroup({ view }: { view: GroupView }) {
       )}
       {confirm && (
         <p role="alert">
-          This changes every channel in {group.name}. Messages older than {days} days may be
-          deleted.
+          {parsedDays === 0
+            ? `This changes every channel in ${group.name}. Messages will be kept forever.`
+            : `This changes every channel in ${group.name}. Messages older than ${parsedDays} ${parsedDays === 1 ? 'day' : 'days'} may be deleted.`}
         </p>
       )}
       {error && <p role="alert">{error}</p>}

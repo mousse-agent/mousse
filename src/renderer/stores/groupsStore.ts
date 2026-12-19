@@ -296,7 +296,8 @@ async function applyChange(
       await api['groups.rename']({ ...edit, name: normalizeName(change.name) })
       break
     case 'retention':
-      if (!Number.isSafeInteger(change.retentionDays) || change.retentionDays < 1) throw denied()
+      if (!Number.isSafeInteger(change.retentionDays) || change.retentionDays < 0 || change.retentionDays > 36500)
+        throw denied()
       await api['groups.policy.set']({ ...edit, retentionDays: change.retentionDays })
   }
 }
