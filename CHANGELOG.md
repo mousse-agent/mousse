@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In voice chat you can always talk over a reply to stop it, and the Interrupt by voice setting is gone.
+- Voice chat's "One moment" style updates now start at once and no longer hold up the reply.
 - Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
 - The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
 - A long message sent into a running reply no longer leaves the chat on blank space when it folds.

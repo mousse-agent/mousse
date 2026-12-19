@@ -9,6 +9,7 @@ import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { speechRoute } from '../speech/speechRoute'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage, normalizeVoiceError } from '../utils/voiceErrors'
+import { cueClipReady, playCue, warmCues } from './cueClips'
 import { ProcessingCues, type CuePlayback } from './processingCues'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
 import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
@@ -61,7 +62,6 @@ export function isBareStop(text: string): boolean {
 export class VoiceSession {
   private readonly lifetime = new AbortController()
   private readonly target: VoiceTarget
-  private readonly interruptByVoice: boolean
   private readonly endOfTurnMs: number
   private readonly onChange: VoiceSessionOptions['onChange']
   private readonly unsubscribers: Array<() => void> = []
@@ -69,6 +69,8 @@ export class VoiceSession {
   private microphoneHold: VoiceChatMicrophone | undefined
   /** Keeps a local voice loaded and warm while this session runs, so replies do not wait for it. */
   private voiceHold: (() => void) | undefined
+  /** Stops voicing the first cues ahead (`warmCues`), which runs only until a reply needs the voice. */
+  private stopCueWarm: (() => void) | undefined
   /** The conversation main was last told this voice chat talks in. */
   private toldConversation: string | undefined
   private input: VoiceInput | undefined
@@ -84,7 +86,8 @@ export class VoiceSession {
   private turnPausedReply = false
   /** Speaks short updates while a reply is slow to start; undefined when the setting is off. */
   private readonly cues: ProcessingCues | undefined
-  private cueSpeaker: StreamingSpeaker | undefined
+  /** The read-aloud session of the cue being spoken. */
+  private cueRead: object | undefined
   private cueAudible = false
   private cueCount = 0
   /** A tap or the user's voice stopped a cue: no more until the next spoken turn. */
@@ -111,10 +114,9 @@ export class VoiceSession {
   constructor({ target, settings, onChange }: VoiceSessionOptions) {
     this.target = target
     this.onChange = onChange
-    this.interruptByVoice = settings?.interruptByVoice ?? DEFAULT_PILL_SETTINGS.voice.interruptByVoice
     this.endOfTurnMs = settings?.endOfTurnMs ?? DEFAULT_PILL_SETTINGS.voice.endOfTurnMs
     if (settings?.processingCues ?? DEFAULT_PILL_SETTINGS.voice.processingCues) {
-      this.cues = new ProcessingCues({ speak: (phrase) => this.speakCue(phrase) })
+      this.cues = new ProcessingCues({ speak: (phrase) => this.speakCue(phrase), ready: cueClipReady })
     }
   }
 
@@ -154,8 +156,11 @@ export class VoiceSession {
       this.end()
       return false
     }
-    // Load the voice while the microphone and speech recognition start.
-    if (voice.source === 'local') this.voiceHold = holdLocalEngine(voice.modelId, voiceFor(preferences, voice))
+    // Load the voice while the microphone and speech recognition start, and voice the first cues while it is idle.
+    if (voice.source === 'local') {
+      this.voiceHold = holdLocalEngine(voice.modelId, voiceFor(preferences, voice))
+      if (this.cues) this.stopCueWarm = warmCues(voice, voiceFor(preferences, voice), preferences.speed)
+    }
 
     let hold: VoiceChatMicrophone | undefined
     try {
@@ -264,6 +269,7 @@ export class VoiceSession {
     if (this.lifetime.signal.aborted) return
     this.captureGeneration++
     this.lifetime.abort()
+    this.stopCueWarm?.()
     this.cues?.dispose()
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
     for (const speaker of this.draining) speaker.abort()
@@ -352,36 +358,39 @@ export class VoiceSession {
       !this.heard && !this.cuesSilenced && !reply?.speaker && !reply?.suppressed && !this.draining.size)
   }
 
-  /** Speaks one cue in the read-aloud session replies use, so a reply that starts cuts it off. Never in a transcript. */
+  /**
+   * Speaks one cue in the read-aloud session replies use, so a reply that starts cuts it off. A cue voiced before plays
+   * at once from memory (`playCue`). Never in a transcript.
+   */
   private speakCue(phrase: string): CuePlayback | null {
+    const readAloud = useReadAloudStore.getState()
     // Read aloud plays one thing at a time: a message the user chose to hear wins over a cue.
-    if (useReadAloudStore.getState().activeKey) return null
+    if (readAloud.activeKey) return null
     const conversation = this.target.conversation()
     const release = (): void => {
-      if (this.cueSpeaker !== speaker) return
-      this.cueSpeaker = undefined
+      if (this.cueRead !== read) return
+      this.cueRead = undefined
       this.cueAudible = false
       if (!this.lifetime.signal.aborted) this.syncInput()
     }
-    const speaker = startStreamingSpeaker(`voice-cue:${++this.cueCount}`, conversation && 'threadId' in conversation ? conversation.threadId : null, {
-      ...(conversation && 'botId' in conversation ? { botId: conversation.botId } : {}),
-      onPlaying: () => {
-        if (this.lifetime.signal.aborted || !speaker || this.cueSpeaker !== speaker) return
-        this.cueAudible = true
-        this.syncInput()
-      },
-      // A cue that fails stays quiet; the reply reports a broken voice.
-      onError: () => {}
-    })
-    if (!speaker) return null
-    this.cueSpeaker = speaker
-    speaker.append(phrase)
-    speaker.finish()
-    void speaker.done.finally(release)
+    const read = readAloud.startStreaming(`voice-cue:${++this.cueCount}`, conversation && 'threadId' in conversation ? conversation.threadId : null,
+      (route, options) => playCue(route, phrase, options), {
+        ...(conversation && 'botId' in conversation ? { botId: conversation.botId } : {}),
+        onPlaying: () => {
+          if (this.lifetime.signal.aborted || !read || this.cueRead !== read) return
+          this.cueAudible = true
+          this.syncInput()
+        },
+        // A cue that fails stays quiet; the reply reports a broken voice.
+        onError: () => {}
+      })
+    if (!read) return null
+    this.cueRead = read
+    void read.done.finally(release)
     return {
-      done: speaker.done,
+      done: read.done,
       abort: () => {
-        speaker.abort()
+        read.abort()
         release()
       }
     }
@@ -396,8 +405,8 @@ export class VoiceSession {
       // A sound that began before playback is decided on the audio before it, so the speakers cannot add to it.
       if (!this.muted && !this.heard) this.input?.settle()
     }
-    // Audio captured before playback stays on until it is scored, even when voice cannot interrupt.
-    const enabled = !this.muted && (!playing || this.interruptByVoice || Boolean(this.input?.settling()))
+    // The microphone stays on over playback: speech pauses a reply until its words decide (`holdPlayback`).
+    const enabled = !this.muted
     this.microphone?.setEnabled(enabled)
     this.input?.setEnabled(enabled)
   }
@@ -531,7 +540,8 @@ export class VoiceSession {
     const delta = update.text.slice(previous?.length ?? 0)
     if (!delta) return
     if (!reply.speaker) {
-      // The reply's words are ready: a cue stops before they start.
+      // The reply's words are ready: a cue stops before they start, and the voice is theirs.
+      this.stopCueWarm?.()
       this.cues?.setWaiting(false)
       const speaker = startStreamingSpeaker(reply.stretches++ ? `voice:${update.turnId}:${reply.stretches}` : `voice:${update.turnId}`, update.threadId ?? null, {
         botId: update.botId,

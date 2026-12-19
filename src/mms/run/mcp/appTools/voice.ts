@@ -9,7 +9,6 @@ import { disabledInSettings, json, type Availability, type AppToolTurn, type Mou
 export interface VoiceSettings {
   speed: SpeechSpeed
   processingCues: boolean
-  interruptByVoice: boolean
   endOfTurnMs: number
 }
 
@@ -22,7 +21,7 @@ export interface VoiceSettingsToolHost {
 
 function voiceSettingsOf(settings: MousseSettings): VoiceSettings {
   const voice = { ...DEFAULT_PILL_SETTINGS.voice, ...settings.pill?.voice }
-  return { speed: normalizeSpeechSettings(settings.speech).speed, processingCues: voice.processingCues, interruptByVoice: voice.interruptByVoice, endOfTurnMs: voice.endOfTurnMs }
+  return { speed: normalizeSpeechSettings(settings.speech).speed, processingCues: voice.processingCues, endOfTurnMs: voice.endOfTurnMs }
 }
 
 /**
@@ -84,7 +83,7 @@ export function steppedSpeed(current: number, pace: 'faster' | 'slower' | 'norma
 
 /**
  * `voice_settings_read` and `voice_settings_set`: during voice chat, the agent reads and changes how it speaks (read
- * aloud speed) and how voice chat listens (filler cues, barge-in, end-of-turn pause), when the person asks ("speak
+ * aloud speed) and how voice chat listens (filler cues, end-of-turn pause), when the person asks ("speak
  * faster", "stop the filler"). Offered only on spoken turns.
  */
 export function voiceTools(host: AppToolHost): MousseTool[] {
@@ -98,7 +97,7 @@ export function voiceTools(host: AppToolHost): MousseTool[] {
     {
       name: VOICE_SETTINGS_READ_TOOL,
       description:
-        'Read voice chat settings: speed (read aloud speed), availableSpeeds, processingCues (short spoken fillers while a reply is slow), interruptByVoice (the person can talk over the reply), endOfTurnMs (pause that ends the person\'s turn). Voice chat only.',
+        'Read voice chat settings: speed (read aloud speed), availableSpeeds, processingCues (short spoken fillers while a reply is slow), endOfTurnMs (pause that ends the person\'s turn). Voice chat only.',
       inputSchema: { type: 'object', properties: {} },
       access: 'reads',
       class: 'read',
@@ -111,14 +110,13 @@ export function voiceTools(host: AppToolHost): MousseTool[] {
     {
       name: VOICE_SETTINGS_SET_TOOL,
       description:
-        `Change voice chat settings when the person asks ("speak faster", "slower", "turn off the filler"). pace steps the speaking speed one notch (faster, slower) or resets it (normal); or speed sets it exactly (${speeds}). processingCues turns the short spoken fillers on or off; interruptByVoice lets the person talk over the reply; endOfTurnMs (${END_OF_TURN_MS_RANGE.min}-${END_OF_TURN_MS_RANGE.max}) is the pause that ends their turn. Applies at once in every window. Voice chat only.`,
+        `Change voice chat settings when the person asks ("speak faster", "slower", "turn off the filler"). pace steps the speaking speed one notch (faster, slower) or resets it (normal); or speed sets it exactly (${speeds}). processingCues turns the short spoken fillers on or off; endOfTurnMs (${END_OF_TURN_MS_RANGE.min}-${END_OF_TURN_MS_RANGE.max}) is the pause that ends their turn. Applies at once in every window. Voice chat only.`,
       inputSchema: {
         type: 'object',
         properties: {
           speed: { type: 'number', enum: [...SPEECH_SPEEDS], description: 'Exact read aloud speed; 1 is normal. Not with pace.' },
           pace: { type: 'string', enum: ['faster', 'slower', 'normal'], description: 'One notch faster or slower, or back to normal (1). Not with speed.' },
           processingCues: { type: 'boolean', description: 'Short spoken fillers while a reply is slow to start.' },
-          interruptByVoice: { type: 'boolean', description: 'The person can interrupt the reply by talking.' },
           endOfTurnMs: { type: 'integer', minimum: END_OF_TURN_MS_RANGE.min, maximum: END_OF_TURN_MS_RANGE.max, description: 'Silence, in ms, that ends the person\'s turn.' }
         }
       },
@@ -136,8 +134,7 @@ export function voiceTools(host: AppToolHost): MousseTool[] {
         if (args.speed !== undefined && !isSpeechSpeed(args.speed)) return { text: `speed must be one of ${speeds}.`, isError: true }
         if (args.pace !== undefined && args.pace !== 'faster' && args.pace !== 'slower' && args.pace !== 'normal')
           return { text: 'pace must be faster, slower or normal.', isError: true }
-        for (const key of ['processingCues', 'interruptByVoice'] as const)
-          if (args[key] !== undefined && typeof args[key] !== 'boolean') return { text: `${key} must be true or false.`, isError: true }
+        if (args.processingCues !== undefined && typeof args.processingCues !== 'boolean') return { text: 'processingCues must be true or false.', isError: true }
         if (args.endOfTurnMs !== undefined && !(Number.isInteger(args.endOfTurnMs) && (args.endOfTurnMs as number) >= END_OF_TURN_MS_RANGE.min && (args.endOfTurnMs as number) <= END_OF_TURN_MS_RANGE.max))
           return { text: `endOfTurnMs must be a whole number from ${END_OF_TURN_MS_RANGE.min} to ${END_OF_TURN_MS_RANGE.max}.`, isError: true }
         const tools = reach()
@@ -151,9 +148,8 @@ export function voiceTools(host: AppToolHost): MousseTool[] {
           if (step.atLimit) note = args.pace === 'faster' ? `Already at the fastest speed (${step.speed}x).` : `Already at the slowest speed (${step.speed}x).`
         }
         if (typeof args.processingCues === 'boolean') patch.processingCues = args.processingCues
-        if (typeof args.interruptByVoice === 'boolean') patch.interruptByVoice = args.interruptByVoice
         if (args.endOfTurnMs !== undefined) patch.endOfTurnMs = args.endOfTurnMs as number
-        if (Object.keys(patch).length === 0) return { text: 'Pass at least one of speed, pace, processingCues, interruptByVoice or endOfTurnMs.', isError: true }
+        if (Object.keys(patch).length === 0) return { text: 'Pass at least one of speed, pace, processingCues or endOfTurnMs.', isError: true }
         const saved = tools.set(patch)
         return json({ ...state(saved), before: { speed: before.speed }, ...(note ? { note } : {}) })
       }

@@ -48,6 +48,7 @@ describe('pill settings on an existing profile', () => {
       meeting: { sources: ['microphone', 'computerAudio'] }
     }
     await save({ pill: first })
+    // A setting from before interrupting by voice was always on is taken without complaint and not kept.
     await save({ pill: { botId: null, position: { laptop: { x: 40, y: 50 } }, voice: { interruptByVoice: true } } })
     await expect(save({ pill: { enabled: false, voice: { endOfTurnMs: 499 } } })).rejects.toThrow('partial.pill.voice.endOfTurnMs')
 
@@ -56,9 +57,10 @@ describe('pill settings on an existing profile', () => {
         ...first,
         botId: null,
         position: { ...first.position, laptop: { x: 40, y: 50 } },
-        voice: { endOfTurnMs: 500, interruptByVoice: true }
+        voice: { endOfTurnMs: 500 }
       }
     })
+    expect(open().get().pill?.voice).not.toHaveProperty('interruptByVoice')
   })
 
   it('keeps desktop shortcut overrides through an old build’s app shortcut rewrite and resets them independently', async () => {
