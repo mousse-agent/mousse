@@ -73,6 +73,8 @@ interface Pending {
   settled: boolean
   /** Reported read (`consumed`) or owned (`providerOwned`): an `atBoundary` that offered it gets true. */
   accepted?: boolean
+  /** An Interrupt & send: what it was clicked to stop (`stopKey`). A stop decided later goes ahead only while it holds. */
+  stops?: string
   done: Promise<void>
   resolve: () => void
 }
@@ -141,6 +143,11 @@ export class DeliveryController implements TurnDeliveryPort {
     // An offer on its way is answered first: the boundary takes whatever it leaves.
     while (this.inflight && !this.closed) await this.inflight.done
     if (this.closed || !this.delivery) return false
+    // A boundary does not answer a person's pending request, nor go in while the context compacts.
+    if (!this.allows('boundary', false)) {
+      this.wake()
+      return false
+    }
     const pending = this.claimAndOffer('boundary')
     if (!pending) {
       this.wake()
@@ -311,9 +318,8 @@ export class DeliveryController implements TurnDeliveryPort {
   /** Whether an offer with `trigger` may go ahead now, for a batch with (`person`) or without a person's message. */
   private allows(trigger: DeliveryTrigger, person: boolean): boolean {
     if (this.closed) return false
-    if (trigger === 'boundary') return true
     if (this.options.asking() || this.compacting) return false
-    if (trigger === 'interrupt') return true
+    if (trigger === 'boundary' || trigger === 'interrupt') return true
     const caps = this.options.caps
     if (this.midTurnClosed || caps.humanSteerMode === 'turn_end') return false
     if (person) return caps.humanSteerMode === 'native' || this.options.foreground().length === 0
@@ -330,7 +336,7 @@ export class DeliveryController implements TurnDeliveryPort {
     const token = this.options.newToken?.() ?? randomUUID()
     let resolve!: () => void
     const done = new Promise<void>((r) => (resolve = r))
-    const pending: Pending = { token, trigger, rows: [], bot: [], settled: false, done, resolve }
+    const pending: Pending = { token, trigger, rows: [], bot: [], settled: false, done, resolve, ...(trigger === 'interrupt' ? { stops: this.stopKey() } : {}) }
     // Held from the first claim: a wake that a claim's own commit causes offers nothing beside it.
     this.inflight = pending
     for (const row of queued) {
@@ -397,7 +403,14 @@ export class DeliveryController implements TurnDeliveryPort {
       const row = this.options.queue.ownership(item.id)
       if (!row || row.dispatchToken !== pending.token || (row.state !== 'dispatched' && row.state !== 'provider_owned')) return false
     }
-    return this.allows(pending.trigger, this.personIn(pending))
+    if (!this.allows(pending.trigger, this.personIn(pending))) return false
+    // Interrupt & send stops what ran when it was clicked: a tool that ended or started since makes a later stop wrong.
+    return pending.stops === undefined || pending.stops === this.stopKey()
+  }
+
+  /** What an interrupt would stop now: the turn's foreground calls, by id. */
+  private stopKey(): string {
+    return JSON.stringify(this.options.foreground().map((call) => call.callId).sort())
   }
 
   /** The adapter reported `pending` (or its offer failed): the lock is released and the next offer may go. */

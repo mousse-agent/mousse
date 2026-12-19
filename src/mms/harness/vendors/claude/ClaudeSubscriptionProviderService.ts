@@ -3937,8 +3937,10 @@ export class ClaudeSubscriptionProviderService {
           const owned = new Set(batch.owned.map((entry) => entry.token))
           const ids = [...pushedSteers].filter(([, entry]) => owned.has(entry.token) && !entry.settled).map(([id]) => id)
           if (!ids.length || !canProceed()) return delivery.rejected(token)
-          live.stopFor(liveRun, ids[ids.length - 1]!, frames.foregroundCalls(), canProceed)
-          return delivery.consumed(token)
+          // Owned until the stop settles: the interrupt it may fall back to is checked against this batch then.
+          delivery.providerOwned(token)
+          void live.stopFor(liveRun, ids[ids.length - 1]!, frames.foregroundCalls(), canProceed).finally(() => delivery.consumed(token))
+          return
         }
         // A person's batch cuts the reply being written; one that comes while a tool runs, and an agent's note, wait
         // for the next step.

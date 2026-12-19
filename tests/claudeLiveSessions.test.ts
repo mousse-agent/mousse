@@ -14,7 +14,9 @@ import { BackgroundObligations, LiveSession, type LiveTimings } from '../src/mms
 import { claudeAccountSubject } from '../src/mms/harness/vendors/claude/accountSubject'
 import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
 import type { DeliveryTrigger, TurnDeliveryPort } from '../src/mms/harness/adapter'
-import { fakeDelivery } from './support/deliveryControl'
+import { deliveryControl, fakeDelivery } from './support/deliveryControl'
+import { CLAUDE_SUBSCRIPTION_CAPABILITIES, ClaudeSubscriptionAdapter } from '../src/mms/harness/drivers/claudeCode/adapter'
+import type { AdapterHost, TurnInput, TurnSink } from '../src/mms/harness/adapter'
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -3524,6 +3526,82 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     expect(returnSteer).not.toHaveBeenCalled()
     expect(uncertain).toHaveBeenCalledExactlyOnceWith('B')
     warn.mockRestore()
+  })
+})
+
+/**
+ * Interrupt & send on Claude Code through the real `DeliveryController`: the steer B is pushed (`next`) while a command
+ * runs; the click asks Claude Code to stop the command by its task, and when that stop fails, falls back to one
+ * interrupt, decided then against what the turn does then.
+ */
+describe('Interrupt & send on Claude Code, through the real delivery controller', () => {
+  const noop = () => {}
+  const sinkOf = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
+  const hostOf = (): AdapterHost => ({
+    tools: {},
+    bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
+    context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => text }
+  } as AdapterHost)
+
+  async function clicked() {
+    const f = fixture()
+    silent(f.cli)
+    const dc = deliveryControl(CLAUDE_SUBSCRIPTION_CAPABILITIES, { countedTokens: true })
+    const tools: string[] = []
+    const sink = dc.wrap({ ...sinkOf(), tool: (event) => void tools.push(`${event.phase}:${event.callId}`) })
+    const stop = new AbortController()
+    const input = {
+      runId: 'run', attemptId: 'attempt', threadId: 'thread', cwd: f.home, instanceId: 'claude-subscription', model: 'sonnet',
+      llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', permissionMode: 'full', prompt: 'run the tests', messages: [], signal: stop.signal
+    } as unknown as TurnInput
+    const turn = new ClaudeSubscriptionAdapter(() => f.service).startTurn(input, sink, dc.ctl, hostOf())
+    turn.catch(() => undefined)
+    await inputs(f.cli, 1)
+    const process = f.cli.last
+    process.emit(textDelta('running the tests', process.uuid(0)), toolStart('bash-call', 'Bash'), toolUse('bash-call', 'Bash', { command: 'npm test' }), taskStarted('bash-call', 'task-1'))
+    // The command runs: the turn's row for it is open.
+    await vi.waitFor(() => expect(tools.some((entry) => entry.startsWith('start:') && entry.includes('bash-call'))).toBe(true))
+    await later(10)
+    dc.steer('use pnpm')
+    // Pushed for Claude Code's next step: the command is not cut.
+    await inputs(f.cli, 2)
+    expect(process.inputs[1]).toMatchObject({ priority: 'next' })
+    await vi.waitFor(() => expect(dc.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true }))
+    // The stop by task fails, once Mousse lets it answer.
+    let answerStop!: () => void
+    process.stopTaskGate = new Promise<void>((resolve) => { answerStop = resolve })
+    process.stopTaskFails = true
+    expect(dc.interrupt()).toEqual({ ok: true })
+    await vi.waitFor(() => expect(process.stoppedTasks).toEqual(['task-1']))
+    return { f, dc, sink, process, stop, turn, answerStop }
+  }
+
+  it('falls back to one interrupt when the stop by task fails and the command still runs', async () => {
+    const { dc, process, stop, answerStop } = await clicked()
+    answerStop()
+    await vi.waitFor(() => expect(process.interrupts).toBe(1))
+    // The click's own batch is read once the stop is settled.
+    await vi.waitFor(() => expect(dc.log).toContainEqual(['consumed', 'batch-2']))
+    stop.abort()
+    dc.close()
+  })
+
+  it.each([
+    ['another command starts', 'tool'],
+    ['a person is asked about a call', 'approval'],
+    ['a compaction starts', 'compaction']
+  ] as const)('sends no interrupt when, before the stop fails, %s', async (_name, change) => {
+    const { dc, sink, process, stop, answerStop } = await clicked()
+    if (change === 'tool') process.emit(toolStart('bash-2', 'Bash'), toolUse('bash-2', 'Bash', { command: 'npm run lint' }))
+    if (change === 'approval') sink.toolAwaiting?.('bash-call', true)
+    if (change === 'compaction') sink.compaction('start')
+    await later(20)
+    answerStop()
+    await vi.waitFor(() => expect(dc.log).toContainEqual(['consumed', 'batch-2']))
+    await later(20)
+    expect(process.interrupts).toBe(0)
+    stop.abort()
+    dc.close()
   })
 })
 

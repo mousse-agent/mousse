@@ -4437,11 +4437,10 @@ export class CodexProviderService {
       // Steered input an adopted turn never read is not in it any more: the next turn of the run carries it.
       current.onAdoptedEnd = () => {
         if (!steered.size) return
-        for (const entry of steered.values()) {
-          waiting.push(entry)
-          input.delivery?.providerOwned(entry.token)
-        }
+        const unread = [...steered.values()]
         steered.clear()
+        waiting.unshift(...unread)
+        for (const entry of unread) input.delivery?.providerOwned(entry.token)
         steerWake?.()
       }
       // The chat ends with batches Codex never showed it read. Codex drops unread input with the turn it interrupts, so
@@ -4513,13 +4512,8 @@ export class CodexProviderService {
         }
         if (trigger === 'interrupt') {
           if (!batch.canProceed()) return delivery.rejected(batch.token)
-          // What Codex holds unread is dropped with the turn it interrupts: the next turn carries it first, then this one.
-          for (const owned of batch.owned) {
-            const held = steered.get(owned.token)
-            if (!held) continue
-            steered.delete(owned.token)
-            waiting.push(held)
-          }
+          // What Codex holds unread stays tracked until the cut turn completes: one it shows it read meanwhile (its
+          // `userMessage` item) is read, and only what it never read goes first into the next turn.
           // Interrupt & send for what Codex already holds carries nothing of its own.
           if (!batch.messages.length) delivery.consumed(batch.token)
           else {
@@ -4594,21 +4588,20 @@ export class CodexProviderService {
         for (const entry of waiting.splice(0)) void steerIn(entry, true)
         lastTurn = await Promise.race([completion, aborted])
         current.turnOpen = false
-        // Steered input Codex never read is not in this turn any more: the next turn carries it (owned from here, also
-        // when its `turn/steer` is still unanswered).
-        for (const [token, entry] of [...steered]) {
-          steered.delete(token)
-          waiting.push(entry)
-          input.delivery?.providerOwned(token)
-        }
+        // Steered input Codex never read is not in this turn any more: the next turn carries it first, before what came
+        // after it (owned from here, also when its `turn/steer` is still unanswered).
+        const unread = [...steered.values()]
+        steered.clear()
+        waiting.unshift(...unread)
+        for (const entry of unread) input.delivery?.providerOwned(entry.token)
         // The server turn is over and none of its commands runs: what waits for the turn's end goes in as the next turn.
         if (lastTurn.status === 'completed' || (lastTurn.status !== 'failed' && !current.retryAbort)) await Promise.race([input.delivery?.atBoundary(), aborted])
         if (current.retryAbort && lastTurn.status !== 'completed') throw await this.retryAbortFailure(current.retryAbort, current, conn, signal)
         if (lastTurn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(lastTurn.error, current.lastError), current, conn, signal)
         if (lastTurn.status === 'interrupted') {
           signal.throwIfAborted()
-          // Cut for Interrupt & send: the run goes on with the batch.
-          if (!(cutTurns.has(lastTurn.id) && waiting.length)) throw new Error('Codex interrupted the turn')
+          // Cut for Interrupt & send: the run goes on with what waits, or ends with what it has when Codex had read it all.
+          if (!cutTurns.has(lastTurn.id)) throw new Error('Codex interrupted the turn')
         }
         if (!waiting.length) {
           // Codex completes the parent's turn while the helpers it started keep running, so this chat
