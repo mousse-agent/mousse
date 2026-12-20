@@ -72,6 +72,7 @@ describe("the plan's limits read now through the user's own Codex CLI", () => {
     expect(await userCodexLimitsWithReason(cli(tuple, async () => ({ snapshot, at: 9, live: true })), 'Me@Example.com')).toEqual({ ok: true, snapshot, at: 9 })
     expect(await userCodexLimitsWithReason(cli('chatgpt:other@example.com', async () => ({ snapshot, at: 5, live: true })), 'me@example.com')).toEqual({ ok: false, reason: 'other_account' })
     expect(await userCodexLimitsWithReason(undefined, 'me@example.com')).toEqual({ ok: false, reason: 'cli_missing' })
+    expect(await userCodexLimitsWithReason({ status: async () => ({ state: 'missing_binary' }) as never, account: () => undefined, rateLimits: async () => ({ snapshot, at: 5, live: true }) }, 'me@example.com')).toEqual({ ok: false, reason: 'cli_missing' })
     expect(await userCodexLimitsWithReason(cli('chatgpt:me@example.com', async () => ({ snapshot, at: 5, live: false })), 'me@example.com')).toEqual({ ok: false, reason: 'read_failed' })
     expect(managedCodexUsage(true, { snapshot, at: 1000 }, 2000, { staleReason: 'other_account' })).toMatchObject({ staleReason: 'other_account', message: 'Codex CLI is signed in to another account.' })
   })

@@ -121,5 +121,18 @@ describe('usage.limits', () => {
       windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 10, resetsAt: iso(-60_000) }]
     }), NOW)
     expect(expired.state).toBe('no_info')
+
+    // Local servers are omitted from remote replies instead of appearing as "Reports no limits".
+    const withoutLocal = await deviceUsageLimits({
+      slots: () => [
+        { id: 'local-ollama', label: 'Ollama' },
+        { id: 'custom-local', label: 'Custom Local' }
+      ],
+      listing: () => [],
+      cached: (id) => (id === 'custom-local' ? { ...reading({ problem: 'local', windows: [], credit: undefined }) } : undefined),
+      watch: () => true,
+      clock: () => NOW
+    })
+    expect(withoutLocal.providers).toEqual([])
   })
 })

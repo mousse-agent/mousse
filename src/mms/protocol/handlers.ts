@@ -5417,9 +5417,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
       const key = asString(p.key, 'key', 1024)
-      if (providerId === CLAUDE_USAGE_ID) return ctx.mms.claudeSubscription.setUsageProxyKey(key)
+      if (providerId === CLAUDE_USAGE_ID) {
+        const result = await ctx.mms.claudeSubscription.setUsageProxyKey(key)
+        if (result.ok) usageStore(ctx.mms).invalidate(providerId)
+        return result
+      }
       if (!ctx.mms.harness) throw new Error('Providers are not ready yet')
-      return ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
+      const result = await ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
+      if (result.ok) usageStore(ctx.mms).invalidate(providerId)
+      return result
     }
     case 'providers.clearUsageProxyKey': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'A usage proxy key is cleared on its own computer')
@@ -5427,6 +5433,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const providerId = asString(p.providerId, 'providerId', 128)
       if (providerId === CLAUDE_USAGE_ID) ctx.mms.claudeSubscription.clearUsageProxyKey()
       else ctx.mms.harness?.instances.clearUsageProxyKey({ kind: 'device' }, providerId)
+      usageStore(ctx.mms).invalidate(providerId)
       return { ok: true }
     }
     case 'providers.getSubscriptionUsage': {

@@ -401,10 +401,14 @@ export class UsageStore {
 
   /** Reads one provider immediately (for explicit Usage page fetches); shares an in-flight read when one exists. */
   readProvider(providerId: string): Promise<ProviderUsage | undefined> {
+    const slot = this.deps.slots().find((entry) => entry.id === providerId)
+    if (slot?.signedOut) {
+      return Promise.resolve({ id: slot.id, label: slot.label, status: 'unavailable', windows: [], signedOut: true, message: 'Signed out' })
+    }
     return this.ensureFresh(providerId, { force: true, allowOnRequestOnly: true })
   }
 
-  /** The CLI API proxy's Claude sign-ins before their usage (epoch-fenced). */
+  /** The CLI API proxy's Claude sign-ins before their usage (epoch-fenced). Returns raw preview so pending accounts are refreshed. */
   async readClaudePreview(): Promise<ProviderUsage | undefined> {
     if (this.stopped || !this.deps.readClaudePreview) return undefined
     const epoch = this.epoch(CLAUDE_USAGE_ID)
@@ -416,7 +420,7 @@ export class UsageStore {
     )
     if (!preview || !this.epochMatches(CLAUDE_USAGE_ID, epoch)) return undefined
     this.keep(preview, this.now(), epoch)
-    return this.cached(CLAUDE_USAGE_ID)
+    return preview
   }
 
   /** One proxy sign-in's usage, read within its deadline and kept (epoch-fenced). */
@@ -437,11 +441,15 @@ export class UsageStore {
         () => ({ id: accountId, label: accountId, windows: [], problem: 'Not reachable' }),
         controller
       )
-      if (!read || !this.epochMatches(CLAUDE_USAGE_ID, epoch)) return undefined
-      const account = this.steadyAccount(CLAUDE_USAGE_ID, read)
+      if (!this.epochMatches(CLAUDE_USAGE_ID, epoch)) return undefined
+      // Clear vanished pending rows so remote devices never stay stuck on "Reading its limits".
+      const resolved = read ?? { id: accountId, label: accountId, windows: [], problem: 'Not reachable' }
+      const account = this.steadyAccount(CLAUDE_USAGE_ID, resolved)
       this.keepAccount(CLAUDE_USAGE_ID, account, this.now(), epoch)
-      this.deps.recordLimit?.({ id: CLAUDE_USAGE_ID, label: 'Claude subscription', status: 'available', windows: [], accounts: [account] })
-      return account
+      if (read) {
+        this.deps.recordLimit?.({ id: CLAUDE_USAGE_ID, label: 'Claude subscription', status: 'available', windows: [], accounts: [account] })
+      }
+      return read ? account : undefined
     } finally {
       parentSignal?.removeEventListener('abort', abortParent)
     }

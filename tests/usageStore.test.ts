@@ -107,4 +107,36 @@ describe('UsageStore', () => {
     expect(readProvider).toHaveBeenCalledTimes(2)
     store.stop()
   })
+
+  it('preserves pending on Claude preview, clears vanished pending accounts, and returns signed-out rows', async () => {
+    const store = new UsageStore({
+      slots: () => [
+        { id: 'claude-subscription', label: 'Claude subscription', previewAccounts: true },
+        { id: 'gemini', label: 'Gemini', signedOut: true }
+      ],
+      readProvider: async () => undefined,
+      readClaudePreview: async () => ({
+        id: 'claude-subscription', label: 'Claude subscription', status: 'available', windows: [],
+        accounts: [{ id: 'a1', label: 'a1@example.com', windows: [], pending: true }]
+      }),
+      readClaudeAccount: async () => undefined
+    })
+
+    // Seed cache so R1 would previously hide `pending: true`.
+    store.keep({
+      id: 'claude-subscription', label: 'Claude subscription', status: 'available', windows: [],
+      accounts: [{ id: 'a1', label: 'a1@example.com', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 50 }] }]
+    })
+    const preview = await store.readClaudePreview()
+    expect(preview?.accounts?.[0]?.pending).toBe(true)
+
+    // R2: vanished account clears pending instead of leaving `reading` stuck.
+    expect(await store.readClaudeAccount('a1')).toBeUndefined()
+    expect(store.cached('claude-subscription')?.accounts?.[0]?.pending).toBeUndefined()
+    expect(store.cached('claude-subscription')?.accounts?.[0]?.problem).toBe('Not reachable')
+
+    // R4: signed-out slot stays listed for Reconnect.
+    expect(await store.readProvider('gemini')).toMatchObject({ id: 'gemini', signedOut: true, status: 'unavailable' })
+    store.stop()
+  })
 })

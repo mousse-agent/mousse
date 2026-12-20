@@ -193,7 +193,7 @@ export async function deviceUsageLimits(deps: DeviceUsageDeps): Promise<DeviceUs
   } catch {
     // No listing: each provider is named by its own kind, or its id.
   }
-  const slots = deps.slots().slice(0, MAX_DEVICE_PROVIDERS)
+  const slots = deps.slots().filter((slot) => !slot.id.startsWith('local-')).slice(0, MAX_DEVICE_PROVIDERS)
   const coldReads: Promise<unknown>[] = []
   for (const slot of slots) {
     if (slot.signedOut) continue
@@ -215,10 +215,13 @@ export async function deviceUsageLimits(deps: DeviceUsageDeps): Promise<DeviceUs
     }
   }
   const now = clock()
-  const providers = slots.map((slot) => {
+  const providers = slots.flatMap((slot) => {
+    const cached = deps.cached(slot.id)
+    // Omit local servers from remote device replies so they never show up as "Reports no limits".
+    if (cached?.problem === 'local') return []
     const entry = listing.find((option) => option.instanceId === (slot.instanceId ?? slot.id))
     // The kind comes from the entry itself first, so a locked entry (not in the listing) keys as on any other computer.
-    return deviceUsageOf(slot, slot.kind ?? entry?.id ?? slot.id, deps.cached(slot.id), now)
+    return [deviceUsageOf(slot, slot.kind ?? entry?.id ?? slot.id, cached, now)]
   })
   return { version: DEVICE_USAGE_VERSION, providers, now: new Date(now).toISOString() }
 }

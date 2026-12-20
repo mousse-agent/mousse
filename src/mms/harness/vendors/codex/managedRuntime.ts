@@ -208,8 +208,9 @@ export async function userCodexLimitsWithReason(userCodex: UserCodexLimits | und
   if (!userCodex) return { ok: false, reason: 'cli_missing' }
   if (!wanted) return { ok: false, reason: 'other_account' }
   try {
-    await userCodex.status()
+    const status = await userCodex.status()
     if (signal?.aborted) return { ok: false, reason: 'read_failed' }
+    if ((status as { state?: string } | undefined)?.state === 'missing_binary') return { ok: false, reason: 'cli_missing' }
     if (codexAccountEmail(userCodex.account()) !== wanted) return { ok: false, reason: 'other_account' }
     const read = await userCodex.rateLimits(signal)
     return read.live ? { ok: true, snapshot: read.snapshot, at: read.at } : { ok: false, reason: 'read_failed' }
