@@ -303,10 +303,16 @@ class Session {
     while (!this.stopped && !this.timer && this.queue[0]?.signal?.aborted) this.queue.shift()!.reject(failure())
     const request = this.queue[0]
     if (this.stopped || this.timer || !request) return
-    this.timer = setTimeout(this.stop, request.id === 1 ? 5000 : 35000)
+    this.timer = setTimeout(() => {
+      console.warn('[groups] request timed out; stopping client', {
+        op: request.id === 1 ? 'hello' : 'request'
+      })
+      this.stop()
+    }, request.id === 1 ? 5000 : 35000)
     try {
       request.write()
     } catch {
+      console.warn('[groups] request write failed; stopping client')
       this.stop()
     }
   }
@@ -480,7 +486,10 @@ export class GroupService {
   ): Promise<GroupCalls[M][1]> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
-    if (this.active >= 8) throw failure('busy')
+    if (this.active >= 8) {
+      console.warn('[groups] client busy', { op: method, active: this.active })
+      throw failure('busy')
+    }
     const input = structuredClone(params)
     const session = this.connect()
     this.active++
@@ -701,6 +710,7 @@ export class GroupService {
           }
           continue
         }
+        if (error.code === 'busy') console.warn('[groups] server busy', { op })
         // Only the fixed code leaves this process; events stay here.
         throw failure(error.code)
       }
@@ -720,14 +730,20 @@ export class GroupService {
   /** A hosted-Group operation for MMS itself (creation and passes). Its input and result never reach a window. */
   async managed(op: ManagedOp, input: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
-    if (this.active >= 8) throw failure('busy')
+    // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
+    // so gating it behind `this.active >= 8` would starve the call waiting on it.
+    const internal = op === 'groups.pass.supply' || op === 'groups.issuers.set'
+    if (!internal && this.active >= 8) {
+      console.warn('[groups] client busy', { op, active: this.active })
+      throw failure('busy')
+    }
     const session = this.connect()
-    this.active++
+    if (!internal) this.active++
     try {
       const valid = (value: unknown): value is Record<string, unknown> =>
         !!value && typeof value === 'object' && !Array.isArray(value)
       // Supplying a pass never asks for another one.
-      if (op === 'groups.pass.supply' || op === 'groups.issuers.set') {
+      if (internal) {
         const { result } = await session.call(op, input, false, valid).catch((error: unknown) => {
           throw error instanceof DomainRpcError ? failure(error.code) : failure()
         })
@@ -735,7 +751,7 @@ export class GroupService {
       }
       return await this.passing(session, op, input, false, valid)
     } finally {
-      this.active--
+      if (!internal) this.active--
     }
   }
 
