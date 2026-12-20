@@ -208,6 +208,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-from-row { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
 .bot-from-face { flex: none; margin-bottom: 2px; }
 .bot-from-name { display: block; margin-bottom: 1px; font-size: var(--bot-meta); font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--from-colour) 62%, var(--text-primary)); }
+.bot-from-meta { font-weight: 400; color: var(--text-secondary); }
 .bot-thread-sender { margin-bottom: 4px; font-size: var(--bot-meta); font-weight: 600; line-height: 18px; }
 .bot-thread-sender .thread-chip:is([data-state='listed']:not([data-archived]), [data-state='unknown']) { color: var(--text-primary); }
 .bot-thread-sender .thread-chip-icon { display: inline-flex; align-items: center; }

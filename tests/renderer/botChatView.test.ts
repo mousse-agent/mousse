@@ -14,6 +14,8 @@ import { createHash } from 'node:crypto'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import type { BotChatMessage, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
+import { OFFERED_ROW_PREFIX, offeredRowText } from '../../src/shared/bots/personal/offers'
+import { BOT_COLOUR_HEX } from '../../src/shared/bots/personal/look'
 import type { PendingUserQuestions } from '../../src/shared/types'
 import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
 import { threadInFilter } from '../../src/renderer/lib/threadFilter'
@@ -331,6 +333,41 @@ describe('the transcript', () => {
     const retry = vi.spyOn(useBotsStore.getState(), 'retryUnsent').mockResolvedValue()
     await act(async () => unsent.querySelector<HTMLButtonElement>('.bot-not-sent button')!.click())
     expect(retry).toHaveBeenCalledWith('inbox', bubbleId)
+  })
+
+  it('folds offered messages from a bot on another computer behind the bot exchange chip and draws its bubble when opened', async () => {
+    const localMouskey = summary('local-mouskey', { name: 'Mouskey', look: { kind: 'mouse', colour: 'green', accessory: 'none', eyes: 'round', eyeColour: 'black' } })
+    const remoteMouskey = summary('nod_000000000000000000000001:mouskey', {
+      name: 'Mouskey',
+      look: { kind: 'mousse', colour: 'teal', accessory: 'none', eyes: 'round', eyeColour: 'black' },
+      lives: { node: 'nod_000000000000000000000001', name: 'Avarnic’s Mac mini' }
+    })
+    fake.chats.inbox = [
+      message(1, { id: `${OFFERED_ROW_PREFIX}aaa`, kind: 'notice', text: offeredRowText({ fromName: 'Mouskey', computer: 'Avarnic’s Mac mini', message: 'First voice check.\n\nSecond paragraph.' }) }),
+      message(2, { id: `${OFFERED_ROW_PREFIX}bbb`, kind: 'notice', text: offeredRowText({ fromName: 'Mouskey', computer: 'Avarnic’s Mac mini', message: 'Second update.' }) })
+    ]
+    fake.bots = [inbox, localMouskey, remoteMouskey]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(inbox.id))
+    await settle()
+
+    // Collapsed by default behind one bot exchange pill, never raw markdown headers.
+    const chip = transcript().querySelector<HTMLButtonElement>('.bot-exchange-line > button')
+    expect(chip?.textContent).toBe('Mouskey sent 2 messages')
+    expect(chip?.getAttribute('aria-expanded')).toBe('false')
+    expect(transcript().querySelector(`[data-message-id="${OFFERED_ROW_PREFIX}aaa"]`)).toBeNull()
+
+    // Opening the chip draws both offered rows as Mouskey's own bubbles, using the remote bot's colour and stripping the wrapper.
+    await click(chip)
+    const first = transcript().querySelector<HTMLElement>(`[data-message-id="${OFFERED_ROW_PREFIX}aaa"]`)!
+    expect(first).toBeTruthy()
+    expect(first.style.getPropertyValue('--from-colour')).toBe(BOT_COLOUR_HEX.teal)
+    expect(first.querySelector('.bot-from-name')?.textContent).toBe('Mouskey on Avarnic’s Mac mini · sent by you')
+    expect(first.querySelector('.bot-markdown')?.textContent).toContain('First voice check.')
+    expect(first.querySelector('.bot-markdown')?.textContent).toContain('Second paragraph.')
+    expect(first.querySelector('.bot-markdown')?.textContent).not.toContain('Message from your bot')
+    expect(first.querySelector('blockquote')).toBeNull()
   })
 })
 
