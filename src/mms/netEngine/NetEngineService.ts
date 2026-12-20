@@ -2449,7 +2449,8 @@ export class NetEngineService implements EngineDirectoryPort {
   private wakeWhenStuck(now: number, stuckMs: number, also?: number): void {
     const due = [...this.since.values()].map((at) => at + stuckMs).filter((at) => at > now)
     for (const check of this.routeChecks.values()) {
-      if (check.failures && Number.isFinite(check.until)) due.push(Math.max(now, check.until))
+      if (Number.isFinite(check.until) && (check.failures || check.view.checks.some(result => result.busy)))
+        due.push(Math.max(now, check.until))
     }
     if (also !== undefined && also > now) due.push(also)
     if (this.stuckTimer) clearTimeout(this.stuckTimer)
@@ -3548,7 +3549,7 @@ export class NetEngineService implements EngineDirectoryPort {
       for (const check of view.checks) check.busy = true
     } finally {
       entry.until = Date.now() + (entry.failures ? Math.min(60_000, 250 * 2 ** entry.failures) : 60_000)
-      if (entry.failures && current()) this.changed()
+      if ((entry.failures || view.checks.some(check => check.busy)) && current()) this.changed()
     }
   }
 

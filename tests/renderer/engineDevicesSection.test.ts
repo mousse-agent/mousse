@@ -1760,6 +1760,16 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(rows.filter((row) => row.includes('In use'))).toHaveLength(1)
   })
 
+  it('keeps a disconnected route failed even with a cached LAN measurement', async () => {
+    daemon({ devices: [device({
+      node: 'n1', state: 'offline', online: false,
+      routeChoice: { checks: [{ key: 'local', ms: 4 }] }
+    })] })
+    await mount()
+    expect(document.querySelector('[data-route-key="local"]')?.getAttribute('data-route-state')).toBe('failed')
+    expect(routeRows().join(' ')).not.toContain('4 ms')
+  })
+
   it('shows live QUIC timing without offering a direct address dial for it', async () => {
     daemon({ devices: [device({
       node: 'n1', state: 'connected', online: true, route: 'quic', transport: 'quic', rttMs: 7,
