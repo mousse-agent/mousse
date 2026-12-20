@@ -580,13 +580,16 @@ describe('remote composer methods on a real profile', () => {
     expect(await backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })).toEqual({ items: [] })
     expect(events.flatMap((event) => event.items)).toEqual([])
 
-    // A person's queued message DOES appear, and still hides all three internal notices
-    mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { source: 'remote' })
-    expect((backend.snapshot(thread.id) as { queue: Array<{ content: string }> }).queue.map((item) => item.content)).toEqual(['from me'])
+    // A person's queued messages DO appear, and reorderQueue returns only visible items (no internal notices)
+    const first = mms.orchestrator.enqueueForThread(thread.id, { content: 'from me' }, { source: 'remote' })
+    const second = mms.orchestrator.enqueueForThread(thread.id, { content: 'second from me' }, { source: 'remote' })
+    expect((backend.snapshot(thread.id) as { queue: Array<{ content: string }> }).queue.map((item) => item.content)).toEqual(['from me', 'second from me'])
     expect(await backend.execute('queue.list', { threadId: thread.id }, { caller: phone.node, signal: new AbortController().signal })).toMatchObject({
-      items: [{ content: 'from me' }]
+      items: [{ content: 'from me' }, { content: 'second from me' }]
     })
-    expect(events.at(-1)?.items.map((item) => item.content)).toEqual(['from me'])
+    expect(events.at(-1)?.items.map((item) => item.content)).toEqual(['from me', 'second from me'])
+    const reordered = mms.orchestrator.reorderQueue(thread.id, [second.id, first.id])
+    expect(reordered.map((item) => item.content)).toEqual(['second from me', 'from me'])
     session.turnAdmitted = false
   })
 })

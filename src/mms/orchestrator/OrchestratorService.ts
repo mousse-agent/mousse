@@ -13651,7 +13651,7 @@ export class OrchestratorService extends EventEmitter {
       session.queue = reorderQueuedMessages(session.queue, orderedIds)
     }
     this.emitQueueUpdated(threadId, session.queue)
-    return listPendingQueue(session.queue)
+    return this.listQueue(threadId)
   }
 
   /**
@@ -17410,7 +17410,18 @@ export class OrchestratorService extends EventEmitter {
           ? agentOriginOf(opts.agent)
           : undefined
       const source = opts?.schedule ? 'schedule' : opts?.source === 'remote' ? 'remote' : 'lease-race'
-      const item = this.enqueueForThread(session.threadId, input, { source, sentFrom: opts?.sentFrom, localSender: opts?.localSender, runId: opts?.runId, permissionMode: opts?.permissionMode, origin, ...(behindLease ? { waitsForLease: true } : {}) })
+      const internal = opts?.source === 'wake' || Boolean(opts?.subagentNotice?.length || opts?.settleNotice?.length)
+      const item = this.enqueueForThread(session.threadId, input, {
+        source,
+        sentFrom: opts?.sentFrom,
+        localSender: opts?.localSender,
+        runId: opts?.runId,
+        permissionMode: opts?.permissionMode,
+        origin,
+        ...(internal ? { internal: true } : {}),
+        ...(opts?.subagentNotice?.length ? { subagentNotice: opts.subagentNotice } : {}),
+        ...(behindLease ? { waitsForLease: true } : {})
+      })
       return { message: '', actions: [], queued: true, queueItem: item }
     }
     // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
