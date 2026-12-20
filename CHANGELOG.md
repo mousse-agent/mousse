@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
+- Bug reports still go through when one Mousse Plus server is down.
 - Limits now loads remote limits, merges Codex accounts, shows OpenRouter balance, hides local servers, and is compact.
 - Personal bots can now use local models and API-key providers again, and providers that cannot run bots show up in the bot model picker with the reason why.
 - Read aloud and voice chat now briefly point to code, diagrams, large tables, applets, images, files, formulas, and links instead of skipping them, keep supported voice expression tags, and speak with smoother pauses.

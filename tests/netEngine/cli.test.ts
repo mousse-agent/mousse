@@ -477,7 +477,7 @@ describe('net-engine status with a Plus sign-in under way', () => {
   it('prints the sign-in page without its fragment, which holds the secret that approves it', async () => {
     const plus = {
       configured: true,
-      linked: false,
+      state: 'linking',
       link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/abc#v=secret' }
     }
     const client = { request: async () => ({ enabled: true, on: true, helper: { state: 'running' }, identity: 'me', devices: [], approvals: [], plus }) }

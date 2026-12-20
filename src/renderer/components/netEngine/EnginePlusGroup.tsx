@@ -3,7 +3,7 @@ import googleLogo from '../../assets/provider-icons/google-color.svg'
 import { AlertTriangle, Cloud, ExternalLink, Logout, RefreshCw, X } from '../../lib/icons'
 import { formatCountdown, secondsLeft } from '../../lib/countdown'
 import { openSettingsSection } from '../../lib/settingsNavigation'
-import type { NetEngineStatus } from '../../../shared/netEngine/local'
+import { plusLinked, type NetEngineStatus } from '../../../shared/netEngine/local'
 import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
@@ -16,7 +16,7 @@ import {
   useOfflineSignIn
 } from './usePlusAccount'
 import { HiddenEmail } from '../ui/HiddenEmail'
-import { linkResultText, mousseRelayLine, planLine, plusNotices } from './plusRows'
+import { linkResultText, mousseRelayLine, planLine, plusNotices, plusStateWord } from './plusRows'
 import './plus-sign-in.css'
 
 /** Where "Use a self-hosted relay" goes: Your own relay, under This computer → Reach. */
@@ -72,7 +72,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   const expiresAt = plus?.link?.expiresAt ? plus.link.expiresAt * 1000 : undefined
   const now = useNow(expiresAt !== undefined)
   const pending = !!plus?.link
-  const linked = !!plus?.linked
+  const linked = plusLinked(plus)
   // A sign-in that ended or went through leaves no error from its attempts behind.
   useEffect(() => {
     if (!pending || linked) setError('')
@@ -138,7 +138,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
       {error}
     </p>
   )
-  const notices = plus.linked ? plusNotices(plus) : []
+  const notices = linked ? plusNotices(plus) : []
   const noticeLines = notices.map((notice) => (
     <p
       key={notice.line}
@@ -272,7 +272,8 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     )
   }
 
-  if (plus.linked) {
+  const stateWord = plusStateWord(plus)
+  if (stateWord) {
     // The Mousse relay's allowance, only while a connection runs through it.
     const relay = plus.relayInUse ? mousseRelayLine(plus) : undefined
     return (
@@ -284,7 +285,13 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             <>
               {plus.linkedAccount && <span data-plus-account="">Linked to <HiddenEmail key={plus.linkedAccount} email={plus.linkedAccount} /> · </span>}
               {planLine(plus)} ·{' '}
-              <span className="settings-status-ok">Connected</span>
+              <span
+                data-plus-state={plus.state}
+                className={stateWord.ok ? 'settings-status-ok' : 'settings-status-warn'}
+                title={stateWord.detail}
+              >
+                {stateWord.text}
+              </span>
             </>
           }
           control={
@@ -359,9 +366,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     )
   }
 
-  const result = plus.linkState === 'Revoked'
-    ? 'Mousse ID removed this computer. Sign in to link it again.'
-    : linkResultText(expired ? 'expired' : plus.linkResult)
+  const result = linkResultText(expired ? 'expired' : plus.linkResult)
   return (
     <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
       <div className="plus-signin-hero">

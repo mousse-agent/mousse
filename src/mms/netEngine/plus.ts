@@ -1,12 +1,13 @@
 import { NetError } from '../../shared/net'
-import type {
-  NetEngineAccount,
-  NetEnginePlus,
-  NetEngineLinkState,
-  NetEngineRelayClass,
-  NetEngineRemoval,
-  NetEngineRemovalAsk,
-  NetEngineRemovalHost
+import {
+  plusLinked,
+  type NetEngineAccount,
+  type NetEnginePlus,
+  type NetEngineRelayClass,
+  type NetEngineRemoval,
+  type NetEngineRemovalAsk,
+  type NetEngineRemovalHost,
+  type PlusState
 } from '../../shared/netEngine/local'
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
@@ -111,6 +112,23 @@ function pool(value: unknown): NetEnginePlus['bulk'] {
   }
 }
 
+/**
+ * Plus's state from `plus.status` or a `plus.state` event (§7). A word it does not know reads as `unlinked`, never as
+ * connected; `offline` with no time reads as offline from now.
+ */
+export function readPlusState(value: Json): PlusState {
+  switch (value.state) {
+    case 'linking':
+    case 'connected':
+    case 'degraded':
+      return { state: value.state }
+    case 'offline':
+      return { state: 'offline', since: num(value.since) ?? Math.floor(Date.now() / 1000) }
+    default:
+      return { state: 'unlinked' }
+  }
+}
+
 function relayClass(value: unknown): NetEngineRelayClass | undefined {
   const c = obj(value)
   const state = str(c?.state)
@@ -176,13 +194,12 @@ function plusError(error: unknown): NetError {
  */
 export class EnginePlus {
   private plus?: NetEnginePlus
+  /** Plus had removed this computer when it last signed out (`plus.link` `already_unlinked`): said until a sign-in. */
   private revoked = false
   private statusRevision = 0
   private signingOut = false
   /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
-  /** The ids (hex) of the hosted relays the helper's relay events named since it said hello: Mousse's relays. */
-  private readonly hosted = new Set<string>()
   /** The Plus address the helper uses (`plus.status`'s `url`): a sign-in page must be on it. */
   private origin?: string
   /** Plus refused the last code handed back for the sign-in under way; cleared by a new start or code. */
@@ -194,22 +211,13 @@ export class EnginePlus {
   /** Phones on the Plus account (account trust); read again when Plus links or unlinks. */
   readonly account: EngineAccount
 
-  /** `hostedRelay` hears of a hosted relay id not named before. */
-  constructor(
-    private readonly changed: () => void,
-    private readonly hostedRelay: () => void = () => undefined
-  ) {
+  constructor(private readonly changed: () => void) {
     this.account = new EngineAccount(changed)
   }
 
   /** Whether this computer is signed in to Mousse ID, as the helper last said. */
   linked(): boolean {
-    return this.plus?.linked === true
-  }
-
-    /** The hosted relays' ids (hex) the helper named since it said hello. */
-  hostedRelays(): ReadonlySet<string> {
-    return this.hosted
+    return plusLinked(this.plus)
   }
 
   /** A helper said hello: nothing the last one said stands; read its state, and follow its events. */
@@ -220,7 +228,6 @@ export class EnginePlus {
     this.revoked = false
     this.statusRevision++
     this.relay = undefined
-    this.hosted.clear()
     this.origin = undefined
     this.codeRejected = false
     this.removals = new Map()
@@ -278,29 +285,21 @@ export class EnginePlus {
   private status(reply: Json): void {
     ++this.statusRevision
     const link = obj(reply.link)
-    const reported = reply.link_state
-    const linkState: NetEngineLinkState =
-      reported === 'revoked' || reported === 'Revoked' ? 'Revoked'
-      : reported === 'linked' || reported === 'Linked' ? 'Linked'
-      : reported === 'linking' || reported === 'Linking' ? 'Linking'
-      : reported === 'signed_out' || reported === 'SignedOut' ? 'SignedOut'
-      : reply.linked === true ? 'Linked'
-      : link ? 'Linking'
-      : this.revoked ? 'Revoked' : 'SignedOut'
-    this.revoked = linkState === 'Revoked'
-    const linked = linkState === 'Linked'
+    const state = readPlusState(reply)
+    if (state.state !== 'unlinked') this.revoked = false
+    const linked = plusLinked(state)
     const account = linked ? obj(reply.account) : undefined
     const usage = linked ? obj(reply.usage) : undefined
     const relay = this.relay
-    const wasLinked = this.plus?.linked
+    const wasLinked = this.plus && plusLinked(this.plus)
     this.origin = originOf(str(reply.url)) ?? this.origin
+    const linkResult = this.revoked ? 'revoked' : str(reply.link_result)
     this.plus = {
+      ...state,
       configured: reply.configured !== false,
-      linked,
-      linkState,
       // A sign-in page off the Plus address is not shown.
-      ...(linkState === 'Linking' && link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
-      ...(str(reply.link_result) ? { linkResult: str(reply.link_result) } : {}),
+      ...(state.state === 'linking' && link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
+      ...(linkResult ? { linkResult } : {}),
       ...(linked && str(reply.linked_account) ? { linkedAccount: str(reply.linked_account) } : {}),
       ...(this.codeRejected && link ? { codeRejected: true } : {}),
       ...(str(account?.plan) ? { plan: str(account?.plan) } : {}),
@@ -309,10 +308,9 @@ export class EnginePlus {
       ...(pool(usage?.bulk) ? { bulk: pool(usage?.bulk) } : {}),
       ...(pool(usage?.interactive) ? { interactive: pool(usage?.interactive) } : {}),
       ...(num(usage?.period_ends_at) ? { usageResetsAt: num(usage?.period_ends_at) } : {}),
-      ...(num(reply.unreachable_since) ? { unreachableSince: num(reply.unreachable_since) } : {}),
       ...(linked && relay ? { relay } : {})
     }
-    if (wasLinked !== undefined && wasLinked !== this.plus.linked) this.account.plusLinkChanged()
+    if (wasLinked !== undefined && wasLinked !== linked) this.account.plusLinkChanged()
     this.changed()
   }
 
@@ -335,7 +333,7 @@ export class EnginePlus {
         this.statusRevision++
         if (event.state === 'unlinked') {
           this.revoked = !this.signingOut && event.already_unlinked === true
-          this.status({ configured: this.plus?.configured })
+          this.status({ configured: this.plus?.configured, state: 'unlinked' })
         }
         // Plus refused a code handed back (the sign-in goes on); otherwise the sign-in ended or the computer
         // signed out. Either way, read the whole state again.
@@ -345,19 +343,17 @@ export class EnginePlus {
         // is signed out, with nothing to show as an error.
         void this.refreshStatus()
         return
-      case 'plus.reach': {
+      case 'plus.state': {
         if (!this.plus) return
-        const since = num(event.since)
-        this.plus = { ...this.plus }
-        if (event.reachable === false && since) this.plus.unreachableSince = since
-        else delete this.plus.unreachableSince
+        const state = readPlusState(event)
+        // Signed in or out since the last read: read the whole state (account, plan, usage) again.
+        if (plusLinked(state) !== plusLinked(this.plus)) return void this.refreshStatus()
+        const next: NetEnginePlus & { since?: number } = { ...this.plus, ...state }
+        if (next.state !== 'offline') delete next.since
+        this.plus = next
         return this.changed()
       }
-      case 'plus.relay.block':
-        this.hostedId(event.relay)
-        return
       case 'plus.relay': {
-        this.hostedId(event.relay)
         const interactive = relayClass(event.interactive)
         const bulk = relayClass(event.bulk)
         return this.setRelay({ ...(interactive ? { interactive } : {}), ...(bulk ? { bulk } : {}) })
@@ -398,19 +394,10 @@ export class EnginePlus {
     }
   }
 
-  /** A hosted relay's id from a relay event: Mousse's relay, whatever address a device's relay info names it by. */
-  private hostedId(value: unknown): void {
-    if (typeof value !== 'string' || !/^[0-9a-f]{64}$/i.test(value)) return
-    const id = value.toLowerCase()
-    if (this.hosted.has(id)) return
-    this.hosted.add(id)
-    this.hostedRelay()
-  }
-
   /** The Plus relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
   private setRelay(relay: NonNullable<NetEnginePlus['relay']>): void {
     this.relay = relay
-    if (this.plus?.linked) this.plus = { ...this.plus, relay }
+    if (plusLinked(this.plus)) this.plus = { ...this.plus!, relay }
     this.changed()
   }
 

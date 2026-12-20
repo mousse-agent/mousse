@@ -15,7 +15,7 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { ProfileSwitcher } = await import('../../src/renderer/components/profiles/ProfileSwitcher')
 
 const profiles = [{ id: 'prf_alpha', displayName: 'Work', status: 'active', isDefault: true, revision: 1 }]
-const LINKED: NetEnginePlus = { configured: true, linked: true, plan: 'active', planId: 'plus', linkedAccount: 'ada@example.com' }
+const LINKED: NetEnginePlus = { configured: true, state: 'connected', plan: 'active', planId: 'plus', linkedAccount: 'ada@example.com' }
 
 let host: HTMLDivElement
 let root: Root
@@ -103,7 +103,7 @@ describe('the profile footer with Mousse ID', () => {
   })
 
   it('offers Sign in with Mousse ID when signed out, which opens the Plus page and Devices', async () => {
-    plus = { configured: true, linked: false }
+    plus = { configured: true, state: 'unlinked' }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Sign in')
     await openMenu()
@@ -115,13 +115,13 @@ describe('the profile footer with Mousse ID', () => {
   })
 
   it('says Signing in… while a sign-in waits, and Mousse ID with a sign in again hint when Plus named no email', async () => {
-    plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h' } }
+    plus = { configured: true, state: 'linking', link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h' } }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
     await openMenu()
     expect(document.querySelector('.profile-account-hint')).toBeNull()
     await act(async () => trigger().click())
-    plus = { configured: true, linked: true }
+    plus = { configured: true, state: 'connected' }
     act(() => root.unmount())
     root = createRoot(host)
     await render()
@@ -135,7 +135,7 @@ describe('the profile footer with Mousse ID', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       const expiresAt = Math.floor(Date.now() / 1000) + 60
-      plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt, browserUrl: 'https://dash.mousse.work/link/r/h' } }
+      plus = { configured: true, state: 'linking', link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt, browserUrl: 'https://dash.mousse.work/link/r/h' } }
       await act(async () => root.render(createElement(ProfileSwitcher, { onSwitched: () => undefined })))
       for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
       expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
@@ -163,7 +163,7 @@ describe('the profile footer with networking off (release E2E, first run)', () =
       }
       if (method === 'netEngine.status')
         return on
-          ? { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plus: { configured: true, linked: false } }
+          ? { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plus: { configured: true, state: 'unlinked' } }
           : { enabled: false, on: false, helper: { state: 'off' }, devices: [], approvals: [] }
       if (method === 'netEngine.plus.signIn') return { browserUrl: 'https://dash.mousse.work/link/r/h#v=x' }
       return {}

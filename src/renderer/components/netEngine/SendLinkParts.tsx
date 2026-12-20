@@ -13,7 +13,6 @@ import type {
   NetEngineStatus
 } from '../../../shared/netEngine/local'
 import { ROUTE_WORDS, unreachableDetail } from './engineRows'
-import { relayName } from '../../../shared/netEngine/routes'
 import { AlsoLet } from './pairingParts'
 import { Switch } from '../settings/SettingsRow'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
@@ -360,15 +359,14 @@ export function JoinRoutes({
       {!!preview.destinations?.length && (
         <p
           className="settings-muted engine-destinations"
-          // A Mousse relay's address is never shown, not even here.
           title={`Connect lets this computer dial these addresses: ${preview.destinations
-            .map((item) => (item.kind === 'mousse' ? 'Mousse relay' : item.label))
+            .map((item) => item.label)
             .join(', ')}.`}
         >
           {preview.destinations
             .map((item) =>
-              // A relay is named by whose it is; its address is in the tooltip.
-              item.cls === 'relay' ? `Through ${relayName(item.kind)}` : `${item.label} (${ROUTE_WORDS[item.cls]})`
+              // A relay hint's address is in the tooltip.
+              item.cls === 'relay' ? 'Through a relay' : `${item.label} (${ROUTE_WORDS[item.cls]})`
             )
             .join(', ')}
         </p>
