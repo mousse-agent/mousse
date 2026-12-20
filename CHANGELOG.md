@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Search in the sidebar, Command Palette, and agent tools now covers personal bot chats, matches multi-word queries across messages and titles, and shows matching archived threads while searching.
 - Creating a Mousse Plus Group now retries once after a dropped connection if Plus never received it, and records why setup stalled.
 - You can now join a Group by pasting an invite link or code from the Join button in the Groups sidebar or from the Create a new Group dialog.
 - Bots in a Group now show their own picture in lists, replies and mentions.

@@ -210,7 +210,8 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     // A thread's agent: any of the owner's bots takes a message (thread_send's handler checks
     // the bot again before anything is sent); the bot that started the thread is told to use message_parent.
     if (tool === 'thread_send' && call.bots === 'own') return { args: { ...rest, bot: target.botId }, resolved }
-    if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send the bot a message with thread_send.`) }
+    if (tool === 'thread_read' && call.bots === 'own') return { args: { ...rest, threadId: `bot:${target.botId}` }, resolved }
+    if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send the bot a message with thread_send or read its chat with thread_read.`) }
     // A bot's turn that may not message bots (`botReachOf`): told so, never pointed at a tool it doesn't hold.
     if (tool === 'thread_send') return { refused: refused('unavailable', "You can't message your owner's other bots from here. Say in your report what you would have told them.") }
     return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots.`) }

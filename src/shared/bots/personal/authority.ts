@@ -61,6 +61,32 @@ export interface BotThreads {
    * answer to a question of one of their threads that the bot showed them. Absent: no bot relays.
    */
   ownerReplies?: OwnerReplyBindings
+  /** Searches active personal bots and their owner-visible chat messages (`thread_search`). */
+  searchBotChats?(query: string, limit: number, options?: { titlesOnly?: boolean }): BotChatSearchEntry[]
+  /** Reads an active personal bot's owner-visible chat by `bot:<id>`, `bot:<name>`, or `mousse://bot/<id>` (`thread_read`). */
+  readBotChat?(ref: string): BotChatTranscript | undefined
+}
+
+/** One hit from searching personal bots and their owner-visible chats. */
+export interface BotChatSearchEntry {
+  botId: string
+  botName: string
+  homeThreadId?: string
+  matchType: 'bot' | 'message'
+  messageId?: string
+  author?: 'owner' | 'bot'
+  at?: string
+  snippet?: string
+  updatedAt: string
+}
+
+/** An active personal bot's owner-visible chat, oldest first. */
+export interface BotChatTranscript {
+  botId: string
+  name: string
+  description: string
+  homeThreadId?: string
+  messages: Array<{ id: string; author: 'owner' | 'bot'; at: string; text: string }>
 }
 
 /** An owner's answer, bound in their bot's chat to one question of one of their threads, checked for a turn. */
