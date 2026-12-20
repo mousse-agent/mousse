@@ -271,6 +271,23 @@ export async function folderConnected(folder: string): Promise<boolean> {
   return connected
 }
 
+/**
+ * {@link folderConnected} without writing or registering anything: the folder answers, is there, and holds the marker
+ * with an id it was chosen with, or has no marker but repository folders of Mousse's that carry one. A short folder is
+ * never made, so an unplugged drive's empty mount point reads as not connected. For checks that must only read.
+ */
+export async function folderConnectedReadOnly(folder: string): Promise<boolean> {
+  const ids = idsOf(folder)
+  try {
+    await waitForFolderAccess([folder], { whenNotAnswering: 'fail' })
+    if (!(await stat(folder)).isDirectory()) return false
+    const id = await markerIdOf(folder)
+    if (id !== undefined) return ids.has(id)
+    if (await lstat(join(folder, WORKTREE_FOLDER_MARKER)).catch(() => undefined)) return false
+    return [...await repositoryMarkerIds(folder)].some((candidate) => ids.has(candidate))
+  } catch { return false }
+}
+
 /** {@link folderConnected} for every known folder, so what is Mousse's in them is registered. */
 export async function refreshWorktreeFolders(): Promise<void> {
   await Promise.all(knownWorktreeFolders().map((folder) => folderConnected(folder)))

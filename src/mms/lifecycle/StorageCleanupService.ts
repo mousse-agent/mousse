@@ -8,7 +8,7 @@ import { access, lstat, readdir, stat } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
-import { REPORT_ENTRY_LIMIT, storagePolicyHasRule, STORAGE_PLAN_TTL_MS, type StorageCleanupItem, type StorageCleanupPlanItem, type StorageCleanupPlanToken, type StorageCleanupReport, type StoragePolicy } from '../../shared/storage'
+import { REPORT_ENTRY_LIMIT, storagePolicyHasRule, storagePolicyRemoves, storagePolicyTrims, STORAGE_PLAN_TTL_MS, type StorageCleanupItem, type StorageCleanupPlanItem, type StorageCleanupPlanToken, type StorageCleanupReport, type StoragePolicy } from '../../shared/storage'
 import type { Thread } from '../../shared/types'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../data/AtomicFs'
@@ -20,9 +20,10 @@ import { readOnlyGitAsync, runReadOnlyGitAsync } from '../git/readOnlyGit'
 import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
 import { acquireRepositoryLease } from '../git/RepositoryLease'
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
-import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, STORAGE_CLEANUP_LEASE_SOURCE, tryAcquireExecutionLease } from '../queue/ThreadExecutionLease'
+import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, STORAGE_CLEANUP_LEASE_SOURCE, tryAcquireExecutionLease, type ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import { MOUSSE_CONTROL_FILE_PATHS } from '../worktree/controlFiles'
 import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, isRebuildableFolderEntry, measureIgnoredAsync, parseIgnoredListing, sizeText } from '../worktree/ignoredContent'
+import { checkTrimFolders, deleteAside, deleteTrimLeftovers, measureTrimFolders, moveTrimFoldersAside, readMountPoints, TrimJournal, trimJournalPath, writeTrimNote, type TrimFolder } from '../worktree/dependencyTrim'
 import { measureTree, type Measurement } from './diskMeasure'
 import { claimOverlapsPath, getExternalResourceClaims, repositoryTargetAsync, unverifiedOwnerOver } from './LifecycleClaims'
 import { canonicalPathAsync, gitCommonDirAsync, pathsOverlap } from './canonicalPath'
@@ -179,6 +180,11 @@ type DeletedVerdict =
   | { keep: string; remember: boolean; fingerprint?: string }
   | { remove: true; head: string; workspace: ThreadWorkspaceMetadata; measurement: Measurement }
 
+/** The records whose `workspace.json` names one worktree folder; almost always one. `days` is each one's trim rule. */
+interface TrimGroup { path: string; members: Array<{ record: TaskLifecycleRecord; workspace: ThreadWorkspaceMetadata; days: number | null }> }
+/** What evaluation decided about trimming one worktree. `skip`: nothing to say (used recently, nothing to trim). */
+type TrimVerdict = { skip: true } | { keep: string } | { trim: TrimFolder[]; ageDays: number; days: number }
+
 /** What the content checks found in a checkout that has nothing to keep it for the location and content reasons. */
 type CheckoutFacts = { head: string; beyondBase: number; integrated: boolean; uncommitted: number }
 
@@ -186,6 +192,7 @@ type CheckoutFacts = { head: string; beyondBase: number; integrated: boolean; un
 export type PlannedCleanup = StorageCleanupPlanItem
 
 const worktreeKey = (taskId: string): string => `worktree:${taskId}`
+const trimKey = (taskId: string): string => `worktree-trim:${taskId}`
 export const DELETED_CHAT_CLEANUP_KEY_PREFIX = 'deleted-chat-'
 const deletedChatWorktreeKey = (taskId: string): string => `${DELETED_CHAT_CLEANUP_KEY_PREFIX}worktree:${taskId}`
 const deletedChatSnapshotKey = (taskId: string): string => `${DELETED_CHAT_CLEANUP_KEY_PREFIX}snapshots:${taskId}`
@@ -197,6 +204,11 @@ const approximate = (measurement: Pick<Measurement, 'estimated' | 'partial'>) =>
   ...(measurement.partial && !measurement.estimated ? { bytesLowerBound: true as const } : {})
 })
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`
+/** A trim row's reason: how long the worktree was unused, and which folders went or would go. */
+function trimReason(ageDays: number, folders: readonly string[]): string {
+  const named = folders.slice(0, 3).join(', ')
+  return `Unused for ${plural(Math.floor(ageDays), 'day')}: ${named}${folders.length > 3 ? ` and ${folders.length - 3} more` : ''}`
+}
 const samePath = (a: string, b: string): boolean => process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b)
 function within(root: string, path: string): boolean {
   const rel = relative(process.platform === 'win32' ? resolve(root).toLowerCase() : resolve(root), process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path))
@@ -512,6 +524,8 @@ export class StorageCleanupService {
         ? { ...base, key: worktreeKey(entry.record.taskId), rule: entry.verdict.rule, action: 'remove', reason: entry.verdict.reason, bytes: entry.verdict.measurement.bytes, ...approximate(entry.verdict.measurement) }
         : { ...base, rule: 'worktree-inactive', action: 'keep', reason: entry.verdict.keep, bytes: 0 })
     }
+    try { planned.push(...await this.planTrim(snapshot.policy, now)) }
+    catch (error) { planned.push({ rule: 'worktree-trim', label: 'Dependency folders', action: 'keep', reason: (error as Error).message, bytes: 0 }) }
     if (!clock.suspended) planned.push(...await this.planCaptures(snapshot, now))
     planned.push(...await this.planTrash(now))
     try { planned.push(...await this.planDispatchWorktrees()) }
@@ -685,11 +699,15 @@ export class StorageCleanupService {
     // One snapshot for the whole run: the rules, and the digest that is compared under the leases, come from the same read.
     let snapshot: PolicySnapshot | undefined
     let hasRule = true
+    // A rule that removes something, as opposed to trimming: only these need the worktree, dispatch, trash and capture passes.
+    let removes = true
     try {
       snapshot = this.deps.policy.snapshot()
       let automaticPurge = false
       try { automaticPurge = this.deps.purge.policy().automaticPurge } catch { /* An unreadable trash policy keeps trash cleanup off. */ }
-      hasRule = storagePolicyHasRule(snapshot.policy, { schemaVersion: 1, graceDays: 30, automaticPurge })
+      const trash = { schemaVersion: 1 as const, graceDays: 30, automaticPurge }
+      hasRule = storagePolicyHasRule(snapshot.policy, trash)
+      removes = storagePolicyRemoves(snapshot.policy, trash)
     } catch (error) {
       items.push({ rule: 'worktree-inactive', label: 'Storage settings', bytes: 0, outcome: 'failed', reason: `Storage policy could not be read: ${(error as Error).message}` })
     }
@@ -706,7 +724,7 @@ export class StorageCleanupService {
     if (clock.suspended) suspended = clock.reason
     else if ((clock.forwardJumpMs ?? 0) > FORWARD_JUMP_NOTE_MS) clockNote = `Clock moved forward by ${Math.round(clock.forwardJumpMs! / 3_600_000)} h since the last run`
 
-    if (snapshot && (hasRule || trigger === 'manual')) {
+    if (snapshot && (removes || trigger === 'manual')) {
       try { items.push(...await this.worktreePhase(snapshot, !clock.suspended, startedMs, trigger, allowed)) }
       catch (error) { items.push({ rule: 'worktree-inactive', label: 'Worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
       if (allowed) items.push(...await this.cleanupDeletedChatSnapshots(allowed))
@@ -727,7 +745,13 @@ export class StorageCleanupService {
       try { items.push(...await this.stoppedCleanupItems(startedMs)) }
       catch (error) { items.push({ rule: 'worktree-orphan', label: 'Agent worktree cleanups', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
-    if (snapshot && (hasRule || trigger === 'manual')) {
+    // After the worktree rules, so a worktree they just retired is not trimmed first. Trimming loses nothing a build does
+    // not make again, so it is not paused when the clock moved backwards.
+    if (snapshot && storagePolicyTrims(snapshot.policy) && !this.stopping) {
+      try { items.push(...await this.trimPhase(snapshot, startedMs, allowed)) }
+      catch (error) { items.push({ rule: 'worktree-trim', label: 'Dependency folders', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
+    }
+    if (snapshot && (removes || trigger === 'manual')) {
       try { items.push(...await this.trashPhase(startedMs, trigger, allowed)) }
       catch (error) { items.push({ rule: 'trash', label: 'Trash', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
       // A time-based rule, so it waits while the clock is suspended (the report already says why).
@@ -1240,6 +1264,170 @@ export class StorageCleanupService {
     const refs = await expireTrashedSnapshotRefs(now)
     if (refs.length) items.push({ rule: 'trash', label: 'Files kept by deleted threads’ restores', bytes: 0, outcome: 'removed', reason: `${refs.length} deleted from the trash after an hour` })
     return items
+  }
+
+  // ---- Trim ----
+
+  /**
+   * The worktrees a trim rule looks at: the worktree of every active thread record, subagents included, grouped by
+   * folder. A project-folder thread works in the person's own folder, which is never trimmed. Records are read in a
+   * fixed order, and `allowed` (a confirmed plan) keeps only the worktrees it named.
+   */
+  private async trimGroups(policy: StoragePolicy, allowed?: ReadonlySet<string>): Promise<TrimGroup[]> {
+    const groups = new Map<string, TrimGroup>()
+    let read = 0
+    for (const record of [...this.deps.store.list()].sort((a, b) => a.taskId.localeCompare(b.taskId))) {
+      if (record.state !== 'active') continue
+      if (++read % 200 === 0) await yieldToLoop()
+      let workspace: ThreadWorkspaceMetadata | undefined
+      try { workspace = readWorkspaceFile(record.location) } catch { continue }
+      if (!workspace || workspace.kind === 'project-folder') continue
+      const key = process.platform === 'win32' ? resolve(workspace.worktreePath).toLowerCase() : resolve(workspace.worktreePath)
+      const group = groups.get(key) ?? { path: workspace.worktreePath, members: [] }
+      group.members.push({ record, workspace, days: record.parentTaskId ? policy.worktrees.subagentDays : policy.worktrees.trimDays })
+      groups.set(key, group)
+    }
+    return [...groups.values()].filter((group) => !allowed || allowed.has(trimKey(group.members[0]!.record.taskId)))
+  }
+
+  /**
+   * Whether a worktree is trimmed now, in a fixed order, cheap checks first. Every record that names it must have its
+   * rule on and be unused for its number of days (`activityAt`), with nothing running and no other work in the folder.
+   * A worktree on a drive that is not connected, gone, not ready, or outside Mousse's worktree folders is skipped
+   * without a row; so is one used recently or with nothing to trim. Reads only.
+   */
+  private async evaluateTrim(group: TrimGroup, mounts: readonly string[] | undefined, now: number): Promise<TrimVerdict> {
+    const path = group.path
+    if (group.members.some((member) => member.days === null)) return { skip: true }
+    if (await disconnectedWorktreeFolder(path)) return { skip: true }
+    if (!await present(join(path, '.git'))) return { skip: true }
+    for (const { record, workspace } of group.members) {
+      if (workspace.lifecycle !== 'ready' || workspace.rebuilding) return { skip: true }
+      if (await this.placementProblem(workspace, record.taskId)) return { skip: true }
+    }
+    const head = await readOnlyGitAsync(path, ['rev-parse', 'HEAD'])
+    let ageDays = Infinity
+    for (const member of group.members) {
+      const age = Math.max(0, (now - await this.activityAt(member.record, member.workspace, head)) / DAY_MS)
+      if (age < member.days!) return { skip: true }
+      ageDays = Math.min(ageDays, age)
+    }
+    const check = await checkTrimFolders(path, mounts)
+    if (!check.folders.length) return check.skipped.length ? { keep: check.skipped[0]!.reason } : { skip: true }
+    const busy = this.trimBusy(group)
+    if (busy) return { keep: busy }
+    if (group.members.some(({ record }) => isExecutionLeaseHeld(record.location))) return { keep: 'Thread is in use' }
+    return { trim: check.folders, ageDays, days: Math.max(...group.members.map((member) => member.days!)) }
+  }
+
+  /** Why a worktree is in use now: a record's thread (or its subagents) is busy, or other work is in the folder. */
+  private trimBusy(group: TrimGroup): string | undefined {
+    for (const { record } of group.members) {
+      const busy = this.busyReason(record.taskId)
+      if (busy) return busy
+      const shared = this.deps.otherWork?.(group.path, record.taskId)
+      if (shared) return shared
+    }
+    return undefined
+  }
+
+  private trimBase(group: TrimGroup): { rule: 'worktree-trim'; threadId: string; projectId?: string; label: string } {
+    const taskId = group.members[0]!.record.taskId
+    return { rule: 'worktree-trim', threadId: taskId, ...this.labelFor(taskId) }
+  }
+
+  private async planTrim(policy: StoragePolicy, now: number): Promise<PlannedCleanup[]> {
+    if (!storagePolicyTrims(policy)) return []
+    const mounts = await readMountPoints()
+    const planned: PlannedCleanup[] = []
+    for (const group of await this.trimGroups(policy)) {
+      if (this.stopping) break
+      const base = this.trimBase(group)
+      let verdict: TrimVerdict
+      try { verdict = await this.evaluateTrim(group, mounts, now) } catch (error) { verdict = { keep: (error as Error).message } }
+      if ('keep' in verdict) planned.push({ ...base, action: 'keep', reason: verdict.keep, bytes: 0 })
+      else if ('trim' in verdict) {
+        const measured = await measureTrimFolders(group.path, verdict.trim, MEASURE_BUDGET_MS, this.measure)
+        planned.push({ ...base, key: trimKey(base.threadId), action: 'remove', reason: trimReason(verdict.ageDays, verdict.trim.map(({ folder }) => folder)), bytes: measured.bytes, ...approximate(measured) })
+      }
+      await yieldToLoop()
+    }
+    return planned
+  }
+
+  /**
+   * Trims every worktree the trim rules make due: what a stopped run left renamed aside goes first, then each due worktree
+   * in turn (`trim`). A confirmed plan (`allowed`) trims only the worktrees it named.
+   */
+  private async trimPhase(snapshot: PolicySnapshot, now: number, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
+    const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
+    await deleteTrimLeftovers(journal)
+    const mounts = await readMountPoints()
+    const items: StorageCleanupItem[] = []
+    for (const group of await this.trimGroups(snapshot.policy, allowed)) {
+      if (this.stopping) break
+      let verdict: TrimVerdict
+      try { verdict = await this.evaluateTrim(group, mounts, now) } catch (error) { verdict = { keep: (error as Error).message } }
+      if ('keep' in verdict) items.push({ ...this.trimBase(group), bytes: 0, outcome: 'kept', reason: verdict.keep })
+      else if ('trim' in verdict) items.push(await this.trim(group, verdict, mounts, journal, snapshot.digest))
+      await yieldToLoop()
+    }
+    return items
+  }
+
+  /**
+   * Takes the lease of every record that names the worktree, repeats the checks that can change, renames the folders
+   * aside and lets the leases go: a turn waits only for the renames. The folders are then measured and deleted, and the
+   * next turn in the worktree is told which went (`takeTrimNote`). A folder whose rename fails stays for the next run.
+   */
+  private async trim(group: TrimGroup, verdict: Extract<TrimVerdict, { trim: unknown }>, mounts: readonly string[] | undefined, journal: TrimJournal, policyDigest: string): Promise<StorageCleanupItem> {
+    const base = this.trimBase(group)
+    const kept = (reason: string): StorageCleanupItem => ({ ...base, bytes: 0, outcome: 'kept', reason })
+    const leases: ThreadLeaseHandle[] = []
+    let moved: Awaited<ReturnType<typeof moveTrimFoldersAside>>
+    try {
+      for (const { record } of group.members) {
+        const lease = tryAcquireExecutionLease(record.location, { source: STORAGE_CLEANUP_LEASE_SOURCE })
+        if (!lease) return kept('Thread is in use')
+        leases.push(lease)
+      }
+      for (const { record, workspace, days } of group.members) {
+        const bound = readWorkspaceFile(record.location)
+        if (!bound || !samePath(bound.worktreePath, workspace.worktreePath) || bound.lifecycle !== 'ready' || bound.rebuilding) return kept('Workspace changed since check')
+        // A manual run evaluates every worktree before it trims the first, so the thread may have been used since.
+        const head = await readOnlyGitAsync(group.path, ['rev-parse', 'HEAD'])
+        if ((this.now() - await this.activityAt(record, bound, head)) / DAY_MS < days!) return kept('Thread was used since check')
+      }
+      const busy = this.trimBusy(group)
+      if (busy) return kept(busy)
+      // Right before each rename: a policy saved during the run (the rule turned off, say) stops the renames still to come.
+      const stillDue = (): string | undefined => this.deps.policy.digest() !== policyDigest ? 'Settings changed since check' : this.trimBusy(group)
+      moved = await moveTrimFoldersAside(group.path, verdict.trim, journal, mounts, stillDue)
+    } catch (error) {
+      return kept((error as Error).message)
+    } finally {
+      for (const lease of leases) releaseExecutionLeaseHandle(lease)
+    }
+    // Out of the worktree now, whether or not the delete below finishes: the next turn is told about every one.
+    const gone = [...moved.links, ...moved.moved.map(({ folder }) => folder)]
+    if (!gone.length) return kept(moved.skipped[0]?.reason ?? 'Nothing was trimmed')
+    for (const { record } of group.members) {
+      try { writeTrimNote(this.deps.store.root, record.taskId, { trimmedAt: new Date(this.now()).toISOString(), days: verdict.days, folders: gone }) }
+      catch { /* The folders are gone; only the note to the next turn is missing. */ }
+    }
+    let bytes = 0, files = 0
+    const measuredAll = { estimated: false, partial: false }
+    const failed: string[] = []
+    const deadline = this.now() + MEASURE_BUDGET_MS
+    for (const { folder, aside } of moved.moved) {
+      const measured = await this.measure(aside, { mode: 'reclaim', budgetMs: Math.max(1, deadline - this.now()) })
+      try { await deleteAside(aside, journal) }
+      catch (error) { failed.push(`${folder}: ${(error as Error).message}`); continue }
+      bytes += measured.bytes; files += measured.files
+      measuredAll.estimated ||= measured.estimated; measuredAll.partial ||= measured.partial
+    }
+    if (failed.length) return { ...base, bytes: 0, outcome: 'failed', reason: `Moved out of the worktree but not deleted yet; the next run deletes it (${failed[0]})` }
+    return { ...base, bytes, files, ...approximate(measuredAll), outcome: 'removed', reason: trimReason(verdict.ageDays, gone) }
   }
 
   // ---- Browser captures ----
