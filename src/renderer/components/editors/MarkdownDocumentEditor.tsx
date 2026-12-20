@@ -22,6 +22,7 @@ export interface MarkdownDocumentEditorProps {
   onSave?: () => void
   readOnly?: boolean
   path?: string
+  readAloudKey?: string
   viewMode?: MarkdownEditorViewMode
   defaultViewMode?: MarkdownEditorViewMode
   onViewModeChange?: (mode: MarkdownEditorViewMode) => void
@@ -67,6 +68,7 @@ export function MarkdownDocumentEditor({
   onSave,
   readOnly = false,
   path = 'document.md',
+  readAloudKey,
   viewMode,
   defaultViewMode = 'source',
   onViewModeChange,
@@ -353,7 +355,7 @@ export function MarkdownDocumentEditor({
             ...(previewMargin !== undefined ? { '--markdown-reading-margin': previewMargin } : {})
           } as CSSProperties}
         >
-          <MarkdownPreview value={value} />
+          <MarkdownPreview value={value} readAloudKey={readAloudKey} />
         </div>
       </div>
     </div>

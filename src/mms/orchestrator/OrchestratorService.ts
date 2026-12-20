@@ -3314,7 +3314,8 @@ export class OrchestratorService extends EventEmitter {
         return taken
       },
       accepted: (token) => {
-        bot.accepted(token)
+        const reply = assembler.replyBeforeSteer()
+        bot.accepted(token, reply?.content.trim() ? { messageId: reply.id, text: stripActionBlocks(reply.content) } : undefined)
         if (spokenBotSteers.delete(token)) this.appToolTurns.advanceSpokenTurn(runId)
       },
       handedBack: (token) => {

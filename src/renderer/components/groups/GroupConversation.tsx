@@ -189,7 +189,7 @@ function GroupMessageRow({
                 <strong>{sender}</strong>
               </span>
             )}
-            <div className="group-message-text" dir="auto">
+            <div className="group-message-text" dir="auto" data-read-aloud-key={`group:${groupId}:${channelId}:${message.messageId}`}>
               {message.text}
             </div>
             {!!mentions?.length && <MentionChips mentions={mentions} group={group} botLooks={botLooks} />}

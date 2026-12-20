@@ -283,7 +283,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
    the chat (useGrowIn), it clips what is below that height; the posted message's foot fades in as it is uncovered. */
 .bot-turn-body { display: grid; }
 .bot-turn-body > * { grid-area: 1 / 1; min-width: 0; }
-.bot-turn-body > .bot-markdown { margin: 0; }
+.bot-turn-body > .bot-markdown, .bot-turn-body > .bot-turn-reply > .bot-markdown { margin: 0; }
 .bot-bubble.is-easing, .bot-message.is-growing-in { box-sizing: border-box; overflow-y: clip; }
 .bot-message.is-growing-in > * { flex-shrink: 0; }
 .bot-message.was-live .bot-bubble-foot { animation: bot-turn-in calc(240ms * var(--ui-motion-scale, 1)) ease-out both; }

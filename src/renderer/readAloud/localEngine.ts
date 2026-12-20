@@ -373,7 +373,7 @@ export function speakWithLocalModel(
     speed: options.speed,
     onReady: async (samples, sampleRate, chunk, isLast, usedSpeed) => {
       if (options.pause.paused) await options.pause.whenPlaying(options.signal)
-      player.enqueue(samples, sampleRate, isLast ? 0 : chunk.pauseAfter / Math.max(1, usedSpeed), () => queue.notifyDrain())
+      player.enqueue(samples, sampleRate, isLast ? 0 : chunk.pauseAfter / Math.max(1, usedSpeed), () => queue.notifyDrain(), chunk.spans)
     },
     isDrained: () => player.activeCount === 0,
     onDispose: () => player.dispose()
@@ -431,7 +431,7 @@ export function speakWithLocalStream(modelId: LocalTtsModelId, pieces: AsyncIter
     },
     onReady: async (samples, sampleRate, chunk, isLast, usedSpeed) => {
       if (options.pause.paused) await options.pause.whenPlaying(options.signal)
-      player.enqueue(samples, sampleRate, isLast ? 0 : chunk.pauseAfter / Math.max(1, usedSpeed), () => queue.notifyDrain())
+      player.enqueue(samples, sampleRate, isLast ? 0 : chunk.pauseAfter / Math.max(1, usedSpeed), () => queue.notifyDrain(), chunk.spans)
     },
     isDrained: () => player.activeCount === 0,
     onDispose: () => player.dispose()
