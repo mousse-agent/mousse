@@ -50,6 +50,13 @@ async function watched(child: Child, groups: GroupService, events: GroupWatchEve
 }
 
 describe('Groups hello from the pinned client', () => {
+  it('forwards the message metadata flag only when advertised', async () => {
+    const { caps, groups } = await started([...pinned, 'groups.messages.meta', 'groups.messages.unknown'])
+    expect(caps).toContain('groups.messages.meta')
+    expect(caps).not.toContain('groups.messages.unknown')
+    await groups.close()
+  })
+
   it('accepts capability names this app does not know and keeps only the known ones', async () => {
     const { caps, groups } = await started()
     // `groups.create` is forwarded for creating on your own server (D4); hosted operations stay with MMS.

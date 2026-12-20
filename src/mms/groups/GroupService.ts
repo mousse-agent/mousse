@@ -38,8 +38,8 @@ const errors = new Set([
   'pass_expired',
   'stale_generation'
 ])
-/** What MMS forwards to the client: the Group methods and `groups.watch`. */
-const forwarded: readonly GroupCapability[] = [...methods, GROUP_WATCH]
+/** Metadata is a flag for open/history, never a callable method. */
+const forwarded: readonly GroupCapability[] = [...methods, GROUP_WATCH, 'groups.messages.meta']
 
 function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
