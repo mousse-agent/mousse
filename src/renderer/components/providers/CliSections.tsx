@@ -195,12 +195,6 @@ export function SetupRow({
       >
         {below}
       </SettingsRow>
-      {snapshot.toolControlReason && (
-        <SettingsRow
-          title="Permissions"
-          description={<span className="prov-warning-text" title={snapshot.toolControlReason} data-testid="prov-tool-control">Full access only</span>}
-        />
-      )}
     </>
   )
 }

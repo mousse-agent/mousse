@@ -1,4 +1,4 @@
-import type { ProviderUsage, ProviderUsageWindow, UsageAccount, UsageResets, UsagePlanCredits } from '../../shared/providerAuth'
+import type { ProviderUsage, ProviderUsageWindow, UsageAccount, UsageResets, UsagePlanCredits, UsageStaleReason } from '../../shared/providerAuth'
 import { accountActive, nextResetGain, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts, weeklyExhausted } from '../../shared/usageLimits'
 export { accountActive, nextResetGain, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts, weeklyExhausted, type UsageLimitSummary, type UsageResetGain } from '../../shared/usageLimits'
 
@@ -56,6 +56,36 @@ export function resetClock(resetsAt: string, now: number): string {
   if (date.toDateString() === new Date(now).toDateString()) return time
   const far = date.getTime() - now >= 6 * 86_400_000
   return `${date.toLocaleDateString([], far ? { weekday: 'short', day: 'numeric', month: 'short' } : { weekday: 'short' })} ${time}`
+}
+
+/** True when `resetsAt` is a valid timestamp at or before `now`. */
+export function resetPassed(resetsAt: string | undefined, now: number): boolean {
+  if (!resetsAt) return false
+  const at = Date.parse(resetsAt)
+  return !Number.isNaN(at) && at <= now
+}
+
+/** Text for a window with no usable percentage: notes when its reset time already passed. */
+export function formatWindowUnknown(resetsAt: string | undefined, now: number): string {
+  return resetPassed(resetsAt, now) ? 'Unknown · reset passed' : 'Unknown'
+}
+
+/** Compact reset countdown for single-line limit rows ("1h 12m", "3d 4h", or "at 16:40" within a minute). */
+export function formatResetShort(resetsAt: string | undefined, now: number): string | undefined {
+  const minutes = minutesUntil(resetsAt, now)
+  if (minutes === undefined) return undefined
+  if (minutes < 1) return `at ${resetClock(resetsAt!, now)}`
+  return formatCountdown(minutes)
+}
+
+/** One plain short line for why a shown reading could not be refreshed. */
+export function staleReasonLabel(reason: UsageStaleReason | undefined): string | undefined {
+  switch (reason) {
+    case 'other_account': return 'Codex CLI is signed in to another account'
+    case 'cli_missing': return 'Codex CLI not found'
+    case 'read_failed': return "Couldn't refresh"
+    default: return undefined
+  }
 }
 
 /**

@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { BOT_MCP_MAX_RESULT_CHARS, BotMcp, callForBot, failureText, looksLikeMousse } from '../../src/mms/bots/mcp/BotMcp'
-import { ClaudeLockedGate, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { ClaudeBotGate, type ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { FileMcpOAuthProvider } from '../../src/mms/integrations/mcp/McpOAuthProvider'
 import type { McpCallRequest } from '../../src/mms/run/mcp/appTools/registry'
 import type { AppToolTurn } from '../../src/mms/run/mcp/appTools/types'
@@ -375,8 +375,8 @@ describe('the bots\' listing of the profile\'s servers', () => {
 
 describe('Claude Code\'s grant gate on a bot turn with MCP tools', () => {
   function gate(authority: BotAuthority) {
-    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }
-    return new ClaudeLockedGate(turn, true)
+    const turn: ClaudeBotTurn = { authority, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }
+    return new ClaudeBotGate(turn, true)
   }
   it('an offered relay tool is checked as an MCP call; any other relay name is no call of the bot\'s', () => {
     const allowed = bot(['srv-github::list_issues'], [listIssues])

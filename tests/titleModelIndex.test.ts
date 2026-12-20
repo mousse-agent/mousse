@@ -56,12 +56,11 @@ function rank(snapshots: InstanceSnapshot[], options: { models?: Record<string, 
 const ids = (candidates: Array<{ instanceId: string; model: string }>) => candidates.map((candidate) => `${candidate.instanceId}/${candidate.model}`)
 
 describe('ranking', () => {
-  it('leaves out entries that are not ready, locked bot entries, and every model admission does not admit', () => {
+  it('leaves out entries that are not ready and every model admission does not admit', () => {
     const ranked = rank([
       claudeSnapshot({ instanceId: 'claude:off', enabled: { effective: false } }),
       claudeSnapshot({ instanceId: 'claude:out', auth: { state: 'signed_out' } }),
       claudeSnapshot({ instanceId: 'claude:stopped', runs: { state: 'no' } }),
-      claudeSnapshot({ instanceId: 'claude:bots', config: { profile: 'locked' } as InstanceSnapshot['config'] }),
       claudeSnapshot({ instanceId: 'claude:agent' }),
       claudeSnapshot({ instanceId: 'claude:mixed' })
     ], {
@@ -69,7 +68,6 @@ describe('ranking', () => {
         'claude:off': [model('haiku')],
         'claude:out': [model('haiku')],
         'claude:stopped': [model('haiku')],
-        'claude:bots': [model('haiku')],
         'claude:agent': [model('haiku')],
         'claude:mixed': [model('haiku', { hidden: true }), model('custom-agent-model', { oneShot: false }), model('sonnet')]
       },

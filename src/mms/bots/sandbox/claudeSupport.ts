@@ -9,9 +9,6 @@ import { isWsl1, linuxStartFailure, missingPackages, onChildPath, probeBubblewra
 /** Claude Code, in the owner's words. */
 export const CLAUDE_SANDBOX_PROVIDER = 'Claude Code'
 
-/** What the card's details say when a locked entry's Claude Code has no sandbox evidence on this computer. */
-export const CLAUDE_NO_SANDBOX_EVIDENCE = 'no evidence for this Claude Code version'
-
 /**
  * What the card's details say on WSL with a Windows drive mounted (`windowsDriveMounted`). Claude Code's sandbox
  * (2.1.291, checked on WSL 2 Ubuntu 24.04) protects its settings folders on every Windows drive it sees, creating the
@@ -40,8 +37,7 @@ export function windowsDriveMounted(read: () => string = () => readFileSync('/pr
  * the extra folders Mousse searches for programs, so a launch puts the ones Mousse ships first there: `claudeHelperFolders`):
  * a harmless command in bubblewrap, or under `sandbox-exec`. With the
  * public web it also starts Mousse's proxy (`sharedBotConnectProxy`), which the sandbox's `network.httpProxyPort`
- * names. `lockedEvidence`: a locked entry holds commands in the sandbox only with evidence for the Claude Code version
- * it runs here.
+ * names.
  */
 export function claudeSandboxSupport(input: {
   platform: NodeJS.Platform
@@ -49,7 +45,6 @@ export function claudeSandboxSupport(input: {
   env: NodeJS.ProcessEnv
   /** The Claude Code program the entry is set to, when set. */
   cliPath?: string
-  lockedEvidence?: () => Promise<boolean>
   run?: typeof runProbe
   wsl1?: () => boolean
   isFile?: (path: string) => boolean
@@ -81,7 +76,6 @@ export function claudeSandboxSupport(input: {
     key: `${platform}\u0000${env.PATH ?? env.Path ?? ''}\u0000${input.cliPath ?? ''}`,
     unsupported: () => (platform === 'linux' || platform === 'darwin' ? undefined : { reason: 'unsupported_os', provider: CLAUDE_SANDBOX_PROVIDER, os: botSandboxOsName(platform), repair: 'none' }),
     probe: async (network) => {
-      if (input.lockedEvidence && !(await input.lockedEvidence())) return { reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_NO_SANDBOX_EVIDENCE }
       if (platform === 'linux') {
         if ((input.wsl1 ?? isWsl1)()) return { reason: 'wsl1', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none' }
         // The shipped bubblewrap and socat first, then the system's (`linuxHelpers.ts`): the turn puts the shipped ones'

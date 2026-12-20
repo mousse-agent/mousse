@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
-import { CLAUDE_CUT_REFUSAL, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { CLAUDE_CUT_REFUSAL, type ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
@@ -109,9 +109,8 @@ function botTurn(scripts: Script[]) {
     time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal },
     spend: null
   })
-  const locked: ClaudeLockedTurn = {
+  const locked: ClaudeBotTurn = {
     authority,
-    ownerEntry: true,
     cwd: root,
     commands: { kind: 'unavailable', refusal: 'No commands here.' },
     temps: [],

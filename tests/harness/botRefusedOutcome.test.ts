@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
-import { ClaudeLockedGate, CLAUDE_NATIVE_TOOLS } from '../../src/mms/harness/claude/locked'
+import { ClaudeBotGate, CLAUDE_NATIVE_TOOLS } from '../../src/mms/harness/claude/botTurn'
 import { CLAUDE_MOUSSE_TOOL_PREFIX } from '../../src/mms/run/mcp/attachment'
 import type { BotAuthority, BotCheck, NormalisedCall } from '../../src/shared/bots/personal/authority'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage } from '../../src/shared/bots/personal/walls'
@@ -104,7 +104,7 @@ describe('locked Claude Code’s gate', () => {
     const { root, scratch } = folders()
     const { authority, asked, signal } = runAuthority({ tools: ['read'], root, scratch, asks: (call) => call.kind === 'builtin' && call.tool === 'write' })
     const rows: string[] = []
-    const gate = new ClaudeLockedGate({
+    const gate = new ClaudeBotGate({
       authority,
       ledger: { start: (call) => (rows.push(call.name), `row-${rows.length}`), commit: () => {}, failed: () => {} },
       cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: ''
@@ -121,7 +121,7 @@ describe('locked Claude Code’s gate', () => {
 
   it('a refused Mousse tool is denied the same way', () => {
     const { authority } = runAuthority({ tools: [], appTools: ['web_search'], asks: (call) => call.kind === 'app' && call.tool === 'web_fetch' })
-    const gate = new ClaudeLockedGate({ authority, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }, true)
+    const gate = new ClaudeBotGate({ authority, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }, true)
     expect(gate.preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}web_fetch`, { url: 'https://example.com' })).toEqual({ ok: false, reason: ASKED })
     expect(gate.preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}web_search`, { query: 'x' })).toEqual({ ok: true })
   })
