@@ -58,7 +58,7 @@ import {
 } from '../../shared/providerInstances'
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import { LoginSession as LoginSessionImpl } from '../providers/LoginSession'
-import { fail } from '../run/db/RunStoreError'
+import { AppError } from '../../shared/errors'
 import { hidesModel, modelsWithPrefs, ModelNamesService, ModelPrefsService, visibleProviderOption, type ModelNamesStore, type ModelPrefsStore } from './catalog'
 import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
 import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, windowsCliFolders, type InstanceEnv } from './env'
@@ -937,6 +937,14 @@ function harnessFail(code: HarnessErrorCode, message: string, instanceId?: strin
   throw harnessAppError({ code, message, ...(instanceId ? { instanceId } : {}) })
 }
 
+/**
+ * A selection refused before anything is stored, with words the caller is shown: a window, and a phone or another
+ * computer over a routed call, get it as a refusal (`refusalOf`), never as a failure that may have changed something.
+ */
+function badRequest(message: string, instanceId: string): never {
+  throw new AppError({ code: 'bad_request', message, details: { instanceId }, errorInfo: { category: 'invalid', retryable: false } })
+}
+
 /** The provider-instance error codes the run engine reports, as harness codes for `resolve()`. */
 function asHarnessError(error: unknown, instanceId: string): unknown {
   const code = (error as { code?: unknown } | undefined)?.code
@@ -1182,7 +1190,7 @@ export class Harness implements HarnessGateway {
     const target = this.movedTarget(named)
     const resolved = this.instanceMap.resolve(target ?? named, { allowDisabled: options.allowDisabled })
     const driver = this.drivers.get(resolved.entry.driver)
-    if (!driver) fail('bad_request', `No provider adapter for driver ${resolved.entry.driver} (instance ${resolved.instanceId}).`)
+    if (!driver) badRequest(`No provider adapter for driver ${resolved.entry.driver} (instance ${resolved.instanceId}).`, resolved.instanceId)
     const config = driver.decodeConfig(resolved.entry.config, resolved.instanceId)
     const version = this.probes.get(resolved.instanceId)?.lastGood?.binary?.version
     // Chat titles are a single request: a driver with no route for one runs turns only. Whether this model may run one
@@ -1194,7 +1202,7 @@ export class Harness implements HarnessGateway {
         harnessFail('model_hidden', `${this.modelName(resolved.instanceId, selection.model)} is hidden. Show it in Settings → Providers or choose another model.`, resolved.instanceId)
       if (parseThinkingSuffixFromModelId(selection.model).effort &&
           !this.catalog.models(resolved.instanceId, options.scope ?? { kind: 'device' }).some((entry) => entry.id === selection.model))
-        fail('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
+        badRequest('Use the listed model ID and pass its reasoning effort separately.', resolved.instanceId)
     }
     const caps = driver.caps(config, version, this.currentFacts(resolved.instanceId), resolved.instanceId)
     // An instance that approves tools itself runs only turns a person drives; reading or stopping
