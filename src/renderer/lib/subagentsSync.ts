@@ -21,6 +21,8 @@ interface Watched {
   stale: boolean
   failures: number
   timer?: ReturnType<typeof setTimeout>
+  /** When the pending timer fires: a later note never moves it back, so notes that keep coming cannot hold a read off. */
+  dueAt?: number
 }
 
 /**
@@ -36,10 +38,15 @@ export function createSubagentsSync(deps: SubagentsSyncDeps): { watch: (threadId
   const watched = new Map<string, Watched>()
   let unsubscribe: (() => void) | null = null
 
+  /** Reads the thread after `ms`, or sooner when a read is already due sooner: a wait is only ever brought forward. */
   const wait = (threadId: string, state: Watched, ms: number): void => {
+    const dueAt = Date.now() + ms
+    if (state.timer !== undefined && state.dueAt !== undefined && state.dueAt <= dueAt) return
     clearTimeout(state.timer)
+    state.dueAt = dueAt
     state.timer = setTimeout(() => {
       state.timer = undefined
+      state.dueAt = undefined
       if (watched.get(threadId) === state) read(threadId, state)
     }, ms)
   }
