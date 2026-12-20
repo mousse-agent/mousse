@@ -3,14 +3,15 @@ import { describe, it } from 'node:test'
 import {
   buildChecksums,
   checksumsFileName,
+  deleteReleaseIfOwned,
   findChecksumProblems,
+  isReleaseNotFound,
   missingAssets,
   parseAssetDigest,
   parseChecksums,
-  prependTestsFailedBanner,
   reconcileChecksums,
+  ReleaseGoneError,
   splitReleaseFiles,
-  TESTS_FAILED_BANNER,
   uploadWithFeedOrdering
 } from './nightly-release-assets.mjs'
 
@@ -186,9 +187,154 @@ describe('uploadWithFeedOrdering', () => {
     assert.deepEqual(feedEvents, ['upload:nightly-linux.yml', 'reconcile:nightly-linux.yml'])
   })
 
-  it('prepends the failed-tests banner once without duplicating it', () => {
-    const once = prependTestsFailedBanner('Nightly build of abc123.')
-    assert.equal(once, `${TESTS_FAILED_BANNER}\n\nNightly build of abc123.`)
-    assert.equal(prependTestsFailedBanner(once), once)
+  it('skips cleanly when the release is deleted before or during upload', async () => {
+    const before = await uploadWithFeedOrdering({
+      fileNames: ['Mousse-0.3.2.AppImage'],
+      mode: 'payload-only',
+      hashFile: async () => hexA,
+      listAssets: async () => {
+        throw new ReleaseGoneError('v0.3.2-nightly.20261221.1')
+      },
+      uploadFiles: async () => {
+        throw new Error('must not upload')
+      },
+      reconcile: async () => {
+        throw new Error('must not reconcile')
+      }
+    })
+    assert.deepEqual(before, { payload: [], feeds: [], skipped: true })
+
+    const during = await uploadWithFeedOrdering({
+      fileNames: ['Mousse-0.3.2.AppImage'],
+      mode: 'payload-only',
+      hashFile: async () => hexA,
+      listAssets: async () => [],
+      uploadFiles: async () => {
+        throw new ReleaseGoneError('v0.3.2-nightly.20261221.1')
+      },
+      reconcile: async () => {
+        throw new Error('must not reconcile')
+      }
+    })
+    assert.deepEqual(during, { payload: [], feeds: [], skipped: true })
+
+    const duringReconcile = await uploadWithFeedOrdering({
+      fileNames: ['Mousse-0.3.2.AppImage'],
+      mode: 'payload-only',
+      hashFile: async () => hexA,
+      listAssets: async () => [],
+      uploadFiles: async () => undefined,
+      reconcile: async () => ({ skipped: true, reason: 'release_deleted', updated: false, attempts: 1, text: '' })
+    })
+    assert.deepEqual(duringReconcile, { payload: [], feeds: [], skipped: true })
+  })
+
+  it('reconcileChecksums skips cleanly when the release disappears mid-reconcile', async () => {
+    const result = await reconcileChecksums({
+      sumsName,
+      listAssets: async () => {
+        throw new ReleaseGoneError('v0.3.2-nightly.20261221.1')
+      },
+      readRemoteSums: async () => null,
+      uploadSums: async () => {
+        throw new Error('must not upload')
+      },
+      wait: async () => undefined,
+      jitterMs: () => 0
+    })
+    assert.equal(result.skipped, true)
+    assert.equal(result.reason, 'release_deleted')
+  })
+})
+
+describe('deleteReleaseIfOwned', () => {
+  const version = '0.3.2-nightly.20261221.42'
+  const tag = `v${version}`
+  const sha = 'a'.repeat(40)
+  const ownedRelease = { tagName: tag, isPrerelease: true, targetCommitish: sha }
+
+  it('detects GitHub release-not-found errors', () => {
+    assert.equal(isReleaseNotFound(new Error('release not found')), true)
+    assert.equal(isReleaseNotFound(new Error('HTTP 404: Not Found')), true)
+    assert.equal(isReleaseNotFound(new Error('HTTP 502: Bad Gateway')), false)
+  })
+
+  it('deletes only the nightly prerelease matching this run and treats already-deleted as ok', async () => {
+    let deleted = 0
+    const res = await deleteReleaseIfOwned({
+      tag,
+      version,
+      runNumber: '42',
+      sha,
+      getRelease: async () => ownedRelease,
+      deleteRelease: async () => {
+        deleted++
+      }
+    })
+    assert.deepEqual(res, { deleted: true })
+    assert.equal(deleted, 1)
+
+    const absent = await deleteReleaseIfOwned({
+      tag,
+      version,
+      runNumber: '42',
+      sha,
+      getRelease: async () => null,
+      deleteRelease: async () => {
+        throw new Error('must not delete')
+      }
+    })
+    assert.deepEqual(absent, { deleted: false, reason: 'not_found' })
+  })
+
+  it('refuses to delete a stable release, wrong run, non-prerelease, or wrong target SHA', async () => {
+    await assert.rejects(
+      () =>
+        deleteReleaseIfOwned({
+          tag: 'v0.3.2',
+          version: '0.3.2',
+          runNumber: '42',
+          sha,
+          getRelease: async () => ({ tagName: 'v0.3.2', isPrerelease: false, targetCommitish: sha }),
+          deleteRelease: async () => undefined
+        }),
+      /non-nightly/
+    )
+    await assert.rejects(
+      () =>
+        deleteReleaseIfOwned({
+          tag,
+          version,
+          runNumber: '99',
+          sha,
+          getRelease: async () => ownedRelease,
+          deleteRelease: async () => undefined
+        }),
+      /run number/
+    )
+    await assert.rejects(
+      () =>
+        deleteReleaseIfOwned({
+          tag,
+          version,
+          runNumber: '42',
+          sha,
+          getRelease: async () => ({ ...ownedRelease, isPrerelease: false }),
+          deleteRelease: async () => undefined
+        }),
+      /not a prerelease/
+    )
+    await assert.rejects(
+      () =>
+        deleteReleaseIfOwned({
+          tag,
+          version,
+          runNumber: '42',
+          sha,
+          getRelease: async () => ({ ...ownedRelease, targetCommitish: 'b'.repeat(40) }),
+          deleteRelease: async () => undefined
+        }),
+      /does not match/
+    )
   })
 })
