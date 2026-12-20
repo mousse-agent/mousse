@@ -2,7 +2,9 @@
 /**
  * A bot's question in its chat (#1123), in the chat the owner uses: the question's bubble with its answers as quick
  * replies under it and "Other…", a tap that answers it and leaves a quiet line, "Other…" that replies to it from the
- * composer, and buttons that stay available after a failed answer.
+ * composer, and buttons that stay available after a failed answer. A card of a thread's questions
+ * (docs/plans/owner-answer-relay.md) sends nothing until each question has an answer, then all of them together, each
+ * to its own question.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -84,6 +86,41 @@ describe('a question in the bot chat', () => {
     finish!()
     await settle()
     expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
+  })
+
+  it('a card of a thread\'s questions sends nothing until each has an answer, then every answer at once, in its question\'s place', async () => {
+    const words = '  Keep them\n for a month  '
+    const shown = '1. Which picture style?\n\n2. Keep the old pictures?'
+    await open([message(2, {
+      id: 'cb', text: `${shown}\n\n1. Initials · Shapes\n2. Yes · No`, plainFrom: shown.length,
+      question: { questionId: 'q_card', choices: [], other: false, status: 'open', thread: { threadId: 't1', title: 'Default pictures', card: [{ choices: ['Initials', 'Shapes'] }, { choices: ['Yes', 'No'] }] } }
+    })])
+    const card = host.querySelector<HTMLElement>('.bot-card-replies')!
+    const send = () => button('Send', card)!
+    expect(send().disabled).toBe(true)
+    await click(button('Shapes', card))
+    expect(send().disabled).toBe(true)
+    // Question 2 in the owner's own words: blank words are no answer.
+    const second = card.querySelector<HTMLElement>('[aria-label="Question 2"]')!
+    await click(button('Other…', second))
+    const field = second.querySelector<HTMLTextAreaElement>('textarea')!
+    const type = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    await type('   ')
+    expect(send().disabled).toBe(true)
+    await type(words)
+    expect(send().disabled).toBe(false)
+    await click(send())
+    await settle()
+    expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
+    expect(fake.client.answerQuestion).toHaveBeenCalledWith('flats', 'q_card', [{ choice: 'Shapes' }, { text: words }], expect.any(String))
+    // Answered: the card is gone, and the owner's message lists the answers under the bubble's questions.
+    expect(host.querySelector('.bot-card-replies')).toBeNull()
+    expect(transcript().textContent).toContain('Keep them')
   })
 
   it('keeps a question answerable when a request fails', async () => {
