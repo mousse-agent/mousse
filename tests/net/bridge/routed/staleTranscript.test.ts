@@ -136,6 +136,28 @@ describe('a thread of another computer whose stream looks attached but is no lon
   })
 })
 
+describe('the subagent list of a thread of another computer', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is read again by windows when the stream comes back, since the notes sent while it was away are lost', async () => {
+    vi.useFakeTimers({ now: T0 })
+    const f = fake()
+    await f.focus()
+    f.deliver([message('m1', T0)], 1)
+    const notes = () => f.events.filter((event) => event.type === 'subagents.updated')
+    expect(notes()).toHaveLength(1)
+    // The stream is lost and attached again; its new snapshot comes with no subagent note of its own.
+    f.attaches[0].error('internal')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(f.hub.attach.mock.calls.length).toBe(2)
+    f.deliver([message('m1', T0)], 9)
+    expect(notes()).toHaveLength(2)
+    expect(notes().at(-1)).toMatchObject({ threadId: `${NODE}:t1`, data: { parentThreadId: `${NODE}:t1` } })
+  })
+})
+
 describe('the agents and tasks of a thread of another computer', () => {
   it('are never older in a snapshot than ones the stream brought while the owner answered', async () => {
     const f = fake()
