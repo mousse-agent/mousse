@@ -546,11 +546,19 @@ export function profileGroups(profile: string) {
       if (change.reason === 'send') chat.invalidate()
       else {
         const wasReady = ready
-        connection(false)
-        ready = wasReady
-        // Only the client restarted: with live updates, read the Groups again now that the service is up, and watch again.
+        // Only the client restarted: with live updates, read the Groups again once and watch again.
         // Without live updates this stays as before: the view waits for Refresh Groups.
-        if (wasReady && watchable && notify) notify()
+        if (wasReady && watchable) {
+          generation++
+          first = undefined
+          probing = false
+          if (watching) unwatch()
+          chat.interrupt()
+          notify()
+        } else {
+          connection(false)
+          ready = wasReady
+        }
       }
     })
   ]
