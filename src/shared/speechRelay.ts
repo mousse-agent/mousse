@@ -1,8 +1,8 @@
 import type { LocalModelState } from './localModels'
 import { PROVIDER_STT_MAX_BYTES } from './dictation'
 
-/** Supported read aloud playback speeds, shared by desktop settings and remote configuration. */
-export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const
+/** Supported read aloud playback speeds (25% steps up to 300%), shared by desktop settings and remote configuration. */
+export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] as const
 
 /**
  * Remote speech: a paired phone or another of the user's computers manages speech models and

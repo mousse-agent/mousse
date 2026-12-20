@@ -31,7 +31,7 @@ describe('voice_settings_read and voice_settings_set', () => {
     home = undefined
   })
 
-  const setup = async (options: { spoken?: boolean; readOnlyTurn?: boolean; speed?: number; botId?: string; botRole?: 'activation' | 'context' | 'subagent' } = {}) => {
+  const setup = async (options: { spoken?: boolean; readOnlyTurn?: boolean; permissionMode?: 'ask' | 'accept_edits'; speed?: number; botId?: string; botRole?: 'activation' | 'context' | 'subagent' } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-voice-tools-'))
     const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     if (options.speed !== undefined) settings.set({ speech: { speed: options.speed as 1 } })
@@ -43,7 +43,7 @@ describe('voice_settings_read and voice_settings_set', () => {
     const run = await fx.runningRun('parent')
     const fake = fakeAppToolHost({
       voice: () => voice,
-      permissionModeFor: () => 'accept_edits',
+      permissionModeFor: () => options.permissionMode ?? 'accept_edits',
       ...(options.botId ? { botIdOf: (threadId) => (threadId === 'parent' ? options.botId : undefined) } : {})
     })
     const activity = options.botId ? new BotActivityLog({ emit: () => {} }) : undefined
@@ -110,6 +110,37 @@ describe('voice_settings_read and voice_settings_set', () => {
     expect(outcome.isError).toBe(true)
     expect(await w.parsed('voice_settings_read')).not.toHaveProperty('interruptByVoice')
     expect(w.broadcasts).toEqual([])
+  })
+
+  it('steps speed in 25% increments up to 3x and reports limits at 3x and 0.75x', async () => {
+    const w = await setup({ spoken: true, speed: 1.75 })
+    expect(await w.parsed('voice_settings_set', { pace: 'faster' })).toMatchObject({ speed: 2, before: { speed: 1.75 } })
+    expect(await w.parsed('voice_settings_set', { pace: 'faster' })).toMatchObject({ speed: 2.25 })
+    expect(await w.parsed('voice_settings_set', { pace: 'faster' })).toMatchObject({ speed: 2.5 })
+    expect(await w.parsed('voice_settings_set', { pace: 'faster' })).toMatchObject({ speed: 2.75 })
+    expect(await w.parsed('voice_settings_set', { pace: 'faster' })).toMatchObject({ speed: 3 })
+    expect(await w.parsed('voice_settings_set', { pace: 'faster' })).toMatchObject({
+      speed: 3,
+      note: 'Already at the fastest speed (3x).'
+    })
+    expect(await w.parsed('voice_settings_set', { pace: 'slower' })).toMatchObject({ speed: 2.75 })
+    expect(await w.parsed('voice_settings_set', { speed: 0.75 })).toMatchObject({ speed: 0.75 })
+    expect(await w.parsed('voice_settings_set', { pace: 'slower' })).toMatchObject({
+      speed: 0.75,
+      note: 'Already at the slowest speed (0.75x).'
+    })
+    expect((await w.call('voice_settings_set', { speed: 3.25 })).isError).toBe(true)
+  })
+
+  it('runs voice_settings_set without approval in Ask mode and in read-only modes on spoken turns', async () => {
+    const ask = await setup({ spoken: true, permissionMode: 'ask' })
+    expect(await ask.parsed('voice_settings_set', { pace: 'faster' })).toMatchObject({ speed: 1.25 })
+    expect(ask.broadcasts.at(-1)?.speech).toEqual({ speed: 1.25 })
+
+    const ro = await setup({ spoken: true, readOnlyTurn: true, permissionMode: 'ask' })
+    expect(ro.usable()).toContain('voice_settings_set')
+    expect(await ro.parsed('voice_settings_set', { speed: 2.5 })).toMatchObject({ speed: 2.5 })
+    expect(ro.settings.get().speech).toEqual({ speed: 2.5 })
   })
 
   describe('voice_chat_end', () => {

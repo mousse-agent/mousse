@@ -1,5 +1,4 @@
 import type { VoiceConversation } from '../../../../shared/microphone'
-import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { DEFAULT_PILL_SETTINGS } from '../../../../shared/pill'
 import { isSpeechSpeed, normalizeSpeechSettings, type MousseSettings, type MousseSettingsUpdate, type SpeechSpeed } from '../../../../shared/settings'
 import { SPEECH_SPEEDS } from '../../../../shared/speechRelay'
@@ -77,11 +76,10 @@ function mayEndVoiceChat(turn: AppToolTurn): Availability {
   return turn.settingsEnabled(VOICE_CHAT_END_TOOL) ? true : disabledInSettings(VOICE_CHAT_END_TOOL)
 }
 
-/** As `theme_set`: refused in read-only turns and for a bot's subagents and consults. */
+/** Works in read-only modes too, since changing voice chat settings does not touch project files; never a bot subagent or consult. */
 function mayChangeVoiceSettings(turn: AppToolTurn): Availability {
   const spoken = spokenOnly(turn, VOICE_SETTINGS_SET_TOOL)
   if (spoken !== true) return spoken
-  if (turn.modeFacts.readOnly) return 'Changing voice settings changes Mousse\'s settings, which a read-only turn cannot do. Ask the person to change it.'
   if (turn.bot && turn.bot.role !== 'activation') return 'Only the bot itself can change voice settings, not a subagent or a consult.'
   return true
 }
@@ -139,22 +137,19 @@ export function voiceTools(host: AppToolHost, bots?: () => BotAppToolDeps | unde
     {
       name: VOICE_SETTINGS_SET_TOOL,
       description:
-        `Change voice chat settings when the person asks ("speak faster", "slower", "turn off the filler"). pace steps the speaking speed one notch (faster, slower) or resets it (normal); or speed sets it exactly (${speeds}). processingCues turns the short spoken fillers on or off; endOfTurnMs (${END_OF_TURN_MS_RANGE.min}-${END_OF_TURN_MS_RANGE.max}) is the pause that ends their turn. Applies at once in every window. Voice chat only.`,
+        `Change voice chat settings when the person asks ("speak faster", "speed up", "slower", "turn off the filler"). pace steps the speaking speed by 25% (faster, slower) or resets it (normal); or speed sets it exactly in 25% steps up to 300% (${speeds}). processingCues turns the short spoken fillers on or off; endOfTurnMs (${END_OF_TURN_MS_RANGE.min}-${END_OF_TURN_MS_RANGE.max}) is the pause that ends their turn. Applies at once in every window. Voice chat only.`,
       inputSchema: {
         type: 'object',
         properties: {
-          speed: { type: 'number', enum: [...SPEECH_SPEEDS], description: 'Exact read aloud speed; 1 is normal. Not with pace.' },
-          pace: { type: 'string', enum: ['faster', 'slower', 'normal'], description: 'One notch faster or slower, or back to normal (1). Not with speed.' },
+          speed: { type: 'number', enum: [...SPEECH_SPEEDS], description: 'Exact read aloud speed (25% steps up to 3x); 1 is normal. Not with pace.' },
+          pace: { type: 'string', enum: ['faster', 'slower', 'normal'], description: 'One 25% step faster or slower (0.75x to 3x), or back to normal (1). Not with speed.' },
           processingCues: { type: 'boolean', description: 'Short spoken fillers while a reply is slow to start.' },
           endOfTurnMs: { type: 'integer', minimum: END_OF_TURN_MS_RANGE.min, maximum: END_OF_TURN_MS_RANGE.max, description: 'Silence, in ms, that ends the person\'s turn.' }
         }
       },
-      access: 'changesSettings',
-      permissionKey: PERMISSION_KEYS.mousseVoice,
-      class: 'mutation',
-      approvalPrompt: () => 'Allow this agent to change voice chat settings?',
-      runsWithoutAsking: () => 'edit',
-      botGrantAnswers: true,
+      // Voice chat is hands-free: never block on an on-screen approval dialog in Ask mode.
+      access: 'actsAsCaller',
+      class: 'read',
       listed: () => Boolean(host.voice?.()),
       available: mayChangeVoiceSettings,
       describe: (args) => (args.pace || args.speed !== undefined ? 'Change speaking speed' : 'Change voice settings'),

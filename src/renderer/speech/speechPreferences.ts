@@ -201,9 +201,10 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
       const preferences = load(profileId)
       set({ profileId, preferences })
       syncLocalEngine(preferences)
-      // The speed saved in the profile's settings wins over this window's copy.
+      const revision = speedRevision
+      // The speed saved in the profile's settings wins over this window's copy, unless a newer change already arrived.
       void window.mousse?.settings?.get?.()?.then((settings) => {
-        if (get().profileId !== profileId) return
+        if (get().profileId !== profileId || speedRevision !== revision) return
         if (isSpeechSpeed(settings?.speech?.speed)) return takeSettingsSpeed(settings)
         // A speed chosen before it was saved in settings is seeded there once, so the voice settings tools step from it.
         const current = get().preferences.speed
@@ -212,6 +213,7 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
       }, () => {})
     },
     setSpeed: (speed) => {
+      speedRevision += 1
       update({ speed })
       // Saved in the profile's settings too: every window follows it, and the voice settings tools read it.
       if (isSpeechSpeed(speed)) void window.mousse?.settings?.set({ speech: { speed } })?.catch(() => {})
@@ -235,6 +237,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     const { profileId } = useSpeechPreferences.getState()
     if (!profileId || event.key !== profilePreferenceKey(profileId, PREFERENCE_NAME)) return
+    speedRevision += 1
     const preferences = load(profileId)
     useSpeechPreferences.setState({ preferences })
     syncLocalEngine(preferences)
@@ -242,6 +245,7 @@ if (typeof window !== 'undefined') {
 }
 
 let followingSettings = false
+let speedRevision = 0
 
 /**
  * Takes the read aloud speed from the profile's settings (`speech.speed`) into this window's preferences, so a change
@@ -250,6 +254,7 @@ let followingSettings = false
 export function takeSettingsSpeed(settings: { speech?: { speed?: unknown } } | null | undefined): void {
   const speed = settings?.speech?.speed
   if (!isSpeechSpeed(speed)) return
+  speedRevision += 1
   const state = useSpeechPreferences.getState()
   if (state.preferences.speed === speed) return
   const preferences = { ...state.preferences, speed }

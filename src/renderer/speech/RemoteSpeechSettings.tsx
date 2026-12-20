@@ -10,7 +10,7 @@ import {
   type ReadAloudSelection
 } from '../../shared/readAloud'
 import type { PhoneSpeechChoice, PhoneSpeechKind, PhoneSpeechOptions, PhoneSpeechSelection } from '../../shared/speechRelay'
-import { Segmented, SettingsGroup, SettingsRow } from '../components/settings/SettingsRow'
+import { SettingsGroup, SettingsRow } from '../components/settings/SettingsRow'
 import { DelayedLoader } from '../components/ui/DelayedLoader'
 import { Select } from '../components/ui/Select'
 import {
@@ -51,7 +51,7 @@ const DICTATION_COMPARISON = dictationComparison(RECOMMENDED_STT_MODEL_ID)
 const PREVIEW_TEXT =
   'This is how messages sound when they are read aloud. You can change the voice and the speed at any time.'
 
-const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: speed, label: `${speed}×` }))
+const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: String(speed), label: `${speed}×` }))
 
 export interface SpeechComputer {
   node: string
@@ -506,14 +506,14 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
         {readAloudSelection && (
           <SettingsRow
             title="Speed"
-            titleId={speedLabelId}
+            htmlFor={speedLabelId}
             description="A change applies from the next sentence."
             control={
-              <Segmented
-                value={remoteSpeed}
+              <Select
+                id={speedLabelId}
+                value={String(remoteSpeed)}
                 options={SPEED_OPTIONS}
-                onChange={chooseSpeed}
-                ariaLabelledBy={speedLabelId}
+                onChange={(next) => chooseSpeed(Number(next))}
               />
             }
           />
