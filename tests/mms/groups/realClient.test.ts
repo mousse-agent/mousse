@@ -85,7 +85,9 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           ...GROUP_BOT_METHODS,
           ...GROUP_SERVER_METHODS,
           ...GROUP_TRANSFER_METHODS,
-          'groups.watch'
+          'groups.watch',
+          'groups.messages.meta',
+          'groups.send.mentions'
         ]
           // The smoke server is at 127.0.0.1: invitations need an address others can reach.
           .filter((op) => op !== 'groups.invite')
@@ -94,7 +96,7 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       // The full version 2 list: what a window gets, plus hosted Groups, `groups.unwatch` and
       // `groups.watch.mentions`, which MMS uses itself or does not forward yet (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(47)
+      expect(listed).toHaveLength(50)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
