@@ -13763,16 +13763,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The owner's typed messages in a chat activation, one by one, oldest first (`ownerWords` joins them): the message it
-   * answers and any sent at a wall that continued it. Taps are left out; a run has none.
+   * answers and any sent at a wall that continued it. Taps are left out; a run has none. Of a card's answers sent
+   * together (`BotQuestionAnswer.card`), only the words the owner typed count, each as typed: a tapped label is the
+   * thread's words, as a single tap is the bot's.
    */
   ownerTyped(botId: string, activationId: string): string[] {
     const row = this.store.activation(activationId)
     if (!row || row.botId !== botId || row.lane !== 'chat') return []
-    const rows = this.store.all(`SELECT m.text FROM bot_messages m WHERE m.activation_id = ? AND m.author = 'owner'
+    const rows = this.store.all(`SELECT m.text, (SELECT json_extract(q.answer_json, '$.card') FROM bot_questions q WHERE q.answer_message = m.id
+        AND q.status = 'answered' AND json_extract(q.answer_json, '$.card') IS NOT NULL LIMIT 1) AS card
+      FROM bot_messages m WHERE m.activation_id = ? AND m.author = 'owner'
       AND NOT EXISTS (SELECT 1 FROM bot_questions q WHERE q.answer_message = m.id AND ((q.status = 'answered' AND (json_extract(q.answer_json, '$.choice') IS NOT NULL OR json_extract(q.answer_json, '$.tapped')))
         OR (q.status = 'defaulted' AND json_extract(q.answer_json, '$.late.tapped'))))
       ORDER BY m.seq`, activationId)
-    return rows.map((message) => (typeof message.text === 'string' ? message.text : ''))
+    return rows.flatMap((message) => (message.card === null || message.card === undefined
+      ? [typeof message.text === 'string' ? message.text : '']
+      : typedCardParts(message.card)))
   }
 
   /**
@@ -17327,6 +17333,22 @@ function actingChatStartOf(key: string): string | undefined {
   let rest = key
   while (rest.startsWith(RESUME_KEY_PREFIX)) rest = rest.slice(RESUME_KEY_PREFIX.length)
   return ACTING_CHAT_KEYS.find((start) => rest.startsWith(start))
+}
+
+/**
+ * The words the owner typed among a card's answers (`BotQuestionAnswer.card`, as kept in `answer_json`), each exactly as
+ * typed; its taps are left out. A card that can't be read gives none: nothing counts as the owner's words then.
+ */
+function typedCardParts(card: unknown): string[] {
+  let parts: unknown
+  try {
+    parts = typeof card === 'string' ? JSON.parse(card) : card
+  } catch {
+    return []
+  }
+  return Array.isArray(parts)
+    ? parts.flatMap((part: { choice?: unknown; text?: unknown } | null) => (part && part.choice === undefined && typeof part.text === 'string' ? [part.text] : []))
+    : []
 }
 
 /**

@@ -28,13 +28,16 @@ const THREAD_QUESTION = {
   requestId: 'req-1',
   questions: [{ questionId: 'db', prompt: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }] }]
 }
-/** A card of two questions: the second's options too long to be buttons, so it is answered in words. */
+/**
+ * A card of two questions: the first offers a model by name (a tap on it is the thread's words, never the owner's), the
+ * second's options are too long to be buttons, so it is answered in words.
+ */
 const THREAD_CARD = {
   threadId: 'job-1',
   title: 'Fix login',
   requestId: 'req-card',
   questions: [
-    { questionId: 'db', prompt: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }] },
+    { questionId: 'model', prompt: 'Which model should it use?', options: [{ id: 'opus', label: 'Opus 4.6' }, { id: 'cheap', label: 'Something cheaper' }] },
     { questionId: 'plan', prompt: 'How should it roll out?', options: [{ id: 'slow', label: 'Behind a flag for a week, then to everyone' }, { id: 'now', label: 'To everyone at once' }] }
   ]
 }
@@ -115,32 +118,35 @@ async function answerTurn(messageId: string) {
 describe('a card of a thread\'s questions in the bot chat', () => {
   it('is one bubble: the thread\'s questions numbered, each one\'s buttons or listed options, answered only all at once', async () => {
     const { questionId, bubble } = await shown('show-card', THREAD_CARD.requestId)
-    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('1. Which database?\n\n2. How should it roll out?')
-    expect(bubble.question?.thread).toMatchObject({ threadId: 'job-1', title: 'Fix login', card: [{ choices: ['Postgres', 'SQLite'] }, { choices: [], options: ['Behind a flag for a week, then to everyone', 'To everyone at once'] }] })
+    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('1. Which model should it use?\n\n2. How should it roll out?')
+    expect(bubble.question?.thread).toMatchObject({ threadId: 'job-1', title: 'Fix login', card: [{ choices: ['Opus 4.6', 'Something cheaper'] }, { choices: [], options: ['Behind a flag for a week, then to everyone', 'To everyone at once'] }] })
     expect(bubble.question?.choices).toEqual([])
     // A single tap, answers that leave one out or pick what the card doesn't offer: refused, and nothing is written.
-    await expect(answer({ questionId, choice: 'Postgres' })).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(answer({ questionId, answers: [{ choice: 'Postgres' }] })).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(answer({ questionId, answers: [{ choice: 'Postgres' }, { choice: 'To everyone at once' }] })).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(answer({ questionId, answers: [{ choice: 'Postgres' }, { text: '   ' }] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(answer({ questionId, choice: 'Opus 4.6' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(answer({ questionId, answers: [{ choice: 'Opus 4.6' }] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { choice: 'To everyone at once' }] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { text: '   ' }] })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(f.store.question(questionId)).toMatchObject({ status: 'open', answerMessage: null })
     // A reply in words to the card's bubble is a message of its own: it answers nothing, and the card still takes its answers.
-    await finish(f, (await chatTurn('Postgres, and slowly', 'loose', bubble.id)).payload, 'completed', { text: 'Use the card.' })
+    await finish(f, (await chatTurn('Opus, and slowly', 'loose', bubble.id)).payload, 'completed', { text: 'Use the card.' })
     expect(f.store.question(questionId)).toMatchObject({ status: 'moved_on' })
-    const { message } = await answer({ questionId, answers: [{ choice: 'Postgres' }, { text: CARD_WORDS }] }) as { message: { id: string; text: string } }
-    expect(message.text).toBe(`1. Postgres\n2. ${CARD_WORDS.trim()}`)
+    const { message } = await answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { text: CARD_WORDS }] }) as { message: { id: string; text: string } }
+    expect(message.text).toBe(`1. Opus 4.6\n2. ${CARD_WORDS.trim()}`)
     expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answerMessage: message.id })
     // Its turn binds both answers, in the card's order: the tap by its option, the words exactly as typed.
     const turn = await answerTurn(message.id)
     expect(f.bots.ownerReplies.resolve(botId, turn.activation.id, questionId)).toEqual({
       target: { threadId: 'job-1', requestId: 'req-card' },
-      answers: [{ questionId: 'db', answer: { kind: 'option', optionId: 'pg', label: 'Postgres' } }, { questionId: 'plan', answer: { kind: 'typed', text: CARD_WORDS } }],
+      answers: [{ questionId: 'model', answer: { kind: 'option', optionId: 'opus', label: 'Opus 4.6' } }, { questionId: 'plan', answer: { kind: 'typed', text: CARD_WORDS } }],
       messageId: message.id,
       botName: expect.any(String)
     })
     // The turn is told which thread's card it answers, and how to pass every answer on at once.
     expect(turn.prepared.prompt).toContain(`ownerReply "${questionId}"`)
-    expect(turn.prepared.prompt).toContain('1. Which database? 2. How should it roll out?')
+    expect(turn.prepared.prompt).toContain('1. Which model should it use? 2. How should it roll out?')
+    // Only what the owner typed is theirs: the tapped model name is the thread's words, so it never names a model, a name or
+    // a request as the owner's (`use_model`, `save_owner_name`, who asked for work), as a single tap never does.
+    expect(f.bots.ownerWords(botId, turn.activation.id)).toBe(CARD_WORDS)
   })
 
   it('Forget of the answers takes the words out of the binding: it relays nothing', async () => {
