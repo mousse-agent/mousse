@@ -3538,7 +3538,13 @@ export class NetEngineService implements EngineDirectoryPort {
           if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) check.ms = Math.round(ms)
           else check.failed = true
         } catch (error) {
-          if (helperCode(error) === 'busy') check.busy = true
+          const code = helperCode(error)
+          const reason = typeof (error as { details?: { reason?: unknown } })?.details?.reason === 'string'
+            ? (error as { details: { reason: string } }).details.reason
+            : undefined
+          if (code === 'busy') check.busy = true
+          else if (code === 'no_candidates' || /no candidate answered as this host \(\)/i.test(reason ?? ''))
+            check.notFound = true
           else check.failed = true
         }
         if (current()) this.changed()
