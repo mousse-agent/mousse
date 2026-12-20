@@ -18,7 +18,9 @@ function playAudio(
     const url = URL.createObjectURL(new Blob([result.audio as Uint8Array<ArrayBuffer>], { type: result.mimeType }))
     const audio = new Audio(url)
     audio.preservesPitch = true
-    audio.playbackRate = speed()
+    const rate = speed()
+    audio.defaultPlaybackRate = rate
+    audio.playbackRate = rate
     const source = output.context.createMediaElementSource(audio)
     source.connect(output.node)
     let unsubscribe = (): void => undefined

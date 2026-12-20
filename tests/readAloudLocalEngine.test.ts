@@ -318,3 +318,29 @@ describe('warming a model before voice mode reads', () => {
     expect(FakeAudioContext.sources).toHaveLength(1)
   })
 })
+
+describe('playback speed and pause scaling', () => {
+  it('scales inter-chunk pauses down when speaking above 1x', async () => {
+    const runAt = async (speed: number): Promise<number> => {
+      FakeAudioContext.sources = []
+      const controller = new AbortController()
+      const done = engine.speakWithLocalModel('kokoro-82m', LONG, {
+        signal: controller.signal,
+        onPlaying: vi.fn(),
+        voice: undefined,
+        speed: () => speed,
+        pause: new PauseGate(),
+        onLevels: () => undefined
+      })
+      await answerAll()
+      const [first, second] = FakeAudioContext.sources
+      const gap = second!.startedAt! - first!.startedAt!
+      for (const source of FakeAudioContext.sources) source.onended?.()
+      await done
+      return gap
+    }
+    const normalGap = await runAt(1)
+    const fastGap = await runAt(3)
+    expect(fastGap).toBeLessThan(normalGap)
+  })
+})

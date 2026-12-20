@@ -8,7 +8,7 @@ import {
   ttsModelsFromProviders,
   type ReadAloudSelection
 } from '../../shared/readAloud'
-import { Segmented, SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
+import { SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
 import { Select, type SelectOption } from '../components/ui/Select'
 import {
   dictationLocalApi,
@@ -59,7 +59,7 @@ function voiceOptions(selection: ReadAloudSelection): VoiceOption[] {
   })
 }
 
-const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: speed, label: `${speed}×` }))
+const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: String(speed), label: `${speed}×` }))
 
 /**
  * Other computers of the user whose speech settings can be managed or used as a TTS/STT service:
@@ -290,7 +290,7 @@ function ReadAloudSpeechSettings({
             ) : !remoteComputer ? (
               'This computer is no longer available. Switch back to this computer or pick another.'
             ) : (
-              `Uses ${remoteComputer.name}'s read aloud model, voice and speed.`
+              `Uses ${remoteComputer.name}'s read aloud model and voice, at this computer's speed.`
             )
           }
           control={
@@ -386,13 +386,20 @@ function ReadAloudSpeechSettings({
             }
           />
         )}
-        {selection && (
+        {(selection || remoteNode) && (
           <SettingsRow
             title="Speed"
             anchor="speech-speed"
-            titleId={speedLabelId}
+            htmlFor={speedLabelId}
             description="A change applies from the next sentence."
-            control={<Segmented value={preferences.speed} options={SPEED_OPTIONS} onChange={setSpeed} ariaLabelledBy={speedLabelId} />}
+            control={
+              <Select
+                id={speedLabelId}
+                value={String(preferences.speed)}
+                options={SPEED_OPTIONS}
+                onChange={(next) => setSpeed(Number(next))}
+              />
+            }
           />
         )}
     </SettingsGroup>

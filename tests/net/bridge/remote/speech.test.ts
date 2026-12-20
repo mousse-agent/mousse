@@ -128,6 +128,7 @@ describe('phone speech methods', () => {
     ok('speech.delete', { kind: 'dictation', modelId: 'moonshine-base' })
     bad('speech.delete', { kind: 'other', modelId: 'moonshine-base' })
     ok('speech.configure', { speed: 1.25 })
+    ok('speech.configure', { speed: 3 })
     ok('speech.configure', { reduceNoise: false })
     ok('speech.configure', {
       voice: { selection: { source: 'local', modelId: 'kokoro-82m' }, voice: 'bm_george' }
@@ -162,6 +163,10 @@ describe('phone speech methods', () => {
     bad('speech.transcribe', { upload: 'rec_12345678', parts: 1, mimeType: 'video/webm' })
     bad('speech.transcribe', { upload: 'rec_12345678', parts: 0, mimeType: 'audio/webm' })
     ok('speech.speak', { text: 'Hello there' })
+    ok('speech.speak', { text: 'Hello there', speed: 2.5 })
+    ok('speech.speak', { text: 'Hello there', speed: 3 })
+    bad('speech.speak', { text: 'Hello there', speed: 3.5 })
+    bad('speech.speak', { text: 'Hello there', speed: 'fast' })
     bad('speech.speak', { text: '   ' })
     bad('speech.speak', { text: 'é'.repeat(PHONE_SPEECH_MAX_TEXT_BYTES) })
     ok('speech.warm', { kind: 'dictation' })

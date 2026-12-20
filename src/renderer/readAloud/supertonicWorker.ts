@@ -2,6 +2,7 @@ import * as ort from 'onnxruntime-web'
 import type { SupertonicTtsModel } from '../../shared/readAloud'
 import { runLocalTtsWorker } from './localTtsWorker'
 import { createSupertonicSynthesizer, parseSupertonicVoice, SUPERTONIC_BASE_SPEED, type SupertonicVoice } from './supertonicTts'
+import { splitSpeed, stretchSpeech } from './timeStretch'
 
 /** Supertonic: four ONNX graphs on the bundled WebAssembly runtime; see `supertonicTts.ts`. */
 runLocalTtsWorker<SupertonicTtsModel>({
@@ -30,10 +31,12 @@ runLocalTtsWorker<SupertonicTtsModel>({
       return voice
     }
     return {
-      synthesize: async (segment, voice, speed) => ({
-        samples: await supertonic.synthesize(segment, await loadVoice(voice), speed * SUPERTONIC_BASE_SPEED),
-        sampleRate: supertonic.sampleRate
-      })
+      // Keep latent duration at <= 1x and time-stretch above 1x so 1.25x-3x speech stays clear.
+      synthesize: async (segment, voice, speed) => {
+        const pace = splitSpeed(speed, 1)
+        const samples = await supertonic.synthesize(segment, await loadVoice(voice), pace.model * SUPERTONIC_BASE_SPEED)
+        return { samples: stretchSpeech(samples, supertonic.sampleRate, pace.stretch), sampleRate: supertonic.sampleRate }
+      }
     }
   }
 })

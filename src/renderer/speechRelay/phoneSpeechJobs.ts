@@ -398,6 +398,8 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   const text = markdownToSpeechText(rawText)
   if (!text) return refuse('invalid', 'There is nothing to read aloud in this message.')
   const preferences = deps.preferences()
+  const requestedSpeed = typeof job.params.speed === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(job.params.speed) ? job.params.speed : undefined
+  const speed = requestedSpeed ?? preferences.speed
   const voice = deps.voiceFor(preferences, selection)
   const stop = new AbortController()
   const onAbort = (): void => stop.abort()
@@ -415,7 +417,7 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
       await deps.synthesizeLocal(selection.modelId, rawText, {
         signal: stop.signal,
         voice,
-        speed: preferences.speed,
+        speed,
         onClip: (samples, sampleRate) => send(encodeWav(samples, sampleRate), 'audio/wav', 1)
       })
     } else {
@@ -431,7 +433,7 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
       for (let index = 0; current && !stop.signal.aborted; index += 1) {
         const result = await current
         current = request(index + 1)
-        await send(result.audio, result.mimeType, preferences.speed)
+        await send(result.audio, result.mimeType, speed)
       }
     }
     return { ok: true, clips }
@@ -538,11 +540,23 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
       case 'speak': {
         // Each piece of audio goes on to the phone in order; a phone that stopped listening stops the reading there.
         let sending: Promise<void> = Promise.resolve()
-        answer = await call(PHONE_SPEECH_METHODS.speak, { text: String(job.params.text ?? '') }, (data) => {
+        let forwardedAny = false
+        const onAudio = (data: unknown): void => {
+          forwardedAny = true
           sending = sending.then(async () => {
             if (!stop.signal.aborted && !(await io.progress(data))) stop.abort()
           })
-        })
+        }
+        const text = String(job.params.text ?? '')
+        const hasSpeed = typeof job.params.speed === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(job.params.speed)
+        const speakParams: Record<string, unknown> = hasSpeed ? { text, speed: job.params.speed } : { text }
+        try {
+          answer = await call(PHONE_SPEECH_METHODS.speak, speakParams, onAudio)
+        } catch (error) {
+          const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+          if (!hasSpeed || forwardedAny || stop.signal.aborted || (code !== 'bad_request' && code !== 'invalid')) throw error
+          answer = await call(PHONE_SPEECH_METHODS.speak, { text }, onAudio)
+        }
         await sending
         break
       }
