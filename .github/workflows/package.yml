@@ -285,14 +285,14 @@ jobs:
       # The x64 installer and its update feed keep their names; the arm64 installer is named for its
       # architecture and has no update feed of its own.
       - run: |
-          $builderArgs = switch ("$env:PART-$env:ARCH") {
-            'app-x64' { @('--win') }
-            'cli-x64' { @('--win', '--config', 'electron-builder.cli.yml') }
-            'app-arm64' { @('--win', '--arm64', '-c.nsis.artifactName=Mousse.Setup.${version}-arm64.${ext}') }
-            'cli-arm64' { @('--win', '--arm64', '--config', 'electron-builder.cli.yml') }
-            default { throw "Unknown Windows target: $env:PART-$env:ARCH" }
+          switch ("$env:PART-$env:ARCH") {
+            'app-x64'   { npx electron-builder --win --publish never }
+            'cli-x64'   { npx electron-builder --win --config electron-builder.cli.yml --publish never }
+            'app-arm64' { npx electron-builder --win --arm64 '-c.nsis.artifactName=Mousse.Setup.${version}-arm64.${ext}' --publish never }
+            'cli-arm64' { npx electron-builder --win --arm64 --config electron-builder.cli.yml --publish never }
+            default     { throw "Unknown Windows target: $env:PART-$env:ARCH" }
           }
-          npx electron-builder @builderArgs --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         env:
           ELECTRON_BUILDER_7Z_FILTER: ${{ endsWith(matrix.target, '-arm64') && 'BCJ' || '' }}
       # Unsigned, like the rest of the Windows build for now.
