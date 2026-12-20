@@ -28,7 +28,7 @@ function totals(people: number, bots: number) {
     people +
     ' ' +
     (people === 1 ? 'person' : 'people') +
-    ' Â· ' +
+    ' · ' +
     bots +
     ' ' +
     (bots === 1 ? 'bot' : 'bots')
@@ -64,7 +64,7 @@ function JoinRequests({ view }: { view: GroupView }) {
   if (!allowed || !state || (!state.items.length && !state.error)) return null
   return (
     <div ref={section}>
-      <SettingsGroup title={'Join requests Â· ' + state.items.length}>
+      <SettingsGroup title={'Join requests · ' + state.items.length}>
         {state.items.map((r) => {
           const busy = !!state.deciding || !online
           return (
@@ -197,7 +197,7 @@ function InfoPanel({
           {whole
             ? group.channels.length + (group.channels.length === 1 ? ' channel' : ' channels')
             : group.name}{' '}
-          Â· {totals(members.length, bots.length)}
+          · {totals(members.length, bots.length)}
         </p>
         {whole && (invitations?.allowed(view) || manage || canLeave || canDelete) && (
           <div className="group-info-actions">
@@ -302,7 +302,7 @@ function InfoPanel({
           onChanged={() => void state.refresh()}
         />
       )}
-      <SettingsGroup title={'People Â· ' + members.length}>
+      <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
           <SettingsRow
             key={m.memberId}
@@ -312,7 +312,7 @@ function InfoPanel({
           />
         ))}
       </SettingsGroup>
-      <SettingsGroup title={'Bots Â· ' + bots.length}>
+      <SettingsGroup title={'Bots · ' + bots.length}>
         {bots.map((b) => (
           <SettingsRow
             key={b.botId}
@@ -458,7 +458,7 @@ function GroupWorkspaceContent({
             <h1>
               <button onClick={() => show('channel')}>#{channel.name}</button>
             </h1>
-            <button onClick={() => show('group')}>{group.name}</button> Â·{' '}
+            <button onClick={() => show('group')}>{group.name}</button> ·{' '}
             {totals(members.length, bots.length)}
           </div>
           <div className="group-header-actions">
