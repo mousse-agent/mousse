@@ -41,6 +41,7 @@ import { PROJECT_FOLDER_WORKFLOW_REASON, threadPlacement } from './threadPlaceme
 import { repoProgramEnv, withoutRepoPrograms, withoutRepoProgramsAsync } from '../git/repoPrograms'
 import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { addWorktree, worktreeCheckoutPlan } from '../worktree/worktreeCheckout'
+import { recordWorktreeMade } from '../worktree/WorktreeList'
 import { isIdNamedMousseBranch, isMousseBranchName } from '../../shared/mousseBranches'
 import { timeGitSync } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from '../git/gitExecutable'
@@ -807,7 +808,14 @@ async function createAgentWorktree(input: {
     if (branchExists) {
       throw new DomainRpcError('unknown_effect', 'Workflow agent branch exists without its owned record')
     } else {
-      await addWorktree({ cwd: input.thread.workspacePath, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan: await worktreeCheckoutPlan(input.thread.gitTopLevel) })
+      await addWorktree({
+        cwd: input.thread.workspacePath, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan: await worktreeCheckoutPlan(input.thread.gitTopLevel),
+        // In the worktree list as soon as Git has added it.
+        afterAdd: () => recordWorktreeMade(getMousseHomeDir(), {
+          path: identity.path, repositoryId: input.thread.repositoryId, branch: identity.branch,
+          owner: { kind: 'workflow', profileId: input.context.profileId, threadId: input.context.threadId, agentId }
+        })
+      })
       // A fresh checkout holds Git's form of every file, so nothing is kept here unless something wrote into it meanwhile.
       const moved = await moveFilesToSnapshotAsync(identity.path, await git(identity.path, ['rev-parse', 'HEAD^{tree}']), threadFiles.sha, { owner: input.thread.threadDirectory, action: 'Starting the agent worktree' })
       const notice = movedFilesNotice(moved)
