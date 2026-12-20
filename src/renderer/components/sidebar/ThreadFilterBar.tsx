@@ -161,11 +161,12 @@ export function ThreadFilterBar({ view, projectIds, projectGroupOf, projects, bo
       key: 'show', icon: <Bot size={13} aria-hidden="true" />, label: filter.show === 'all' ? 'All threads' : SHOW_LABELS[filter.show], title: 'Show', clear: () => filter.setShow('mine')
     }] : []),
     ...(filter.archived ? [{ key: 'archived', icon: <Archive size={13} aria-hidden="true" />, label: 'Archived', title: 'Archived', clear: () => filter.setArchived(false) }] : []),
+    ...(filter.hidden ? [{ key: 'hidden-threads', icon: <EyeOff size={13} aria-hidden="true" />, label: 'Hidden', title: 'Hidden', clear: () => filter.setHidden(false) }] : []),
     ...(hiddenCount > 0 ? [{
       key: 'hidden', icon: <EyeOff size={13} aria-hidden="true" />, label: `${hiddenCount} hidden`, title: 'Hidden projects', clear: filter.clearHiddenProjects
     }] : [])
   ]
-  const menuSet = filter.show !== 'mine' || filter.archived || (projectFilter && projectIds !== null) || filter.botIds.length > 0 || filter.computerIds.length > 0 || hiddenCount > 0
+  const menuSet = filter.show !== 'mine' || filter.archived || filter.hidden || (projectFilter && projectIds !== null) || filter.botIds.length > 0 || filter.computerIds.length > 0 || hiddenCount > 0
 
   return (
     <div className="thread-filter">
@@ -558,6 +559,16 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectIds, se
         >
           <span className="thread-filter-check" aria-hidden="true">{filter.archived && <Check size={14} strokeWidth={2.2} />}</span>
           <span>Archived</span>
+        </button>
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={filter.hidden}
+          className="threads-context-menu-item thread-filter-menu-item"
+          onClick={() => filter.setHidden(!filter.hidden)}
+        >
+          <span className="thread-filter-check" aria-hidden="true">{filter.hidden && <Check size={14} strokeWidth={2.2} />}</span>
+          <span>Hidden</span>
         </button>
       </div>
     </FloatingPortal>

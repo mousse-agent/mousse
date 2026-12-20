@@ -3211,6 +3211,12 @@ export class OrchestratorService extends EventEmitter {
       this.phaseBeforeInput.delete(threadId)
     }
     this.turnStates.set(threadId, state)
+    if (phase === 'completed' || phase === 'awaiting_input') {
+      const current = this.threadStore?.getThread(threadId)
+      if (current?.hide?.mode === 'until_reply') {
+        try { this.threadStore?.setThreadHide(threadId, null) } catch { /* thread removed mid-turn */ }
+      }
+    }
     if (HEARTBEAT_TURN_PHASES.has(phase)) this.heartbeatRun(state.turnId)
     else if (existing?.turnId) this.runHeartbeats.delete(existing.turnId)
     this.emit('turn-state', state)

@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can mute a thread to silence its notifications and badge count, or hide it for a set time, until it replies, or forever, and bring it back from the Hidden filter or search.
+
 - Short or quiet dictation clips are recognized more reliably with Moonshine speech models instead of coming back empty or cut off.
 - In voice chat you can always talk over a reply to stop it, and the Interrupt by voice setting is gone.
 - Voice chat's "One moment" style updates now start at once and no longer hold up the reply.

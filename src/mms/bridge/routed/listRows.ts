@@ -6,6 +6,7 @@ import type { ListsStatus } from '../remote/MmsListsSource'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
 import { projectOriginOf } from '../../../shared/projectGroups'
+import { parseThreadHide } from '../../../shared/threadHide'
 
 /**
  * Pure parts of the merged lists: how another computer's snapshot becomes rows, where a new row sits
@@ -194,6 +195,9 @@ export function threadRow(
   if (isRecord(raw.sentFrom)) row.sentFrom = raw.sentFrom as unknown as Thread['sentFrom']
   // An agent's thread kept out of the sidebar there stays out of it here; All, search and its launcher's side panel list it.
   if (raw.hidden === true) row.hidden = true
+  if (raw.muted === true) row.muted = true
+  const hide = parseThreadHide(raw.hide)
+  if (hide) row.hide = hide
   // Its first message is bound by the window that sends it, as on the computer that runs it.
   if (raw.firstSendPending === true) row.firstSendPending = true
   // Who started it, so the filters, the Started-by bar and its launcher's Started threads read it as there. The

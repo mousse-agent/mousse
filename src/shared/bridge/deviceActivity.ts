@@ -274,6 +274,8 @@ const PHRASES: Record<string, Phrase> = {
   'threads.setWorktreeEnabled': THREAD_SETTING,
   'threads.setExpiry': THREAD_SETTING,
   'threads.setHidden': THREAD_SETTING,
+  'threads.setMute': THREAD_SETTING,
+  'threads.setHide': THREAD_SETTING,
   'thread.fork': FORK,
   'thread.mergeBack': MERGE_BACK,
   'actions.undoLatest': UNDO,
