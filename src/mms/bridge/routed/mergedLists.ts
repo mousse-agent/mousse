@@ -176,6 +176,7 @@ export interface MergedListsOptions {
    * "Works on threads", no device this computer blocked. `undefined` when the roster cannot be read now, so
    * nothing is forgotten on a bad moment.
    */
+  alternateRoutes?(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId>
   computers(): ComputerRef[] | undefined
   /** Whether a session with the computer is open. */
   online(node: NodeId): boolean
@@ -597,7 +598,8 @@ export class MergedLists implements RemoteListsPort {
   }
   /** The computers whose rows are listed. */
   private shown(): Computer[] {
-    return [...this.computersByNode.values()].filter((c) => !this.hidden(c))
+    const hidden = this.options.alternateRoutes?.(new Set(this.computersByNode.keys()))
+    return [...this.computersByNode.values()].filter((c) => !hidden?.has(c.node) && !this.hidden(c))
   }
 
   /** A session with `node` ended; if it was the last, its rows stay, marked offline. */

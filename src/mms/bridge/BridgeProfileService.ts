@@ -848,6 +848,7 @@ export class BridgeProfileService {
       hub: this.hub,
       client: this.router.client,
       store: rt.remoteLists,
+      alternateRoutes: eligible => this.peers.alternateRoutes(eligible),
       self: () => rt.identity.self()?.node,
       computers: () => this.router.pairedComputers(),
       online: (node) => this.router.isOnline(node),
@@ -946,6 +947,7 @@ export class BridgeProfileService {
       enabled: () => this.bridgeOn()
     })
     this.remoteBots = new RemoteBotRegistry({
+      alternateRoutes: eligible => this.peers.alternateRoutes(eligible),
       hub: this.hub,
       client: this.router.client,
       store: new SqliteRemoteBots(join(services.getProfileHomeDir(), 'bots', REMOTE_BOTS_DB), this.clock),

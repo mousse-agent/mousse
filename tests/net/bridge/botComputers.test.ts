@@ -32,9 +32,8 @@ function directory(options: { roster?: 'ok' | 'unreadable'; engine?: { settled?:
   const engine = options.engine && {
     on: () => true,
     settled: () => options.engine!.settled !== false,
-    rows: (displayOnly = false) => displayOnly && options.engine?.grouped
-      ? [row(PAIRED, 'Paired')]
-      : [row(PAIRED, 'Paired'), row(REFUSING, 'Refusing')],
+    alternateRoutes: () => new Set(options.engine?.grouped ? [REFUSING] : []),
+    rows: () => [row(PAIRED, 'Paired'), row(REFUSING, 'Refusing')],
     accepted: (node: NodeId) => !(options.engine!.refusing && node === REFUSING),
     // REFUSING's pairing made one way the other way round: it uses this computer, which never calls it.
     computerStatus: (node: NodeId) => (options.engine!.notUsed && node === REFUSING ? { kind: 'not_used' } : { kind: 'online' })
@@ -46,11 +45,11 @@ function directory(options: { roster?: 'ok' | 'unreadable'; engine?: { settled?:
 }
 
 describe('the computers whose bots are listed', () => {
-  it('keeps both grants in the access roster while listing a verified computer once', () => {
+  it('keeps both grants in every reconciliation roster', () => {
     const peers = directory({ engine: { grouped: true } })
     expect(peers.accountDevices()).toEqual(expect.arrayContaining([PAIRED, REFUSING]))
-    expect(peers.botComputers()?.computers.map(ref => ref.node)).toEqual([AWAY, HERE, PAIRED])
-    expect(peers.computers()?.map(ref => ref.node)).toEqual([HERE, PAIRED])
+    expect(peers.botComputers()?.computers.map(ref => ref.node)).toEqual([AWAY, HERE, PAIRED, REFUSING])
+    expect(peers.computers()?.map(ref => ref.node)).toEqual([HERE, PAIRED, REFUSING])
   })
   it('leave out a pairing that no longer accepts this one, so its bots go', () => {
     const peers = directory({ engine: { refusing: true } })

@@ -3516,18 +3516,26 @@ export class NetEngineService implements EngineDirectoryPort {
 
   // ---------------------------------------------------------------- the peer directory's engine half
 
-  rows(displayOnly = false): PeerRow[] {
+  alternateRoutes(eligible: ReadonlySet<NodeId>): Set<NodeId> {
     const started = this.started
-    if (!started) return []
-    const current = mousseVersion()
-    const serving = started.peers.all().filter(row => isServingState(row.state))
-    const conflicts = displayOnly ? this.computerConflicts() : []
-    const primary = conflicts.length > 0 && verifiedRoutes(
+    const conflicts = this.computerConflicts()
+    if (!started || !conflicts.length) return new Set()
+    const serving = started.peers.all().filter(row => eligible.has(row.localId) && isServingState(row.state))
+    const primary = verifiedRoutes(
       serving.map(row => ({ node: row.localId, deviceId: DeviceRegistry.keyOf(row.endpoint) })),
       conflicts,
       row => started.sessions.online(row.node)
     )
-    return serving.filter(row => !primary || primary.has(row.localId))
+    return new Set(serving.filter(row => !primary.has(row.localId)).map(row => row.localId))
+  }
+
+  rows(): PeerRow[] {
+    const started = this.started
+    if (!started) return []
+    const current = mousseVersion()
+    return started.peers
+      .all()
+      .filter((row) => isServingState(row.state))
       .map((row) => {
         // Online and last seen are the computer's one status (`docs/plans/online-status.md`).
         const status = this.computerStatus(row.localId)

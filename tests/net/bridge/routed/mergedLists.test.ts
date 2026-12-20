@@ -93,6 +93,7 @@ function harness(
   const online = new Set<NodeId>(computers.map((computer) => computer.node))
   /** The computers cut off for their version now. */
   const cut = new Set<NodeId>()
+  const alternate = new Set<NodeId>()
   const state = {
     threads: [] as Thread[],
     projects: [] as Project[],
@@ -161,6 +162,7 @@ function harness(
       computers: () => roster.list,
       online: (node) => online.has(node),
       cutOff: (node) => cut.has(node),
+      alternateRoutes: () => alternate,
       enabled: () => state.enabled,
       clock,
       fanOutDeadlineMs: options.deadline ?? 2_000,
@@ -185,6 +187,7 @@ function harness(
     attachments,
     online,
     cut,
+    alternate,
     now,
     node,
     self,
@@ -293,6 +296,20 @@ describe('rows a bot here started there, from a launch with no bot in its record
 })
 
 describe('a computer that is out of reach', () => {
+  it('keeps alternate route copies across reconciliation while hiding duplicate threads and projects', async () => {
+    const h = harness()
+    await h.feed(snapshot([{ id: 'a', updatedAt: iso(20) }], { projects: [{ id: 'p', name: 'P', path: '/p', order: 0 }] }))
+    await vi.waitFor(() => expect(h.restartSnapshots()).toBe(1), { timeout: 5000 })
+    h.alternate.add(h.node)
+    await h.lists.reconcile()
+    expect(h.lists.threads()).toEqual([])
+    expect(h.lists.projects()).toEqual([])
+    expect(h.restartSnapshots()).toBe(1)
+    h.alternate.clear()
+    expect(h.lists.threads().map(row => row.id)).toEqual([h.q('a')])
+    expect(h.lists.projects()).toHaveLength(1)
+  })
+
   it('hides its rows while it is cut off for its version, keeping its copy, and lists them again once it is not', async () => {
     const h = harness()
     await h.feed(
