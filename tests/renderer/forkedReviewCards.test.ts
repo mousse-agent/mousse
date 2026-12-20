@@ -197,6 +197,7 @@ describe('where a direct review goes', () => {
     await show(messages, subagents, cards)
     expect(host.querySelectorAll('[data-forked-review="agent-fork"]')).toHaveLength(1)
     expect(host.querySelector('[data-direct-reviews]')).toBeNull()
+    expect(host.querySelector('[data-reply-gap]')).toBeNull()
     expect(rowOf('agent-fork').getAttribute('aria-expanded')).toBe('true')
     expect(host.querySelector('[data-forked-review="agent-fork"]')!.textContent).toContain('All good.')
     // The ordinary subagent: one row that opens its thread, no review body or ↗ of its own.
@@ -258,6 +259,14 @@ describe('a review card', () => {
     expect(rowOf('c1').getAttribute('aria-expanded')).toBe('false')
     // Folded, the row still says what it found, on one line.
     expect(rowOf('c1').textContent).toContain('Two problems. The cache is never cleared.')
+  })
+
+  it('keeps the bottom reply gap when the last turn ends with a direct review card', async () => {
+    const messages = [text('u1', 'user', 'First'), text('a1', 'assistant', 'Answer 1'), text('u2', 'user', 'Second'), text('a2', 'assistant', 'Answer 2')]
+    await show(messages, [review('r-last', { fork: { headEntryId: 'a2', forkedAt: AT } })])
+    expect(host.querySelector('[data-reply-gap]')).not.toBeNull()
+    await show(messages, [review('r-old', { fork: { headEntryId: 'a1', forkedAt: AT } })])
+    expect(host.querySelector('[data-reply-gap]')).toBeNull()
   })
 
   it('reads a review with no task listed yet by its own state', async () => {
