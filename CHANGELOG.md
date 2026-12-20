@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Opening a busy Group channel now keeps the last messages on screen, spaces out retries with jitter, pauses retries while the window is hidden, avoids duplicate opens and reconnect refreshes, and stops pass supply from getting stuck behind a full queue.
+
 - Offered messages passed from a bot on another computer now fold behind the bot message chip and show that bot's face, colour and clean message text instead of a raw quote header.
 - Background command and system notices no longer show up as queued messages on phones or desktop, consecutive command finishes collapse into one expandable row, and waiting steers keep live thinking in place.
 - Search in the sidebar, Command Palette, and agent tools now covers personal bot chats, matches multi-word queries across messages and titles, and shows matching archived threads while searching.
