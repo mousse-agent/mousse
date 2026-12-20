@@ -950,6 +950,14 @@ export class EngineHelper {
       readRoute(event.route)
     )
     this.connections.set(conn, connection)
+    // An explicit fresh dial can also replace the current path, without a
+    // path.reopen event. Move every existing owner of this endpoint onto it.
+    if (direction === 'outbound' && this.requested.has(conn)) {
+      for (const old of this.connections.values()) {
+        if (old === connection || old.direction !== 'outbound' || old.endpoint !== identity) continue
+        this.moveOwners(old, connection)
+      }
+    }
     void this.options.attach(connection).then(
       () => this.clearAttachRetry(conn),
       () => {
@@ -960,15 +968,21 @@ export class EngineHelper {
     )
   }
 
+  private moveOwners(old: HelperConnection, next: HelperConnection): void {
+    if (!old.endpoint || old.endpoint !== next.endpoint || old.direction !== 'outbound') return
+    for (const previous of [old, ...(this.sharedClients.get(old.conn)?.values() ?? [])]) {
+      if (previous.isOpen() && previous.peer !== next.peer)
+        void this.shareOutbound(next, old.endpoint, previous.peer).catch(() => {
+          // A rejected hello cannot acknowledge a handoff. The previous session stays on its path.
+        })
+    }
+  }
+
   private event(event: Record<string, unknown>): void {
     if (event.ev === 'path.reopen' && typeof event.from === 'number' && typeof event.conn === 'number') {
       const old = this.connections.get(event.from)
       const next = this.connections.get(event.conn)
-      if (!old || !next || !old.endpoint || old.endpoint !== next.endpoint || old.direction !== 'outbound') return
-      for (const previous of [old, ...(this.sharedClients.get(event.from)?.values() ?? [])]) {
-        if (previous.isOpen() && previous.peer !== next.peer)
-          void this.shareOutbound(next, old.endpoint, previous.peer).catch(() => {})
-      }
+      if (old && next) this.moveOwners(old, next)
       return
     }
     if (event.ev === 'conn.up') {

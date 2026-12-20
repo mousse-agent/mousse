@@ -133,6 +133,28 @@ describe('what the app queues for the helper', () => {
 })
 
 describe('the helper, as the app sees it', () => {
+  it('moves a live owner onto a fresh dial even without a path.reopen event', async () => {
+    const p = pipe()
+    const attached: EngineConnection[] = []
+    const direct = 'direct' as NodeId
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: {
+        hasAlternates: () => true,
+        byIdentity: (endpoint, _grant, requested) => ({ node: requested ?? direct, grant: '1', endpoint })
+      },
+      attach: async connection => { attached.push(connection) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 10, identity: 'ab', dir: 'out' }))
+    const dial = helper.dial('ab', account)
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    p.push(jsonFrame({ ev: 'conn.up', conn: 11, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ re: request.id, conn: 11, already: false }))
+    await dial
+    expect(attached.filter(c => c.id === '11').map(c => c.peer).sort()).toEqual([account, direct])
+  })
+
   it('keeps both pairings attached across reuse and renewal of one helper connection', async () => {
     const p = pipe()
     const attached: EngineConnection[] = []
