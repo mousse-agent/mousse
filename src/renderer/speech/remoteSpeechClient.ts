@@ -645,11 +645,9 @@ async function playRemoteSegments(
           if (!clip || options.signal.aborted) break
           await options.pause.whenPlaying(options.signal)
           if (options.signal.aborted) break
-          // Keep the piece's highlight alive across multiple clips: re-attach single spans on every clip,
-          // and for multi-span pieces hold the active cue across clips until the piece finishes or aborts.
-          const clipSpans = partSpans
-            ? (partSpans.length === 1 ? partSpans : (clipIndex === 0 ? partSpans : undefined))
-            : undefined
+          // Keep single-sentence remote pieces highlighted across every clip returned for that piece.
+          // Multi-span pieces cannot be timed reliably across opaque host-split clips without protocol changes.
+          const clipSpans = partSpans && partSpans.length === 1 ? partSpans : undefined
           try {
             await playAssembledClip(clip, options, speakers(), onStart, clipSpans, false)
           } catch (error) {

@@ -67,11 +67,12 @@ describe('readAloudHighlight', () => {
     expect(formattedMatch?.start).toBe(0)
     expect(formattedMatch?.range.toString()).toBe('Check **this** now.')
 
-    // R4: aria-hidden typing/status text before prose is ignored.
+    // R4/R12: aria-hidden status text identical to visible prose is ignored and visible paragraph matches.
     const withHidden = document.createElement('div')
-    withHidden.innerHTML = '<span aria-hidden="true">Checking</span><p>Checking results.</p>'
-    const hiddenMatch = findSentenceRange([withHidden], 'Checking results.')
-    expect(hiddenMatch?.range.toString()).toBe('Checking results.')
+    withHidden.innerHTML = '<span aria-hidden="true">All checks passed.</span><p>All checks passed.</p>'
+    const hiddenMatch = findSentenceRange([withHidden], 'All checks passed.')
+    expect(hiddenMatch?.range.toString()).toBe('All checks passed.')
+    expect(hiddenMatch?.range.startContainer.parentElement?.tagName).toBe('P')
   })
 
   it('advances across cues that fired while unmounted and skips unrelated sibling mutations', async () => {
@@ -168,6 +169,23 @@ describe('readAloudHighlight', () => {
       // Going idle clears highlight completely.
       useReadAloudStore.setState({ status: 'idle', activeKey: null, highlightKey: null, activeCue: null })
       expect(highlights.has(READ_ALOUD_HIGHLIGHT_NAME)).toBe(false)
+
+      // R10: a silent gap (null cue) after switching Voice Mode rows preserves the new row's cursor.
+      const rowB = document.createElement('div')
+      rowB.setAttribute('data-read-aloud-alias', 'message:B')
+      rowB.textContent = 'Yes. Yes.'
+      document.body.appendChild(rowB)
+      useReadAloudStore.setState({
+        activeKey: 'voice:turn-1',
+        highlightKey: 'message:A',
+        status: 'playing',
+        activeCue: { id: 10, text: 'Yes.', targetKey: 'message:B' }
+      })
+      expect(highlights.get(READ_ALOUD_HIGHLIGHT_NAME)!.ranges[0]!.startOffset).toBe(0)
+      useReadAloudStore.setState({ activeCue: null })
+      expect(highlights.has(READ_ALOUD_HIGHLIGHT_NAME)).toBe(false)
+      useReadAloudStore.setState({ activeCue: { id: 11, text: 'Yes.', targetKey: 'message:B' } })
+      expect(highlights.get(READ_ALOUD_HIGHLIGHT_NAME)!.ranges[0]!.startOffset).toBe(5)
     } finally {
       unmount()
     }

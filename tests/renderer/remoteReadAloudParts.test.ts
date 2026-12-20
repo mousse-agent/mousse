@@ -396,14 +396,13 @@ describe('reading a streamed reply with another computer\'s voice', () => {
     expect(cues.at(-1)).toEqual({ id: 1, text: 'Single long sentence split across three clips.' })
     clipControls.shift()!.end()
 
-    // Multi-span piece clears after piece 1, then holds active cue across clip 1 of piece 2.
+    // Multi-span piece does not prematurely race sentence 2 across clip 0; stays cleanly unhighlighted.
     await vi.waitFor(() => expect(clipControls).toHaveLength(1))
-    expect(cues).toContain(null)
-    const cuesBeforeClip0End = cues.length
+    expect(cues.at(-1)).toBeNull()
+    expect(cues.some((cue) => cue?.id === 2 || cue?.id === 3)).toBe(false)
     clipControls.shift()!.end()
     await vi.waitFor(() => expect(clipControls).toHaveLength(1))
-    // No null emitted between clip 0 and clip 1 of the multi-span piece.
-    expect(cues.slice(cuesBeforeClip0End)).not.toContain(null)
+    expect(cues.some((cue) => cue?.id === 2 || cue?.id === 3)).toBe(false)
     clipControls.shift()!.end()
     await reading
     expect(cues.at(-1)).toBeNull()

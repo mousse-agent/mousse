@@ -130,25 +130,24 @@ function makeRange(positions: readonly (CharPos | null)[], start: number, end: n
   return range
 }
 
-function tokenize(text: string): Array<{ word: string; start: number; end: number }> {
-  const tokens: Array<{ word: string; start: number; end: number }> = []
+type WordToken = { word: string; start: number; end: number }
+
+function tokenize(text: string): WordToken[] {
+  const tokens: WordToken[] = []
   for (const match of text.matchAll(WORD_TOKEN_RE)) {
     tokens.push({ word: match[0], start: match.index, end: match.index + match[0].length })
   }
   return tokens
 }
 
-/** Finds a sentence cue inside `containers` starting at `searchFrom`, mapping normalized chars back to exact UTF-16 DOM offsets. */
-export function findSentenceRange(
-  containers: readonly Element[],
+function findSentenceRangeInIndexed(
+  indexed: IndexedText,
+  domTokens: readonly WordToken[] | null,
   cueText: string,
   searchFrom = 0
-): SentenceRangeMatch | null {
-  if (containers.length === 0) return null
+): { match: SentenceRangeMatch | null; domTokens: readonly WordToken[] | null } {
   const needle = normalizeCueText(cueText)
-  if (!needle) return null
-  const indexed = buildIndexedText(containers)
-  if (!indexed.text) return null
+  if (!needle || !indexed.text) return { match: null, domTokens }
   const from = Math.max(0, Math.min(searchFrom, indexed.text.length))
 
   let exactMatch: SentenceRangeMatch | null = null
@@ -160,23 +159,24 @@ export function findSentenceRange(
   }
 
   let tokenMatch: SentenceRangeMatch | null = null
+  let tokens = domTokens
   const cueTokens = tokenize(needle)
   if (cueTokens.length > 0) {
-    const domTokens = tokenize(indexed.text)
-    const firstCandidate = domTokens.findIndex((token) => token.start >= from)
+    if (!tokens) tokens = tokenize(indexed.text)
+    const firstCandidate = tokens.findIndex((token) => token.start >= from)
     if (firstCandidate >= 0) {
-      const limit = domTokens.length - cueTokens.length
+      const limit = tokens.length - cueTokens.length
       for (let i = firstCandidate; i <= limit; i += 1) {
         let matches = true
         for (let k = 0; k < cueTokens.length; k += 1) {
-          if (domTokens[i + k]!.word !== cueTokens[k]!.word) {
+          if (tokens[i + k]!.word !== cueTokens[k]!.word) {
             matches = false
             break
           }
         }
         if (!matches) continue
-        const start = domTokens[i]!.start
-        let end = domTokens[i + cueTokens.length - 1]!.end
+        const start = tokens[i]!.start
+        let end = tokens[i + cueTokens.length - 1]!.end
         while (end < indexed.text.length && indexed.positions[end] && TRAILING_PUNCT_RE.test(indexed.text[end]!)) {
           end += 1
         }
@@ -191,8 +191,21 @@ export function findSentenceRange(
 
   // Pick whichever match appears earlier (prefer exact match only on a tie) so formatted prose
   // like `Check **this** now. Check this now.` highlights the first sentence instead of jumping ahead.
-  if (exactMatch && tokenMatch) return exactMatch.start <= tokenMatch.start ? exactMatch : tokenMatch
-  return exactMatch ?? tokenMatch
+  const match = exactMatch && tokenMatch
+    ? (exactMatch.start <= tokenMatch.start ? exactMatch : tokenMatch)
+    : (exactMatch ?? tokenMatch)
+  return { match, domTokens: tokens }
+}
+
+/** Finds a sentence cue inside `containers` starting at `searchFrom`, mapping normalized chars back to exact UTF-16 DOM offsets. */
+export function findSentenceRange(
+  containers: readonly Element[],
+  cueText: string,
+  searchFrom = 0
+): SentenceRangeMatch | null {
+  if (containers.length === 0) return null
+  const indexed = buildIndexedText(containers)
+  return findSentenceRangeInIndexed(indexed, null, cueText, searchFrom).match
 }
 
 /** Finds all mounted DOM elements registered for `key` (via primary key or voice alias), in document order. */
@@ -257,12 +270,15 @@ export function mountReadAloudHighlight(): () => void {
   }
 
   const findCueAdvancing = (elements: readonly Element[], fromIdx: number, toIdx: number, startCursor: number): SentenceRangeMatch | null => {
+    const indexed = buildIndexedText(elements)
+    let domTokens: readonly WordToken[] | null = null
     let cursor = startCursor
     for (let k = fromIdx; k < toIdx; k += 1) {
-      const skipped = findSentenceRange(elements, seenCues[k]!.text, cursor)
-      if (skipped) cursor = skipped.end
+      const step = findSentenceRangeInIndexed(indexed, domTokens, seenCues[k]!.text, cursor)
+      domTokens = step.domTokens
+      if (step.match) cursor = step.match.end
     }
-    return findSentenceRange(elements, seenCues[toIdx]!.text, cursor)
+    return findSentenceRangeInIndexed(indexed, domTokens, seenCues[toIdx]!.text, cursor).match
   }
 
   const paint = (): void => {
@@ -277,7 +293,12 @@ export function mountReadAloudHighlight(): () => void {
       clearHighlight()
       return
     }
-    const targetKey = activeCue?.targetKey ?? highlightKey
+    if (!activeCue) {
+      // Synthetic reference or inter-chunk silence: clear visually without resetting the active row's cursor or history.
+      clearHighlight()
+      return
+    }
+    const targetKey = activeCue.targetKey ?? highlightKey
     if (!targetKey) {
       resetTracking()
       clearHighlight()
@@ -291,11 +312,6 @@ export function mountReadAloudHighlight(): () => void {
       matchEnd = 0
       lastElements = []
       seenCues = []
-    }
-    if (!activeCue) {
-      // Synthetic reference or inter-chunk silence: clear visually while preserving matchEnd and cue history.
-      clearHighlight()
-      return
     }
     const targetIdx = recordCue(activeCue)
     const elements = findReadAloudTargets(targetKey)
