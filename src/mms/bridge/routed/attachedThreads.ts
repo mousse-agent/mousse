@@ -784,6 +784,12 @@ export class AttachedThreads {
         type: 'turn.state',
         data: qualifyRoutedEvent('turn.state', state.turnState, context)
       })
+    // The subagent list travels only as notes, which are never replayed: any sent while the stream was away are lost,
+    // so windows read the list again.
+    this.push(attachment, {
+      type: 'subagents.updated',
+      data: qualifyRoutedEvent('subagents.updated', { parentThreadId: owner }, context)
+    })
   }
 
   // ------------------------------------------------------------------ snapshots
