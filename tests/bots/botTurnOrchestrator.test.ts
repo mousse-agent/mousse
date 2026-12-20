@@ -53,7 +53,7 @@ describe('a bot turn through the orchestrator', () => {
     const original = adapter.startTurn.bind(adapter)
     const startTurn = vi.fn((input: Parameters<typeof original>[0], sink: Parameters<typeof original>[1], ctl: Parameters<typeof original>[2], host: Parameters<typeof original>[3]) => run(sink, () => original(input, sink, ctl, host)))
     adapter.startTurn = startTurn as unknown as typeof adapter.startTurn
-    orch.setHarness(testHarness({ drivers: [{ ...adapterDriver(adapter), botAuthority: () => true }], profileHome: home }))
+    orch.setHarness(testHarness({ drivers: [adapterDriver(adapter, { botControl: 'exact' })], profileHome: home }))
     const steer = { attached: vi.fn(), peek: () => undefined, take: () => undefined, accepted: vi.fn(), handedBack: vi.fn(), compacted: vi.fn() }
     const prepared = {
       activationId: 'work', dispatchN: 1, prompt: 'Hi', steer,

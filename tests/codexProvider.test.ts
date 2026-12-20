@@ -12,8 +12,6 @@ import { setDiagSink } from '../src/mms/log/diag'
 import { codexDriver, userCodexLimitsReader } from '../src/mms/harness/drivers/codex'
 import { routeLabel } from '../src/mms/harness/oneShot/admission'
 import { LoginSession } from '../src/mms/providers/LoginSession'
-import { claudeLockedSpawn } from '../src/mms/harness/claude/locked'
-import type { WindowsProviderTree } from '../src/mms/harness/windowsProviderProcess'
 import { spawnCodexAppServer, type CodexLaunch, type CodexProcess } from '../src/mms/harness/vendors/codex/CodexAppServerClient'
 import {
   CODEX_ACCOUNT_TTL_MS,
@@ -210,7 +208,7 @@ describe('Windows provider process shutdown', () => {
     }
   })
 
-  it.runIf(process.platform === 'win32').each(['Codex', 'locked Claude'])('%s drains the supervisor, provider and detached child with backpressured stdin', async (provider) => {
+  it.runIf(process.platform === 'win32')('Codex drains the supervisor, provider and detached child with backpressured stdin', async () => {
     const fixturePath = join(home, 'blocked-provider.cjs')
     writeFileSync(fixturePath, [
       "const { spawn } = require('node:child_process')",
@@ -219,21 +217,13 @@ describe('Windows provider process shutdown', () => {
       "helper.once('spawn', () => console.log(JSON.stringify([process.pid, helper.pid])))",
       'setInterval(() => {}, 1000)'
     ].join('\n'))
-    let tree: WindowsProviderTree | undefined
     let codex: CodexProcess | undefined
-    const controller = new AbortController()
-    const service = provider === 'Codex' ? create({ launch: (spec) => {
+    const service = create({ launch: (spec) => {
       codex = spawnCodexAppServer({ ...spec, binary: process.execPath, entryArgs: [fixturePath], cwd: home })
       return codex
-    } }) : undefined
-    const setup = service?.userSetup(home)
-    const proc = codex ?? claudeLockedSpawn({ onWindowsTree: (job) => { tree = job } })({
-      command: process.execPath,
-      args: [fixturePath],
-      env: process.env,
-      cwd: home,
-      signal: controller.signal
-    }) as unknown as CodexProcess
+    } })
+    const setup = service.userSetup(home)
+    const proc = codex!
     const lines = createInterface({ input: proc.stdout! })
     const pids = [proc.pid!]
     const alive = (pid: number) => {
@@ -249,14 +239,8 @@ describe('Windows provider process shutdown', () => {
       expect(proc.stdin!.write(Buffer.alloc(16 * 1024 * 1024))).toBe(false)
       await new Promise<void>((resolve) => setImmediate(resolve))
       expect(proc.stdin!.writableNeedDrain).toBe(true)
-      if (provider === 'locked Claude') {
-        expect(tree).toBeDefined()
-        controller.abort()
-        await tree!.exited
-      } else {
-        await service!.stop()
-        await setup
-      }
+      await service.stop()
+      await setup
       expect(pids.map(alive)).toEqual([false, false, false])
     } finally {
       lines.close()

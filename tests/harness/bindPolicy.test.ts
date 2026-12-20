@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TurnSpec } from '../../src/mms/harness/gateway'
-import { botRuntimeGapReason, checkPolicy, HOST_APPROVALS_UNAVAILABLE, policyDigest } from '../../src/mms/harness/policy'
+import { checkPolicy, HOST_APPROVALS_UNAVAILABLE, policyDigest } from '../../src/mms/harness/policy'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter } from '../../src/mms/harness/adapter'
@@ -36,7 +36,7 @@ const BOT_POLICY: BindPolicy = {
 /** A bot authority as the bot engine registers it with a turn's app context. */
 const APP_BOT = { activationId: 'act-1', check: () => ({ ok: true }) } as unknown as BotAuthority
 
-function setup(options: { botAuthority?: boolean; gaps?: readonly string[]; defaultGaps?: boolean; startTurn?: ProviderAdapter['startTurn'] } = {}) {
+function setup(options: { botControl?: 'exact' | 'approvals' | 'none'; startTurn?: ProviderAdapter['startTurn'] } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-bind-policy-'))
   homes.push(home)
   const hosts: AdapterHost[] = []
@@ -50,12 +50,9 @@ function setup(options: { botAuthority?: boolean; gaps?: readonly string[]; defa
     }),
     interrupt: async () => 'not_active'
   }
-  // A runtime whose every tool Mousse decides, as a locked bot runtime is.
-  const base = adapterDriver(adapter, { toolControl: 'exact' })
-  const driver = options.botAuthority ? { ...base, botAuthority: () => true } : base
+  const driver = adapterDriver(adapter, { toolControl: 'exact', botControl: options.botControl ?? 'none' })
   const instances = new ProviderInstanceService({ store: { read: () => ({ instances: undefined }), write: () => {} } })
-  // Bot runtimes are refused while they lack a piece (`BOT_RUNTIME_GAPS`, empty since Bot Phase 1); a test may pass its own list.
-  const harness = testHarness({ drivers: [driver], instances, profileHome: home, ...(options.defaultGaps ? {} : { botRuntimeGaps: options.gaps ?? [] }) })
+  const harness = testHarness({ drivers: [driver], instances, profileHome: home })
   const bearers: BearerTurn[] = []
   const mcp: McpAttachmentProvider = {
     bearerForTurn: (input) => {
@@ -107,23 +104,23 @@ describe('bind with a policy', () => {
     expect(binding.policy.authority).toEqual({ kind: 'bot', digest: 'manifest-1' })
   })
 
-  it('needs exact tool control for a host authority', () => {
+  it('needs exact tool and bot control for a host authority', () => {
     const policy = { approvals: 'ask' as const, authority: { kind: 'bot' as const, digest: 'd' } }
-    expect(checkPolicy({ ...CLAUDE_SUBSCRIPTION_CAPABILITIES, contextUsage: 'reported', toolControl: 'exact', budgets: 'unsupported', spendLimits: 'unsupported' }, policy, undefined, undefined, { botRuntimeGaps: [] })).toEqual({ ok: true })
-    expect(checkPolicy({ ...CLAUDE_SUBSCRIPTION_CAPABILITIES, contextUsage: 'reported', toolControl: 'approval_only', budgets: 'unsupported', spendLimits: 'unsupported' }, policy, undefined, undefined, { botRuntimeGaps: [] }))
-      .toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['toolControl'] } })
+    expect(checkPolicy({ ...CLAUDE_SUBSCRIPTION_CAPABILITIES, contextUsage: 'reported', toolControl: 'exact', botControl: 'exact', budgets: 'unsupported', spendLimits: 'unsupported' }, policy)).toEqual({ ok: true })
+    expect(checkPolicy({ ...CLAUDE_SUBSCRIPTION_CAPABILITIES, contextUsage: 'reported', toolControl: 'approval_only', botControl: 'none', budgets: 'unsupported', spendLimits: 'unsupported' }, policy))
+      .toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['botControl'] } })
   })
 })
 
 describe('approvals answered by the host', () => {
-  it('are recorded in the binding but refused at admission until a runtime answers them', async () => {
+  it('are recorded in the binding but refused at admission when the runtime has no botControl', async () => {
     const s = setup()
     const binding = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: { ...BOT_POLICY, approve: 'host' } })
     expect(binding.policy.approve).toBe('host')
     expect(binding.policyDigest).not.toBe((await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: BOT_POLICY })).policyDigest)
-    await expect(s.harness.startTurn(s.spec(binding)).result).rejects.toMatchObject({ code: 'policy_unenforceable', details: { missing: ['toolControl'], reason: HOST_APPROVALS_UNAVAILABLE } })
+    await expect(s.harness.startTurn(s.spec(binding)).result).rejects.toMatchObject({ code: 'policy_unenforceable', details: { missing: ['botControl'] } })
     expect(s.hosts).toHaveLength(0)
-    const exact = { ...CLAUDE_SUBSCRIPTION_CAPABILITIES, contextUsage: 'reported' as const, toolControl: 'exact' as const, budgets: 'hard' as const, spendLimits: 'unsupported' as const }
+    const exact = { ...CLAUDE_SUBSCRIPTION_CAPABILITIES, contextUsage: 'reported' as const, toolControl: 'exact' as const, botControl: 'exact' as const, budgets: 'hard' as const, spendLimits: 'unsupported' as const }
     expect(checkPolicy(exact, { approvals: 'grants', approve: 'host' })).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['toolControl'], reason: HOST_APPROVALS_UNAVAILABLE } })
     expect(checkPolicy(exact, { approvals: 'grants' })).toEqual({ ok: true })
   })
@@ -133,7 +130,7 @@ describe('approvals answered by a bot authority (PR 6 6c-1)', () => {
   const authority = { activationId: 'act-1', check: () => ({ ok: true }) } as unknown as BotAuthority
 
   it('are admitted on a runtime that holds every call to it, which receives that authority and the shared counts', async () => {
-    const s = setup({ botAuthority: true })
+    const s = setup({ botControl: 'exact' })
     const binding = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: { ...BOT_POLICY, approve: 'host' } })
     const charged: string[] = []
     const counters = { charge: (kind: 'request' | 'tool') => { charged.push(kind); return { ok: true as const, count: charged.length } } }
@@ -146,7 +143,7 @@ describe('approvals answered by a bot authority (PR 6 6c-1)', () => {
   })
 
   it('a bot policy without its bot authority never reaches the runtime, nor does a bot authority on another policy', async () => {
-    const s = setup({ botAuthority: true })
+    const s = setup({ botControl: 'exact' })
     const binding = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: { ...BOT_POLICY, approve: 'host' } })
     const spec = s.spec(binding)
     const { bot: _bot, ...plainApp } = spec.app!
@@ -157,37 +154,19 @@ describe('approvals answered by a bot authority (PR 6 6c-1)', () => {
     expect(s.hosts).toHaveLength(0)
   })
 
-  it('fail closed: with bot runtimes still lacking a piece, a bot turn is refused at admission', async () => {
-    const gaps = ['a piece bots rely on']
-    const s = setup({ botAuthority: true, gaps })
-    const binding = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: { ...BOT_POLICY, approve: 'host' } })
-    await expect(s.harness.startTurn(s.spec(binding)).result).rejects.toMatchObject({ code: 'policy_unenforceable', details: { missing: ['containment'], reason: botRuntimeGapReason(gaps) } })
-    expect(s.hosts).toHaveLength(0)
-    expect(s.harness.checkPolicy('claude', { origin: 'bot', ...BOT_POLICY, approve: 'host' })).toMatchObject({ ok: false, error: { missing: ['containment'] } })
-  })
-
-  it('no piece is missing any more (Bot Phase 1 §5.9): by default a runtime that holds bots admits a bot turn', async () => {
-    const s = setup({ botAuthority: true, defaultGaps: true })
-    const binding = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: { ...BOT_POLICY, approve: 'host' } })
-    await expect(s.harness.startTurn(s.spec(binding)).result).resolves.toMatchObject({ text: 'ok' })
-    expect(s.hosts).toHaveLength(1)
-  })
-
-  it('canHoldBot: a bot policy on a runtime that holds a bot authority, and nothing else', () => {
+  it('canHoldBot: a bot policy on a runtime with botControl, and nothing else', () => {
     const policy = { origin: 'bot' as const, ...BOT_POLICY, approve: 'host' as const }
-    expect(setup({ botAuthority: true }).harness.canHoldBot('claude', policy)).toEqual({ ok: true })
-    // A runtime without a bot gate (Codex, an interactive Claude Code entry).
-    expect(setup().harness.canHoldBot('claude', policy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['toolControl'], instanceId: 'claude' } })
+    expect(setup({ botControl: 'exact' }).harness.canHoldBot('claude', policy)).toEqual({ ok: true })
+    // A runtime without botControl.
+    expect(setup().harness.canHoldBot('claude', policy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['botControl'], instanceId: 'claude' } })
     // Not a bot policy, and an instance that does not exist.
     const { authority: _authority, ...notBot } = policy
-    expect(setup({ botAuthority: true }).harness.canHoldBot('claude', notBot)).toMatchObject({ ok: false })
-    expect(setup({ botAuthority: true }).harness.canHoldBot('missing', policy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable' } })
-    // The rest of `checkPolicy` still applies (a gap, here).
-    expect(setup({ botAuthority: true, gaps: ['a piece'] }).harness.canHoldBot('claude', policy)).toMatchObject({ ok: false, error: { missing: ['containment'] } })
+    expect(setup({ botControl: 'exact' }).harness.canHoldBot('claude', notBot)).toMatchObject({ ok: false })
+    expect(setup({ botControl: 'exact' }).harness.canHoldBot('missing', policy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable' } })
   })
 
   it('are refused on the same runtime for anything but a bot authority', () => {
-    const s = setup({ botAuthority: true })
+    const s = setup({ botControl: 'exact' })
     expect(s.harness.checkPolicy('claude', { approvals: 'grants', approve: 'host', authority: { kind: 'definition', digest: 'd' } }))
       .toMatchObject({ ok: false, error: { reason: HOST_APPROVALS_UNAVAILABLE } })
     expect(s.harness.checkPolicy('missing', { approvals: 'ask' })).toMatchObject({ ok: false, error: { code: 'policy_unenforceable' } })
@@ -196,7 +175,7 @@ describe('approvals answered by a bot authority (PR 6 6c-1)', () => {
 
 describe('a stored binding keeps its policy', () => {
   it('a retry of the run runs on the stored binding\'s policy, and a binding whose policy changed is refused', async () => {
-    const s = setup()
+    const s = setup({ botControl: 'exact' })
     const binding = stored(await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: BOT_POLICY }))
     await s.harness.startTurn(s.spec(binding)).result
     await s.harness.startTurn(s.spec(stored(binding), 'run-1', 2)).result
@@ -212,7 +191,7 @@ describe('a stored binding keeps its policy', () => {
 
 describe('a policy change is a new MCP epoch', () => {
   it('adds the digest to the bearer\'s generation: the same policy keeps it, another digest changes it', async () => {
-    const s = setup()
+    const s = setup({ botControl: 'exact' })
     const first = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: BOT_POLICY })
     await s.harness.startTurn(s.spec(first, 'run-1')).result
     const same = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: BOT_POLICY })

@@ -361,12 +361,12 @@ export function reviewEffortFor(account: Pick<ReviewAccount, 'instanceId' | 'eff
 // ---------------------------------------------------------------------------------------------
 // From the app's data
 
-/** The resolver's view of provider snapshots: every entry turned on (not a bot-only locked one) with visible models. */
+/** The resolver's view of provider snapshots: every entry turned on with visible models. */
 export function reviewInstancesFromSnapshots(snapshots: readonly InstanceSnapshot[] | undefined): ReviewInstanceInput[] {
   if (!snapshots) return []
   const instances: ReviewInstanceInput[] = []
   for (const snapshot of sortInstances(snapshots)) {
-    if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') continue
+    if (!snapshot.enabled.effective) continue
     const models = snapshot.models.entries.filter((model) => !model.hidden)
     if (!models.length) continue
     const { status, statusText } = reviewInstanceStatus(snapshot)

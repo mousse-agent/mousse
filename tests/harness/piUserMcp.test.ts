@@ -5,7 +5,7 @@ import type { DefinitionAuthority } from '../../src/mms/agentDefinitions/definit
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
 import type { BotAuthority, BotMcpTool } from '../../src/shared/bots/personal/authority'
-import { PI_RPC_EXACT_CAPS } from '../../src/mms/harness/drivers/pi'
+import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 import type { AdapterHost } from '../../src/mms/harness/adapter'
 import { ToolRegistry, type UserMcpProxy } from '../../src/mms/run/mcp/appTools/registry'
 import { AppToolTurns } from '../../src/mms/run/mcp/appTools/turns'
@@ -95,7 +95,7 @@ async function run(options: { definition?: (project: string) => DefinitionAuthor
     toolLedger: () => ({ start: (call) => (ledger.push(`start:${call.name}`), 'row'), commit: () => void ledger.push('commit'), failed: () => void ledger.push('failed') })
   })
   const { engine, recorder, project } = await setup(cleanups, {
-    capabilities: { ...PI_RPC_EXACT_CAPS },
+    capabilities: { ...PI_RPC_CAPS },
     mousseTools: (threadId, runId) => registry.listForTurn(threadId, runId),
     userMcpTools: async (threadId, runId) => registry.userMcpListingForTurn(threadId, runId),
     ...(options.bot ? { onBotProcess: () => {} } : {})

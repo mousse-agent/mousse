@@ -221,7 +221,7 @@ export class BotProcessRegistry implements BotProcessSupervision {
   }
 
   /**
-   * A runtime's process report (`onLockedProcess`, Pi's `onBotProcess`): the armed dispatch on
+   * A runtime's process report (Pi's `onBotProcess`): the armed dispatch on
    * `threadId`, the latest one armed. The process leads its own group (`detached`). Throws when no
    * dispatch is armed on that thread: the runtime then ends the process.
    */
