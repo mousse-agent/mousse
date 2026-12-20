@@ -179,6 +179,17 @@ describe('a bot automation\'s request URL and one-time run, held until the bot c
     expect(f.store.activation(inserted[0]!)!.trigger).toMatchObject({ input: expect.stringContaining('Second') })
   })
 
+  it("a request's run that stopped for its owner stays when the next request runs: each carries its own message", async () => {
+    await f.bots.reconcileOnStartup()
+    const added = hooked()
+    expect(send(added.jobId, 'First')).toMatchObject({ kind: 'accepted' })
+    const [first] = (await f.tickSchedules(new Date(f.clock.now))).inserted
+    f.store.moveActivation(first!, ['running'], 'paused', { endReason: 'unknown_calls' })
+    expect(send(added.jobId, 'Second')).toMatchObject({ kind: 'accepted' })
+    expect((await f.tickSchedules(new Date(f.clock.now + 1000))).inserted).toHaveLength(1)
+    expect(f.store.activation(first!)).toMatchObject({ status: 'paused', endReason: 'unknown_calls' })
+  })
+
   it('a one-time automation run early with Run now stays spent through Pause and Resume', async () => {
     await f.bots.reconcileOnStartup()
     const runAt = f.clock.now + 60 * MIN

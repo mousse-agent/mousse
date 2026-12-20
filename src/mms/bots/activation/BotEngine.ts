@@ -2673,9 +2673,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (inserted) this.refuseOverQueue(botId, 'run')
       // An earlier run of this schedule that stopped for the owner to decide waits for a Continue that no window offers,
       // and would stay held beside every later run. This run does the same job again, so that one ends now. One the
-      // owner's Pause cut off is not among them: it goes on at Resume.
-      if (inserted && this.store.activation(id)?.status === 'queued') {
-        superseded = this.store.laneActivations(botId, 'run', ['paused']).filter((row) => same(row) && STOPPED_FOR_OWNER.has(row.endReason ?? ''))
+      // owner's Pause cut off is not among them: it goes on at Resume. A run for a request to the automation's URL carries
+      // that request's own message, so it never does another's job: neither side of a request ends the other.
+      const request = (idempotencyKey: string) => idempotencyKey.startsWith(`sched:${botId}:${scheduleId}:${webhookOccurrenceKey('')}`)
+      if (inserted && !request(key) && this.store.activation(id)?.status === 'queued') {
+        superseded = this.store.laneActivations(botId, 'run', ['paused']).filter((row) => same(row) && !request(row.idempotencyKey) && STOPPED_FOR_OWNER.has(row.endReason ?? ''))
         for (const row of superseded) {
           this.store.moveActivation(row.id, ['paused'], 'cancelled', { endReason: 'superseded' })
           this.store.closeEscalations(row.id, 'cancelled')
