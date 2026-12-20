@@ -44,6 +44,40 @@ describe('the advertised record', () => {
     expect(resolved(seen)).toEqual(['192.168.1.9:4000', '[2001:db8::9]:4000'])
   })
 
+  it('caches passive responses received outside browse, drops ttl=0 goodbyes, and expires stale records', async () => {
+    vi.useFakeTimers()
+    const sockets = new Map<string, FakeMdns>()
+    const mdns = makeFrontMdns(
+      () => undefined,
+      (link) => {
+        const fake = new FakeMdns()
+        sockets.set(link.name, fake)
+        return fake
+      },
+      () => [HOME]
+    )
+    const socket = sockets.get('eth0')!
+    // Unsolicited announcement arrives before any browse starts.
+    socket.emit('response', records('mousse-abcdefghijkl', 46603, 60, { v4: ['192.168.1.9'], v6: [] }))
+    const first = mdns.browse(100)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await first).toEqual(['192.168.1.9:46603'])
+
+    // Expiry removes the cached entry.
+    await vi.advanceTimersByTimeAsync(60_000)
+    const expired = mdns.browse(100)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await expired).toEqual([])
+
+    // A fresh announcement is cached again, and a ttl=0 goodbye removes it immediately.
+    socket.emit('response', records('mousse-abcdefghijkl', 46603, 60, { v4: ['192.168.1.9'], v6: [] }))
+    socket.emit('response', records('mousse-abcdefghijkl', 46603, 0, { v4: ['192.168.1.9'], v6: [] }))
+    const afterGoodbye = mdns.browse(100)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await afterGoodbye).toEqual([])
+    mdns.close()
+  })
+
   it('names nothing but the service, a random name and v=1', () => {
     const { answers, additionals } = records('mousse-abcdefghijkl', 4000, 120, ADDRESSES)
     expect(answers).toEqual([
