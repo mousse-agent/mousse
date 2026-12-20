@@ -18,7 +18,8 @@ describe("another computer's usage.limits on the Usage page", () => {
       id: 'claude-subscription', status: 'available', plan: 'Max', account: 'a1.oYKhTkobudSME7n06u-V-G-ZKNf3Cll0',
       signedInAs: { email: 'Sam.Rivera@example.com', organization: 'Example Labs' }
     })
-    expect(claude!.windows.map((window) => [window.id, window.remainingPercent])).toEqual([['five_hour', 100], ['seven_day', 42], ['seven_day_fable', 88]])
+    // Expired unread five_hour window is omitted rather than fabricated as 100%.
+    expect(claude!.windows.map((window) => [window.id, window.remainingPercent])).toEqual([['seven_day', 42], ['seven_day_fable', 88]])
   })
 
   it('several sign-ins stay apart, a budget is a share, and a provider without numbers says why', () => {
