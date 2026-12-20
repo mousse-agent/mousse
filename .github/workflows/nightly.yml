@@ -4,8 +4,8 @@ name: Nightly
 # last nightly. Phase 1 creates the prerelease as soon as the first package finishes (Linux x64,
 # ~6 min), and every other package job uploads its binaries as it finishes — all without update
 # feeds. Each platform's update feed (nightly*.yml) is uploaded only once both that platform's
-# binaries are uploaded AND all required checks pass; if checks fail, no feed is published, the
-# release notes warn that tests failed, and the run fails.
+# binaries are uploaded AND all required checks pass; if checks fail or are cancelled, this run's
+# prerelease and tag are deleted automatically, late uploads skip cleanly, and the run fails.
 # Version: <next stable>-nightly.<UTC date>.<run number>, such as 0.1.2-nightly.20261022.17.
 on:
   schedule:
@@ -204,6 +204,31 @@ jobs:
             echo "Deleting $tag"
             gh release delete "$tag" --yes
           done
+
+  # If required checks fail or are cancelled, delete this run's prerelease and tag immediately so
+  # no untested build stays published. Late phase-2 uploads see the release is gone and skip cleanly.
+  cleanup-failed-checks:
+    name: Delete failed nightly release
+    needs: [resolve, checks, publish]
+    if: always() && needs.publish.result == 'success' && needs.checks.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - run: node scripts/nightly-release-assets.mjs delete-release --tag "v$VERSION" --version "$VERSION"
 
   # Phase 2 binary uploads: each platform attaches its installers/archives to the existing
   # prerelease as soon as publish and its own package job succeed, without update feeds.
@@ -511,14 +536,15 @@ jobs:
           required="Mousse-$VERSION-arm64.dmg,Mousse-$VERSION-arm64-mac.zip,Mousse-$VERSION-arm64-mac.zip.blockmap,Mousse-$VERSION-x64.dmg,Mousse-$VERSION-x64-mac.zip,Mousse-$VERSION-x64-mac.zip.blockmap"
           node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --only-feeds --require-assets "$required"
 
-  # Runs after checks and every phase-2/3 job settle: writes the final canonical checksum file,
-  # marks the release notes when checks failed, and fails the run naming what is missing.
+  # Runs after checks and every phase-2/3 job settle: writes the final canonical checksum file when
+  # checks passed, or confirms this run's release and tag are deleted when checks failed.
   publish-checksums:
     name: Finalize release
     needs:
       - resolve
       - checks
       - publish
+      - cleanup-failed-checks
       - package-linux-x64
       - package-linux-arm64
       - package-windows-x64
@@ -559,10 +585,11 @@ jobs:
           node-version: '24.20.0'
           package-manager-cache: false
       - name: Sync final SHA256SUMS
+        if: needs.checks.result == 'success'
         run: node scripts/nightly-release-assets.mjs sync-checksums --tag "v$VERSION" --version "$VERSION"
-      - name: Mark release notes when tests failed
+      - name: Confirm failed nightly release is deleted
         if: needs.checks.result != 'success'
-        run: node scripts/nightly-release-assets.mjs mark-tests-failed --tag "v$VERSION" --version "$VERSION"
+        run: node scripts/nightly-release-assets.mjs delete-release --tag "v$VERSION" --version "$VERSION"
       - name: Report nightly status
         run: |
           node -e '
@@ -582,7 +609,22 @@ jobs:
             ];
             const problems = [];
             if (checksResult !== "success") {
-              problems.push(`Checks (${checksResult}) — no update feeds were published`);
+              const cleanupResult = needs["cleanup-failed-checks"].result;
+              const lines = [
+                `### Nightly v${process.env.VERSION} (checks: ${checksResult} — release deleted)`,
+                "",
+                `Required checks ended with \`${checksResult}\`. Release and tag \`v${process.env.VERSION}\` deleted (cleanup job: \`${cleanupResult}\`); no update feeds were published.`,
+                "",
+                "| Platform | Build | Upload | Update feed |",
+                "|---|---|---|---|",
+                ...rows.map(([label, build, upload, feed]) => `| ${label} | ${build} | ${upload} | ${feed} |`),
+              ];
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+              }
+              console.log(lines.join("\n"));
+              console.error(`::error::Nightly v${process.env.VERSION} failed checks (${checksResult}) — release deleted. No update feeds were published.`);
+              process.exit(1);
             }
             const lines = [
               `### Nightly v${process.env.VERSION} (checks: ${checksResult})`,
