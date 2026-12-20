@@ -593,8 +593,10 @@ export class NetEngineService implements EngineDirectoryPort {
       if (!on && started) {
         for (const row of started.peers.all()) {
           if (!row.computerBinding || !isServingState(row.state)) continue
+          const key = DeviceRegistry.deviceKey(row)
           this.teardown(row.localId)
-          this.pendingBotRemovals.add(DeviceRegistry.deviceKey(row))
+          if (!this.hasOtherUnblockedPairing(started.peers, started.rt, key, row.localId))
+            this.pendingBotRemovals.add(key)
           started.peers.prune(row.localId)
         }
       }
@@ -2162,8 +2164,31 @@ export class NetEngineService implements EngineDirectoryPort {
     return this.started?.peers.deviceKey(node) ?? node
   }
 
+  private hasOtherUnblockedPairing(
+    peers: DeviceRegistry,
+    rt: NetRuntime,
+    key: string,
+    excluding?: NodeId
+  ): boolean {
+    return peers
+      .all()
+      .some(
+        (other) =>
+          other.localId !== excluding &&
+          isServingState(other.state) &&
+          DeviceRegistry.deviceKey(other) === key &&
+          !rt.policy.isBlocked(other.localId)
+      )
+  }
+
   activeDeviceNode(key: string): NodeId | undefined {
-    return this.started?.peers.activeNode(key)
+    const started = this.started
+    if (!started) return undefined
+    const blocked = (node: NodeId) => started.rt.policy.isBlocked(node)
+    return (
+      started.peers.activeNode(key, (node) => blocked(node) || started.rt.policy.get(node).bots === 'off') ??
+      started.peers.activeNode(key, blocked)
+    )
   }
 
   phoneBotChoice(node: NodeId): EnginePeerRow['phoneBots'] {
@@ -2868,7 +2893,10 @@ export class NetEngineService implements EngineDirectoryPort {
       // A removal of a computer and its SSH prepares here take one lock: neither undoes the other (§3.6).
       exclusive: (endpoint, work) =>
         this.sshHost && endpoint ? this.sshHost.locked(endpoint, work) : work(),
-      resetPolicy: (row) => this.options.botDeviceAccess?.forgetDevice(row.localId),
+      resetPolicy: (row) => {
+        if (!this.hasOtherUnblockedPairing(peers, rt, DeviceRegistry.deviceKey(row), row.localId))
+          this.options.botDeviceAccess?.forgetDevice(row.localId)
+      },
       removed: async (row) => {
         const host = this.sshHost
         const helper = this.helper
@@ -2900,7 +2928,8 @@ export class NetEngineService implements EngineDirectoryPort {
         peers.dropAccountReservation(accountReservation(identity))
         const row = peers.byEndpoint(identity)
         const key = DeviceRegistry.keyOf(identity)
-        if (key) this.options.botDeviceAccess?.forgetDevice(key)
+        if (key && !this.hasOtherUnblockedPairing(peers, rt, key, row?.source === 'account' ? row.localId : undefined))
+          this.options.botDeviceAccess?.forgetDevice(key)
         if (row?.source === 'account') {
           this.teardown(row.localId)
           peers.prune(row.localId)
@@ -3303,7 +3332,8 @@ export class NetEngineService implements EngineDirectoryPort {
         if (!row) throw new NetError('revoked')
         if (check && row.computerBinding) throw new NetError('forbidden')
         if (change.blocked) {
-          this.options.botDeviceAccess?.forgetDevice(node)
+          if (!this.hasOtherUnblockedPairing(started.peers, started.rt, DeviceRegistry.deviceKey(row), node))
+            this.options.botDeviceAccess?.forgetDevice(node)
           if (row.phoneBots) started.peers.update(node, { phoneBots: 'pending' })
         }
         saved = started.rt.policy.set(node, policyChange)
