@@ -2,6 +2,7 @@ import { NetError } from '../../shared/net'
 import type {
   NetEngineAccount,
   NetEnginePlus,
+  NetEnginePlusProfile,
   NetEngineLinkState,
   NetEngineRelayClass,
   NetEngineRemoval,
@@ -97,6 +98,29 @@ function originOf(url: string | undefined): string | undefined {
 const num = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+
+/** The picture's address when it is a well-formed `https:` one; anything else is not shown. */
+export function safeAvatarUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** `{username, avatarUrl, revision}` from `plus.status` `profile` or a `plus.profile` event; undefined when unusable. */
+export function profileOf(value: unknown): NetEnginePlusProfile | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Json
+  const username = str(raw.username)?.trim()
+  const avatarUrl = safeAvatarUrl(raw.avatarUrl)
+  const revision = typeof raw.revision === 'number' && Number.isFinite(raw.revision) ? raw.revision : 0
+  if (!username && !avatarUrl) return undefined
+  return { ...(username ? { username: username.slice(0, 64) } : {}), ...(avatarUrl ? { avatarUrl } : {}), revision }
+}
+
 const obj = (value: unknown): Json | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : undefined
 
@@ -302,6 +326,8 @@ export class EnginePlus {
       ...(linkState === 'Linking' && link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
       ...(str(reply.link_result) ? { linkResult: str(reply.link_result) } : {}),
       ...(linked && str(reply.linked_account) ? { linkedAccount: str(reply.linked_account) } : {}),
+      // A Plus or helper without profiles sends none: the window shows the default picture.
+      ...(linked && profileOf(reply.profile) ? { profile: profileOf(reply.profile) } : {}),
       ...(this.codeRejected && link ? { codeRejected: true } : {}),
       ...(str(account?.plan) ? { plan: str(account?.plan) } : {}),
       ...(str(account?.plan_id) ? { planId: str(account?.plan_id) } : {}),
@@ -345,6 +371,14 @@ export class EnginePlus {
         // is signed out, with nothing to show as an error.
         void this.refreshStatus()
         return
+      case 'plus.profile': {
+        // A new revision of the Mousse ID profile. An older one, or one while signed out, is dropped.
+        const profile = profileOf(event)
+        if (!this.plus?.linked || !profile || (this.plus.profile && this.plus.profile.revision > profile.revision)) return
+        this.plus = { ...this.plus, profile }
+        this.changed()
+        return
+      }
       case 'plus.reach': {
         if (!this.plus) return
         const since = num(event.since)

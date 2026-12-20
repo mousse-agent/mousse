@@ -278,3 +278,52 @@ describe('sign-in through the browser (design A.3, return links)', () => {
     expect(h.sent('plus.link.cancel')).toHaveLength(1)
   })
 })
+
+describe('the Mousse ID profile', () => {
+  const PROFILE = { username: 'ada.l-1', avatarUrl: 'https://plus.test/v1/avatars/7f3a.webp', revision: 7 }
+  const attached = async (status: Json, changed = () => undefined) => {
+    const h = helper({ 'plus.status': status })
+    const plus = new EnginePlus(changed)
+    plus.attach(h.stub)
+    await settle()
+    return { h, plus }
+  }
+
+  it('reads the username and picture from plus.status', async () => {
+    const { plus } = await attached({ ...LINKED, linked_account: 'ada@example.com', profile: PROFILE })
+    expect(plus.view().plus).toMatchObject({ linkedAccount: 'ada@example.com', profile: PROFILE })
+  })
+
+  it('has no profile when the helper or Plus sends none, or an empty one', async () => {
+    for (const profile of [undefined, null, {}, { username: null, avatarUrl: null, revision: 1 }]) {
+      const { plus } = await attached({ ...LINKED, ...(profile === undefined ? {} : { profile }) })
+      expect(plus.view().plus?.linked).toBe(true)
+      expect(plus.view().plus?.profile).toBeUndefined()
+    }
+  })
+
+  it('keeps only an https picture', async () => {
+    for (const avatarUrl of ['http://plus.test/a.webp', 'javascript:alert(1)', 'data:image/png;base64,AA', 'https://u:p@plus.test/a.webp', 'not a url']) {
+      const { plus } = await attached({ ...LINKED, profile: { username: 'ada', avatarUrl, revision: 1 } })
+      expect(plus.view().plus?.profile).toEqual({ username: 'ada', revision: 1 })
+    }
+  })
+
+  it('follows a newer plus.profile event and drops an older one', async () => {
+    let changes = 0
+    const { h, plus } = await attached({ ...LINKED, profile: PROFILE }, () => { changes++ })
+    const before = changes
+    h.emit({ ev: 'plus.profile', username: 'ada', avatarUrl: 'https://plus.test/v1/avatars/9b1c.webp', revision: 8 })
+    expect(plus.view().plus?.profile).toEqual({ username: 'ada', avatarUrl: 'https://plus.test/v1/avatars/9b1c.webp', revision: 8 })
+    expect(changes).toBe(before + 1)
+    h.emit({ ev: 'plus.profile', username: 'old', avatarUrl: null, revision: 3 })
+    expect(plus.view().plus?.profile?.username).toBe('ada')
+  })
+
+  it('ignores a profile while signed out', async () => {
+    const { h, plus } = await attached({ configured: true, linked: false, url: 'https://plus.test', profile: PROFILE })
+    expect(plus.view().plus?.profile).toBeUndefined()
+    h.emit({ ev: 'plus.profile', ...PROFILE })
+    expect(plus.view().plus?.profile).toBeUndefined()
+  })
+})

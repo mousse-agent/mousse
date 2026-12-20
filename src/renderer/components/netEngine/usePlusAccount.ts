@@ -76,10 +76,11 @@ export async function signInTurningNetworkingOn(): Promise<void> {
 }
 
 /**
- * The name the account shows by in the open: Mousse ID. Its email is never shown in the clear, only scrambled until
- * clicked (`HiddenEmail`, as provider account emails are), from `plusAccountEmail`.
+ * The name the account shows by in the open: its Mousse ID username, or "Mousse ID" without one (a Plus without
+ * profiles, or the profile not read yet). Its email is never shown in the clear, only scrambled until clicked
+ * (`HiddenEmail`, as provider account emails are), from `plusAccountEmail`.
  */
-export const plusAccountName = (_plus?: NetEnginePlus): string => 'Mousse ID'
+export const plusAccountName = (plus?: NetEnginePlus): string => plus?.profile?.username || 'Mousse ID'
 
 /** The email Plus named for the linked account, for `HiddenEmail` only; undefined when it named none. */
 export const plusAccountEmail = (plus: NetEnginePlus | undefined): string | undefined => plus?.linkedAccount || undefined
