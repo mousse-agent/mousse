@@ -115,6 +115,16 @@ export function relayTestLinks(text: string | undefined): Array<{ link: string; 
   return out
 }
 
+/**
+ * The way an invitation of this run names: in a routes run, the one way each computer is reached by (`tcp` mapped to
+ * its class, `ws` a tunnel); otherwise, and to set up a relay run, the same network.
+ */
+export function inviteWay(): 'lan' | 'tailnet' | 'public' | 'tunnel' {
+  if (CHECK_ROUTE === 'tcp') return CHECK_CLASS
+  if (CHECK_ROUTE === 'ws') return 'tunnel'
+  return 'lan'
+}
+
 /** The route kind and class every connection of a routes run must report. */
 export function expectedRoute(): { kind: string; class: string } | undefined {
   if (CHECK_ROUTE === 'tcp') return { kind: 'tcp', class: CHECK_CLASS }
@@ -921,7 +931,7 @@ export class Fabric {
     { back = true } = {}
   ): Promise<{ callerOnOwner: NodeId; ownerOnCaller: NodeId; grant: string }> {
     if (ONE_WAY) return this.sshPair(owner, caller)
-    const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
+    const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
     const stopApproving = approveAll(owner)
     let joined: { node: NodeId }
     try {

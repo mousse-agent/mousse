@@ -38,6 +38,7 @@ import {
   guardEgress,
   rowFor,
   step,
+  inviteWay,
   type Computer
 } from './harness'
 
@@ -55,7 +56,7 @@ describe.skipIf(CHECK_ROUTE === 'ssh')('phase1b.routes-app', () => {
 
   /** `caller` joins the owner's invitation through its window, sharing `share`. */
   async function join(caller: Computer, share: string[]) {
-    const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
+    const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
     const preview = await step(undefined, () =>
       caller.dispatch('netEngine.join.preview', { ticket: invite.uri }, true)
     )

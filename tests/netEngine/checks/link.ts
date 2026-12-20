@@ -22,7 +22,7 @@ import { connect, createServer, type Socket } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Spawned } from '../../net/bridge/routed/terminalFixture'
-import { approveAll, codeOf, deviceState, eventually, type Computer, type Fabric } from './harness'
+import { approveAll, codeOf, deviceState, eventually, inviteWay, type Computer, type Fabric } from './harness'
 
 export type Role = 'host' | 'caller'
 
@@ -308,7 +308,7 @@ export function hostSide(
     invite: async ({ name }: { name: string }) => {
       const computer = get(name)
       stops.push(approveAll(computer))
-      return (await computer.dispatch('netEngine.invite', { way: 'lan' }, true)).uri
+      return (await computer.dispatch('netEngine.invite', { way: inviteWay() }, true)).uri
     },
     /** What `name`'s Devices list shows for `endpoint` (`none` without a row). */
     /** The row `name` keeps for `endpoint`: its pairing state and what its Devices list shows. */

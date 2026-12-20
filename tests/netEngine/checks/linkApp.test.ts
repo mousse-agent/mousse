@@ -37,9 +37,9 @@ interface Link {
   attemptsLeft: number
 }
 
-/** The host's window shows a Send link. */
-const sendLink = (host: Computer): Promise<Link> =>
-  host.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
+/** The host's window shows a Send link over `way`. */
+const sendLink = (host: Computer, way: 'lan' | 'tailnet' = 'lan'): Promise<Link> =>
+  host.dispatch('netEngine.invite', { kind: 'link', way }, true)
 
 /** What the host's window shows for its link now: the code, the tries left, how it ended. */
 const shown = (host: Computer, invitation: string) =>
@@ -98,9 +98,12 @@ async function pin(joiner: Computer, host: Computer): Promise<void> {
   await joiner.engine.request('peer.add', { identity: host.endpoint, name: host.name, routes: [] })
 }
 
-/** What a one-way SSH add leaves (A uses B): `host` grants `user`, and `user` pins `host`. Answers the grant. */
-async function oneWay(host: Computer, user: Computer): Promise<string> {
-  const answer = await host.engine.request('grant.add', { identity: user.endpoint, name: user.name, ways: ['ssh'] })
+/**
+ * What a one-way SSH add leaves (A uses B): `host` grants `user` over `ways` (an SSH add's own is `ssh`), and `user`
+ * pins `host`. Answers the grant.
+ */
+async function oneWay(host: Computer, user: Computer, ways: string[] = ['ssh']): Promise<string> {
+  const answer = await host.engine.request('grant.add', { identity: user.endpoint, name: user.name, ways })
   await pin(user, host)
   return String(answer.grant)
 }
@@ -123,7 +126,7 @@ describe('phase1b.link-app', () => {
     if (!REAL_HELPER)
       fabric.network.routes.set(fakeIdentity('link-joiner'), [JOINER_LAN, JOINER_TAILNET])
     const joiner = await fabric.computer('link-joiner')
-    const link = await sendLink(host)
+    const link = await sendLink(host, REAL_HELPER ? 'tailnet' : 'lan')
     await step('no_link', () => {
       expect(link.uri).toMatch(/^mousse:\/\/pair#[A-Za-z0-9_-]+$/)
       // The code is never in the link.
@@ -624,10 +627,10 @@ describe('phase1b.link-app', () => {
   it(
     'a damaged link after a one-way SSH add changes no grant on either side',
     async () => {
-      // A uses B (B grants A; A pins B); both rows came from the SSH add.
+      // A uses B (B grants A; A pins B); both rows came from the SSH add, and B lets A in on the same network too.
       const a = await fabric.computer('ssh-a'),
         b = await fabric.computer('ssh-b')
-      const grant = await oneWay(b, a)
+      const grant = await oneWay(b, a, ['lan', 'ssh'])
       sshRow(a, b, '')
       sshRow(b, a, grant)
       // B sends a link; A opens a damaged copy of it, and meets B's live grant ("already paired").
