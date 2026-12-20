@@ -62,7 +62,7 @@ import {
   engineLimits,
   packagedBuild
 } from './limits'
-import { EngineSessions } from './sessions'
+import { EngineSessions, pathPriority } from './sessions'
 import { ComputerStatusBook, type ComputerStatus } from './computerStatus'
 import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
@@ -2749,6 +2749,8 @@ export class NetEngineService implements EngineDirectoryPort {
         onOutboundChanged: (node) => void this.syncStatuses(node),
         // The helper keeps a newer outbound path (renewed, or dialled while one was up) waiting until told.
         onPathInUse: (connection) => {
+          const route = connection.route
+          console.info('[netEngine] route in use', connection.peer, route?.kind ?? 'unknown', route?.class ?? 'unknown')
           // The access exchange follows the client to the path it uses now.
           access.ensure(connection.peer)
           // The row names the route in use, which may have changed (to the same network, say).
@@ -3300,7 +3302,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const helper = new EngineHelper(new AppChannel(pipe), {
       peers: {
         byIdentity: (identity, grant) => {
-          const row = started.peers.byEndpoint(identity)
+          const row = started.peers.connectionPeer(identity, grant)
           // A joiner's connection waits until `join` answered and `joined` is written (§5.1 step 4).
           if (!row || row.state === 'consented' || (grant !== undefined && grant !== row.grant)) return undefined
           // A computer only let in is not used from here: no client of it rides its connections.
@@ -3524,7 +3526,8 @@ export class NetEngineService implements EngineDirectoryPort {
     const primary = verifiedRoutes(
       serving.map(row => ({ node: row.localId, deviceId: DeviceRegistry.keyOf(row.endpoint) })),
       conflicts,
-      row => started.sessions.online(row.node)
+      row => started.sessions.online(row.node),
+      row => pathPriority(started.sessions.route(row.node))
     )
     return new Set(serving.filter(row => !primary.has(row.localId)).map(row => row.localId))
   }

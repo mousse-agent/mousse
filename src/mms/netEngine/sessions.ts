@@ -1,9 +1,16 @@
 import { NetError } from '../../shared/net/errors'
+import { routePriority } from '../../shared/netEngine/verifiedRoutes'
 import type { NodeId, StreamId } from '../../shared/net'
 import { engineLimits } from './limits'
 import { EngineClient, type EngineClientPort } from './session/client'
 import { EngineHost, type EngineHostPort } from './session/host'
 import type { EngineConnection, EngineRoute } from './session/transport'
+
+/** Prefer a working LAN path, then a direct address, then a relay. */
+export function pathPriority(route?: EngineRoute): number {
+  if (route?.kind === 'relay' || route?.class === 'relay_bulk') return routePriority('relay')
+  return routePriority(route?.class ?? (route?.kind === 'quic' ? 'quic' : undefined))
+}
 
 export interface EngineSessionHooks {
   /** A client of this pairing answered `hello` and is the newest one: new calls use it. */
@@ -83,12 +90,15 @@ export class EngineSessions {
     client.onClosed(() => {
       held.delete(client)
       if (this.ready.get(node) !== client) return void this.options.hooks.onOutboundChanged?.(node)
-      // The slot still holds this generation: hand it to the newest other open, handoff-ready one, if any.
+      // A standby only becomes eligible after its hello has succeeded.
       const next = [...held]
         .filter((other) => other.state() === 'open' && this.handoffReady.has(other))
-        .sort((a, b) => this.generationOf(b) - this.generationOf(a))[0]
-      if (next) this.ready.set(node, next)
-      else {
+        .sort((a, b) => this.comparePaths(a, b))[0]
+      if (next) {
+        this.ready.set(node, next)
+        this.publishHello(next)
+        this.options.hooks.onPathInUse?.(next.connection)
+      } else {
         this.ready.delete(node)
         this.options.hooks.onClientClosed(node)
       }
@@ -97,13 +107,10 @@ export class EngineSessions {
     this.options.hooks.onOutboundChanged?.(node)
     const said = await client.hello(this.options.name())
     if (client.state() !== 'open') throw new NetError('peer_offline')
-    this.said.set(node, said.features)
-    if (said.role) this.options.hooks.onRoleThere?.(node, said.role)
-    this.handoffReady.add(client)
+    this.handoffReady.set(client, said)
     const current = this.ready.get(node)
     if (current && current !== client && current.state() === 'open') {
-      // An older generation whose hello answered later does not take over from a newer one.
-      if (this.generationOf(current) > this.generationOf(client)) return
+      if (this.comparePaths(current, client) < 0) return
       try {
         await this.switchPath(node, current, client)
       } catch (error) {
@@ -113,6 +120,7 @@ export class EngineSessions {
       return
     }
     this.ready.set(node, client)
+    this.publishHello(client)
     this.options.hooks.onClientReady(node)
     this.options.hooks.onPathInUse?.(connection)
   }
@@ -134,13 +142,24 @@ export class EngineSessions {
     const old = await current.switchTo(candidate.connection, limits.pathSwitchDeadlineMs)
     this.clients.get(node)?.delete(candidate)
     this.generations.set(current, this.generationOf(candidate))
+    this.handoffReady.set(current, this.handoffReady.get(candidate)!)
+    this.publishHello(current)
     const next = candidate.connection
     void current.drained(old, limits.pathDrainMs).then(() => {
-      if (next.isOpen()) this.options.hooks.onPathInUse?.(next)
+      if (next.isOpen() && current.connection === next) this.options.hooks.onPathInUse?.(next)
     })
   }
 
-  private readonly handoffReady = new WeakSet<EngineClient>()
+  private readonly handoffReady = new WeakMap<EngineClient, Awaited<ReturnType<EngineClient['hello']>>>()
+  private publishHello(client: EngineClient): void {
+    const said = this.handoffReady.get(client)!
+    this.said.set(client.node, said.features)
+    if (said.role) this.options.hooks.onRoleThere?.(client.node, said.role)
+  }
+  private comparePaths(a: EngineClient, b: EngineClient): number {
+    return pathPriority(a.connection.route) - pathPriority(b.connection.route) ||
+      this.generationOf(b) - this.generationOf(a)
+  }
   private generationOf(client: EngineClient): number {
     return this.generations.get(client) ?? 0
   }

@@ -1,8 +1,14 @@
 import { expect, test } from 'vitest'
-import { commonAccess, verifiedRoutes } from '../../src/shared/netEngine/verifiedRoutes'
+import { commonAccess, routePriority, verifiedRoutes } from '../../src/shared/netEngine/verifiedRoutes'
 
 const proof = { computer: 'cmp_1', name: 'AEONIX', holder: 'direct', refused: 'account', at: 1 }
 const rows = ['account', 'direct', 'other'].map(node => ({ node, name: 'AEONIX', deviceId: 'same-endpoint' }))
+
+test('a working LAN route outranks a relay on the original pairing, and a failed LAN route cannot win', () => {
+  const rank = (row: { node: string }) => routePriority(row.node === 'direct' ? 'relay' : 'lan')
+  expect(verifiedRoutes(rows, [proof], () => true, rank).has('account')).toBe(true)
+  expect(verifiedRoutes(rows, [proof], row => row.node === 'direct', rank).has('direct')).toBe(true)
+})
 
 test('only a verified collision groups two routes, with the live route as the list source', () => {
   for (const live of ['direct', 'account']) {

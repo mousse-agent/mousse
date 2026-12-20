@@ -1,12 +1,19 @@
 import type { BridgeNodePolicy } from '../net/local'
 import { narrowPermissionMode } from '../permissionMode'
-import type { NetEngineStatus } from './local'
+import type { NetEngineDevice, NetEngineStatus } from './local'
+
+export function routePriority(route: NetEngineDevice['route']): number {
+  if (!route) return 3
+  if (route === 'relay') return 2
+  return route === 'lan' ? 0 : 1
+}
 
 /** Only hello proofs that verified but collided with a live pin enter this list. */
 export function verifiedRoutes<T extends { node: string; deviceId?: string }>(
   rows: readonly T[],
   conflicts: NetEngineStatus['computerConflicts'],
-  online: (row: T) => boolean
+  online: (row: T) => boolean,
+  priority: (row: T) => number = () => 0
 ): Map<string, T[]> {
   // Copied profiles can prove the same computer key from different endpoints.
   const endpoints = new Map(rows.map(row => [row.node, row.deviceId]))
@@ -24,7 +31,7 @@ export function verifiedRoutes<T extends { node: string; deviceId?: string }>(
   }
   const result = new Map<string, T[]>()
   for (const group of groups.values()) {
-    const primary = group.find(online) ?? group[0]!
+    const primary = group.filter(online).sort((a, b) => priority(a) - priority(b))[0] ?? group[0]!
     result.set(primary.node, group)
   }
   return result

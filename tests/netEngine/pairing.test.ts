@@ -115,6 +115,21 @@ describe('client selection', () => {
   }
   const current = (sessions: EngineSessions): EngineConnection => sessions.client(node).connection
 
+  it('keeps LAN over newer direct and relay paths, promoting ready alternatives on loss', async () => {
+    const { sessions, links, inUse } = linked([1, 1, 1])
+    const [lan, direct, relay] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    for (const link of links) await sessions.attach(link.outbound)
+    expect(current(sessions)).toBe(lan)
+    lan!.close('lost')
+    await vi.waitFor(() => expect(current(sessions)).toBe(direct))
+    direct!.close('lost')
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    expect(inUse).toEqual(links.map(link => link.outbound.id))
+  })
+
   it('uses the newer connection when the older one answers hello last', async () => {
     const { sessions, links } = linked([80, 5])
     await Promise.all(links.map((link) => sessions.attach(link.outbound)))
