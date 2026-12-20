@@ -2425,6 +2425,7 @@ export class NetEngineService implements EngineDirectoryPort {
             cached.signature !== signature || cached.until <= Date.now()) {
           const entry = {
             identity: row.endpoint, helper: this.helper, signature,
+            failures: cached?.helper === this.helper && cached.identity === row.endpoint ? cached.failures : 0,
             until: Infinity, view: { checks: [...targets.keys()].map(key => ({ key })) }
           }
           this.routeChecks.set(node, entry)
@@ -2447,6 +2448,9 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   private wakeWhenStuck(now: number, stuckMs: number, also?: number): void {
     const due = [...this.since.values()].map((at) => at + stuckMs).filter((at) => at > now)
+    for (const check of this.routeChecks.values()) {
+      if (check.failures && Number.isFinite(check.until)) due.push(Math.max(now, check.until))
+    }
     if (also !== undefined && also > now) due.push(also)
     if (this.stuckTimer) clearTimeout(this.stuckTimer)
     this.stuckTimer = undefined
@@ -2744,7 +2748,8 @@ export class NetEngineService implements EngineDirectoryPort {
           // Stopping: the store is closed, and nothing is written.
           const row = liveRow(node)
           const path = sessions.inUse(node)
-          if (row && path?.reversed && path.route?.kind === 'relay' && this.helper?.has('path-choice') &&
+          if (row && path?.reversed && this.helper?.has('path-choice') &&
+              (deviceRoute(path.route) !== 'lan' || this.routeChecks.get(node)?.view.preferred) &&
               row.ways !== 'in' && !row.phoneBots && !rt.policy.get(node).blocked && pairing.accepted(node) && !this.cutOff(node)) {
             void this.helper.dial(row.endpoint, node, 'automatic').catch(() => undefined)
           }
@@ -3512,10 +3517,16 @@ export class NetEngineService implements EngineDirectoryPort {
       this.started?.peers.serving(node)?.endpoint === identity && !this.started.rt.policy.get(node).blocked
     try {
       const { preference } = await helper.request('path.preference', { identity })
+      entry.failures = 0
       if (preference && typeof preference === 'object') {
         const saved = preference as RouteTarget
         view.preferred = [...targets].find(([, t]) => t.way === saved.way &&
           t.address === saved.address && t.destination === saved.destination)?.[0] ?? 'unavailable'
+        // The preference read and the callback hello can finish in either order.
+        const path = this.started?.sessions.inUse(node)
+        if (current() && path?.reversed && deviceRoute(path.route) === 'lan' && !helper.holds(identity, 'out')) {
+          void helper.dial(identity, node, 'automatic').catch(() => undefined)
+        }
       }
       for (const check of view.checks) {
         if (!current()) return
@@ -3530,9 +3541,14 @@ export class NetEngineService implements EngineDirectoryPort {
         if (current()) this.changed()
       }
     } catch {
-      // An unavailable helper cannot confirm the saved choice.
+      // Pairing can publish the device before the helper has stored its peer.
+      // Wake the open panel even if no more connection events arrive.
+      if (!current()) return
+      entry.failures = Math.min(8, entry.failures + 1)
+      for (const check of view.checks) check.busy = true
     } finally {
-      entry.until = Date.now() + 60_000
+      entry.until = Date.now() + (entry.failures ? Math.min(60_000, 250 * 2 ** entry.failures) : 60_000)
+      if (entry.failures && current()) this.changed()
     }
   }
 
@@ -3546,7 +3562,15 @@ export class NetEngineService implements EngineDirectoryPort {
     if (!target) throw new NetError('bad_request')
     try {
       if (target === 'automatic') await helper.request('path.preference', { identity: row.endpoint, preference: null })
-      await helper.dial(row.endpoint, node, target)
+      try {
+        await helper.dial(row.endpoint, node, target)
+      } catch (error) {
+        // A handoff already owns the candidate slot. Save the choice and let
+        // the selector reconcile it when the current handoff settles.
+        if (target === 'automatic' || helperCode(error) !== 'busy' || this.helper !== helper ||
+            this.require().peers.serving(node)?.endpoint !== row.endpoint) throw error
+        await helper.request('path.preference', { identity: row.endpoint, preference: target })
+      }
     } finally {
       // Preferences belong to the endpoint, including any second pairing.
       for (const [id, entry] of this.routeChecks) if (entry.identity === row.endpoint) this.routeChecks.delete(id)
@@ -4155,6 +4179,7 @@ function reachError(error: unknown): unknown {
 
 type RouteTarget = { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string }
 interface RouteCheck {
+  failures: number
   identity: string
   helper: EngineHelper
   signature: string

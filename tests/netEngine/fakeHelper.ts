@@ -762,6 +762,7 @@ export interface FakePlus {
 }
 
 export class FakeHelper {
+  delayNextPreferenceRead = false
   alive = true
   /** Every request its app sent, in order. */
   readonly requests: Array<Record<string, any>> = []
@@ -1674,6 +1675,10 @@ export class FakeHelper {
           reply()
           return void setImmediate(() => this.kill())
         case 'path.preference':
+          if (this.delayNextPreferenceRead && !('preference' in message)) {
+            this.delayNextPreferenceRead = false
+            return reply({ error: 'no_peer' })
+          }
           return reply({ preference: null })
         case 'path.try':
           return message.activate ? reply({ error: 'timeout' }) :

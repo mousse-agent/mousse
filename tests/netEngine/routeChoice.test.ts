@@ -1,5 +1,26 @@
 import { expect, it } from 'vitest'
-import { eventually, Fabric, REAL_HELPER } from './checks/harness'
+import { CHECK_ROUTE, eventually, Fabric, REAL_HELPER } from './checks/harness'
+
+it.skipIf(!REAL_HELPER || !!CHECK_ROUTE)('measures and selects LAN through two disposable local helpers', async () => {
+  const fabric = new Fabric()
+  try {
+    const desk = await fabric.computer('route-desk')
+    const book = await fabric.computer('route-book')
+    const { ownerOnCaller: node } = await fabric.pair(desk, book)
+    const view = () => book.mms.netEngine.status().devices.find(row => row.node === node)
+    await eventually(() => expect(view()?.routeChoice?.checks).toContainEqual({ key: 'local', ms: expect.any(Number) }))
+    await book.dispatch('netEngine.route.choose', { node, key: 'local' }, true)
+    await eventually(() => expect(view()?.routeChoice?.preferred).toBe('local'))
+    await book.dispatch('netEngine.route.choose', { node, key: 'automatic' }, true)
+    await eventually(() => {
+      expect(view()?.routeChoice?.checks.find(c => c.key === 'local')?.ms).toEqual(expect.any(Number))
+      expect(view()?.routeChoice?.preferred).toBeUndefined()
+      expect(view()?.online).toBe(true)
+    })
+  } finally {
+    await fabric.close()
+  }
+}, 120_000)
 
 it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects arbitrary activation keys', async () => {
   const fabric = new Fabric()
@@ -14,7 +35,10 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
     }
     const desk = await fabric.computer('desk')
     const book = await fabric.computer('book')
+    desk.fake!.delayNextPreferenceRead = true
     const { callerOnOwner: node } = await fabric.pair(desk, book)
+    // Do not request status here. The daemon must retry without the panel polling.
+    await eventually(() => expect(desk.fake!.requests.filter(r => r.op === 'path.preference')).toHaveLength(2))
     await desk.dispatch('netEngine.address.add', { node, address: tunnel }, true)
     const view = () => desk.mms.netEngine.status().devices.find(row => row.node === node)?.routeChoice
     await eventually(() => expect(view()?.checks).toEqual(expect.arrayContaining([
