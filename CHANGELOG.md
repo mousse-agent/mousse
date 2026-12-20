@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot's browser tabs now show even when the thread right panel is closed.
 - Group chats now open a bot picker when you type `@`, send resolved bot mentions when the Group engine supports them, and show a plain notice instead of silently ignoring `@Name` when it does not or when the bot is not in the channel.
 - Read-only reviews and subagents on OpenCode now work in your own folder and can only read, instead of running in a separate copy.
 - Group channel messages now use the same rounded chat bubbles, grouped sender layout, hover actions (read aloud, copy, reply), and expandable bot run details as personal bot chats.

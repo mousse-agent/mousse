@@ -14,6 +14,7 @@ globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {
 window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
 
 const { BotSidePanel, useBotSidePanel, forgetBotSides } = await import('../../src/renderer/components/bots/BotSidePanel')
+const { MainViewPanel } = await import('../../src/renderer/components/MainViewPanel')
 const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
 const { useNativeBrowserStore } = await import('../../src/renderer/stores/nativeBrowserStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -116,5 +117,35 @@ describe("a bot's browser in its side panel", () => {
     await settle()
     expect(pickerRows()).not.toContain('Browser')
     expect(calls).toEqual([])
+  })
+
+  it('shows the bot browser through MainViewPanel even when the thread panel is closed', async () => {
+    useAppStore.setState({ profileId: 'prf_one', sidebarMode: 'chats', mainAreaOpen: false, settingsOpen: false, usageOpen: false, scheduledOpen: false })
+    useNativeBrowserStore.setState({ profileId: null, byThread: {}, panelShowing: false })
+    state = { ...state, tabs: [{ id: 'kept', url: 'https://example.com/', title: 'Example', loading: false, canGoBack: false, canGoForward: false }], selectedId: 'kept' }
+
+    const renderPanel = (props: { open: boolean; closing: boolean; botTarget: string | null }) =>
+      act(() => root.render(createElement(MainViewPanel, props)))
+
+    // Bot panel open with thread panel closed: panelShowing must be true.
+    renderPanel({ open: true, closing: false, botTarget: localBot.id })
+    await settle()
+    expect(useNativeBrowserStore.getState().panelShowing).toBe(true)
+
+    // Still gated when closing or covered by an overlay.
+    renderPanel({ open: true, closing: true, botTarget: localBot.id })
+    await settle()
+    expect(useNativeBrowserStore.getState().panelShowing).toBe(false)
+
+    useAppStore.setState({ settingsOpen: true })
+    renderPanel({ open: true, closing: false, botTarget: localBot.id })
+    await settle()
+    expect(useNativeBrowserStore.getState().panelShowing).toBe(false)
+
+    // Thread target stays gated on appStore.mainAreaOpen.
+    useAppStore.setState({ settingsOpen: false, mainAreaOpen: false })
+    renderPanel({ open: true, closing: false, botTarget: null })
+    await settle()
+    expect(useNativeBrowserStore.getState().panelShowing).toBe(false)
   })
 })
