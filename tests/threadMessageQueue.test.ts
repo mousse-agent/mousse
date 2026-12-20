@@ -15,6 +15,8 @@ import {
   isQueueHeldByStop,
   listClaimedQueue,
   listPendingQueue,
+  listVisibleQueue,
+  mergeSettleNotice,
   markWaitingForLease,
   normalizeQueuedMessages,
   promoteQueuedMessageToSteer,
@@ -545,9 +547,76 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       const resume = enqueueMessage(claimed.items, { threadId: 't1', content: 'continue', atFront: true, continuationOfRunId: 'run-p' }).items
       expect(listPendingQueue(demoteSteerItems(resume, undefined, { toFront: true })).map((item) => item.content)).toEqual(['continue', 'C', 'D', 'B'])
 
-      // A queued subagent result was never sent now: it keeps its place.
-      const notice = enqueueMessage(claimed.items, { threadId: 't1', content: 'result', intent: 'steer', inboxIds: ['row-1'] }).items
-      expect(listPendingQueue(demoteSteerItems(notice, undefined, { toFront: true })).map((item) => item.content)).toEqual(['C', 'D', 'B', 'result'])
+      const notice = enqueueMessage(claimed.items, { threadId: 't1', content: 'result', intent: 'steer', inboxIds: ['row-1'], internal: true }).items
+      expect(listPendingQueue(demoteSteerItems(notice, undefined, { toFront: true })).map((item) => item.content)).toEqual(['C', 'D', 'result', 'B'])
     })
+  })
+})
+
+describe('DESIGN.md queue invariants', () => {
+  it('listVisibleQueue excludes all internal items and normal claimed items while keeping user-visible states', () => {
+    let items = enqueueMessage([], { threadId: 't1', content: 'pending-user' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'steering-user', intent: 'steer', steerRunId: 'run-1' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'claimed-steer-user', intent: 'steer', steerRunId: 'run-1' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'uncertain-user', intent: 'steer' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'claimed-normal-user' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'internal-pending', internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'internal-steer', intent: 'steer', steerRunId: 'run-1', internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'internal-claimed-steer', intent: 'steer', steerRunId: 'run-1', internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'internal-uncertain', internal: true }).items
+    items = items.map((item) => {
+      if (item.content.includes('claimed-')) return { ...item, state: 'claimed' as const, claim: { ownerPid: 1, ownerToken: 'tok', claimedAt: new Date().toISOString() } }
+      if (item.content.includes('uncertain-')) return { ...item, state: 'uncertain' as const }
+      return item
+    })
+    expect(listVisibleQueue(items).map((item) => item.content)).toEqual([
+      'pending-user',
+      'steering-user',
+      'claimed-steer-user',
+      'uncertain-user'
+    ])
+  })
+
+  it('mergeSettleNotice creates and merges internal items hidden from listVisibleQueue', () => {
+    const first = mergeSettleNotice([], {
+      threadId: 't1',
+      item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
+      text: 'first notice',
+      hops: 1,
+      held: false
+    })
+    expect(first.item.internal).toBe(true)
+    expect(listVisibleQueue(first.items)).toEqual([])
+    const second = mergeSettleNotice(first.items, {
+      threadId: 't1',
+      item: { watchId: 'w2', threadId: 't3', runId: 'r2', event: 'ended', status: 'completed', title: 'Third', cut: false },
+      text: 'second notice',
+      hops: 1,
+      held: false
+    })
+    expect(second.item.internal).toBe(true)
+    expect(second.item.settleNotice).toHaveLength(2)
+    expect(listVisibleQueue(second.items)).toEqual([])
+  })
+
+  it('consecutive atFront steer-late items stay in FIFO order behind continuations and ahead of ordinary pending items', () => {
+    let items = enqueueMessage([], { threadId: 't1', content: 'claimed-0' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'ordinary-1' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'ordinary-2' }).items
+    const claimed = claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' })
+    items = enqueueMessage(claimed.items, { threadId: 't1', id: 'resume:r1', content: 'continue', atFront: true, internal: true, continuationOfRunId: 'r1' }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'wait 0', source: 'steer-late', atFront: true, internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'wait 2', source: 'steer-late', atFront: true, internal: true }).items
+    items = enqueueMessage(items, { threadId: 't1', content: 'wait 3', source: 'steer-late', atFront: true, internal: true }).items
+    expect(listPendingQueue(items).map((item) => item.content)).toEqual([
+      'continue',
+      'wait 0',
+      'wait 2',
+      'wait 3',
+      'ordinary-1',
+      'ordinary-2'
+    ])
+    expect(items.find((item) => item.content === 'claimed-0')).toMatchObject({ state: 'claimed', order: claimed.claimed!.order })
+    expect(new Set(items.map((item) => item.order)).size).toBe(items.length)
   })
 })
