@@ -4332,7 +4332,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         return { text: next.text, token, ...(next.spoken ? { spoken: next.spoken } : {}) }
       },
-      accepted: (token) => {
+      accepted: (token, reply) => {
         const live = ownLive()
         const taken = live?.steering.get(token)
         if (!live || !taken) return
@@ -4351,7 +4351,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.changed({ botId: row.botId, activationId: row.id })
         }
         if (!taken.ids.length) return
-        if (row.lane === 'chat') this.steeredChats.set(row.id, n)
+        if (row.lane === 'chat') {
+          this.steeredChats.set(row.id, n)
+          // Before the notes are read: the reply answers the message they came after.
+          if (reply) this.postReplyBeforeSteer(row, n, reply)
+        }
         this.notOffered(row.id, taken.ids)
         try {
           this.store.applyWorkNotes(taken.ids)
@@ -4388,6 +4392,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const live = ownLive()
         if (live) live.compactingSince = active ? this.now() : undefined
       }
+    }
+  }
+
+  /**
+   * The reply a chat turn had written when the owner's next message reached it: posted as it stands, so it is never
+   * lost behind its answer, which the turn's own reply carries.
+   */
+  private postReplyBeforeSteer(row: BotActivationRow, n: number, reply: { messageId: string; text: string }): void {
+    const text = readSilentReply(withoutRuntimePlaceholder(reply.text).text).text.trim()
+    if (!text) return
+    const replyTo = this.answeredOwnerMessageOf(row.id)
+    try {
+      this.chat.post({
+        id: replyBeforeSteerId(row.id, n, reply.messageId), botId: row.botId, author: 'bot', kind: 'text', text,
+        activationId: row.id, lane: 'chat', threadId: this.store.dispatch(row.id, n)?.threadId, transcriptMessageId: reply.messageId, ...(replyTo ? { replyTo } : {})
+      })
+    } catch (error) {
+      console.warn('a reply written before the owner\'s next message could not be saved', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+      if (isJournalFailure(error)) this.journalFailed(row)
     }
   }
 
@@ -8670,11 +8693,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private continuationPrompt(row: BotActivationRow, input: { answers: BotEscalationRow[]; workEvents?: WorkContinuationEvent[]; actionCaused?: string; restart?: boolean; reload?: boolean; waited?: boolean; answerCaused?: boolean; network?: boolean; notes?: string; botNotesOnly?: true; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; askAgain?: string[]; questionAnswered?: boolean; answered?: string; answeredLines?: string[]; unanswered?: boolean; resumed?: true }, neverRan?: string): string {
-    // A chat turn whose reply was the runtime's placeholder: nothing reached the owner, so it answers them now.
+    // A chat turn whose reply after the owner's new message was the runtime's placeholder: it answers them now. What it
+    // had written before that message went out as it stood (`postReplyBeforeSteer`).
     if (input.unanswered && row.lane === 'chat') {
       const draft = this.chatDraft(row)
-      const said = draft?.text.trim() ? ` What you wrote before it, not sent yet: «${draft.text.trim()}».` : ''
-      return `[Mousse] Your reply never reached your owner: their new message cut it off, and nothing you wrote after it answered them.${said} Their messages:\n\n${this.ownerWords(row.botId, row.id)}\n\nAnswer them now, in one reply. Never write "${RUNTIME_PLACEHOLDER_REPLY}" yourself.`
+      const sent = this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' LIMIT 1", row.id) ? ' What you wrote before it already reached them.' : ''
+      const said = draft?.text.trim() ? ` Not sent yet: «${draft.text.trim()}».` : ''
+      return `[Mousse] Your owner wrote again while you were answering, and nothing you wrote after their new message answered them.${sent}${said} Their messages:\n\n${this.ownerWords(row.botId, row.id)}\n\nAnswer them now, in one reply. Never write "${RUNTIME_PLACEHOLDER_REPLY}" yourself.`
     }
     const answerLine = (answer: BotEscalationRow): string => {
       const title = this.chat.card(answer).title
@@ -10019,7 +10044,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A failed turn's final message is the provider's error, never the bot's words: it is not a reply. The exception is a
     // turn that reached its runtime's turn cap: its work goes on, and what it said last is kept (`continueAfterTurnCap`).
     const capped = run.status === 'failed' && isProviderTurnCap(run.outcome?.error)
-    const text = run.status === 'failed' && !capped ? undefined : outcome.text
+    // Words the owner already has (`postReplyBeforeSteer`): the turn wrote nothing after their message.
+    const posted = outcome.messageId !== undefined && this.store.message(replyBeforeSteerId(row.id, dispatch.n, outcome.messageId)) !== undefined
+    const text = run.status === 'failed' && !capped ? undefined : posted ? '' : outcome.text
     if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text })
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or
@@ -17437,7 +17464,12 @@ function managedWorkFinding(text?: string | null): string | undefined {
  * conversation, answered in the one reply the turn is writing, never as a separate request.
  */
 export function chatSteerText(messages: readonly string[]): string {
-  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. Read it together with their earlier message and answer both in the one reply you are writing.`
+  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. Your reply so far went to them as it stands: don't repeat it. Go on from there and answer this too.`
+}
+
+/** The chat row of the reply a turn had written when the owner's message reached it: one per thread row it holds. */
+function replyBeforeSteerId(activationId: string, n: number, messageId: string): string {
+  return `bm_${activationId}_${messageId}_d${n}`
 }
 
 /** Keeps `key` in a small in-memory set, dropping the oldest past 512 (a restart forgets: the reply is then written as typed). */

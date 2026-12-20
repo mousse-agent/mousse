@@ -91,6 +91,39 @@ describe('bots.chat.send', () => {
     }
   })
 
+  // The owner writes again while the bot answers; the bot reads it once its first reply is written (row `t-table`).
+  // Inputs: what the turn writes after it (an answer in a new row; nothing, its last words being that reply), and
+  // whether the runtime says its read cut the turn with no words after it.
+  it.each([
+    ['an answer after it', { text: 'Then leave Hetzner out.', messageId: 't-answer' }, ['Hourly VPS table', 'Then leave Hetzner out.']],
+    ['nothing after it', { text: 'Hourly VPS table', messageId: 't-table' }, ['Hourly VPS table']],
+    ['nothing after it, and the runtime says the read cut it', { text: 'Hourly VPS table', messageId: 't-table', unanswered: true }, ['Hourly VPS table']]
+  ] as const)('a reply written before the owner\'s next message reaches them as it stands, once (%s)', async (_label, end, replies) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: `vps-${_label}` })
+    await flush()
+    const activationId = message.activationId!
+    const running = await start(f, activationId)
+    const steer = running.prepared.steer!
+    steer.attached()
+    const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
+    const read = steer.take()!
+    steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
+    // Shown at once, under the message it answers, and journaled as the thread row it is, so memory holds it once.
+    const table = chatOf(f, botId).find((row) => row.author === 'bot' && row.text === 'Hourly VPS table')
+    expect(table?.replyTo?.id).toBe(message.id)
+    expect(f.journal.find((row) => row.text === 'Hourly VPS table')?.standsFor).toBe(`${f.store.dispatch(activationId, 1)!.threadId}:t-table`)
+    await finish(f, running.payload, 'completed', end)
+    const posted = chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
+    expect(posted).toEqual(replies)
+    expect(chatOf(f, botId).findIndex((row) => row.id === table!.id)).toBeGreaterThan(chatOf(f, botId).findIndex((row) => row.id === second.message.id))
+    // Cut with no words after the owner's message: the turn goes on to answer it, told the reply already went out and
+    // never handed it back as an unsent draft to write again.
+    if ('unanswered' in end) {
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).toContain('already reached them')
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).not.toContain('Hourly VPS table')
+    }
+  })
+
   it('a message saved just before Mousse stops is still answered: its activation is queued with it', async () => {
     const stopped = vi.spyOn(f.bots, 'startQueuedChat').mockRejectedValueOnce(new Error('Mousse stopped'))
     await expect(f.bots.service.chatSend({ botId, text: 'What came in today?', clientRequestId: 'm1' })).rejects.toThrow('Mousse stopped')
