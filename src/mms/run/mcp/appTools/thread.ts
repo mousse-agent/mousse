@@ -2867,7 +2867,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         } else if (threadResults.length + botChatResults.length <= limit) {
           results = [...threadResults, ...botChatResults]
         } else {
-          const reserve = Math.min(botChatResults.length, Math.max(5, Math.floor(limit / 4)))
+          const reserve = Math.min(botChatResults.length, Math.min(Math.floor(limit / 2), Math.max(5, Math.floor(limit / 4))))
           const threadCap = Math.max(0, limit - reserve)
           results = [...threadResults.slice(0, threadCap), ...botChatResults.slice(0, limit - Math.min(threadResults.length, threadCap))]
         }

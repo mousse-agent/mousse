@@ -2911,6 +2911,7 @@ export class ThreadDataStore extends EventEmitter {
     const plan = this.searchPlan(query, options)
     if (!plan) return []
     const messages: ScoredSearchResult[] = []
+    const fallbackBudget = options.maxMessageThreads === undefined ? undefined : { remaining: options.maxMessageThreads }
     for (const group of plan.candidateGroups) {
       const indexed: Array<Thread & { dir: string }> = []
       for (const thread of group.threads) {
@@ -2918,7 +2919,7 @@ export class ThreadDataStore extends EventEmitter {
         catch { /* The thread may have moved while the list was read. */ }
       }
       if (!indexed.length) continue
-      const groupHits = await this.indexedMessageResults(indexed, plan, group, limit, options)
+      const groupHits = await this.indexedMessageResults(indexed, plan, group, limit, options, fallbackBudget)
       messages.push(...groupHits)
     }
     return this.finishSearch([...plan.titles, ...messages], limit)
@@ -2934,7 +2935,8 @@ export class ThreadDataStore extends EventEmitter {
     plan: SearchPlan,
     group: SearchCandidateGroup,
     limit: number,
-    options: ThreadSearchOptions
+    options: ThreadSearchOptions,
+    fallbackBudget?: { remaining: number }
   ): Promise<ScoredSearchResult[]> {
     const perThread = options.perThread === true
     const byId = new Map(indexed.map((thread) => [thread.id, thread]))
@@ -2987,16 +2989,16 @@ export class ThreadDataStore extends EventEmitter {
       console.warn('thread search index could not answer; searching transcripts instead', { error: error instanceof Error ? error.message : String(error) })
       out.length = 0
       distinct.clear()
-      // Each thread is read whole (a limit before removing repeats would lose results), and reading stops once
-      // enough distinct results are found.
-      const scans = options.maxMessageThreads === undefined
+      // Share the fallback transcript scan allowance across candidate groups so request-wide work stays bounded.
+      const scans = fallbackBudget === undefined
         ? ordered
-        : ordered.slice(0, options.maxMessageThreads)
+        : ordered.slice(0, Math.max(0, fallbackBudget.remaining))
       for (const thread of scans) {
         if (distinct.size >= limit) break
+        if (fallbackBudget) fallbackBudget.remaining = Math.max(0, fallbackBudget.remaining - 1)
         try {
-          const found = await this.threadDb().client.call('searchTranscript', thread.dir, group.query, perThread ? 1 : Number.MAX_SAFE_INTEGER)
-          for (const result of this.messageResults(thread, plan, group.words, found, false)) {
+          const found = await this.threadDb().client.call('searchTranscript', thread.dir, group.query, perThread ? 1 : Number.MAX_SAFE_INTEGER, group.words.length > 1)
+          for (const result of this.messageResults(thread, plan, group.words, found, group.words.length > 1)) {
             out.push(result)
             distinct.add(keyOf(result))
           }
@@ -3011,7 +3013,7 @@ export class ThreadDataStore extends EventEmitter {
   /** Who may be matched (decided before anything is matched), and the title and project matches. */
   private searchPlan(query: string, options: ThreadSearchOptions): SearchPlan | undefined {
     const normalized = query.trim().toLowerCase()
-    const words = [...new Set(normalized.split(/\s+/).filter(Boolean))]
+    const words = [...new Set(normalized.split(/\s+/).filter(Boolean))].slice(0, 12)
     if (!words.length) return undefined
     const projectNameById = new Map(this.projectManager.listProjects().map((p) => [p.id, p.name]))
     const inventory = this.listAllThreads()

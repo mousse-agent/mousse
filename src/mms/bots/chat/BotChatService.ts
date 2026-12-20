@@ -817,18 +817,22 @@ export class BotChatService {
   }
 
   /**
-   * Searches active personal bots (name, description, and owner-visible chat messages).
-   * Multi-word queries match across a bot's name and its messages (e.g. "loki skydiving").
+   * Searches active personal bots (name, description, and owner-visible chat messages including cards).
+   * Multi-word queries match across a bot's metadata and its messages (e.g. "loki skydiving").
    */
   searchChats(
     query: string,
-    options: { limit?: number; perBot?: boolean; titlesOnly?: boolean; allow?: (botId: string) => boolean } = {}
+    options: { limit?: number; perBot?: boolean; titlesOnly?: boolean; maxScanned?: number; allow?: (botId: string) => boolean } = {}
   ): BotChatSearchHit[] {
     const normalized = query.trim().toLowerCase()
     const words = [...new Set(normalized.split(/\s+/).filter(Boolean))]
     if (!words.length) return []
     const limit = Math.max(1, options.limit ?? 50)
     const perBot = options.perBot === true
+    const textOf = (row: { text: string; cards?: readonly BotCard[] | null }) => {
+      const cardsText = row.cards?.length ? plainCards(row.cards) : ''
+      return cardsText ? (row.text ? `${row.text}\n${cardsText}` : cardsText) : row.text
+    }
     const hits: Array<BotChatSearchHit & { score: number }> = []
     for (const reg of this.store.listRegistry()) {
       if (options.allow && !options.allow(reg.botId)) continue
@@ -849,12 +853,18 @@ export class BotChatService {
         matchedBot = true
       }
       if (options.titlesOnly) continue
-      const remaining = words.filter((w) => !nameLower.includes(w))
+      const remaining = words.filter((w) => !metaLower.includes(w))
       if (!remaining.length) continue
       if (perBot && matchedBot) continue
-      const rows = this.store.searchMessages(reg.botId, remaining, { limit: perBot ? 1 : limit, crossMessage: true })
+      const rows = this.store.searchMessages(reg.botId, remaining, {
+        limit: perBot ? 1 : limit,
+        crossMessage: true,
+        ...(options.maxScanned !== undefined ? { maxScanned: options.maxScanned } : {}),
+        textOf
+      })
       for (const row of rows) {
-        const lower = row.text.toLowerCase()
+        const text = textOf(row)
+        const lower = text.toLowerCase()
         const exact = lower.includes(normalized)
         const allInRow = remaining.every((w) => lower.includes(w))
         hits.push({
@@ -865,7 +875,7 @@ export class BotChatService {
           messageId: row.id,
           author: row.author,
           at: row.at,
-          snippet: botChatSnippet(row.text, normalized, remaining),
+          snippet: botChatSnippet(text, normalized, remaining),
           updatedAt: row.at,
           score: exact ? 1.5 : allInRow ? 2 : 2.5
         })
@@ -913,7 +923,10 @@ export class BotChatService {
     if (!reg || reg.deletedAt) return undefined
     let def: BotDefinition
     try { def = this.engine.definitionOf(botId) } catch { return undefined }
-    const messages = this.store.allShownMessages(botId).map((row) => ({ id: row.id, author: row.author, at: row.at, text: row.text }))
+    const messages = this.store.allShownMessages(botId).map((row) => {
+      const projected = this.engine.chat.toMessage(row)
+      return { id: row.id, author: row.author, at: row.at, text: projected.text }
+    })
     return { botId, name: def.name, description: def.description, ...(reg.homeThreadId ? { homeThreadId: reg.homeThreadId } : {}), messages }
   }
 

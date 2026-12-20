@@ -321,7 +321,8 @@ function messageHitRows(
   capped: boolean,
   place?: ChatPlace
 ): PaletteItem[] {
-  const newest = [...hits].reverse()
+  // Thread search returns messages oldest-first; bot chat search already returns them newest-first.
+  const newest = place?.kind === 'bot' ? [...hits] : [...hits].reverse()
   const shown = expanded ? newest : newest.slice(0, MESSAGE_HITS_PER_THREAD)
   const rows: PaletteItem[] = shown.map((hit) => ({
     kind: 'message',

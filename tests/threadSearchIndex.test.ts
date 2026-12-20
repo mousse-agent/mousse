@@ -40,6 +40,15 @@ function thread(store: ThreadDataStore, name: string, messages: ChatMessage[]): 
 const messageIds = (results: Array<{ matchType: string; messageId?: string }>): string[] =>
   results.filter((result) => result.matchType === 'message').map((result) => result.messageId!)
 
+const setUpdatedAt = (store: ThreadDataStore, id: string, iso: string): void => {
+  const spy = vi.spyOn(Date.prototype, 'toISOString').mockReturnValue(iso)
+  try {
+    store.updateThreadMeta(id, {})
+  } finally {
+    spy.mockRestore()
+  }
+}
+
 describe('thread search index', () => {
   it('matches substrings literally, short queries included', async () => {
     const store = open(home())
@@ -94,10 +103,10 @@ describe('thread search index', () => {
     const many = thread(store, 'A many', Array.from({ length: 60 }, (_, i) => message(`a${i}`, `needle ${i}`)))
     const hidden = thread(store, 'B hidden', [message('b1', 'needle hidden')])
     const last = thread(store, 'C last', [message('c0', 'nothing'), message('c1', 'one needle')])
-    // Give deterministic recency timestamps so ordering is newest-first (`last`, `hidden`, `many`).
-    store.updateThreadMeta(many, { updatedAt: '2026-01-01T00:00:01.000Z' })
-    store.updateThreadMeta(hidden, { updatedAt: '2026-01-01T00:00:02.000Z' })
-    store.updateThreadMeta(last, { updatedAt: '2026-01-01T00:00:03.000Z' })
+    // Give deterministic recency timestamps via a controlled clock so ordering is newest-first (`last`, `hidden`, `many`).
+    setUpdatedAt(store, many, '2026-01-01T00:00:01.000Z')
+    setUpdatedAt(store, hidden, '2026-01-01T00:00:02.000Z')
+    setUpdatedAt(store, last, '2026-01-01T00:00:03.000Z')
     const fromMany = Array.from({ length: 60 }, (_, i) => `a${i}`)
     for (const query of ['needle', 'ne']) {
       // Every thread first, so the searches that hide one run right after one that listed it.
@@ -117,10 +126,10 @@ describe('thread search index', () => {
     const split = thread(store, 'Weekend plan', [message('s1', 'Book skydiving tickets'), message('s2', 'Hotel near Dubai marina')])
     const titlePlusMsg = thread(store, 'Personal bucket list', [message('t1', 'First tandem skydiving jump')])
     const onlyOneWord = thread(store, 'Unrelated', [message('u1', 'Skydiving gear review')])
-    store.updateThreadMeta(onlyOneWord, { updatedAt: '2026-01-01T00:00:01.000Z' })
-    store.updateThreadMeta(titlePlusMsg, { updatedAt: '2026-01-01T00:00:02.000Z' })
-    store.updateThreadMeta(split, { updatedAt: '2026-01-01T00:00:03.000Z' })
-    store.updateThreadMeta(inOne, { updatedAt: '2026-01-01T00:00:04.000Z' })
+    setUpdatedAt(store, onlyOneWord, '2026-01-01T00:00:01.000Z')
+    setUpdatedAt(store, titlePlusMsg, '2026-01-01T00:00:02.000Z')
+    setUpdatedAt(store, split, '2026-01-01T00:00:03.000Z')
+    setUpdatedAt(store, inOne, '2026-01-01T00:00:04.000Z')
 
     // Both words in one message and split across messages match; thread with only one word does not.
     const hits = await store.searchThreadsAsync('skydiving dubai', 20)
@@ -142,8 +151,8 @@ describe('thread search index', () => {
     const store = open(home())
     const oldAlpha = thread(store, 'AAA old thread', [message('o1', 'skydiving old')])
     const newerZeta = thread(store, 'ZZZ recent thread', [message('n1', 'skydiving recent')])
-    store.updateThreadMeta(oldAlpha, { updatedAt: '2026-01-01T00:00:01.000Z' })
-    store.updateThreadMeta(newerZeta, { updatedAt: '2026-01-02T00:00:01.000Z' })
+    setUpdatedAt(store, oldAlpha, '2026-01-01T00:00:01.000Z')
+    setUpdatedAt(store, newerZeta, '2026-01-02T00:00:01.000Z')
 
     const topOne = await store.searchThreadsAsync('skydiving', 1)
     expect(topOne.map((h) => h.threadId)).toEqual([newerZeta])

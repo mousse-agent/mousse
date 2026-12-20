@@ -6038,8 +6038,24 @@ export class OrchestratorService extends EventEmitter {
       threadModels: () => this.harness.listedLlmProviders({ kind: 'device' }).flatMap((provider) =>
         provider.instanceId ? provider.models.map((model) => ({ instanceId: provider.instanceId!, entry: provider.label, model: model.id, name: model.label })) : []),
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
-      searchBotChats: (query, limit, options) => this.botThreads?.searchBotChats?.(query, limit, options) ?? [],
-      readBotChat: (ref) => this.botThreads?.readBotChat?.(ref),
+      searchBotChats: (query, limit, options) => {
+        const hits = this.botThreads?.searchBotChats?.(query, limit, options) ?? []
+        return hits.map((hit) => {
+          const mask = hit.homeThreadId ? this.keptSecretMaskerFor?.(hit.homeThreadId) : undefined
+          return mask && hit.snippet !== undefined ? { ...hit, snippet: mask(hit.snippet) } : hit
+        })
+      },
+      readBotChat: (ref) => {
+        const chat = this.botThreads?.readBotChat?.(ref)
+        if (!chat) return undefined
+        const mask = chat.homeThreadId ? this.keptSecretMaskerFor?.(chat.homeThreadId) : undefined
+        if (!mask) return chat
+        return {
+          ...chat,
+          description: mask(chat.description),
+          messages: chat.messages.map((m) => ({ ...m, text: mask(m.text) }))
+        }
+      },
       // Another thread's agent reads a copy that keeps no secret this thread's running turn showed its person.
       threadMessages: (threadId) => {
         const messages = this.visibleMessagesWithoutLoading(threadId)

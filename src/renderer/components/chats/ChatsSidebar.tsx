@@ -201,6 +201,8 @@ export function ChatsSidebar() {
   const [botMenu, setBotMenu] = useState<BotMenuAt | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchSectionOverride, setSearchSectionOverride] = useState<Partial<Record<'bots' | 'groups' | 'recent', boolean>>>({})
+  useEffect(() => { setSearchSectionOverride({}) }, [searchQuery])
   const searchWords = useMemo(() => queryWords(searchQuery), [searchQuery])
   const searching = searchWords.length > 0
   const { threadIds: matchedThreadIds, botMatches } = useSidebarSearchMatches(searchQuery)
@@ -279,9 +281,21 @@ export function ChatsSidebar() {
   const recent = snapshot.chats.filter((chat) => chat.kind === 'direct' && chatMatches(chat))
     .map((chat) => ({ at: chat.lastMessage?.createdAt ?? chat.updatedAt, row: () => row(chat) }))
     .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
-  const showBotsSection = botsOpen || searching
-  const showGroupsSection = groupsOpen || searching
-  const showRecentSection = recentOpen || searching
+  const showBotsSection = searching ? (searchSectionOverride.bots ?? true) : botsOpen
+  const showGroupsSection = searching ? (searchSectionOverride.groups ?? true) : groupsOpen
+  const showRecentSection = searching ? (searchSectionOverride.recent ?? true) : recentOpen
+  const onToggleBots = () => {
+    if (searching) setSearchSectionOverride((prev) => ({ ...prev, bots: !showBotsSection }))
+    else toggleBots()
+  }
+  const onToggleGroups = () => {
+    if (searching) setSearchSectionOverride((prev) => ({ ...prev, groups: !showGroupsSection }))
+    else toggleGroups()
+  }
+  const onToggleRecent = () => {
+    if (searching) setSearchSectionOverride((prev) => ({ ...prev, recent: !showRecentSection }))
+    else toggleRecent()
+  }
   return <div className="chats-sidebar-content">
     <div className="chats-sidebar-search">
       <Search size={13} strokeWidth={2} className="chats-sidebar-search-icon" aria-hidden="true" />
@@ -302,7 +316,7 @@ export function ChatsSidebar() {
         </button>
       )}
     </div>
-    <section aria-label="Bots"><SectionHeading title="Bots" open={showBotsSection} onToggle={toggleBots}><span className="chat-section-actions">
+    <section aria-label="Bots"><SectionHeading title="Bots" open={showBotsSection} onToggle={onToggleBots}><span className="chat-section-actions">
       {bots.length > 0 && <button ref={filterButton} type="button" className="bots-filter-button" data-set={filterOn || undefined} aria-label="Filter bots" title={filterOn ? 'Filter is on' : 'Filter'} aria-haspopup="menu" aria-expanded={filterOpen} onClick={() => setFilterOpen((open) => !open)}><FilterLines size={15} /></button>}
       <button aria-label="New bot" title="New bot" onClick={newBot}><Plus size={15} /></button>
     </span></SectionHeading>
@@ -324,15 +338,15 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={toggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{join ? <button type="button" className="chat-section-join" aria-label="Join Group" title="Join a Group" onClick={openJoin}><Link2 size={14} /><span>Join</span></button> : olderSpaces ? <button aria-label="Open a Space" title="Open a Space" onClick={() => setNetworkOpen(true)}><Globe size={15} /></button> : null}{(creation || networkingFirst || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
+    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{join ? <button type="button" className="chat-section-join" aria-label="Join Group" title="Join a Group" onClick={openJoin}><Link2 size={14} /><span>Join</span></button> : olderSpaces ? <button aria-label="Open a Space" title="Open a Space" onClick={() => setNetworkOpen(true)}><Globe size={15} /></button> : null}{(creation || networkingFirst || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
       <Collapse open={showGroupsSection} itemCount={groups.length + groupCount + (networkingError ? 1 : 0)}>
         {networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
-        {groupSession && <GroupsTree active={chatsWorkspace} />}
+        {groupSession && <GroupsTree active={chatsWorkspace} searchQuery={searchQuery} />}
         {groups.map(row)}
         {!groups.length && !groupCount && !groupsRefreshing && !groupsError && !pendingCreation && <p className="chat-empty-hint">{searching ? 'No matching groups' : 'No groups'}</p>}
       </Collapse>
     </section>
-    {!!recent.length && <section className="chat-recent-section" aria-label="Recent chats"><SectionHeading title="Recent" open={showRecentSection} onToggle={toggleRecent} />
+    {!!recent.length && <section className="chat-recent-section" aria-label="Recent chats"><SectionHeading title="Recent" open={showRecentSection} onToggle={onToggleRecent} />
       <Collapse open={showRecentSection} itemCount={recent.length}>{recent.map((entry) => entry.row())}</Collapse>
     </section>}
     {/* Portaled like the network chat dialog: the sidebar isolates its stacking, which would put the dialog under the workspace. */}

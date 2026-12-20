@@ -78,21 +78,22 @@ describe('bot chat search', () => {
     expect(f.bots.service.searchChats('Atlas')).toEqual([])
   })
 
-  it('includes bot chats in threads.search for local GUI, omits them for titlesOnly, and gates remote callers with botReach', async () => {
+  it('includes bot chats in threads.search for local GUI, omits them for titlesOnly and routedAgent, respects combined perThread limits, and gates remote callers with botReach', async () => {
     const fakeThreads = {
-      searchThreadsAsync: async () => [] as ThreadSearchResult[],
+      searchThreadsAsync: async () => [{ threadId: 't-1', threadName: 'Skydiving thread', matchType: 'message' as const, messageId: 'tm1', snippet: 'skydiving thread hit' }] as ThreadSearchResult[],
       listAllThreads: () => [] as Thread[]
     }
-    const call = (connection: Record<string, unknown>, params: Record<string, unknown>, canReach?: (botId: string, node: string) => boolean) =>
+    const call = (connection: Record<string, unknown>, params: Record<string, unknown>, opts: { canReach?: (botId: string, node: string) => boolean; routedAgent?: true } = {}) =>
       dispatchMethod(
         {
           mms: {
             threads: fakeThreads,
             personalBots: f.bots,
-            ...(canReach ? { botReach: { canReach } } : {})
+            ...(opts.canReach ? { botReach: { canReach: opts.canReach } } : {})
           },
           globalSequence: () => 0,
-          connection
+          connection,
+          ...(opts.routedAgent ? { routedAgent: true as const } : {})
         } as unknown as HandlerContext,
         'threads.search',
         params
@@ -104,24 +105,36 @@ describe('bot chat search', () => {
     const perThread = await call({ id: 'gui-1', clientType: 'gui' }, { query: 'skydiving november', perThread: true })
     expect(perThread.results.some((r) => r.botId === lokiId)).toBe(true)
 
+    // Combined perThread limit is respected across threads + bots.
+    const perThreadCapped = await call({ id: 'gui-1', clientType: 'gui' }, { query: 'skydiving', perThread: true, limit: 1 })
+    expect(perThreadCapped.results).toHaveLength(1)
+
     // Composer `#` tag picker asks for `titlesOnly`: bot chats stay out.
     const titlesOnly = await call({ id: 'gui-1', clientType: 'gui' }, { query: 'Loki', titlesOnly: true })
-    expect(titlesOnly.results).toEqual([])
+    expect(titlesOnly.results.some((r) => Boolean(r.botId))).toBe(false)
 
     // Remote caller only sees bots allowed by `botReach.canReach`.
     const deniedRemote = await call(
       { id: 'bridge-1', clientType: 'bridge', bridgeCaller: { node: 'node-b' } },
       { query: 'skydiving' },
-      () => false
+      { canReach: () => false }
     )
-    expect(deniedRemote.results).toEqual([])
+    expect(deniedRemote.results.some((r) => Boolean(r.botId))).toBe(false)
 
     const allowedRemote = await call(
       { id: 'bridge-1', clientType: 'bridge', bridgeCaller: { node: 'node-b' } },
       { query: 'skydiving' },
-      (id, node) => id === lokiId && node === 'node-b'
+      { canReach: (id, node) => id === lokiId && node === 'node-b' }
     )
     expect(allowedRemote.results.some((r) => r.botId === lokiId)).toBe(true)
+
+    // Remote MCP agent search (`routedAgent: true`) excludes bot chats even when device reach allows the bot.
+    const routedAgent = await call(
+      { id: 'bridge-1', clientType: 'bridge', bridgeCaller: { node: 'node-b' } },
+      { query: 'skydiving' },
+      { canReach: () => true, routedAgent: true }
+    )
+    expect(routedAgent.results.some((r) => Boolean(r.botId))).toBe(false)
   })
 
   it('exposes bot chats in thread_search and reads them via thread_read for regular agents without exposing internal homeThreadId', async () => {

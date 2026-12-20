@@ -2037,11 +2037,11 @@ function mergeSearchResults(local: ThreadSearchResult[], remote: ThreadSearchRes
   return out.slice(0, limit)
 }
 
-/** Merges thread hits and bot chat hits without letting a full page of threads crowd out bot chat matches. */
+/** Merges thread hits and bot chat hits without letting a full page of threads crowd out bot chat matches (or vice versa on small limits). */
 function mergeSearchResultsWithBots(threads: ThreadSearchResult[], bots: ThreadSearchResult[], limit: number): ThreadSearchResult[] {
   if (!bots.length) return threads.slice(0, limit)
   if (threads.length + bots.length <= limit) return mergeSearchResults(threads, bots, limit)
-  const reserve = Math.min(bots.length, Math.max(5, Math.floor(limit / 4)))
+  const reserve = Math.min(bots.length, Math.min(Math.floor(limit / 2), Math.max(5, Math.floor(limit / 4))))
   const threadCap = Math.max(0, limit - reserve)
   return mergeSearchResults(threads.slice(0, threadCap), bots.slice(0, limit - Math.min(threads.length, threadCap)), limit)
 }
@@ -3358,15 +3358,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(titlesOnly ? { titlesOnly } : {})
       })
       // Personal bot chats live in `bot_messages`, not listed threads; include owner-visible matches unless the
-      // caller asked for thread titles only (the composer's `#` tag picker). Remote callers only see bots shared with them.
+      // caller asked for thread titles only (the composer's `#` tag picker) or is a remote agent search
+      // (`ctx.routedAgent`). Remote window searches only see bots shared with that device and cap per-bot scan work.
       const botResults: ThreadSearchResult[] = []
-      if (!titlesOnly && ctx.mms.personalBots) {
+      if (!titlesOnly && !ctx.routedAgent && ctx.mms.personalBots) {
         const localCaller = connectionIsLocal(ctx.connection)
         const remoteNode = !localCaller ? ctx.connection?.bridgeCaller?.node : undefined
         const canSearchBots = localCaller || Boolean(remoteNode && ctx.mms.botReach)
         if (canSearchBots) {
           const allowBot = localCaller ? undefined : (botId: string) => ctx.mms.botReach!.canReach(botId, remoteNode!)
-          const hits = ctx.mms.personalBots.service.searchChats(query, { limit, perBot: perThread, allow: allowBot })
+          const hits = ctx.mms.personalBots.service.searchChats(query, {
+            limit,
+            perBot: perThread,
+            ...(!localCaller ? { maxScanned: 2000 } : {}),
+            allow: allowBot
+          })
           for (const hit of hits) {
             botResults.push({
               threadId: hit.homeThreadId ?? `bot:${hit.botId}`,
@@ -3380,7 +3386,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         }
       }
       const localResults = botResults.length
-        ? (perThread ? [...results, ...botResults] : mergeSearchResultsWithBots(results, botResults, limit))
+        ? mergeSearchResultsWithBots(results, botResults, limit)
         : results
       // A window also searches the user's other computers (each with a short deadline) and is told which it could not.
       const remote =

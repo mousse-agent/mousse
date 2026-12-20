@@ -951,6 +951,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   const archivedExpanded = useSidebarOpenStore((s) => s.archived)
   const setArchivedExpanded = useSidebarOpenStore((s) => s.setArchived)
+  // Auto-expanded Archived while searching can still be collapsed by clicking its heading without overwriting saved state.
+  const [searchArchivedOpen, setSearchArchivedOpen] = useState<boolean | null>(null)
   // The archived threads waiting on a delete confirmation, and how that delete is going.
   const [deleteRequest, setDeleteRequest] = useState<DeleteRequest | null>(null)
   const archivedHeadingRef = useRef<HTMLButtonElement>(null)
@@ -1100,6 +1102,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const { threadIds: messageMatches, botMatches } = useSidebarSearchMatches(filterQuery)
   const searchQueryWords = useMemo(() => queryWords(filterQuery), [filterQuery])
   const hasQuery = searchQueryWords.length > 0
+  useEffect(() => { setSearchArchivedOpen(null) }, [filterQuery])
   const matchingBotChats = useMemo(() => {
     if (!hasQuery || filterArchived || filterHidden || filterProjectIds !== null) return []
     return bots
@@ -2674,9 +2677,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       {contentView === 'threads' && renderWorking()}
 
       {/* The same footer under Projects and Threads: one "Archived" disclosure; the whole heading opens and closes it.
-          Auto-opens while searching when archived threads match so results are not hidden behind a collapsed bar. */}
+          Auto-opens while searching when archived threads match, while still letting an explicit click collapse it. */}
       {(() => {
-        const showArchived = archivedExpanded || (hasQuery && !filterArchived && archivedThreads.length > 0)
+        const searchAutoArchived = hasQuery && !filterArchived && archivedThreads.length > 0
+        const showArchived = searchAutoArchived ? (searchArchivedOpen ?? true) : archivedExpanded
         return (
       <div ref={footerRef} className="threads-sidebar-footer" hidden={footerHidden}>
 
@@ -2692,7 +2696,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                 const footer = footerRef.current
                 const heading = archivedHeadingRef.current?.parentElement
                 if (footer && heading) footer.style.setProperty('--threads-sidebar-archived-head', `${heading.getBoundingClientRect().bottom - footer.getBoundingClientRect().top}px`)
-                setArchivedExpanded((expanded) => !expanded)
+                if (searchAutoArchived) setSearchArchivedOpen(!showArchived)
+                else setArchivedExpanded((expanded) => !expanded)
               }}
               aria-expanded={showArchived}
             >
