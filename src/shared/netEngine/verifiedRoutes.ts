@@ -1,0 +1,43 @@
+import type { BridgeNodePolicy } from '../net/local'
+import { narrowPermissionMode } from '../permissionMode'
+import type { NetEngineStatus } from './local'
+
+/** Only hello proofs that verified but collided with a live pin enter this list. */
+export function verifiedRoutes<T extends { node: string }>(
+  rows: readonly T[],
+  conflicts: NetEngineStatus['computerConflicts'],
+  online: (row: T) => boolean
+): Map<string, T[]> {
+  const present = new Set(rows.map(row => row.node))
+  const holders = new Map<string, string>()
+  for (const { holder, refused } of conflicts ?? []) {
+    if (holder && present.has(holder)) holders.set(refused, holder)
+  }
+  const groups = new Map<string, T[]>()
+  for (const row of rows) {
+    const key = holders.get(row.node) ?? row.node
+    const group = groups.get(key) ?? []
+    if (row.node === key) group.unshift(row)
+    else group.push(row)
+    groups.set(key, group)
+  }
+  const result = new Map<string, T[]>()
+  for (const group of groups.values()) {
+    const primary = group.find(online) ?? group[0]!
+    result.set(primary.node, group)
+  }
+  return result
+}
+
+/** A read-only summary. Each grant still enforces its own policy. */
+export function commonAccess(policies: BridgeNodePolicy[]): BridgeNodePolicy {
+  return {
+    blocked: policies.some(p => p.blocked),
+    maxPermissionMode: narrowPermissionMode(...policies.map(p => p.maxPermissionMode)),
+    terminal: policies.every(p => p.terminal),
+    editor: policies.every(p => p.editor),
+    work: policies.every(p => p.work),
+    bots: policies.some(p => !p.bots || p.bots === 'off') ? 'off' : policies.every(p => p.bots === 'full') ? 'full' : 'use',
+    agentReach: policies.some(p => !p.agentReach || p.agentReach === 'none') ? 'none' : policies.every(p => p.agentReach === 'all') ? 'all' : 'launched'
+  }
+}
