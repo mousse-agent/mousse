@@ -38,6 +38,7 @@ export function GroupCreationDialog({
   const projects = useLocalProjects()
   const pending = useGroupsStore((s) => s.pendingCreation)
   const online = useGroupsStore((s) => s.online)
+  const join = useGroupsStore((s) => s.join)
   const [usage, setUsage] = useState<{used: number; limit: number}>()
   useEffect(() => {
     if (step !== 'draft' || server || !online) return
@@ -268,6 +269,22 @@ export function GroupCreationDialog({
             Messages are stored on {server ? server.host : 'Mousse servers'}. Operators can read
             them.
           </p>
+          {!server && join && (
+            <div className="group-join-option">
+              <span>Have an invite link?</span>
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={busy}
+                onClick={() => {
+                  flow.dismiss()
+                  useGroupsStore.getState().openJoin()
+                }}
+              >
+                Join a Group
+              </button>
+            </div>
+          )}
         </>
       )}
       {step === 'link' && (
