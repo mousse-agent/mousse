@@ -72,7 +72,7 @@ import { LOOPBACK_TUNNEL_FEATURE } from '../../shared/net/tunnel'
 import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import { ACCESS_CHANGES_FEATURE, type EngineConnection, type EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
-import { EngineHelper, deviceRoute } from './helper/connections'
+import { EngineHelper, deviceRoute, isDirectClient } from './helper/connections'
 import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
@@ -2420,9 +2420,7 @@ export class NetEngineService implements EngineDirectoryPort {
         eligible.add(node)
         const targets = this.routeTargets(device)
         const cached = this.routeChecks.get(node)
-        const active = started.sessions.inUse(node)
-        const direct = active && deviceRoute(active.route)
-        const standby = !!direct && direct !== 'relay'
+        const standby = isDirectClient(started.sessions.inUse(node))
         const signature = JSON.stringify([standby, ...targets])
         if (!cached || cached.identity !== row.endpoint || cached.helper !== this.helper ||
             cached.signature !== signature || cached.until <= Date.now()) {
@@ -2753,7 +2751,7 @@ export class NetEngineService implements EngineDirectoryPort {
           const row = liveRow(node)
           const path = sessions.inUse(node)
           if (row && path?.reversed && this.helper?.has('path-choice') &&
-              (deviceRoute(path.route) === 'relay' || this.routeChecks.get(node)?.view.preferred) &&
+              (!isDirectClient(path) || this.routeChecks.get(node)?.view.preferred) &&
               row.ways !== 'in' && !row.phoneBots && !rt.policy.get(node).blocked && pairing.accepted(node) && !this.cutOff(node)) {
             void this.helper.dial(row.endpoint, node, 'automatic').catch(() => undefined)
           }
@@ -3528,7 +3526,7 @@ export class NetEngineService implements EngineDirectoryPort {
           t.address === saved.address && t.destination === saved.destination)?.[0] ?? 'unavailable'
         // The preference read and the callback hello can finish in either order.
         const path = this.started?.sessions.inUse(node)
-        if (current() && path?.reversed && deviceRoute(path.route) !== 'relay' && !helper.holds(identity, 'out')) {
+        if (current() && path?.reversed && isDirectClient(path) && !helper.holds(identity, 'out')) {
           void helper.dial(identity, node, 'automatic').catch(() => undefined)
         }
       }

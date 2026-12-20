@@ -738,11 +738,10 @@ export class EngineHelper {
         if (direction === 'outbound') {
           this.clearAttachRetry(conn)
           // Wire support alone doesn't prove that the peer accepts calls back.
-          const route = deviceRoute(connection.route)
           if (this.has('path-callback') && connection.isOpen() && this.reverse.get(conn) === connection &&
-              (route === 'lan' || route === 'tailnet' || route === 'public' || route === 'quic')) {
+              isDirectClient(connection)) {
             const signal = (ready: boolean) => {
-              if (this.ups.has(conn)) void this.channel.request('path.callback', { conn, ready }).catch(() => undefined)
+              if (this.channel.isOpen() && this.ups.has(conn)) void this.channel.request('path.callback', { conn, ready }).catch(() => undefined)
             }
             signal(true)
             connection.onClose(() => signal(false))
@@ -1201,4 +1200,11 @@ export function deviceRoute(route: EngineRoute | undefined): NetEngineDevice['ro
   if (!route) return undefined
   if (route.kind === 'relay' || route.kind === 'quic') return route.kind
   return route.class === 'relay_bulk' || route.class === 'relay' ? 'relay' : route.class
+}
+
+/** Only a ready client can carry our calls. Match the helper's path.callback classes. */
+export function isDirectClient(path?: Pick<EngineConnection, 'direction' | 'route'>): boolean {
+  if (path?.direction !== 'outbound') return false
+  const route = deviceRoute(path.route)
+  return route === 'lan' || route === 'tailnet' || route === 'public' || route === 'quic'
 }

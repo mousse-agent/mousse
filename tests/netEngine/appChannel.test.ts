@@ -15,7 +15,7 @@ import {
   type AppPipe,
   type HandleSink
 } from '../../src/mms/netEngine/helper/appChannel'
-import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
+import { EngineHelper, isDirectClient } from '../../src/mms/netEngine/helper/connections'
 import { engineLimits, HELPER_READ_AHEAD_BYTES } from '../../src/mms/netEngine/limits'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
@@ -133,7 +133,13 @@ describe('what the app queues for the helper', () => {
 })
 
 describe('the helper, as the app sees it', () => {
-  it('reports a usable inbound LAN callback only after the reverse hello and clears it on withdrawal', async () => {
+  it('keeps relay checks for inbound-only LAN, SSH and tunnel paths', () => {
+    expect(isDirectClient({ direction: 'inbound', route: { kind: 'tcp', class: 'lan' } })).toBe(false)
+    expect(isDirectClient({ direction: 'outbound', route: { kind: 'ssh', class: 'ssh' } })).toBe(false)
+    expect(isDirectClient({ direction: 'outbound', route: { kind: 'ws', class: 'tunnel' } })).toBe(false)
+  })
+
+  it.each(['withdrawal', 'conn.down'])('signals a LAN callback after hello and handles %s', async end => {
     const p = pipe()
     const node = 'account' as NodeId
     let accept!: () => void
@@ -150,9 +156,10 @@ describe('the helper, as the app sees it', () => {
     expect(p.written).toHaveLength(0)
     accept()
     await hello
-    helper.dropCallBack('ab')
+    if (end === 'withdrawal') helper.dropCallBack('ab')
+    else p.push(jsonFrame({ ev: 'conn.down', conn: 2 }))
     const signals = p.written.map(frame => JSON.parse(frame.body.toString('utf8')))
-    expect(signals).toEqual([true, false].map(ready => expect.objectContaining({ op: 'path.callback', conn: 2, ready })))
+    expect(signals).toEqual((end === 'withdrawal' ? [true, false] : [true]).map(ready => expect.objectContaining({ op: 'path.callback', conn: 2, ready })))
     for (const signal of signals) p.push(jsonFrame({ re: signal.id, ready: signal.ready }))
   })
 
