@@ -163,10 +163,61 @@ function nextOrder(items: QueuedMessage[]): number {
   return Math.max(...items.map((item) => item.order)) + 1
 }
 
-/** One slot before every item, so a pending item written there is the next one claimed. */
-function frontOrder(items: QueuedMessage[]): number {
-  if (items.length === 0) return 0
-  return Math.min(...items.map((item) => item.order)) - 1
+/**
+ * Inserts an `atFront` item in FIFO priority order while keeping non-pending items (claimed, uncertain) at their
+ * original order values: continuations go behind existing continuations and ahead of everything else; other front
+ * items (such as `steer-late`) go behind continuations and existing `steer-late` front items, ahead of ordinary
+ * pending items.
+ */
+function insertAtFront(
+  items: QueuedMessage[],
+  saved: QueuedMessage
+): { items: QueuedMessage[]; item: QueuedMessage } {
+  if (items.length === 0) {
+    const placed = { ...saved, order: 0 }
+    return { items: [placed], item: placed }
+  }
+  const pending = listPendingQueue(items)
+  let insertIdx = 0
+  if (saved.continuationOfRunId) {
+    while (insertIdx < pending.length && pending[insertIdx]!.continuationOfRunId) insertIdx += 1
+  } else {
+    while (
+      insertIdx < pending.length &&
+      (pending[insertIdx]!.continuationOfRunId || pending[insertIdx]!.source === 'steer-late')
+    ) {
+      insertIdx += 1
+    }
+  }
+  if (insertIdx === 0) {
+    const placed = { ...saved, order: Math.min(...items.map((entry) => entry.order)) - 1 }
+    return { items: sortQueue([...items, placed]), item: placed }
+  }
+  const reserved = new Set(
+    items
+      .filter((entry) => entry.state !== 'pending' && entry.state !== 'steering')
+      .map((entry) => entry.order)
+  )
+  const tail = pending.slice(insertIdx)
+  let cursor = pending[insertIdx - 1]!.order
+  const nextSlot = (): number => {
+    cursor += 1
+    while (reserved.has(cursor)) cursor += 1
+    return cursor
+  }
+  const placed = { ...saved, order: nextSlot() }
+  const shiftedTail = new Map<string, QueuedMessage>()
+  for (const entry of tail) {
+    if (entry.order > cursor) {
+      cursor = entry.order
+      shiftedTail.set(entry.id, entry)
+    } else {
+      shiftedTail.set(entry.id, { ...entry, order: nextSlot() })
+    }
+  }
+  const next = items.map((entry) => shiftedTail.get(entry.id) ?? entry)
+  next.push(placed)
+  return { items: sortQueue(next), item: placed }
 }
 
 function normalizeClaim(raw: unknown): QueuedMessageClaim | undefined {
@@ -279,6 +330,10 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
     const state: QueuedMessageState = recognizedState ?? 'pending'
     const claim = state === 'claimed' ? normalizeClaim(item.claim) : undefined
     const origin = normalizeOrigin(item.origin)
+    const inboxIds = Array.isArray(item.inboxIds) && item.inboxIds.length && item.inboxIds.every((id) => typeof id === 'string') ? item.inboxIds : undefined
+    const subagentNotice = Array.isArray(item.subagentNotice) && item.subagentNotice.length ? item.subagentNotice : undefined
+    const settleNotice = readSettleNotice(item.settleNotice)
+    const internal = item.internal === true || Boolean(inboxIds || subagentNotice || settleNotice)
     out.push({
       id: item.id,
       threadId: item.threadId,
@@ -296,12 +351,12 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       claim,
       source: typeof item.source === 'string' ? item.source : undefined,
       ...(typeof item.clientRequestId === 'string' && item.clientRequestId ? { clientRequestId: item.clientRequestId } : {}),
-      internal: item.internal === true ? true : undefined,
+      internal: internal ? true : undefined,
       ...(typeof item.runId === 'string' && item.runId ? { runId: item.runId } : {}),
       ...(typeof item.continuationOfRunId === 'string' && item.continuationOfRunId ? { continuationOfRunId: item.continuationOfRunId } : {}),
-      ...(Array.isArray(item.inboxIds) && item.inboxIds.length && item.inboxIds.every((id) => typeof id === 'string') ? { inboxIds: item.inboxIds } : {}),
-      ...(Array.isArray(item.subagentNotice) && item.subagentNotice.length ? { subagentNotice: item.subagentNotice } : {}),
-      ...(readSettleNotice(item.settleNotice) ? { settleNotice: readSettleNotice(item.settleNotice) } : {}),
+      ...(inboxIds ? { inboxIds } : {}),
+      ...(subagentNotice ? { subagentNotice } : {}),
+      ...(settleNotice ? { settleNotice } : {}),
       ...(typeof item.settleHops === 'number' && Number.isSafeInteger(item.settleHops) && item.settleHops >= 0 ? { settleHops: item.settleHops } : {}),
       ...(typeof item.settleChain === 'string' && item.settleChain ? { settleChain: item.settleChain } : {}),
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
@@ -334,11 +389,11 @@ export function listPendingQueue(items: QueuedMessage[]): QueuedMessage[] {
 }
 
 /**
- * What windows show of a thread's queue: messages that wait (pending, or a steer a live turn has not taken), steers the
- * turn's provider has and has not read yet (`claimed`), and messages whose delivery is uncertain. Internal items are
- * left out.
+ * The single visible-queue projection shared by desktop and remote surfaces: non-internal messages that wait
+ * (pending, or a steer a live turn has not taken), steers the turn's provider has and has not read yet (`claimed`),
+ * and messages whose delivery is uncertain.
  */
-export function listShownQueue(items: QueuedMessage[]): QueuedMessage[] {
+export function listVisibleQueue(items: QueuedMessage[]): QueuedMessage[] {
   return sortQueue(items.filter((item) => !item.internal && (item.state === 'pending' || item.state === 'steering' || item.state === 'uncertain' || (item.intent === 'steer' && item.state === 'claimed'))))
 }
 
@@ -381,7 +436,7 @@ export function enqueueMessage(
     mode: input.mode !== undefined ? normalizeChatMode(input.mode) : undefined,
     images: input.images?.filter((img) => img.data && img.mimeType),
     enqueuedAt: new Date().toISOString(),
-    order: input.atFront ? frontOrder(items) : nextOrder(items),
+    order: input.atFront ? 0 : nextOrder(items),
     intent: input.intent ?? 'normal',
     // A steer bound to a run waits for that run's turn to take it.
     state: input.intent === 'steer' && input.steerRunId ? 'steering' : 'pending',
@@ -389,7 +444,7 @@ export function enqueueMessage(
     ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
     ...(input.intent === 'steer' && input.steerRunId ? { steerRunId: input.steerRunId } : {}),
     ...(input.intent === 'steer' && input.inboxEffectId ? { inboxEffectId: input.inboxEffectId } : {}),
-    internal: input.internal === true ? true : undefined,
+    internal: input.internal === true || Boolean(input.inboxIds?.length || input.subagentNotice?.length || input.settleNotice?.length) ? true : undefined,
     ...(input.runId ? { runId: input.runId } : {}),
     ...(input.continuationOfRunId ? { continuationOfRunId: input.continuationOfRunId } : {}),
     ...(input.inboxIds?.length ? { inboxIds: input.inboxIds } : {}),
@@ -405,7 +460,7 @@ export function enqueueMessage(
     ...(input.waitsForLease && (input.intent ?? 'normal') === 'normal' ? { waitsForLease: true as const } : {})
   }
 
-  return insertQueuedMessage(items, item)
+  return input.atFront ? insertAtFront(items, item) : insertQueuedMessage(items, item)
 }
 
 /** Inserts a prepared item at the time it reaches the queue, preserving the order of messages sent to the same turn. */
@@ -495,7 +550,6 @@ export interface QueuedMessagePatch {
 export function editRefusal(item: QueuedMessage): string | undefined {
   if (item.internal) return `Queue item ${item.id} is internal.`
   if (item.workflowInvocationId) return 'A workflow command cannot be edited.'
-  if (item.inboxIds?.length) return 'A queued subagent result is rebuilt when it runs; it cannot be edited.'
   if (item.state === 'claimed') return `Queue item ${item.id} already started and can no longer be edited.`
   if (item.state !== 'pending' && item.state !== 'steering') return `Queue item ${item.id} is not pending.`
   return undefined
@@ -571,24 +625,6 @@ export function promoteQueuedMessageToSteer(
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }
-}
-
-/** Convert a free-form steer text into a transient steer queue entry (not persisted after accept). */
-export function createSteerItem(threadId: string, content: string, source?: string): QueuedMessage {
-  const trimmed = content.trim()
-  if (!trimmed) {
-    throw new QueueValidationError('Steer content is required.')
-  }
-  return {
-    id: uuidv4(),
-    threadId,
-    content: trimmed,
-    enqueuedAt: new Date().toISOString(),
-    order: 0,
-    intent: 'steer',
-    state: 'steering',
-    source
-  }
 }
 
 /**
@@ -727,10 +763,9 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
     })
   )
   if (!opts?.toFront || demotedIds.size === 0) return demoted
-  // The pending items take the same order slots in a new sequence; claimed items keep theirs. A queued subagent
-  // result was never sent now: it keeps its place.
+  // The pending items take the same order slots in a new sequence; claimed items keep theirs.
   const pending = listPendingQueue(demoted)
-  const front = pending.filter((item) => demotedIds.has(item.id) && !item.inboxIds?.length)
+  const front = pending.filter((item) => demotedIds.has(item.id))
   if (front.length === 0) return demoted
   const continuations = pending.filter((item) => item.continuationOfRunId && !front.includes(item))
   const sequence = [
@@ -821,6 +856,7 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
       content: input.text,
       mode: input.mode,
       source: SETTLE_NOTICE_SOURCE,
+      internal: true,
       settleNotice: [input.item],
       settleHops: input.hops,
       ...(input.chain ? { settleChain: input.chain } : {}),
@@ -832,6 +868,7 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
   const joined: QueuedMessage = {
     ...rest,
     content: `${waiting.content}\n\n${input.text}`,
+    internal: true,
     settleNotice: [...(waiting.settleNotice ?? []), input.item],
     settleHops: Math.max(waiting.settleHops ?? 0, input.hops),
     // Notices that meet run as one turn, in the chain of the first.

@@ -1,4 +1,5 @@
 import { notice, quoted } from '../../mousseContext'
+import { OFFERED_ROW_PREFIX } from './offers'
 
 /**
  * Messages between one owner's bots (`bot_list`, `bot_send`): a bot names another of its owner's bots and sends it a
@@ -96,23 +97,36 @@ export function botMessageRowText(fromName: string, message: string): string {
 export interface BotMessageFrom {
   botId?: string
   name: string
+  /** The computer the sender lives on, for an offered message (`bm_offered_`). */
+  computer?: string
+  /** The owner sent this offered message on from another computer (`bot_offer`). */
+  offered?: true
   message: string
 }
 
 const ROW_TEXT = /^\*\*Message from your bot ([^\n]*)\*\*\n\n(>[^\n]*(?:\n>[^\n]*)*)$/
+const OFFERED_ROW_TEXT = /^\*\*Message from your bot ([^\n]+?) on ([^\n]+)\*\*, sent by you\n\n(>[^\n]*(?:\n>[^\n]*)*)$/
 
 /**
- * The sender and the message of a row another bot's message left (`botMessageRowText`), for a chat that draws it as
- * that bot's own bubble; undefined for any other row, or one whose text is not that shape.
+ * The sender and the message of a row another bot's message left (`botMessageRowText` or `offeredRowText`), for a
+ * chat that draws it as that bot's own bubble; undefined for any other row, or one whose text is not that shape.
  */
 export function botMessageFrom(row: { id: string; text: string }): BotMessageFrom | undefined {
-  if (!row.id.startsWith(BOT_MESSAGE_ROW_PREFIX)) return undefined
-  const parts = ROW_TEXT.exec(row.text)
-  if (!parts) return undefined
-  const message = parts[2]!.split('\n').map((line) => line.replace(/^> ?/, '')).join('\n')
-  const tail = MESSAGE_ID_TAIL.exec(row.id)
-  const botId = tail && tail.index > BOT_MESSAGE_ROW_PREFIX.length ? row.id.slice(BOT_MESSAGE_ROW_PREFIX.length, tail.index) : undefined
-  return { ...(botId ? { botId } : {}), name: parts[1]!, message }
+  if (row.id.startsWith(BOT_MESSAGE_ROW_PREFIX)) {
+    const parts = ROW_TEXT.exec(row.text)
+    if (!parts) return undefined
+    const message = parts[2]!.split('\n').map((line) => line.replace(/^> ?/, '')).join('\n')
+    const tail = MESSAGE_ID_TAIL.exec(row.id)
+    const botId = tail && tail.index > BOT_MESSAGE_ROW_PREFIX.length ? row.id.slice(BOT_MESSAGE_ROW_PREFIX.length, tail.index) : undefined
+    return { ...(botId ? { botId } : {}), name: parts[1]!, message }
+  }
+  if (row.id.startsWith(OFFERED_ROW_PREFIX)) {
+    const parts = OFFERED_ROW_TEXT.exec(row.text)
+    if (!parts) return undefined
+    const message = parts[3]!.split('\n').map((line) => line.replace(/^> ?/, '')).join('\n')
+    return { name: parts[1]!, computer: parts[2]!, offered: true, message }
+  }
+  return undefined
 }
 
 /**

@@ -8,6 +8,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Ask to close voice chat out loud and it asks you to confirm before ending once its reply finishes speaking.
 - Voice chat and Read Aloud speeds now step by 25% up to 3x, work without blocking on approval prompts in Ask or read-only modes, and carry over when Read Aloud runs on another computer.
+- Offered messages passed from a bot on another computer now fold behind the bot message chip and show that bot's face, colour and clean message text instead of a raw quote header.
+- Background command and system notices no longer show up as queued messages on phones or desktop, consecutive command finishes collapse into one expandable row, and waiting steers keep live thinking in place.
+- Search in the sidebar, Command Palette, and agent tools now covers personal bot chats, matches multi-word queries across messages and titles, and shows matching archived threads while searching.
+- Creating a Mousse Plus Group now retries once after a dropped connection if Plus never received it, and records why setup stalled.
+- You can now join a Group by pasting an invite link or code from the Join button in the Groups sidebar or from the Create a new Group dialog.
 - Bots in a Group now show their own picture in lists, replies and mentions.
 - The subagents list beside a thread on another computer keeps up again: running subagents show, rows no longer stick on Starting, and finished ones stay listed.
 - Groups now show an Invite people button in the header and settings, list pending invites you can copy or revoke in the session, and explain invite and join errors in plain words.

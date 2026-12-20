@@ -1,10 +1,14 @@
 import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { BellOff, ChevronRight, EyeOff, Globe, Pin, Plus, RefreshCw } from '../../lib/icons'
+import { BellOff, ChevronRight, EyeOff, Globe, Link2, Pin, Plus, RefreshCw, Search, X } from '../../lib/icons'
 import type { ChatSummary } from '../../../shared/chats'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotMarks } from '../../../shared/bots/personal/marks'
 import { botComputers, botFilterOn, effectiveBotFilter, hiddenBotCount, shownBots } from '../../lib/botList'
+import { foldText } from '../../commands/paletteRank'
+import { openBotMessage } from '../../lib/botMessageLink'
+import { queryWords } from '../../lib/threadFilter'
+import { useSidebarSearchMatches } from '../../hooks/useThreadMessageMatches'
 import { FilterLines } from '../sidebar/ThreadFilterBar'
 import { BotsFilterMenu } from './BotsFilterMenu'
 import { useAppStore } from '../../stores/appStore'
@@ -61,13 +65,13 @@ function SectionHeading({ title, open, onToggle, children }: { title: string; op
  * bot shows a pin, a muted one a bell struck through, and a hidden one (shown by Show hidden) fades with an eye struck
  * through. A right-click, or the menu key, opens its menu.
  */
-function BotRow({ bot, marks, active, happyUntil, stale = false, onOpen, onMenu }: { bot: BotSummary; marks: BotMarks; active: boolean; happyUntil: number | undefined; stale?: boolean; onOpen(): void; onMenu(event: ReactMouseEvent<HTMLButtonElement>): void }) {
+function BotRow({ bot, marks, active, happyUntil, stale = false, matchSnippet, onOpen, onMenu }: { bot: BotSummary; marks: BotMarks; active: boolean; happyUntil: number | undefined; stale?: boolean; matchSnippet?: string; onOpen(): void; onMenu(event: ReactMouseEvent<HTMLButtonElement>): void }) {
   // A bot of another computer that can't be reached now: its row fades and says so, and its face dozes under a moon.
   const away = Boolean(bot.lives?.offline)
   // One whose computer's list could not be read just now: faded, its state as last known.
   const line = away ? { tone: 'idle' as const, text: 'Offline', resting: true } : stale ? { tone: 'idle' as const, text: 'Last known', resting: true } : botRowLine(bot)
   const replyPreviews = useReplyPreviews()
-  const preview = line.resting && replyPreviews && !away && !stale ? bot.lastReply : undefined
+  const preview = matchSnippet ?? (line.resting && replyPreviews && !away && !stale ? bot.lastReply : undefined)
   const time = bot.last ? formatMessageTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread
   const markedUnread = !active && !unread && Boolean(marks.unread)
@@ -189,15 +193,19 @@ export function ChatsSidebar() {
   useEffect(() => { useBotsStore.getState().showList() }, [botsProfile])
   const [networkOpen, setNetworkOpen] = useState(false)
   const join = useGroupsStore(s => s.join)
-  const [joining, setJoining] = useState<typeof join>(null)
-  useEffect(() => {
-    if (joining && joining !== join) setJoining(null)
-  }, [joining, join])
+  const joinOpen = useGroupsStore(s => s.joinOpen)
+  const openJoin = () => useGroupsStore.getState().openJoin()
+  const closeJoin = () => useGroupsStore.getState().closeJoin()
   // The older Mousse Net Spaces only for a profile that has them on; Groups need none of them, nor Bridge.
   const olderSpaces = useOlderSpaces()
-  const globe = join ? 'Join Group' : olderSpaces ? 'Open a Space' : null
   const [botMenu, setBotMenu] = useState<BotMenuAt | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchSectionOverride, setSearchSectionOverride] = useState<Partial<Record<'bots' | 'groups' | 'recent', boolean>>>({})
+  useEffect(() => { setSearchSectionOverride({}) }, [searchQuery])
+  const searchWords = useMemo(() => queryWords(searchQuery), [searchQuery])
+  const searching = searchWords.length > 0
+  const { threadIds: matchedThreadIds, botMatches } = useSidebarSearchMatches(searchQuery)
   const filterButton = useRef<HTMLButtonElement>(null)
   const closeFilter = useCallback((refocus: boolean) => {
     setFilterOpen(false)
@@ -220,10 +228,25 @@ export function ChatsSidebar() {
     <span className="chat-list-text"><span className="chat-list-name">{chat.name}</span><span className="chat-list-preview">{chat.presentation === 'network' ? 'Space conversation' : chat.run?.state === 'running' ? 'Working…' : chat.lastMessage?.text || `${chat.participants.filter((p) => p.kind === 'agent').length} agent${chat.kind === 'group' ? 's' : ''}`}</span></span>
     {chat.run?.state === 'running' && <span className="chat-working-dot" aria-label="Working" />}
   </button>
-  const groups = snapshot.chats.filter((chat) => chat.kind === 'group')
+  const chatMatches = useCallback((chat: ChatSummary) => {
+    if (!searching) return true
+    if (chat.threadId && matchedThreadIds.has(chat.threadId)) return true
+    const haystack = foldText([chat.name, chat.lastMessage?.text].filter(Boolean).join('\n'))
+    return searchWords.every((word) => haystack.includes(word))
+  }, [searching, matchedThreadIds, searchWords])
+  const groups = useMemo(() => snapshot.chats.filter((chat) => chat.kind === 'group' && chatMatches(chat)), [snapshot.chats, chatMatches])
   // Pinned bots first, then the bot that spoke last, this computer's and the others' together; the filter narrows them
-  // and hidden bots stay out until Show hidden (lib/botList.ts).
-  const listed = useMemo(() => shownBots(bots, marks, filter), [bots, marks, filter])
+  // and hidden bots stay out until Show hidden (lib/botList.ts). While searching, bots match name, description, latest
+  // message, or full chat message history (`botMatches`).
+  const listed = useMemo(() => {
+    const base = shownBots(bots, marks, filter)
+    if (!searching) return base
+    return base.filter((bot) => {
+      if (botMatches.has(bot.id)) return true
+      const haystack = foldText([bot.name, bot.description, bot.last?.text, bot.lives?.name].filter(Boolean).join('\n'))
+      return searchWords.every((word) => haystack.includes(word))
+    })
+  }, [bots, marks, filter, searching, botMatches, searchWords])
   const filterOn = botFilterOn(effectiveBotFilter(filter, bots))
   const computers = useMemo(() => botComputers(bots), [bots])
   const hidden = hiddenBotCount(bots, marks)
@@ -255,44 +278,79 @@ export function ChatsSidebar() {
   const [groupsOpen, toggleGroups] = useSectionOpen('groups')
   const [recentOpen, toggleRecent] = useSectionOpen('recent')
   // Recent: direct chats, the latest first. Bots are listed once, in the Bots list above, with their faces and unread counts.
-  const recent = snapshot.chats.filter((chat) => chat.kind === 'direct')
+  const recent = snapshot.chats.filter((chat) => chat.kind === 'direct' && chatMatches(chat))
     .map((chat) => ({ at: chat.lastMessage?.createdAt ?? chat.updatedAt, row: () => row(chat) }))
     .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
+  const showBotsSection = searching ? (searchSectionOverride.bots ?? true) : botsOpen
+  const showGroupsSection = searching ? (searchSectionOverride.groups ?? true) : groupsOpen
+  const showRecentSection = searching ? (searchSectionOverride.recent ?? true) : recentOpen
+  const onToggleBots = () => {
+    if (searching) setSearchSectionOverride((prev) => ({ ...prev, bots: !showBotsSection }))
+    else toggleBots()
+  }
+  const onToggleGroups = () => {
+    if (searching) setSearchSectionOverride((prev) => ({ ...prev, groups: !showGroupsSection }))
+    else toggleGroups()
+  }
+  const onToggleRecent = () => {
+    if (searching) setSearchSectionOverride((prev) => ({ ...prev, recent: !showRecentSection }))
+    else toggleRecent()
+  }
   return <div className="chats-sidebar-content">
-    <section aria-label="Bots"><SectionHeading title="Bots" open={botsOpen} onToggle={toggleBots}><span className="chat-section-actions">
+    <div className="chats-sidebar-search">
+      <Search size={13} strokeWidth={2} className="chats-sidebar-search-icon" aria-hidden="true" />
+      <input
+        type="text"
+        className="chats-sidebar-search-input"
+        placeholder="Search bots & chats…"
+        aria-label="Search bots and chats"
+        spellCheck={false}
+        autoComplete="off"
+        value={searchQuery}
+        onChange={(event) => setSearchQuery(event.target.value)}
+        onKeyDown={(event) => { if (event.key === 'Escape' && searchQuery) { event.preventDefault(); setSearchQuery('') } }}
+      />
+      {searchQuery && (
+        <button type="button" className="chats-sidebar-search-clear" aria-label="Clear search" onClick={() => setSearchQuery('')}>
+          <X size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+    <section aria-label="Bots"><SectionHeading title="Bots" open={showBotsSection} onToggle={onToggleBots}><span className="chat-section-actions">
       {bots.length > 0 && <button ref={filterButton} type="button" className="bots-filter-button" data-set={filterOn || undefined} aria-label="Filter bots" title={filterOn ? 'Filter is on' : 'Filter'} aria-haspopup="menu" aria-expanded={filterOpen} onClick={() => setFilterOpen((open) => !open)}><FilterLines size={15} /></button>}
       <button aria-label="New bot" title="New bot" onClick={newBot}><Plus size={15} /></button>
     </span></SectionHeading>
-      <Collapse open={botsOpen} itemCount={listed.length}>
+      <Collapse open={showBotsSection} itemCount={listed.length}>
         {remoteListProblem && <p className="chat-empty-hint" role="status">{remoteListProblem}</p>}
         {!bots.length
           ? <p className="chat-empty-hint">No bots yet. Press + to make one.</p>
           : listed.length
             ? <div className="bot-list">{listed.map((bot) => {
               const own = marks[bot.id] ?? NO_MARKS
+              const match = searching ? botMatches.get(bot.id) : undefined
               return <BotHoverCard key={bot.id} bot={bot}>
-                <BotRow bot={bot} marks={own} active={chatsWorkspace && bot.id === activeBotId} happyUntil={happy[bot.id]} stale={Boolean(remoteListProblem && bot.lives)} onOpen={() => void openBot(bot.id)} onMenu={openBotMenu(bot)} />
+                <BotRow bot={bot} marks={own} active={chatsWorkspace && bot.id === activeBotId} happyUntil={happy[bot.id]} stale={Boolean(remoteListProblem && bot.lives)} matchSnippet={match?.snippet} onOpen={() => { if (match?.messageId) void openBotMessage(bot.id, match.messageId); else void openBot(bot.id) }} onMenu={openBotMenu(bot)} />
                 {speakingBotId === bot.id && <ThreadSpeechIndicator wave />}
                 <BotPinButton bot={bot} pinned={Boolean(own.pinnedAt)} />
               </BotHoverCard>
             })}</div>
-            : <p className="chat-empty-hint">{filterOn ? 'No bots match the filter' : 'Every bot is hidden'}</p>}
+            : <p className="chat-empty-hint">{searching ? 'No matching bots' : filterOn ? 'No bots match the filter' : 'Every bot is hidden'}</p>}
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{globe && <button aria-label={globe} title={globe} onClick={() => join ? setJoining(join) : setNetworkOpen(true)}><Globe size={15} /></button>}{(creation || networkingFirst || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
-      <Collapse open={groupsOpen} itemCount={groups.length + groupCount + (networkingError ? 1 : 0)}>
+    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{join ? <button type="button" className="chat-section-join" aria-label="Join Group" title="Join a Group" onClick={openJoin}><Link2 size={14} /><span>Join</span></button> : olderSpaces ? <button aria-label="Open a Space" title="Open a Space" onClick={() => setNetworkOpen(true)}><Globe size={15} /></button> : null}{(creation || networkingFirst || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
+      <Collapse open={showGroupsSection} itemCount={groups.length + groupCount + (networkingError ? 1 : 0)}>
         {networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
-        {groupSession && <GroupsTree active={chatsWorkspace} />}
+        {groupSession && <GroupsTree active={chatsWorkspace} searchQuery={searchQuery} />}
         {groups.map(row)}
-        {!groups.length && !groupCount && !groupsRefreshing && !groupsError && !pendingCreation && <p className="chat-empty-hint">No groups</p>}
+        {!groups.length && !groupCount && !groupsRefreshing && !groupsError && !pendingCreation && <p className="chat-empty-hint">{searching ? 'No matching groups' : 'No groups'}</p>}
       </Collapse>
     </section>
-    {!!recent.length && <section className="chat-recent-section" aria-label="Recent chats"><SectionHeading title="Recent" open={recentOpen} onToggle={toggleRecent} />
-      <Collapse open={recentOpen} itemCount={recent.length}>{recent.map((entry) => entry.row())}</Collapse>
+    {!!recent.length && <section className="chat-recent-section" aria-label="Recent chats"><SectionHeading title="Recent" open={showRecentSection} onToggle={onToggleRecent} />
+      <Collapse open={showRecentSection} itemCount={recent.length}>{recent.map((entry) => entry.row())}</Collapse>
     </section>}
     {/* Portaled like the network chat dialog: the sidebar isolates its stacking, which would put the dialog under the workspace. */}
-    {joining && joining === join && createPortal(<GroupJoinDialog session={joining} close={() => setJoining(null)} />, document.body)}
+    {joinOpen && join && createPortal(<GroupJoinDialog session={join} close={closeJoin} />, document.body)}
     {networkOpen && <OpenNetworkChatDialog onClose={() => setNetworkOpen(false)} />}
     {/* A right-click on another row opens its menu as this one hears it and closes: only this menu's own closes it. */}
     {botMenu && <BotRowMenuAt key={`${botMenu.botId}:${botMenu.x}:${botMenu.y}`} at={botMenu} onClose={() => setBotMenu((shown) => (shown === botMenu ? null : shown))} />}

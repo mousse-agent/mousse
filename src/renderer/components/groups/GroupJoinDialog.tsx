@@ -76,6 +76,7 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
         type="password"
         autoComplete="off"
         spellCheck={false}
+        placeholder={step === 'paste' ? 'mousse://spaces/join#msj2_… or msj2_…' : undefined}
         readOnly={busy}
         onKeyDown={(e) => enter(e, send)}
         onPaste={(e) => {

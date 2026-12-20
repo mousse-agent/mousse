@@ -384,7 +384,7 @@ import {
   markWaitingForLease,
   listClaimedQueue,
   listPendingQueue,
-  listShownQueue,
+  listVisibleQueue,
   promoteQueuedMessageToSteer,
   QueueAccessError,
   QueueConflictError,
@@ -6056,6 +6056,24 @@ export class OrchestratorService extends EventEmitter {
       threadModels: () => this.harness.listedLlmProviders({ kind: 'device' }).flatMap((provider) =>
         provider.instanceId ? provider.models.map((model) => ({ instanceId: provider.instanceId!, entry: provider.label, model: model.id, name: model.label })) : []),
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
+      searchBotChats: (query, limit, options) => {
+        const hits = this.botThreads?.searchBotChats?.(query, limit, options) ?? []
+        return hits.map((hit) => {
+          const mask = hit.homeThreadId ? this.keptSecretMaskerFor?.(hit.homeThreadId) : undefined
+          return mask && hit.snippet !== undefined ? { ...hit, snippet: mask(hit.snippet) } : hit
+        })
+      },
+      readBotChat: (ref) => {
+        const chat = this.botThreads?.readBotChat?.(ref)
+        if (!chat) return undefined
+        const mask = chat.homeThreadId ? this.keptSecretMaskerFor?.(chat.homeThreadId) : undefined
+        if (!mask) return chat
+        return {
+          ...chat,
+          description: mask(chat.description),
+          messages: chat.messages.map((m) => ({ ...m, text: mask(m.text) }))
+        }
+      },
       // Another thread's agent reads a copy that keeps no secret this thread's running turn showed its person.
       threadMessages: (threadId) => {
         const messages = this.visibleMessagesWithoutLoading(threadId)
@@ -9388,7 +9406,8 @@ export class OrchestratorService extends EventEmitter {
     subagentNotice: SubagentNoticeItem[] | undefined
   ): QueuedMessage {
     const inboxIds = carried.flatMap((entry) => entry.inboxIds)
-    const item = this.enqueueForThread(threadId, input, { ...opts, ...(inboxIds.length ? { inboxIds, subagentNotice } : {}) })
+    const internal = opts.internal || inboxIds.length > 0 || Boolean(subagentNotice?.length)
+    const item = this.enqueueForThread(threadId, input, { ...opts, ...(internal ? { internal: true } : {}), ...(inboxIds.length ? { inboxIds, subagentNotice } : {}) })
     // Only rows the carrying steer still delivers move: one a wake took over in the meantime stays that wake's.
     for (const entry of carried) this.runEngine.inbox.redirectDelivery(entry.inboxIds, queueOwner(item.id), entry.effectId)
     return item
@@ -13381,7 +13400,7 @@ export class OrchestratorService extends EventEmitter {
   getMessageQueue(threadId?: string): QueuedMessage[] {
     const id = threadId ?? this.getBoundThreadId()
     if (!id) return []
-    return this.withQueueWait(id, listPendingQueue(this.getOrCreateSession(id).queue).filter((item) => !item.internal))
+    return this.withQueueWait(id, listVisibleQueue(this.getOrCreateSession(id).queue))
   }
 
   listQueue(threadId: string): QueuedMessage[] {
@@ -13400,7 +13419,7 @@ export class OrchestratorService extends EventEmitter {
     if (!session) return null
     // Why each pending message waits follows the turn, not a queue change: it is part of what the queue shows.
     let waits = ''
-    for (const item of this.withQueueWait(threadId, listPendingQueue(session.queue).filter((item) => !item.internal))) {
+    for (const item of this.withQueueWait(threadId, listVisibleQueue(session.queue))) {
       waits += `${item.waitsFor ?? ''},`
     }
     return `${TRANSCRIPT_MARK_PROCESS}:${this.secretsGeneration}:${session.transcriptRevision}:${waits}`
@@ -13420,7 +13439,7 @@ export class OrchestratorService extends EventEmitter {
     // A message an agent watches may have moved in its queue (an edit, a steer, a hand-back, a removal).
     this.settleNotices?.touch(threadId)
     // Every change sends the whole queue: images past a preview budget go by name and type (`withImageBudget`).
-    const pending = withImageBudget(listShownQueue(items))
+    const pending = withImageBudget(listVisibleQueue(items))
     this.noteTranscriptChanged(threadId)
     const session = this.loadedSession(threadId)
     if (session) session.queueWaitShown = this.queueWaitOf(session) ?? null
@@ -13668,7 +13687,7 @@ export class OrchestratorService extends EventEmitter {
       session.queue = reorderQueuedMessages(session.queue, orderedIds)
     }
     this.emitQueueUpdated(threadId, session.queue)
-    return listPendingQueue(session.queue)
+    return this.listQueue(threadId)
   }
 
   /**
@@ -13696,11 +13715,10 @@ export class OrchestratorService extends EventEmitter {
     opts?: { expectedRevision?: string; expectedRunId?: string; permissionCeiling?: PermissionMode; sender?: TurnSender }
   ): SendNowOutcome {
     const session = this.getOrCreateSession(threadId)
-    if (session.queue.find((entry) => entry.id === itemId)?.inboxIds?.length)
-      throw new QueueValidationError('A queued subagent result is delivered as its own turn; it cannot be sent as a steer.')
     // Send now is idempotent per message: a second one (a double click, a retried request) while the message is already
     // a steer of the running (or starting) turn changes nothing.
     const current = this.readQueue(threadId).find((entry) => entry.id === itemId)
+    if (current?.internal) throw new QueueValidationError(`Queue item ${itemId} is internal.`)
     const target = this.steerTarget(session)
     if (current?.intent === 'steer' && (current.state === 'steering' || current.state === 'claimed') && target && current.steerRunId === target && !session.stopping && !session.abortRequested) {
       if (opts?.sender) this.assertAnsweredAsSteer(threadId, opts.sender)
@@ -13733,9 +13751,6 @@ export class OrchestratorService extends EventEmitter {
     // A steer joins the active run, so the promoted item no longer owns a run of its own.
     const promote = (items: QueuedMessage[]): QueuedMessage[] => {
       assertQueueRevision(items, opts?.expectedRevision)
-      // A queued result notice is rebuilt when it runs and owns its rows; its stale text must not be sent as a steer.
-      if (items.find((entry) => entry.id === itemId)?.inboxIds?.length)
-        throw new QueueValidationError('A queued subagent result is delivered as its own turn; it cannot be sent as a steer.')
       // The run the text will join, and the mode it may run in, checked here under the queue lock against the run
       // the engine has now, and written on the item: nothing else can make the text join another run.
       const queued = items.find((entry) => entry.id === itemId)
@@ -13952,14 +13967,10 @@ export class OrchestratorService extends EventEmitter {
       if (!returned) return items
       // All of them were sent into the turn, notices too: they go first, in the order they arrived, behind only a
       // paused run's continue message.
-      const unrun = demoteSteerItems(items, [...ids])
-      const demoted = followUp
+      const unrun = demoteSteerItems(items, [...ids], { toFront: true })
+      return followUp
         ? unrun.map((item) => (ids.has(item.id) && !ownRun(item) ? { ...item, runId: store.createRun({ threadId: session.threadId, source: 'steer-followup' }).runId } : item))
         : unrun
-      const pending = listPendingQueue(demoted).filter((item) => !item.internal).map((item) => item.id)
-      const continuations = listPendingQueue(demoted).filter((item) => !item.internal && item.continuationOfRunId && !ids.has(item.id)).map((item) => item.id)
-      const front = pending.filter((id) => ids.has(id))
-      return reorderQueuedMessages(demoted, [...continuations, ...front, ...pending.filter((id) => !ids.has(id) && !continuations.includes(id))])
     }
     try {
       session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, back) : back(session.queue)
@@ -13997,9 +14008,7 @@ export class OrchestratorService extends EventEmitter {
       // Already sent now into a turn that ended (a Stop) before it read it: the drain puts it first as it demotes it.
       if (item?.state === 'steering') return items
       if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
-      const placed = pending[0]?.id === itemId ? items : reorderQueuedMessages(items, [itemId, ...pending.map((entry) => entry.id).filter((id) => id !== itemId)])
-      // A held settle notice the person sends now is theirs to start.
-      return item.heldNotice ? placed.map((entry) => (entry.id === itemId ? releaseHeldNotices([entry])[0]! : entry)) : placed
+      return pending[0]?.id === itemId ? items : reorderQueuedMessages(items, [itemId, ...pending.map((entry) => entry.id).filter((id) => id !== itemId)])
     }
     const toFront = (items: QueuedMessage[]): QueuedMessage[] => (opts?.releaseStopHold ? releaseStopHold(move(items)) : move(items))
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, toFront) : toFront(session.queue)
@@ -14094,10 +14103,13 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       if ((error as { code?: unknown } | null)?.code === 'merge_back_pending') blocked = 'merge_back_pending'
     }
+    const visible = this.withQueueWait(threadId, listVisibleQueue(all))
+    const pending = visible.filter((item) => item.state === 'pending' || item.state === 'steering')
+    const uncertain = visible.filter((item) => item.state === 'uncertain')
     return {
-      items: this.withQueueWait(threadId, listPendingQueue(all).filter((item) => !item.internal)),
+      items: pending,
       claimed: listClaimedQueue(all).filter((item) => !item.internal),
-      ...(all.some((item) => item.state === 'uncertain') ? { uncertain: all.filter((item) => item.state === 'uncertain' && !item.internal) } : {}),
+      ...(uncertain.length ? { uncertain } : {}),
       revision: queueRevision(all),
       open: blocked === undefined,
       ...(blocked ? { blockedReason: blocked } : {})
@@ -14338,7 +14350,6 @@ export class OrchestratorService extends EventEmitter {
           notSteering(item)
           this.assertAnsweredAsSteer(threadId, actor.remote ? { sentFrom: { node: actor.remote.node } } : undefined)
           if (item.workflowInvocationId) throw new QueueValidationError('A workflow command cannot be promoted to steering input')
-          if (item.inboxIds?.length) throw new QueueValidationError('A queued subagent result is delivered as its own turn; it cannot be sent as a steer.')
           // A live provider settles the questions and approvals the user is being asked as the user when it takes a steer, and
           // an agent's promotion must never do that: it waits until the user has answered.
           if (this.questions.listPendingForThread(threadId).length > 0)
@@ -16241,6 +16252,7 @@ export class OrchestratorService extends EventEmitter {
             ...(opts?.spoken ? { spoken: true } : {}),
             ...(origin ? { origin } : {}),
             ...(origin || permissionMode ? { permissionMode: permissionMode ?? 'ask' } : {}),
+            ...(carried || subagentNotice?.length ? { internal: true } : {}),
             ...(carried ? { inboxIds: carried.inboxIds, inboxEffectId: carried.effectId, ...(subagentNotice?.length ? { subagentNotice } : {}) } : {}),
             sentFrom: sender?.sentFrom,
             localSender: sender?.localSender
@@ -17434,7 +17446,18 @@ export class OrchestratorService extends EventEmitter {
           ? agentOriginOf(opts.agent)
           : undefined
       const source = opts?.schedule ? 'schedule' : opts?.source === 'remote' ? 'remote' : 'lease-race'
-      const item = this.enqueueForThread(session.threadId, input, { source, sentFrom: opts?.sentFrom, localSender: opts?.localSender, runId: opts?.runId, permissionMode: opts?.permissionMode, origin, ...(behindLease ? { waitsForLease: true } : {}) })
+      const internal = opts?.source === 'wake' || Boolean(opts?.subagentNotice?.length || opts?.settleNotice?.length)
+      const item = this.enqueueForThread(session.threadId, input, {
+        source,
+        sentFrom: opts?.sentFrom,
+        localSender: opts?.localSender,
+        runId: opts?.runId,
+        permissionMode: opts?.permissionMode,
+        origin,
+        ...(internal ? { internal: true } : {}),
+        ...(opts?.subagentNotice?.length ? { subagentNotice: opts.subagentNotice } : {}),
+        ...(behindLease ? { waitsForLease: true } : {})
+      })
       return { message: '', actions: [], queued: true, queueItem: item }
     }
     // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
@@ -19282,7 +19305,8 @@ export class OrchestratorService extends EventEmitter {
           spoken: queued.spoken
         },
         reuseLastUser: false,
-        displayUserMessage: !queued.internal,
+        // Internal notice turns still write their structured notice row; only synthetic CONTINUE_TEXT continuations stay hidden.
+        displayUserMessage: !(queued.internal && (isResumeSource(queued.source) || queued.source === GOAL_SOURCE)),
         queueItemId: queued.id,
         claimOwnerToken: claimToken,
         source: queued.source,

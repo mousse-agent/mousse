@@ -1036,4 +1036,54 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(plus.posted).toHaveLength(0)
     managed.dispose()
   })
+
+  it('retries reserve once with the same bytes when a lost reserve is confirmed missing by status, logs safe failure info, and maps unlinked', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      let first = true
+      const { plus, managed } = setup(creationChild(), {
+        reserve: () => {
+          if (first) {
+            first = false
+            throw new SpacesTransportError('unavailable')
+          }
+        },
+        status: () => 'missing'
+      })
+      const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as const
+      expect(await managed.create(request)).toEqual({
+        state: 'created',
+        groupId: GROUP,
+        channelId: CHANNEL
+      })
+      expect(plus.posted.map((p) => p.route).slice(0, 3)).toEqual(['reserve', 'status', 'reserve'])
+      const [a, b] = plus.posted
+        .filter((p) => p.route === 'reserve')
+        .map((p) => Buffer.from(encodeCbor(p.body)).toString('hex'))
+      expect(b).toBe(a)
+      expect(warn).toHaveBeenCalled()
+      for (const call of warn.mock.calls) {
+        const text = JSON.stringify(call)
+        expect(text).not.toContain(OP)
+        expect(text).not.toContain(DEVICE)
+        expect(text).not.toContain(PASS)
+        expect(text).not.toContain('Atlas')
+      }
+
+      // A 401 `unlinked` answer finishes with `unauthorized` instead of stalling at `pending`.
+      const secondOp = '9'.repeat(32)
+      const second = setup(creationChild())
+      vi.spyOn(second.plus.transport, 'post').mockResolvedValueOnce({
+        status: 401,
+        body: encodeCbor(new Map([[1, 'unlinked']]))
+      })
+      expect(
+        await second.managed.create({ target: 'hosted', opId: secondOp, name: 'Beta', displayName: 'Mina' })
+      ).toEqual({ state: 'failed', errorCode: 'unauthorized' })
+      managed.dispose()
+      second.managed.dispose()
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })

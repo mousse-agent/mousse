@@ -504,6 +504,8 @@ export interface ThreadSearchResult {
   matchType: 'thread' | 'project' | 'message'
   snippet?: string
   messageId?: string
+  /** On a result from a personal bot's chat: the bot's id on the computer that runs it. */
+  botId?: string
   /** On a result from another of the user's computers: the computer that runs the thread. */
   node?: string
   /** The thread is archived. */
@@ -1308,7 +1310,11 @@ export interface QueuedMessage {
    * that sent it can tell it from the copy it shows while the send is on its way.
    */
   clientRequestId?: string
-  /** Internal orchestration input: durable and executable, but hidden from queue/transcript UI. */
+  /**
+   * Internal Mousse-generated work (system notices, settle notices, pause/goal continuations): durable and executable,
+   * hidden from every user-facing queue surface and rejected by user queue mutations. Notice turns still write their
+   * structured notice row when they run; synthetic `resume`/`goal` continuations stay hidden.
+   */
   internal?: boolean
   /** Run Engine run this item executes when drained. */
   runId?: string

@@ -579,21 +579,42 @@ export class ThreadDbEngine {
   }
 
   /**
-   * Transcript messages whose text contains `needle` with JavaScript's case-insensitive comparison
-   * (`toLowerCase().includes`), oldest first, as the JSON search read them. Every row is checked: SQLite's own case
-   * folding only knows ASCII, so it cannot narrow the scan without losing matches.
+   * Transcript messages whose text contains every whitespace-separated word of `needle` with JavaScript's
+   * case-insensitive comparison (`toLowerCase().includes`), oldest first. When `crossMessage` is true and no
+   * single message holds every word, falls back to the earliest message containing the first word once all words
+   * have appeared across the thread's transcript.
    */
-  searchTranscript(dir: string, needle: string, limit: number): Array<{ id: string; content: string }> {
+  searchTranscript(dir: string, needle: string, limit: number, crossMessage = false): Array<{ id: string; content: string }> {
     const connection = this.open(dir)
-    const lowered = needle.toLowerCase()
+    const words = [...new Set(needle.trim().toLowerCase().split(/\s+/).filter(Boolean))].slice(0, 12)
+    if (!words.length) return []
     const out: Array<{ id: string; content: string }> = []
+    const seenWords = crossMessage && words.length > 1 ? new Set<string>() : null
+    let fallback: { id: string; content: string } | undefined
     for (const row of this.statement(connection, "SELECT payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord, rid").iterate() as Iterable<{ payload: string; blob_paths: string | null }>) {
       // Long text lives in blobs; it is put back (image data is not) before the text is compared.
       const payload = row.blob_paths ? hydratePayload(dir, row.payload, row.blob_paths, { images: false }).payload : row.payload
       const message = JSON.parse(payload) as { id?: unknown; content?: unknown }
       const content = typeof message.content === 'string' ? message.content : ''
-      if (typeof message.id === 'string' && content.toLowerCase().includes(lowered)) out.push({ id: message.id, content })
-      if (out.length >= limit) break
+      if (typeof message.id !== 'string' || !content) continue
+      const lower = content.toLowerCase()
+      let allMatch = true
+      for (const word of words) {
+        if (lower.includes(word)) {
+          if (seenWords) seenWords.add(word)
+        } else {
+          allMatch = false
+        }
+      }
+      if (allMatch) {
+        out.push({ id: message.id, content })
+        if (out.length >= limit) break
+      } else if (seenWords && !fallback && lower.includes(words[0]!)) {
+        fallback = { id: message.id, content }
+      }
+    }
+    if (!out.length && seenWords && seenWords.size === words.length && fallback) {
+      out.push(fallback)
     }
     return out
   }

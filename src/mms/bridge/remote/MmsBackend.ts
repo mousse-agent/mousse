@@ -21,7 +21,7 @@ import { lastUsedChatModel } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
 import { isOpenActivityRow } from '../../run/restartNote'
-import { listPendingQueue, personSteerRefusal, QueueConflictError } from '../../queue/ThreadMessageQueue'
+import { listVisibleQueue, personSteerRefusal, QueueConflictError } from '../../queue/ThreadMessageQueue'
 import type { MessagePageResult } from '../../data/ThreadDataStore'
 import {
   PHONE_MESSAGES_PAGE_BYTES,
@@ -815,7 +815,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       ? { messages: page.messages, ...(page.earlier ? { earlier: page.earlier } : {}) }
       : newestForSnapshot(s.orchestrator.getMessages(threadId), limits)
     const queue = page
-      ? listPendingQueue(s.runEngine.queue.list(threadId)).filter((item) => !item.internal)
+      ? listVisibleQueue(s.runEngine.queue.list(threadId))
       : s.orchestrator.listQueue(threadId)
     return mmsJson(
       {
