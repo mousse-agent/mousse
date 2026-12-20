@@ -15,6 +15,8 @@ export class AppToolTurns {
   private readonly turns = new Map<string, AppToolTurn>()
   /** The latest turn token per thread, for a turn the runtime started itself (`continuation`). */
   private readonly lastToken = new Map<string, string>()
+  /** Monotonic turn count per thread, kept across continuations so two-turn confirmations require a fresh turn. */
+  private readonly lastSeq = new Map<string, number>()
 
   /**
    * Registers the run's turn with a fresh token, or, for a turn the runtime started on its own, with
@@ -23,9 +25,13 @@ export class AppToolTurns {
    */
   register(turn: Omit<AppToolTurn, 'turnToken'> & { turnToken?: string }, options: { continuation?: boolean } = {}): { turn: AppToolTurn; drop(): void } {
     const turnToken = turn.turnToken ?? (options.continuation ? this.lastToken.get(turn.threadId) : undefined) ?? mintTurnToken()
-    const registered: AppToolTurn = { ...turn, turnToken }
+    const previousSeq = this.lastSeq.get(turn.threadId)
+    const seq = options.continuation && previousSeq !== undefined ? previousSeq : (previousSeq ?? 0) + 1
+    const turnSeq = turn.turnSeq ?? seq
+    const registered: AppToolTurn = { ...turn, turnToken, turnSeq }
     this.turns.set(turn.runId, registered)
     this.lastToken.set(turn.threadId, turnToken)
+    this.lastSeq.set(turn.threadId, turnSeq)
     return {
       turn: registered,
       drop: () => {
@@ -58,6 +64,7 @@ export class AppToolTurns {
   /** The thread was deleted: nothing of it stays. */
   forgetThread(threadId: string): void {
     this.lastToken.delete(threadId)
+    this.lastSeq.delete(threadId)
     for (const [runId, turn] of this.turns) if (turn.threadId === threadId) this.turns.delete(runId)
   }
 }

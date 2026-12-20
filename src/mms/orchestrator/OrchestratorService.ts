@@ -6006,6 +6006,7 @@ export class OrchestratorService extends EventEmitter {
       // Only a bot's threads list the bot tools (`permission_ask`; `consult` on its activation thread).
       botRole: (threadId) => this.botThreads?.roleOf(threadId),
       botHomeOf: (threadId) => this.botThreads?.homeOf?.(threadId),
+      botIdOf: (threadId) => this.botThreads?.botOf?.(threadId)?.botId,
       awaitLiveRun: (threadId) => this.continuationGate(threadId),
       permissionModeFor: (runId) => this.readRunPermissionMode(runId),
       askApproval: (threadId, questions, options) => this.questions.requestAnswers(questions, threadId, options),

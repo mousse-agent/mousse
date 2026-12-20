@@ -107,6 +107,7 @@ function channel<T>() {
 function mockBridge() {
   const settings: MousseSettings = { ...getDefaultSettings(), pill: { enabled: true, botId: null } }
   const action = channel<PillAction>()
+  const voiceEnd = channel<{ threadId: string } | { botId: string }>()
   const message = channel<{ threadId: string; message: ChatMessage }>()
   const updated = channel<{ threadId: string; message: ChatMessage }>()
   const turn = channel<TurnState>()
@@ -146,7 +147,8 @@ function mockBridge() {
   const speech = {
     claimMicrophone: vi.fn(async (): Promise<MicrophoneClaim> => ({ token: 7 })),
     releaseMicrophone: vi.fn(async () => undefined),
-    voiceConversation: vi.fn(async () => undefined)
+    voiceConversation: vi.fn(async () => undefined),
+    onVoiceEnd: voiceEnd.on
   }
   ;(window as { mousse?: unknown }).mousse = {
     platform: 'win32',
@@ -189,6 +191,7 @@ function mockBridge() {
       await settle()
     },
     action: (name: PillAction) => action.emit(name),
+    voiceEnd: (conversation: { threadId: string } | { botId: string }) => voiceEnd.emit(conversation)
   }
 }
 
@@ -402,6 +405,22 @@ describe('ending voice chat', () => {
     await settle()
     expect(bar()).toBeNull()
     expect(host.querySelector('.pill-composer-field')).not.toBeNull()
+    expect(bridge.speech.releaseMicrophone).toHaveBeenCalledWith(7)
+  })
+
+  it('closes cleanly back to rest once a confirmed voice_chat_end reply finishes speaking', async () => {
+    await mount()
+    await startVoice()
+    await say()
+    await vi.waitFor(() => expect(bridge.bots.client.send).toHaveBeenCalledOnce())
+    await bridge.botTurn('run-close')
+    await bridge.voiceEnd({ botId: MOUSSE.id })
+    await bridge.botReply('Closing voice mode.', 'run-close')
+    await bridge.botPost('Closing voice mode.', 'run-close')
+    await bridge.botTurn(null)
+    await vi.waitFor(() => expect(bar()).toBeNull())
+    expect(usePillStore.getState().mode).toBe('rest')
+    expect(mic.stop).toHaveBeenCalledOnce()
     expect(bridge.speech.releaseMicrophone).toHaveBeenCalledWith(7)
   })
 })

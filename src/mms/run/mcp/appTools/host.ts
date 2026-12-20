@@ -544,6 +544,8 @@ export interface AppToolHost extends DelegationToolsHost {
    * it (its scheduled jobs, the secrets its owner gave it). Undefined for a thread that is no bot's.
    */
   botHomeOf?(threadId: string): string | undefined
+  /** The personal bot that owns `threadId`, or undefined when it is no bot's thread. */
+  botIdOf?(threadId: string): string | undefined
   awaitLiveRun?(threadId: string): Promise<LiveRunGate | undefined> | undefined
   /** The permission mode the caller's run enforces, from its attempt's binding. */
   permissionModeFor?(runId: string): PermissionMode | undefined

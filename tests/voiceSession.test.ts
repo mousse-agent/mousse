@@ -106,6 +106,11 @@ const captureBuffer: Float32Array[] = []
 const releaseMicrophone = vi.fn(async () => {})
 const claimMicrophone = vi.fn(async () => ({ token: 7 }))
 const voiceConversation = vi.fn(async () => {})
+let voiceEndListeners = new Set<(conversation: { threadId: string } | { botId: string }) => void>()
+const onVoiceEnd = vi.fn((cb: (conversation: { threadId: string } | { botId: string }) => void) => {
+  voiceEndListeners.add(cb)
+  return () => { voiceEndListeners.delete(cb) }
+})
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -126,7 +131,8 @@ beforeEach(() => {
   mocks.preferences = {}
   mocks.readAloudActiveKey = null
   claimMicrophone.mockResolvedValue({ token: 7 })
-  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation }, readAloud: { synthesizeWithProvider: mocks.synthesizeWithProvider } } })
+  voiceEndListeners = new Set()
+  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation, onVoiceEnd }, readAloud: { synthesizeWithProvider: mocks.synthesizeWithProvider } } })
   vi.stubGlobal('Worker', VadWorker)
   mocks.openMicrophone.mockResolvedValue(mic)
   mocks.capturePcm.mockImplementation(async (_stream, _rate, onSamples) => {
@@ -308,4 +314,62 @@ it('voices the first cues ahead only with a voice on this computer, and stops th
   await afterFlush()
   // The second warm cue never starts once the reply has the voice.
   expect(mocks.synthesizeWithLocalModel).toHaveBeenCalledOnce()
+})
+
+it('closes after the closing reply finishes playing when voice.end targets this conversation, and ignores others', async () => {
+  chat = fakeTarget(() => ({ threadId: 'thread' }))
+  let finishSpeaker!: () => void
+  mocks.startStreamingSpeaker.mockImplementationOnce((_key, _thread, options) => {
+    audio = options
+    const { promise: done, resolve } = Promise.withResolvers<void>()
+    finishSpeaker = resolve
+    abortAudio = vi.fn(() => resolve())
+    finishAudio = vi.fn()
+    appendAudio = vi.fn()
+    pauseAudio = vi.fn()
+    return { done, append: appendAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio }
+  })
+  const snapshots: string[] = []
+  session = new VoiceSession({ target: chat.target, onChange: (snap) => snapshots.push(snap.state), endGraceMs: 0 })
+  await expect(session.start()).resolves.toBe(true)
+
+  // Another conversation's close event leaves this session open.
+  for (const listener of voiceEndListeners) listener({ threadId: 'other-thread' })
+  for (const listener of voiceEndListeners) listener({ botId: 'other-bot' })
+  expect(session.snapshot.state).toBe('listening')
+
+  // Simulate confirmed turn in progress, then voice.end arrives before the closing reply finishes.
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+  for (const listener of voiceEndListeners) listener({ threadId: 'thread' })
+  expect(track.enabled).toBe(false)
+
+  chat.reply('Closing voice mode.', 'turn-2')
+  audio.onPlaying?.()
+  chat.end('turn-2')
+  expect(finishAudio).toHaveBeenCalledOnce()
+  // Still speaking the closing words; has not ended yet.
+  expect(session.snapshot.state).toBe('speaking')
+  expect(releaseMicrophone).not.toHaveBeenCalled()
+
+  finishSpeaker()
+  await vi.waitFor(() => expect(session!.snapshot.state).toBe('ended'))
+  expect(session.snapshot.error).toBeUndefined()
+  expect(mic.stop).toHaveBeenCalledOnce()
+  expect(releaseMicrophone).toHaveBeenCalledWith(7)
+})
+
+it('still ends cleanly when a closing turn finishes with no spoken reply', async () => {
+  chat = fakeTarget(() => ({ threadId: 'thread' }))
+  session = new VoiceSession({ target: chat.target, onChange: vi.fn(), endGraceMs: 0 })
+  await expect(session.start()).resolves.toBe(true)
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+  for (const listener of voiceEndListeners) listener({ threadId: 'thread' })
+  chat.end('turn-2')
+  await vi.waitFor(() => expect(session!.snapshot.state).toBe('ended'))
+  expect(session.snapshot.error).toBeUndefined()
+  expect(releaseMicrophone).toHaveBeenCalledWith(7)
 })

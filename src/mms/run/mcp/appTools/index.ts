@@ -63,7 +63,7 @@ export { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX, agentMessage, agentMessageText
 export type { BotAppToolDeps } from './bots'
 export { AUTOMATION_TOOL_NAMES, type AutomationToolHost } from './automations'
 export { THEME_READ_TOOL, THEME_SET_TOOL, type AppearanceToolHost } from './appearance'
-export { VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES, type VoiceSettings, type VoiceSettingsToolHost } from './voice'
+export { VOICE_CHAT_END_TOOL, VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES, type VoiceSettings, type VoiceSettingsToolHost } from './voice'
 export type { BotMemoryToolHost } from './botMemory'
 export { TERMINAL_READ_TOOL } from './terminals'
 export { MONITOR_PERMISSION_KEY, MONITOR_TOOL_NAMES } from './monitors'

@@ -54,7 +54,7 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
 export const SUBAGENT_OMITTED_UI_TOOLS: ReadonlySet<string> = new Set([
   'publish_applet', 'read_applet', 'preview_applet',
   'theme_read', 'theme_set',
-  'voice_settings_read', 'voice_settings_set',
+  'voice_settings_read', 'voice_settings_set', 'voice_chat_end',
   'automation_draft_save', 'automation_ask', 'automation_list', 'automation_update', 'automation_pause', 'automation_enable'
 ])
 
@@ -109,7 +109,7 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
  * this computer, use the browser, or change how Mousse looks. Every other tool stays as open to it as to any run.
  */
 export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
-  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'create_quick_action',
+  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'voice_chat_end', 'create_quick_action',
   // The browser holds the owner's sign-ins: work an outside payload started never drives it.
   'browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human'
 ])

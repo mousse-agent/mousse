@@ -1,3 +1,4 @@
+import type { VoiceConversation } from '../../../../shared/microphone'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { DEFAULT_PILL_SETTINGS } from '../../../../shared/pill'
 import { isSpeechSpeed, normalizeSpeechSettings, type MousseSettings, type MousseSettingsUpdate, type SpeechSpeed } from '../../../../shared/settings'
@@ -12,11 +13,15 @@ export interface VoiceSettings {
   endOfTurnMs: number
 }
 
-/** What the voice settings tools reach: the profile's settings, read and saved at every call. */
+/** What the voice tools reach: the profile's settings, read and saved at every call, and ending an active voice chat. */
 export interface VoiceSettingsToolHost {
   get(): VoiceSettings
   /** Saves `patch` and tells every window of the profile; returns the voice settings as saved. */
   set(patch: Partial<VoiceSettings>): VoiceSettings
+  /** Tells every window of the profile to end the voice chat running in `conversation` once its reply finishes speaking. */
+  endChat?(conversation: VoiceConversation): void
+  /** Clock for confirmation expiry; defaults to `Date.now`. */
+  now?(): number
 }
 
 function voiceSettingsOf(settings: MousseSettings): VoiceSettings {
@@ -30,7 +35,9 @@ function voiceSettingsOf(settings: MousseSettings): VoiceSettings {
  */
 export function settingsVoiceHost(
   settings: { get(): MousseSettings; set(update: MousseSettingsUpdate): MousseSettings },
-  changed: (settings: MousseSettings) => void
+  changed: (settings: MousseSettings) => void,
+  endChat?: (conversation: VoiceConversation) => void,
+  now?: () => number
 ): VoiceSettingsToolHost {
   return {
     get: () => voiceSettingsOf(settings.get()),
@@ -38,22 +45,35 @@ export function settingsVoiceHost(
       const saved = settings.set({ ...(speed !== undefined ? { speech: { speed } } : {}), ...(Object.keys(voice).length ? { pill: { voice } } : {}) })
       changed(saved)
       return voiceSettingsOf(saved)
-    }
+    },
+    ...(endChat ? { endChat } : {}),
+    ...(now ? { now } : {})
   }
 }
 
 export const VOICE_SETTINGS_READ_TOOL = 'voice_settings_read'
 export const VOICE_SETTINGS_SET_TOOL = 'voice_settings_set'
-export const VOICE_TOOL_NAMES: readonly string[] = [VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL]
+export const VOICE_CHAT_END_TOOL = 'voice_chat_end'
+export const VOICE_TOOL_NAMES: readonly string[] = [VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_CHAT_END_TOOL]
 
 export const END_OF_TURN_MS_RANGE = { min: 500, max: 1500 } as const
+/** How long an armed close confirmation stays valid for the immediately following spoken turn. */
+export const VOICE_CHAT_END_CONFIRM_TTL_MS = 3 * 60 * 1000
 
 export const VOICE_ONLY_REFUSAL = 'Voice settings tools are only available during voice chat.'
+export const VOICE_END_ONLY_REFUSAL = 'voice_chat_end is only available during voice chat.'
 
 /** Only a spoken turn (voice chat, or a spoken steer) has the voice settings tools. */
 function spokenOnly(turn: AppToolTurn, name: string): Availability {
   if (turn.spoken !== true) return VOICE_ONLY_REFUSAL
   return turn.settingsEnabled(name) ? true : disabledInSettings(name)
+}
+
+/** Ending voice chat works in read-only modes too, since it does not edit files or settings; never a bot subagent or consult. */
+function mayEndVoiceChat(turn: AppToolTurn): Availability {
+  if (turn.spoken !== true) return VOICE_END_ONLY_REFUSAL
+  if (turn.bot && turn.bot.role !== 'activation') return 'Only the bot itself can end voice chat, not a subagent or a consult.'
+  return turn.settingsEnabled(VOICE_CHAT_END_TOOL) ? true : disabledInSettings(VOICE_CHAT_END_TOOL)
 }
 
 /** As `theme_set`: refused in read-only turns and for a bot's subagents and consults. */
@@ -92,6 +112,8 @@ export function voiceTools(host: AppToolHost): MousseTool[] {
     if (!tools) throw new Error('Voice settings are not available in this profile.')
     return tools
   }
+  const pendingEnds = new Map<string, { runId: string; seq: number | undefined; armedAt: number }>()
+  const closedInRun = new Map<string, string>()
   const speeds = SPEECH_SPEEDS.join(', ')
   return [
     {
@@ -152,6 +174,59 @@ export function voiceTools(host: AppToolHost): MousseTool[] {
         if (Object.keys(patch).length === 0) return { text: 'Pass at least one of speed, pace, processingCues or endOfTurnMs.', isError: true }
         const saved = tools.set(patch)
         return json({ ...state(saved), before: { speed: before.speed }, ...(note ? { note } : {}) })
+      }
+    },
+    {
+      name: VOICE_CHAT_END_TOOL,
+      description:
+        'End the active voice chat. Requires verbal confirmation across two turns: call this once when the person asks to close voice chat — it does not close yet and tells you to ask them out loud to confirm. After they confirm in their next spoken turn, call voice_chat_end again to close voice chat once your reply finishes speaking. Voice chat only.',
+      inputSchema: { type: 'object', properties: {} },
+      access: 'actsAsCaller',
+      class: 'read',
+      listed: () => Boolean(host.voice?.()),
+      available: mayEndVoiceChat,
+      describe: () => 'End voice chat',
+      handler: (_args, ctx): ToolOutcome => {
+        const tools = reach()
+        if (!tools.endChat) return { text: 'Ending voice chat is not available in this profile.', isError: true }
+        const { threadId, runId } = ctx.caller
+        if (closedInRun.get(threadId) === runId) {
+          return json({
+            status: 'closing',
+            closed: true,
+            message: 'Voice chat is already closing once your reply finishes speaking.'
+          })
+        }
+        const now = tools.now?.() ?? Date.now()
+        const armed = pendingEnds.get(threadId)
+        if (armed && armed.runId === runId) {
+          return json({
+            status: 'confirmation_required',
+            closed: false,
+            message: 'Confirmation was already requested in this turn. End your reply now to ask the person to confirm, wait for their reply, and call voice_chat_end again once they say yes.'
+          })
+        }
+        const fresh = armed !== undefined && now - armed.armedAt <= VOICE_CHAT_END_CONFIRM_TTL_MS
+        const nextTurn = armed !== undefined && armed.runId !== runId &&
+          (ctx.turn.turnSeq !== undefined && armed.seq !== undefined ? ctx.turn.turnSeq === armed.seq + 1 : true)
+        if (armed && fresh && nextTurn) {
+          pendingEnds.delete(threadId)
+          closedInRun.set(threadId, runId)
+          const botId = ctx.turn.bot ? host.botIdOf?.(threadId) : undefined
+          const conversation: VoiceConversation = botId ? { botId } : { threadId }
+          tools.endChat(conversation)
+          return json({
+            status: 'closing',
+            closed: true,
+            message: 'Voice chat will close once your reply finishes speaking.'
+          })
+        }
+        pendingEnds.set(threadId, { runId, seq: ctx.turn.turnSeq, armedAt: now })
+        return json({
+          status: 'confirmation_required',
+          closed: false,
+          message: 'Voice chat is still open. Ask the person out loud to confirm they want to close voice chat, wait for their reply, and call voice_chat_end again once they confirm.'
+        })
       }
     }
   ]
