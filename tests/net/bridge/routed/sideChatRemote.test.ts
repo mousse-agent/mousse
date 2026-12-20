@@ -27,7 +27,7 @@ async function threadWithRun(owner: MousseMainService, name: string) {
 }
 
 const sideChatParams = (sourceThreadId: string, clientRequestId: string) =>
-  ({ sourceThreadId, atRunOrdinal: 'latest_stable', seedFrom: 'current_head', sideChat: true, clientRequestId })
+  ({ sourceThreadId, atRunOrdinal: 'latest_stable', sideChat: true, clientRequestId })
 
 describe('a side chat of a thread on another computer', () => {
   it('is refused by a computer from before it as needing an update, and nothing is forked there', async () => {

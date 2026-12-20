@@ -29,7 +29,6 @@ import { assertWorktreeFolderConnected, chosenFolderHolding, chosenWorktreeFolde
 import { acquireRepositoryLease, describeLeaseHolder, olderBuildText, RepositoryLeaseBusyError, stoppedGitText, type RepositoryLeaseHandle } from '../git/RepositoryLease'
 import { resolveRepositoryIdentity, resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/RepositoryIdentity'
 import { requireForkCheckpoint, readForkCheckpointPin } from './forkCheckpointPin'
-import { requireLiveUndoRef } from '../actions/undoRefClaims'
 import {
   releaseExecutionLeaseHandle,
   waitAcquireExecutionLease,
@@ -502,7 +501,7 @@ export class ThreadWorkspaceManager {
      * one repository never wait for each other's checkout. The record stays `provisioning` until the files are written,
      * and a checkout a stop interrupted is finished by the next turn (`resumeInterruptedProvision`).
      */
-    options: { untrusted?: boolean; enableWorktreeConfig?: () => void; userRequested?: UserAction; snapshot?: string; snapshotReceiptId?: string; forkCheckpoint?: true; nameFrom?: string; onNotice?: (notice: { id: string; text: string }) => unknown; onWorktreeMade?: (worktreePath: string) => void | Promise<void>; prepared?: { startNote?: () => string | undefined } } = {}
+    options: { untrusted?: boolean; enableWorktreeConfig?: () => void; userRequested?: UserAction; snapshot?: string; forkCheckpoint?: true; nameFrom?: string; onNotice?: (notice: { id: string; text: string }) => unknown; onWorktreeMade?: (worktreePath: string) => void | Promise<void>; prepared?: { startNote?: () => string | undefined } } = {}
   ): Promise<ThreadWorkspaceMetadata> {
     const existing = this.load()
     if (existing?.lifecycle === 'ready') return this.verify(existing)
@@ -558,7 +557,6 @@ export class ThreadWorkspaceManager {
         if (!pin || pin.sha !== options.snapshot || pin.head !== requestedStart) throw new Error('The accepted fork checkpoint changed.')
         await requireForkCheckpoint(threadId, repository.primaryCheckoutPath, identity.key, pin)
       }
-      if (options.snapshot && options.snapshotReceiptId) await requireLiveUndoRef(identity, repository.primaryCheckoutPath, options.snapshotReceiptId, 'after', options.snapshot)
       const occupied = await pathExists(worktreePath)
       const occupiedError = 'The folder for the new worktree already exists.'
       // A background draft or abandoned PR start must never claim an existing folder.

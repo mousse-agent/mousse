@@ -802,10 +802,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 2: `sideChat`, a side chat of the thread. An owner from before it would fork a plain thread, so a side chat
   // is refused there as needing an update (`RoutedClient.unsupportedKey`), never sent without the key.
   // Version 3: `agent`, an agent's fork (`ROUTED_AGENT_FORK_SINCE`): the fork is that agent's there. Never a side chat.
+  // Version 4: `seedFrom` removed; forks pick their checkpoint or head automatically.
   'thread.fork': write(
     'thread',
-    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
-    { threadIds: ['sourceThreadId'], version: 3, since: { sideChat: 2, [ROUTED_AGENT_KEY]: 3 } }
+    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
+    { threadIds: ['sourceThreadId'], version: 4, since: { sideChat: 2, [ROUTED_AGENT_KEY]: 3 } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], { keys: 'routed', result: { threads: ['thread.id'] } }, {
     threadIds: ['forkThreadId']
