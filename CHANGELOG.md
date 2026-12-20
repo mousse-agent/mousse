@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot's automation run that was cut off and left waiting for you now ends when the automation runs again, so it no longer sits held for hours.
 - When a thread a bot started asks you several questions at once, the bot can show them as one card in its chat, and one Send passes all your answers to the thread as yours.
 - When a phone or another computer picks a model this computer refuses, it now shows the reason instead of "couldn't confirm".
 - A bot's side panel opens again after you have looked at an automation run on the Automations page.

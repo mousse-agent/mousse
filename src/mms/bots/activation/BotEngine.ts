@@ -757,6 +757,12 @@ const PAUSED_REMINDER_RETRY_MS = 60 * 60_000
 const PAUSED_HINT_KEY = 'paused-hint'
 /** Why a turn the owner's Pause cut off while it ran waits (`pauseBot`): it goes on where it was on Resume. */
 const OWNER_PAUSED = 'owner_paused'
+/**
+ * Why a paused run waits for its owner to decide (Continue, Mark done or Stop): its tool calls were cut off or how its run
+ * ended is not known, it was cut off twice, it lost its wall, or it could not be read back after a restart. A later run
+ * of the same schedule ends such a run (`superseded`), as it does that job again.
+ */
+const STOPPED_FOR_OWNER: ReadonlySet<string> = new Set(['unknown_calls', 'uncertain', 'restarted_twice', 'wall_lost', 'reconcile_failed'])
 
 /** The chat turns `bots.chat.stop` reaches: one that runs, waits at a wall or waits to start, or that the owner's Pause cut off. */
 const CHAT_STOPPABLE = ['running', 'waiting_grant', 'queued', 'paused'] as const
@@ -2639,6 +2645,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const existing = this.store.activationByKey(key)
     if (existing) return { kind: 'started', activationId: existing.id }
     let made: boolean
+    // This schedule's earlier runs that this one ends (`STOPPED_FOR_OWNER`).
+    let superseded: BotActivationRow[] = []
     try { made = this.store.db.transaction(() => {
       if (!admitted || skip) return false
       // Only this schedule's own previous run skips it: other runs and the owner's work run beside it.
@@ -2665,6 +2673,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         lane: 'run'
       }, limitsOf(intersectManifest(admitted.published.permissions, admitted.grant.manifest)))
       if (inserted) this.refuseOverQueue(botId, 'run')
+      // An earlier run of this schedule that stopped for the owner to decide waits for a Continue that no window offers,
+      // and would stay held beside every later run. This run does the same job again, so that one ends now. One the
+      // owner's Pause cut off is not among them: it goes on at Resume. A run for a request to the automation's URL carries
+      // that request's own message, so it never does another's job: neither side of a request ends the other.
+      const request = (idempotencyKey: string) => idempotencyKey.startsWith(`sched:${botId}:${scheduleId}:${webhookOccurrenceKey('')}`)
+      if (inserted && !request(key) && this.store.activation(id)?.status === 'queued') {
+        superseded = this.store.laneActivations(botId, 'run', ['paused']).filter((row) => same(row) && !request(row.idempotencyKey) && STOPPED_FOR_OWNER.has(row.endReason ?? ''))
+        for (const row of superseded) {
+          this.store.moveActivation(row.id, ['paused'], 'cancelled', { endReason: 'superseded' })
+          this.store.closeEscalations(row.id, 'cancelled')
+        }
+      }
       if (inserted && this.store.activation(id)?.status === 'queued' && page?.kind === 'changed') {
         writePageChange(pageRoot, id, dataFrame('the watched web page', page.text))
         this.store.run('UPDATE bot_activations SET scratch = ? WHERE id = ?', join(pageRoot,id), id)
@@ -2679,6 +2699,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch (error) {
       if (page?.kind === 'changed') removePageChange(pageRoot, id)
       throw error
+    }
+    for (const row of superseded) {
+      this.host.progress?.finishProgress(botId, row.id, false)
+      this.clearInternetCheck(row.id)
+      this.cleanup(this.store.activation(row.id) ?? row)
+      this.changed({ botId, activationId: row.id })
     }
     if (skip) {
       this.changed({ botId })
