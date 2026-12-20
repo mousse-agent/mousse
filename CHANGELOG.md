@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Same-network discovery now keeps recent announcements so dropped queries do not lose nearby computers, and stops retrying blocked outbound dials when an inbound direct connection already works.
 - Forking from any finished turn now works even when that turn has no code checkpoint, and applets in forked threads and side chats render, save state, and can be edited.
 - Settings now detects Windows Firewall block rules for mousse-helper.exe and active Public networks, and shows plain steps to allow Mousse.
 - Opening a busy Group channel now keeps the last messages on screen, spaces out retries with jitter, pauses retries while the window is hidden, avoids duplicate opens and reconnect refreshes, and stops pass supply from getting stuck behind a full queue.
