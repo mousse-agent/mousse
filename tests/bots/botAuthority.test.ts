@@ -9,7 +9,7 @@ import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createBotAuthority, runtimeExpandedPath } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput, type CompileResult } from '../../src/mms/bots/grants/compile'
-import { BOT_ASKING_MODE_REQUIRED, BOT_RUNTIME_GAPS, botRuntimeGapReason, checkPolicy } from '../../src/mms/harness/policy'
+import { BOT_ASKING_MODE_REQUIRED, checkPolicy } from '../../src/mms/harness/policy'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { BotManifest } from '../../src/shared/bots/personal/definition'
@@ -156,55 +156,48 @@ describe('compileBotThread', () => {
 })
 
 describe('host approvals in checkPolicy', () => {
-  const exact = { toolControl: 'exact', budgets: 'hard', spendLimits: 'reserved' } as unknown as HarnessCaps
+  const exact = { toolControl: 'exact', botControl: 'exact', budgets: 'hard', spendLimits: 'reserved' } as unknown as HarnessCaps
   const policy = (): RunPolicy => {
     const compiled = compile()
     if (!compiled.ok) throw new Error('compile')
     return { origin: 'bot', ...compiled.policy }
   }
 
-  it('holds only where the runtime holds every call to the bot authority', () => {
-    expect(checkPolicy(exact, policy(), 'pi:x', undefined, { hostApprovals: true, botRuntimeGaps: [] })).toEqual({ ok: true })
-    expect(checkPolicy(exact, policy(), 'pi:x', undefined, { botRuntimeGaps: [] })).toMatchObject({ ok: false, error: { missing: ['toolControl'] } })
+  it('holds only where the runtime has botControl matching toolControl', () => {
+    expect(checkPolicy(exact, policy(), 'pi:x')).toEqual({ ok: true })
+    expect(checkPolicy({ ...exact, botControl: 'none' }, policy(), 'pi:x')).toMatchObject({ ok: false, error: { missing: ['botControl'] } })
     // A definition authority asking the host is still refused: nothing answers it there.
-    expect(checkPolicy(exact, { ...policy(), authority: { kind: 'definition', digest: 'd' } }, 'pi:x', undefined, { hostApprovals: true, botRuntimeGaps: [] })).toMatchObject({ ok: false })
+    expect(checkPolicy(exact, { ...policy(), authority: { kind: 'definition', digest: 'd' } }, 'pi:x')).toMatchObject({ ok: false })
   })
 
-  it('holds on an approval-based runtime only where the bot authority answers its approvals, and never on one that approves tools itself', () => {
-    const approvalOnly = { ...exact, toolControl: 'approval_only' } as HarnessCaps
+  it('holds on an approval-based runtime only with botControl approvals, and never on one that approves tools itself', () => {
+    const approvalOnly = { ...exact, toolControl: 'approval_only', botControl: 'approvals' } as HarnessCaps
     // Claude Code and Codex: every approval they raise in a bot turn is answered by the authority.
-    expect(checkPolicy(approvalOnly, policy(), 'claude', undefined, { hostApprovals: true, botApprovals: true, botRuntimeGaps: [] })).toEqual({ ok: true })
-    // Without the driver answering them, nothing would: refused.
-    expect(checkPolicy(approvalOnly, policy(), 'claude', undefined, { botRuntimeGaps: [] })).toMatchObject({ ok: false, error: { missing: ['toolControl'] } })
-    // A runtime that holds bots only exactly (a locked entry on a version with no record) is refused there.
-    expect(checkPolicy(approvalOnly, policy(), 'claude:locked', undefined, { hostApprovals: true, botRuntimeGaps: [] })).toMatchObject({ ok: false, error: { missing: ['toolControl'] } })
-    // A runtime that approves tools itself never holds a bot, whatever its driver claims.
-    const uncontrolled = { ...exact, toolControl: 'uncontrolled' } as HarnessCaps
-    expect(checkPolicy(uncontrolled, policy(), 'cursor', undefined, { hostApprovals: true, botApprovals: true, botRuntimeGaps: [] })).toMatchObject({ ok: false, error: { missing: ['toolControl'] } })
+    expect(checkPolicy(approvalOnly, policy(), 'claude')).toEqual({ ok: true })
+    // Without botControl approvals, nothing answers them: refused.
+    expect(checkPolicy({ ...approvalOnly, botControl: 'none' }, policy(), 'claude')).toMatchObject({ ok: false, error: { missing: ['botControl'] } })
+    // botControl: 'exact' on an approval_only runtime is refused.
+    expect(checkPolicy({ ...approvalOnly, botControl: 'exact' }, policy(), 'claude')).toMatchObject({ ok: false, error: { missing: ['botControl'] } })
+    // A runtime that approves tools itself never holds a bot, whatever botControl claims.
+    const uncontrolled = { ...exact, toolControl: 'uncontrolled', botControl: 'approvals' } as HarnessCaps
+    expect(checkPolicy(uncontrolled, policy(), 'cursor')).toMatchObject({ ok: false, error: { missing: ['botControl', 'toolControl'], reason: 'This agent can run tools without asking Mousse.' } })
     // A definition's authority still needs exact control there.
-    expect(checkPolicy(approvalOnly, { ...policy(), authority: { kind: 'definition', digest: 'd' }, approve: undefined }, 'claude', undefined, { hostApprovals: true, botApprovals: true, botRuntimeGaps: [] })).toMatchObject({ ok: false, error: { missing: ['toolControl'] } })
+    expect(checkPolicy(approvalOnly, { ...policy(), authority: { kind: 'definition', digest: 'd' }, approve: undefined }, 'claude')).toMatchObject({ ok: false, error: { missing: ['toolControl'] } })
   })
 
   it('runs a bot turn only in the asking mode, never a mode that runs calls without asking', () => {
-    const approvalOnly = { ...exact, toolControl: 'approval_only' } as HarnessCaps
-    expect(checkPolicy(approvalOnly, { ...policy(), permissionMode: 'ask' }, 'codex', undefined, { hostApprovals: true, botApprovals: true, botRuntimeGaps: [] })).toEqual({ ok: true })
+    const approvalOnly = { ...exact, toolControl: 'approval_only', botControl: 'approvals' } as HarnessCaps
+    expect(checkPolicy(approvalOnly, { ...policy(), permissionMode: 'ask' }, 'codex')).toEqual({ ok: true })
     for (const mode of ['accept_edits', 'auto', 'full'] as const)
-      expect(checkPolicy(approvalOnly, { ...policy(), permissionMode: mode }, 'codex', undefined, { hostApprovals: true, botApprovals: true, botRuntimeGaps: [] }), mode).toMatchObject({ ok: false, error: { missing: ['toolControl'], reason: BOT_ASKING_MODE_REQUIRED } })
+      expect(checkPolicy(approvalOnly, { ...policy(), permissionMode: mode }, 'codex'), mode).toMatchObject({ ok: false, error: { missing: ['toolControl'], reason: BOT_ASKING_MODE_REQUIRED } })
   })
 
   it('still needs hard budgets for count limits', () => {
     const observed = { ...exact, budgets: 'observed' } as HarnessCaps
-    expect(checkPolicy(observed, policy(), 'pi:x', undefined, { hostApprovals: true, botRuntimeGaps: [] })).toMatchObject({ ok: false, error: { missing: ['budgets'] } })
+    expect(checkPolicy(observed, policy(), 'pi:x')).toMatchObject({ ok: false, error: { missing: ['budgets'] } })
   })
 
-  it('fail closed: no runtime runs a bot while bot runtimes still lack a piece, whatever its caps', () => {
-    // None is missing since Bot Phase 1 (§5.9); the switch stays for a piece a later change needs.
-    expect(BOT_RUNTIME_GAPS).toEqual([])
-    expect(checkPolicy(exact, policy(), 'pi:x', undefined, { hostApprovals: true })).toEqual({ ok: true })
-    const gaps = ['a piece bots rely on']
-    const refused = checkPolicy(exact, policy(), 'pi:x', undefined, { hostApprovals: true, botRuntimeGaps: gaps })
-    expect(refused).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['containment'], reason: botRuntimeGapReason(gaps) } })
-    // Policies without a bot authority are untouched.
+  it('leaves policies without a bot authority untouched', () => {
     expect(checkPolicy(exact, { approvals: 'grants' })).toEqual({ ok: true })
   })
 })

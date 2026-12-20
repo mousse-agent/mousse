@@ -29,6 +29,14 @@ export function toolControlLevel(caps: Partial<Pick<HarnessCaps, 'toolControl'>>
 }
 
 /**
+ * How a runtime holds a personal bot to its grant. Caps from before the key existed read as `none`:
+ * Mousse never assumes bot containment it cannot show.
+ */
+export function botControlLevel(caps: Partial<Pick<HarnessCaps, 'botControl'>>): HarnessCaps['botControl'] {
+  return caps.botControl ?? 'none'
+}
+
+/**
  * Whether the agent has an auto mode of its own that a thread set to Auto runs in. Caps without the key
  * read as `false`: the thread then runs as Auto-accept edits.
  */
@@ -127,26 +135,16 @@ function spendModelGap(budget: NonNullable<RunPolicy['budget']>, model: SpendMod
 /**
  * Whether an instance with `caps` can honour `policy`. Fails closed: a restriction the instance
  * cannot enforce is `policy_unenforceable`, naming the capabilities it lacks.
- * - an exact tool allowlist needs `exact` tool control;
- * - a turn or tool-call count needs `hard` budgets: Mousse refuses the next model request
- *   (compaction, summaries, retries included) or tool call before it starts; a limit checked after
- *   a response is only `observed`;
- * - a token or USD limit needs `hard` budgets and `reserved` spend limits (a conservative reservation
- *   before each request, with the output cap lowered to fit), and a model whose output cap the
- *   driver can bound (`model`); a USD limit also needs a priced model. A model gap is
- *   `spendLimits` with a `reason`;
+ * - an exact tool allowlist or definition authority needs `exact` tool control;
+ * - a bot authority needs `botControl: 'exact'` with `toolControl: 'exact'`, or
+ *   `botControl: 'approvals'` with `toolControl !== 'uncontrolled'`, in Ask mode;
+ * - a turn or tool-call count needs `hard` budgets;
+ * - a token or USD limit needs `hard` budgets, `reserved` spend limits, and model spend facts;
  * - a wall-clock budget needs nothing: the gateway enforces it everywhere;
- * - a host authority (a definition's or a bot's grants, roots and rules) needs `exact` tool
- *   control: only a runtime whose every tool call Mousse decides can be held to it. A bot's is
- *   also held by an `approval_only` runtime whose driver answers every approval the runtime raises
- *   in a bot turn with the bot's authority, in the runtime's asking mode (`options.botApprovals`,
- *   `HarnessDriver.botApprovals`: Claude Code, Codex); what such a runtime runs without asking
- *   (reads in the turn's folder, sandboxed read-only commands) is not checked;
  * - pre-granted or no approvals need at least `approval_only` (pre-granted under Full access is what
  *   an uncontrolled instance does anyway);
- * - approvals answered by the host (`approve: 'host'`) need a bot authority and a runtime that
- *   holds every call of the turn to it (`options.hostApprovals`, `HarnessDriver.botAuthority`);
- *   anywhere else nothing would answer them, and the turn would ask the person;
+ * - approvals answered by the host (`approve: 'host'`) need a bot authority on a runtime that holds
+ *   bots (`botControl`);
  * - a turn nobody watches (delegated, workflow, definition, bot) needs more than `uncontrolled`,
  *   for its first dispatch and every retry, continuation and steer.
  */
@@ -156,40 +154,13 @@ export const HOST_APPROVALS_UNAVAILABLE = 'This runtime cannot hold a bot to its
 /** Why a bot policy bound in a mode other than Ask is refused. */
 export const BOT_ASKING_MODE_REQUIRED = 'A bot turn runs only in Ask mode, where every call its permissions do not cover is asked about.'
 
-export interface CheckPolicyOptions {
-  /** The runtime holds a bot turn to its bot authority (`HarnessDriver.botAuthority`). */
-  hostApprovals?: boolean
-  /**
-   * It does so through its approvals (`HarnessDriver.botApprovals`): an `approval_only` runtime
-   * whose every approval in a bot turn the authority answers. Without it a bot needs `exact`.
-   */
-  botApprovals?: boolean
-  /** What bot runtimes still lack (default `BOT_RUNTIME_GAPS`); only tests pass another list. */
-  botRuntimeGaps?: readonly string[]
-}
-
-/**
- * What every runtime still lacks before a bot may run on it (PR 6 §4). While this list is not
- * empty, every bot policy is refused, at approval, at dispatch and at turn admission, whatever the
- * runtime's caps say: a runtime promoted to `exact` tool control does not turn bots on by itself.
- * Each item is removed by the change that builds it. Empty since Bot Phase 1 (§5.9): the detached
- * supervisor (`bots/supervisor/`) ends a dispatch's process group at its deadline and confirms the
- * exit; Pi's bot turns and locked Claude Code never keep a process warm and start it in a group of
- * its own; and both run in the locked environment (`lockedEnv`).
- */
-export const BOT_RUNTIME_GAPS: readonly string[] = Object.freeze([])
-
-/** Why bots cannot run yet, in plain words. */
-export function botRuntimeGapReason(gaps: readonly string[]): string {
-  return `Bots can't run yet: Mousse still needs ${gaps.join('; ')}.`
-}
-
-export function checkPolicy(caps: HarnessCaps, policy: RunPolicy, instanceId?: string, model?: SpendModelFacts, options: CheckPolicyOptions = {}): Enforceability {
+export function checkPolicy(caps: HarnessCaps, policy: RunPolicy, instanceId?: string, model?: SpendModelFacts): Enforceability {
   const missing: Array<keyof HarnessCaps> = []
   const control = toolControlLevel(caps)
-  // A bot's authority on a runtime that answers every approval with it: asking is enough there.
-  const botHeld = policy.authority?.kind === 'bot' && options.hostApprovals === true && options.botApprovals === true && control === 'approval_only'
-  const needsExact = !botHeld && (Boolean(policy.tools) || Boolean(policy.authority))
+  const botControl = botControlLevel(caps)
+  const isBot = policy.authority?.kind === 'bot'
+  const botValid = (botControl === 'exact' && control === 'exact') || (botControl === 'approvals' && control !== 'uncontrolled')
+  const needsExact = (!isBot && Boolean(policy.tools)) || policy.authority?.kind === 'definition'
   const budget = policy.budget ?? {}
   const needsSpend = hasSpendLimit(policy)
   const needsHardBudget = needsSpend || budget.maxTurns !== undefined || budget.maxToolCalls !== undefined
@@ -198,31 +169,38 @@ export function checkPolicy(caps: HarnessCaps, policy: RunPolicy, instanceId?: s
   const needsApprovals = (policy.approvals === 'grants' && policy.permissionMode !== 'full') || policy.approvals === 'never'
   // Only a bot authority answers approvals for the host, and only on a runtime that holds every
   // call to it; anywhere else such a policy is refused rather than left to ask the person.
-  const hostApprovals = policy.approve === 'host' && !(policy.authority?.kind === 'bot' && options.hostApprovals === true)
+  const hostApprovals = policy.approve === 'host' && !(isBot && botValid)
   const unattended = policyOrigin(policy) !== 'interactive'
+  let reason: string | undefined
+  if (isBot && !botValid) {
+    missing.push('botControl')
+    reason = control === 'uncontrolled'
+      ? 'This agent can run tools without asking Mousse.'
+      : 'This runtime cannot hold a bot to its permissions.'
+  }
   if ((needsExact && control !== 'exact') || (needsApprovals && control === 'uncontrolled') || (unattended && control === 'uncontrolled'))
     missing.push('toolControl')
   if (needsHardBudget && budgetsLevel(caps) !== 'hard') missing.push('budgets')
-  let reason: string | undefined
   if (needsSpend) {
     if (spendLimitLevel(caps) !== 'reserved') missing.push('spendLimits')
-    else if ((reason = spendModelGap(budget, model))) missing.push('spendLimits')
+    else {
+      const spendReason = spendModelGap(budget, model)
+      if (spendReason) {
+        reason = [reason, spendReason].filter(Boolean).join(' ')
+        missing.push('spendLimits')
+      }
+    }
   }
   if (hostApprovals) {
-    reason = [reason, HOST_APPROVALS_UNAVAILABLE].filter(Boolean).join(' ')
-    if (!missing.includes('toolControl')) missing.push('toolControl')
+    if (!reason) reason = HOST_APPROVALS_UNAVAILABLE
+    else if (!isBot || botValid) reason = [reason, HOST_APPROVALS_UNAVAILABLE].filter(Boolean).join(' ')
+    if (!isBot && !missing.includes('toolControl')) missing.push('toolControl')
   }
   // A bot turn runs in the runtime's asking mode, whatever the thread's or entry's default: in any
   // other mode the runtime would run calls without raising the approvals the bot's authority answers.
-  if (policy.authority?.kind === 'bot' && policy.permissionMode !== undefined && policy.permissionMode !== 'ask') {
+  if (isBot && policy.permissionMode !== undefined && policy.permissionMode !== 'ask') {
     reason = [reason, BOT_ASKING_MODE_REQUIRED].filter(Boolean).join(' ')
     if (!missing.includes('toolControl')) missing.push('toolControl')
-  }
-  // Fail closed: no runtime runs a bot until every piece bots rely on exists.
-  const gaps = options.botRuntimeGaps ?? BOT_RUNTIME_GAPS
-  if (policy.authority?.kind === 'bot' && gaps.length) {
-    reason = [reason, botRuntimeGapReason(gaps)].filter(Boolean).join(' ')
-    if (!missing.includes('containment')) missing.push('containment')
   }
   if (!missing.length) return { ok: true }
   return {

@@ -735,11 +735,6 @@ export class AntigravityProviderService {
     return ensureThreadWorkspace(threadWorkspaceFolder(this.profileDir, threadId))
   }
 
-  /** The native agy CLI can run with only the bot's ACP tool servers and approvals. */
-  supportsBotTurns(): boolean {
-    return this.binary() !== undefined
-  }
-
   /** A turn on the thread's agent session (see `AcpSessions.chat`). */
   async chat(input: AcpChatInput): Promise<string> {
     input.signal?.throwIfAborted()

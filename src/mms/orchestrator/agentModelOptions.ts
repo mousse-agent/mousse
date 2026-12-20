@@ -44,13 +44,13 @@ function unavailable(snapshot: InstanceSnapshot): string | undefined {
 }
 
 /**
- * The picker's entries for an agent: every entry switched on in the scope (a locked one runs bot turns only),
+ * The picker's entries for an agent: every entry switched on in the scope,
  * with its models less the hidden ones, each with its reasoning levels.
  */
 export function agentModelEntries(snapshots: readonly InstanceSnapshot[]): AgentModelEntry[] {
   const entries: AgentModelEntry[] = []
   for (const snapshot of snapshots) {
-    if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') continue
+    if (!snapshot.enabled.effective) continue
     const why = unavailable(snapshot)
     entries.push({
       instanceId: snapshot.instanceId,
@@ -83,7 +83,7 @@ export function botThreadModelChoice(
     : undefined
   const equivalent: ProviderSelection[] = []
   for (const snapshot of snapshots) {
-    if (!instanceReady(snapshot) || snapshot.config?.profile === 'locked') continue
+    if (!instanceReady(snapshot)) continue
     const credential = credentialOf(snapshot)
     if (pick.credential && credential !== 'unknown' && pick.credential !== credential) continue
     const account = accountOf(snapshot)
