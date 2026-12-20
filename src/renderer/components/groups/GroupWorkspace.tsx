@@ -381,7 +381,13 @@ export function GroupWorkspace() {
               </span>
               <h2>#{selectedChannel?.name ?? 'general'}</h2>
               <p role={channelRetrying ? 'status' : 'alert'}>{channelError.message}</p>
-              {channelRetrying && <p role="status">Retrying…</p>}
+              {channelRetrying && (
+                <p role="status">
+                  {channelError.retryAfterMs
+                    ? `Retrying in ${Math.max(1, Math.ceil(channelError.retryAfterMs / 1000))}s…`
+                    : 'Retrying…'}
+                </p>
+              )}
               {channelError.retryable && (
                 <button
                   className="settings-btn"
@@ -403,6 +409,9 @@ export function GroupWorkspace() {
       panel={panel}
       show={show}
       error={error}
+      channelError={channelError}
+      channelRetrying={channelRetrying}
+      onRetry={() => void open(view.group.groupId, view.channel.channelId, panel)}
       online={online}
       chat={chat}
       botLook={botLook}
@@ -420,6 +429,9 @@ function GroupWorkspaceContent({
   panel,
   show,
   error,
+  channelError,
+  channelRetrying,
+  onRetry,
   online,
   chat,
   botLook,
@@ -433,6 +445,9 @@ function GroupWorkspaceContent({
   panel: ReturnType<typeof useGroupsStore.getState>['panel']
   show: ReturnType<typeof useGroupsStore.getState>['show']
   error: string | null
+  channelError: ReturnType<typeof useGroupsStore.getState>['channelError']
+  channelRetrying: boolean
+  onRetry: () => void
   online: boolean
   chat: ReturnType<typeof useGroupsStore.getState>['chat']
   botLook: boolean
@@ -485,7 +500,25 @@ function GroupWorkspaceContent({
           </div>
         </header>
         {!online && <p role="status">Offline. Reconnect to edit settings.</p>}
-        {error && <p role="alert">{error}</p>}
+        {channelError ? (
+          <div className="group-history-actions" role={channelRetrying ? 'status' : 'alert'}>
+            <span>{channelError.message}</span>
+            {channelRetrying && (
+              <span>
+                {channelError.retryAfterMs
+                  ? `Retrying in ${Math.max(1, Math.ceil(channelError.retryAfterMs / 1000))}s…`
+                  : 'Retrying…'}
+              </span>
+            )}
+            {channelError.retryable && (
+              <button className="settings-btn" onClick={onRetry}>
+                Retry
+              </button>
+            )}
+          </div>
+        ) : (
+          error && <p role="alert">{error}</p>
+        )}
         {chat ? (
           <GroupConversation key={chat.key(view)} chat={chat} view={view} botLooks={botLooks} />
         ) : (

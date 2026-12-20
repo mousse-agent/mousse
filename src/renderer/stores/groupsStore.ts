@@ -155,7 +155,27 @@ const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
 const PARTIAL_GROUPS = 'Some Groups could not be loaded. Try again.'
 const REFRESH_FAILED = 'Could not refresh Groups. Try again.'
 const RETRY_DELAYS_MS = [1500, 3000, 6000, 12000, 24000]
+const MAX_RETRY_DELAY_MS = 60_000
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
+
+function retryAfterMsOf(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const record = error as { retryAfterMs?: unknown; retryAfter?: unknown; retry_after?: unknown }
+  const ms = record.retryAfterMs
+  if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) return Math.min(Math.ceil(ms), MAX_RETRY_DELAY_MS)
+  const secs = record.retryAfter ?? record.retry_after
+  if (typeof secs === 'number' && Number.isFinite(secs) && secs > 0)
+    return Math.min(Math.ceil(secs * 1000), MAX_RETRY_DELAY_MS)
+  return undefined
+}
+
+function retryDelayMs(attempt: number, serverDelayMs?: number): number {
+  const base = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]
+  const jittered = Math.round(base * (0.75 + Math.random() * 0.5))
+  return Math.min(Math.max(jittered, serverDelayMs ?? 0), MAX_RETRY_DELAY_MS)
+}
+
+const pageHidden = () => typeof document !== 'undefined' && document.hidden
 
 /** Plain-word explanation for why a channel could not open, and whether automatic retry makes sense. */
 function channelFailure(code: string | undefined, readingDetails: boolean) {
@@ -500,7 +520,7 @@ interface GroupsState {
   busy: boolean
   refreshing: boolean
   listError: string | null
-  channelError: { message: string; retryable: boolean } | null
+  channelError: { message: string; retryable: boolean; retryAfterMs?: number } | null
   channelRetrying: boolean
   error: string | null
   activate(profile: string | null): void
@@ -603,32 +623,75 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   let listing: number | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryAttempt = 0
+  let pendingRetry: { target: Target; list: boolean; retryAfterMs?: number } | null = null
+  let visibilityListener: (() => void) | undefined
+  let inFlightOpen: { key: string; owner: number; nav: number; promise: Promise<void> } | null = null
   let session = 0,
     navigation = 0,
     read = 0
+  function removeVisibilityListener() {
+    if (visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityListener)
+    }
+    visibilityListener = undefined
+  }
   function clearRetry() {
     if (retryTimer !== undefined) clearTimeout(retryTimer)
     retryTimer = undefined
+    pendingRetry = null
+    removeVisibilityListener()
   }
   function resetRetry() {
     clearRetry()
     retryAttempt = 0
   }
-  function scheduleRetry(target: Target, list: boolean) {
+  function scheduleRetry(target: Target, list: boolean, retryAfterMs?: number) {
     clearRetry()
     if (retryAttempt >= RETRY_DELAYS_MS.length || !api?.online()) {
       set({ channelRetrying: false })
       return
     }
-    const delay = RETRY_DELAYS_MS[retryAttempt++]
     const owner = session
     const nav = navigation
+    if (pageHidden()) {
+      pendingRetry = { target, list, retryAfterMs }
+      set({ channelRetrying: false })
+      if (typeof document !== 'undefined') {
+        visibilityListener = () => {
+          if (pageHidden()) return
+          const waiting = pendingRetry
+          removeVisibilityListener()
+          pendingRetry = null
+          if (!waiting || owner !== session || nav !== navigation || !api?.online()) return
+          scheduleRetry(waiting.target, waiting.list, waiting.retryAfterMs)
+        }
+        document.addEventListener('visibilitychange', visibilityListener)
+      }
+      return
+    }
+    const delay = retryDelayMs(retryAttempt++, retryAfterMs)
     set({ channelRetrying: true })
     retryTimer = setTimeout(() => {
       retryTimer = undefined
       if (owner !== session || nav !== navigation || !api) return
       if (!api.online()) {
         set({ channelRetrying: false })
+        return
+      }
+      if (pageHidden()) {
+        pendingRetry = { target, list }
+        set({ channelRetrying: false })
+        if (typeof document !== 'undefined') {
+          visibilityListener = () => {
+            if (pageHidden()) return
+            const waiting = pendingRetry
+            removeVisibilityListener()
+            pendingRetry = null
+            if (!waiting || owner !== session || nav !== navigation || !api?.online()) return
+            scheduleRetry(waiting.target, waiting.list, waiting.retryAfterMs)
+          }
+          document.addEventListener('visibilitychange', visibilityListener)
+        }
         return
       }
       void load(target, list, true, true)
@@ -780,6 +843,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       })
     }
     let groups = get().groups
+    const prevView = get().view
     if (list) {
       try {
         const rows = await collectGroups(port, () => token === read, token)
@@ -900,20 +964,33 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         redirect(null, groups, failure.message)
         return
       }
+      const retryAfterMs = retryAfterMsOf(error)
+      const keepView =
+        failure.retryable &&
+        prevView &&
+        prevView.group.groupId === target.groupId &&
+        prevView.channel.channelId === target.channelId
+          ? prevView
+          : null
       // Keep the Group listed and the target selected so the workspace explains why and retries.
+      // When retrying a transient failure on the currently shown channel, keep its last good messages on screen.
       pendingTarget = null
-      navigation++
+      if (!keepView) navigation++
       set({
-        view: null,
-        panel: null,
+        view: keepView,
+        panel: keepView ? get().panel : null,
         busy: false,
         refreshing: false,
         target,
-        channelError: failure,
+        channelError: {
+          message: failure.message,
+          retryable: failure.retryable,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
+        },
         channelRetrying: false,
         error: failure.message
       })
-      if (failure.retryable) scheduleRetry(target, false)
+      if (failure.retryable) scheduleRetry(target, false, retryAfterMs)
     }
   }
   return {
@@ -1473,6 +1550,20 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         group.channels.find((c) => c.channelId === remembered)?.channelId ??
         group.channels.find((c) => c.isGeneral)?.channelId
       if (!id) return
+      const key = `${groupId}/${id}`
+      if (
+        inFlightOpen &&
+        inFlightOpen.key === key &&
+        inFlightOpen.owner === session &&
+        inFlightOpen.nav === navigation
+      ) {
+        if (panel !== get().panel) set({ panel })
+        return inFlightOpen.promise
+      }
+      const sameView =
+        get().view?.group.groupId === groupId && get().view?.channel.channelId === id
+          ? get().view
+          : null
       resetRetry()
       navigation++
       pendingTarget = null
@@ -1481,13 +1572,23 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({
         target,
         panel,
-        view: null,
+        view: sameView,
         channelError: null,
         channelRetrying: false,
         error: null,
         busy: false
       })
-      await load(target, false)
+      const flight = {
+        key,
+        owner: session,
+        nav: navigation,
+        promise: Promise.resolve()
+      }
+      flight.promise = load(target, false).finally(() => {
+        if (inFlightOpen === flight) inFlightOpen = null
+      })
+      inFlightOpen = flight
+      await flight.promise
     },
     startDeparture(view, kind) {
       if (get().departure?.stage === 'busy' || get().departure?.stage === 'uncertain') return
