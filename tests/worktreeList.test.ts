@@ -107,7 +107,7 @@ test('the start-up check adds worktrees an older version made, marks the hand-de
 
 test('a record whose folder is gone becomes lost only when its drive and folder root are there', async () => {
   const f = installation()
-  const drive = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-wtlist-drive-'))); roots.push(drive)
+  const drive = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-wtlist-drive-'))); roots.push(drive, `${drive}-unplugged`)
   const chosen = await checkWorktreeFolder(join(drive, 'Worktrees'), f.home)
   setWorktreeFolders(f.profile, { worktreeFolder: chosen, previousWorktreeFolders: [] }); undo.push(() => forgetWorktreeFolders(f.profile))
   await refreshWorktreeFolders()
