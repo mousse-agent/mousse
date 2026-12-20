@@ -8,7 +8,7 @@ const defaultRequest: Request = (method, input) =>
   window.mousse.platformRequest.request(method as never, input as never)
 
 const WIRE_LOOK = /^v1(?:\|[a-z0-9_]{1,16}){5}$/
-// Only permanent refusals (e.g. older server) or completed writes are suppressed per profile;
+// Only permanent refusals (e.g. older server) are suppressed across mounts per profile;
 // transient errors and stale revisions remain retryable on the next refresh.
 const PERMANENT_REFUSALS = new Set([
   'unsupported',
@@ -18,7 +18,7 @@ const PERMANENT_REFUSALS = new Set([
   'forbidden',
   'not_found'
 ])
-const syncedAttempts = new Set<string>()
+const refusedLooks = new Set<string>()
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 const opId = () => 'look-' + crypto.randomUUID().replaceAll('-', '')
 
@@ -99,6 +99,7 @@ export function useSyncGroupBotLooks(
 ): void {
   const { group } = view
   const onSyncedRef = useRef(onSynced)
+  const lastWrite = useRef(new Map<string, string>())
   onSyncedRef.current = onSynced
   const pending = useMemo(() => {
     if (!enabled || !profileId) return []
@@ -110,8 +111,8 @@ export function useSyncGroupBotLooks(
       if (!localLook) continue
       const look = wireBotLook(localLook)
       if (bot.look === look) continue
-      const key = `${profileId}|${group.groupId}|${bot.botId}|${look}`
-      if (syncedAttempts.has(key)) continue
+      const key = `${profileId}|${group.groupId}|${bot.botId}`
+      if (refusedLooks.has(`${key}|${look}`)) continue
       items.push({ botId: bot.botId, look, key })
     }
     return items
@@ -125,6 +126,9 @@ export function useSyncGroupBotLooks(
       let syncedAny = false
       for (const next of pending) {
         if (!active) return
+        // Suppress repeats while the same stale directory is on screen, never a later edit.
+        const attempt = `${group.revision}|${next.look}`
+        if (lastWrite.current.get(next.key) === attempt) continue
         try {
           const result = (await request('groups.bots.look', {
             groupId: group.groupId,
@@ -133,11 +137,11 @@ export function useSyncGroupBotLooks(
             botId: next.botId,
             look: next.look
           })) as { revision?: string } | undefined
-          syncedAttempts.add(next.key)
+          lastWrite.current.set(next.key, attempt)
           syncedAny = true
           if (typeof result?.revision === 'string') revision = result.revision
         } catch (error) {
-          if (PERMANENT_REFUSALS.has(codeOf(error) ?? '')) syncedAttempts.add(next.key)
+          if (PERMANENT_REFUSALS.has(codeOf(error) ?? '')) refusedLooks.add(`${next.key}|${next.look}`)
           if (codeOf(error) === 'stale_revision') break
         }
       }

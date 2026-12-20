@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GroupBots } from '../../src/renderer/components/groups/GroupBots'
 import { GroupConversation } from '../../src/renderer/components/groups/GroupConversation'
-import { useSyncGroupBotLooks } from '../../src/renderer/components/groups/groupBotLooks'
+import { useSyncGroupBotLooks, wireBotLook } from '../../src/renderer/components/groups/groupBotLooks'
 import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
 import { createStore } from 'zustand/vanilla'
 
@@ -112,6 +112,30 @@ const toggle = (name: string) =>
 const click = (name: string) => act(async () => button(name).click())
 const clickSwitch = (name: string) => act(async () => toggle(name).click())
 const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+
+it('publishes a previously used picture again after changing it', async () => {
+  const request = vi.fn(async (_method: string, _input: unknown) => ({ revision: '5' }))
+  const bindings = [{ groupId, botId, mousseBotId: localBots[0].id, allowed: [me] }]
+  const original = localBots[0].look
+  const changed = { ...original, colour: 'coral' }
+  function Harness({ step }: { step: number }) {
+    const current = fresh()
+    current.group.revision = String(4 + step)
+    const look = step === 0 ? undefined : wireBotLook(step === 1 ? original : changed)
+    const bot = { botId, name: 'Helper', ownerMemberId: me, online: true, look }
+    current.group.bots.push(bot)
+    const local = [{ ...localBots[0], look: step === 1 ? changed : original }]
+    useSyncGroupBotLooks('restore', current as never, bindings, local, true, () => {}, request)
+    return null
+  }
+  for (const step of [0, 1, 2]) {
+    await act(async () => root.render(createElement(Harness, { step })))
+    await flush()
+  }
+  expect(request.mock.calls.map(([, input]) => (input as { look: string }).look)).toEqual([
+    wireBotLook(original), wireBotLook(changed), wireBotLook(original)
+  ])
+})
 
 async function mount(
   request: ReturnType<typeof server>['request'],
