@@ -609,23 +609,32 @@ export class VoiceSession {
     const delta = update.text.slice(previous?.length ?? 0)
     if (!delta) return
     if (update.text.trim()) reply.lastProse = update.text
+    const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.turnId}` : `message:${update.rowId}`
     if (!reply.speaker) {
-      const speaker = this.openReplySpeaker(update.turnId, reply, update.threadId ?? null, update.botId)
+      const speaker = this.openReplySpeaker(update.turnId, reply, update.threadId ?? null, update.botId, highlightKey)
       if (!speaker) return
     } else if (previous === undefined) {
       // A new message ends the preceding Markdown block, even without an intervening tool.
       reply.speaker.append('', 'tool')
+      reply.speaker.setHighlightKey?.(highlightKey)
     }
     reply.speaker!.append(delta)
   }
 
-  private openReplySpeaker(turnId: string, reply: Reply | undefined, threadId: string | null, botId?: string): StreamingSpeaker | null {
+  private openReplySpeaker(
+    turnId: string,
+    reply: Reply | undefined,
+    threadId: string | null,
+    botId?: string,
+    highlightKey?: string
+  ): StreamingSpeaker | null {
     // The reply's words are ready: a cue stops before they start, and the voice is theirs.
     this.stopCueWarm?.()
     this.cues?.setWaiting(false)
     const stretchIndex = reply ? reply.stretches++ : 0
     const speaker = startStreamingSpeaker(stretchIndex ? `voice:${turnId}:${stretchIndex + 1}` : `voice:${turnId}`, threadId, {
       botId,
+      highlightKey,
       onPlaying: () => {
         if (this.lifetime.signal.aborted || !speaker || !this.draining.has(speaker)) return
         this.audible = speaker
@@ -677,15 +686,16 @@ export class VoiceSession {
       : ''
     if (refText) {
       if (reply?.speaker) {
-        reply.speaker.append(`\n\n${refText}`)
+        reply.speaker.append(refText, 'synthetic')
         reply.speaker.finish()
       } else {
         const conversation = this.target.conversation()
         const threadId = conversation && 'threadId' in conversation ? conversation.threadId : null
         const botId = conversation && 'botId' in conversation ? conversation.botId : undefined
-        const speaker = this.openReplySpeaker(turnId, reply, threadId, botId)
+        const highlightKey = botId ? `bot-voice:${botId}:${turnId}` : undefined
+        const speaker = this.openReplySpeaker(turnId, reply, threadId, botId, highlightKey)
         if (speaker) {
-          speaker.append(refText)
+          speaker.append(refText, 'synthetic')
           speaker.finish()
         }
       }

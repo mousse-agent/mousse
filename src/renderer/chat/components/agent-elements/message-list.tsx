@@ -3649,6 +3649,7 @@ const TurnRow = memo(function TurnRow({
                     isLast={isLastMsg}
                     isStreaming={isLastMsg && isStreaming}
                     retryPromptId={isLastTurn && !isStreaming ? turn.userMsg?.id : undefined}
+                    readAloudKey={answer?.id === msg.id ? copyKey : undefined}
                     suppressQuestionTool={suppressQuestionTool}
                     ToolRendererComponent={CustomToolRenderer}
                     toolRenderers={toolRenderers}
@@ -4074,6 +4075,7 @@ const AssistantParts = memo(function AssistantParts({
   isLast,
   isStreaming,
   retryPromptId,
+  readAloudKey,
   suppressQuestionTool,
   ToolRendererComponent,
   toolRenderers,
@@ -4083,6 +4085,8 @@ const AssistantParts = memo(function AssistantParts({
   isStreaming: boolean;
   /** The last turn's prompt, offered for Retry beside an error. Absent on earlier turns. */
   retryPromptId?: string;
+  /** Primary Read Aloud key when this message is the turn's spoken answer. */
+  readAloudKey?: string;
   suppressQuestionTool: boolean;
   ToolRendererComponent: React.ComponentType<ToolRendererProps>;
   toolRenderers?: Record<string, React.ComponentType<CustomToolRendererProps>>;
@@ -4172,6 +4176,8 @@ const AssistantParts = memo(function AssistantParts({
               data-find-text
               data-message-id={msg.id}
               data-part-index={i}
+              data-read-aloud-key={readAloudKey}
+              data-read-aloud-alias={`message:${msg.id}`}
             >
               <ReplyImageMessage.Provider value={msg.id}>
                 <LiveMarkdown
@@ -4252,6 +4258,7 @@ const AssistantParts = memo(function AssistantParts({
     isLast,
     isStreaming,
     retryPromptId,
+    readAloudKey,
     retry,
     retryTitle,
     rollback,

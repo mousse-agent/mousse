@@ -1,4 +1,5 @@
 import { createLevelMeter, type AudioLevels } from '../speech/audioLevels'
+import type { SpeechHighlightCue, SpeechHighlightSpan } from './speechText'
 
 export type ReadAloudStatus = 'idle' | 'loading' | 'playing' | 'paused'
 export type ReadAloudEvent = 'start' | 'ready' | 'pause' | 'resume' | 'stop' | 'end' | 'fail'
@@ -62,6 +63,8 @@ export interface SpeakOptions {
   pause: PauseGate
   /** Receives the loudness of the audio as it plays, for the sound wave. */
   onLevels: (levels: AudioLevels) => void
+  /** Receives the active sentence cue while audio plays, or null to clear the highlight. */
+  onActiveCue?: (cue: SpeechHighlightCue | null) => void
 }
 
 export interface StreamOutput {
@@ -101,6 +104,119 @@ export function trimSilence(samples: Float32Array, sampleRate: number): Float32A
   return trimmed
 }
 
+function sameCue(a: SpeechHighlightCue | null, b: SpeechHighlightCue | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.id === b.id && a.text === b.text && a.targetKey === b.targetKey
+}
+
+function spanToCue(span: SpeechHighlightSpan): SpeechHighlightCue | null {
+  if (span.text === null) return null
+  return {
+    id: span.id,
+    text: span.text,
+    ...(span.targetKey ? { targetKey: span.targetKey } : {})
+  }
+}
+
+/**
+ * Tracks an `<audio>` element's progress against weighted sentence spans. Suspends its animation
+ * frame loop immediately while paused so the highlight freezes in place without burning frames.
+ */
+export function trackAudioElementCues(
+  audio: HTMLAudioElement,
+  spans: readonly SpeechHighlightSpan[] | undefined,
+  onActiveCue?: (cue: SpeechHighlightCue | null) => void
+): () => void {
+  if (!onActiveCue || !spans || spans.length === 0) return () => undefined
+  const totalWeight = spans.reduce((sum, span) => sum + Math.max(0, span.weight), 0)
+  if (totalWeight <= 0) return () => undefined
+  const thresholds: Array<{ end: number; cue: SpeechHighlightCue | null }> = []
+  let cumulative = 0
+  for (const span of spans) {
+    cumulative += Math.max(0, span.weight)
+    thresholds.push({ end: cumulative / totalWeight, cue: spanToCue(span) })
+  }
+
+  let stopped = false
+  let frame = 0
+  let lastCue: SpeechHighlightCue | null = null
+
+  const emit = (next: SpeechHighlightCue | null): void => {
+    if (sameCue(lastCue, next)) return
+    lastCue = next
+    onActiveCue(next)
+  }
+
+  const stopRaf = (): void => {
+    if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+    frame = 0
+  }
+
+  const cueForProgress = (ratio: number): SpeechHighlightCue | null => {
+    const clamped = Math.min(1, Math.max(0, ratio))
+    for (const entry of thresholds) {
+      if (clamped < entry.end) return entry.cue
+    }
+    return thresholds.at(-1)?.cue ?? null
+  }
+
+  const update = (): void => {
+    if (stopped || audio.ended) return
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) {
+      emit(cueForProgress(0))
+      return
+    }
+    emit(cueForProgress(audio.currentTime / audio.duration))
+  }
+
+  const tick = (): void => {
+    frame = 0
+    if (stopped || audio.paused || audio.ended) return
+    update()
+    if (!stopped && !audio.paused && !audio.ended && typeof requestAnimationFrame === 'function') {
+      frame = requestAnimationFrame(tick)
+    }
+  }
+
+  const startRaf = (): void => {
+    if (stopped || frame || audio.paused || audio.ended || typeof requestAnimationFrame !== 'function') return
+    frame = requestAnimationFrame(tick)
+  }
+
+  const onPlay = (): void => {
+    update()
+    startRaf()
+  }
+  const onTimeUpdate = (): void => {
+    update()
+  }
+  const onPause = (): void => {
+    stopRaf()
+  }
+  const onEnded = (): void => {
+    stopRaf()
+    emit(null)
+  }
+
+  audio.addEventListener('play', onPlay)
+  audio.addEventListener('timeupdate', onTimeUpdate)
+  audio.addEventListener('pause', onPause)
+  audio.addEventListener('ended', onEnded)
+  if (!audio.paused && !audio.ended) onPlay()
+
+  return () => {
+    if (stopped) return
+    stopped = true
+    stopRaf()
+    audio.removeEventListener('play', onPlay)
+    audio.removeEventListener('timeupdate', onTimeUpdate)
+    audio.removeEventListener('pause', onPause)
+    audio.removeEventListener('ended', onEnded)
+    emit(null)
+  }
+}
+
 /**
  * Single Web Audio lookahead queue shared by batch and streaming local playback. Every clip is
  * scheduled on the AudioContext clock back-to-back with its exact pause hint, so there are zero
@@ -110,10 +226,13 @@ export class AudioQueuePlayer {
   private readonly context: AudioContext
   private readonly destination: AudioNode
   private readonly sources = new Set<AudioBufferSourceNode>()
+  private readonly timeline: Array<{ startAt: number; endAt: number; cue: SpeechHighlightCue | null }> = []
   private readonly unsubscribePause: () => void
   private nextStart = 0
   private started = false
   private closed = false
+  private raf = 0
+  private lastCue: SpeechHighlightCue | null = null
 
   constructor(private readonly options: SpeakOptions) {
     this.context = new AudioContext()
@@ -125,6 +244,8 @@ export class AudioQueuePlayer {
     this.unsubscribePause = options.pause.subscribe((paused) => {
       if (this.closed) return
       void (paused ? this.context.suspend() : this.context.resume()).catch(() => undefined)
+      if (paused) this.stopRaf()
+      else this.syncTicker()
     })
   }
 
@@ -132,7 +253,50 @@ export class AudioQueuePlayer {
     return this.sources.size
   }
 
-  enqueue(samples: Float32Array, sampleRate: number, pauseAfter: number, onDrain?: () => void): void {
+  private emitCue(next: SpeechHighlightCue | null): void {
+    if (!this.options.onActiveCue || sameCue(this.lastCue, next)) return
+    this.lastCue = next
+    this.options.onActiveCue(next)
+  }
+
+  private stopRaf(): void {
+    if (this.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.raf)
+    this.raf = 0
+  }
+
+  private tick = (): void => {
+    this.raf = 0
+    if (this.closed || this.options.pause.paused || this.sources.size === 0 || !this.options.onActiveCue) return
+    const now = this.context.currentTime
+    while (this.timeline.length > 0 && this.timeline[0]!.endAt <= now) {
+      this.timeline.shift()
+    }
+    const active = this.timeline.find((entry) => entry.startAt <= now && now < entry.endAt)
+    this.emitCue(active?.cue ?? null)
+    this.syncTicker()
+  }
+
+  private syncTicker(): void {
+    if (
+      this.closed ||
+      this.raf ||
+      this.options.pause.paused ||
+      this.sources.size === 0 ||
+      !this.options.onActiveCue ||
+      typeof requestAnimationFrame !== 'function'
+    ) {
+      return
+    }
+    this.raf = requestAnimationFrame(this.tick)
+  }
+
+  enqueue(
+    samples: Float32Array,
+    sampleRate: number,
+    pauseAfter: number,
+    onDrain?: () => void,
+    spans?: readonly SpeechHighlightSpan[]
+  ): void {
     if (this.closed || this.options.signal.aborted || samples.length === 0) return
     const buffer = this.context.createBuffer(1, samples.length, sampleRate)
     buffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0)
@@ -141,12 +305,31 @@ export class AudioQueuePlayer {
     source.connect(this.destination)
     const startAt = Math.max(this.nextStart, this.context.currentTime + SCHEDULE_LEAD_SECONDS)
     this.nextStart = startAt + buffer.duration + Math.max(0, pauseAfter)
+    if (this.options.onActiveCue && spans && spans.length > 0) {
+      const totalWeight = spans.reduce((sum, span) => sum + Math.max(0, span.weight), 0)
+      if (totalWeight > 0) {
+        let cursor = startAt
+        for (const span of spans) {
+          const w = Math.max(0, span.weight)
+          if (w <= 0) continue
+          const endAt = cursor + (buffer.duration * w) / totalWeight
+          this.timeline.push({ startAt: cursor, endAt, cue: spanToCue(span) })
+          cursor = endAt
+        }
+      }
+    }
     this.sources.add(source)
     source.onended = () => {
       this.sources.delete(source)
+      if (this.sources.size === 0) {
+        this.stopRaf()
+        this.timeline.length = 0
+        this.emitCue(null)
+      }
       onDrain?.()
     }
     source.start(startAt)
+    this.syncTicker()
     if (!this.started) {
       this.started = true
       this.options.onPlaying()
@@ -156,6 +339,8 @@ export class AudioQueuePlayer {
   dispose(): void {
     if (this.closed) return
     this.closed = true
+    this.stopRaf()
+    this.timeline.length = 0
     this.unsubscribePause()
     for (const source of this.sources) {
       source.onended = null
@@ -167,6 +352,7 @@ export class AudioQueuePlayer {
       source.disconnect?.()
     }
     this.sources.clear()
+    this.emitCue(null)
     void this.context.close().catch(() => undefined)
   }
 }

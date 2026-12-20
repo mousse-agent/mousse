@@ -845,6 +845,12 @@ html[data-theme='light'] .chat-user-bubble {
   color: inherit;
 }
 
+/* Active sentence while Read Aloud speaks: very dim accent wash, quieter than find/quote. */
+::highlight(mousse-read-aloud) {
+  background-color: rgba(var(--accent-rgb), 0.12);
+  color: inherit;
+}
+
 ::highlight(mousse-find-active) {
   background-color: rgba(var(--accent-rgb), 0.62);
   color: inherit;

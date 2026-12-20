@@ -368,14 +368,14 @@ it('speaks unmentioned end-of-turn attachments on both prose and attachment-only
   // Prose turn with unmentioned file attachment appends ref before finishing.
   chat.reply('Here is the summary.', 't1')
   chat.end('t1', undefined, { files: 1 })
-  expect(appendAudio).toHaveBeenLastCalledWith("\n\nThere's a file attached in chat for your reference.")
+  expect(appendAudio).toHaveBeenLastCalledWith("There's a file attached in chat for your reference.", 'synthetic')
   expect(finishAudio).toHaveBeenCalledTimes(1)
 
   // Attachment-only turn opens a fresh speaker and speaks the reference.
   mocks.startStreamingSpeaker.mockClear()
   chat.end('t2', undefined, { applets: ['Timer'] })
   expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
-  expect(appendAudio).toHaveBeenLastCalledWith('The Timer applet is in chat for your reference.')
+  expect(appendAudio).toHaveBeenLastCalledWith('The Timer applet is in chat for your reference.', 'synthetic')
   expect(finishAudio).toHaveBeenCalledTimes(1)
 
   // Already-mentioned attachment is skipped.

@@ -18,8 +18,8 @@ import {
   type SpeechConfigureParams,
   type SpeechRemoteProgressEvent
 } from '../../shared/speechRelay'
-import type { SpeakOptions } from '../readAloud/playback'
-import type { SpeechPiece } from '../readAloud/speechText'
+import { trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
+import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 import { createLevelMeter } from './audioLevels'
 
@@ -375,7 +375,8 @@ function playAssembledClip(
   clip: AssembledAudioClip,
   options: SpeakOptions,
   output: { context: AudioContext; node: AudioNode },
-  onStart: () => void
+  onStart: () => void,
+  spans?: readonly SpeechHighlightSpan[]
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (options.signal.aborted) return resolve()
@@ -385,8 +386,10 @@ function playAssembledClip(
     audio.defaultPlaybackRate = clip.rate
     audio.playbackRate = clip.rate
     output.context.createMediaElementSource(audio).connect(output.node)
+    const stopCueTracking = trackAudioElementCues(audio, spans, options.onActiveCue)
     let unsubscribe = (): void => undefined
     const finish = (error?: Error): void => {
+      stopCueTracking()
       unsubscribe()
       options.signal.removeEventListener('abort', onAbort)
       audio.onended = null
@@ -569,6 +572,7 @@ function fetchSegment(
 interface RemoteSegment {
   text: string
   pauseAfter: number
+  spans?: readonly SpeechHighlightSpan[]
 }
 
 export interface RemoteSpeakTuning {
@@ -611,13 +615,14 @@ async function playRemoteSegments(
     options.onPlaying()
   }
   const speedState = { unsupported: false }
-  const fetchNext = async (): Promise<{ fetch: SegmentFetch; pauseAfter: number } | null> => {
+  const fetchNext = async (): Promise<{ fetch: SegmentFetch; pauseAfter: number; spans?: readonly SpeechHighlightSpan[] } | null> => {
     const segment = await nextSegment(signal)
     if (!segment || signal.aborted) return null
     const speed = options.speed()
     return {
       fetch: fetchSegment(node, segment.text, speed, speedState, signal, retryDelays),
-      pauseAfter: segment.pauseAfter / Math.max(1, speed)
+      pauseAfter: segment.pauseAfter / Math.max(1, speed),
+      spans: segment.spans
     }
   }
 
@@ -631,17 +636,19 @@ async function playRemoteSegments(
       // ends below and `fetching` cancels that request.
       upcoming = part.fetch.outcome.then(fetchNext)
       await silence
+      let clipIndex = 0
       for (;;) {
         const clip = await part.fetch.next()
         if (!clip || options.signal.aborted) break
         await options.pause.whenPlaying(options.signal)
         if (options.signal.aborted) break
         try {
-          await playAssembledClip(clip, options, speakers(), onStart)
+          await playAssembledClip(clip, options, speakers(), onStart, clipIndex === 0 ? part.spans : undefined)
         } catch (error) {
           playError ??= error
           console.warn('[read aloud] a clip could not be played; skipping it', error)
         }
+        clipIndex += 1
       }
       // A stop ends playback now: the cancel goes to the other computer, whose answer may come late or never.
       if (options.signal.aborted) return
@@ -701,9 +708,15 @@ export async function speakPiecesOnRemoteComputer(
     try {
       for await (const piece of pieces) {
         const parts = splitRemoteSpeechParts(piece.text)
-        parts.forEach((text, index) =>
-          buffered.push({ text, pauseAfter: index === parts.length - 1 ? Math.max(0, piece.pauseAfter ?? 0) : 0 })
-        )
+        const projected = projectSpansAcrossParts(piece.spans, parts.map((text) => text.length))
+        parts.forEach((text, index) => {
+          const spans = projected[index]
+          buffered.push({
+            text,
+            pauseAfter: index === parts.length - 1 ? Math.max(0, piece.pauseAfter ?? 0) : 0,
+            ...(spans ? { spans } : {})
+          })
+        })
         if (parts.length > 0) notify()
       }
     } catch (error) {

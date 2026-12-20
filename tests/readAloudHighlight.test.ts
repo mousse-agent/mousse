@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  READ_ALOUD_HIGHLIGHT_NAME,
+  findReadAloudTargets,
+  findSentenceRange,
+  mountReadAloudHighlight
+} from '../src/renderer/readAloud/readAloudHighlight'
+import { markdownFileSpeechKey } from '../src/renderer/readAloud/markdownFileSpeech'
+import { useReadAloudStore } from '../src/renderer/readAloud/readAloudStore'
+
+class FakeHighlight {
+  readonly ranges: Range[]
+  priority = 0
+  constructor(...ranges: Range[]) {
+    this.ranges = ranges
+  }
+}
+
+describe('readAloudHighlight', () => {
+  let highlights: Map<string, FakeHighlight>
+
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    highlights = new Map()
+    vi.stubGlobal('Highlight', FakeHighlight)
+    vi.stubGlobal('CSS', { highlights })
+    useReadAloudStore.setState({
+      activeKey: null,
+      highlightKey: null,
+      activeCue: null,
+      status: 'idle'
+    })
+  })
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+    vi.unstubAllGlobals()
+  })
+
+  it('matches sentences across inline formatting, links, tiny tables, literal markdown, collapsed whitespace, and Unicode case folding', () => {
+    const rich = document.createElement('div')
+    rich.innerHTML = '<p>He <strong>said</strong> <a href="https://example.com"><code>hello</code></a>   world!</p><pre>const ignored = 1</pre>'
+    const richMatch = findSentenceRange([rich], 'He said hello world!')
+    expect(richMatch?.range.toString().replace(/\s+/g, ' ')).toBe('He said hello world!')
+    expect(findSentenceRange([rich], 'const ignored = 1')).toBeNull()
+
+    const table = document.createElement('div')
+    table.innerHTML = '<table><tbody><tr><td>Ada</td><td>42</td></tr></tbody></table>'
+    const tableMatch = findSentenceRange([table], 'Ada 42')
+    expect(tableMatch?.range.toString()).toBe('Ada42')
+
+    const literal = document.createElement('div')
+    literal.textContent = 'Check **bold** now.'
+    const literalMatch = findSentenceRange([literal], 'Check bold now.')
+    expect(literalMatch?.range.toString()).toBe('Check **bold** now.')
+
+    const unicode = document.createElement('div')
+    unicode.textContent = 'İstanbul is lively. Next line.'
+    const unicodeMatch = findSentenceRange([unicode], 'İstanbul is lively.')
+    expect(unicodeMatch?.range.toString()).toBe('İstanbul is lively.')
+  })
+
+  it('advances monotonically on repeated sentences, stays idempotent on same cue ID, clears on null/idle, and rediscovers remounted nodes', async () => {
+    const el = document.createElement('div')
+    el.setAttribute('data-read-aloud-key', 'assistant-1-all')
+    el.textContent = 'Yes. Yes. Done.'
+    document.body.appendChild(el)
+
+    const unmount = mountReadAloudHighlight()
+    try {
+      useReadAloudStore.setState({
+        activeKey: 'assistant-1-all',
+        highlightKey: 'assistant-1-all',
+        status: 'playing',
+        activeCue: { id: 1, text: 'Yes.' }
+      })
+      const first = highlights.get(READ_ALOUD_HIGHLIGHT_NAME)!
+      expect(first.priority).toBe(-1)
+      expect(first.ranges[0]!.startOffset).toBe(0)
+      expect(first.ranges[0]!.toString()).toBe('Yes.')
+
+      // Repainting the same cue ID after a DOM mutation keeps the highlight on the first "Yes.".
+      const note = document.createElement('span')
+      note.textContent = ''
+      el.appendChild(note)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      expect(highlights.get(READ_ALOUD_HIGHLIGHT_NAME)!.ranges[0]!.startOffset).toBe(0)
+
+      // Null cue (synthetic reference) clears highlight while preserving monotonic cursor.
+      useReadAloudStore.setState({ activeCue: null })
+      expect(highlights.has(READ_ALOUD_HIGHLIGHT_NAME)).toBe(false)
+
+      // New cue ID for the second "Yes." advances past the first match.
+      useReadAloudStore.setState({ activeCue: { id: 2, text: 'Yes.' } })
+      const second = highlights.get(READ_ALOUD_HIGHLIGHT_NAME)!
+      expect(second.ranges[0]!.startOffset).toBe(5)
+      expect(second.ranges[0]!.toString()).toBe('Yes.')
+
+      // Unmounting and remounting (e.g. virtualization or tab switch) while playing rediscovers the target.
+      el.remove()
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      expect(highlights.has(READ_ALOUD_HIGHLIGHT_NAME)).toBe(false)
+      const remounted = document.createElement('div')
+      remounted.setAttribute('data-read-aloud-key', 'assistant-1-all')
+      remounted.textContent = 'Yes. Yes. Done.'
+      document.body.appendChild(remounted)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      expect(highlights.get(READ_ALOUD_HIGHLIGHT_NAME)!.ranges[0]!.startOffset).toBe(5)
+
+      // Going idle clears highlight completely.
+      useReadAloudStore.setState({ status: 'idle', activeKey: null, highlightKey: null, activeCue: null })
+      expect(highlights.has(READ_ALOUD_HIGHLIGHT_NAME)).toBe(false)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('finds keys containing NUL characters without CSS selector errors and honors voice aliases', () => {
+    const fileKey = markdownFileSpeechKey('scope-a', 'docs/readme.md')
+    const fileEl = document.createElement('article')
+    fileEl.setAttribute('data-read-aloud-key', fileKey)
+    const botEl = document.createElement('div')
+    botEl.setAttribute('data-read-aloud-alias', 'bot-voice:b1:act1')
+    document.body.append(fileEl, botEl)
+
+    expect(findReadAloudTargets(fileKey)).toEqual([fileEl])
+    expect(findReadAloudTargets('bot-voice:b1:act1')).toEqual([botEl])
+  })
+})
