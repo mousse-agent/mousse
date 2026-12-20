@@ -3,6 +3,7 @@ import { Modal } from '../components/ui/Modal'
 import { useAppStore } from '../stores/appStore'
 import type { ReadAloudSelection } from '../../shared/readAloud'
 import { ReadAloudModelPicker } from './ReadAloudModelPicker'
+import { mountReadAloudHighlight } from './readAloudHighlight'
 import { useReadAloudStore } from './readAloudStore'
 
 /** Mounted once at the app root. Opens on the first read aloud click and from the store. */
@@ -14,6 +15,8 @@ export function ReadAloudHost() {
   useEffect(() => {
     syncProfile(profileId)
   }, [profileId, syncProfile])
+
+  useEffect(() => mountReadAloudHighlight(), [])
 
   return open ? <ReadAloudModal /> : null
 }
