@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Groups now show an Invite people button in the header and settings, list pending invites you can copy or revoke in the session, and explain invite and join errors in plain words.
 - You can mute a thread to silence its notifications and badge count, or hide it for a set time, until it replies, or forever, and bring it back from the Hidden filter or search.
 
 - Short or quiet dictation clips are recognized more reliably with Moonshine speech models instead of coming back empty or cut off.
