@@ -46,6 +46,26 @@ describe('bot schedules in the shared scheduler', () => {
     expect(f.book.list(botId).map((schedule) => [schedule.scheduleId, schedule.skip?.reason])).toEqual(expect.arrayContaining([[tidy, 'previous_run_still_running'], [other, 'previous_run_still_running']]))
   })
 
+  it("a later run ends an earlier run of its schedule that stopped for its owner, but not one the owner's Pause cut off", async () => {
+    await scheduled()
+    const work = () => f.bots.service.list().bots.find((bot) => bot.id === botId)!.work?.map((item) => item.id)
+    await f.tickSchedules(new Date(T0 + 5 * MIN))
+    const [cut] = runs()
+    // A restart cut its tool call off: it waits for its owner to check what the call did, held on the bot's work list.
+    f.store.moveActivation(cut!.id, ['running'], 'paused', { endReason: 'unknown_calls' })
+    expect(work()).toEqual([cut!.id])
+    // The next occurrence does the same job again, so the held run ends.
+    await f.tickSchedules(new Date(T0 + 10 * MIN))
+    const next = runs()[1]!
+    expect(f.store.activation(cut!.id)).toMatchObject({ status: 'cancelled', endReason: 'superseded' })
+    expect(work()).toEqual([next.id])
+    // A run the owner's Pause cut off goes on at Resume: a later run leaves it be.
+    f.store.moveActivation(next.id, ['running'], 'paused', { endReason: 'owner_paused' })
+    await f.tickSchedules(new Date(T0 + 15 * MIN))
+    expect(runs()).toHaveLength(3)
+    expect(f.store.activation(next.id)).toMatchObject({ status: 'paused', endReason: 'owner_paused' })
+  })
+
   it('a hand-over repeated after a crash inserts nothing and dispatches nothing twice', async () => {
     const scheduleId = await scheduled()
     await f.tickSchedules(new Date(T0 + 5 * MIN))
