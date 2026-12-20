@@ -1,21 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage } from '../../../shared/groups'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
-import { ArrowUp, RefreshCw } from '../../lib/icons'
+import { RefreshCw } from '../../lib/icons'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import type { ProfileChat } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, clampBotTools, ReplyButton, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
+import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
 import { BotFace } from '../bots/face/BotFace'
+import type { PlainMentionConfig } from '../ChatComposer'
 import { ChatAvatar } from '../chats/ChatsSidebar'
+import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { parseWireBotLook } from './groupBotLooks'
 import {
-  applyMention,
   formatMentionList,
   mentionQueryAt,
   resolveBotMentions
@@ -280,6 +282,166 @@ function openErrorMessage(code?: string): string {
   return 'Could not load messages.'
 }
 
+function GroupChatComposer({
+  chat,
+  view,
+  status,
+  botLooks,
+  composerArea
+}: {
+  chat: ProfileChat
+  view: GroupView
+  status: 'loading' | 'ready' | 'gap' | 'error'
+  botLooks?: ReadonlyMap<string, BotLook>
+  composerArea: RefObject<HTMLDivElement | null>
+}) {
+  const { channel, group } = view
+  const pending = useStore(chat.store, (s) => s.pending.get(chat.key(view)))
+  const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
+  const sendMentions = useGroupsStore((s) => s.sendMentions)
+  const [sentNotice, setSentNotice] = useState<string | null>(null)
+  const composerField = useCallback(
+    () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
+    [composerArea]
+  )
+  const channelBotIds = channel.botIds ?? []
+  const channelBots = useMemo(
+    () => group.bots.filter((b) => channelBotIds.includes(b.botId)),
+    [group.bots, channelBotIds]
+  )
+  const outsideBots = useMemo(
+    () => group.bots.filter((b) => !channelBotIds.includes(b.botId)),
+    [group.bots, channelBotIds]
+  )
+  const matchedChannelBots = pending ? [] : resolveBotMentions(draft, channelBots)
+  const matchedOutsideBots = pending ? [] : resolveBotMentions(draft, outsideBots)
+  const valid = isGroupMessageText(draft)
+  const tooLong = !pending && !valid && groupMessageTooLong(draft)
+  const enabled = status === 'ready' && !pending?.busy && !!(pending || valid)
+
+  const plainMentions = useMemo<PlainMentionConfig>(
+    () => ({
+      ariaLabel: 'Mention a bot',
+      findQuery: (text, caret) => {
+        const hit = mentionQueryAt(text, caret)
+        return hit ? { index: hit.start, query: hit.query } : null
+      },
+      match: (query) => {
+        const wanted = query.trim().toLowerCase()
+        return channelBots
+          .filter((b) => b.name.toLowerCase().includes(wanted))
+          .map((bot) => {
+            const look = botLooks?.get(bot.botId) ?? parseWireBotLook(bot.look)
+            return {
+              key: bot.botId,
+              insertText: bot.name,
+              content: (
+                <span className="group-mention-row">
+                  <span className="group-mention-avatar" aria-hidden>
+                    {look ? (
+                      <BotFace look={look} state="idle" size={18} view="head" still />
+                    ) : (
+                      <ChatAvatar name={bot.name} />
+                    )}
+                  </span>
+                  <span className="group-mention-name">{bot.name}</span>
+                  <span
+                    className={'group-mention-dot' + (bot.online ? ' is-online' : '')}
+                    aria-label={bot.online ? 'Online' : 'Offline'}
+                  />
+                </span>
+              )
+            }
+          })
+      },
+      footer: sendMentions ? undefined : "Bot mentions aren't active in this Group build yet."
+    }),
+    [channelBots, botLooks, sendMentions]
+  )
+
+  const handleInputChange = useCallback(
+    (value: string) => {
+      chat.edit(view, value)
+      setSentNotice(null)
+    },
+    [chat, view]
+  )
+
+  const handleSend = useCallback(() => {
+    if (!enabled || pending) return
+    const mentionIds = sendMentions ? matchedChannelBots.map((b) => b.botId) : []
+    if (!sendMentions && matchedChannelBots.length) {
+      const names = formatMentionList(
+        matchedChannelBots.map((b) => b.name),
+        ''
+      )
+      const verb = matchedChannelBots.length === 1 ? "wasn't" : "weren't"
+      setSentNotice(
+        `Sent as plain text. ${names} ${verb} notified because bot mentions aren't active in this Group build yet.`
+      )
+    } else {
+      setSentNotice(null)
+    }
+    void chat.send(view, draft, mentionIds)
+  }, [enabled, pending, sendMentions, matchedChannelBots, chat, view, draft])
+
+  const notices = (
+    <div className="group-composer-notices">
+      <ComposerNoticeSlot />
+      {!pending && matchedChannelBots.length > 0 && !sendMentions && (
+        <ComposerNotice
+          tone="info"
+          title={`Bot mentions aren't active in this Group build yet. ${formatMentionList(matchedChannelBots.map((b) => b.name))} will send as plain text.`}
+        />
+      )}
+      {!pending && matchedOutsideBots.length > 0 && (
+        <ComposerNotice
+          tone="info"
+          title={`${formatMentionList(matchedOutsideBots.map((b) => b.name), '')} ${matchedOutsideBots.length === 1 ? "isn't" : "aren't"} in #${channel.name}.`}
+        />
+      )}
+      {!pending && !draft && sentNotice && <ComposerNotice tone="info" title={sentNotice} />}
+      {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
+      {pending?.busy && <ComposerNotice tone="info" title="Sending…" />}
+      {pending && !pending.busy && (
+        <ComposerNotice
+          tone="error"
+          title="Delivery unconfirmed. Retry with the same message."
+          actions={[
+            { label: 'Dismiss', onClick: () => chat.discard(view) },
+            {
+              label: 'Retry send',
+              primary: true,
+              disabled: !enabled,
+              onClick: () => void chat.send(view, undefined)
+            }
+          ]}
+        />
+      )}
+    </div>
+  )
+
+  return (
+    <div className="chat-input-area group-input-area" ref={composerArea}>
+      <BotComposer
+        field={composerField}
+        showEmoji={!pending}
+        notices={notices}
+        input={pending?.input.text ?? draft}
+        onInputChange={handleInputChange}
+        ariaLabel={'Message #' + channel.name}
+        placeholder={'Message #' + channel.name}
+        readOnly={Boolean(pending)}
+        disabled={status !== 'ready' || Boolean(pending?.busy)}
+        allowAttachments={false}
+        isTextValid={() => !pending && isGroupMessageText(draft)}
+        plainMentions={pending ? undefined : plainMentions}
+        onSend={handleSend}
+      />
+    </div>
+  )
+}
+
 export function GroupConversation({
   chat,
   view,
@@ -295,20 +457,14 @@ export function GroupConversation({
   const revision = useStore(chat.store, (s) => s.revision)
   const live = useStore(chat.store, (s) => s.live)
   const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(chat.key(view)))
-  const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
-  const sendMentions = useGroupsStore((s) => s.sendMentions)
   const [messages, setMessages] = useState<GroupDisplayMessage[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'gap' | 'error'>('loading')
   const [errorMessage, setErrorMessage] = useState('Could not load messages.')
   // Retention removed messages before the first one shown here.
   const [removed, setRemoved] = useState(false)
-  const [caret, setCaret] = useState<number>(draft.length)
-  const [pickerDismissedAt, setPickerDismissedAt] = useState<number | null>(null)
-  const [pickerIndex, setPickerIndex] = useState(0)
-  const [sentNotice, setSentNotice] = useState<string | null>(null)
   const head = useRef<string | undefined>(undefined)
   const log = useRef<HTMLDivElement>(null)
-  const composer = useRef<HTMLTextAreaElement>(null)
+  const composerArea = useRef<HTMLDivElement>(null)
   useReclampOpenTools(log)
 
   useEffect(() => {
@@ -361,37 +517,6 @@ export function GroupConversation({
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [messages])
   const visibleMessages = messages.filter((m) => !isTransferControlMessage(m.text))
-  const channelBotIds = channel.botIds ?? []
-  const channelBots = group.bots.filter((b) => channelBotIds.includes(b.botId))
-  const outsideBots = group.bots.filter((b) => !channelBotIds.includes(b.botId))
-  const matchedChannelBots = pending ? [] : resolveBotMentions(draft, channelBots)
-  const matchedOutsideBots = pending ? [] : resolveBotMentions(draft, outsideBots)
-  const activeQuery =
-    !pending && canPost ? mentionQueryAt(draft, Math.min(caret, draft.length)) : null
-  const filteredBots =
-    activeQuery && activeQuery.start !== pickerDismissedAt
-      ? channelBots.filter((b) =>
-          b.name.toLowerCase().includes(activeQuery.query.trim().toLowerCase())
-        )
-      : []
-  const pickerOpen = filteredBots.length > 0
-  const selectedPickerIndex = pickerOpen ? Math.min(pickerIndex, filteredBots.length - 1) : 0
-  const valid = isGroupMessageText(draft)
-  const tooLong = !pending && !valid && groupMessageTooLong(draft)
-  const enabled = status === 'ready' && canPost && !pending?.busy && !!(pending || valid)
-  const pickBot = (bot: GroupView['group']['bots'][number]) => {
-    if (!activeQuery) return
-    const next = applyMention(draft, activeQuery.start, Math.min(caret, draft.length), bot.name)
-    chat.edit(view, next.text)
-    setCaret(next.caret)
-    setPickerDismissedAt(null)
-    setPickerIndex(0)
-    setSentNotice(null)
-    requestAnimationFrame(() => {
-      composer.current?.focus()
-      composer.current?.setSelectionRange(next.caret, next.caret)
-    })
-  }
   const canReply = canPost && !pending
   const handleReply = (sender: string, text: string) => {
     if (!canReply) return
@@ -400,7 +525,7 @@ export function GroupConversation({
     const next = current.trim() ? `${quote}${current}` : quote
     chat.edit(view, next)
     requestAnimationFrame(() => {
-      const input = composer.current
+      const input = composerArea.current?.querySelector<HTMLTextAreaElement>('textarea')
       if (!input) return
       input.focus()
       input.setSelectionRange(next.length, next.length)
@@ -469,168 +594,13 @@ export function GroupConversation({
       {!canPost ? (
         <p className="chat-composer-error">Only admins can post in this channel.</p>
       ) : (
-        <form
-          className="agent-chat-composer group-composer"
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (!enabled) return
-            if (pending) {
-              void chat.send(view, undefined)
-              return
-            }
-            const mentionIds = sendMentions ? matchedChannelBots.map((b) => b.botId) : []
-            if (!sendMentions && matchedChannelBots.length) {
-              const names = formatMentionList(
-                matchedChannelBots.map((b) => b.name),
-                ''
-              )
-              const verb = matchedChannelBots.length === 1 ? "wasn't" : "weren't"
-              setSentNotice(
-                `Sent as plain text. ${names} ${verb} notified because bot mentions aren't active in this Group build yet.`
-              )
-            } else {
-              setSentNotice(null)
-            }
-            setPickerDismissedAt(null)
-            setPickerIndex(0)
-            void chat.send(view, draft, mentionIds)
-          }}
-        >
-          {pickerOpen && (
-            <div className="group-mention-picker" role="listbox" aria-label="Mention a bot">
-              {filteredBots.map((bot, index) => {
-                const look = botLooks?.get(bot.botId) ?? parseWireBotLook(bot.look)
-                const selected = index === selectedPickerIndex
-                return (
-                  <button
-                    key={bot.botId}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className={'group-mention-option' + (selected ? ' is-selected' : '')}
-                    onMouseDown={(event) => {
-                      event.preventDefault()
-                      pickBot(bot)
-                    }}
-                  >
-                    <span className="group-mention-avatar" aria-hidden>
-                      {look ? (
-                        <BotFace look={look} state="idle" size={18} view="head" still />
-                      ) : (
-                        <ChatAvatar name={bot.name} />
-                      )}
-                    </span>
-                    <span className="group-mention-name">{bot.name}</span>
-                    <span
-                      className={'group-mention-dot' + (bot.online ? ' is-online' : '')}
-                      aria-label={bot.online ? 'Online' : 'Offline'}
-                    />
-                  </button>
-                )
-              })}
-              {!sendMentions && (
-                <div className="group-mention-hint">
-                  Bot mentions aren&apos;t active in this Group build yet.
-                </div>
-              )}
-            </div>
-          )}
-          <textarea
-            ref={composer}
-            aria-label={'Message #' + channel.name}
-            placeholder={'Message #' + channel.name}
-            value={pending?.input.text ?? draft}
-            readOnly={!!pending}
-            onChange={(event) => {
-              const value = event.target.value
-              const nextCaret = event.target.selectionStart ?? value.length
-              chat.edit(view, value)
-              setCaret(nextCaret)
-              setPickerDismissedAt(null)
-              setPickerIndex(0)
-              setSentNotice(null)
-            }}
-            onClick={(event) => setCaret(event.currentTarget.selectionStart ?? draft.length)}
-            onKeyUp={(event) => {
-              if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' && event.key !== 'Enter') {
-                setCaret(event.currentTarget.selectionStart ?? draft.length)
-              }
-            }}
-            onKeyDown={(event) => {
-              if (pickerOpen && !event.nativeEvent.isComposing) {
-                if (event.key === 'ArrowDown') {
-                  event.preventDefault()
-                  setPickerIndex((i) => (i + 1) % filteredBots.length)
-                  return
-                }
-                if (event.key === 'ArrowUp') {
-                  event.preventDefault()
-                  setPickerIndex((i) => (i - 1 + filteredBots.length) % filteredBots.length)
-                  return
-                }
-                if (event.key === 'Enter' || event.key === 'Tab') {
-                  event.preventDefault()
-                  pickBot(filteredBots[selectedPickerIndex])
-                  return
-                }
-                if (event.key === 'Escape' && activeQuery) {
-                  event.preventDefault()
-                  setPickerDismissedAt(activeQuery.start)
-                  return
-                }
-              }
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                if (!pending) event.currentTarget.form?.requestSubmit()
-              }
-            }}
-          />
-          {!pending && matchedChannelBots.length > 0 && !sendMentions && (
-            <p className="group-mention-notice" role="status">
-              Bot mentions aren&apos;t active in this Group build yet.{' '}
-              {formatMentionList(matchedChannelBots.map((b) => b.name))} will send as plain text.
-            </p>
-          )}
-          {!pending && matchedOutsideBots.length > 0 && (
-            <p className="group-mention-notice" role="status">
-              {formatMentionList(
-                matchedOutsideBots.map((b) => b.name),
-                ''
-              )}{' '}
-              {matchedOutsideBots.length === 1 ? "isn't" : "aren't"} in #{channel.name}.
-            </p>
-          )}
-          {!pending && !draft && sentNotice && (
-            <p className="group-mention-notice" role="status">
-              {sentNotice}
-            </p>
-          )}
-          <div className="agent-chat-composer-controls">
-            {tooLong && <span role="alert">Shorten your message to send it.</span>}
-            {pending?.busy ? (
-              <span role="status">Sending…</span>
-            ) : pending ? (
-              <>
-                <span role="alert">Delivery unconfirmed. Retry with the same message.</span>
-                <button type="button" className="settings-btn" onClick={() => chat.discard(view)}>
-                  Dismiss
-                </button>
-                <button className="settings-btn ui-btn-primary" disabled={!enabled} type="submit">
-                  Retry send
-                </button>
-              </>
-            ) : (
-              <button
-                type="submit"
-                className="chat-send-button"
-                aria-label="Send message"
-                disabled={!enabled}
-              >
-                <ArrowUp size={16} />
-              </button>
-            )}
-          </div>
-        </form>
+        <GroupChatComposer
+          chat={chat}
+          view={view}
+          status={status}
+          botLooks={botLooks}
+          composerArea={composerArea}
+        />
       )}
     </>
   )

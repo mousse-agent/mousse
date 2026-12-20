@@ -1066,7 +1066,7 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bot-conversation .chat-input-area.bot-input-area .composer {
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer {
   --bot-glint: rgba(255, 255, 255, 0.13);
   --bot-sheen: radial-gradient(125% 90% at 50% -20%, rgba(255, 255, 255, 0.035) 0%, transparent 60%);
   flex-direction: row; flex-wrap: wrap; align-items: flex-end; border-radius: 23px;
@@ -1074,22 +1074,22 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
   background-image: linear-gradient(90deg, transparent, var(--bot-glint), transparent), var(--bot-sheen);
   background-size: 40% 1px, 100% 100%;
 }
-html[data-theme='light'] .bot-conversation .chat-input-area.bot-input-area .composer,
-html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-area .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
+html[data-theme='light'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer,
+html[data-theme='high-contrast'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
 @media (prefers-color-scheme: light) {
-  html[data-theme='system'] .bot-conversation .chat-input-area.bot-input-area .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
+  html[data-theme='system'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
 }
-.bot-conversation .chat-input-area.bot-input-area .composer-attachments { flex: 1 0 100%; border-radius: 22px 22px 0 0; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-attachments { flex: 1 0 100%; border-radius: 22px 22px 0 0; }
 /* A real basis keeps the field and its buttons on one line under a row of attachments. */
-.bot-conversation .chat-input-area.bot-input-area .composer-input-wrap { flex: 1 1 200px; min-width: 0; min-height: 44px; max-height: 176px; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input-wrap { flex: 1 1 200px; min-width: 0; min-height: 44px; max-height: 176px; }
 /* The key hint takes its own line under the field and buttons. */
-.bot-conversation .chat-input-area.bot-input-area .composer-key-hint { flex: 1 0 100%; padding: 0 16px 10px; }
-.bot-conversation .chat-input-area.bot-input-area .composer-input,
-.bot-conversation .chat-input-area.bot-input-area .composer-input-backdrop { padding: 11px 6px 11px 18px; font-size: 14.5px; line-height: 22px; max-height: 176px; }
-.bot-conversation .chat-input-area.bot-input-area .composer-input { height: auto; field-sizing: content; min-height: 44px; border-radius: 0; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-key-hint { flex: 1 0 100%; padding: 0 16px 10px; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input,
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input-backdrop { padding: 11px 6px 11px 18px; font-size: 14.5px; line-height: 22px; max-height: 176px; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input { height: auto; field-sizing: content; min-height: 44px; border-radius: 0; }
 /* In a narrow chat the buttons wrap under the field: they keep to the right edge, under the send button's usual place. */
-.bot-conversation .chat-input-area.bot-input-area .composer-footer { flex: none; gap: 2px; margin-left: auto; padding: 7px 7px 7px 0; border-radius: 0; }
-.bot-conversation .chat-input-area.bot-input-area .composer-footer-left:empty { display: none; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-footer { flex: none; gap: 2px; margin-left: auto; padding: 7px 7px 7px 0; border-radius: 0; }
+:is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-footer-left:empty { display: none; }
 
 /* The Files pane beside a bot's chat: the file a chip opened. */
 .bot-file-pane { width: min(460px, 42%); flex-shrink: 0; display: flex; flex-direction: column; min-width: 0; border-left: 1px solid rgba(var(--accent-pale-rgb), .12); }
@@ -1214,7 +1214,7 @@ button.bot-reaction:hover, button.bot-reaction:focus-visible { background: color
 
 /* Mousse Dark: the New bot dialog sits near the true-dark canvas, a plain fill without the dialogs' top sheen. */
 /* Mousse Dark: the bot composer's light, and row and menu hovers, take the shared accent tint (--ui-lift, polish.css). */
-html[data-theme='blacksphere-plus'] .bot-conversation .chat-input-area.bot-input-area .composer {
+html[data-theme='blacksphere-plus'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer {
   --bot-glint: color-mix(in srgb, var(--ui-lift) 16%, transparent);
   --bot-sheen: radial-gradient(125% 90% at 50% -20%, color-mix(in srgb, var(--ui-lift) 6%, transparent) 0%, transparent 60%);
 }
