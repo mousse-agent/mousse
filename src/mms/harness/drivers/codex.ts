@@ -185,6 +185,11 @@ function readAuth(service: CodexProviderService, status: Awaited<ReturnType<Code
  */
 async function readUsage(service: CodexProviderService, signal: AbortSignal, proxyKeys?: UsageProxyKeys): Promise<RuntimeUsage> {
   if (service.customRoute()) return routeUsage(service.agreedRoute()?.baseUrl, proxyKeys, signal)
+  if (!service.account()?.email) await service.status().catch(() => undefined)
+  const account = service.account()
+  const signedInAs = account?.email
+    ? { email: account.email, ...(account.workspaceId ? { organization: account.workspaceId } : {}) }
+    : undefined
   const limits = await service.rateLimits(signal)
   const windows = limits.live ? usageWindows(limits.snapshot) : reportedUsageWindows(limits.snapshot, Date.now())
   if (!windows.length) return { status: 'unavailable', windows: [], message: 'Codex reported no usage limits for this plan.' }
@@ -193,7 +198,8 @@ async function readUsage(service: CodexProviderService, signal: AbortSignal, pro
     windows,
     ...(snapshotPlan(limits.snapshot) ? { plan: snapshotPlan(limits.snapshot) } : {}),
     ...(snapshotResets(limits.snapshot) ? { resets: snapshotResets(limits.snapshot) } : {}),
-    ...(limits.live ? {} : { message: "Codex couldn't be reached.", readAt: new Date(limits.at).toISOString() })
+    ...(signedInAs ? { signedInAs } : {}),
+    ...(limits.live ? {} : { message: "Codex couldn't be reached.", staleReason: 'read_failed' as const, readAt: new Date(limits.at).toISOString() })
   }
 }
 

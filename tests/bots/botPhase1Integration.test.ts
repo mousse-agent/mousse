@@ -301,3 +301,25 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
     expect(chat(botId).map((message) => message.text)).toEqual(['What did we say?', 'Risotto and soup.'])
   })
 })
+
+describe('a chat turn that only hands the owner\'s request to work', () => {
+  // L13 (18 Dec): a handoff reply of more than one line, or over 200 characters, was cut to nothing, so the owner saw an
+  // empty bubble, and the work's answer was handed that text back as an unsent draft.
+  it('posts what it wrote in full, and the work\'s answer is not handed it again as a draft', async () => {
+    const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners.', clientRequestId: 'create-handoff' })
+    const botId = bot.id
+    await dispatch(chatActivation(botId).id, () => {}, 'Hello, I plan dinners.')
+    w.clock.now += 60_000
+    await w.engine.service.chatSend({ botId, text: 'Find a risotto recipe.', clientRequestId: 'handoff-1' })
+    const said = 'Two things first:\n1. Arborio rice keeps best.\n2. I\'m finding a 40-minute recipe now.'
+    let work = ''
+    await dispatch(chatActivation(botId).id, async ({ call }) => {
+      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a risotto recipe.'] })).text).asks
+      work = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
+    }, said)
+    expect(chat(botId).filter((row) => row.author === 'bot').at(-1)?.text).toBe(said)
+    await dispatch(work, () => {}, 'Mushroom risotto, 40 minutes.')
+    const answer = await deliverWorkReply(botId, work, 'Mushroom risotto, 40 minutes.')
+    expect(answer.prompt).not.toContain('Arborio rice keeps best')
+  })
+})

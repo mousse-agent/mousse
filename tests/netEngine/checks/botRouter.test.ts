@@ -35,7 +35,7 @@ import type { RemoteBotRegistry } from '../../../src/mms/bridge/routed/RemoteBot
 import type { BotStore } from '../../../src/mms/bots/store/BotStore'
 import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import { computerForbidden } from '../../../src/mms/bridge/routed/computerErrors'
-import { keepUsage } from '../../../src/mms/protocol/usageReads'
+import { keepUsage } from '../../../src/mms/usage/UsageStore'
 import type { ProviderUsage } from '../../../src/shared/providerAuth'
 import type { BotEngineHost } from '../../../src/mms/bots/activation/BotEngine'
 import { botFilesFolder, botManifestDigest } from '../../../src/mms/bots/grants/compile'

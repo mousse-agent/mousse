@@ -6,6 +6,7 @@ import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Select } from '../ui/Select'
 
 const PRESET_DAYS = [7, 30, 90]
+const TRIM_DAYS = [1, 3, 7]
 const CUSTOM = 'custom'
 
 /** The one short line under a rule's title; the details are its tooltip. */
@@ -24,10 +25,10 @@ export function parseCustomDays(text: string): number | undefined {
 export const CUSTOM_DAYS_BOUND = `Enter a whole number of days from 1 to ${STORAGE_POLICY_MAX_DAYS}.`
 
 /**
- * A days choice: off, 7, 30, 90 or a number of the person's own. A custom number is checked here and
- * only a valid one is sent, so the daemon never sees 0 or 4000 from this page.
+ * A days choice: off, the presets (7, 30, 90 unless given) or a number of the person's own. A custom number is checked
+ * here and only a valid one is sent, so the daemon never sees 0 or 4000 from this page.
  */
-export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, label, onChange, initialCustom = false, initialDraft = '' }: {
+export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, label, onChange, presets = PRESET_DAYS, allowCustom = true, initialCustom = false, initialDraft = '' }: {
   id: string
   testId: string
   /** Days, or null when the rule is off. */
@@ -37,6 +38,9 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
   disabled?: boolean
   label: string
   onChange: (days: number | null) => void
+  presets?: readonly number[]
+  /** Offers "Custom…"; without it, only off and the presets (and a saved number that is neither). */
+  allowCustom?: boolean
   initialCustom?: boolean
   initialDraft?: string
 }) {
@@ -44,7 +48,7 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
   const [draft, setDraft] = useState(initialDraft)
   const [invalid, setInvalid] = useState(false)
   const selected = custom ? CUSTOM : value === undefined ? '' : value === null ? offValue : String(value)
-  const extra = typeof value === 'number' && !PRESET_DAYS.includes(value) ? value : undefined
+  const extra = typeof value === 'number' && !presets.includes(value) ? value : undefined
   const dayLabel = (days: number) => `After ${days} ${days === 1 ? 'day' : 'days'}`
   const choose = (next: string) => {
     setInvalid(false)
@@ -71,9 +75,9 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
       onChange={choose}
       options={[
         { value: offValue, label: offLabel },
-        ...PRESET_DAYS.map((days) => ({ value: String(days), label: dayLabel(days) })),
+        ...presets.map((days) => ({ value: String(days), label: dayLabel(days) })),
         ...(extra !== undefined ? [{ value: String(extra), label: dayLabel(extra) }] : []),
-        { value: CUSTOM, label: 'Custom…' }
+        ...(allowCustom ? [{ value: CUSTOM, label: 'Custom…' }] : [])
       ]}
     />
     {custom && <span className="storage-custom-days">
@@ -124,6 +128,43 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
         description="Paused after the system clock moved backwards."
         control={<button type="button" className="settings-btn" disabled={busy} onClick={props.onResumeStorage}>Resume</button>}
       />}
+      <SettingsRow
+        data-testid="storage-trim"
+        title={STORAGE_RULE_COPY.trim.title}
+        anchor="storage-trim"
+        htmlFor="storage-trim-select"
+        description={<RuleLine rule="trim" />}
+        control={<DaysSelect
+          id="storage-trim-select"
+          testId="storage-trim-select"
+          value={policy ? policy.worktrees.trimDays : undefined}
+          offLabel="Off"
+          offValue="off"
+          presets={TRIM_DAYS}
+          label={STORAGE_RULE_COPY.trim.title}
+          disabled={busy}
+          onChange={(days) => setWorktrees({ trimDays: days })}
+        />}
+      />
+      <SettingsRow
+        data-testid="storage-subagents"
+        title={STORAGE_RULE_COPY.subagents.title}
+        anchor="storage-subagents"
+        htmlFor="storage-subagents-select"
+        description={<RuleLine rule="subagents" />}
+        control={<DaysSelect
+          id="storage-subagents-select"
+          testId="storage-subagents-select"
+          value={policy ? policy.worktrees.subagentDays : undefined}
+          offLabel="Off"
+          offValue="off"
+          presets={TRIM_DAYS}
+          allowCustom={false}
+          label={STORAGE_RULE_COPY.subagents.title}
+          disabled={busy}
+          onChange={(days) => setWorktrees({ subagentDays: days })}
+        />}
+      />
       <SettingsRow
         data-testid="storage-inactive"
         title={STORAGE_RULE_COPY.inactive.title}

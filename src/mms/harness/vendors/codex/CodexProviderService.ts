@@ -2880,13 +2880,35 @@ export class CodexProviderService {
   }
 
   /** The last verified ChatGPT account. The gateway hashes its subject for account routing. */
-  account(): { label?: string; subject?: string } | undefined {
+  account(): { label?: string; subject?: string; email?: string; workspaceId?: string } | undefined {
     const result = this.probeResult?.result
     if (result?.kind !== 'signed_in') return undefined
-    const email = result.email?.trim().toLowerCase()
+    let parsedEmail: string | undefined
+    let workspaceId: string | undefined
+    const rawSubject = result.subject
+    if (rawSubject?.startsWith('chatgpt:')) {
+      const candidate = rawSubject.slice('chatgpt:'.length).trim().toLowerCase()
+      if (candidate.includes('@')) parsedEmail = candidate
+    } else if (rawSubject?.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(rawSubject) as unknown
+        if (Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0].startsWith('chatgpt:terminal-workspace:')) {
+          workspaceId = parsed[0].slice('chatgpt:terminal-workspace:'.length).trim() || undefined
+          if (typeof parsed[1] === 'string' && parsed[1].includes('@')) parsedEmail = parsed[1].trim().toLowerCase()
+        }
+      } catch {
+        // Ignore unparseable subject strings.
+      }
+    }
+    const email = result.email?.trim().toLowerCase() ?? parsedEmail
     const plan = result.planType ? result.planType[0]!.toUpperCase() + result.planType.slice(1) : ''
-    const subject = result.subject ?? (email ? 'chatgpt:' + email : undefined)
-    return { label: result.label ?? (plan ? 'ChatGPT ' + plan : 'ChatGPT'), ...(subject ? { subject } : {}) }
+    const subject = rawSubject ?? (email ? 'chatgpt:' + email : undefined)
+    return {
+      label: result.label ?? (plan ? 'ChatGPT ' + plan : 'ChatGPT'),
+      ...(subject ? { subject } : {}),
+      ...(email ? { email } : {}),
+      ...(workspaceId ? { workspaceId } : {})
+    }
   }
 
   /**

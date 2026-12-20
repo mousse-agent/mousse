@@ -124,8 +124,11 @@ export interface BotTurnSteer {
   peek(): string | undefined
   /** Takes what waits: its text, the token it is accepted or handed back by, and whether a voice chat's message is in it. */
   take(): { text: string; token: string; spoken?: true } | undefined
-  /** The model read what `token` names: delivered, once. */
-  accepted(token: string): void
+  /**
+   * The model read what `token` names: delivered, once. `reply`: the reply it had written by then (the thread's row
+   * `messageId`), which the owner sees as it stands.
+   */
+  accepted(token: string, reply?: { messageId: string; text: string }): void
   /** The runtime could not give it to the turn: it waits again. */
   handedBack(token: string): void
   /** The runtime compacted the turn's context: the memory pack and the job's brief go in again at the next safe point. */

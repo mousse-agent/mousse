@@ -462,6 +462,8 @@ export interface HarnessInstances {
   usageSlots(scope: ProviderScope): Array<{ id: string; label: string; signedOut?: true; onRequestOnly?: true; kind?: string }>
   /** One listed instance's usage, as `usage` reads it; undefined for an instance the page does not list. */
   usageFor(scope: ProviderScope, instanceId: string): Promise<ProviderUsage | undefined>
+  /** Fires whenever an instance's account or config generation changes, so cached usage is invalidated. */
+  onUsageInvalidated?(listener: (instanceId: string) => void): () => void
   /** Uses one limit-reset credit of a listed, signed-in instance whose runtime has them. */
   useLimitReset(scope: ProviderScope, instanceId: string, creditId: string | undefined): Promise<UseLimitResetResponse>
   /** Saves or clears the management key of the proxy a listed instance's usage is read through (`DriverRuntime.usageProxyKey`). */
@@ -1025,6 +1027,7 @@ export class Harness implements HarnessGateway {
   private lastDesktopModelRefresh = -Infinity
   private modelSlots = 0
   private readonly modelWaiting: Array<() => void> = []
+  private readonly usageInvalidatedListeners = new Set<(instanceId: string) => void>()
   private modelSchedule?: { interval: ReturnType<typeof setInterval>; startup: ReturnType<typeof setTimeout>; latest: ReturnType<typeof setInterval>; intervalMs: number }
 
   constructor(private readonly options: HarnessGatewayOptions) {
@@ -1036,7 +1039,11 @@ export class Harness implements HarnessGateway {
       this.drivers.set(driver.kind, driver)
     }
     this.scopes = new HarnessScopeStore(options.profileHome)
-    this.counters = new InstanceCounterStore(options.profileHome)
+    this.counters = new InstanceCounterStore(options.profileHome, (instanceId) => {
+      for (const listener of this.usageInvalidatedListeners) {
+        try { listener(instanceId) } catch { /* a listener must not break counter updates */ }
+      }
+    })
     this.facts = new RuntimeFactsStore(options.profileHome)
     this.latest = options.latest ?? new LatestVersionCache(options.profileHome, options.now ? { now: options.now } : {})
     this.worked = new WorkedVersions(options.profileHome)
@@ -1080,6 +1087,10 @@ export class Harness implements HarnessGateway {
       usageFor: async (scope, instanceId) => {
         const listed = this.usageIds(scope, true).find((entry) => entry.instanceId === instanceId)
         return listed ? this.readUsage(listed.instanceId, listed.signedOut) : undefined
+      },
+      onUsageInvalidated: (listener) => {
+        this.usageInvalidatedListeners.add(listener)
+        return () => { this.usageInvalidatedListeners.delete(listener) }
       },
       add: async (input) => (await this.add(input)).snapshot,
       addInstance: (input) => this.add(input),

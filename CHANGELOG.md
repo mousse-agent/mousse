@@ -7,6 +7,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A bot's side panel opens again after you have looked at an automation run on the Automations page.
+- Storage cleanup now frees space by deleting node_modules and build folders from worktrees unused for 3 days (subagents after 1 day); the next build installs them again.
+- A bot that hands your request off to work now always says what it is doing, and a longer reply it writes then is no longer cut to nothing.
+- When you message a bot while it is still answering, the reply it already wrote now shows instead of being dropped.
+- Read aloud and voice chat now softly highlight the sentence being spoken without shifting text or covering find matches.
+- Limits now loads remote limits, merges Codex accounts, shows OpenRouter balance, hides local servers, and is compact.
 - Personal bots can now use local models and API-key providers again, and providers that cannot run bots show up in the bot model picker with the reason why.
 - Read aloud and voice chat now briefly point to code, diagrams, large tables, applets, images, files, formulas, and links instead of skipping them, keep supported voice expression tags, and speak with smoother pauses.
 - Local file links and inline code chips in chat now look quieter so replies are easier to read, and web links show each site's own favicon when available with the monochrome icon as a fallback.
@@ -254,6 +259,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
 - The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
+- Your Mousse ID now shows its picture and username in the sidebar and in Settings.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

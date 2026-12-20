@@ -163,6 +163,35 @@ describe('the read Mousse runs', () => {
     expect(saved.usageStopped?.version).toBe('1.5.13')
   })
 
+  it('retries failed version lookups after backoff and isolates caller aborts on shared usage reads', async () => {
+    let now = 0
+    const dir = newHome()
+    const bin = join(dir, 'agy')
+    writeFileSync(bin, 'agy')
+    let calls = 0
+    const versions = new CliVersionCache(async () => (++calls === 1 ? '' : '1.5.13'), () => now)
+    expect(await versions.version({ command: bin, path: bin, args: [] }, {})).toBeUndefined()
+    expect(await versions.version({ command: bin, path: bin, args: [] }, {})).toBeUndefined()
+    expect(calls).toBe(1)
+    now = 10_000
+    expect(await versions.version({ command: bin, path: bin, args: [] }, {})).toBe('1.5.13')
+    expect(calls).toBe(2)
+
+    let release!: (value: string) => void
+    const run = vi.fn<AgyRunner>(() => new Promise((resolve) => { release = resolve }))
+    const service = new AntigravityProviderService(dir, dir, new UserQuestionService(), new CliVersionCache(async () => '1.5.13'), { findUserAgy: () => bin, runAgy: run })
+    services.push(service)
+    const firstAbort = new AbortController()
+    const secondAbort = new AbortController()
+    const first = service.usage(firstAbort.signal)
+    const second = service.usage(secondAbort.signal)
+    firstAbort.abort(new Error('caller gave up'))
+    await expect(first).rejects.toThrow('caller gave up')
+    release(RECORDED)
+    expect((await second).status).toBe('available')
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
 
 })
 

@@ -169,6 +169,8 @@ export interface ProviderUsage {
   signedOut?: true
   /** Why there are no numbers, when the reader knows: it decides what the page says and offers. */
   problem?: UsageProblem
+  /** Why a shown reading is older than now (a live refresh was skipped or failed). */
+  staleReason?: UsageStaleReason
   /** How the provider is signed in, for a pi-ai provider (an API key or OAuth). */
   authType?: ProviderAuthType
   /**
@@ -187,9 +189,12 @@ export interface UsageAccountIdentity {
 
 /**
  * Why a provider has no usage numbers: no subscription on the account, an expired sign-in, an
- * expired or rejected key, or nothing certain (`unavailable`).
+ * expired or rejected key, a local server (no subscription quota), or nothing certain (`unavailable`).
  */
-export type UsageProblem = 'no_subscription' | 'session_expired' | 'key_expired' | 'key_rejected' | 'unavailable'
+export type UsageProblem = 'no_subscription' | 'session_expired' | 'key_expired' | 'key_rejected' | 'local' | 'unavailable'
+
+/** Why a kept reading could not be refreshed right now. */
+export type UsageStaleReason = 'other_account' | 'cli_missing' | 'read_failed'
 
 /** Limit resets an account has available: how many, and what the provider says of each. */
 export interface UsageResets {

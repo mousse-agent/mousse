@@ -210,7 +210,7 @@ async function run() {
   // A profile that was already in use sees its own rules, a notice, and nothing turned on for it.
   const review: Record<string, unknown> = {}
   await until(() => $(tid('storage-review-notice')), 'review notice')
-  review.legacy = { order: pageOrder(), notice: text(tid('storage-review-notice')), inactive: valueOf('storage-inactive-select'), captures: valueOf('storage-captures-select'), merged: $('#storage-merged-switch')?.getAttribute('aria-checked'), configureCalls: callsOf('storage.configure').length }
+  review.legacy = { order: pageOrder(), notice: text(tid('storage-review-notice')), inactive: valueOf('storage-inactive-select'), captures: valueOf('storage-captures-select'), merged: $('#storage-merged-switch')?.getAttribute('aria-checked'), trim: valueOf('storage-trim-select'), subagents: valueOf('storage-subagents-select'), configureCalls: callsOf('storage.configure').length }
   $<HTMLButtonElement>(tid('storage-review-open'))!.click()
   await until(() => $(tid('storage-review-rules')), 'review dialog')
   review.dialog = text(tid('storage-review-rules'))
@@ -237,7 +237,8 @@ async function run() {
   evidence.initial = {
     inactive: valueOf('storage-inactive-select'), captures: valueOf('storage-captures-select'),
     merged: $('#storage-merged-switch')?.getAttribute('aria-checked'),
-    ruleRows: ['storage-inactive', 'storage-merged', 'storage-captures'].map((id) => ({ id, text: text(tid(id)) })),
+    trim: valueOf('storage-trim-select'), subagents: valueOf('storage-subagents-select'),
+    ruleRows: ['storage-trim', 'storage-subagents', 'storage-inactive', 'storage-merged', 'storage-captures'].map((id) => ({ id, text: text(tid(id)) })),
     worktreesNote: text('#storage-worktrees .settings-group-desc'),
     groups: ['storage-worktrees', 'storage-browser', 'storage-usage', 'storage-cleanup'].map((id) => Boolean(document.getElementById(id))),
     // Threads no longer wait in a trash, and a deleted thread's worktree goes with it: neither has a rule here.
@@ -300,6 +301,12 @@ async function run() {
   await pick('storage-captures-select', '90')
   await until(() => valueOf('storage-captures-select') === '90', 'captures 90')
   policy.captures90 = daemon.policy.browser.captureDays
+  await pick('storage-trim-select', '7')
+  await until(() => valueOf('storage-trim-select') === '7', 'trim 7')
+  policy.trim7 = daemon.policy.worktrees.trimDays
+  await pick('storage-subagents-select', 'off')
+  await until(() => valueOf('storage-subagents-select') === 'off', 'subagents off')
+  policy.subagentsOff = daemon.policy.worktrees.subagentDays
   policy.otherRulesKept = structuredClone(daemon.policy)
   evidence.policy = policy
 
@@ -464,6 +471,8 @@ async function run() {
   await pick('storage-inactive-select', 'off')
   await pick('storage-captures-select', 'off')
   await until(() => valueOf('storage-captures-select') === 'off', 'captures off')
+  await pick('storage-trim-select', 'off')
+  await until(() => valueOf('storage-trim-select') === 'off', 'trim off')
   const planCallsBefore = callsOf('storage.cleanupPlan').length
   evidence.noRule = { disabled: $<HTMLButtonElement>(tid('storage-cleanup-button'))!.disabled, text: text(tid('storage-cleanup-now')), policy: structuredClone(daemon.policy) }
   $<HTMLButtonElement>(tid('storage-cleanup-button'))!.click()
