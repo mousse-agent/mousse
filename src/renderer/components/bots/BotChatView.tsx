@@ -8,6 +8,7 @@ import { ThreadChip } from '../ThreadChip'
 import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
+import { plainOfferName } from '../../../shared/bots/personal/offers'
 import { plainCards } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_TEXT, MAX_REMOTE_BOT_CHAT_BYTES } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
@@ -552,11 +553,23 @@ function senderOf(message: BotChatMessage): string {
   const thread = threadSenderOf(message)
   if (thread) return `thread:${thread.threadId}`
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
-  return from ? `bot:${from.botId ?? from.name}` : message.author
+  return from ? `bot:${from.botId ?? (from.computer ? `${from.computer}:${from.name}` : from.name)}` : message.author
 }
 
 /** Another bot's name on its message: as it is called now, or as it was when it sent the message once it is gone. */
 const senderName = (from: Pick<BotMessageFrom, 'name'>, sender: BotSummary | undefined) => sender?.name ?? from.name
+
+/**
+ * The sender bot in the owner's list (its look, its current name): by id when kept, by remote computer + name for an
+ * offered message, else by name.
+ */
+function findSenderBot(bots: readonly BotSummary[], from: Pick<BotMessageFrom, 'name' | 'computer'>, senderId: string | undefined): BotSummary | undefined {
+  if (senderId) return bots.find((other) => other.id === senderId)
+  if (from.computer) {
+    return bots.find((other) => other.lives && plainOfferName(other.lives.name, 'your other computer') === from.computer && plainOfferName(other.name) === from.name)
+  }
+  return bots.find((other) => other.name === from.name)
+}
 
 /**
  * A message as its bubble shows it: when cards, an answerable question (`answering`) or applets draw under its words,
@@ -610,7 +623,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   // The sender as the owner's bots list has it now (its look, its name), by its id; an older row names it only. In the
   // chat of another computer's bot, a sender of that computer is named by its id there.
   const senderId = useChatBotId(from?.botId, bot.id, remote, false)
-  const sender = useBotsStore((s) => (from ? s.bots.find((other) => (senderId ? other.id === senderId : other.name === from.name)) : undefined))
+  const sender = useBotsStore((s) => (from ? findSenderBot(s.bots, from, senderId) : undefined))
   const [stepsOpen, setStepsOpen] = useState(false)
   const steps = message.chips
   const commands = cards?.filter((card) => watcherInSteps(card, hiddenWatchers))
@@ -657,7 +670,10 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const words = from ? from.message : media.text
   const line = <div className="bot-message-line">
     <div ref={bubble} tabIndex={-1} data-mousse="assistant-message" className={`bot-bubble${pictures ? ' has-media' : ''}${pictures && !words && !lostChips.length && !cards ? ' is-media-only' : ''}`}>
-      {from && <span className="bot-from-name">{senderName(from, sender)}</span>}
+      {from && <span className="bot-from-name">
+        {senderName(from, sender)}
+        {from.offered && <span className="bot-from-meta">{from.computer ? ` on ${from.computer}` : ''} · sent by you</span>}
+      </span>}
       {fromThread && <div className="bot-thread-sender">
         <ThreadChip botId={bot.id} threadId={chatThreadId(fromThread.threadId, bot.id, remote, false)} sender={fromThread} />
       </div>}
@@ -749,8 +765,8 @@ function BotExchangeLine({ exchange, open, onToggle, chatBot, remote }: { exchan
     // A thread has no face: it is named by its title alone.
     if (from.threadId) return { key: `thread:${from.threadId}`, name: from.name, look: undefined }
     const senderId = from.botId ? chatBotId(from.botId, chatBot, remote, false, self) : undefined
-    const sender = bots.find((other) => (senderId ? other.id === senderId : other.name === from.name))
-    return { key: from.botId ?? from.name, name: senderName(from, sender), look: sender?.look ?? DEFAULT_BOT_LOOK }
+    const sender = findSenderBot(bots, from, senderId)
+    return { key: from.botId ?? (from.computer ? `${from.computer}:${from.name}` : from.name), name: senderName(from, sender), look: sender?.look ?? DEFAULT_BOT_LOOK }
   })
   const faces = senders.flatMap((sender) => (sender.look ? [{ key: sender.key, look: sender.look }] : []))
   const count = exchange.end - exchange.start

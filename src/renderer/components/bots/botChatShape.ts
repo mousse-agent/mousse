@@ -86,7 +86,7 @@ const noteRow = (note: BotWindowLine): BotChatRow => (note.cut
   : { kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
 
 /** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it), or an agent thread (`threadId`). */
-export interface BotExchangeSender { name: string; botId?: string; threadId?: string }
+export interface BotExchangeSender { name: string; botId?: string; computer?: string; threadId?: string }
 
 /**
  * A run of messages the owner's other bots or agent threads sent this bot, one after another (`botMessageFrom`,
@@ -101,7 +101,7 @@ function exchangeSender(row: BotChatRow): BotExchangeSender | undefined {
   if (row.kind !== 'message') return undefined
   const { message } = row
   const from: BotMessageFrom | undefined = message.author === 'bot' ? botMessageFrom(message) : undefined
-  if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}) }
+  if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}), ...(from.computer ? { computer: from.computer } : {}) }
   // Only a message an agent thread sent the bot (`thread_send` to it): the report of the bot's own work is its reply to
   // the owner, and a question from work waits on them, so neither folds.
   const thread = threadMessageRow(message) ? message.fromThread : undefined
@@ -141,10 +141,10 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   return runs
 }
 
-/** One thread by its id; one bot by its id when both rows keep it, else by the name each holds. */
+/** One thread by its id; one bot by its id when both rows keep it, else by the name (and computer, for offered rows) each holds. */
 const sameSender = (a: BotExchangeSender, b: BotExchangeSender) => (a.threadId || b.threadId
   ? a.threadId === b.threadId
-  : a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
+  : a.botId && b.botId ? a.botId === b.botId : a.name === b.name && a.computer === b.computer)
 
 /** The quiet line an answer the owner tapped leaves in place of their bubble: "You answered “Flat B”". */
 export function tappedAnswerLine(label: string): string {

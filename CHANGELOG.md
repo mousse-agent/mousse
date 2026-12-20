@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Offered messages passed from a bot on another computer now fold behind the bot message chip and show that bot's face, colour and clean message text instead of a raw quote header.
 - Creating a Mousse Plus Group now retries once after a dropped connection if Plus never received it, and records why setup stalled.
 - You can now join a Group by pasting an invite link or code from the Join button in the Groups sidebar or from the Create a new Group dialog.
 - Bots in a Group now show their own picture in lists, replies and mentions.
