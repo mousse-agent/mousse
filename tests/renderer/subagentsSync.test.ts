@@ -8,7 +8,7 @@
  * is asked again while the thread is watched; at most one read per thread is out; an answer for a thread let go is
  * never shown.
  */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSubagentsSync } from '../../src/renderer/lib/subagentsSync'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../../src/shared/subagents'
 
@@ -25,7 +25,7 @@ const tick = async (): Promise<void> => {
   for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function harness(retryDelaysMs: readonly number[] = [0]) {
+function harness(retryDelaysMs: readonly number[] = [0], debounceMs = 0) {
   const reads: Read[] = []
   const applied: Array<{ threadId: string; titles: string[] }> = []
   let notify: ((event: SubagentsUpdatedEvent) => void) | null = null
@@ -36,7 +36,7 @@ function harness(retryDelaysMs: readonly number[] = [0]) {
       return () => (notify = null)
     },
     apply: (threadId, rows) => applied.push({ threadId, titles: rows.map((entry) => `${entry.title}:${entry.state}`) }),
-    debounceMs: 0,
+    debounceMs,
     retryDelaysMs
   })
   return {
@@ -93,7 +93,8 @@ describe('subagent list sync', () => {
   })
 
   it('reads a change made during a failed read without waiting out the retry', async () => {
-    const h = harness()
+    // A retry a minute away: only the change made during the failed read can bring the next read forward.
+    const h = harness([60_000])
     h.sync.watch('remote:parent')
     await h.answer(0, [row('A', 'starting')])
     await h.update('remote:parent')
@@ -104,6 +105,40 @@ describe('subagent list sync', () => {
     expect(h.reads).toHaveLength(3)
     await h.answer(2, [row('A', 'working')])
     expect(h.applied.at(-1)?.titles).toEqual(['A:working'])
+  })
+
+  describe('while notes keep coming', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    // Notes every 100 ms, closer together than the 150 ms debounce: each must not move the next read back.
+    const steady = async (h: ReturnType<typeof harness>, ms: number) => {
+      for (let at = 0; at < ms; at += 100) {
+        void h.update('remote:parent')
+        await vi.advanceTimersByTimeAsync(100)
+      }
+    }
+
+    it('still reads the list after a change, however often the notes come', async () => {
+      vi.useFakeTimers()
+      const h = harness([60_000], 150)
+      h.sync.watch('remote:parent')
+      h.reads[0].resolve([row('A', 'starting')])
+      await vi.advanceTimersByTimeAsync(0)
+      await steady(h, 1_000)
+      expect(h.reads.length).toBeGreaterThan(1)
+    })
+
+    it('still asks again after a failed read, however often the notes come', async () => {
+      vi.useFakeTimers()
+      const h = harness([1_000], 150)
+      h.sync.watch('remote:parent')
+      h.reads[0].reject(new Error('busy'))
+      await vi.advanceTimersByTimeAsync(0)
+      await steady(h, 1_000)
+      expect(h.reads.length).toBeGreaterThan(1)
+    })
   })
 
   it('never shows an answer for a thread the panel let go of, and reads afresh when it opens it again', async () => {
