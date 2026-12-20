@@ -354,11 +354,11 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-question-replies[data-status="defaulted"] .bot-ask-buttons button { color: var(--text-secondary); font-weight: 400; background: color-mix(in srgb, var(--text-secondary) 7%, transparent); }
 /* A card of a thread's questions: each question's number (as the bubble's words number it), its answers, and the owner's
    words when they pick Other…; one Send under them all. A picked answer is lit as a tap being sent is. */
-.bot-card-replies { gap: 10px; }
+.bot-card-replies { width: min(520px, 100%); gap: 10px; }
 .bot-card-question { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; align-items: start; }
 .bot-card-number { font-size: var(--bot-meta); line-height: 28px; color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
 .bot-card-answers { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.bot-card-answers > .bot-question-options { padding-top: 6px; }
+.bot-card-answers > .bot-question-options { padding: 6px 12px 0; list-style: none; }
 .bot-card-input { box-sizing: border-box; width: 100%; min-height: 30px; max-height: 140px; margin: 0; padding: 6px 12px; border: 0; border-radius: 14px; resize: none; field-sizing: content; font: inherit; font-size: 12.5px; line-height: 18px; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); outline: none; }
 .bot-card-input::placeholder { color: var(--text-secondary); }
 .bot-card-input:focus-visible { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
