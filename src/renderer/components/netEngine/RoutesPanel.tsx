@@ -36,7 +36,9 @@ export function RoutesPanel({
   const [text, setText] = useState('')
   const routes = deviceRoutes(device)
   const choice = host ? undefined : device.routeChoice
-  const selected = routes.find(row => row.key === choice?.preferred)
+  const selected = (choice?.preferred === 'local' && !device.dialledThere
+    ? routes.find(row => row.cls === 'lan' && row.state === 'in use')
+    : undefined) ?? routes.find(row => row.key === choice?.preferred)
   const choose = (key: string) => void action('netEngine.route.choose', { node: device.node, key })
   for (const tunnel of host?.reach?.tunnels ?? []) {
     routes.push({

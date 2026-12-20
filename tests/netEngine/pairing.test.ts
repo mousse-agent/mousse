@@ -207,6 +207,20 @@ describe('client selection', () => {
     expect(current(sessions)).toBe(relay)
   })
 
+  it('can call over the inbound relay after LAN finishes draining and then drops', async () => {
+    const { sessions, links, inUse } = linked([0, 0])
+    const [relay, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { reversed: true, route: { kind: 'relay', class: 'relay' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    await sessions.attach(lan!)
+    await vi.waitFor(() => expect(inUse).toContain(lan!.id))
+    lan!.close('peer_offline')
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_callback' as never, deadlineMs: 5000 })
+    expect(await call).toEqual({ on: relay!.id })
+  })
+
   it('hands off to the helper-selected relay and then back to LAN on policy renewal', async () => {
     const { sessions, links } = linked([0, 0, 0])
     const [lan, relay, renewed] = links.map(link => link.outbound)

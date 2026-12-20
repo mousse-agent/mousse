@@ -1760,6 +1760,17 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(rows.filter((row) => row.includes('In use'))).toHaveLength(1)
   })
 
+  it('keeps the LAN preference in use when its active address has a named row', async () => {
+    const address = 'tcp://192.168.1.20:47100'
+    daemon({ devices: [device({
+      node: 'n1', state: 'connected', online: true, route: 'lan', routeAddress: address,
+      addresses: [address], routeChoice: { preferred: 'local', checks: [{ key: 'local' }, { key: address }] }
+    })] })
+    await mount()
+    expect(document.body.textContent).toContain('Using the route you chose')
+    expect(document.body.textContent).not.toContain('Your route is unavailable')
+  })
+
   it('measures LAN beside an inbound relay and lets the owner choose and clear it after fallback', async () => {
     const peer = device({ node: 'n1', state: 'connected', online: true, route: 'relay',
       dialledThere: true, transport: 'tcp', rttMs: 565,

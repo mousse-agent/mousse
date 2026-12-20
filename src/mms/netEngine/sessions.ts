@@ -127,7 +127,9 @@ export class EngineSessions {
       if (owners.some(other => other.id !== path.id || !this.drainedPaths.has(other))) continue
       for (const owner of owners) {
         const waiting = this.pendingPaths.get(owner.peer)
-        if (waiting?.fallback && this.ready.get(owner.peer) !== waiting.fallback)
+        // Only the remote dialler can retire an inbound transport. Its authenticated
+        // callback stays eligible after our own replacement finishes draining.
+        if (waiting?.fallback && !waiting.fallback.connection.reversed && this.ready.get(owner.peer) !== waiting.fallback)
           this.clients.get(owner.peer)?.delete(waiting.fallback)
         this.pendingPaths.delete(owner.peer)
       }
@@ -213,7 +215,7 @@ export class EngineSessions {
     const next = candidate.connection
     void current.drained(old, limits.pathDrainMs).then(() => {
       if (next.isOpen() && current.connection === next) this.pathReady(next, fallback)
-      else if (this.ready.get(node) !== fallback) this.clients.get(node)?.delete(fallback)
+      else if (!old.reversed && this.ready.get(node) !== fallback) this.clients.get(node)?.delete(fallback)
     })
   }
 
