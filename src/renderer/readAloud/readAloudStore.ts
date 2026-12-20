@@ -254,7 +254,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
           attachments,
           capabilities,
           maxChars: providerTtsMaxChars(selection.providerId, selection.modelId),
-          fastStart: false
+          fastStart: false,
+          packAcrossBlocks: true
         })
         return speakWithProvider(selection.providerId, selection.modelId, chunks, speakOpts)
       }, undefined, options?.speed)
@@ -317,7 +318,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
           attachments: pending.attachments,
           capabilities,
           maxChars: providerTtsMaxChars(selection.providerId, selection.modelId),
-          fastStart: false
+          fastStart: false,
+          packAcrossBlocks: true
         })
         return speakWithProvider(selection.providerId, selection.modelId, chunks, speakOpts)
       })

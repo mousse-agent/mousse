@@ -4,7 +4,7 @@ export const READ_ALOUD_HIGHLIGHT_NAME = 'mousse-read-aloud'
 
 const READ_ALOUD_TARGET_SELECTOR = '[data-read-aloud-key], [data-read-aloud-alias]'
 const SKIP_SELECTOR =
-  'svg, [data-find-ignore], [role="toolbar"], [data-streamdown="code-block-header"], [data-streamdown="code-block-actions"], pre'
+  'svg, [data-find-ignore], [aria-hidden="true"], [role="toolbar"], [data-streamdown="code-block-header"], [data-streamdown="code-block-actions"], pre'
 const BLOCK_TAGS = new Set([
   'P', 'LI', 'PRE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'TABLE', 'THEAD', 'TBODY',
   'TR', 'TD', 'TH', 'UL', 'OL', 'DIV', 'BR', 'HR', 'DETAILS', 'SUMMARY', 'SECTION'
@@ -151,37 +151,48 @@ export function findSentenceRange(
   if (!indexed.text) return null
   const from = Math.max(0, Math.min(searchFrom, indexed.text.length))
 
+  let exactMatch: SentenceRangeMatch | null = null
   const exactAt = indexed.text.indexOf(needle, from)
   if (exactAt >= 0) {
     const end = exactAt + needle.length
     const range = makeRange(indexed.positions, exactAt, end)
-    if (range) return { range, start: exactAt, end }
+    if (range) exactMatch = { range, start: exactAt, end }
   }
 
+  let tokenMatch: SentenceRangeMatch | null = null
   const cueTokens = tokenize(needle)
-  if (cueTokens.length === 0) return null
-  const domTokens = tokenize(indexed.text)
-  const firstCandidate = domTokens.findIndex((token) => token.start >= from)
-  if (firstCandidate < 0) return null
-  const limit = domTokens.length - cueTokens.length
-  for (let i = firstCandidate; i <= limit; i += 1) {
-    let matches = true
-    for (let k = 0; k < cueTokens.length; k += 1) {
-      if (domTokens[i + k]!.word !== cueTokens[k]!.word) {
-        matches = false
-        break
+  if (cueTokens.length > 0) {
+    const domTokens = tokenize(indexed.text)
+    const firstCandidate = domTokens.findIndex((token) => token.start >= from)
+    if (firstCandidate >= 0) {
+      const limit = domTokens.length - cueTokens.length
+      for (let i = firstCandidate; i <= limit; i += 1) {
+        let matches = true
+        for (let k = 0; k < cueTokens.length; k += 1) {
+          if (domTokens[i + k]!.word !== cueTokens[k]!.word) {
+            matches = false
+            break
+          }
+        }
+        if (!matches) continue
+        const start = domTokens[i]!.start
+        let end = domTokens[i + cueTokens.length - 1]!.end
+        while (end < indexed.text.length && indexed.positions[end] && TRAILING_PUNCT_RE.test(indexed.text[end]!)) {
+          end += 1
+        }
+        const range = makeRange(indexed.positions, start, end)
+        if (range) {
+          tokenMatch = { range, start, end }
+          break
+        }
       }
     }
-    if (!matches) continue
-    const start = domTokens[i]!.start
-    let end = domTokens[i + cueTokens.length - 1]!.end
-    while (end < indexed.text.length && indexed.positions[end] && TRAILING_PUNCT_RE.test(indexed.text[end]!)) {
-      end += 1
-    }
-    const range = makeRange(indexed.positions, start, end)
-    if (range) return { range, start, end }
   }
-  return null
+
+  // Pick whichever match appears earlier (prefer exact match only on a tie) so formatted prose
+  // like `Check **this** now. Check this now.` highlights the first sentence instead of jumping ahead.
+  if (exactMatch && tokenMatch) return exactMatch.start <= tokenMatch.start ? exactMatch : tokenMatch
+  return exactMatch ?? tokenMatch
 }
 
 /** Finds all mounted DOM elements registered for `key` (via primary key or voice alias), in document order. */
@@ -213,9 +224,11 @@ export function mountReadAloudHighlight(): () => void {
 
   let trackKey: string | null = null
   let lastCueId: number | null = null
+  let lastMatchedIdx = -1
   let matchStart = 0
   let matchEnd = 0
   let lastElements: Element[] = []
+  let seenCues: Array<{ id: number; text: string }> = []
   let frame = 0
   let observing = false
 
@@ -226,9 +239,30 @@ export function mountReadAloudHighlight(): () => void {
   const resetTracking = (): void => {
     trackKey = null
     lastCueId = null
+    lastMatchedIdx = -1
     matchStart = 0
     matchEnd = 0
     lastElements = []
+    seenCues = []
+  }
+
+  const recordCue = (cue: { id: number; text: string }): number => {
+    const existing = seenCues.findIndex((entry) => entry.id === cue.id)
+    if (existing >= 0) {
+      seenCues[existing]!.text = cue.text
+      return existing
+    }
+    seenCues.push({ id: cue.id, text: cue.text })
+    return seenCues.length - 1
+  }
+
+  const findCueAdvancing = (elements: readonly Element[], fromIdx: number, toIdx: number, startCursor: number): SentenceRangeMatch | null => {
+    let cursor = startCursor
+    for (let k = fromIdx; k < toIdx; k += 1) {
+      const skipped = findSentenceRange(elements, seenCues[k]!.text, cursor)
+      if (skipped) cursor = skipped.end
+    }
+    return findSentenceRange(elements, seenCues[toIdx]!.text, cursor)
   }
 
   const paint = (): void => {
@@ -249,11 +283,21 @@ export function mountReadAloudHighlight(): () => void {
       clearHighlight()
       return
     }
+    if (targetKey !== trackKey) {
+      trackKey = targetKey
+      lastCueId = null
+      lastMatchedIdx = -1
+      matchStart = 0
+      matchEnd = 0
+      lastElements = []
+      seenCues = []
+    }
     if (!activeCue) {
-      // Synthetic reference or inter-chunk silence: clear visually while preserving matchEnd for monotonic advance.
+      // Synthetic reference or inter-chunk silence: clear visually while preserving matchEnd and cue history.
       clearHighlight()
       return
     }
+    const targetIdx = recordCue(activeCue)
     const elements = findReadAloudTargets(targetKey)
     if (elements.length === 0) {
       lastElements = []
@@ -261,17 +305,19 @@ export function mountReadAloudHighlight(): () => void {
       return
     }
     const elementsChanged = !sameElementList(elements, lastElements)
-    if (targetKey !== trackKey) {
-      trackKey = targetKey
-      lastCueId = null
-      matchStart = 0
-      matchEnd = 0
+    let found: SentenceRangeMatch | null
+    if (activeCue.id === lastCueId) {
+      // Same cue repaints from matchStart so DOM mutations never jump forward to a repeated sentence.
+      found = findSentenceRange(elements, activeCue.text, matchStart)
+    } else if (lastMatchedIdx >= 0 && targetIdx > lastMatchedIdx) {
+      found = findCueAdvancing(elements, lastMatchedIdx + 1, targetIdx, matchEnd)
+    } else if (lastMatchedIdx < 0 && targetIdx > 0) {
+      found = findCueAdvancing(elements, 0, targetIdx, 0)
+    } else {
+      found = findSentenceRange(elements, activeCue.text, matchEnd)
     }
-    // Same cue repaints from matchStart so DOM mutations never jump forward to a repeated sentence.
-    const searchFrom = activeCue.id === lastCueId ? matchStart : matchEnd
-    let found = findSentenceRange(elements, activeCue.text, searchFrom)
-    if (!found && elementsChanged && searchFrom > 0) {
-      found = findSentenceRange(elements, activeCue.text, 0)
+    if (!found && elementsChanged) {
+      found = findCueAdvancing(elements, 0, targetIdx, 0)
     }
     lastElements = elements
     if (!found) {
@@ -279,6 +325,7 @@ export function mountReadAloudHighlight(): () => void {
       return
     }
     lastCueId = activeCue.id
+    lastMatchedIdx = targetIdx
     matchStart = found.start
     matchEnd = found.end
     const highlight = new Highlight(found.range)
@@ -292,11 +339,27 @@ export function mountReadAloudHighlight(): () => void {
     frame = requestAnimationFrame(paint)
   }
 
+  const touchesTargetSelector = (nodes: NodeList): boolean => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i]
+      if (!(node instanceof Element)) continue
+      if (node.matches(READ_ALOUD_TARGET_SELECTOR) || node.querySelector(READ_ALOUD_TARGET_SELECTOR)) return true
+    }
+    return false
+  }
+
   const observer = new MutationObserver((records) => {
+    const connected = lastElements.length > 0 && lastElements.every((el) => el.isConnected)
     let relevant = false
     for (const record of records) {
       const target = record.target instanceof Element ? record.target : record.target.parentElement
       if (target && target.closest('[data-find-ignore]')) continue
+      if (connected) {
+        const insideTarget = lastElements.some((el) => el.contains(record.target) || record.target.contains(el))
+        if (!insideTarget && !touchesTargetSelector(record.addedNodes) && !touchesTargetSelector(record.removedNodes)) {
+          continue
+        }
+      }
       relevant = true
       break
     }

@@ -45,6 +45,9 @@ interface Reply {
   stretches: number
   /** Last non-empty prose row text spoken this turn, for deduplicating end-of-turn attachments. */
   lastProse: string
+  /** Row ID and highlight key currently attached to `speaker` (independent of `rows`, which may store empty strings). */
+  activeRowId?: string
+  activeHighlightKey?: string
 }
 
 /** Words that stop the reply on their own; said alone, they are not sent as a message. */
@@ -610,14 +613,17 @@ export class VoiceSession {
     if (!delta) return
     if (update.text.trim()) reply.lastProse = update.text
     const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.turnId}` : `message:${update.rowId}`
+    const rowChanged = reply.activeRowId !== undefined && reply.activeRowId !== update.rowId
     if (!reply.speaker) {
       const speaker = this.openReplySpeaker(update.turnId, reply, update.threadId ?? null, update.botId, highlightKey)
       if (!speaker) return
-    } else if (previous === undefined) {
-      // A new message ends the preceding Markdown block, even without an intervening tool.
+    } else if (rowChanged || reply.activeHighlightKey !== highlightKey) {
+      // A new message ends the preceding Markdown block, even when it first arrived empty.
       reply.speaker.append('', 'tool')
       reply.speaker.setHighlightKey?.(highlightKey)
     }
+    reply.activeRowId = update.rowId
+    reply.activeHighlightKey = highlightKey
     reply.speaker!.append(delta)
   }
 

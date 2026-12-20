@@ -924,11 +924,10 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
     {(offline || live.waiting) && !writing ? <span className="bot-status-line">{offline ? OFFLINE_TEXT : doing}</span> : <TypingDots status={writing ? held.current : doing} still={writing && !leaving} />}
   </span>
   return <div className={`bot-turn-body ${writing ? 'bot-live-reply' : 'bot-typing'}`}
-    data-read-aloud-alias={activationId ? `bot-voice:${botId}:${activationId}` : undefined}
     {...(writing ? { 'aria-busy': true } : { role: 'status', 'aria-label': offline ? OFFLINE_TEXT : doing ? `${botName}: ${doing}` : `${botName} is typing` })}>
     {/* A paragraph's line box, as the reply's own first line has: the typing row is as tall as one line of it. */}
     <div className="an-markdown bot-markdown bot-turn-place">{typing}</div>
-    {writing && <BotMarkdown text={shown} className={`bot-markdown bot-turn-reply${leaving ? ' is-arriving' : ''}`} streaming />}
+    {writing && <div className={`bot-turn-reply${leaving ? ' is-arriving' : ''}`} data-read-aloud-alias={activationId ? `bot-voice:${botId}:${activationId}` : undefined}><BotMarkdown text={shown} className="bot-markdown" streaming /></div>}
   </div>
 }
 

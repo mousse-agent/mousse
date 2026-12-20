@@ -376,7 +376,8 @@ function playAssembledClip(
   options: SpeakOptions,
   output: { context: AudioContext; node: AudioNode },
   onStart: () => void,
-  spans?: readonly SpeechHighlightSpan[]
+  spans?: readonly SpeechHighlightSpan[],
+  clearOnEnd = true
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (options.signal.aborted) return resolve()
@@ -386,7 +387,7 @@ function playAssembledClip(
     audio.defaultPlaybackRate = clip.rate
     audio.playbackRate = clip.rate
     output.context.createMediaElementSource(audio).connect(output.node)
-    const stopCueTracking = trackAudioElementCues(audio, spans, options.onActiveCue)
+    const stopCueTracking = trackAudioElementCues(audio, spans, options.onActiveCue, clearOnEnd)
     let unsubscribe = (): void => undefined
     const finish = (error?: Error): void => {
       stopCueTracking()
@@ -636,19 +637,29 @@ async function playRemoteSegments(
       // ends below and `fetching` cancels that request.
       upcoming = part.fetch.outcome.then(fetchNext)
       await silence
+      const partSpans = part.spans && part.spans.length > 0 ? part.spans : undefined
       let clipIndex = 0
-      for (;;) {
-        const clip = await part.fetch.next()
-        if (!clip || options.signal.aborted) break
-        await options.pause.whenPlaying(options.signal)
-        if (options.signal.aborted) break
-        try {
-          await playAssembledClip(clip, options, speakers(), onStart, clipIndex === 0 ? part.spans : undefined)
-        } catch (error) {
-          playError ??= error
-          console.warn('[read aloud] a clip could not be played; skipping it', error)
+      try {
+        for (;;) {
+          const clip = await part.fetch.next()
+          if (!clip || options.signal.aborted) break
+          await options.pause.whenPlaying(options.signal)
+          if (options.signal.aborted) break
+          // Keep the piece's highlight alive across multiple clips: re-attach single spans on every clip,
+          // and for multi-span pieces hold the active cue across clips until the piece finishes or aborts.
+          const clipSpans = partSpans
+            ? (partSpans.length === 1 ? partSpans : (clipIndex === 0 ? partSpans : undefined))
+            : undefined
+          try {
+            await playAssembledClip(clip, options, speakers(), onStart, clipSpans, false)
+          } catch (error) {
+            playError ??= error
+            console.warn('[read aloud] a clip could not be played; skipping it', error)
+          }
+          clipIndex += 1
         }
-        clipIndex += 1
+      } finally {
+        if (partSpans) options.onActiveCue?.(null)
       }
       // A stop ends playback now: the cancel goes to the other computer, whose answer may come late or never.
       if (options.signal.aborted) return

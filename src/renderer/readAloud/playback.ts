@@ -126,7 +126,8 @@ function spanToCue(span: SpeechHighlightSpan): SpeechHighlightCue | null {
 export function trackAudioElementCues(
   audio: HTMLAudioElement,
   spans: readonly SpeechHighlightSpan[] | undefined,
-  onActiveCue?: (cue: SpeechHighlightCue | null) => void
+  onActiveCue?: (cue: SpeechHighlightCue | null) => void,
+  clearOnEnd = true
 ): () => void {
   if (!onActiveCue || !spans || spans.length === 0) return () => undefined
   const totalWeight = spans.reduce((sum, span) => sum + Math.max(0, span.weight), 0)
@@ -196,7 +197,7 @@ export function trackAudioElementCues(
   }
   const onEnded = (): void => {
     stopRaf()
-    emit(null)
+    if (clearOnEnd) emit(null)
   }
 
   audio.addEventListener('play', onPlay)
@@ -213,7 +214,7 @@ export function trackAudioElementCues(
     audio.removeEventListener('timeupdate', onTimeUpdate)
     audio.removeEventListener('pause', onPause)
     audio.removeEventListener('ended', onEnded)
-    emit(null)
+    if (clearOnEnd) emit(null)
   }
 }
 

@@ -59,6 +59,63 @@ describe('readAloudHighlight', () => {
     unicode.textContent = 'İstanbul is lively. Next line.'
     const unicodeMatch = findSentenceRange([unicode], 'İstanbul is lively.')
     expect(unicodeMatch?.range.toString()).toBe('İstanbul is lively.')
+
+    // R6: prefer the earlier word-token match over a later exact substring match.
+    const formattedFirst = document.createElement('div')
+    formattedFirst.textContent = 'Check **this** now. Check this now.'
+    const formattedMatch = findSentenceRange([formattedFirst], 'Check this now.')
+    expect(formattedMatch?.start).toBe(0)
+    expect(formattedMatch?.range.toString()).toBe('Check **this** now.')
+
+    // R4: aria-hidden typing/status text before prose is ignored.
+    const withHidden = document.createElement('div')
+    withHidden.innerHTML = '<span aria-hidden="true">Checking</span><p>Checking results.</p>'
+    const hiddenMatch = findSentenceRange([withHidden], 'Checking results.')
+    expect(hiddenMatch?.range.toString()).toBe('Checking results.')
+  })
+
+  it('advances across cues that fired while unmounted and skips unrelated sibling mutations', async () => {
+    const el = document.createElement('div')
+    el.setAttribute('data-read-aloud-key', 'triple-yes')
+    el.textContent = 'Yes. Yes. Yes.'
+    const sibling = document.createElement('div')
+    sibling.textContent = '0s'
+    document.body.append(el, sibling)
+
+    const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame')
+    const unmount = mountReadAloudHighlight()
+    try {
+      useReadAloudStore.setState({
+        activeKey: 'triple-yes',
+        highlightKey: 'triple-yes',
+        status: 'playing',
+        activeCue: { id: 1, text: 'Yes.' }
+      })
+      expect(highlights.get(READ_ALOUD_HIGHLIGHT_NAME)!.ranges[0]!.startOffset).toBe(0)
+
+      // Unrelated sibling mutation while target is connected schedules zero repaints.
+      rafSpy.mockClear()
+      sibling.textContent = '1s'
+      await Promise.resolve()
+      expect(rafSpy).not.toHaveBeenCalled()
+
+      // Unmount during cues 2 and 3, then remount on cue 3 -> lands on the 3rd "Yes." (offset 10).
+      el.remove()
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      useReadAloudStore.setState({ activeCue: { id: 2, text: 'Yes.' } })
+      useReadAloudStore.setState({ activeCue: { id: 3, text: 'Yes.' } })
+      expect(highlights.has(READ_ALOUD_HIGHLIGHT_NAME)).toBe(false)
+
+      const remounted = document.createElement('div')
+      remounted.setAttribute('data-read-aloud-key', 'triple-yes')
+      remounted.textContent = 'Yes. Yes. Yes.'
+      document.body.appendChild(remounted)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      expect(highlights.get(READ_ALOUD_HIGHLIGHT_NAME)!.ranges[0]!.startOffset).toBe(10)
+    } finally {
+      rafSpy.mockRestore()
+      unmount()
+    }
   })
 
   it('advances monotonically on repeated sentences, stays idempotent on same cue ID, clears on null/idle, and rediscovers remounted nodes', async () => {

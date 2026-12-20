@@ -590,6 +590,26 @@ describe('sentence highlight spans and playback clock', () => {
     expect(synthSpan.weight).toBe("There's a file attached in chat for your reference.".length)
   })
 
+  it('packs consecutive Markdown blocks into one provider chunk with ordered spans and strips tag placeholders from displayText', () => {
+    const list = Array.from({ length: 30 }, (_, idx) => `- Item number ${idx + 1} is ready.`).join('\n')
+    const packed = markdownToSpeechChunks(list, { maxChars: 4096, fastStart: false, packAcrossBlocks: true })
+    expect(packed).toHaveLength(1)
+    expect(packed[0]!.spans).toHaveLength(30)
+    expect(packed[0]!.spans!.map((span) => span.id)).toEqual(Array.from({ length: 30 }, (_, idx) => idx + 1))
+
+    const groq = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
+    const groqSentences = markdownToSpeechSentences('[cheerful] Welcome aboard.', { capabilities: groq })
+    expect(groqSentences).toHaveLength(1)
+    expect(groqSentences[0]!.displayText).toBe('[cheerful] Welcome aboard.')
+    expect(groqSentences[0]!.displayText).not.toContain('ZZQTAG')
+
+    const supertonic = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
+    const supertonicSentences = markdownToSpeechSentences('We are <laugh> ready.', { capabilities: supertonic })
+    expect(supertonicSentences).toHaveLength(1)
+    expect(supertonicSentences[0]!.displayText).toBe('We are ready.')
+    expect(supertonicSentences[0]!.displayText).not.toContain('ZZQTAG')
+  })
+
   it('advances AudioQueuePlayer cues across weighted prose and synthetic spans, suspends rAF on pause, and clears on dispose', () => {
     const rafCallbacks = new Map<number, FrameRequestCallback>()
     let rafSeq = 0
@@ -651,6 +671,24 @@ describe('sentence highlight spans and playback clock', () => {
       expect(rafCallbacks.size).toBe(1)
       flushFrame(0.35) // inside synthetic [0.26, 1.01)
       expect(cues.at(-1)).toBeNull()
+
+      // Disposing while a non-null prose cue is active clears it and cancels rAF.
+      fakeContext.currentTime = 0
+      const proseCues: Array<SpeechHighlightCue | null> = []
+      const prosePlayer = new AudioQueuePlayer({
+        signal: new AbortController().signal,
+        onPlaying: () => undefined,
+        voice: undefined,
+        speed: () => 1,
+        pause: new PauseGate(),
+        onLevels: () => undefined,
+        onActiveCue: (cue) => proseCues.push(cue)
+      })
+      prosePlayer.enqueue(clip, 24_000, 0, undefined, [{ id: 5, text: 'Still speaking.', weight: 1 }])
+      flushFrame(0.1)
+      expect(proseCues.at(-1)).toEqual({ id: 5, text: 'Still speaking.' })
+      prosePlayer.dispose()
+      expect(proseCues.at(-1)).toBeNull()
 
       player.dispose()
       expect(rafCallbacks.size).toBe(0)

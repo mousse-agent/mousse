@@ -73,6 +73,8 @@ export interface SpeechPipelineOptions {
   maxChars?: number
   /** Split the very first chunk shorter so audio starts fast. Defaults to true. */
   fastStart?: boolean
+  /** Pack consecutive Markdown blocks into one chunk up to `maxChars` (used for cloud TTS providers). */
+  packAcrossBlocks?: boolean
   /** Spell out numbers/dates/units/short forms for English text. Auto-detected when omitted. */
   english?: boolean
   /** Where the content is shown, for natural spoken references. Defaults to 'chat'. */
@@ -518,6 +520,7 @@ export function hasSpokenContent(text: string): boolean {
 interface TagProtector {
   text: string
   restore: (input: string) => string
+  restoreDisplay: (input: string) => string
 }
 
 const escapeRe = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -531,13 +534,14 @@ function protectEngineTags(markdown: string, capabilities: SpeechCapabilities | 
   const angleTags = capabilities?.preserveAngleTags?.filter(Boolean) ?? []
   const bracketDirs = capabilities?.preserveBracketDirections?.filter(Boolean) ?? []
   if (angleTags.length === 0 && bracketDirs.length === 0) {
-    return { text: markdown, restore: (input) => input }
+    return { text: markdown, restore: (input) => input, restoreDisplay: (input) => input }
   }
   let prefix = 'ZZQTAG'
   while (markdown.includes(prefix)) prefix += 'X'
-  const values: string[] = []
+  const values: Array<{ spoken: string; display: string }> = []
   const stash = (tag: string): string => {
-    const id = values.push(tag.toLowerCase()) - 1
+    // Bracket directions render literally in the DOM; angle tags are hidden as raw HTML.
+    const id = values.push({ spoken: tag.toLowerCase(), display: tag.startsWith('<') ? '' : tag }) - 1
     return `${prefix}${id}ZZQ`
   }
   const angleRe = angleTags.length > 0 ? new RegExp(`<(${angleTags.map(escapeRe).join('|')})>`, 'gi') : null
@@ -569,7 +573,11 @@ function protectEngineTags(markdown: string, capabilities: SpeechCapabilities | 
   const restoreRe = values.length > 0 ? new RegExp(`${prefix}(\\d+)ZZQ`, 'g') : null
   return {
     text: lines.join('\n'),
-    restore: (input) => (restoreRe ? input.replace(restoreRe, (_m, idx) => values[Number(idx)] ?? '') : input)
+    restore: (input) => (restoreRe ? input.replace(restoreRe, (_m, idx) => values[Number(idx)]?.spoken ?? '') : input),
+    restoreDisplay: (input) =>
+      restoreRe
+        ? input.replace(restoreRe, (_m, idx) => values[Number(idx)]?.display ?? '').replace(/\s+/g, ' ').trim()
+        : input
   }
 }
 
@@ -864,7 +872,7 @@ export function unmentionedAttachmentReferences(
   if (normalized.trim()) {
     const items: RawBlockItem[] = []
     const tree = mdParser.parse(normalized)
-    collectBlocks(tree.children as RootContent[], normalized, looksEnglish(normalized), undefined, (input) => input, seenAppletTitles, items)
+    collectBlocks(tree.children as RootContent[], normalized, looksEnglish(normalized), undefined, (input) => input, (input) => input, seenAppletTitles, items)
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const item = items[i]!
       if (item.kind === 'prose') {
@@ -941,6 +949,7 @@ function collectBlocks(
   english: boolean,
   capabilities: SpeechCapabilities | undefined,
   restore: (input: string) => string,
+  restoreDisplay: (input: string) => string,
   seenAppletTitles: Set<string>,
   out: RawBlockItem[]
 ): void {
@@ -965,7 +974,7 @@ function collectBlocks(
     if (node.type === 'heading') {
       const text = finalizeSpokenText(inlineText(node.children as unknown as RootContent[]), english, capabilities, restore)
       if (text) {
-        const displayText = plainDisplayText(node.children as unknown as RootContent[])
+        const displayText = restoreDisplay(plainDisplayText(node.children as unknown as RootContent[]))
         out.push({ kind: 'prose', text, ...(displayText ? { displayText } : {}), pauseAfter: PAUSE_PARAGRAPH })
       }
       continue
@@ -990,19 +999,19 @@ function collectBlocks(
       }
       const text = finalizeSpokenText(inlineText(node.children as unknown as RootContent[]), english, capabilities, restore)
       if (text) {
-        const displayText = plainDisplayText(node.children as unknown as RootContent[])
+        const displayText = restoreDisplay(plainDisplayText(node.children as unknown as RootContent[]))
         out.push({ kind: 'prose', text, ...(displayText ? { displayText } : {}), pauseAfter: PAUSE_PARAGRAPH })
       }
       continue
     }
     if (node.type === 'blockquote') {
-      collectBlocks(node.children, source, english, capabilities, restore, seenAppletTitles, out)
+      collectBlocks(node.children, source, english, capabilities, restore, restoreDisplay, seenAppletTitles, out)
       continue
     }
     if (node.type === 'list') {
       for (const item of node.children) {
         const before = out.length
-        collectBlocks(item.children, source, english, capabilities, restore, seenAppletTitles, out)
+        collectBlocks(item.children, source, english, capabilities, restore, restoreDisplay, seenAppletTitles, out)
         const last = out.at(-1)
         if (out.length > before && last?.kind === 'prose') last.pauseAfter = PAUSE_LIST_ITEM
       }
@@ -1032,10 +1041,12 @@ function collectBlocks(
         const text = finalizeSpokenText(parts.join(', '), english, capabilities, restore)
         if (text) {
           // Join raw cell values with spaces so DOM word-token matching crosses <td> boundaries.
-          const displayText = row.children
-            .map((cell) => plainDisplayText(cell.children as unknown as RootContent[]))
-            .filter(Boolean)
-            .join(' ')
+          const displayText = restoreDisplay(
+            row.children
+              .map((cell) => plainDisplayText(cell.children as unknown as RootContent[]))
+              .filter(Boolean)
+              .join(' ')
+          )
           out.push({ kind: 'prose', text, ...(displayText ? { displayText } : {}), pauseAfter: PAUSE_LIST_ITEM })
         }
       }
@@ -1173,7 +1184,7 @@ function sentenceSpan(sentence: SpeechSentence & { id: number }, weight: number)
   }
 }
 
-function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CHARS, fastStart = true }: SpeechPipelineOptions): SpeechChunk[] {
+function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CHARS, fastStart = true, packAcrossBlocks = false }: SpeechPipelineOptions): SpeechChunk[] {
   let nextSentenceId = 1
   const sentences = blockSentences(blocks).map((sentence) => ({ ...sentence, id: nextSentenceId++ }))
 
@@ -1199,7 +1210,7 @@ function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CH
       spans.push(sentenceSpan(sentences[i], sentences[i].text.length))
       const brokeBlock = sentences[i].endsBlock
       i++
-      if (brokeBlock && (!isFirst || body.length >= 24)) break
+      if (brokeBlock && !packAcrossBlocks && (!isFirst || body.length >= 24)) break
       if (isFirst && body.length >= 24) break
     }
 
@@ -1301,7 +1312,7 @@ function spokenBlocks(markdown: string, options: SpeechPipelineOptions): SpokenB
     const english = options.english ?? looksEnglish(normalized)
     const protectedDoc = protectEngineTags(normalized, options.capabilities)
     const tree = mdParser.parse(protectedDoc.text)
-    collectBlocks(tree.children as RootContent[], protectedDoc.text, english, options.capabilities, protectedDoc.restore, seenAppletTitles, items)
+    collectBlocks(tree.children as RootContent[], protectedDoc.text, english, options.capabilities, protectedDoc.restore, protectedDoc.restoreDisplay, seenAppletTitles, items)
   }
   appendAttachmentRefs(options.attachments, seenAppletTitles, items)
   return resolveRawItems(items, options.surface ?? 'chat', options.previousSpokenText)
