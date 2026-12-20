@@ -48,9 +48,9 @@ function conversation(
     // against (bounded to 240 per channel).
     liveMentions: new Map<string, Map<string, { messageId: string; mentions: readonly string[] }>>(),
     revision: 0,
-    // Live updates of the open Group: `paused` after its watch ended for a reason other than lost access.
+    // Live updates of the open Group: `reconnecting` after its watch failed or ended unexpectedly.
     // `full`: the client already watches as many Groups as it can.
-    live: 'off' as 'off' | 'on' | 'paused' | 'full'
+    live: 'off' as 'off' | 'on' | 'reconnecting' | 'full'
   }))
   function update(id: string, attempt?: Attempt) {
     const pending = new Map(store.getState().pending)
@@ -307,17 +307,91 @@ export function profileGroups(profile: string) {
   let botLook = false
   let messageMeta = false
   const chat = conversation(call, () => messageMeta)
+  const WATCH_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000]
+  const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
   let watchable = false
-  // The Group this window asked to watch; it stays set after its watch ended, until the window opens another Group.
+  // The Group this window asked to watch; it stays set while reconnecting, until the window opens another Group.
   let watching: string | null = null
   // The channels its watch covers, once the watch answered. Another channel of the Group is read only when opened.
   let covered: ReadonlySet<string> | null = null
+  let watchInFlight = false
+  let watchOpenedAt = 0
+  let watchRetryAttempt = 0
+  let watchRetryTimer: ReturnType<typeof setTimeout> | undefined
+  let pendingReconnect = false
   const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
   const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch', input: unknown) =>
     window.mousse.platformRequest.request<unknown>(method, input)
+  function clearWatchRetry() {
+    if (watchRetryTimer !== undefined) {
+      clearTimeout(watchRetryTimer)
+      watchRetryTimer = undefined
+    }
+    pendingReconnect = false
+  }
+  function scheduleWatchRetry(target: string) {
+    if (watchRetryTimer !== undefined) {
+      clearTimeout(watchRetryTimer)
+      watchRetryTimer = undefined
+    }
+    if (!watchable || !current() || !ready || state().chat !== chat || watching !== target) return
+    if (pageHidden()) {
+      pendingReconnect = true
+      return
+    }
+    pendingReconnect = false
+    const delay = WATCH_RETRY_DELAYS_MS[Math.min(watchRetryAttempt, WATCH_RETRY_DELAYS_MS.length - 1)]!
+    watchRetryAttempt = Math.min(watchRetryAttempt + 1, WATCH_RETRY_DELAYS_MS.length - 1)
+    watchRetryTimer = setTimeout(() => {
+      watchRetryTimer = undefined
+      if (!watchable || !current() || !ready || state().chat !== chat || watching !== target) return
+      if (pageHidden()) {
+        pendingReconnect = true
+        return
+      }
+      if (state().view?.group.groupId === target) chat.invalidate()
+      openWatch(target)
+    }, delay)
+  }
+  function openWatch(target: string) {
+    if (watchInFlight || !watchable || !current() || !ready || state().chat !== chat || watching !== target) return
+    const view = state().view
+    if (view?.group.groupId !== target) return
+    watchInFlight = true
+    const open = view.channel.channelId
+    const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)].slice(0, 8)
+    const token = generation
+    request('groups.watch', { groupId: target, channelIds }).then(
+      (reply) => {
+        if (token !== generation || watching !== target) return
+        watchInFlight = false
+        watchOpenedAt = Date.now()
+        watchRetryAttempt = 0
+        clearWatchRetry()
+        const channels = (reply as { channels?: { channelId: string }[] } | null)?.channels
+        covered = new Set(Array.isArray(channels) ? channels.map((c) => c.channelId) : [])
+        const shown = state().view
+        chat.store.setState({ live: liveFor(shown?.group.groupId === target ? shown.channel.channelId : undefined) })
+        // Messages that arrived between the first read and the watch's start are read now, after the shown head.
+        if (shown?.group.groupId === target && covered.has(shown.channel.channelId)) chat.invalidate()
+      },
+      (error: unknown) => {
+        if (token !== generation || watching !== target) return
+        watchInFlight = false
+        covered = null
+        const full = (error as { code?: string } | null)?.code === 'limit'
+        chat.store.setState({ live: full ? 'full' : 'reconnecting' })
+        scheduleWatchRetry(target)
+      }
+    )
+  }
   function unwatch() {
     const groupId = watching
+    clearWatchRetry()
+    watchInFlight = false
+    watchOpenedAt = 0
+    watchRetryAttempt = 0
     watching = null
     covered = null
     chat.store.setState({ live: 'off' })
@@ -333,6 +407,8 @@ export function profileGroups(profile: string) {
       if (covered && (live === 'on' || live === 'off')) {
         const next = liveFor(state().view?.channel.channelId)
         if (next !== live) chat.store.setState({ live: next })
+      } else if (target && !covered && !watchInFlight && watchRetryTimer === undefined && !pendingReconnect && (live === 'reconnecting' || live === 'full')) {
+        openWatch(target)
       }
       return
     }
@@ -340,24 +416,15 @@ export function profileGroups(profile: string) {
     const view = state().view
     if (!target || view?.group.groupId !== target) return
     watching = target
-    const open = view.channel.channelId
-    const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)].slice(0, 8)
-    const token = generation
-    request('groups.watch', { groupId: target, channelIds }).then(
-      (reply) => {
-        if (token !== generation || watching !== target) return
-        const channels = (reply as { channels?: { channelId: string }[] } | null)?.channels
-        covered = new Set(Array.isArray(channels) ? channels.map((c) => c.channelId) : [])
-        const shown = state().view
-        chat.store.setState({ live: liveFor(shown?.group.groupId === target ? shown.channel.channelId : undefined) })
-        // Messages that arrived between the first read and the watch's start are read now, after the shown head.
-        if (shown?.group.groupId === target && covered.has(shown.channel.channelId)) chat.invalidate()
-      },
-      (error: unknown) => {
-        if (token === generation && watching === target)
-          chat.store.setState({ live: (error as { code?: string } | null)?.code === 'limit' ? 'full' : 'off' })
-      }
-    )
+    openWatch(target)
+  }
+  function onVisibilityChange() {
+    if (pageHidden() || !pendingReconnect || !watching) return
+    if (!watchable || !current() || !ready || state().chat !== chat) return
+    pendingReconnect = false
+    const target = watching
+    if (state().view?.group.groupId === target) chat.invalidate()
+    openWatch(target)
   }
   function changed(event: GroupWatchEvent) {
     if (!current() || !watchable || state().chat !== chat || event.groupId !== watching) return
@@ -373,8 +440,13 @@ export function profileGroups(profile: string) {
       if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
       state().bumpTransferSignal()
     } else if (event.reason === 'revision') void state().refresh()
-    else if (event.error === 'unwatched') chat.store.setState({ live: 'off' })
-    else if (event.error === 'access_denied') {
+    else if (event.error === 'unwatched') {
+      clearWatchRetry()
+      covered = null
+      chat.store.setState({ live: 'off' })
+    } else if (event.error === 'access_denied') {
+      clearWatchRetry()
+      covered = null
       chat.store.setState({ live: 'off' })
       // A leave or delete of this Group is unconfirmed: losing access is expected, and its own receipt read,
       // not this event, settles it. Keep the view and the Check again state.
@@ -384,7 +456,12 @@ export function profileGroups(profile: string) {
       if (group) chat.forgetDrafts(group)
       if (state().target?.groupId === event.groupId) state().leave()
       void state().refresh()
-    } else chat.store.setState({ live: 'paused' })
+    } else {
+      covered = null
+      if (watchOpenedAt && Date.now() - watchOpenedAt > 10_000) watchRetryAttempt = 0
+      chat.store.setState({ live: event.error === 'limit' ? 'full' : 'reconnecting' })
+      scheduleWatchRetry(event.groupId)
+    }
   }
   const port: ChatPort = {
     chat,
@@ -537,7 +614,11 @@ export function profileGroups(profile: string) {
     if (up && notify) void rehost()
   }
   const { app, chats, netEngine } = window.mousse
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
   const off = [
+    () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+    },
     netEngine?.onChanged?.((change) => {
       if (!change.profileId || change.profileId === profile) void rehost()
     }),
