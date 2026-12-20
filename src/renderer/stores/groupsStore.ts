@@ -506,6 +506,8 @@ interface GroupsState {
   chat: ProfileChat | null
   // The edits a chat Group client advertised; `null` for a full adapter (Rule 7).
   edits: ReadonlySet<string> | null
+  /** The chat Group client offers sending bot mentions (Rule 7). */
+  sendMentions: boolean
   /** The chat Group client offers a member's own bots (Rule 7). */
   botOps: boolean
   /** The chat Group client supports sharing bot looks (Rule 7). */
@@ -553,6 +555,7 @@ const initial = {
   pendingCreation: null,
   chat: null,
   edits: null,
+  sendMentions: false,
   botOps: false,
   botLook: false,
   connected: false,
@@ -1232,6 +1235,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         botWrites: get().botWrites,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
+        sendMentions: !!(port && 'chat' in port && port.sendMentions),
         botOps: !!(port && 'chat' in port && port.botOps),
         botLook: !!(port && 'chat' in port && port.botLook),
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),

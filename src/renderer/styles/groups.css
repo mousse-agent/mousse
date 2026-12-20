@@ -443,3 +443,75 @@
   color: var(--text-secondary);
 }
 .group-workspace .chat-network-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+.group-composer { position: relative; }
+.group-mention-picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4, 4px);
+  border-radius: var(--radius-md, 10px);
+  background: var(--ui-surface, var(--bg-elevated));
+  box-shadow: var(--ui-specular), 0 8px 24px rgba(0, 0, 0, 0.22);
+  max-height: 220px;
+  overflow-y: auto;
+}
+.group-mention-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8, 8px);
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--settings-fs-control, 12.5px);
+  text-align: left;
+  cursor: pointer;
+}
+.group-mention-option:hover,
+.group-mention-option.is-selected {
+  background: var(--ui-hover, rgba(255, 255, 255, 0.08));
+}
+.group-mention-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.group-mention-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-mention-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary, rgba(128, 128, 128, 0.5));
+  flex: none;
+}
+.group-mention-dot.is-online {
+  background: var(--success, #3ba55c);
+}
+.group-mention-hint,
+.group-mention-notice {
+  margin: 0;
+  padding: 4px 8px;
+  font-size: var(--settings-fs-small, 12px);
+  color: var(--text-secondary);
+}
+.group-mention-hint {
+  border-top: 1px solid var(--ui-line);
+  margin-top: 2px;
+  padding-top: 6px;
+}
