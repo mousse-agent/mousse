@@ -24,6 +24,9 @@ function safeId(id: string): string {
     throw new AppletValidationError('Invalid applet identifier.')
   return id
 }
+function isEnoent(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT')
+}
 /** Thread-directory resolution stays with ThreadDataStore; profile ownership stays with this service. */
 export class AppletStore {
   constructor(
@@ -242,6 +245,134 @@ export class AppletStore {
       bundle = this.load(threadId, appletId, bundle.previousRevisionId)
     }
     return null
+  }
+
+  /**
+   * Copy visible applet revisions (and their ancestor chains and saved states) from a source thread
+   * into a target thread's own `applets/` directory so forks and side chats own their applets.
+   */
+  forkApplets(
+    sourceThreadId: string,
+    targetThreadId: string,
+    references: ReadonlyArray<{ reference: AppletReference; messageId?: string }>,
+    targetThreadDir?: string
+  ): void {
+    if (references.length === 0) return
+    const sourceDir = this.directory(sourceThreadId)
+    if (!existsSync(sourceDir)) return
+    const keyOf = (appletId: string, revisionId: string): string => `${appletId}/${revisionId}`
+    const bundles = new Map<string, { bundle: AppletBundle; hasDirectMessageId: boolean }>()
+    const states = new Map<
+      string,
+      {
+        appletId: string
+        revisionId: string
+        payload: { revisionId: string; stateVersion: number; state: unknown }
+      }
+    >()
+    const heads: Record<string, AppletReference> = {}
+    for (const { reference, messageId } of references) {
+      let loaded: AppletBundle
+      try {
+        loaded = this.load(sourceThreadId, reference.appletId, reference.revisionId)
+      } catch (error) {
+        if (isEnoent(error)) continue
+        throw error
+      }
+      heads[reference.appletId] = { ...reference }
+      let current: AppletBundle | undefined = loaded
+      let isDirect = true
+      const visited = new Set<string>()
+      while (current && !visited.has(current.revisionId)) {
+        visited.add(current.revisionId)
+        const key = keyOf(current.appletId, current.revisionId)
+        const existing = bundles.get(key)
+        if (!existing) {
+          bundles.set(key, {
+            bundle: {
+              ...current,
+              threadId: targetThreadId,
+              ...(isDirect && messageId ? { messageId } : {})
+            },
+            hasDirectMessageId: Boolean(isDirect && messageId)
+          })
+          const statePath = join(
+            sourceDir,
+            safeId(current.appletId),
+            `${safeId(current.revisionId)}.state.json`
+          )
+          if (existsSync(statePath)) {
+            try {
+              const saved = JSON.parse(readFileSync(statePath, 'utf8')) as unknown
+              if (
+                saved &&
+                typeof saved === 'object' &&
+                !Array.isArray(saved) &&
+                (saved as { revisionId?: unknown }).revisionId === current.revisionId &&
+                (saved as { stateVersion?: unknown }).stateVersion === current.source.stateVersion &&
+                Object.hasOwn(saved, 'state') &&
+                (saved as { state?: unknown }).state !== undefined &&
+                appletJsonBytes((saved as { state: unknown }).state) <= APPLET_STATE_LIMIT
+              ) {
+                states.set(key, {
+                  appletId: current.appletId,
+                  revisionId: current.revisionId,
+                  payload: {
+                    revisionId: current.revisionId,
+                    stateVersion: current.source.stateVersion,
+                    state: (saved as { state: unknown }).state
+                  }
+                })
+              }
+            } catch (error) {
+              if (!isEnoent(error) && !(error instanceof SyntaxError)) throw error
+            }
+          }
+        } else {
+          if (isDirect && messageId && !existing.hasDirectMessageId) {
+            existing.bundle.messageId = messageId
+            existing.hasDirectMessageId = true
+          }
+          // Ancestors of an already collected revision were walked when it was first added.
+          break
+        }
+        if (!current.previousRevisionId || visited.has(current.previousRevisionId)) break
+        try {
+          current = this.load(sourceThreadId, current.appletId, current.previousRevisionId)
+        } catch (error) {
+          if (isEnoent(error)) break
+          throw error
+        }
+        isDirect = false
+      }
+    }
+    if (bundles.size === 0) return
+    const targetDir = targetThreadDir
+      ? join(targetThreadDir, 'applets')
+      : this.directory(targetThreadId)
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    withFileLock(join(targetDir, '.publication.lock'), () => {
+      for (const { bundle } of bundles.values()) {
+        const appletDir = join(targetDir, safeId(bundle.appletId))
+        mkdirSync(appletDir, { recursive: true, mode: 0o700 })
+        atomicWriteJsonSync(
+          join(appletDir, `${safeId(bundle.revisionId)}.json`),
+          bundle,
+          { mode: 0o600 }
+        )
+      }
+      for (const { appletId, revisionId, payload } of states.values()) {
+        const appletDir = join(targetDir, safeId(appletId))
+        mkdirSync(appletDir, { recursive: true, mode: 0o700 })
+        atomicWriteJsonSync(
+          join(appletDir, `${safeId(revisionId)}.state.json`),
+          payload,
+          { mode: 0o600 }
+        )
+      }
+      const index: AppletIndex = { heads, receipts: {} }
+      atomicWriteJsonSync(join(targetDir, 'index.json'), index, { mode: 0o600 })
+    })
   }
 
   exportSource(threadId: string, appletId: string, revisionId: string): string {

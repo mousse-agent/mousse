@@ -10212,6 +10212,14 @@ export class OrchestratorService extends EventEmitter {
       localOnly: this.isLocalOnly(sourceThread.id),
       ...(this.isIncognito(sourceThread.id) ? { incognito: true } : {})
     })
+    const inheritedApplets = inherited
+      .filter((message) => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming)
+      .flatMap((message) =>
+        (message.presentationParts ?? [])
+          .flatMap((part) => (part.type === 'applet' ? [{ reference: part.reference, messageId: message.id }] : []))
+      )
+    const pending = this.threadStore.lifecycleStore.get(fork.id)
+    this.appletStore?.forkApplets(creation.sourceThreadId, fork.id, inheritedApplets, pending?.pendingFork ? pending.location : undefined)
     return { threadId: fork.id }
   }
 
@@ -15495,11 +15503,11 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The applet revisions a thread's replies show, oldest first: completed replies only, as the window loads them
-   * (`applets.get`), and not those a fork inherited, whose bundles are in its parent's folder.
+   * (`applets.get`), including applets inherited by a fork or side chat.
    */
   private shownAppletReferences(messages: readonly ChatMessage[]): AppletReference[] {
     return messages
-      .filter(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming && !message.inherited)
+      .filter(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming)
       .flatMap(message => message.presentationParts ?? [])
       .flatMap(part => part.type === 'applet' ? [part.reference] : [])
   }
