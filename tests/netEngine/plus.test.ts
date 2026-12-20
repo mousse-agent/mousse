@@ -302,10 +302,14 @@ describe('the Mousse ID profile', () => {
     }
   })
 
-  it('keeps only an https picture', async () => {
-    for (const avatarUrl of ['http://plus.test/a.webp', 'javascript:alert(1)', 'data:image/png;base64,AA', 'https://u:p@plus.test/a.webp', 'not a url']) {
+  it('keeps only an https picture, or http on loopback for a local stand-in', async () => {
+    for (const avatarUrl of ['http://plus.test/a.webp', 'http://10.0.0.2/a.webp', 'javascript:alert(1)', 'data:image/png;base64,AA', 'https://u:p@plus.test/a.webp', 'not a url']) {
       const { plus } = await attached({ ...LINKED, profile: { username: 'ada', avatarUrl, revision: 1 } })
       expect(plus.view().plus?.profile).toEqual({ username: 'ada', revision: 1 })
+    }
+    for (const avatarUrl of ['http://127.0.0.1:8080/v1/avatars/a.webp', 'http://localhost:8080/a.webp', 'http://[::1]:8080/a.webp']) {
+      const { plus } = await attached({ ...LINKED, profile: { username: 'ada', avatarUrl, revision: 1 } })
+      expect(plus.view().plus?.profile?.avatarUrl).toBe(avatarUrl)
     }
   })
 

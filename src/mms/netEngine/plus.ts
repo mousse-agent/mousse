@@ -99,12 +99,16 @@ const num = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 
-/** The picture's address when it is a well-formed `https:` one; anything else is not shown. */
+/**
+ * The picture's address when it is a well-formed `https:` one, or `http:` on loopback (a local Plus stand-in, as for
+ * `openPlusPage`); anything else is not shown.
+ */
 export function safeAvatarUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 2048) return undefined
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined
+    const loopback = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    return (url.protocol === 'https:' || loopback) && !url.username && !url.password ? url.href : undefined
   } catch {
     return undefined
   }
