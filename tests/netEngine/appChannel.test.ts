@@ -133,6 +133,53 @@ describe('what the app queues for the helper', () => {
 })
 
 describe('the helper, as the app sees it', () => {
+  it('keeps both pairings attached across reuse and renewal of one helper connection', async () => {
+    const p = pipe()
+    const attached: EngineConnection[] = []
+    const direct = 'direct' as NodeId
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: {
+        hasAlternates: () => true,
+        byIdentity: (endpoint, _grant, requested) => ({ node: requested ?? direct, grant: '1', endpoint })
+      },
+      attach: async connection => { attached.push(connection) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 10, identity: 'ab', dir: 'out' }))
+    const dial = helper.dial('ab', account)
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    p.push(jsonFrame({ re: request.id, conn: 10, already: true }))
+    await dial
+    expect(attached.map(c => c.peer)).toEqual([direct, account])
+    p.push(jsonFrame({ ev: 'conn.up', conn: 11, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ ev: 'path.reopen', identity: 'ab', conn: 11, from: 10 }))
+    p.push(jsonFrame({ ev: 'conn.down', conn: 10, reason: 'PATH_REPLACED' }))
+    expect(attached.filter(c => c.isOpen()).map(c => [c.id, c.peer])).toEqual([['11', direct], ['11', account]])
+  })
+
+  it('retains the account pairing on a helper-initiated renewal', async () => {
+    const p = pipe()
+    const attached: NodeId[] = []
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: {
+        hasAlternates: () => true,
+        byIdentity: (endpoint, _grant, requested) => ({ node: requested ?? 'direct' as NodeId, grant: '1', endpoint })
+      },
+      attach: async connection => { attached.push(connection.peer) },
+      name: () => 'Desk'
+    })
+    const dial = helper.dial('ab', account)
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    p.push(jsonFrame({ re: request.id, conn: 10 }))
+    await dial
+    p.push(jsonFrame({ ev: 'conn.up', conn: 10, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ ev: 'conn.up', conn: 11, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ ev: 'path.reopen', identity: 'ab', conn: 11, from: 10 }))
+    expect(attached).toEqual([account, account])
+  })
+
   it('calls back on the pairing identified by the inbound grant', async () => {
     const p = pipe()
     const attached: NodeId[] = []

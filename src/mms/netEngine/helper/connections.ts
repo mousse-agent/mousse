@@ -512,6 +512,8 @@ export class EngineHelper {
   private readonly dialing = new Map<string, number>()
   private readonly requested = new Map<number, { identity: string; node: NodeId }>()
   private readonly awaitingDial = new Set<number>()
+  /** Outbound sessions on a reused transport share stream credit, never grant state. */
+  private readonly sharedClients = new Map<number, Map<NodeId, HelperConnection>>()
   /** Live outbound connections whose app-level attach failed while the helper still holds them up. */
   private readonly attachRetries = new Map<number, { timer: ReturnType<typeof setTimeout>; failures: number }>()
   private readonly pausedListeners: Array<(reason: string | undefined) => void> = []
@@ -534,6 +536,8 @@ export class EngineHelper {
       for (const connection of [...this.connections.values(), ...this.reverse.values()])
         connection.close(reason)
       this.connections.clear()
+      for (const clients of this.sharedClients.values()) for (const client of clients.values()) client.down(reason)
+      this.sharedClients.clear()
       this.reverse.clear()
       this.unclaimed.clear()
       this.pendingStreams.clear()
@@ -579,8 +583,11 @@ export class EngineHelper {
     let answer
     try {
       answer = await this.channel.request('dial', { identity })
-      if (node && typeof answer.conn === 'number' && !this.connections.has(answer.conn))
-        this.requested.set(answer.conn, { identity, node })
+      if (node && typeof answer.conn === 'number') {
+        const connection = this.connections.get(answer.conn)
+        if (connection?.isOpen()) await this.shareOutbound(connection, identity, node)
+        else this.requested.set(answer.conn, { identity, node })
+      }
     } finally {
       if (node) {
         const remaining = (this.dialing.get(identity) ?? 1) - 1
@@ -598,6 +605,26 @@ export class EngineHelper {
     return {
       ...(typeof answer.conn === 'number' ? { conn: answer.conn } : {}),
       already: answer.already === true
+    }
+  }
+
+  private async shareOutbound(transport: HelperConnection, identity: string, node: NodeId): Promise<void> {
+    if (transport.endpoint !== identity || transport.direction !== 'outbound') throw new NetError('peer_offline')
+    if (transport.peer === node) return
+    const peer = this.options.peers.byIdentity(identity, undefined, node)
+    if (!peer || peer.node !== node || peer.uses === false) throw new NetError('peer_offline')
+    const clients = this.sharedClients.get(transport.conn) ?? new Map<NodeId, HelperConnection>()
+    if (clients.get(node)?.isOpen()) return
+    const client = new HelperConnection(this.channel, transport.conn, node, 'outbound', undefined,
+      identity, transport.role, transport.route, false, transport.slots)
+    clients.set(node, client)
+    this.sharedClients.set(transport.conn, clients)
+    try {
+      await this.options.attach(client)
+    } catch (error) {
+      client.close('refused')
+      client.resetStreams('refused')
+      throw error
     }
   }
 
@@ -897,7 +924,15 @@ export class EngineHelper {
       this.unclaimed.set(conn, event)
       return
     }
-    const target = direction === 'outbound' ? this.requested.get(conn) : undefined
+    // The helper announces a renewal with conn.up before path.reopen identifies
+    // its predecessor. Keep an unambiguous existing owner across that boundary.
+    let target = direction === 'outbound' ? this.requested.get(conn) : undefined
+    if (direction === 'outbound' && !target && this.options.peers.hasAlternates?.(identity)) {
+      const previous = [...this.connections.values()].filter(c =>
+        c.direction === 'outbound' && c.endpoint === identity && c.isOpen())
+      const first = previous[0]
+      if (first && previous.every(c => c.peer === first.peer)) target = { identity, node: first.peer }
+    }
     const peer = this.options.peers.byIdentity(identity, grant, target?.identity === identity ? target.node : undefined)
     if (!peer) {
       this.unclaimed.set(conn, event)
@@ -926,6 +961,16 @@ export class EngineHelper {
   }
 
   private event(event: Record<string, unknown>): void {
+    if (event.ev === 'path.reopen' && typeof event.from === 'number' && typeof event.conn === 'number') {
+      const old = this.connections.get(event.from)
+      const next = this.connections.get(event.conn)
+      if (!old || !next || !old.endpoint || old.endpoint !== next.endpoint || old.direction !== 'outbound') return
+      for (const previous of [old, ...(this.sharedClients.get(event.from)?.values() ?? [])]) {
+        if (previous.isOpen() && previous.peer !== next.peer)
+          void this.shareOutbound(next, old.endpoint, previous.peer).catch(() => {})
+      }
+      return
+    }
     if (event.ev === 'conn.up') {
       if (
         typeof event.conn !== 'number' ||
@@ -951,6 +996,8 @@ export class EngineHelper {
       this.requested.delete(event.conn)
       this.trying.delete(event.conn)
       const reason = typeof event.reason === 'string' ? event.reason : 'closed'
+      for (const client of this.sharedClients.get(event.conn)?.values() ?? []) client.down(reason)
+      this.sharedClients.delete(event.conn)
       const other = this.reverse.get(event.conn)
       this.reverse.delete(event.conn)
       other?.down(reason)
