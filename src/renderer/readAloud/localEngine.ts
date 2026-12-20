@@ -6,7 +6,7 @@ import { speechModelThreads, threadsPerWorker } from '../speechModels/threads'
 import type { LocalTtsWorkerEvent, LocalTtsWorkerRequest } from './localTtsWorker'
 import { NativeTtsSlot, nativeKokoroUnavailable, type TtsWorker } from './nativeSlot'
 import { AudioQueuePlayer, trimSilence, type SpeakOptions } from './playback'
-import { createStreamSegmenter, hasSpokenContent, markdownToSpeechChunks, type SentenceCut, type SpeechChunk, type SpeechPiece } from './speechText'
+import { createStreamSegmenter, hasSpokenContent, markdownToSpeechChunks, speechCapabilitiesFor, type SentenceCut, type SpeechAttachments, type SpeechChunk, type SpeechPiece, type SpeechSurface } from './speechText'
 
 /** WebAssembly workers share one model's thread budget (at most 4), voicing segments in parallel. */
 const POOL_SIZE = 2
@@ -162,9 +162,18 @@ export function disposeLocalEngine(reason = 'The voice model was unloaded while 
   }
 }
 
-function chunksFor(model: LocalTtsModel, text: string): SpeechChunk[] {
+function chunksFor(
+  model: LocalTtsModel,
+  text: string,
+  options?: { surface?: SpeechSurface; attachments?: SpeechAttachments }
+): SpeechChunk[] {
   const english = model.runtime === 'pocket' && model.language !== 'en' ? false : undefined
-  const chunks = markdownToSpeechChunks(text, { english })
+  const chunks = markdownToSpeechChunks(text, {
+    english,
+    surface: options?.surface,
+    attachments: options?.attachments,
+    capabilities: speechCapabilitiesFor(model)
+  })
   if (!usesEspeak(model)) return chunks
   return chunks
     .map((chunk) => ({ ...chunk, text: espeakSafeText(chunk.text) }))
@@ -345,11 +354,16 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
 }
 
 /** Speaks `text` with a local model. Starts on the first ready chunk with zero artificial holdback. */
-export function speakWithLocalModel(modelId: LocalTtsModelId, text: string, options: SpeakOptions): Promise<void> {
+export function speakWithLocalModel(
+  modelId: LocalTtsModelId,
+  text: string,
+  options: SpeakOptions,
+  speechOptions?: { surface?: SpeechSurface; attachments?: SpeechAttachments }
+): Promise<void> {
   if (options.signal.aborted) return Promise.resolve()
   const model = findLocalTtsModel(modelId)
   if (!model) return Promise.reject(new Error('This voice model is not available'))
-  const chunks = chunksFor(model, text)
+  const chunks = chunksFor(model, text, speechOptions)
   if (chunks.length === 0) return Promise.resolve()
   const player = new AudioQueuePlayer(options)
   const queue = runLocalQueue(chunks, {

@@ -986,6 +986,10 @@ const api = {
     /** Saves picture bytes (a video's frame) where the person picks; the path, or null when they closed the dialog. */
     savePicture: (bytes: Uint8Array, name: string): Promise<string | null> => invoke('localFiles:savePicture', bytes, name)
   },
+  /** Origin favicons for chat web links (raster only, fetched and cached in main); null when unavailable. */
+  siteFavicons: {
+    get: (host: string): Promise<string | null> => invoke('siteFavicons:get', host)
+  },
   /**
    * Dragging a file out of the window into Finder, File Explorer or another app. Call from a `dragstart` handler that
    * cancelled the window's own drag; the app starts the system's drag while the mouse button is still down.

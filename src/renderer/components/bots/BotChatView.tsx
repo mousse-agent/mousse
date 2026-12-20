@@ -22,6 +22,7 @@ import { useComputersStore } from '../../lib/computers'
 import { showToast } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
+import type { SpeechAttachments } from '../../readAloud/speechText'
 import { useMotionScale } from '../../lib/motion'
 import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
@@ -588,6 +589,17 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
   const words = from ? from.message : media.text
+  const readAloudAttachments = useMemo((): SpeechAttachments | undefined => {
+    const appletTitles = applets?.map((entry) => entry.reference.title) ?? []
+    const imageCount = shownImages.length
+    const fileCount = shownFiles.length
+    if (!appletTitles.length && !imageCount && !fileCount) return undefined
+    return {
+      ...(appletTitles.length ? { applets: appletTitles } : {}),
+      ...(imageCount ? { images: imageCount } : {}),
+      ...(fileCount ? { files: fileCount } : {})
+    }
+  }, [applets, shownImages.length, shownFiles.length])
   const line = <div className="bot-message-line">
     <div ref={bubble} tabIndex={-1} data-mousse="assistant-message" className={`bot-bubble${pictures ? ' has-media' : ''}${pictures && !words && !lostChips.length && !cards ? ' is-media-only' : ''}`}>
       {from && <span className="bot-from-name">
@@ -618,7 +630,9 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
     {!live && <span ref={tools} className="bot-message-tools">
       {!away && <BotReactionBar current={message.reaction} onReact={react} onPicked={picked} onFocus={() => setReacted(false)} />}
       <span className="bot-message-actions">
-        {(from ? from.message : message.text) && <ReadAloudButton speechKey={`bot:${message.id}`} markdown={from ? from.message : message.text} botId={bot.id} />}
+        {(words || readAloudAttachments) && (
+          <ReadAloudButton speechKey={`bot:${message.id}`} markdown={words} botId={bot.id} attachments={readAloudAttachments} />
+        )}
         {/* Copy takes its cards too, as text. */}
         {(from ? from.message : cards ? row.text : message.text) && <CopyButton text={from ? from.message : cards ? row.text : message.text} />}
         {!away && <ReplyButton onReply={() => onReply(message)} />}
