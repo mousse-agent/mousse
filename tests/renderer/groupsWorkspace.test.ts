@@ -382,15 +382,20 @@ it('does not call a channel outside the watch live', async () => {
   expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
 })
 
-it('reads the Groups again and watches again when only the chat Group client restarted', async () => {
+it('reads the Groups again and watches again once when only the chat Group client restarted', async () => {
   const { request, disconnect } = profileClient(undefined, [], { watch: true })
   await mount('profile')
   await click('Expand Atlas')
   await click('Open #design')
   await settle()
+  const listsBefore = watchCalls(request, 'groups.list').length
+  const infosBefore = watchCalls(request, 'groups.info').length
   await disconnect(useGroupsStore.getState().profile!)
   await settle()
   expect(host.textContent).toContain('Notes for design')
+  // Two Groups paginate groups.list across 2 pages per single refresh (previously refreshed twice = 4 calls).
+  expect(watchCalls(request, 'groups.list').length).toBe(listsBefore + 2)
+  expect(watchCalls(request, 'groups.info').length).toBe(infosBefore + 1)
   expect(watchCalls(request, 'groups.watch')).toHaveLength(2)
   expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
 })

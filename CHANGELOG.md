@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Opening a busy Group channel now keeps the last messages on screen, spaces out retries with jitter, pauses retries while the window is hidden, avoids duplicate opens and reconnect refreshes, and stops pass supply from getting stuck behind a full queue.
 - Ask to close voice chat out loud and it asks you to confirm before ending once its reply finishes speaking.
 - Voice chat and Read Aloud speeds now step by 25% up to 3x, work without blocking on approval prompts in Ask or read-only modes, and carry over when Read Aloud runs on another computer.
 - Offered messages passed from a bot on another computer now fold behind the bot message chip and show that bot's face, colour and clean message text instead of a raw quote header.

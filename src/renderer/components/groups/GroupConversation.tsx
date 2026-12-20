@@ -47,6 +47,29 @@ function isTransferControlMessage(text: string): boolean {
         /^(?:[0-9a-f]{2})+$/.test(body.acceptance)
 }
 
+const TRANSIENT_OPEN_ERRORS = new Set([
+  'busy',
+  'rate_limited',
+  'unavailable',
+  'timeout',
+  'offline',
+  'disconnected',
+  'pass_required',
+  'pass_expired',
+  'pass_invalid',
+  'storage_unavailable',
+  'trust_failed'
+])
+
+function openErrorMessage(code?: string): string {
+  if (code === 'busy' || code === 'rate_limited') return 'The Group server is busy right now.'
+  if (code === 'unavailable' || code === 'timeout') return "Could not reach this Group's server right now."
+  if (code === 'offline' || code === 'disconnected') return 'You are offline. Reconnect to load messages.'
+  if (code === 'pass_required' || code === 'pass_expired' || code === 'pass_invalid')
+    return 'Could not confirm access to this Group right now.'
+  return 'Could not load messages.'
+}
+
 export function GroupConversation({
   chat,
   view,
@@ -65,6 +88,7 @@ export function GroupConversation({
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const [messages, setMessages] = useState<GroupPage['messages']>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'gap' | 'error'>('loading')
+  const [errorMessage, setErrorMessage] = useState('Could not load messages.')
   // Retention removed messages before the first one shown here.
   const [removed, setRemoved] = useState(false)
   const head = useRef<string | undefined>(undefined)
@@ -103,8 +127,11 @@ export function GroupConversation({
         }
         if (error?.code === 'limit' && after !== undefined) setStatus('gap')
         else {
-          head.current = undefined
-          setMessages([])
+          if (!TRANSIENT_OPEN_ERRORS.has(error?.code)) {
+            head.current = undefined
+            setMessages([])
+          }
+          setErrorMessage(openErrorMessage(error?.code))
           setStatus('error')
         }
       }
@@ -204,7 +231,7 @@ export function GroupConversation({
         {status === 'gap' && (
           <span role="alert">Some messages are missing. Show the latest messages instead?</span>
         )}
-        {status === 'error' && <span role="alert">Could not load messages.</span>}
+        {status === 'error' && <span role="alert">{errorMessage}</span>}
         {status === 'loading' && <span role="status">Loading messages…</span>}
         {live === 'paused' && status !== 'loading' && <span role="status">Live updates paused.</span>}
         {live === 'full' && status !== 'loading' && (
