@@ -63,7 +63,7 @@ export function isGroupMessageText(value: unknown): value is string {
   )
 }
 
-export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: [] }
+export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: string[] }
 export type GroupReceipt = Channel & {
   clientMessageId: string
   messageId: string
@@ -316,7 +316,12 @@ export const GROUP_TRANSFER_METHODS = [
 ] as const satisfies readonly (keyof GroupTransferCalls)[]
 
 export const GROUP_WATCH = 'groups.watch'
-export type GroupCapability = GroupMethod | typeof GROUP_WATCH | 'groups.messages.meta'
+export const GROUP_SEND_MENTIONS = 'groups.send.mentions'
+export type GroupCapability =
+  | GroupMethod
+  | typeof GROUP_WATCH
+  | 'groups.messages.meta'
+  | typeof GROUP_SEND_MENTIONS
 export type GroupWatchInput = Group & { channelIds: string[] }
 /**
  * The channels the watch covers, each with the head it was watched from: every later message is pushed. A Group

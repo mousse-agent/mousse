@@ -325,7 +325,10 @@ const inputs: Record<GroupMethod, Rule> = {
     ...channel,
     clientMessageId: id,
     text,
-    mentions: (v) => Array.isArray(v) && v.length === 0 && Reflect.ownKeys(v).length === 1
+    mentions: (v) =>
+      Array.isArray(v) &&
+      Reflect.ownKeys(v).length === v.length + 1 &&
+      list(id, undefined, 32)(v)
   })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
