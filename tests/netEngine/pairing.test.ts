@@ -207,6 +207,22 @@ describe('client selection', () => {
     expect(current(sessions)).toBe(relay)
   })
 
+  it('returns to live outbound LAN when a cancelled relay closes after the handoff acknowledgement', async () => {
+    const { sessions, links, inUse } = linked([0, 0])
+    const [lan, relay] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(relay!, { selectedPath: true, route: { kind: 'relay', class: 'relay' } })
+    await sessions.attach(lan!)
+    await sessions.attach(relay!)
+    await vi.waitFor(() => expect(inUse).toContain(relay!.id))
+    // Automatic cancelled the pending relay before the helper received the ACK.
+    // Only the relay goes down. The original LAN transport is still current.
+    links[1]!.cut()
+    await vi.waitFor(() => expect(current(sessions)).toBe(lan))
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_restore' as never, deadlineMs: 5000 })
+    expect(await call).toEqual({ on: lan!.id })
+  })
+
   it('can call over the inbound relay after LAN finishes draining and then drops', async () => {
     const { sessions, links, inUse } = linked([0, 0])
     const [relay, lan] = links.map(link => link.outbound)
