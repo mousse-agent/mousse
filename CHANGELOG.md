@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Worktrees unused for 14 days (subagents after 1 day) are now saved and removed to free space, and come back with their files when you use the thread.
 - Storage cleanup now frees space by deleting node_modules and build folders from worktrees unused for 3 days (subagents after 1 day); the next build installs them again.
 - A bot that hands your request off to work now always says what it is doing, and a longer reply it writes then is no longer cut to nothing.
 - When you message a bot while it is still answering, the reply it already wrote now shows instead of being dropped.

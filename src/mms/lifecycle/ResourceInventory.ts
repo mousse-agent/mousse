@@ -3,6 +3,7 @@ import { disconnectedWorktreeFolder, driveNotConnectedText } from '../worktree/w
 import { existsSync, lstatSync, readFileSync, readdirSync, realpath as realpathCallback } from 'node:fs'
 import { access, lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { worktreeListFor } from '../worktree/WorktreeList'
 import { promisify } from 'node:util'
 import type { LifecycleResource, ResourceInventorySnapshot, ResourceSource, RetentionClaimKind, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { assertLifecyclePath, assertLifecyclePathAsync, currentLifecyclePassScope, LifecyclePassScope, noteLifecycleExists, noteLifecycleRead, noteLifecycleValue, ResourceLifecycleStore, validateResourceInventory, withLifecyclePassScope } from './ResourceLifecycleStore'
@@ -324,6 +325,11 @@ export async function rereadRepositoryFacts(facts: OwnershipFacts, repository: {
   await readOwnershipFacts(legacy.map((root) => ({ kind: 'legacy', root })), facts)
 }
 
+/** The installation home of a profile's folder: `<home>/profiles/<profile>`, or the profile's own folder for an older layout. */
+function installationHomeOf(profileHome: string): string {
+  return basename(dirname(profileHome)) === 'profiles' ? dirname(dirname(profileHome)) : profileHome
+}
+
 /**
  * Whether `path` is the registered worktree its record says, as the inventory has always checked it: a present one is a
  * regular linked worktree whose repository, top level and registration match; an absent one has exactly one owner's
@@ -357,6 +363,9 @@ async function inspectWorktreeFact(store: ResourceLifecycleStore, path: string, 
       if (error.code !== 'ENOENT') throw error
       return false
     })) {
+      // Saved and deleted by storage cleanup: its save on the installation's worktree list holds it (`worktreeSave.ts`).
+      const listed = await worktreeListFor(installationHomeOf(store.profileHome)).atPath(path)
+      if (listed && (listed.state.kind === 'saved' || listed.state.kind === 'sweeping') && (!expectedRepository || listed.repositoryId === expectedRepository)) return undefined
       const retirement = new WorktreeRetirementService(store)
       const owners: string[] = []
       for (const task of context.tasksFor(store)) {

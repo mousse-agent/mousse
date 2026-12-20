@@ -36,12 +36,23 @@ export type WorktreeOwner =
   | { kind: 'workflow'; profileId: string; threadId: string; agentId: string }
 
 /**
+ * A worktree's save (`worktreeSave.ts`): one commit under `refs/mousse/saved/<record id>` holding its files, on top of the
+ * commit HEAD was on, with its staged state as a second parent. `branch` is the branch HEAD was on (empty: detached).
+ */
+export interface WorktreeSave { ref: string; commit: string; branch: string }
+
+/**
  * A worktree's one state. `live`: its folder is there. `trimmed`: there, with its dependency and build folders deleted.
- * `lost`: its folder was deleted outside Mousse. Later steps add `sweeping` and `saved`, each naming its save.
+ * `sweeping`: saved, and its folder is being deleted against the save from `aside`, where it was renamed to. `saved`:
+ * its folder is gone and Git no longer registers it; the save holds its files and brings it back when it is used. Both
+ * name the repository's common folder, where the save is.
+ * `lost`: its folder was deleted outside Mousse.
  */
 export type WorktreeState =
   | { kind: 'live' }
   | { kind: 'trimmed'; at: string }
+  | { kind: 'sweeping'; at: string; save: WorktreeSave; aside: string; commonDir: string }
+  | { kind: 'saved'; at: string; save: WorktreeSave; commonDir: string }
   | { kind: 'lost'; at: string }
 
 export interface WorktreeRecord {
@@ -82,6 +93,9 @@ export interface WorktreeCheckReport {
   live: number
   trimmed: number
   lost: number
+  /** Saved records, and records whose delete is under way: nothing on disk to compare until they are brought back. */
+  saved: number
+  sweeping: number
   /** Records left as they were because the folder's drive or folder root is not there, or it could not be read. */
   unchanged: number
   /** Records whose state changed (adopted ones not counted). */
@@ -138,10 +152,19 @@ function validOwner(value: unknown): value is WorktreeOwner {
   }
 }
 
+function validSave(value: unknown): value is WorktreeSave {
+  const save = value as Partial<WorktreeSave> | undefined
+  return Boolean(save) && text(save!.ref) && save!.ref!.startsWith('refs/mousse/saved/') && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(save!.commit ?? '') && typeof save!.branch === 'string'
+}
+
 function validState(value: unknown): value is WorktreeState {
   const state = value as Partial<Record<string, unknown>> | undefined
   if (state?.kind === 'live') return true
-  return (state?.kind === 'trimmed' || state?.kind === 'lost') && isoTime(state.at) !== undefined
+  if (isoTime(state?.at) === undefined) return false
+  const commonDir = text(state!.commonDir) && isAbsolute(state!.commonDir)
+  if (state!.kind === 'sweeping') return commonDir && validSave(state!.save) && text(state!.aside) && isAbsolute(state!.aside)
+  if (state!.kind === 'saved') return commonDir && validSave(state!.save)
+  return state!.kind === 'trimmed' || state!.kind === 'lost'
 }
 
 function validRecord(value: unknown, id: string): value is WorktreeRecord {
@@ -158,6 +181,8 @@ export class WorktreeList {
   private readonly byOwner = new Map<string, Set<string>>()
   /** Each record's file write under way, the last one made. */
   private readonly writing = new Map<string, Promise<void>>()
+  /** What each live profile says uses a worktree now (`addUseCheck`). */
+  private readonly useChecks = new Map<string, (record: WorktreeRecord) => string | undefined>()
   private loading?: Promise<void>
   private startCheck?: Promise<WorktreeCheckReport>
 
@@ -236,6 +261,36 @@ export class WorktreeList {
     }
   }
 
+  /**
+   * Changes the record's state when it is still one of `from` (and the record is the same worktree): undefined when it
+   * was not, so a change made meanwhile stands. Returns the record as written.
+   */
+  async changeState(id: string, from: ReadonlyArray<WorktreeState['kind']>, state: WorktreeState): Promise<WorktreeRecord | undefined> {
+    await this.ready()
+    let written: WorktreeRecord | undefined
+    await this.update(id, (current) => from.includes(current.state.kind) ? (written = { ...current, state }) : undefined)
+    return written
+  }
+
+  /**
+   * One profile's way to tell whether a worktree is in use now (a turn, queued messages, an open question, a terminal, a
+   * command, another thread working in it, a project folder inside it). The list is the installation's, so every live
+   * profile adds one; the returned function takes it away when the profile closes.
+   */
+  addUseCheck(profileId: string, check: (record: WorktreeRecord) => string | undefined): () => void {
+    this.useChecks.set(profileId, check)
+    return () => { if (this.useChecks.get(profileId) === check) this.useChecks.delete(profileId) }
+  }
+
+  /** Why the worktree is in use now in any live profile, or undefined. A check that fails counts as in use. */
+  inUse(record: WorktreeRecord): string | undefined {
+    for (const check of this.useChecks.values()) {
+      try { const reason = check(record); if (reason) return reason }
+      catch (error) { return (error as Error).message }
+    }
+    return undefined
+  }
+
   /** The worktree at `path` is on `branch` now (Mousse renamed the branch it made). */
   async renameBranch(path: string, branch: string): Promise<void> {
     await this.ready()
@@ -261,7 +316,7 @@ export class WorktreeList {
     const now = options.now ?? Date.now
     await this.ready()
     const pace = pacer()
-    const report: WorktreeCheckReport = { records: 0, adopted: 0, goneBeforeAdoption: 0, notRegistered: 0, live: 0, trimmed: 0, lost: 0, unchanged: 0, changed: 0, ms: 0 }
+    const report: WorktreeCheckReport = { records: 0, adopted: 0, goneBeforeAdoption: 0, notRegistered: 0, live: 0, trimmed: 0, saved: 0, sweeping: 0, lost: 0, unchanged: 0, changed: 0, ms: 0 }
     const disk = new DiskView(this.home)
     const seen = new Set<string>()
     const count = (state: WorktreeState | undefined): void => { if (state) report[state.kind]++; else report.unchanged++ }
@@ -304,6 +359,8 @@ export class WorktreeList {
     for (const before of [...this.byId.values()]) {
       if (stopping()) break
       if (seen.has(before.id)) continue
+      // A saved worktree has no folder to compare, and one being swept is finished by its profile (`finishSweeps`).
+      if (before.state.kind === 'saved' || before.state.kind === 'sweeping') { report[before.state.kind]++; continue }
       const state = await disk.stateOf(before.path, before.state, now())
       count(state)
       // Written only when it changed, onto the record as it is now; one moved or changed state meanwhile is left as it is.
@@ -580,7 +637,7 @@ export async function worktreeLastUsed(record: Pick<WorktreeRecord, 'path' | 'la
     // "XY path": the status letters, a space, then the path from the worktree's top.
     if (entry.length < 4 || looked++ >= STATUS_FILE_LIMIT) continue
     const file = await lstat(join(record.path, entry.slice(3))).catch(() => undefined)
-    if (file) changed(Math.max(file.mtimeMs, file.ctimeMs))
+    if (file) changed(file.mtimeMs)
     await pace()
   }
   return newest
