@@ -23,18 +23,9 @@ export function steerStateOf(message: ChatMessage): QueuedSteerRow['steerState']
 }
 
 /**
- * A notice Mousse wrote for the agent (`<mousse_notice …>`) with nothing structured to show it by: shown as nothing,
- * never as its markup. Another agent's message (`<mousse_message …>`) still shows, in that agent's words.
- */
-function bareNotice(item: QueuedMessage): boolean {
-  return !item.subagentNotice?.length && !item.settleNotice?.length && /^<mousse_notice(?![\w-])/.test(item.content.trimStart())
-}
-
-/**
  * The transcript with the live turn's waiting steers, and the messages whose delivery is uncertain, at the tail of the
  * reply, as the steered messages they are. One whose own row (the same id) is in the transcript already is not shown
- * twice. A notice shows as its delivered row does (`subagentNotice`, `settleNotice`), or not at all. The same array
- * when there is nothing to show.
+ * twice. The same array when there is nothing to show.
  */
 export function withPendingSteers(messages: ChatMessage[], steers: readonly QueuedMessage[], uncertain: readonly QueuedMessage[] = []): ChatMessage[] {
   if (steers.length === 0 && uncertain.length === 0) return messages
@@ -42,7 +33,7 @@ export function withPendingSteers(messages: ChatMessage[], steers: readonly Queu
   const pending = [
     ...steers.map((item) => ({ item, kind: 'waiting' as const })),
     ...uncertain.map((item) => ({ item, kind: 'uncertain' as const }))
-  ].filter(({ item }) => !shown.has(item.id) && (item.content.trim() || item.images?.length) && !bareNotice(item))
+  ].filter(({ item }) => !shown.has(item.id) && (item.content.trim() || item.images?.length))
   if (pending.length === 0) return messages
   // After every row, whatever the clocks: the service writes a steer's row last in the turn, once it is read.
   let last = messages.reduce((latest, message) => Math.max(latest, Date.parse(message.timestamp) || 0), 0)
@@ -56,10 +47,6 @@ export function withPendingSteers(messages: ChatMessage[], steers: readonly Queu
       steered: true,
       ...(item.images?.length ? { images: item.images } : {}),
       ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}),
-      // What the row the service writes once the turn reads it carries (`consumeSteers`): a notice shows as that row
-      // shows it (a subagent's result as its notice, a person's answer not at all), never as its markup.
-      ...(item.subagentNotice?.length ? { subagentNotice: item.subagentNotice } : {}),
-      ...(item.settleNotice?.length ? { settleNotice: item.settleNotice } : {}),
       steerState: kind
     }
   })

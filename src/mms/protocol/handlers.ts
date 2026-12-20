@@ -74,7 +74,7 @@ import { OwnerNameRefused } from '../settings/OwnerAddress'
 import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
-import { listClaimedQueue, listShownQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
+import { listClaimedQueue, listVisibleQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
@@ -3475,7 +3475,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...common,
           messages: withNewestImages(page?.messages ?? []),
           ...(page?.earlier ? { earlier: page.earlier } : {}),
-          queue: withTranscript ? withImageBudget(listShownQueue(items)) : [],
+          queue: withTranscript ? withImageBudget(listVisibleQueue(items)) : [],
           claimed: withImageBudget(listClaimedQueue(items).filter((item) => !item.internal)),
           connectionFailed: rt.connectionFailed,
           ...(page ? { seq: page.seq, epoch: page.epoch } : {})
@@ -4186,8 +4186,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // the revision is checked against. `open` is false while a merge-back keeps the queue from taking messages.
       const snapshot = ctx.mms.orchestrator.queueSnapshot(threadId)
       return {
-        // A live turn's steers and messages whose delivery is uncertain show with the queue (inline in the turn).
-        items: withImageBudget(listShownQueue([...snapshot.items, ...snapshot.claimed.filter((item) => item.intent === 'steer'), ...(snapshot.uncertain ?? [])])),
+        items: withImageBudget(listVisibleQueue([...snapshot.items, ...snapshot.claimed, ...(snapshot.uncertain ?? [])])),
         claimed: withImageBudget(snapshot.claimed.filter((item) => item.intent !== 'steer')),
         revision: snapshot.revision,
         open: snapshot.open,
