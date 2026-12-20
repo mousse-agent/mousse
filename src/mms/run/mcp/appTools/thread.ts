@@ -990,7 +990,6 @@ function isBotChatRef(value: unknown): value is string {
 }
 
 function localTarget(args: Record<string, unknown>, caller: McpCaller): { threadId?: string } | undefined {
-  if (isBotChatRef(args.threadId)) return {}
   if (isQualifiedId(args.threadId)) return undefined
   return { threadId: (args.threadId as string | undefined) ?? caller.threadId }
 }
@@ -2393,7 +2392,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const envelope = { computer: computer.computer, computerId: computer.node }
     if (!found.searched) return json({ ...envelope, results: [], notSearched: { code: found.code, message: found.message } })
     const rows = found.results
-      .filter((hit) => typeof hit.threadId === 'string' && (manage || hit.matchType !== 'message'))
+      .filter((hit) => {
+        if (typeof hit.threadId !== 'string') return false
+        if (!manage && hit.matchType === 'message') return false
+        // Personal bots never see personal bot chat hits from another computer.
+        if (ctx.turn.bot && typeof (hit as { botId?: unknown }).botId === 'string') return false
+        return true
+      })
       .slice(0, limit)
       .map(({ snippet, ...hit }) => {
         const botId = typeof (hit as { botId?: unknown }).botId === 'string' ? (hit as { botId: string }).botId : undefined
@@ -2403,7 +2408,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           : linkOf(hit.threadId as string)
         return {
           ...hit,
-          ...(qualifiedBotId ? { kind: 'bot_chat' as const, botId: qualifiedBotId, botName: hit.threadName } : {}),
+          ...(qualifiedBotId ? { kind: 'bot_chat' as const, botId: qualifiedBotId, botName: hit.threadName, threadId: `bot:${qualifiedBotId}` } : {}),
           link,
           computer: computer.computer,
           ...(manage && snippet !== undefined ? { snippet } : {})
@@ -2533,7 +2538,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       access: 'readsOthers',
       class: 'read',
       offered: () => false,
-      target: localTarget,
+      target: (args, caller) => (isBotChatRef(args.threadId) ? {} : localTarget(args, caller)),
       handler: (args, ctx) => {
         // The caller's own delegations are `list_delegations`' (`toolVariant`): this runs only where that tool does not.
         if (args.view === 'delegations')
@@ -2544,6 +2549,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         // Reading an owner's personal bot chat ("bot:<name>", "bot:<id>", "mousse://bot/<id>"): owner-visible messages only.
         if (!ctx.turn.bot && isBotChatRef(threadId)) {
           if (scope !== 'manage') throw new McpToolError('mousse_scope_denied', `Bot chat ${threadId} is not available to this credential.`)
+          const refKey = threadId.trim().replace(/^mousse:\/\/bot\//i, '').replace(/^bot:/i, '').split(/[/?#]/)[0]?.trim() ?? ''
+          if (parseQualifiedId(refKey)) {
+            return refused('unavailable', `Bot chat ${threadId} lives on another computer, and reading remote bot chats is not supported yet.`)
+          }
           if (!host.readBotChat) return notAvailable('thread_read bot chat')
           const chat = host.readBotChat(threadId)
           if (!chat) return refused('unavailable', `Bot chat ${threadId} was not found.`, { data: { reason: 'bot_not_found' } })

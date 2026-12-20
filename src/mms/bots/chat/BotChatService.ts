@@ -852,7 +852,7 @@ export class BotChatService {
       const remaining = words.filter((w) => !nameLower.includes(w))
       if (!remaining.length) continue
       if (perBot && matchedBot) continue
-      const rows = this.store.searchMessages(reg.botId, remaining, { limit: perBot ? 1 : limit, crossMessage: perBot })
+      const rows = this.store.searchMessages(reg.botId, remaining, { limit: perBot ? 1 : limit, crossMessage: true })
       for (const row of rows) {
         const lower = row.text.toLowerCase()
         const exact = lower.includes(normalized)
