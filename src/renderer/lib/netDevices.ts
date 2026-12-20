@@ -20,6 +20,7 @@ export interface DeviceRouteHealth {
 }
 
 export interface Device {
+  alternateRoute?: true
   node: NodeId
   name: string
   /** Its name on the roster or pairing, when a nickname given on this computer shows in `name` instead. */

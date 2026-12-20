@@ -132,7 +132,7 @@ function viewOf(
   statuses: Readonly<Record<string, ComputerStatus>>,
   routed: boolean
 ): Pick<ComputersState, 'devices' | 'reachable' | 'byNode'> {
-  const reachable = withStatuses(listed, statuses)
+  const reachable = withStatuses(listed.filter(row => !row.alternateRoute), statuses)
   const devices = routed ? reachable : []
   return { devices, reachable, byNode: computersFrom(devices) }
 }

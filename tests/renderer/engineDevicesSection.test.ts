@@ -420,6 +420,9 @@ describe('Settings → Devices, new networking', () => {
     expect(detailText()).toContain('Mousse IDOffline')
     expect(detailText()).toContain('Direct pairingOnline')
     expect(detailText()).toContain('Bots off')
+    await click(button('Manage route'))
+    expect(detailText()).toContain('Mousse IDOfflineSelected')
+    expect(rowOf('n1')).toBeTruthy()
   })
 
   it('lists every pairing once, saying which way it works', async () => {
