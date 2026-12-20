@@ -11,6 +11,7 @@ import { samePath } from '../lifecycle/verifiedDelete'
 import { agentWorktreeBases, chosenFolderPlace, defaultAgentWorktreeBase, isAgentWorktreePlace, placeAgentWorktreeBase } from './worktreeLayout'
 import { cleanupRecordFor, DELETING_NAME, findCleanupRecord, resumeCleanupAsync, verifiedCleanupAsync } from './verifiedCleanup'
 import { addWorktree, worktreeCheckoutPlan } from './worktreeCheckout'
+import { recordWorktreeMade, type WorktreeOwner } from './WorktreeList'
 
 
 /** `existsSync` without blocking the daemon. */
@@ -161,8 +162,11 @@ export class WorktreeManager {
     repositoryPath = this.repoRoot,
     baseSha?: string,
     beforeCreate?: (info: WorktreeInfo) => void,
-    /** `worktreeFolder`: the worktree folder the person chose (Settings → Storage); unset for Mousse's own. */
-    options?: { safeCheckout?: boolean; worktreeFolder?: string }
+    /**
+     * `worktreeFolder`: the worktree folder the person chose (Settings → Storage); unset for Mousse's own. `owner`: who the
+     * worktree is recorded for in the worktree list (`WorktreeList`), a dispatch job.
+     */
+    options?: { safeCheckout?: boolean; worktreeFolder?: string; owner?: WorktreeOwner }
   ): Promise<WorktreeInfo> {
     const repository = await RepositoryContext.open(repositoryPath)
     const repositoryId = (await resolveRepositoryIdentityAsync(repository.root, { requireMutationCapability: true })).key
@@ -183,7 +187,10 @@ export class WorktreeManager {
       // The plan's pattern file is read before anything is made (`worktreeCheckout.ts`); a missing one refuses the worktree.
       const plan = await worktreeCheckoutPlan(repository.root)
       beforeCreate?.({ path: identity.path, branch: identity.branch, repositoryRoot: repository.root, baseSha })
-      await addWorktree({ cwd: repository.root, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan, prefix: safety })
+      const owner = options?.owner
+      // In the worktree list as soon as Git has added it.
+      const afterAdd = owner ? () => recordWorktreeMade(this.installationHome, { path: identity.path, repositoryId, branch: identity.branch, owner }) : undefined
+      await addWorktree({ cwd: repository.root, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan, prefix: safety, afterAdd })
       await checkoutGit.raw([...safety, 'update-ref', '--no-deref', `refs/mousse/agents/${agentId}/base`, baseSha])
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

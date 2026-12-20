@@ -433,8 +433,18 @@ describe('Mousse ID in Settings → Devices', () => {
     // The email is scrambled until clicked, as provider account emails are.
     expect(line).not.toContain('ada@example.com')
     expect(host.querySelector('[data-plus-account] .hidden-email')?.getAttribute('aria-label')).toBe('Show email')
+    expect(host.querySelector('[data-settings-anchor="account-mousse-plus"] .plus-avatar')?.getAttribute('data-plus-avatar')).toBe('default')
     await click(button('Manage in dashboard'))
     expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.mousse.work')
+  })
+
+  it('names the username and shows the picture once Plus has a profile', async () => {
+    daemon({ plus: { ...LINKED, linkedAccount: 'ada@example.com', profile: { username: 'ada.l', avatarUrl: 'https://plus.test/v1/avatars/7f3a.webp', revision: 2 } } })
+    await mount()
+    const row = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
+    expect(row.querySelector('.settings-item-desc')?.textContent?.startsWith('Linked to ada.l · ')).toBe(true)
+    expect(row.querySelector('.plus-avatar img')?.getAttribute('src')).toBe('https://plus.test/v1/avatars/7f3a.webp')
+    expect(host.innerHTML).not.toContain('ada@example.com')
   })
 
   it('refreshes, and signs out of Mousse ID through the helper', async () => {

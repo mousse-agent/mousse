@@ -7,6 +7,8 @@ import { PROJECT_FOLDER_REASON, type ThreadPlacement } from './threadPlacement'
 import { isProjectFolderWorkspace, ThreadWorkspaceManager } from './ThreadWorkspaceManager'
 import { startedInSnapshotStore } from './SnapshotWorkspace'
 import { assertWorktreeFolderConnected } from '../worktree/worktreeLayout'
+import { noteWorktreeUsed } from '../worktree/WorktreeList'
+import { getMousseHomeDir } from '../data/paths'
 import { forgetRepositoryFacts } from '../git/repositoryFacts'
 import { isPreparing, notePreparationClaim, settledPreparation, startNoteWhenReady } from './workspacePreparation'
 
@@ -156,6 +158,7 @@ export class WorkspaceResolver {
         const restored = await manager.restore(this.projectPath, signal, heldThreadLease, this.notify)
         // The worktree was rebuilt: what the turn read of it before is read again (`repositoryFacts.ts`).
         forgetRepositoryFacts()
+        noteWorktreeUsed(getMousseHomeDir(), restored.worktreePath)
         return manager.executionContext(this.projectPath, restored)
       }
       if (verified.lifecycle !== 'ready') {
@@ -168,6 +171,8 @@ export class WorkspaceResolver {
         return isProjectFolderWorkspace(existing) ? context : { ...context, workspaceNote: worktreeGoneNote(existing.worktreePath, verified.lifecycle, this.projectPath) }
       }
       const context = await manager.executionContext(this.projectPath, verified)
+      // Handed to a turn: its last-used stamp in the worktree list (a project folder has no record, so nothing is stamped).
+      noteWorktreeUsed(getMousseHomeDir(), verified.worktreePath)
       const storageNote = this.takeStorageNote?.()
       return { ...context, ...(claimNote ? { startNote: claimNote } : {}), ...(storageNote ? { workspaceNote: storageNote } : {}) }
     }
