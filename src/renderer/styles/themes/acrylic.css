@@ -100,7 +100,10 @@ html[data-acrylic='true'] .thread-side-card-layer--overlay .thread-side-card {
 
 /* Inline chips are small, so they need a little more lift to read as code. */
 html[data-acrylic='true'] .an-markdown .an-md-code {
-  background-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  background-color: color-mix(in srgb, var(--text-primary) 5.5%, transparent);
+}
+html[data-acrylic='true'] .an-markdown .an-md-link .an-md-code {
+  background-color: transparent;
 }
 
 /* Selected rows use the same material: a fill a step firmer than hover and
