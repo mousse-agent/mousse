@@ -134,14 +134,15 @@ export function RoutesPanel({
               </span>
               {route.state !== 'failed' && route.why && <span title={route.reason}>{` · ${route.why}`}</span>}
               {route.link && <span>{` · ${route.link}`}</span>}
+              {choice && route.cls === 'quic' && <span> · Automatic only</span>}
             </span>
           }
           control={
             <>
             {choice?.checks.some(check => check.key === route.key) && (
-              <button type="button" className="settings-btn" disabled={busy || selected === route}
+              <button type="button" className="settings-btn" disabled={busy || choice.preferred === route.key}
                 onClick={() => choose(route.key)}>
-                {selected === route ? 'Chosen' : 'Use'}
+                {choice.preferred === route.key ? 'Chosen' : 'Use'}
               </button>
             )}
             {route.remove ? (

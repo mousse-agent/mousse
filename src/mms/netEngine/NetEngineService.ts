@@ -2410,25 +2410,30 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(cutOff ? { needsUpdate: cutOff } : {})
         }
       })
+    const eligible = new Set<NodeId>()
     if (this.helper?.has('path-choice')) {
       for (const device of devices) {
-        const row = started.peers.serving(device.node as NodeId)
-        if (!row || device.direction === 'in' || row.phoneBots || !started.pairing.accepted(device.node as NodeId) ||
-            started.rt.policy.get(device.node as NodeId).blocked || this.cutOff(device.node as NodeId)) continue
+        const node = device.node as NodeId
+        const row = started.peers.serving(node)
+        if (!row || device.direction === 'in' || row.phoneBots || !started.pairing.accepted(node) ||
+            started.rt.policy.get(node).blocked || this.cutOff(node)) continue
+        eligible.add(node)
         const targets = this.routeTargets(device)
-        const cached = this.routeChecks.get(device.node as NodeId)
+        const cached = this.routeChecks.get(node)
+        const signature = JSON.stringify([...targets])
         if (!cached || cached.identity !== row.endpoint || cached.helper !== this.helper ||
-            cached.signature !== JSON.stringify([...targets]) || cached.until <= Date.now()) {
+            cached.signature !== signature || cached.until <= Date.now()) {
           const entry = {
-            identity: row.endpoint, helper: this.helper, signature: JSON.stringify([...targets]),
+            identity: row.endpoint, helper: this.helper, signature,
             until: Infinity, view: { checks: [...targets.keys()].map(key => ({ key })) }
           }
-          this.routeChecks.set(device.node as NodeId, entry)
-          void this.checkRoutes(device.node as NodeId, entry, targets)
+          this.routeChecks.set(node, entry)
+          void this.checkRoutes(node, entry, targets)
         }
-        device.routeChoice = this.routeChecks.get(device.node as NodeId)?.view
+        device.routeChoice = this.routeChecks.get(node)?.view
       }
     }
+    for (const node of this.routeChecks.keys()) if (!eligible.has(node)) this.routeChecks.delete(node)
     for (const key of [...this.since.keys()]) if (!seen.has(key)) this.since.delete(key)
     // A pairing's relay info going stale shows then too.
     const stale = this.relayView ? nextStale(this.relayView, now) : undefined
@@ -3484,9 +3489,11 @@ export class NetEngineService implements EngineDirectoryPort {
     const targets = new Map<string, RouteTarget>()
     targets.set('local', { way: 'lan' })
     for (const address of storedRoutes([...(device.addresses ?? []), ...(device.approvedAddresses ?? [])])) {
+      // QUIC hole punching needs a relay rendezvous, not an address dial.
+      if (address === QUIC_ROUTE) continue
       const parsed = parseRoute(address)
       const way = parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct'
-      targets.set(address === QUIC_ROUTE ? 'quic' : address, { way, address })
+      targets.set(address, { way, address })
     }
     if (device.sshRoute) targets.set('ssh', { way: 'direct', address: device.sshRoute })
     for (const key of device.relay?.allowed ?? []) {
@@ -3516,8 +3523,9 @@ export class NetEngineService implements EngineDirectoryPort {
           const { ms } = await helper.request('path.try', { identity, ...targets.get(check.key), activate: false })
           if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) check.ms = Math.round(ms)
           else check.failed = true
-        } catch {
-          check.failed = true
+        } catch (error) {
+          if (helperCode(error) === 'busy') check.busy = true
+          else check.failed = true
         }
         if (current()) this.changed()
       }
@@ -3540,7 +3548,8 @@ export class NetEngineService implements EngineDirectoryPort {
       if (target === 'automatic') await helper.request('path.preference', { identity: row.endpoint, preference: null })
       await helper.dial(row.endpoint, node, target)
     } finally {
-      this.routeChecks.delete(node)
+      // Preferences belong to the endpoint, including any second pairing.
+      for (const [id, entry] of this.routeChecks) if (entry.identity === row.endpoint) this.routeChecks.delete(id)
       this.changed()
     }
   }
