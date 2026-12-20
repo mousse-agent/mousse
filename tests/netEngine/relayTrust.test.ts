@@ -1,6 +1,6 @@
 /**
  * The relay trust rule (`relayTrust`) and a device's relay row (`deviceRelay`), by whose relay the helper says each
- * route is (§7 `kind`). Inputs listed as the table's rows:
+ * route is (§7 `relay_kind`). Inputs listed as the table's rows:
  * - the helper's kind: `mousse` (a fleet relay, named by its opaque key), `own`, or `other`;
  * - whether the offering device is on the owner's Mousse ID account;
  * - the owner's answer: none, Not now / Stop using (dismissed) for this device, or for another device only;
@@ -97,11 +97,11 @@ describe('a device’s relay row', () => {
           identity: PHONE.toUpperCase(),
           relay: {
             routes: [
-              { destination: MOUSSE.toUpperCase().replace('MOUSSE-RELAY', 'mousse-relay'), kind: 'mousse', region: 'eu', approved: false },
-              { destination: STRANGER, kind: 'other', approved: false },
+              { destination: MOUSSE.toUpperCase().replace('MOUSSE-RELAY', 'mousse-relay'), relay_kind: 'mousse', region: 'eu', approved: false },
+              { destination: STRANGER, relay_kind: 'other', approved: false },
               // Neither a relay address nor a Mousse relay key: dropped.
-              { destination: 'mousse-relay:not-an-id', kind: 'mousse', approved: false },
-              { destination: 'relay://203.0.113.5:443', kind: 'bogus', approved: false }
+              { destination: 'mousse-relay:not-an-id', relay_kind: 'mousse', approved: false },
+              { destination: 'relay://203.0.113.5:443', relay_kind: 'bogus', approved: false }
             ]
           }
         }

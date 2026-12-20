@@ -157,7 +157,7 @@ describe('relays (Phase 3)', () => {
 
   const route = (destination: string, approved = false) => ({
     destination,
-    kind: 'other',
+    relay_kind: 'other',
     relay: RELAY_ID,
     from: 'manifest',
     approved,
@@ -374,7 +374,7 @@ describe('relays trusted without asking', () => {
     asPlus(g, hOnG)
     // The helper says whose each relay is: the stranger's address beside the hosted relay's id is `other`.
     g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: blocks })
-    const route = (destination: string, kind: string) => ({ destination, kind, relay: HOSTED_ID, from: 'manifest', approved: false, source: null })
+    const route = (destination: string, kind: string) => ({ destination, relay_kind: kind, relay: HOSTED_ID, from: 'manifest', approved: false, source: null })
     const manifest = { sequence: 1, issued_at: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, stale: false }
     const before = g.fake!.requests.length
     gRelays.peers.set(h.endpoint, {
@@ -423,7 +423,7 @@ describe('relays trusted without asking', () => {
     writeFileSync(join(folder, 'relay-dismissed.json'), '{ not json')
     await fabric.restartEngine(g)
     const before = g.fake!.requests.length
-    gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER_MOUSSE, kind: 'mousse', from: 'manifest', approved: false, source: null })
+    gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER_MOUSSE, relay_kind: 'mousse', from: 'manifest', approved: false, source: null })
     g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER_MOUSSE })
     // Every relay asks instead, the new Mousse relay too, as the earlier answers can't be read.
     await eventually(() => expect(device(g, hOnG)?.relay?.offered).toEqual(expect.arrayContaining([STRANGER, OTHER_MOUSSE])))
@@ -465,7 +465,7 @@ describe('removing a relay route', () => {
     g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: { state: 'funded', bytes_left: 5000, lasts_secs: 7200 } })
     const manifest = { sequence: 1, issued_at: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, stale: false }
     gRelays.peers.set(h.endpoint, {
-      routes: [{ destination: MOUSSE, kind: 'mousse', from: 'manifest', approved: false, source: null }],
+      routes: [{ destination: MOUSSE, relay_kind: 'mousse', from: 'manifest', approved: false, source: null }],
       manifest,
       keys: true,
       caller: null
@@ -491,7 +491,7 @@ describe('removing a relay route', () => {
     const key = OTHER
     const hOnG = g.mms.netEngine.status().devices[0]!.node
     const device = () => g.mms.netEngine.status().devices.find((row) => row.node === hOnG)
-    gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER, kind: 'mousse', from: 'manifest', approved: false, source: null })
+    gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER, relay_kind: 'mousse', from: 'manifest', approved: false, source: null })
     g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER })
     await eventually(() => expect(device()?.relay?.allowed).toEqual([OTHER]))
     // The answers file can't be written: a folder stands where it goes.
@@ -542,7 +542,7 @@ describe('a Plus computer’s managed relay after grant reconciliation', () => {
     const { ownerOnCaller: hOnG } = await fabric.pair(h, g)
     g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: { state: 'funded', bytes_left: 5000, lasts_secs: 7200 } })
     gRelays.peers.set(h.endpoint, {
-      routes: [{ destination: MOUSSE, kind: 'mousse', from: 'manifest', approved: false, source: null }],
+      routes: [{ destination: MOUSSE, relay_kind: 'mousse', from: 'manifest', approved: false, source: null }],
       manifest: { sequence: 1, issued_at: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, stale: false },
       keys: true,
       caller: null

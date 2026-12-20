@@ -19,7 +19,7 @@ import { helperCode } from './helper/appChannel'
 export interface PeerRelayView {
   /**
    * `destination` is `relay://host:port`, or a Mousse relay's opaque `mousse-relay:<id>` key; `kind` is whose relay it
-   * is, as the helper says (§7).
+   * is, as the helper says (§7 `relay_kind`).
    */
   routes: Array<{ destination: string; approved: boolean; source?: string; kind: NetEngineRelayKind }>
   /** Its manifest's expiry (seconds since 1970) and whether the helper read it stale. */
@@ -104,7 +104,7 @@ export function readPeerRelays(answer: Record<string, unknown> | undefined): Map
         destination,
         approved: route.approved === true,
         ...(typeof route.source === 'string' ? { source: route.source } : {}),
-        kind: KINDS.has(route.kind) ? route.kind : 'other'
+        kind: KINDS.has(route.relay_kind) ? route.relay_kind : 'other'
       })
     }
     const manifest = relay.manifest as Record<string, unknown> | null | undefined
