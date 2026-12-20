@@ -37,7 +37,7 @@ import { AppletStore } from './applets/AppletStore'
 import { MeetingStore } from './meetings/MeetingStore'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ClaudeIntegrationResolver } from './harness/vendors/claude/integrations'
-import { removeClaudeBotTemp } from './harness/claude/locked'
+import { removeClaudeBotTemp } from './harness/claude/botTurn'
 import { AntigravityProviderService } from './harness/acp/presets/antigravity/AntigravityProviderService'
 import { configInstanceStore, ProviderInstanceService } from './harness/instanceMap'
 import { createProviderAccess, type ProviderAccess } from './providers/providerAccess'
@@ -937,8 +937,7 @@ export class MmsProfileServices {
             secrets: this.integrationContext.secrets,
             pluginRoot: join(homeDir, 'providers', 'claude-subscription', 'skill-plugins'),
             env
-          }),
-          onLockedProcess: superviseBotProcess
+          })
         }),
         codexDriver({ builtIn: () => this.codex, proxyKeys: () => this.usageProxyKeys }),
         antigravityDriver({ builtIn: () => this.antigravity }),
@@ -991,7 +990,6 @@ export class MmsProfileServices {
       snapshots: () => harness.instances.snapshots({ kind: 'device' }),
       models: (instanceId) => harness.catalog.models(instanceId, { kind: 'device' }),
       hold: { canHoldBot: (instanceId, policy, model) => harness.canHoldBot(instanceId, policy, model) },
-      refresh: (instanceId) => harness.refreshPolicyFacts(instanceId),
       // Settings → Models → Bots: blank is Automatic.
       defaultModel: () => {
         const chosen = this.settings.get().botModel
@@ -1202,9 +1200,6 @@ export class MmsProfileServices {
       // shown in the app's model picker from its own listing.
       modelOptions: () => botModels.pickable(),
       modelListing: () => harness.llmProviders({ kind: 'device' }),
-      unavailableModelReason: (instanceId) => this.providerInstances.get(instanceId)?.driver === 'acp'
-        ? 'This agent can run tools without asking Mousse.'
-        : undefined,
       images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.

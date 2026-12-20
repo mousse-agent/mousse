@@ -11,7 +11,7 @@ import { appTurn } from '../run/appToolsFixture'
 import type { AgentRuntimePolicy, AgentRuntimeToolApprovalRequest } from '../../src/shared/agents/execution'
 import type { EffectiveAgentGrants } from '../../src/shared/agents/types'
 import type { AdapterHost } from '../../src/mms/harness/adapter'
-import { PI_RPC_EXACT_CAPS } from '../../src/mms/harness/drivers/pi'
+import { PI_RPC_CAPS, piRpcCaps } from '../../src/mms/harness/drivers/pi'
 import { harness, script, setup, type SetupOptions } from './piRpcEngineFixture'
 
 // PR 4 4b2: a definition's authority over Pi's built-in tools, at the gate (`/pi/gate`), on the real
@@ -289,13 +289,15 @@ describe('a definition’s shell where Pi’s shell is not contained (Pi RPC eng
   const scripts = { enabled: true, allowFilesystem: true }
   const shell = (file: string) => ({ name: 'bash', args: { command: `echo ran > ${file}` } })
 
+  const uncontained = { capabilities: piRpcCaps('win32') }
+
   it('asks a person before every command, even under grants that ask nothing; the approval is bound to the exact command', async () => {
     const asked: AgentRuntimeToolApprovalRequest[] = []
     const approved = await run((root) => ({
       policy: policy(root, { script: scripts }),
       grants: grants(...ALL),
       approve: async (request) => (asked.push(request), { status: 'approved', digest: request.argumentDigest })
-    }), [shell('approved.txt')])
+    }), [shell('approved.txt')], {}, uncontained)
     expect(asked.map((request) => [request.canonicalToolName, request.classification, request.arguments])).toEqual([['bash', 'script', { command: 'echo ran > approved.txt' }]])
     expect(readFileSync(join(approved.project, 'approved.txt'), 'utf8').trim()).toBe('ran')
 
@@ -303,7 +305,7 @@ describe('a definition’s shell where Pi’s shell is not contained (Pi RPC eng
       policy: policy(root, { script: scripts }),
       grants: grants(...ALL),
       approve: async () => ({ status: 'denied', reason: 'not this one' })
-    }), [shell('denied.txt')])
+    }), [shell('denied.txt')], {}, uncontained)
     expect(existsSync(join(denied.project, 'denied.txt'))).toBe(false)
     expect(String(denied.results[0].response)).toContain('not this one')
 
@@ -312,7 +314,7 @@ describe('a definition’s shell where Pi’s shell is not contained (Pi RPC eng
       policy: policy(root, { script: scripts }),
       grants: grants(...ALL),
       approve: async () => ({ status: 'approved', digest: 'digest-of-another-command' })
-    }), [shell('other.txt')])
+    }), [shell('other.txt')], {}, uncontained)
     expect(existsSync(join(other.project, 'other.txt'))).toBe(false)
     expect(String(other.results[0].response)).toContain('stale')
   }, 180_000)
@@ -324,7 +326,7 @@ describe('a definition’s shell where Pi’s shell is not contained (Pi RPC eng
         policy: policy(root, { script: scripts, ...unattended }),
         grants: grants(...ALL),
         approve: async (request) => (asked.push(request), { status: 'approved', digest: request.argumentDigest })
-      }), [shell('unattended.txt'), { name: 'write', args: { path: 'written.txt', content: 'x' } }])
+      }), [shell('unattended.txt'), { name: 'write', args: { path: 'written.txt', content: 'x' } }], {}, uncontained)
       expect(asked.map((request) => request.canonicalToolName), JSON.stringify(unattended)).toEqual([])
       expect(existsSync(join(project, 'unattended.txt'))).toBe(false)
       expect(String(results[0].response)).toContain("Shell commands can't run in an unattended agent run")
@@ -334,7 +336,7 @@ describe('a definition’s shell where Pi’s shell is not contained (Pi RPC eng
   }, 180_000)
 
   it('a run with no way to ask a person is refused, saying why', async () => {
-    const { project, results } = await run((root) => ({ policy: policy(root, { script: scripts }), grants: grants(...ALL) }), [shell('unasked.txt')])
+    const { project, results } = await run((root) => ({ policy: policy(root, { script: scripts }), grants: grants(...ALL) }), [shell('unasked.txt')], {}, uncontained)
     expect(existsSync(join(project, 'unasked.txt'))).toBe(false)
     expect(String(results[0].response)).toContain('Shell commands ask a person first on this platform')
   }, 90_000)
@@ -345,7 +347,7 @@ describe('a definition’s shell where Pi’s shell is not contained (Pi RPC eng
       policy: policy(root, { script: scripts }),
       grants: grants(...ALL),
       approve: async (request) => (asked.push(request), { status: 'denied' })
-    }), [shell('contained.txt')], {}, { capabilities: PI_RPC_EXACT_CAPS })
+    }), [shell('contained.txt')], {}, { capabilities: PI_RPC_CAPS })
     expect(asked).toEqual([])
     expect(readFileSync(join(project, 'contained.txt'), 'utf8').trim()).toBe('ran')
   }, 90_000)

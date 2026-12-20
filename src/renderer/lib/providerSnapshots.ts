@@ -788,8 +788,7 @@ function makePickerProviders(snapshots: readonly InstanceSnapshot[] | undefined,
   }
   const providers: PickerProvider[] = []
   for (const snapshot of sortInstances(snapshots)) {
-    // A locked entry runs bot turns only.
-    if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') continue
+    if (!snapshot.enabled.effective) continue
     const listed = catalog.find((provider) => provider.instanceId === snapshot.instanceId)
     // Default agent entries can report fallback models before the user connects them.
     // Added accounts and model APIs remain visible while they need attention.
@@ -981,7 +980,7 @@ export interface SnapshotInstanceInfo {
 const snapshotInstanceInfoMade = new WeakMap<readonly InstanceSnapshot[], Map<string, SnapshotInstanceInfo>>()
 
 function isPickerVisibleSnapshot(snapshot: InstanceSnapshot): boolean {
-  if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') return false
+  if (!snapshot.enabled.effective) return false
   const hasVisibleModels = snapshot.models.entries.some((model) => !model.hidden)
   if (!hasVisibleModels) return false
   if (snapshot.builtIn && !isApiInstance(snapshot) && snapshot.auth.state === 'signed_out') return false
@@ -990,7 +989,7 @@ function isPickerVisibleSnapshot(snapshot: InstanceSnapshot): boolean {
 
 /**
  * Instance badges and display names computed from snapshots in picker order: active picker entries
- * come first so their badges match `ModelFamilyMenu`, followed by other non-locked entries so older
+ * come first so their badges match `ModelFamilyMenu`, followed by other entries so older
  * threads on a disabled second account still keep their badge. Indexed by `instanceId` and, for
  * built-in instances, also by their picker/legacy provider id.
  */
@@ -998,7 +997,7 @@ export function snapshotInstanceInfo(snapshots: readonly InstanceSnapshot[] | un
   if (!snapshots || snapshots.length === 0) return new Map()
   const cached = snapshotInstanceInfoMade.get(snapshots)
   if (cached) return cached
-  const sorted = sortInstances(snapshots).filter((snapshot) => snapshot.config?.profile !== 'locked')
+  const sorted = sortInstances(snapshots)
   const active = sorted.filter(isPickerVisibleSnapshot)
   const rest = sorted.filter((snapshot) => !isPickerVisibleSnapshot(snapshot))
   const ordered = [...active, ...rest]

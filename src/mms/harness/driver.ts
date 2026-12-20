@@ -80,12 +80,6 @@ export interface InstanceConfig {
    * out without asking the runtime, whatever the agent's own sign-in says.
    */
   signedOutInMousse?: boolean
-  /**
-   * `locked`: the entry runs bots only, in a home of its own, under the locked profile of its driver
-   * (Claude Code, PR 6 §3): no user settings, plugins or launch settings, the exact granted tools,
-   * Mousse's grant gate on every call. Chosen when the entry is added; absent for every other entry.
-   */
-  profile?: 'locked'
   /** Codex: the model provider the person chose instead of ChatGPT (docs/plans/codex-own-provider.md); absent = ChatGPT. */
   modelRoute?: CodexModelRoute
 }
@@ -324,8 +318,6 @@ export interface NativeCompactRequest {
 export interface DriverRuntime {
   /** The turn runtime of this instance. */
   readonly adapter: ProviderAdapter
-  /** Whether this runtime holds a bot to its authority, when that depends on the entry's selected executable. */
-  botAuthority?(): boolean
   /**
    * The transport of its single-request route (`HarnessDriver.oneShotRoute`): it carries the runner's request once and reports
    * what comes back (`oneShot/runner.ts`). `spec` names the model and what the request is for; its text comes from the
@@ -592,16 +584,6 @@ export interface HarnessDriver {
    * turns only.
    */
   oneShotRoute?(input: OneShotRouteInput): OneShotRouteDecision
-  /**
-   * Why the entry's tool control is less than its driver can reach, in words for the user (a launch not yet proven for
-   * this version). The card and every refusal of a mode or purpose the entry cannot hold say it.
-   */
-  toolControlReason?(config: InstanceConfig, installedVersion: string | undefined, instanceId: string): string | undefined
-  /**
-   * Its caps are proven for one executable (a check per version): every admission stats the executable again, and one that
-   * changed since its last check is refused until it is checked again.
-   */
-  readonly binaryBoundCaps?: boolean
   /** How the driver's instances sign in, for display; per entry when it depends on the entry's config (`methodLabelOf`). */
   readonly methodLabel?: string | ((config: InstanceConfig) => string)
   /**
@@ -689,7 +671,6 @@ export interface HarnessDriver {
    * Capabilities for an instance at an installed version. `facts` (when the runtime reported them)
    * refine what a preset cannot know statically: fork, models.
    */
-  /** `instanceId`: the entry, for caps that depend on what was read for it (a locked entry's policy). */
   caps(config: InstanceConfig, installedVersion?: string, facts?: RuntimeFacts, instanceId?: string): HarnessCaps
   /**
    * Arguments that make the executable print its version; `null` when it has no such flag (the
@@ -704,21 +685,8 @@ export interface HarnessDriver {
    */
   nativeToolNames?(neutral: NeutralTool, config: InstanceConfig): readonly string[]
   /**
-   * The runtime holds every built-in call of a bot turn to the turn's bot authority
-   * (`AdapterHost.bot`) before it runs, so a bot policy's approvals are answered by the host
-   * (`approve: 'host'`) and never reach a person. Absent: such a policy is refused.
-   */
-  botAuthority?(config: InstanceConfig, instanceId?: string): boolean
-  /**
-   * The runtime holds a bot turn through its approvals (`toolControl: 'approval_only'`): the turn
-   * runs in its asking mode, and every approval it raises is answered by the bot's authority, never
-   * a person (Claude Code's grant gate, Codex's approval requests). What it runs without asking is
-   * not checked. Absent or false: a bot policy there needs `exact` tool control.
-   */
-  botApprovals?(config: InstanceConfig): boolean
-  /**
-   * The granted neutral tools a bot turn on the entry would not be offered now (a locked Claude entry withholds `shell`
-   * where its sandbox can't run), read with the installed version. Absent or empty: every granted tool is offered.
+   * The granted neutral tools a bot turn on the entry would not be offered now (OpenCode withholds
+   * `shell`), read with the installed version. Absent or empty: every granted tool is offered.
    */
   botWithheldTools?(config: InstanceConfig, installedVersion?: string, instanceId?: string): readonly NeutralTool[]
   /**
@@ -728,12 +696,6 @@ export interface HarnessDriver {
    * sandbox is on.
    */
   botSandbox?(config: InstanceConfig, env: InstanceEnv, instanceId?: string): BotSandboxSupport
-  /**
-   * Reads again, now, what the entry's caps and `botAuthority` depend on beyond its config (a
-   * locked Claude entry's organisation policy). The gateway calls it before every bot check point:
-   * approval, dispatch and turn admission.
-   */
-  readPolicyFacts?(config: InstanceConfig, instanceId: string): Promise<void>
   create(context: DriverContext): DriverRuntime
   /**
    * The command that updates a binary installed by `owner`, when there is one. `pkg`: the package
@@ -809,8 +771,6 @@ export function decodeInstanceConfig(raw: Record<string, unknown> | undefined, o
   if (raw.signedOutInMousse === true) config.signedOutInMousse = true
   if (raw.telemetry === 'off' || raw.telemetry === 'agent_setting') config.telemetry = raw.telemetry
   if (typeof raw.promptCacheHour === 'boolean') config.promptCacheHour = raw.promptCacheHour
-  // Only an entry with a home of its own can be locked: the user's own setup is never.
-  if (raw.profile === 'locked' && config.home === 'private') config.profile = 'locked'
   return config
 }
 

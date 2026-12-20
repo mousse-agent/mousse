@@ -36,6 +36,7 @@ export const CODEX_CAPS: HarnessCaps = Object.freeze({
   contextUsage: 'reported',
   // Codex asks Mousse before each tool under the approval policy Mousse sets.
   toolControl: 'approval_only',
+  botControl: 'approvals',
   autoPermissionMode: false,
   budgets: 'unsupported',
   spendLimits: 'unsupported'
@@ -403,10 +404,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // The user's own Codex (the built-in entry), an added entry's service, and a managed entry's.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [codexProviderDir(profileHome), stateDir, managedCodexDir(stateDir)].map((base) => threadWorkspaceFolder(base, threadId)),
     caps: () => CODEX_CAPS,
-    // Every entry holds a bot to its grant through Codex's approvals: its turn runs in Codex's asking
-    // mode, and each approval is answered by the bot's authority (`vendors/codex/botApprovals.ts`).
-    botAuthority: () => true,
-    botApprovals: () => true,
     // Its sandbox holds a bot's commands as the owner set it (`codexBotSandbox`): probed through the entry's own Codex
     // and environment, as its runtime would start it now.
     botSandbox: (_config, _env, instanceId) => codexBotSandboxSupport({ platform, program: instanceId ? adapters.get(instanceId)?.botSandboxProgram() : undefined }),
