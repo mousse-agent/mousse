@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../src/mms/bots/authority/botAuthority'
-import type { ClaudeLockedTurn } from '../src/mms/harness/claude/locked'
+import type { ClaudeBotTurn } from '../src/mms/harness/claude/botTurn'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { ClaudeSubscriptionMetrics } from '../src/mms/harness/vendors/claude/metrics'
@@ -94,7 +94,7 @@ it('a process asked to resume a session that writes under another one reports th
 })
 
 /** A bot's turn: locked to its scratch folder, with only `read` granted. */
-function lockedTurn(): ClaudeLockedTurn {
+function lockedTurn(): ClaudeBotTurn {
   const scratch = temp('claude-one-shot-exit-scratch-')
   const authority = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
@@ -105,7 +105,7 @@ function lockedTurn(): ClaudeLockedTurn {
     time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal },
     spend: null
   })
-  return { authority, ownerEntry: true, cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.', ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined } }
+  return { authority, cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.', ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined } }
 }
 
 const SIGNED_IN = { loggedIn: true, authMethod: 'claude.ai' }

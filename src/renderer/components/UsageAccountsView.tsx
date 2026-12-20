@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 import {
-  accountActive, accountHue, formatCountdown, remainingNow, resetTooltip, summarizeAccounts, usageLevel, type UsageLimitSummary, type UsageResetGain
+  accountActive, accountHue, formatCountdown, remainingNow, resetPassed, resetTooltip, summarizeAccounts, usageLevel, type UsageLimitSummary, type UsageResetGain
 } from '../lib/subscriptionUsage'
 import type { UsageAccount } from '../../shared/providerAuth'
 import { UsageBar } from './UsageBar'
@@ -68,10 +68,12 @@ function LimitCell({ account, summary, now }: { account: UsageAccount; summary: 
   const window = account.windows.find((entry) => entry.id === summary.id)
   if (!window) return <div className="usage-table-cell is-missing settings-muted" role="cell" data-label={summary.heading}>—</div>
   const remaining = remainingNow(window, now)
-  const minutes = remaining === 100 ? undefined : minutesUntil(window.resetsAt, now)
-  return <div className="usage-table-cell" role="cell" data-label={summary.heading} data-testid="usage-table-cell" data-remaining={remaining ?? 'unknown'} title={resetTooltip(window.resetsAt, now)}>
+  const expired = remaining === undefined && resetPassed(window.resetsAt, now)
+  const minutes = expired ? undefined : minutesUntil(window.resetsAt, now)
+  const tooltip = expired ? 'Reset passed — awaiting fresh reading' : resetTooltip(window.resetsAt, now)
+  return <div className="usage-table-cell" role="cell" data-label={summary.heading} data-testid="usage-table-cell" data-remaining={remaining ?? 'unknown'} title={tooltip}>
     <span className="usage-table-cell-top">
-      <span className="usage-table-cell-value usage-level-text" {...(remaining === undefined ? {} : { 'data-usage-level': usageLevel(remaining) })}>{remaining === undefined ? '—' : `${remaining}%`}</span>
+      <span className="usage-table-cell-value usage-level-text" {...(remaining === undefined ? {} : { 'data-usage-level': usageLevel(remaining) })}>{remaining === undefined ? <span className="settings-muted">{expired ? 'Unknown' : '—'}</span> : `${remaining}%`}</span>
       {minutes !== undefined && <span className="usage-table-cell-reset settings-muted">{formatCountdown(minutes)}</span>}
     </span>
     <UsageBar remaining={remaining} label={`${account.label} ${summary.heading}`} size="cell" />

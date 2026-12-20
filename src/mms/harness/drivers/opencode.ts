@@ -200,6 +200,7 @@ export const OPENCODE_CAPS: HarnessCaps = Object.freeze({
   childPolicy: 'enforced',
   contextUsage: 'none',
   toolControl: 'approval_only',
+  botControl: 'approvals',
   autoPermissionMode: false,
   budgets: 'unsupported',
   spendLimits: 'unsupported'
@@ -248,9 +249,6 @@ export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriv
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     versionArgs: () => ['--version'],
     caps: () => ({ ...OPENCODE_CAPS }),
-    // A bot's turn asks about every tool it is offered, and the bot's authority answers each ask (`opencode/botApprovals.ts`).
-    botAuthority: () => true,
-    botApprovals: () => true,
     nativeToolNames: (neutral) => OPENCODE_NATIVE_TOOLS[neutral] ?? [],
     // The shell is never offered to a bot: its commands run through Mousse's own runner.
     botWithheldTools: () => OPENCODE_BOT_WITHHELD,

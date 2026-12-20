@@ -492,6 +492,7 @@ export const UserMessage = memo(function UserMessage({
           data-find-text
           data-message-id={message.id}
           data-part-index="0"
+          data-read-aloud-key={`user-${message.id}`}
         >
           <WithSentQuotes text={text} render={(part) => <PromptText text={part} chips={chipResolver} />} onShowQuote={showQuoteOf} />
         </div>

@@ -782,11 +782,17 @@ html.platform-darwin .overlay-titlebar {
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
 }
-/* The monochrome site mark before a web link, in every chat surface (link-label-view.tsx). */
+/* The site mark or fetched origin favicon before a web link, in every chat surface (link-label-view.tsx). */
 .chat-link-mark {
   display: inline-block;
   margin-right: 0.25em;
   vertical-align: -0.15em;
+}
+.chat-link-favicon {
+  width: 1em;
+  height: 1em;
+  border-radius: 2px;
+  object-fit: contain;
 }
 .chat-link-unbroken {
   white-space: nowrap;

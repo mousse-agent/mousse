@@ -7,14 +7,16 @@ export interface OpenAiSpeechRequest {
   voice: string
   text: string
   providerLabel: string
+  responseFormat?: 'wav' | 'mp3'
   fetchImpl?: typeof fetch
 }
 
 const ERROR_SNIPPET_CHARS = 200
 
-/** Calls an OpenAI-compatible `POST {baseUrl}/audio/speech` and returns the mp3 bytes. */
+/** Calls an OpenAI-compatible `POST {baseUrl}/audio/speech` and returns the audio bytes. */
 export async function requestOpenAiSpeech(request: OpenAiSpeechRequest): Promise<ProviderSpeechResult> {
   const fetchImpl = request.fetchImpl ?? fetch
+  const responseFormat = request.responseFormat ?? 'mp3'
   const response = await fetchImpl(`${request.baseUrl.replace(/\/+$/, '')}/audio/speech`, {
     method: 'POST',
     headers: {
@@ -25,7 +27,7 @@ export async function requestOpenAiSpeech(request: OpenAiSpeechRequest): Promise
       model: request.model,
       input: request.text,
       voice: request.voice,
-      response_format: 'mp3'
+      response_format: responseFormat
     })
   })
   if (!response.ok) {
@@ -35,5 +37,6 @@ export async function requestOpenAiSpeech(request: OpenAiSpeechRequest): Promise
   }
   const audio = new Uint8Array(await response.arrayBuffer())
   if (audio.byteLength === 0) throw new Error(`${request.providerLabel} returned no audio`)
-  return { audio, mimeType: response.headers.get('content-type')?.split(';')[0]?.trim() || 'audio/mpeg' }
+  const fallbackMime = responseFormat === 'wav' ? 'audio/wav' : 'audio/mpeg'
+  return { audio, mimeType: response.headers.get('content-type')?.split(';')[0]?.trim() || fallbackMime }
 }

@@ -24,7 +24,6 @@ const listed = (instanceId: string, model: string): InstanceSnapshot => ({
   install: { state: 'installed', canInstall: false },
   runs: { state: 'yes' },
   auth: { state: 'signed_in' },
-  compatibility: { state: 'tested' },
   caps: { toolControl: 'exact' },
   checkedAt: '2026-12-01T00:00:00.000Z',
   models: { entries: [{ id: model, label: model, source: 'catalog', capabilities: { efforts: [] }, hidden: false, favorite: false }] }
