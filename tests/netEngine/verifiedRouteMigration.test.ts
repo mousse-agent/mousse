@@ -15,7 +15,7 @@ const account: BridgeNodePolicy = {
   blocked: false, maxPermissionMode: 'auto', bots: 'off', agentReach: 'none', work: false, editor: true, terminal: false
 }
 
-function fixture(options: { copied?: boolean; unverified?: boolean; explicit?: string[]; blocked?: boolean } = {}) {
+function fixture(options: { copied?: boolean; unverified?: boolean; explicit?: string[]; blocked?: 'direct' | 'account' } = {}) {
   const db = new DatabaseSync(':memory:')
   onTestFinished(() => db.close())
   function transaction<T>(body: () => T): T {
@@ -51,8 +51,8 @@ function fixture(options: { copied?: boolean; unverified?: boolean; explicit?: s
     CREATE TABLE routes (node TEXT PRIMARY KEY, device TEXT NOT NULL, original TEXT NOT NULL);
   `)
   const save = db.prepare('INSERT INTO policies VALUES (?, ?, ?)')
-  save.run(first.localId, JSON.stringify(direct), Number(options.explicit?.includes('direct') ?? false))
-  save.run(second.localId, JSON.stringify({ ...account, blocked: !!options.blocked }), Number(options.explicit?.includes('account') ?? false))
+  save.run(first.localId, JSON.stringify({ ...direct, blocked: options.blocked === 'direct' }), Number(options.explicit?.includes('direct') ?? false))
+  save.run(second.localId, JSON.stringify({ ...account, blocked: options.blocked === 'account' }), Number(options.explicit?.includes('account') ?? false))
 
   const snapshot = () => ({
     peers: db.prepare('SELECT * FROM net_engine_peers ORDER BY local_id').all(),
@@ -113,17 +113,26 @@ it('folds verified route records once, retains both grants and restores every or
     ...account, maxPermissionMode: 'ask', editor: false
   })
   const routes = f.db.prepare('SELECT * FROM routes').all()
-  expect(routes.map(r => JSON.parse(String(r.original)).grant).sort()).toEqual(['account', 'direct'])
+  const originals = routes.map(r => JSON.parse(String(r.original)))
+  expect(originals).toHaveLength(2)
+  expect(originals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ grant: 'direct', addresses: ['tcp://192.0.2.1:7000'] }),
+    expect.objectContaining({ grant: 'account', source: 'account', computerBinding: 'c'.repeat(64) })
+  ]))
   expect(routes.every(r => r.device === after.peers[0]!.local_id)).toBe(true)
   f.restore()
   expect(f.snapshot()).toEqual(before)
+  for (const table of ['backup', 'policy_backup', 'routes'])
+    expect(f.db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
+  expect(f.fold()).toBe(true)
 })
 
 it.each([
   { explicit: ['direct'], expected: direct },
   { explicit: ['account'], expected: account },
   { explicit: ['direct', 'account'], expected: { ...account, maxPermissionMode: 'ask', editor: false } },
-  { explicit: ['direct'], blocked: true, expected: { ...direct, blocked: true } }
+  { explicit: ['direct'], blocked: 'account' as const, expected: { ...direct, blocked: true } },
+  { explicit: ['account'], blocked: 'direct' as const, expected: { ...account, blocked: true } }
 ])('resolves explicit policy choices without clearing a block ($explicit)', options => {
   const f = fixture(options)
   expect(f.fold()).toBe(true)
