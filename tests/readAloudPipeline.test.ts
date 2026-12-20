@@ -8,23 +8,38 @@ import { kittenTokens } from '../src/renderer/readAloud/kittenTts'
 import { PHONON_TEXT } from '../src/renderer/readAloud/phononTts'
 import { AudioQueuePlayer, PauseGate, transitionReadAloud, trimSilence, type ReadAloudEvent, type ReadAloudStatus } from '../src/renderer/readAloud/playback'
 import { preparePocketText } from '../src/renderer/readAloud/pocketText'
-import { markdownToSpeechChunks, markdownToSpeechText, type SpeechPiece } from '../src/renderer/readAloud/speechText'
+import {
+  createStreamSegmenter,
+  markdownToSpeechChunks,
+  markdownToSpeechText,
+  speechCapabilitiesFor,
+  splitSpeechChunks,
+  unmentionedAttachmentReferences,
+  type SpeechPiece,
+  type SpeechPipelineOptions
+} from '../src/renderer/readAloud/speechText'
 import { supertonicText } from '../src/renderer/readAloud/supertonicTts'
-import { startStreamingSpeaker } from '../src/renderer/voice/streamingSpeaker'
+import { earlyOpening, startStreamingSpeaker } from '../src/renderer/voice/streamingSpeaker'
+import type { ReadAloudRoute } from '../src/renderer/speech/speechRoute'
 
 vi.mock('../src/renderer/speech/audioLevels', () => ({
   createLevelMeter: () => ({ analyser: { connect: () => undefined }, levels: () => [] })
 }))
 
-const streamed = vi.hoisted(() => ({ pieces: [] as SpeechPiece[], parsedChars: 0 }))
+const streamed = vi.hoisted(() => ({
+  pieces: [] as SpeechPiece[],
+  parsedChars: 0,
+  route: { source: 'local', modelId: 'kokoro-82m' } as ReadAloudRoute
+}))
 // Only the local voice is stubbed: it records the pieces the streaming speaker hands it.
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
   useReadAloudStore: {
     getState: () => ({
       startStreaming: (_key: string, _thread: string | null, speak: (route: unknown, options: { signal: AbortSignal }) => Promise<void>) => {
         const controller = new AbortController()
-        const done = speak({ source: 'local', modelId: 'kokoro-82m' }, { signal: controller.signal })
-        return { signal: controller.signal, abort: () => controller.abort(), setPaused: () => undefined, done }
+        const route = streamed.route
+        const done = speak(route, { signal: controller.signal })
+        return { route, signal: controller.signal, abort: () => controller.abort(), setPaused: () => undefined, done }
       }
     })
   }
@@ -34,16 +49,20 @@ vi.mock('../src/renderer/readAloud/localEngine', () => ({
     for await (const piece of pieces) streamed.pieces.push(piece)
   }
 }))
-vi.mock('../src/renderer/readAloud/providerEngine', () => ({ speakWithProviderStream: async () => undefined }))
+vi.mock('../src/renderer/readAloud/providerEngine', () => ({
+  speakWithProviderStream: async (_provider: string, _model: string, pieces: AsyncIterable<SpeechPiece>) => {
+    for await (const piece of pieces) streamed.pieces.push(piece)
+  }
+}))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ speakPiecesOnRemoteComputer: async () => undefined }))
 // Counts the characters of markdown parsed, the cost that grew with the square of a reply's length.
 vi.mock('../src/renderer/readAloud/speechText', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/renderer/readAloud/speechText')>()
   return {
     ...actual,
-    markdownToSpeechSentences: (markdown: string, english?: boolean) => {
+    markdownToSpeechSentences: (markdown: string, options?: SpeechPipelineOptions) => {
       streamed.parsedChars += markdown.length
-      return actual.markdownToSpeechSentences(markdown, english)
+      return actual.markdownToSpeechSentences(markdown, options)
     }
   }
 })
@@ -52,9 +71,14 @@ vi.mock('../src/renderer/readAloud/speechText', async (importOriginal) => {
 const drain = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
 /** Streams `reply` in `tokens`-character deltas; returns the pieces and the delta (1-based) that produced the first one. */
-async function streamReply(reply: string, tokens = 4): Promise<{ pieces: SpeechPiece[]; firstPieceAt: number; deltas: number }> {
+async function streamReply(
+  reply: string,
+  tokens = 4,
+  route: ReadAloudRoute = { source: 'local', modelId: 'kokoro-82m' }
+): Promise<{ pieces: SpeechPiece[]; firstPieceAt: number; deltas: number }> {
   streamed.pieces = []
   streamed.parsedChars = 0
+  streamed.route = route
   const speaker = startStreamingSpeaker('message-1', 'thread-1')!
   let firstPieceAt = 0
   let deltas = 0
@@ -145,8 +169,8 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
     expect(dash[0]!.pauseAfter).toBeLessThan(pauseAfter('.'))
   })
 
-  it('returns no chunks for code-only or emoji-only messages', () => {
-    expect(markdownToSpeechChunks('```js\nconsole.log(1)\n```')).toEqual([])
+  it('speaks a reference for code-only messages and returns no chunks for emoji-only messages', () => {
+    expect(markdownToSpeechChunks('```js\nconsole.log(1)\n```').map((c) => c.text)).toEqual(["There's a code snippet in chat for your reference."])
     expect(markdownToSpeechChunks('🎉🚀')).toEqual([])
   })
 
@@ -212,14 +236,157 @@ describe('kept punctuation on every voice', () => {
 })
 
 describe('streaming speaker', () => {
-  it('starts as early as before: after six words, or after a first sentence that ends sooner', async () => {
+  it('emits grouped spoken references for rich blocks and attachments, deduplicating only explicit mentions in human prose', () => {
+    const bigTable = '| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n| 7 | 8 | 9 |\n| 10 | 11 | 12 |'
+    const tinyTable = '| A | B |\n|---|---|\n| 1 | 2 |'
+    const rows: Array<[string, string, SpeechPipelineOptions?]> = [
+      ['```ts\nconst a = 1\n```\n\n```ts\nconst b = 2\n```', 'There are two code snippets in chat for your reference.'],
+      ['```mermaid\ngraph TD\nA-->B\n```', "There's a diagram in chat for your reference."],
+      [bigTable, "There's a table in chat for your reference."],
+      [bigTable, "There's a table in the document for your reference.", { surface: 'document' }],
+      [tinyTable, 'one, B two.'],
+      ['```mousse-applet\n{"title":"Budget"}\n```', 'The Budget applet is in chat for your reference.', { attachments: { applets: ['Budget'] } }],
+      ['', "There's a file attached in chat for your reference.", { attachments: { files: 1 } }],
+      ['![chart](https://example.com/chart.png)', "There's an image in chat for your reference."],
+      ['[www.example.com](http://www.example.com)', "There's a link in chat for your reference."],
+      ['$$\\frac{a}{b} = c$$', "There's a formula in chat for your reference."],
+      ['E = mc² and x > 0.', 'E mc² and x zero.'],
+      // Generic prose and "Here's the command:" must not suppress the reference.
+      ['The results are below average.\n\n' + bigTable, "The results are below average. There's a table in chat for your reference."],
+      ["Here's the command:\n\n```sh\nls\n```", "Here's the command. There's a code snippet in chat for your reference."],
+      // Explicit pointer + noun suppresses the reference.
+      ['Check the table below.\n\n' + bigTable, 'Check the table below.'],
+      // A synthetic image reference never suppresses a subsequent file reference.
+      ['![a](https://x.test/a.png)\n![b](https://x.test/b.png)', "There are two images in chat for your reference. There's a file attached in chat for your reference.", { attachments: { files: 1 } }],
+      // Titled applet mentioned with "applet" suppresses duplicate reference.
+      ['The Budget applet is ready.\n\n```mousse-applet\n{"title":"Budget"}\n```', 'The Budget applet is ready.'],
+      // R7: escaped display math emits formula ref; two inline display blocks do not drop prose between them.
+      ['\\[x^2+y^2=z^2\\]', "There's a formula in chat for your reference."],
+      ['$$x=1$$ does not imply $$y=2$$', 'does not imply.'],
+      // R8: hard breaks inside pure image or bare-link paragraphs still classify as references.
+      ['![a](https://x.test/a.png)  \n![b](https://x.test/b.png)', 'There are two images in chat for your reference.'],
+      ['https://example.com  \nhttps://example.org', 'There are two links in chat for your reference.'],
+      // R9: kind-aware global pointer and plural nouns (including singular "patch" and excluding "for your reference").
+      ['See the code in chat.\n\n```sh\nls\n```', 'See the code in chat. There\'s a file attached in chat for your reference.', { attachments: { files: 1 } }],
+      ['See the code in chat for your reference.\n\nhttps://example.com', "See the code in chat for your reference. There's a link in chat for your reference."],
+      ['See the patch below.\n\n```diff\n-a\n+b\n```', 'See the patch below.'],
+      ['Check the attached files.', 'Check the attached files.', { attachments: { files: 2 } }]
+    ]
+    for (const [markdown, expected, opts] of rows) {
+      expect(markdownToSpeechText(markdown, opts), markdown).toBe(expected)
+    }
+    expect(unmentionedAttachmentReferences('', { applets: ['Timer', 'Notes'], files: 2 }, 'document'))
+      .toBe('The Timer and Notes applets are in the document for your reference. There are two files attached in the document for your reference.')
+  })
+
+  it('preserves engine-specific parentheses and vocal tags only when the engine supports them', () => {
+    const kokoro = speechCapabilitiesFor({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+    expect(markdownToSpeechText('Cached (about 2 seconds) and empty ().', { capabilities: kokoro })).toBe('Cached (about two seconds) and empty.')
+    expect(markdownToSpeechText('Hi <laugh> there [cheerful].', { capabilities: kokoro })).toBe('Hi there, cheerful.')
+
+    const supertonic = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
+    expect(markdownToSpeechText('<LAUGH>\nHi there <sigh> <unknown>.', { capabilities: supertonic })).toBe('<laugh> Hi there <sigh>.')
+
+    const orpheusEn = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
+    expect(markdownToSpeechText('[CHEERFUL] [professionally] [authoritatively] [formally] [confidently] [casual] Hi, this is for you [FYI] and [laugh](https://example.com).', { capabilities: orpheusEn, english: true }))
+      .toBe('[cheerful] [professionally] [authoritatively] [formally] [confidently] [casual] Hi, this is for you, for your information, and laugh.')
+
+    const orpheusAr = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-arabic-saudi', label: 'Orpheus AR' })
+    expect(markdownToSpeechText('[whisper] Hi <laugh>.', { capabilities: orpheusAr })).toBe('whisper, Hi.')
+
+    const remote = speechCapabilitiesFor({ source: 'remote', node: 'nod_pc' })
+    expect(markdownToSpeechText('<laugh> Hi (quietly) [whisper].', { capabilities: remote })).toBe('<laugh> Hi (quietly) [whisper].')
+  })
+
+  it('enforces maxChars as a hard ceiling in splitSpeechChunks for number phrases and oversized tokens', () => {
+    const expanded = markdownToSpeechText('123456789 987654321 123456789')
+    expect(expanded.length).toBeGreaterThan(200)
+    const chunks = splitSpeechChunks(expanded, 200)
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(200)
+
+    const tokenChunks = splitSpeechChunks('x'.repeat(450), 200)
+    expect(tokenChunks.map((c) => c.length)).toEqual([200, 200, 51])
+
+    const surrogateChunks = splitSpeechChunks('a'.repeat(199) + '𠀀' + 'b'.repeat(20), 200)
+    for (const chunk of surrogateChunks) {
+      expect(chunk.length).toBeLessThanOrEqual(200)
+      expect(chunk.isWellFormed()).toBe(true)
+    }
+  })
+
+  it('does not append a period to mid-sentence Supertonic cuts', () => {
+    expect(supertonicText('Wait for it', 'na', { startsMidSentence: false, endsMidSentence: true })).toBe('<na>Wait for it</na>')
+    expect(supertonicText('Wait for it', 'na', { startsMidSentence: false, endsMidSentence: false })).toBe('<na>Wait for it.</na>')
+  })
+
+  it('starts on a clause break or long run-on without arbitrary 6-word chops, and keeps short first sentences whole', async () => {
+    expect(earlyOpening('Sure so the main reason it failed ')).toBeNull()
+    expect(earlyOpening('First of all, the cache was stale ')).toBe('First of all,')
+    expect(earlyOpening('One two three four five six and seven eight nine ten eleven twelve thirteen fourteen ')).toBe('One two three four five six')
+
+    const first = createStreamSegmenter()({ text: 'Here is a complete opening sentence with more than sixty characters in total.', continues: false })
+    expect(first).toHaveLength(1)
+    const clause = createStreamSegmenter()({ text: 'Even though the build ran smoothly across every single check last night,', continues: true })
+    expect(clause).toHaveLength(1)
+
     const long = await streamReply('Sure so the main reason it failed is the cache. More words follow here.', 1)
-    expect(long.pieces[0]).toEqual({ text: 'Sure so the main reason it', continues: true })
-    // A word counts as complete once the character after its space arrives (the parser trims a trailing space).
-    expect(long.firstPieceAt).toBe('Sure so the main reason it f'.length)
+    expect(long.pieces[0]).toEqual({ text: 'Sure so the main reason it failed is the cache.', pauseAfter: 0.5 })
     const short = await streamReply('Yes. It worked fine in the end, as we hoped.', 1)
     expect(short.pieces[0]!.text).toBe('Yes.')
     expect(short.firstPieceAt).toBe('Yes. I'.length)
+
+    // R1: unclosed parenthesis on Kokoro is held back until closed (no `,` vs `(` prefix mismatch).
+    const parenStream = await streamReply('I handled this (including the tests) and it worked. Here are the results.', 3)
+    expect(parenStream.pieces.map((p) => p.text)).toEqual([
+      'I handled this (including the tests) and it worked.',
+      'Here are the results.'
+    ])
+
+    // R2: streaming image markdown in tiny deltas does not emit `!` or break prefix matching.
+    const imageStream = await streamReply('![chart](https://example.com/chart.png)', 3)
+    expect(imageStream.pieces.map((p) => p.text)).toEqual(["There's an image in chat for your reference."])
+
+    // R3: GFM table without leading pipes is held back whole even on 2-char deltas.
+    const noPipeTable = await streamReply('A | B\n---|---\na | b\nc | d\ne | f\ng | h', 2)
+    expect(noPipeTable.pieces.map((p) => p.text)).toEqual(["There's a table in chat for your reference."])
+
+    // R5: consecutive code fences separated by a blank line coalesce into one reference.
+    const twoCodes = await streamReply('```ts\nconst a = 1\n```\n\n```ts\nconst b = 2\n```', 4)
+    expect(twoCodes.pieces.map((p) => p.text)).toEqual(['There are two code snippets in chat for your reference.'])
+
+    // R5 re-check: partial second URL after a buffered link does not break prefix matching for later prose.
+    streamed.pieces = []
+    const linkSpeaker = startStreamingSpeaker('message-links', 'thread-1')!
+    linkSpeaker.append('https://example.com\n\nhtt')
+    await drain()
+    linkSpeaker.append('ps://example.org\n\nDone.')
+    await drain()
+    linkSpeaker.finish()
+    await linkSpeaker.done
+    expect(streamed.pieces.map((p) => p.text)).toEqual([
+      'There are two links in chat for your reference.',
+      'Done.'
+    ])
+
+    // Provider streaming skips mid-clause earlyOpening and gathers complete sentences.
+    const provider = await streamReply(
+      'First sentence here, with a pause. Second sentence continues the thought cleanly.',
+      2,
+      { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI' }
+    )
+    expect(provider.pieces).toEqual([{ text: 'First sentence here, with a pause. Second sentence continues the thought cleanly.', pauseAfter: 0.75 }])
+
+    // Growing pipe tables are held back whole until finished, never leaking early rows.
+    const tableStream = await streamReply(
+      'Intro.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n| 7 | 8 |\n\nDone.',
+      3
+    )
+    expect(tableStream.pieces.map((p) => p.text)).toEqual([
+      'Intro.',
+      "There's a table in chat for your reference.",
+      'Done.'
+    ])
   })
 
   it('speaks every word once, in order, with each piece carrying its pause', async () => {

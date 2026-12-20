@@ -1,5 +1,7 @@
+import { handedFilesOf } from '../../shared/handedFiles'
 import { isThreadActivityActive, isTurnStoppable, type ChatMessage, type ThreadActivityState, type TurnState } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
+import type { SpeechAttachments } from '../readAloud/speechText'
 import { useAppStore } from '../stores/appStore'
 import { liveTextOver, subscribeLiveText } from '../stores/liveTextStore'
 import { observeVoiceTarget } from './observeVoiceTarget'
@@ -81,6 +83,27 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
       const { threadId, messages, turn, activity } = source.getSnapshot()
       if (threadId === null) return { activeTurnId: null, rows: [] }
       const rows: VoiceReply[] = []
+      const attachments = new Map<string, SpeechAttachments>()
+      const addAttachments = (turnId: string, msg: ChatMessage): void => {
+        const appletTitles = (msg.presentationParts ?? [])
+          .flatMap((part) => (part.type === 'applet' ? [part.reference.title] : []))
+        let images = 0
+        let files = 0
+        for (const file of handedFilesOf(msg.handedFiles)) {
+          if (file.type === 'image') images += 1
+          else files += 1
+        }
+        if (!appletTitles.length && !images && !files) return
+        const existing = attachments.get(turnId)
+        const mergedApplets = [...(existing?.applets ?? []), ...appletTitles]
+        const mergedImages = (existing?.images ?? 0) + images
+        const mergedFiles = (existing?.files ?? 0) + files
+        attachments.set(turnId, {
+          ...(mergedApplets.length ? { applets: mergedApplets } : {}),
+          ...(mergedImages ? { images: mergedImages } : {}),
+          ...(mergedFiles ? { files: mergedFiles } : {})
+        })
+      }
       let lastTurnId = threadId
       let streamingTurnId: string | null = null
       for (const message of messages) {
@@ -89,6 +112,7 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
         if (message.role !== 'assistant' || message.error || message.turnEnd) continue
         const turnId = message.turnId ?? lastTurnId
         if (message.streaming) streamingTurnId = turnId
+        addAttachments(turnId, message)
         const kind = message.kind
         if (!kind || kind === 'message' || kind === 'plan_card') {
           rows.push({ threadId, turnId, rowId: message.id, text: assistantDisplayText(liveTextOver(message.id, message.content)) })
@@ -98,7 +122,7 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
       }
       const working = turn ? isTurnStoppable(turn) : isThreadActivityActive(activity)
       const activeTurnId = working ? turn?.turnId ?? streamingTurnId ?? lastTurnId : turn?.turnId ? null : streamingTurnId
-      return { activeTurnId, settledTurnId: working ? null : turn?.turnId, rows }
+      return { activeTurnId, settledTurnId: working ? null : turn?.turnId, rows, ...(attachments.size ? { attachments } : {}) }
     }
   })
 }

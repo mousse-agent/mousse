@@ -1,4 +1,4 @@
-import { PROVIDER_TTS_MAX_CHARS, type ProviderSpeechResult } from '../../shared/readAloud'
+import { providerTtsMaxChars, type ProviderSpeechResult } from '../../shared/readAloud'
 import { createLevelMeter } from '../speech/audioLevels'
 import { playClipStream, type SpeakOptions } from './playback'
 import { splitSpeechChunks, type SpeechPiece } from './speechText'
@@ -93,7 +93,7 @@ export async function playChunks(chunks: readonly string[], synthesize: Synthesi
 }
 
 export function speakWithProvider(providerId: string, modelId: string, text: string, options: SpeakOptions): Promise<void> {
-  return playChunks(splitSpeechChunks(text, PROVIDER_TTS_MAX_CHARS), providerVoice(providerId, modelId, options.voice), options)
+  return playChunks(splitSpeechChunks(text, providerTtsMaxChars(providerId, modelId)), providerVoice(providerId, modelId, options.voice), options)
 }
 
 export function speakWithProviderStream(
@@ -103,9 +103,10 @@ export function speakWithProviderStream(
   options: SpeakOptions
 ): Promise<void> {
   const synthesize = providerVoice(providerId, modelId, options.voice)
+  const maxChars = providerTtsMaxChars(providerId, modelId)
   return playClipStream(options, async (queueClip, signal) => {
     for await (const { text } of pieces) {
-      for (const chunk of splitSpeechChunks(text, PROVIDER_TTS_MAX_CHARS)) {
+      for (const chunk of splitSpeechChunks(text, maxChars)) {
         if (signal.aborted) return
         const clip = await synthesize(chunk)
         await queueClip((output) => playAudio(clip, { ...options, signal }, output, output.onStart))

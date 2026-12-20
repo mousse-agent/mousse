@@ -628,6 +628,32 @@ export function ttsModelsFromProviders(providers: readonly LlmProviderOption[]):
 
 /** OpenAI's `/audio/speech` input limit; longer text is sent in several requests. */
 export const PROVIDER_TTS_MAX_CHARS = 4096
+const GROQ_ORPHEUS_MAX_CHARS = 200
+
+const isGroqOrpheus = (providerId: string, modelId: string): boolean =>
+  providerId === 'groq' && modelId.startsWith('canopylabs/orpheus')
+
+/** Audio format to request from a provider's `/audio/speech` endpoint. */
+export function providerTtsFormat(providerId: string, modelId: string): 'wav' | 'mp3' {
+  return isGroqOrpheus(providerId, modelId) ? 'wav' : 'mp3'
+}
+
+/** Max characters per `/audio/speech` request for this provider model. */
+export function providerTtsMaxChars(providerId: string, modelId: string): number {
+  return isGroqOrpheus(providerId, modelId) ? GROQ_ORPHEUS_MAX_CHARS : PROVIDER_TTS_MAX_CHARS
+}
+
+/** Inline angle-bracket vocal expression tags supported by Supertonic 3. */
+export const SUPERTONIC_EXPRESSION_TAGS = [
+  'laugh', 'breath', 'surprise', 'sigh', 'scream', 'throatclear', 'sad', 'angry', 'cough', 'yawn'
+] as const
+
+/** Bracketed vocal directions documented for Groq's `canopylabs/orpheus-v1-english` only. */
+export const GROQ_ORPHEUS_ENGLISH_DIRECTIONS = [
+  'cheerful', 'whisper', 'sad', 'angry', 'excited', 'fearful', 'surprised', 'laugh', 'chuckle', 'sigh',
+  'gasp', 'cough', 'sniffle', 'groan', 'yawn', 'dramatic', 'serious', 'calm', 'warm', 'friendly',
+  'professionally', 'authoritatively', 'formally', 'confidently', 'casual'
+] as const
 
 export interface ProviderSpeechRequest {
   providerId: string
