@@ -89,3 +89,38 @@ it('keeps the spoken turn open when unrelated bot work fails', async () => {
   expect(ended).toHaveBeenCalledExactlyOnceWith('chat', undefined)
   stop()
 })
+
+it('emits bot turn attachments on turn end without double-counting extracted local images in live or posted text', async () => {
+  const bot = summary('bot', { homeThreadId: 'home', chat: { activationId: 'chat' }, work: [] })
+  const service = fakeBots({ bots: [bot] })
+  setBotsClient(service.client)
+  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
+  const target = createBotVoiceTarget('bot')
+  const ended = vi.fn()
+  const replied = vi.fn()
+  const stopEnd = target.onTurnEnd(ended)
+  const stopReply = target.onReply(replied)
+
+  noteThreadMessage('home', assistant('home-reply', 'chat', 'Look at this.\n\n![shot](file:///tmp/shot.', true), false)
+  await vi.waitFor(() => expect(replied).toHaveBeenCalledWith(expect.objectContaining({ rowId: 'home-reply', text: 'Look at this.' })))
+
+  noteThreadMessage('home', assistant('home-reply', 'chat', 'Look at this.\n\n![shot](file:///tmp/shot.png)\n\nHere are the details.', true), false)
+  await vi.waitFor(() => expect(replied).toHaveBeenCalledWith(expect.objectContaining({ rowId: 'home-reply', text: 'Look at this.\n\nHere are the details.' })))
+
+  const reply = message(1, {
+    id: 'answer',
+    author: 'bot',
+    kind: 'text',
+    activationId: 'chat',
+    text: 'Look at this.\n\n![shot](file:///tmp/shot.png)\n\nHere are the details.',
+    applets: [{ reference: { appletId: 'a1', revisionId: 'r1', sourceHash: 'h', title: 'Calc', description: 'calc' } }] as never
+  })
+  useBotsStore.setState({
+    bots: [{ ...bot, chat: undefined }],
+    chats: { bot: { messages: [reply], hasMore: false, loadingOlder: false, loaded: true, stale: false } }
+  })
+  expect(ended).toHaveBeenCalledExactlyOnceWith('chat', undefined, { applets: ['Calc'], images: 1 })
+  expect(replied).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Look at this.\n\nHere are the details.' }))
+  stopEnd()
+  stopReply()
+})

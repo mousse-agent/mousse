@@ -1,9 +1,11 @@
+import type { SpeechAttachments } from '../readAloud/speechText'
 import type { VoiceReply, VoiceTarget } from './voiceTarget'
 
 interface ReplySnapshot {
   activeTurnId: string | null
   settledTurnId?: string | null
   failures?: readonly { rowId: string; turnId: string; error: string }[]
+  attachments?: ReadonlyMap<string, SpeechAttachments>
   rows: readonly VoiceReply[]
 }
 
@@ -16,7 +18,7 @@ interface ReplySource {
 /** Follows one conversation while voice chat is open, ignoring the transcript already on screen. */
 export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe, conversation }: ReplySource): VoiceTarget {
   const replyListeners = new Set<(reply: VoiceReply) => void>()
-  const endListeners = new Set<(turnId: string, error?: string) => void>()
+  const endListeners = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
   let unsubscribe: (() => void) | undefined
 
   const start = (): void => {
@@ -75,7 +77,11 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
           silentlyEnded = emittedTurns.has(turnId) || next.activeTurnId ? null : turnId
         }
         completed.add(turnId)
-        for (const listener of endListeners) listener(turnId, error)
+        const turnAttachments = next.attachments?.get(turnId)
+        for (const listener of endListeners) {
+          if (turnAttachments) listener(turnId, error, turnAttachments)
+          else listener(turnId, error)
+        }
       }
       for (const row of fresh) if (row.turnId === active && !ended.has(row.turnId)) emit(row)
     })
