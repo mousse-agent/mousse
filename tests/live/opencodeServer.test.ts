@@ -269,7 +269,7 @@ async function botTurn(runtime: DriverRuntime, project: string, prompt: string, 
     {
       runId: 'r', attemptId: 'a', threadId: 'thread:bot:live', instanceId: 'opencode:opencode', llmProvider: '',
       model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: 'ask',
-      prompt, messages: [], cwd: project, nativeHistory: history, signal: new AbortController().signal
+      prompt, messages: [], cwd: project, headEntryId: history || null, priorHistory: history, signal: new AbortController().signal
     } as never,
     { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
     { delivery: noDelivery(), heartbeat: () => {} } as never,
