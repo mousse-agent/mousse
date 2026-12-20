@@ -727,7 +727,7 @@ export class RemoteLaunchedThreads {
    */
   async fork(
     target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'threadId' | 'record'>,
-    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head'; clientRequestId: string },
+    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; clientRequestId: string },
     options: { idem: string; mark: RoutedAgentMark }
   ): Promise<{ status: 'done'; remoteThreadId: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
     const what = 'the fork'
@@ -743,7 +743,6 @@ export class RemoteLaunchedThreads {
         sourceThreadId: target.remoteThreadId,
         ...(input.atRunOrdinal !== undefined ? { atRunOrdinal: input.atRunOrdinal } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.seedFrom !== undefined ? { seedFrom: input.seedFrom } : {}),
         clientRequestId: input.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark
       }, { idem: options.idem, what })

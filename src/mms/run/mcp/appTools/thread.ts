@@ -229,7 +229,6 @@ const FORK_PROPERTIES = {
   sourceThreadId: { type: 'string', description: 'Defaults to your thread; otherwise any thread of the profile (thread_list), or a thread on another of the user\'s computers by its qualified id (<computer id>:<thread id>): the fork is made there.' },
   atRunOrdinal: { type: 'integer', minimum: 1, description: 'The source run to fork after; the latest finished run when omitted.' },
   title: { type: 'string' },
-  seedFrom: { type: 'string', enum: ['checkpoint', 'current_head'], description: 'When the fork point has no code checkpoint the fork is refused (fork_point_unavailable) unless this is current_head: start from the source\'s current code.' },
   clientRequestId: CLIENT_REQUEST_ID_SCHEMA
 }
 
@@ -1791,16 +1790,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   const forkOnComputer = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext, bot: BotThreadCall | undefined): Promise<ToolOutcome> => onComputer(async () => {
     const atRunOrdinal = args.atRunOrdinal === undefined ? 'latest_stable' : boundedInt(args.atRunOrdinal, 'atRunOrdinal', 1, Number.MAX_SAFE_INTEGER, 1)
     if (args.title !== undefined && typeof args.title !== 'string') throw new Error('title must be a string')
-    if (args.seedFrom !== undefined && args.seedFrom !== 'checkpoint' && args.seedFrom !== 'current_head')
-      throw new Error("seedFrom must be 'checkpoint' or 'current_head'")
     if (args.hidden === true) throw new Error('A fork on another computer shows in that computer\'s sidebar: leave hidden out.')
     const target = remoteTarget(threadId, ctx, 'thread_fork')
     const remote = host.remoteThreads!
     if (!remote.fork) throw new RemoteThreadRefusal('remote_unavailable', 'Threads on other computers need Mousse to be connected to your other computers (Settings → Devices).')
     const forked = await remote.fork(target, {
       atRunOrdinal,
-      ...(typeof args.title === 'string' ? { title: args.title } : {}),
-      ...(args.seedFrom !== undefined ? { seedFrom: args.seedFrom as 'checkpoint' | 'current_head' } : {})
+      ...(typeof args.title === 'string' ? { title: args.title } : {})
     }, { clientRequestId: `thread_fork:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`, actor: actorOf(ctx) })
     if (forked.status === 'uncertain') return json({ ok: false, status: 'uncertain', computer: forked.computer, message: forked.message })
     if (bot) botChip(bot, 'thread_fork', forked.threadId, typeof args.title === 'string' ? args.title : undefined)
@@ -3866,8 +3862,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           throw new McpToolError('mousse_scope_denied', INCOGNITO_LAUNCH_REFUSAL)
         const atRunOrdinal = args.atRunOrdinal === undefined ? 'latest_stable' : boundedInt(args.atRunOrdinal, 'atRunOrdinal', 1, Number.MAX_SAFE_INTEGER, 1)
         if (args.title !== undefined && typeof args.title !== 'string') throw new Error('title must be a string')
-        if (args.seedFrom !== undefined && args.seedFrom !== 'checkpoint' && args.seedFrom !== 'current_head')
-          throw new Error("seedFrom must be 'checkpoint' or 'current_head'")
         if (args.hidden !== undefined && !bot) throw new Error('hidden is for a personal bot\'s fork only: a fork you make is an independent thread, and it always shows in the person\'s sidebar. Leave hidden out.')
         if (args.hidden !== undefined && typeof args.hidden !== 'boolean') throw new Error('hidden must be true or false')
         const hidden = args.hidden === true
@@ -3875,7 +3869,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           sourceThreadId,
           atRunOrdinal,
           title: args.title as string | undefined,
-          seedFrom: args.seedFrom as 'checkpoint' | 'current_head' | undefined,
           clientRequestId: `thread_fork:${ctx.caller.runId}:${toolRequestId(args, ctx)}`,
           // The calling thread made it, as it makes a `thread_create` thread: its launcher, and for a bot's thread the bot.
           startedBy: { threadId: ctx.caller.threadId, ...(hidden ? { hidden } : {}) }
