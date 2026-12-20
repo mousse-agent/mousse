@@ -83,6 +83,27 @@ export class EngineSessions {
     const node = connection.peer
     const client = new EngineClient(connection, this.options.client)
     this.generations.set(client, ++this.generation)
+    this.track(client)
+    this.options.hooks.onOutboundChanged?.(node)
+    const said = await client.hello(this.options.name())
+    if (client.state() !== 'open') throw new NetError('peer_offline')
+    this.handoffReady.set(client, said)
+    // Preparing subscription heads is asynchronous. Re-evaluate preference after the
+    // previous handoff commits, so a late completion cannot overwrite a better path.
+    const pending = this.handoffs.get(node) ?? Promise.resolve()
+    const handoff = pending.catch(() => undefined).then(() => this.select(client))
+    this.handoffs.set(node, handoff)
+    try {
+      await handoff
+    } finally {
+      if (this.handoffs.get(node) === handoff) this.handoffs.delete(node)
+    }
+  }
+
+  private readonly handoffs = new Map<NodeId, Promise<void>>()
+
+  private track(client: EngineClient): void {
+    const node = client.node
     const held = this.clients.get(node) ?? new Set<EngineClient>()
     held.add(client)
     this.clients.set(node, held)
@@ -104,17 +125,19 @@ export class EngineSessions {
       }
       this.options.hooks.onOutboundChanged?.(node)
     })
-    this.options.hooks.onOutboundChanged?.(node)
-    const said = await client.hello(this.options.name())
+  }
+
+  private async select(client: EngineClient): Promise<void> {
     if (client.state() !== 'open') throw new NetError('peer_offline')
-    this.handoffReady.set(client, said)
+    const node = client.node
     const current = this.ready.get(node)
+    if (current === client) return
     if (current && current !== client && current.state() === 'open') {
       if (this.comparePaths(current, client) < 0) return
       try {
         await this.switchPath(node, current, client)
       } catch (error) {
-        held.delete(client)
+        this.clients.get(node)?.delete(client)
         throw error
       }
       return
@@ -122,7 +145,7 @@ export class EngineSessions {
     this.ready.set(node, client)
     this.publishHello(client)
     this.options.hooks.onClientReady(node)
-    this.options.hooks.onPathInUse?.(connection)
+    this.options.hooks.onPathInUse?.(client.connection)
   }
 
   /**
@@ -140,12 +163,19 @@ export class EngineSessions {
   ): Promise<void> {
     const limits = engineLimits()
     const old = await current.switchTo(candidate.connection, limits.pathSwitchDeadlineMs)
+    // During drain the old session is still authenticated and can carry new calls
+    // if the replacement drops. Do not run another hello on the draining transport.
+    const fallback = new EngineClient(old, this.options.client)
+    this.generations.set(fallback, this.generationOf(current))
+    this.handoffReady.set(fallback, this.handoffReady.get(current)!)
+    this.track(fallback)
     this.clients.get(node)?.delete(candidate)
     this.generations.set(current, this.generationOf(candidate))
     this.handoffReady.set(current, this.handoffReady.get(candidate)!)
     this.publishHello(current)
     const next = candidate.connection
     void current.drained(old, limits.pathDrainMs).then(() => {
+      if (this.ready.get(node) !== fallback) this.clients.get(node)?.delete(fallback)
       if (next.isOpen() && current.connection === next) this.options.hooks.onPathInUse?.(next)
     })
   }

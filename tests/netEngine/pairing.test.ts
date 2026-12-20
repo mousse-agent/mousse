@@ -115,6 +115,44 @@ describe('client selection', () => {
   }
   const current = (sessions: EngineSessions): EngineConnection => sessions.client(node).connection
 
+  it('serializes a slow direct handoff and a racing LAN upgrade', async () => {
+    const { sessions, links } = linked([1, 1, 1])
+    const [relay, direct, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    const client = sessions.client(node)
+    const move = client.switchTo.bind(client)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const switching = vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      await gate
+      return move(...args)
+    })
+    const first = sessions.attach(direct!)
+    await vi.waitFor(() => expect(switching).toHaveBeenCalledOnce())
+    const second = sessions.attach(lan!)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    release()
+    await Promise.all([first, second])
+    expect(current(sessions)).toBe(lan)
+  })
+
+  it('uses the draining relay when the replacement LAN connection drops', async () => {
+    const { sessions, links } = linked([1, 1], 200)
+    const [relay, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_drain' as never, deadlineMs: 5000 })
+    await sessions.attach(lan!)
+    links[1]!.cut()
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    expect(await call).toEqual({ on: relay!.id })
+    expect(current(sessions)).toBe(relay)
+  })
+
   it('keeps LAN over newer direct and relay paths, promoting ready alternatives on loss', async () => {
     const { sessions, links, inUse } = linked([1, 1, 1])
     const [lan, direct, relay] = links.map(link => link.outbound)
