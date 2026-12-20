@@ -1581,6 +1581,7 @@ export function registerGuiIpc(
           const pill = services.pill?.getWindow()
           if (pill?.window === win) pill.recordingStarted()
         }
+        if (replay && event.type === 'voice.end') return
         forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data), pillFollowedBots.get(win))
       }
       return
@@ -1668,7 +1669,7 @@ export function registerGuiIpc(
       !registryListOf(event.data, event.type === 'agents.updated' ? 'agents' : 'tasks')
     ) requestCatchUp(senderId, REGISTRY_OMITTED, REGISTRY_OMITTED_DELAY_MS)
     // routeWindowState already broadcast activity and turn state updates; bridging them again would duplicate every IPC.
-    if (!routedState) {
+    if (!routedState && !(replay && event.type === 'voice.end')) {
       bridgeProtocolEvent(
         event,
         target,

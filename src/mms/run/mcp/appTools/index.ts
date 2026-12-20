@@ -269,7 +269,7 @@ export function createAppToolRegistry(input: {
   add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : [])])
   add('projectGit', projectGitTools(host))
   add('profiler', profilerTools(host, engine))
-  add('appearance', [...appearanceTools(host), ...voiceTools(host)])
+  add('appearance', [...appearanceTools(host), ...voiceTools(host, input.bots)])
   add('terminals', terminalTools(host))
   const extensions = typeof input.extensions === 'function' ? input.extensions : () => input.extensions as ExtensionToolHost | undefined
   add('extensions', extensionPanelTools(extensions, () => registry))

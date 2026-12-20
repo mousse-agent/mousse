@@ -3,8 +3,9 @@ import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { DEFAULT_PILL_SETTINGS } from '../../../../shared/pill'
 import { isSpeechSpeed, normalizeSpeechSettings, type MousseSettings, type MousseSettingsUpdate, type SpeechSpeed } from '../../../../shared/settings'
 import { SPEECH_SPEEDS } from '../../../../shared/speechRelay'
+import type { BotAppToolDeps } from './bots'
 import type { AppToolHost } from './host'
-import { disabledInSettings, json, type Availability, type AppToolTurn, type MousseTool, type ToolOutcome } from './types'
+import { disabledInSettings, json, type Availability, type AppToolTurn, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 
 /** The voice chat settings the tools read and change: read aloud speed (`speech.speed`) and the voice chat's `pill.voice`. */
 export interface VoiceSettings {
@@ -106,7 +107,7 @@ export function steppedSpeed(current: number, pace: 'faster' | 'slower' | 'norma
  * aloud speed) and how voice chat listens (filler cues, end-of-turn pause), when the person asks ("speak
  * faster", "stop the filler"). Offered only on spoken turns.
  */
-export function voiceTools(host: AppToolHost): MousseTool[] {
+export function voiceTools(host: AppToolHost, bots?: () => BotAppToolDeps | undefined): MousseTool[] {
   const reach = (): VoiceSettingsToolHost => {
     const tools = host.voice?.()
     if (!tools) throw new Error('Voice settings are not available in this profile.')
@@ -114,6 +115,12 @@ export function voiceTools(host: AppToolHost): MousseTool[] {
   }
   const pendingEnds = new Map<string, { runId: string; seq: number | undefined; armedAt: number }>()
   const closedInRun = new Map<string, string>()
+  const reportEndChip = (ctx: ToolCallContext, result: { status: string; closed: boolean }): void => {
+    if (!ctx.turn.bot) return
+    const deps = bots?.()
+    const at = deps?.host.activationOf(ctx.caller.threadId)
+    if (at) deps?.activity?.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: '' }, VOICE_CHAT_END_TOOL, result)
+  }
   const speeds = SPEECH_SPEEDS.join(', ')
   return [
     {
@@ -191,42 +198,52 @@ export function voiceTools(host: AppToolHost): MousseTool[] {
         if (!tools.endChat) return { text: 'Ending voice chat is not available in this profile.', isError: true }
         const { threadId, runId } = ctx.caller
         if (closedInRun.get(threadId) === runId) {
-          return json({
+          const result = {
             status: 'closing',
             closed: true,
             message: 'Voice chat is already closing once your reply finishes speaking.'
-          })
+          }
+          reportEndChip(ctx, result)
+          return json(result)
         }
         const now = tools.now?.() ?? Date.now()
         const armed = pendingEnds.get(threadId)
-        if (armed && armed.runId === runId) {
-          return json({
+        const sameStep = armed !== undefined && armed.runId === runId &&
+          (ctx.turn.turnSeq === undefined || armed.seq === undefined || ctx.turn.turnSeq === armed.seq)
+        if (sameStep) {
+          const result = {
             status: 'confirmation_required',
             closed: false,
             message: 'Confirmation was already requested in this turn. End your reply now to ask the person to confirm, wait for their reply, and call voice_chat_end again once they say yes.'
-          })
+          }
+          reportEndChip(ctx, result)
+          return json(result)
         }
         const fresh = armed !== undefined && now - armed.armedAt <= VOICE_CHAT_END_CONFIRM_TTL_MS
-        const nextTurn = armed !== undefined && armed.runId !== runId &&
-          (ctx.turn.turnSeq !== undefined && armed.seq !== undefined ? ctx.turn.turnSeq === armed.seq + 1 : true)
+        const nextTurn = armed !== undefined && !sameStep &&
+          (ctx.turn.turnSeq !== undefined && armed.seq !== undefined ? ctx.turn.turnSeq === armed.seq + 1 : armed.runId !== runId)
         if (armed && fresh && nextTurn) {
           pendingEnds.delete(threadId)
           closedInRun.set(threadId, runId)
           const botId = ctx.turn.bot ? host.botIdOf?.(threadId) : undefined
           const conversation: VoiceConversation = botId ? { botId } : { threadId }
           tools.endChat(conversation)
-          return json({
+          const result = {
             status: 'closing',
             closed: true,
             message: 'Voice chat will close once your reply finishes speaking.'
-          })
+          }
+          reportEndChip(ctx, result)
+          return json(result)
         }
         pendingEnds.set(threadId, { runId, seq: ctx.turn.turnSeq, armedAt: now })
-        return json({
+        const result = {
           status: 'confirmation_required',
           closed: false,
           message: 'Voice chat is still open. Ask the person out loud to confirm they want to close voice chat, wait for their reply, and call voice_chat_end again once they confirm.'
-        })
+        }
+        reportEndChip(ctx, result)
+        return json(result)
       }
     }
   ]

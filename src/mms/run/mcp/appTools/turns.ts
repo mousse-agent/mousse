@@ -56,6 +56,20 @@ export class AppToolTurns {
     return updated
   }
 
+  /**
+   * A spoken steer from the person joined this running turn: marks it spoken and advances `turnSeq` so a two-step
+   * verbal confirmation can complete after the person interrupts and confirms in the same run.
+   */
+  advanceSpokenTurn(runId: string): AppToolTurn | undefined {
+    const turn = this.turns.get(runId)
+    if (!turn) return undefined
+    const nextSeq = (this.lastSeq.get(turn.threadId) ?? turn.turnSeq ?? 0) + 1
+    this.lastSeq.set(turn.threadId, nextSeq)
+    const updated: AppToolTurn = { ...turn, spoken: true, turnSeq: nextSeq }
+    this.turns.set(runId, updated)
+    return updated
+  }
+
   /** The run's turn ended, however it ended (the executor's last word on it). */
   dropRun(runId: string): void {
     this.turns.delete(runId)
