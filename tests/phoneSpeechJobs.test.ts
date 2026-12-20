@@ -626,5 +626,48 @@ describe('phone speech host loop', () => {
         clips: 1
       })
     })
+
+    it('honors requested speed on speak jobs for both local and provider synthesis', async () => {
+      const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, opts) => {
+        await opts.onClip(new Float32Array(4), 24_000)
+      })
+      const synthesizeProvider = vi.fn(async () => ({ audio: new Uint8Array([1, 2]), mimeType: 'audio/mpeg' }))
+      const fake = fakeDeps({
+        synthesizeLocal,
+        synthesizeProvider,
+        states: { 'kokoro-82m': { status: 'downloaded' } }
+      })
+      fake.setPreferences({ speed: 1 })
+      fake.deps.setReadAloudSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' })
+      await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hello.', speed: 2.75 }), fake.deps, io().io)
+      expect(synthesizeLocal).toHaveBeenCalledWith('kokoro-82m', 'Hello.', expect.objectContaining({ speed: 2.75 }))
+
+      const providerChannel = io()
+      fake.deps.setReadAloudSelection({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS 1' })
+      await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hello.', speed: 3 }), fake.deps, providerChannel.io)
+      expect(providerChannel.sent[0]).toMatchObject({ type: 'audio', rate: 3 })
+
+      // Forwarding speak with speed retries once without speed if the target computer rejects speed with bad_request.
+      const forwardedParams: Array<Record<string, unknown>> = []
+      const routedFake = fakeDeps({
+        route: {
+          call: vi.fn(async (_node, _method, params: Record<string, unknown>) => {
+            forwardedParams.push({ ...params })
+            if ('speed' in params) throw { name: 'PlatformRequestError', code: 'bad_request', message: 'The request is malformed.' }
+            return { ok: true, clips: 1 }
+          }),
+          transcribe: vi.fn(async () => ''),
+          name: () => 'Mac'
+        }
+      })
+      routedFake.setPreferences({ readAloudNode: 'nod_mac' })
+      const fwdResult = await runPhoneSpeechJob(
+        { ...job('speak', 'readAloud', { text: 'Hello.', speed: 2.5 }), from: { node: 'nod_phone', computer: false } },
+        routedFake.deps,
+        io().io
+      )
+      expect(fwdResult).toEqual({ ok: true, clips: 1 })
+      expect(forwardedParams).toEqual([{ text: 'Hello.', speed: 2.5 }, { text: 'Hello.' }])
+    })
   })
 })

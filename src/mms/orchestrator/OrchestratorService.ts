@@ -3306,6 +3306,23 @@ export class OrchestratorService extends EventEmitter {
     bot?: BotTurnSteer
   ): DeliveryController {
     const threadId = session.threadId
+    const spokenBotSteers = new Set<string>()
+    const deliveryBot: BotTurnSteer | undefined = bot ? {
+      ...bot,
+      take: () => {
+        const taken = bot.take()
+        if (taken?.spoken) spokenBotSteers.add(taken.token)
+        return taken
+      },
+      accepted: (token) => {
+        bot.accepted(token)
+        if (spokenBotSteers.delete(token)) this.appToolTurns.advanceSpokenTurn(runId)
+      },
+      handedBack: (token) => {
+        spokenBotSteers.delete(token)
+        bot.handedBack(token)
+      }
+    } : undefined
     return new DeliveryController({
       runId,
       threadId,
@@ -3320,7 +3337,7 @@ export class OrchestratorService extends EventEmitter {
       admits: (item) => this.mayTakePromotedItem(item, runId) && !this.answeredAsSteerRefusal(threadId, item),
       refuse: (items) => this.returnRefusedSteers(session, items),
       isPerson: (item) => this.steerIsPerson(item),
-      ...(bot ? { bot } : {}),
+      ...(deliveryBot ? { bot: deliveryBot } : {}),
       // A question asked or answered in the thread changes what the turn waits for.
       subscribe: (wake) => {
         const onQuestion = (event: { threadId?: string } | undefined): void => {
@@ -3414,8 +3431,8 @@ export class OrchestratorService extends EventEmitter {
       queue.finishConsumed(item.id, token)
     }
     if (!read) return
-    // A spoken steer makes the rest of the turn a spoken one: the voice settings tools are offered from its next call.
-    if (items.some((item) => item.spoken)) this.appToolTurns.update(runId, { spoken: true })
+    // A spoken steer makes the rest of the turn a spoken one and counts as a fresh spoken reply for confirmation.
+    if (items.some((item) => item.spoken)) this.appToolTurns.advanceSpokenTurn(runId)
     session.queue = this.readQueue(threadId)
     this.emitQueueUpdated(threadId, session.queue)
     // The model has the steered message and has not answered it yet.
@@ -6006,6 +6023,7 @@ export class OrchestratorService extends EventEmitter {
       // Only a bot's threads list the bot tools (`permission_ask`; `consult` on its activation thread).
       botRole: (threadId) => this.botThreads?.roleOf(threadId),
       botHomeOf: (threadId) => this.botThreads?.homeOf?.(threadId),
+      botIdOf: (threadId) => this.botThreads?.botOf?.(threadId)?.botId,
       awaitLiveRun: (threadId) => this.continuationGate(threadId),
       permissionModeFor: (runId) => this.readRunPermissionMode(runId),
       askApproval: (threadId, questions, options) => this.questions.requestAnswers(questions, threadId, options),

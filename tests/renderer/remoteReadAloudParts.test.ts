@@ -25,8 +25,8 @@ function partsFor(clipBytes: number[], partBytes: number): PhoneSpeechAudioPart[
   return parts
 }
 
-function options(signal = new AbortController().signal): SpeakOptions {
-  return { signal, onPlaying: vi.fn(), voice: undefined, speed: () => 1, pause: new PauseGate(), onLevels: vi.fn() }
+function options(signal = new AbortController().signal, speed = 1): SpeakOptions {
+  return { signal, onPlaying: vi.fn(), voice: undefined, speed: () => speed, pause: new PauseGate(), onLevels: vi.fn() }
 }
 
 beforeEach(() => {
@@ -97,7 +97,29 @@ describe('read aloud on another computer', () => {
       `I'm setting up a Gmail filter that keeps the Mousse CI emails out of your inbox and marks them as read. They'll go under a "Mousse CI" label, so nothing gets deleted.`,
       options()
     )
-    expect(request).toHaveBeenCalledWith('speech.remote.call', expect.objectContaining({ method: 'speech.speak', params: { text: expect.stringContaining('nothing gets deleted.') } }))
+    expect(request).toHaveBeenCalledWith('speech.remote.call', expect.objectContaining({ method: 'speech.speak', params: { text: expect.stringContaining('nothing gets deleted.'), speed: 1 } }))
+    expect(played).toEqual(clips)
+  })
+
+  it('sends the requested speed and falls back cleanly when an older remote host rejects speed with bad_request', async () => {
+    const clips = [40_000]
+    const sentParams: Array<Record<string, unknown>> = []
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'speech.remote.call') return { ok: true }
+      const p = params.params as Record<string, unknown>
+      sentParams.push({ ...p })
+      if ('speed' in p) {
+        // Real PlatformRequestError shape from src/preload/index.ts (plain object, not Error instance).
+        throw { name: 'PlatformRequestError', code: 'bad_request', message: 'The request is malformed.' }
+      }
+      for (const data of partsFor(clips, 30 * 1024)) progress?.({ requestId: String(params.requestId), node: NODE, data })
+      return { ok: true, clips: 1 }
+    })
+    await speakOnRemoteComputer(NODE, 'Hello at fast speed.', options(new AbortController().signal, 2.5), { retryDelays: [0] })
+    expect(sentParams).toEqual([
+      { text: 'Hello at fast speed.', speed: 2.5 },
+      { text: 'Hello at fast speed.' }
+    ])
     expect(played).toEqual(clips)
   })
 
@@ -265,6 +287,26 @@ describe('reading a streamed reply with another computer\'s voice', () => {
     await endClip()
     await reading
     expect(waits).toHaveLength(1)
+  })
+
+  it("scales each piece's pause by speed when speed > 1", async () => {
+    const waits: Array<{ ms: number; done: () => void }> = []
+    const wait = (ms: number): Promise<void> => new Promise((resolve) => waits.push({ ms, done: resolve }))
+    const reading = speakPiecesOnRemoteComputer(
+      NODE,
+      stream([{ text: 'One', pauseAfter: 0.5 }, { text: 'Two' }]),
+      options(new AbortController().signal, 2.5),
+      { wait }
+    )
+    await flush()
+    await answer('One')
+    await answer('Two')
+    await endClip()
+    expect(waits.map((entry) => entry.ms)).toEqual([200])
+    waits[0]!.done()
+    await flush()
+    await endClip()
+    await reading
   })
 
   it('stops the clip playing and cancels the piece being fetched on Stop', async () => {

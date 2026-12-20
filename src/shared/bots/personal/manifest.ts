@@ -276,8 +276,8 @@ export const BOT_THEMES_PERMISSION = 'themes'
 /** The theme tools every bot's main turn gets. */
 export const BOT_THEME_TOOLS: readonly string[] = ['theme_read', 'theme_set']
 
-/** The voice settings tools every bot's main turn gets with the theme tools (their group); offered only on a spoken turn. */
-export const BOT_VOICE_TOOLS: readonly string[] = ['voice_settings_read', 'voice_settings_set']
+/** The voice chat tools every bot's main turn gets with the theme tools (their group); offered only on a spoken turn. */
+export const BOT_VOICE_TOOLS: readonly string[] = ['voice_settings_read', 'voice_settings_set', 'voice_chat_end']
 
 const THEME_TOOL_SET: ReadonlySet<string> = new Set([...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS])
 

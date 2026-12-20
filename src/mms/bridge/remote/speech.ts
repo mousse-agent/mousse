@@ -156,13 +156,16 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
         bad()
       return p
     case PHONE_SPEECH_METHODS.speak:
-      exactKeys(p, ['text'])
+      exactKeys(p, ['text'], ['speed'])
       if (
         typeof p.text !== 'string' ||
         !p.text.trim() ||
         Buffer.byteLength(p.text, 'utf8') > PHONE_SPEECH_MAX_TEXT_BYTES
       )
         bad()
+      if (Object.hasOwn(p, 'speed')) {
+        if (typeof p.speed !== 'number' || !(SPEECH_SPEEDS as readonly number[]).includes(p.speed)) bad()
+      }
       return p
     default:
       bad()
@@ -225,7 +228,7 @@ async function handlePhoneSpeech(
       return result
     }
     case PHONE_SPEECH_METHODS.speak:
-      return submit('speak', 'readAloud', { text: params.text })
+      return submit('speak', 'readAloud', { text: params.text, ...(params.speed !== undefined ? { speed: params.speed } : {}) })
     case PHONE_SPEECH_METHODS.warm:
       return submit('warm', params.kind as PhoneSpeechKind, {})
     default:

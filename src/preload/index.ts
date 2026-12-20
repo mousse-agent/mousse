@@ -1769,6 +1769,17 @@ const api = {
       ) => cb(event)
       ipcRenderer.on('speech:remoteProgress', handler)
       return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
+    },
+    /** Fired when a confirmed `voice_chat_end` tool call asks to close voice chat for `conversation`. */
+    onVoiceEnd: (
+      cb: (conversation: import('../shared/microphone').VoiceConversation) => void
+    ): (() => void) => {
+      const handler = (
+        _: Electron.IpcRendererEvent,
+        conversation: import('../shared/microphone').VoiceConversation
+      ) => cb(conversation)
+      ipcRenderer.on('speech:voiceEnd', handler)
+      return () => ipcRenderer.removeListener('speech:voiceEnd', handler)
     }
   },
 

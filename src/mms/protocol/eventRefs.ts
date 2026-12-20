@@ -93,6 +93,7 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'settings.changed': KEYS,
   'stats.lineEdits.updated': KEYS,
   'meetings.activeChanged': KEYS,
+  'voice.end': { threads: ['threadId'], bots: ['botId'] },
   'providers.install-event': KEYS,
   'providers.snapshots': KEYS,
   'providers.operation': KEYS,

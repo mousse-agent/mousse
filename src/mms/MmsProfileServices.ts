@@ -1696,8 +1696,12 @@ export class MmsProfileServices {
       importWallpaper: (path) => this.wallpapers.importFile(path, { network: false }),
       restorePoint: this.themeRestore
     })
-    // The agents' voice settings tools: saved like a change made in Settings, and sent to every window of the profile.
-    this.orchestrator.setVoiceTools(settingsVoiceHost(this.settings, (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } })))
+    // The agents' voice tools: settings save like Settings, and ending voice chat reaches every window of the profile.
+    this.orchestrator.setVoiceTools(settingsVoiceHost(
+      this.settings,
+      (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }),
+      (conversation) => this.events.emit({ channel: 'protocol:event', data: { type: 'voice.end', data: conversation } })
+    ))
     this.orchestrator.setScheduledJobs({
       jobLimits: () => config.agentJobLimits(),
       // A bot's schedules are the bot's: an agent's schedule tools never see or change them.

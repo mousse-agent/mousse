@@ -1112,6 +1112,24 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally { await Promise.all(clients.map(c => c.close())) }
   })
 
+  it('delivers voice.end live to subscribed windows and never replays it on subscribe', async () => {
+    const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    const received: string[] = []
+    try {
+      await gui.connect()
+      gui.onEvent((event) => received.push(event.type))
+      await gui.subscribe(0)
+      const services = await mms.getProfileServices(mms.profileId)
+      services.events.emit({ channel: 'protocol:event', data: { type: 'voice.end', data: { threadId: 't-voice' } } })
+      await gui.request('capabilities')
+      expect(received).toContain('voice.end')
+
+      received.length = 0
+      await gui.subscribe(0)
+      expect(received).not.toContain('voice.end')
+    } finally { await gui.close() }
+  })
+
   it('delivers an attributed local bot reply before the window has received a bot summary', async () => {
     const services = await mms.getProfileServices(mms.profileId)
     const source = { botId: 'receiving-bot', botMessageActivationId: 'act_notice' }

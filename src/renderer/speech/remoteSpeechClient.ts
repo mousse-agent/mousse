@@ -382,6 +382,7 @@ function playAssembledClip(
     const url = URL.createObjectURL(new Blob([clip.audio], { type: clip.mimeType }))
     const audio = new Audio(url)
     audio.preservesPitch = true
+    audio.defaultPlaybackRate = clip.rate
     audio.playbackRate = clip.rate
     output.context.createMediaElementSource(audio).connect(output.node)
     let unsubscribe = (): void => undefined
@@ -472,7 +473,23 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * comes back with clips missing is tried again after a short wait; the clips already kept are not sent to the
  * speakers twice.
  */
-function fetchSegment(node: string, text: string, signal: AbortSignal, retryDelays: readonly number[]): SegmentFetch {
+function isSpeedParamRejected(error: unknown): boolean {
+  if (error instanceof RemoteSpeechError) return error.code === 'invalid'
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (code === 'bad_request' || code === 'invalid') return true
+  }
+  return false
+}
+
+function fetchSegment(
+  node: string,
+  text: string,
+  speed: number | undefined,
+  speedState: { unsupported: boolean },
+  signal: AbortSignal,
+  retryDelays: readonly number[]
+): SegmentFetch {
   const queue: AssembledAudioClip[] = []
   let kept = 0
   let finished = false
@@ -488,8 +505,10 @@ function fetchSegment(node: string, text: string, signal: AbortSignal, retryDela
       const skip = kept
       let seen = 0
       const assembler = new ClipAssembler()
+      const sendSpeed = speed !== undefined && !speedState.unsupported
+      const params: Record<string, unknown> = sendSpeed ? { text, speed } : { text }
       try {
-        const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.speak, { text }, {
+        const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.speak, params, {
           signal,
           onProgress: (data) => {
             const part = data as Partial<PhoneSpeechAudioPart> | null
@@ -509,6 +528,12 @@ function fetchSegment(node: string, text: string, signal: AbortSignal, retryDela
         return null
       } catch (error) {
         if (signal.aborted) return null
+        // Older remote builds validate `speech.speak` with `exactKeys(['text'])` and reject `speed` with `bad_request`.
+        if (sendSpeed && kept === 0 && isSpeedParamRejected(error)) {
+          speedState.unsupported = true
+          attempt -= 1
+          continue
+        }
         const final = error instanceof RemoteSpeechError && FINAL_REFUSALS.has(error.code)
         if (final || attempt >= retryDelays.length) return error
         console.warn(`[read aloud] part failed, trying again (${attempt + 1}/${retryDelays.length})`, error)
@@ -585,10 +610,15 @@ async function playRemoteSegments(
     started = true
     options.onPlaying()
   }
+  const speedState = { unsupported: false }
   const fetchNext = async (): Promise<{ fetch: SegmentFetch; pauseAfter: number } | null> => {
     const segment = await nextSegment(signal)
     if (!segment || signal.aborted) return null
-    return { fetch: fetchSegment(node, segment.text, signal, retryDelays), pauseAfter: segment.pauseAfter }
+    const speed = options.speed()
+    return {
+      fetch: fetchSegment(node, segment.text, speed, speedState, signal, retryDelays),
+      pauseAfter: segment.pauseAfter / Math.max(1, speed)
+    }
   }
 
   try {
