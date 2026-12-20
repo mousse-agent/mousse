@@ -21,6 +21,7 @@ import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { runIsolatedCheckout } from './isolatedCheckout'
 import { addWorktree, checkoutInputsKey, checkoutLayoutKey, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
 import { loadSnapshotWorkspaceMetadataAsync } from './SnapshotWorkspace'
+import { recordWorktreeMade, threadWorktreeMade, worktreeListFor } from '../worktree/WorktreeList'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readRecordedCheckoutHead, recordCheckoutIdentity } from './checkoutIdentity'
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
@@ -628,6 +629,8 @@ export class ThreadWorkspaceManager {
       registered = true
       repositoryLease.release()
       repositoryLease = undefined
+      // In the worktree list as soon as Git registers it, before its files are written.
+      await this.recordInWorktreeList(threadId, worktreePath, repository.repositoryId, branch)
       let effectiveCheckout: string | undefined
       await populateWorktree({
         worktreePath, plan: checkoutPlan, ...writer, signal,
@@ -1225,6 +1228,13 @@ export class ThreadWorkspaceManager {
     if (stored.branch !== from) return
     atomicWriteJsonSync(this.workspacePath, { ...stored, branch: to })
     noteThreadBranchChanged(stored.threadId)
+    void worktreeListFor(getMousseHomeDir()).renameBranch(stored.worktreePath, to).catch(() => undefined)
+  }
+
+  /** Records the worktree this thread (or subagent) just made, or made again, in the installation's worktree list. */
+  private async recordInWorktreeList(threadId: string, path: string, repositoryId: string, branch: string): Promise<void> {
+    const home = getMousseHomeDir()
+    await recordWorktreeMade(home, () => threadWorktreeMade({ home, threadDirectory: this.threadDirectory, threadId, path, repositoryId, branch }))
   }
 
   /**
@@ -1323,6 +1333,7 @@ export class ThreadWorkspaceManager {
         const restored = await this.verify(next)
         if (restored.lifecycle !== 'ready') throw new Error('Reconstructed task workspace failed verification')
         atomicWriteJsonSync(this.workspacePath, restored)
+        await this.recordInWorktreeList(restored.threadId, restored.worktreePath, restored.repositoryId, restored.branch)
         noteThreadBranchChanged(restored.threadId)
         const notice = retirement.keptAsideNotice(rebuilt)
         if (notice) {
@@ -1361,6 +1372,7 @@ export class ThreadWorkspaceManager {
       const restored = await this.verify(next)
       if (restored.lifecycle !== 'ready') throw new Error('Restored task workspace failed verification')
       atomicWriteJsonSync(this.workspacePath, restored)
+      await this.recordInWorktreeList(restored.threadId, restored.worktreePath, restored.repositoryId, restored.branch)
       if (restored.lifecycle === 'ready') await recordCheckoutIdentity(this.threadDirectory, restored.worktreePath)
       this.finishProvisionRecovery(restored)
       noteThreadBranchChanged(restored.threadId)

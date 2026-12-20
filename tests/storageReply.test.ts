@@ -153,7 +153,7 @@ describe('what a damaged or newer reply cannot make the page show', () => {
 })
 
 describe('policy reply validation', () => {
-  const policy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: false }, browser: { captureDays: null } }
+  const policy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: false, trimDays: 3, subagentDays: null }, browser: { captureDays: null } }
 
   it('accepts stored policies and the clock flags', () => {
     expect(parseStoragePolicy(policy)).toEqual(policy)
@@ -165,6 +165,7 @@ describe('policy reply validation', () => {
   it.each([
     ['0 days', { ...policy, worktrees: { ...policy.worktrees, inactiveDays: 0 } }],
     ['4000 days', { ...policy, worktrees: { ...policy.worktrees, inactiveDays: 4000 } }],
+    ['0 trim days', { ...policy, worktrees: { ...policy.worktrees, trimDays: 0 } }],
     ['text days', { ...policy, browser: { captureDays: '30' } }],
     ['a flag as a number', { ...policy, worktrees: { ...policy.worktrees, removeMerged: 1 } }],
     ['no worktree rules', { ...policy, worktrees: undefined }]

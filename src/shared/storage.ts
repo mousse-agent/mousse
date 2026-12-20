@@ -6,6 +6,10 @@ export interface StoragePolicy {
   worktrees: {
     inactiveDays: number | null
     removeMerged: boolean
+    /** Days a thread's worktree is unused before its dependency folders are trimmed (`dependencyTrim.ts`). */
+    trimDays: number | null
+    /** The same for a subagent's worktree. */
+    subagentDays: number | null
   }
   browser: {
     captureDays: number | null
@@ -14,37 +18,54 @@ export interface StoragePolicy {
 
 export const STORAGE_POLICY_MAX_DAYS = 3650
 
+/** What the trim rules are when a saved policy does not name them: a policy saved before they existed reads these. */
+export const STORAGE_TRIM_DEFAULTS = { trimDays: 3, subagentDays: 1 } as const
+
 /**
- * A new profile removes worktrees inactive for 30 days or already merged and deletes browser captures after
- * 30 days. Each rule keeps unpublished work and can be changed in Settings → Storage.
+ * A new profile removes worktrees inactive for 30 days or already merged, trims dependency folders of unused
+ * worktrees, and deletes browser captures after 30 days. Each rule keeps unpublished work and can be changed in
+ * Settings → Storage.
  */
 export const STORAGE_POLICY_DEFAULTS: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { inactiveDays: 30, removeMerged: true },
+  worktrees: { inactiveDays: 30, removeMerged: true, ...STORAGE_TRIM_DEFAULTS },
   browser: { captureDays: 30 }
 }
 
 /**
- * Existing profiles without a saved policy start with the optional cleanup rules off until the person enables them.
+ * Existing profiles without a saved policy start with the optional removal rules off until the person enables them.
+ * Trimming is on: it removes only what a build makes again.
  */
 export const STORAGE_POLICY_EXISTING_INSTALL: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { inactiveDays: null, removeMerged: false },
+  worktrees: { inactiveDays: null, removeMerged: false, ...STORAGE_TRIM_DEFAULTS },
   browser: { captureDays: null }
 }
 
-/** True when any cleanup rule, including automatic trash emptying, would act on a run. */
-export function storagePolicyHasRule(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
+/** True when a trim rule is on. */
+export function storagePolicyTrims(policy: StoragePolicy): boolean {
+  return policy.worktrees.trimDays !== null || policy.worktrees.subagentDays !== null
+}
+
+/** True when a rule that removes worktrees, trash or captures is on, including automatic trash emptying. */
+export function storagePolicyRemoves(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
   return trash.automaticPurge
     || policy.worktrees.inactiveDays !== null
     || policy.worktrees.removeMerged
     || policy.browser.captureDays !== null
 }
 
+/** True when any cleanup rule, including trimming and automatic trash emptying, would act on a run. */
+export function storagePolicyHasRule(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
+  return storagePolicyRemoves(policy, trash) || storagePolicyTrims(policy)
+}
+
 export type StorageCleanupRule =
   | 'worktree-deleted'
   | 'worktree-inactive'
   | 'worktree-merged'
+  /** Dependency folders deleted from an unused worktree, which stays where it is. */
+  | 'worktree-trim'
   | 'worktree-orphan'
   | 'dispatch-worktree'
   | 'browser-capture'
