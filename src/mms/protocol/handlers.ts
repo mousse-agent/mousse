@@ -74,7 +74,7 @@ import { OwnerNameRefused } from '../settings/OwnerAddress'
 import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
-import { listClaimedQueue, listShownQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
+import { listClaimedQueue, listVisibleQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
@@ -2037,6 +2037,15 @@ function mergeSearchResults(local: ThreadSearchResult[], remote: ThreadSearchRes
   return out.slice(0, limit)
 }
 
+/** Merges thread hits and bot chat hits without letting a full page of threads crowd out bot chat matches (or vice versa on small limits). */
+function mergeSearchResultsWithBots(threads: ThreadSearchResult[], bots: ThreadSearchResult[], limit: number): ThreadSearchResult[] {
+  if (!bots.length) return threads.slice(0, limit)
+  if (threads.length + bots.length <= limit) return mergeSearchResults(threads, bots, limit)
+  const reserve = Math.min(bots.length, Math.min(Math.floor(limit / 2), Math.max(5, Math.floor(limit / 4))))
+  const threadCap = Math.max(0, limit - reserve)
+  return mergeSearchResults(threads.slice(0, threadCap), bots.slice(0, limit - Math.min(threads.length, threadCap)), limit)
+}
+
 /** Transcripts a routed search reads: the newest threads, as the agent tool's search does. */
 const ROUTED_SEARCH_MESSAGE_THREADS = 100
 /** Results a `perThread` search may ask for: about one per thread, so a large profile's every match fits. */
@@ -3348,14 +3357,45 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(perThread ? { perThread } : {}),
         ...(titlesOnly ? { titlesOnly } : {})
       })
+      // Personal bot chats live in `bot_messages`, not listed threads; include owner-visible matches unless the
+      // caller asked for thread titles only (the composer's `#` tag picker) or is a remote agent search
+      // (`ctx.routedAgent`). Remote window searches only see bots shared with that device and cap per-bot scan work.
+      const botResults: ThreadSearchResult[] = []
+      if (!titlesOnly && !ctx.routedAgent && ctx.mms.personalBots) {
+        const localCaller = connectionIsLocal(ctx.connection)
+        const remoteNode = !localCaller ? ctx.connection?.bridgeCaller?.node : undefined
+        const canSearchBots = localCaller || Boolean(remoteNode && ctx.mms.botReach)
+        if (canSearchBots) {
+          const allowBot = localCaller ? undefined : (botId: string) => ctx.mms.botReach!.canReach(botId, remoteNode!)
+          const hits = ctx.mms.personalBots.service.searchChats(query, {
+            limit,
+            perBot: perThread,
+            ...(!localCaller ? { maxScanned: 2000 } : {}),
+            allow: allowBot
+          })
+          for (const hit of hits) {
+            botResults.push({
+              threadId: hit.homeThreadId ?? `bot:${hit.botId}`,
+              threadName: hit.botName,
+              botId: hit.botId,
+              matchType: hit.matchType === 'bot' ? 'thread' : 'message',
+              ...(hit.snippet !== undefined ? { snippet: hit.snippet } : {}),
+              ...(hit.messageId !== undefined ? { messageId: hit.messageId } : {})
+            })
+          }
+        }
+      }
+      const localResults = botResults.length
+        ? mergeSearchResultsWithBots(results, botResults, limit)
+        : results
       // A window also searches the user's other computers (each with a short deadline) and is told which it could not.
       const remote =
         ctx.connection?.clientType === 'gui' && ctx.mms.remoteLists && !perThread
           ? await ctx.mms.remoteLists.search(ctx.connection.id, query, limit, { titlesOnly })
           : undefined
-      if (!remote) return { results }
+      if (!remote) return { results: localResults }
       return {
-        results: mergeSearchResults(results, remote.results, limit),
+        results: mergeSearchResults(localResults, remote.results, limit),
         ...(remote.skipped.length ? { skipped: remote.skipped } : {})
       }
     }
@@ -3435,7 +3475,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...common,
           messages: withNewestImages(page?.messages ?? []),
           ...(page?.earlier ? { earlier: page.earlier } : {}),
-          queue: withTranscript ? withImageBudget(listShownQueue(items)) : [],
+          queue: withTranscript ? withImageBudget(listVisibleQueue(items)) : [],
           claimed: withImageBudget(listClaimedQueue(items).filter((item) => !item.internal)),
           connectionFailed: rt.connectionFailed,
           ...(page ? { seq: page.seq, epoch: page.epoch } : {})
@@ -4146,8 +4186,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // the revision is checked against. `open` is false while a merge-back keeps the queue from taking messages.
       const snapshot = ctx.mms.orchestrator.queueSnapshot(threadId)
       return {
-        // A live turn's steers and messages whose delivery is uncertain show with the queue (inline in the turn).
-        items: withImageBudget(listShownQueue([...snapshot.items, ...snapshot.claimed.filter((item) => item.intent === 'steer'), ...(snapshot.uncertain ?? [])])),
+        items: withImageBudget(listVisibleQueue([...snapshot.items, ...snapshot.claimed, ...(snapshot.uncertain ?? [])])),
         claimed: withImageBudget(snapshot.claimed.filter((item) => item.intent !== 'steer')),
         revision: snapshot.revision,
         open: snapshot.open,

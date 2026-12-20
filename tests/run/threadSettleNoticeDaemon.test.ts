@@ -172,7 +172,8 @@ describe('the settle notice: an agent that sends with notify is told when the wo
       turnsOf: (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId),
       noticeTurns: (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId && turn.prompt.startsWith(NOTICE)),
       messages: (threadId: string): ChatMessage[] => d.orch.getOrCreateSession(threadId).messages,
-      queue: (threadId: string): QueuedMessage[] => d.orch.queueSnapshot(threadId).items,
+      queue: (threadId: string): QueuedMessage[] => d.engine.queue.list(threadId),
+      visibleQueue: (threadId: string): QueuedMessage[] => d.orch.queueSnapshot(threadId).items,
       watch: (watchId: string) => d.engine.store.db.statement('SELECT * FROM thread_watches WHERE watch_id = ?').get(watchId) as Record<string, unknown> | undefined
     }
   }
@@ -239,9 +240,10 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     const going = w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go', awaitMode: 'ack' })
     await going
     await waitFor(() => w.queue(w.parent.id).filter((item) => item.settleNotice).flatMap((item) => item.settleNotice!).length === 2, 'both notices queued')
-    // Never a steer of the running turn.
+    // Never a steer of the running turn, and never visible in the user-facing queue.
     expect(w.noticeTurns(w.parent.id)).toHaveLength(0)
     expect(w.queue(w.parent.id).filter((item) => item.settleNotice)).toHaveLength(1)
+    expect(w.visibleQueue(w.parent.id)).toEqual([])
     parentGate.resolve()
     await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'one notice turn')
     await settle()
@@ -401,7 +403,8 @@ describe('the settle notice: an agent that sends with notify is told when the wo
       await waitFor(() => w.queue(w.parent.id).some((item) => item.settleNotice), 'the queued notice')
       await settle()
       expect(w.noticeTurns(w.parent.id)).toHaveLength(0)
-      expect(w.queue(w.parent.id).find((item) => item.settleNotice)).toMatchObject({ heldNotice: true })
+      expect(w.queue(w.parent.id).find((item) => item.settleNotice)).toMatchObject({ heldNotice: true, internal: true })
+      expect(w.visibleQueue(w.parent.id)).toEqual([])
       // The person comes back: the notice runs after their turn, not instead of it.
       await w.d.orch.send('next', false, { threadId: w.parent.id, clientRequestId: 'next' })
       await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice after the person\'s turn')

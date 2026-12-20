@@ -79,8 +79,5 @@ export function canEditQueued(item: QueuedMessage): boolean {
   return !isOptimisticQueueItem(item) &&
     item.state === 'pending' &&
     item.intent !== 'steer' &&
-    !item.subagentNotice?.length &&
-    !item.settleNotice?.length &&
-    !item.inboxIds?.length &&
     !item.workflowInvocationId
 }
