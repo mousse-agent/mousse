@@ -1,3 +1,4 @@
+import { verifiedRoutes, commonAccess } from '../../../shared/netEngine/verifiedRoutes'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, Laptop, Plus, RefreshCw, Smartphone, Undo2, X } from '../../lib/icons'
 import type {
@@ -441,6 +442,10 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
   /** A pairing of the new networking: both its directions are one device. */
   const engineEntry = (device: NetEngineDevice): PaneEntry => {
+    const routes = grouped.get(device.node) ?? [device]
+    const policies = routes.flatMap(route => route.routePolicy ? [route.routePolicy] : [])
+    const common = policies.length === routes.length && policies.some(p => JSON.stringify(p) !== JSON.stringify(policies[0]))
+      ? commonAccess(policies) : undefined
     const sides = engineSides(device)
     const node = nodes.find((item) => item.node === device.node)
     const views = sides.map((side) => ({ side, view: engineSideRow(device, side) }))
@@ -728,6 +733,13 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
               : versionGroup(device.name, node, updateView(device.name, node, undefined, sides.includes('out')))}
           {!removingNow && (device.deviceKind === 'phone' || (sides.includes('out') && !quietNow)) && (
             <SettingsGroup title="Routes" description={relayNotes || undefined} className="prov-editor-section">
+              {routes.length > 1 && routes.map(route => (
+                <SettingsRow key={route.node} title={route.fromAccount ? 'Mousse ID' : 'Direct pairing'}
+                  description={route.online ? 'Online' : 'Offline'} />
+              ))}
+              {common && <SettingsRow title="Access shared by these routes"
+                description={common.blocked ? 'Blocked on at least one route. Each route keeps its own settings.' :
+                  `Permission mode ${common.maxPermissionMode} ? Bots ${common.bots}. Each route keeps its own settings.`} />}
               <RoutesPanel device={device} host={device.deviceKind === 'phone' ? status : undefined} busy={busy} action={action} onChanged={reloadAll} />
             </SettingsGroup>
           )}
@@ -852,6 +864,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   }
 
   const engineDevices = status?.on ? status.devices : []
+  const grouped = verifiedRoutes(engineDevices, status?.computerConflicts, device => device.online)
   const engineNodes = new Set(engineDevices.map((device) => device.node))
   const oldDevices = legacyListed(legacy.devices).filter((device) => !engineNodes.has(device.node))
   const pendingPhones = (accountPhonesShown(status)?.phones ?? [])
@@ -890,7 +903,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     })
   const pendingKeys = new Set(pendingPhones.map((entry) => entry.deviceId).filter(Boolean))
   const entries: PaneEntry[] = [
-    ...engineDevices.filter((device) => !pendingKeys.has(device.deviceId)).map(engineEntry),
+    ...engineDevices.filter((device) => grouped.has(device.node) && !pendingKeys.has(device.deviceId)).map(engineEntry),
     ...pendingPhones,
     ...oldDevices.map(legacyEntry)
   ]

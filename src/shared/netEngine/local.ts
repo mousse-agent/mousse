@@ -301,6 +301,8 @@ export type NetEngineDeviceState =
   | 'removing'
 
 export interface NetEngineDevice {
+  /** Only supplied for pairings that proved the same computer key. */
+  routePolicy?: import('../net/local').BridgeNodePolicy
   deviceKind?: 'phone'
   /**
    * Let in from this computer's Mousse ID account, not paired: Remove is not offered (the helper refuses it,

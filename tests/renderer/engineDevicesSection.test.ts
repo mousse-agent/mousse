@@ -405,6 +405,23 @@ describe('Settings → Devices, new networking', () => {
     expect(await menuItems('Laptop')).toEqual(['Retry', 'Remove…'])
   })
 
+  it('lists a verified computer once and shows both route states and their common access', async () => {
+    const policy = { blocked: false, terminal: false, editor: false, maxPermissionMode: 'ask' as const }
+    daemon({
+      computerConflicts: [{ computer: 'cmp_1', name: 'Studio', holder: 'n1', refused: 'n2', at: 1 }],
+      devices: [
+        device({ node: 'n2', fromAccount: true, online: false, state: 'offline', routePolicy: { ...policy, bots: 'off' } }),
+        device({ node: 'n1', online: true, routePolicy: { ...policy, bots: 'use' } })
+      ]
+    })
+    await mount()
+    expect(rowOf('n1')).toBeTruthy()
+    expect(rowOf('n2')).toBeFalsy()
+    expect(detailText()).toContain('Mousse IDOffline')
+    expect(detailText()).toContain('Direct pairingOnline')
+    expect(detailText()).toContain('Bots off')
+  })
+
   it('lists every pairing once, saying which way it works', async () => {
     daemon({
       devices: [
