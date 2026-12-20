@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now join a Group by pasting an invite link or code from the Join button in the Groups sidebar or from the Create a new Group dialog.
 - Bots in a Group now show their own picture in lists, replies and mentions.
 - The subagents list beside a thread on another computer keeps up again: running subagents show, rows no longer stick on Starting, and finished ones stay listed.
 - Groups now show an Invite people button in the header and settings, list pending invites you can copy or revoke in the session, and explain invite and join errors in plain words.

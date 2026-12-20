@@ -298,6 +298,20 @@
   margin-left: auto;
   flex: none;
 }
+.group-creation .group-join-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-line);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-creation .group-join-option .settings-btn {
+  flex: none;
+  padding-inline: var(--space-12, 12px);
+}
 .group-join .modal-footer .settings-btn,
 .group-creation .modal-footer .settings-btn {
   padding: 4px var(--space-12, 12px);
