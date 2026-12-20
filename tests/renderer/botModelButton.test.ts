@@ -122,6 +122,28 @@ it('with Use bot access there, its button rings what its computer tells and says
   expect(fake.calls.some(([name]) => name === 'setSlots')).toBe(false)
 })
 
+it('drops an expired remote usage window instead of showing its stale pre-reset percentage', async () => {
+  await open(pooled(72), remotePip('use'))
+  const past = new Date(Date.now() - 60_000).toISOString()
+  const future = new Date(Date.now() + 3_600_000).toISOString()
+  await act(async () => fake.emit.usage(told(12, {
+    limits: [
+      { label: '5-hour', left: 12, resetsAt: past },
+      { label: 'Weekly', left: 68, resetsAt: future }
+    ]
+  })))
+  expect(button()?.title).not.toContain('5-hour: 12%')
+  expect(button()?.title).toContain('Weekly: 68% left')
+  expect(ring()?.getAttribute('data-usage-level')).toBe('plenty')
+  // When every window has expired, no ring or stale percent is shown.
+  await act(async () => fake.emit.usage(told(12, {
+    limits: [{ label: '5-hour', left: 12, resetsAt: past }]
+  })))
+  expect(ring()).toBeNull()
+  expect(button()?.title).not.toContain('12%')
+  expect(button()?.title).toContain('No usage info')
+})
+
 it('keeps the rows of the newest read of a bot\'s models when an older one answers after it', async () => {
   await open(pooled(72), remotePip('full'))
   const answers: Array<(info: unknown) => void> = []

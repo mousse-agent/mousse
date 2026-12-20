@@ -39,13 +39,13 @@ export function UsageRowSkeleton({ provider }: { provider: ProviderUsage }) {
   </div>
 }
 
-/** A subscription card's body while its usage is on the way: two slim bars, the size of the real ones. */
+/** A subscription card's body while its usage is on the way: two slim single-line rows, matching the loaded layout. */
 export function UsageCardSkeleton() {
   return <div className="usage-windows usage-card-skeleton" data-testid="usage-card-loading" aria-busy="true" aria-label="Loading usage">
     {[0, 1].map((index) => <div key={index} className="usage-window" aria-hidden="true">
-      <div className="usage-window-head"><span className="usage-skeleton usage-skeleton-label" /><span className="usage-skeleton usage-skeleton-value" /></div>
+      <span className="usage-skeleton usage-skeleton-label" />
       <span className="usage-skeleton usage-skeleton-bar" />
-      <span className="usage-skeleton usage-skeleton-reset" />
+      <span className="usage-skeleton usage-skeleton-value" />
     </div>)}
   </div>
 }
@@ -122,13 +122,14 @@ export const UsageListRow = memo(function UsageListRow({ kind, provider, compute
  * A compact list under its own header, "Other usage · 1 ⌄": a background, no border; it opens and
  * closes with the app's collapse motion. Needs attention is \`dimmed\`.
  */
-export function UsageCollapsibleSection({ id, title, count, open, onToggle, dimmed, children }: {
+export function UsageCollapsibleSection({ id, title, count, open, onToggle, dimmed, className, children }: {
   id: string
   title: string
-  count: number
+  count?: number
   open: boolean
   onToggle: () => void
   dimmed?: boolean
+  className?: string
   children: ReactNode
 }) {
   const bodyId = useId()
@@ -145,13 +146,13 @@ export function UsageCollapsibleSection({ id, title, count, open, onToggle, dimm
     const timer = setTimeout(() => setSettled(true), COLLAPSE_OPEN_MS + COLLAPSE_STAGGER_MS * (COLLAPSE_STAGGER_ITEMS - 1) + 60)
     return () => clearTimeout(timer)
   }, [open])
-  return <section id={id} className={`usage-section usage-enter${dimmed ? ' is-dimmed' : ''}`} data-testid={`usage-section-${id}`} data-open={open}>
+  return <section id={id} className={`usage-section usage-enter${dimmed ? ' is-dimmed' : ''}${className ? ` ${className}` : ''}`} data-testid={`usage-section-${id}`} data-open={open}>
     <button type="button" className="usage-section-head" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
       <span>{title}</span>
-      <span className="settings-muted">· {count}</span>
+      {count !== undefined && <span className="settings-muted">· {count}</span>}
       <ChevronDown size={14} aria-hidden="true" className="usage-section-chevron" />
     </button>
-    <Collapse open={open} id={bodyId} className="usage-section-body" itemCount={count}>
+    <Collapse open={open} id={bodyId} className="usage-section-body" {...(count !== undefined ? { itemCount: count } : {})}>
       <ListSettledContext.Provider value={settled}>{children}</ListSettledContext.Provider>
     </Collapse>
   </section>
