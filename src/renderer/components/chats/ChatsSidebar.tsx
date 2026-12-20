@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { BellOff, ChevronRight, EyeOff, Globe, Pin, Plus, RefreshCw, Search, X } from '../../lib/icons'
+import { BellOff, ChevronRight, EyeOff, Globe, Link2, Pin, Plus, RefreshCw, Search, X } from '../../lib/icons'
 import type { ChatSummary } from '../../../shared/chats'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotMarks } from '../../../shared/bots/personal/marks'
@@ -193,13 +193,11 @@ export function ChatsSidebar() {
   useEffect(() => { useBotsStore.getState().showList() }, [botsProfile])
   const [networkOpen, setNetworkOpen] = useState(false)
   const join = useGroupsStore(s => s.join)
-  const [joining, setJoining] = useState<typeof join>(null)
-  useEffect(() => {
-    if (joining && joining !== join) setJoining(null)
-  }, [joining, join])
+  const joinOpen = useGroupsStore(s => s.joinOpen)
+  const openJoin = () => useGroupsStore.getState().openJoin()
+  const closeJoin = () => useGroupsStore.getState().closeJoin()
   // The older Mousse Net Spaces only for a profile that has them on; Groups need none of them, nor Bridge.
   const olderSpaces = useOlderSpaces()
-  const globe = join ? 'Join Group' : olderSpaces ? 'Open a Space' : null
   const [botMenu, setBotMenu] = useState<BotMenuAt | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -326,7 +324,7 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={toggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{globe && <button aria-label={globe} title={globe} onClick={() => join ? setJoining(join) : setNetworkOpen(true)}><Globe size={15} /></button>}{(creation || networkingFirst || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
+    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={toggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{join ? <button type="button" className="chat-section-join" aria-label="Join Group" title="Join a Group" onClick={openJoin}><Link2 size={14} /><span>Join</span></button> : olderSpaces ? <button aria-label="Open a Space" title="Open a Space" onClick={() => setNetworkOpen(true)}><Globe size={15} /></button> : null}{(creation || networkingFirst || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
       <Collapse open={showGroupsSection} itemCount={groups.length + groupCount + (networkingError ? 1 : 0)}>
         {networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
         {groupSession && <GroupsTree active={chatsWorkspace} />}
@@ -338,7 +336,7 @@ export function ChatsSidebar() {
       <Collapse open={showRecentSection} itemCount={recent.length}>{recent.map((entry) => entry.row())}</Collapse>
     </section>}
     {/* Portaled like the network chat dialog: the sidebar isolates its stacking, which would put the dialog under the workspace. */}
-    {joining && joining === join && createPortal(<GroupJoinDialog session={joining} close={() => setJoining(null)} />, document.body)}
+    {joinOpen && join && createPortal(<GroupJoinDialog session={join} close={closeJoin} />, document.body)}
     {networkOpen && <OpenNetworkChatDialog onClose={() => setNetworkOpen(false)} />}
     {/* A right-click on another row opens its menu as this one hears it and closes: only this menu's own closes it. */}
     {botMenu && <BotRowMenuAt key={`${botMenu.botId}:${botMenu.x}:${botMenu.y}`} at={botMenu} onClose={() => setBotMenu((shown) => (shown === botMenu ? null : shown))} />}

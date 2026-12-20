@@ -148,8 +148,12 @@ const PLUS_CREATE_CODES: Record<string, string> = {
   no_capacity: 'no_capacity',
   rate_limited: 'rate_limited',
   unauthorized: 'unauthorized',
+  unlinked: 'unauthorized',
   conflict: 'id_conflict'
 }
+const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
+const logCode = (value: unknown) =>
+  typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
 
 /**
  * Hosted Groups through the chat Group client over WSS (issue #3287 D3, Rule 1). Plus only finds a Space's node and
@@ -507,8 +511,15 @@ export class ManagedHosted {
     if (inviteId) request.set(7, bytes(inviteId))
     const reply = await this.transport.post('resolve', encodeCbor(request))
     const body = map(reply)
-    if (reply.status !== 200 || !body)
-      throw new SpacesTransportError(String(body?.get(1) ?? 'unavailable'))
+    if (reply.status !== 200 || !body) {
+      const rawCode = body?.get(1)
+      console.warn('hosted Groups: Space resolve failed', {
+        purpose,
+        status: reply.status,
+        code: logCode(rawCode)
+      })
+      throw new SpacesTransportError(String(rawCode ?? 'unavailable'))
+    }
     const origin = typeof body.get(1) === 'string' ? childOrigin(body.get(1) as string) : undefined
     const serverKey = hex(body.get(2), 65)
     const passBytes = body.get(4)
@@ -548,6 +559,7 @@ export class ManagedHosted {
     const code = (error as { code?: unknown })?.code
     if (code === 'id_conflict' || code === 'storage_unavailable' || code === 'unsupported')
       return { state: 'failed', errorCode: code }
+    console.warn('hosted Groups: creation stayed pending', { code: logCode(code) })
     // Anything else may have reached Plus or the node: only status can tell.
     return { state: 'pending' }
   }
@@ -633,38 +645,59 @@ export class ManagedHosted {
     }
     // Every retry uses the same operation and key. Only an authoritative
     // missing receipt permits resending a reservation.
+    const reserveBody = encodeCbor(
+      new Map<number, CborValue>([
+        [1, bytes(opId)],
+        [2, bytes(devicePublicKey)]
+      ])
+    )
+    const sendReserve = async (): Promise<{ reply: SpacesReply; checkedStatus: boolean }> => {
+      try {
+        return { reply: await this.transport.post('reserve', reserveBody), checkedStatus: false }
+      } catch (error) {
+        console.warn('hosted Groups: reserve transport failed', {
+          code: logCode((error as { code?: unknown })?.code)
+        })
+        return { reply: await this.lookup(opId), checkedStatus: true }
+      }
+    }
+    const missing = (res: SpacesReply) => res.status === 404 && notFound(map(res))
     const lookup = prior && prior.state !== 'draft'
     let reply = lookup ? await this.lookup(opId) : undefined
-    if (!reply || (reply.status === 404 && notFound(map(reply)))) {
-      try {
-        reply = await this.transport.post(
-          'reserve',
-          encodeCbor(
-            new Map<number, CborValue>([
-              [1, bytes(opId)],
-              [2, bytes(devicePublicKey)]
-            ])
-          )
-        )
-      } catch {
-        reply = await this.lookup(opId)
-      }
+    if (!reply || missing(reply)) {
+      const first = await sendReserve()
+      reply = first.reply
+      // A lost reserve confirmed missing by Plus never created a receipt; resend once with identical bytes.
+      if (first.checkedStatus && missing(reply)) reply = (await sendReserve()).reply
     }
     const answer = map(reply)
     const spaceId = hex(answer?.get(1), 16)
     const state = answer?.get(2)
     if (reply.status !== 200) {
-      const code = PLUS_CREATE_CODES[String(answer?.get(1))]
+      const rawCode = answer?.get(1)
+      const code = PLUS_CREATE_CODES[String(rawCode)]
+      console.warn('hosted Groups: reserve failed', {
+        status: reply.status,
+        code: logCode(rawCode)
+      })
       if (code === 'rate_limited') return { state: 'retry' }
       return code && (reply.status < 500 || code === 'no_capacity')
         ? this.finish(opId, code)
         : { state: 'pending' }
     }
-    if (!spaceId || (prior?.state === 'reserved' && spaceId !== prior.spaceId))
+    if (!spaceId || (prior?.state === 'reserved' && spaceId !== prior.spaceId)) {
+      console.warn('hosted Groups: reserve answer missing matching spaceId', { status: reply.status })
       return { state: 'pending' }
+    }
     if (state === 'expired' || state === 'cancelled' || state === 'deleted')
       return this.finish(opId, state)
-    if (state !== 'reserved' && state !== 'active') return { state: 'pending' }
+    if (state !== 'reserved' && state !== 'active') {
+      console.warn('hosted Groups: reserve answer had unexpected state', {
+        status: reply.status,
+        state: logCode(state)
+      })
+      return { state: 'pending' }
+    }
     this.save(opId, { ...draft, state: 'reserved', devicePublicKey, spaceId })
     for (const delay of [0, 250, 750, 1500]) {
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay))

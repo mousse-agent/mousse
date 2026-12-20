@@ -18,8 +18,11 @@ const unavailable = 'This invitation is unavailable. Ask for a new link.'
 const terminalFailure = (code?: string) => {
   if (code === 'expired' || code === 'invite_expired') return expired
   if (code === 'denied' || code === 'access_denied') return 'Your request to join was denied.'
+  if (code === 'forbidden' || code === 'not_allowed' || code === 'permission_denied')
+    return 'You are not allowed to join this Group.'
   if (code === 'closed') return 'This invitation was cancelled or denied.'
-  if (code === 'existing' || code === 'conflict') return "You're already a member of this Group."
+  if (code === 'existing' || code === 'conflict' || code === 'already_member')
+    return "You're already a member of this Group."
   if (code === 'revoked' || code === 'used' || code === 'invite_unavailable') return unavailable
 }
 const recoverableError = (code?: string) => {
