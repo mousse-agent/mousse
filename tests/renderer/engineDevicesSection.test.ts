@@ -1811,6 +1811,25 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     ])
   })
 
+  it('says a LAN route check that found no address was not found yet instead of blaming connectivity', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'relay',
+          routeChoice: { checks: [{ key: 'local', notFound: true }] }
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows()).toContainEqual(
+      expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed · Not found on this network yetUse$/)
+    )
+    expect(host.textContent).not.toContain('Couldn’t connect from here')
+  })
+
   it('shows the transport of a connection only the other computer made', async () => {
     daemon({
       devices: [

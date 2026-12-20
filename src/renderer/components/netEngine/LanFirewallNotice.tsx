@@ -58,18 +58,18 @@ export function LanFirewallNotice() {
   }
 
   const guidance = status === 'managed'
-    ? 'Your organization manages this setting. Ask your administrator to allow Mousse.'
+    ? 'Your organization manages this setting. Ask your administrator to allow Mousse and mousse-helper.exe.'
     : status === 'needs-admin'
-      ? 'Ask a Windows administrator to allow Mousse on private networks.'
+      ? 'Ask a Windows administrator to allow Mousse and mousse-helper.exe on this network.'
       : openFailed
-        ? 'Open Windows Firewall and choose Allow an app through Windows Firewall.'
+        ? 'Open Windows Firewall, choose Allow an app through Windows Firewall, and review Advanced settings → Inbound Rules for any Block rule on Mousse or mousse-helper.exe.'
         : opened
-          ? 'Choose Change settings and allow Mousse on Private. If the block remains, review Mousse’s inbound rules in Advanced settings.'
-          : 'Allow Mousse on private networks in Windows Firewall.'
+          ? 'Choose Change settings and allow Mousse. If the block remains, open Advanced settings → Inbound Rules and remove or allow any Block rule for Mousse or mousse-helper.exe on Private or Public.'
+          : 'Allow Mousse and mousse-helper.exe in Windows Firewall (remove any Block rule in Advanced settings → Inbound Rules).'
 
   return (
     <SettingsRow
-      title={<span role="status" className="settings-status-warn">Windows Firewall blocks Mousse on private networks</span>}
+      title={<span role="status" className="settings-status-warn">Windows Firewall blocks Mousse on this network</span>}
       description={guidance}
       control={status === 'blocked' && (
         <button type="button" className="settings-btn" disabled={opening} onClick={() => void openSettings()}>
