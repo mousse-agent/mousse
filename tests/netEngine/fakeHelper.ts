@@ -74,10 +74,25 @@ const grantWaysOk = (ways: unknown): ways is string[] =>
 const wayOfRoute = (route: Conn['route']): string =>
   !route ? 'lan' : route.kind === 'quic' ? 'quic' : route.kind === 'relay' || route.class.startsWith('relay') ? 'relay' : route.class
 /**
- * Features every helper this app runs with has, whatever its minor: roles, a way on every invitation, and a pasted
- * link's confirmed id. The app no longer checks for them.
+ * What every helper this app runs with does, whatever its minor: the real helper speaks 1.2 only and lists none of
+ * these. The app never checks for them; the fake answers their operations at any minor.
  */
-const ALWAYS_LISTED = new Set(['grant-roles', 'invite-way', 'confirmed-link'])
+const ALWAYS_LISTED = new Set([
+  'grant-roles',
+  'invite-way',
+  'confirmed-link',
+  'route-readiness',
+  'join-probe',
+  'grant-revoke-local',
+  'grant-add-connected',
+  'version-refusals',
+  'pair-with-ip',
+  'pair-with-ip-names',
+  'direct-status',
+  'path-choice',
+  'path-callback',
+  'managed-tunnel'
+])
 
 /** A Send link invitation at its host (kind 2): the code it shows and the tries left (design 1b §5.1). */
 export interface FakeLinkInvite extends TicketFields {

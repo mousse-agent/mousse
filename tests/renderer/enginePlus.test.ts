@@ -23,7 +23,7 @@ const { EngineDevicesSection } = await import(
 const { forgetPlusSignIn } = await import('../../src/renderer/components/netEngine/EnginePlusGroup')
 const { removalText } = await import('../../src/renderer/components/netEngine/plusRows')
 
-const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true }
+const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true, direction: 'in' }
 const LINKED: NetEnginePlus = {
   configured: true,
   linked: true,

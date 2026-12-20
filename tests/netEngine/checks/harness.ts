@@ -882,7 +882,8 @@ export class Fabric {
         }, 60_000)
       )
     for (const computer of this.all) {
-      if (!computer.mms.netEngine.status().reach) continue
+      // A 1.0 fake keeps no routes config.
+      if (!REAL_HELPER && this.network.minor < 1) continue
       const before = computer.engine
       const port = await freePort()
       computer.port = port
@@ -1226,7 +1227,7 @@ export function allowRelays(computer: Pick<Computer, 'mms' | 'dispatch'>): () =>
 
 /** A port nothing listens on now. */
 async function freePort(): Promise<number> {
-  const server = createServer()
+  const server = createNetServer()
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
   await new Promise<void>((resolve) => server.close(() => resolve()))

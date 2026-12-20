@@ -553,10 +553,10 @@ export class EngineHelper {
   }
 
   /**
-   * The helper's `hello` with this computer's name and profile; answers what it said of itself. The app offers
-   * protocol 1.2 (pairing flow §1): a 1.2 helper lists what it implements in `features`; a 1.1 helper answers
-   * `[1, 1]` with no list, and a 1.0 helper `[1, 0]`, serving 1a's messages only. The app says it takes streams of
-   * grants whose role is not `owner` (`grant-roles`): a helper hands those only to an app that said so (§8.4).
+   * The helper's `hello` with this computer's name and profile; answers what it said of itself. Protocol 1.2 (pairing
+   * flow §1): the helper refuses a lower one, and lists in `features` only what depends on how it runs. The app says it
+   * takes streams of grants whose role is not `owner` (`grant-roles`): a helper hands those only to an app that said
+   * so (§8.4).
    */
   async hello(): Promise<Record<string, unknown>> {
     const profile = this.options.profile?.()
@@ -738,8 +738,7 @@ export class EngineHelper {
         if (direction === 'outbound') {
           this.clearAttachRetry(conn)
           // Wire support alone doesn't prove that the peer accepts calls back.
-          if (this.has('path-callback') && connection.isOpen() && this.reverse.get(conn) === connection &&
-              isDirectClient(connection)) {
+          if (connection.isOpen() && this.reverse.get(conn) === connection && isDirectClient(connection)) {
             const signal = (ready: boolean) => {
               if (this.channel.isOpen() && this.ups.has(conn)) void this.channel.request('path.callback', { conn, ready }).catch(() => undefined)
             }
@@ -759,25 +758,21 @@ export class EngineHelper {
     return connection
   }
 
-  /** Whether the helper speaks protocol 1.`minor` or later (its `hello` answer). */
-  speaks(minor: number): boolean {
-    const proto = this.info.proto
-    return Array.isArray(proto) && proto[0] === 1 && typeof proto[1] === 'number' && proto[1] >= minor
+  /** Whether the helper has answered `hello`: until then `info` says nothing, and its routes are not known. */
+  ready(): boolean {
+    return Array.isArray(this.info.proto)
   }
 
-  /**
-   * Whether the helper implements `feature` (its 1.2 `hello` lists it). A new field or operation is sent only then:
-   * an older helper ignores a field it does not know and would answer as if it had not been sent.
-   */
+  /** Whether the helper's `hello` lists `feature`: something that depends on how it runs (`front`, account trust's). */
   has(feature: EngineFeature): boolean {
     const features = this.info.features
-    return this.speaks(2) && Array.isArray(features) && features.includes(feature)
+    return Array.isArray(features) && features.includes(feature)
   }
 
-  /** What the helper implements beyond 1.1, as its `hello` listed it. */
+  /** What the helper's `hello` listed of how it runs. */
   features(): EngineFeature[] {
     const features = this.info.features
-    if (!this.speaks(2) || !Array.isArray(features)) return []
+    if (!Array.isArray(features)) return []
     return features.filter((item): item is EngineFeature =>
       (ENGINE_FEATURES as readonly unknown[]).includes(item)
     )
@@ -1005,7 +1000,7 @@ export class EngineHelper {
     if (event.ev === 'path.reopen' && typeof event.from === 'number' && typeof event.conn === 'number') {
       const old = this.connections.get(event.from)
       const next = this.connections.get(event.conn)
-      if (old && this.has('path-choice')) {
+      if (old) {
         const up = this.ups.get(event.conn)
         if (up?.identity === old.endpoint && up?.dir === 'out') {
           up.selectedPath = true

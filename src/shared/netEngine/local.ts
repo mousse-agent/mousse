@@ -200,13 +200,6 @@ export function directCode(typed: string): string | undefined {
   return code.length === 12 ? `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}` : undefined
 }
 
-/**
- * The helper feature that dials a typed computer name for Pair with IP (`join.direct {address: "name:port"}`) and
- * gives the host's name with its code (listed with `pair-with-ip`, from wire minor 4). Without it, Pair with IP takes an IP
- * address only.
- */
-export const DIRECT_NAMES_FEATURE = 'pair-with-ip-names' satisfies EngineFeature
-
 /** A typed or shown Pair with IP host that is a computer name, not an IPv4 or IPv6 address. */
 export const isDirectName = (host: string): boolean => !!host && !parseIpv4(host) && !host.includes(':')
 
@@ -245,11 +238,11 @@ export function parseDirectAddress(text: string): { host: string; port: number; 
 
 /**
  * What Pair with IP's joiner typed, as `join.direct` takes it (`host:port`, an IPv6 address in brackets), or the first
- * thing to fix. The computer field takes a name (when `names`), an IPv4 address, or an IPv6 address with or without
+ * thing to fix. The computer field takes a name, an IPv4 address, or an IPv6 address with or without
  * brackets; a port typed after it (`192.168.1.20:47100`) is used when the Port field is empty. An address the helper
  * would refuse as `bad_address` is never returned.
  */
-export function directAddress(computer: string, portText: string, names: boolean): { address: string } | { error: string } {
+export function directAddress(computer: string, portText: string): { address: string } | { error: string } {
   let host = computer.trim()
   let port = portText.trim()
   const inline = /^(\[[^\]]*\]|[^:]*):(\d*)$/.exec(host)
@@ -257,12 +250,11 @@ export function directAddress(computer: string, portText: string, names: boolean
     host = inline[1]!
     if (!port) port = inline[2]!
   }
-  if (!host) return { error: names ? 'Type its computer name or IP address.' : 'Type its IP address.' }
+  if (!host) return { error: 'Type its computer name or IP address.' }
   if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`
   // The computer is read first, with a stand-in port, so its fix is asked for before the port's.
   const read = parseDirectAddress(`${host}:1`)
-  if (!read || (read.name && !names))
-    return { error: names ? 'That isn’t a computer name or IP address.' : 'That isn’t an IP address.' }
+  if (!read) return { error: 'That isn’t a computer name or IP address.' }
   if (!port) return { error: 'Type its port.' }
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return { error: 'The port is a number from 1 to 65535.' }
   return { address: `${host}:${port}` }
@@ -605,34 +597,18 @@ export const isInviteApproval = (approval: NetEngineApproval): approval is NetEn
   approval.kind !== 'account'
 
 /**
- * What a 1.2 helper may list in its `hello` (pairing flow §1). The app sends a new field or operation only when the
- * helper lists the feature that covers it; without it, that part works as it did with protocol 1.1.
+ * What the helper lists in its `hello` (pairing flow §1): only what depends on how it runs. Everything else of protocol
+ * 1.2 is always there.
  */
 export const ENGINE_FEATURES = [
-  'route-readiness',
-  'join-probe',
-  'grant-revoke-local',
-  'grant-add-connected',
-  'version-refusals',
-  'pair-with-ip',
-  // Pair with IP dials a typed computer name (`join.direct {address: "<name>:<port>"}`, `not_found`) and the host gives
-  // its own (`host_name`); listed with `pair-with-ip`, from wire minor 4.
-  'pair-with-ip-names',
   // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
   'front',
-  // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
-  'direct-status',
-  'path-choice',
-  'path-callback',
   // Account trust: client apps on this computer's Mousse Plus account (`account.status`, `account.devices`).
   'account-access',
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
   // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
   'account-shared-allow',
-  'account-computers',
-  // Plus Space passes for hosted Groups (`plus.spaces` routes `resolve` and `issuers`, issue #3287 D3).
-  'plus-spaces-resolve',
-  'plus-spaces-issuers'
+  'account-computers'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -967,7 +943,7 @@ export interface NetEngineStatus {
   approvals: NetEngineApproval[]
   /** Paired computers asking to use this one too (the other direction of a one-way pairing). */
   accessAsks?: NetEngineAccessAsk[]
-  /** Where this computer listens (`tcp://host:port`), for Add address on the other computer. */
+  /** Every route this computer offers (`hello.routes`), in way order: its addresses, tunnels and relay hints. */
   routes?: string[]
   /** Another profile under this OS account has the new networking on too, so they can read each other's keys. */
   sharedAccount?: boolean
@@ -993,12 +969,10 @@ export interface NetEngineStatus {
   loginStart?: 'ask'
   /** Whether other computers may work on this computer's threads. */
   workOnThreads: boolean
-  /** This computer's own routes, when its helper speaks protocol 1.1. */
+  /** This computer's own routes, while its helper runs. */
   reach?: NetEngineReach
   cloudflare?: NetEngineCloudflare
-  /** The helper speaks protocol 1.1, so Send link and Enter link work. */
-  sendLink?: boolean
-  /** What the helper implements beyond 1.1 (its 1.2 `hello`); absent from an older helper. */
+  /** What the helper's `hello` lists of how it runs (`front`, account trust's). */
   features?: EngineFeature[]
   /** Send links this computer shows. */
   links?: NetEngineLinkInvite[]

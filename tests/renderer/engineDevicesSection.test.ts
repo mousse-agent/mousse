@@ -394,7 +394,7 @@ describe('Settings → Devices, new networking', () => {
     expect(rowText('n3')).toContain('Finishing pairing… · I use it')
     expect(rowText('n3')).not.toMatch(/04a223d6|· ·|·\s*$/)
     expect(rowOf('n3')!.querySelector('[title*="Keep Tailscale on and online on both computers, then Retry."]')).toBeTruthy()
-    expect(await menuItems('Laptop')).toEqual(['Retry', 'Remove…'])
+    expect(await menuItems('Laptop')).toEqual(['Retry', 'Stop using Laptop…', 'Stop Laptop using this computer…'])
   })
 
   it('lists a verified computer once and shows both route states and their common access', async () => {
@@ -455,7 +455,7 @@ describe('Settings → Devices, new networking', () => {
     expect(pressed('n2')).toBe('false')
     expect(host.querySelector('[aria-label="Routes to Studio"]')).toBeTruthy()
     expect(detailText()).toContain('Access from this device')
-    expect(await menuItems('Studio')).toEqual(['Remove…'])
+    expect(await menuItems('Studio')).toEqual(['Stop using Studio…', 'Stop Studio using this computer…'])
 
     await choose('Server')
     expect(pressed('n1')).toBe('false')
@@ -546,16 +546,6 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.remove').at(-1)).toEqual({ node: 'n1', direction: 'out' })
   })
 
-  it('says Remove ends both directions where networking can’t end one, and removes the pairing', async () => {
-    const d = daemon({ devices: [device({ node: 'n1' })] })
-    await mount()
-    expect(await menuItems('Studio')).toEqual(['Remove…'])
-    await click(button('Remove…'))
-    expect(document.body.textContent).toContain('this removes both')
-    await click(button('Remove'))
-    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1' }])
-  })
-
   it('removes a one-way pairing whole, and keeps the tip to remove it on the other computer too', async () => {
     const d = daemon({ features: ['grant-revoke-local'], devices: [device({ node: 'n1', direction: 'in' })] })
     await mount()
@@ -587,7 +577,7 @@ describe('Settings → Devices, new networking', () => {
     expect(host.querySelector('[aria-label="Routes to Studio"]')).toBeNull()
     expect(detailText()).not.toContain('Access from this device')
     expect(detailText()).not.toContain('offered new ways')
-    expect(await menuItems('Studio')).toEqual(['Check again', 'Remove…'])
+    expect(await menuItems('Studio')).toEqual(['Check again', 'Stop using Studio…', 'Stop Studio using this computer…'])
     await click(button('Check again whether Studio was updated'))
     expect(d.called('netEngine.retry')).toEqual([{ node: 'n1' }])
   })
@@ -974,8 +964,7 @@ describe('Let a device in', () => {
     await mount()
     await click(button(/Let a device in/))
     expect(document.querySelector('[role="dialog"] h3')?.textContent).toBe('Let a device in')
-    // One way to share without Pair with IP: no tabs.
-    expect(tabs()).toEqual([])
+    expect(tabs()).toEqual(['Link', 'Pair with IP'])
     await click(radio('Same Wi-Fi'))
     await click(button('Make link'))
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
@@ -1164,13 +1153,13 @@ describe('Use another computer', () => {
     'netEngine.join.probe': () => probe
   })
 
-  it('opens on the link, with Scan QR code and SSH under More options, and joins one way unless "Also let" is on', async () => {
+  it('opens on the link, with Scan QR code and Pair with SSH under More options, and joins one way unless "Also let" is on', async () => {
     const d = daemon({ features: ['route-readiness'], reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
     const onClose = vi.fn()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose }))
-    expect(tabs()).toEqual([])
+    expect(tabs()).toEqual(['Link', 'Pair with IP'])
     await click(button('More options'))
-    expect([...document.querySelectorAll('.engine-more .settings-btn')].map((item) => item.textContent)).toEqual(['Scan QR code', 'SSH'])
+    expect([...document.querySelectorAll('.engine-more .settings-btn')].map((item) => item.textContent)).toEqual(['Scan QR code', 'Pair with SSH'])
     // The link field under its label, and Continue at the bottom with what to do on the other computer.
     expect(document.querySelector('.engine-field-label')?.textContent).toBe('Link')
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Pairing link"]')?.placeholder).toBe('Paste its link')
@@ -2262,7 +2251,7 @@ describe('SSH (1b §3.4)', () => {
     )
     const onClose = vi.fn()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose }))
-    await openMore('SSH')
+    await openMore('Pair with SSH')
     expect(document.body.textContent).toContain('Uses your SSH keys or agent, never a password.')
     expect(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')?.placeholder).toBe('Host or SSH config alias')
     await type(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')!, 'me@box.example')
@@ -2307,7 +2296,7 @@ describe('SSH (1b §3.4)', () => {
       }
     )
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose: () => undefined }))
-    await openMore('SSH')
+    await openMore('Pair with SSH')
     await type(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')!, 'me@box.example')
     await click(button('Continue'))
     await click(button('Connect'))
@@ -2316,7 +2305,7 @@ describe('SSH (1b §3.4)', () => {
     expect(d.called('netEngine.ssh.profiles')).toHaveLength(1)
   })
 
-  it('offers SSH only when the helper speaks protocol 1.1', async () => {
+  it('offers SSH only once the helper has said its routes', async () => {
     const d = daemon()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose: () => undefined }))
     await click(button('More options'))

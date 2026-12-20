@@ -1,7 +1,6 @@
 /**
  * The pairing flow over a 1.2 helper: Connect with "Also let" unticked pairs one way, the level picked in Allow is
- * saved before the device is let in, each new operation is sent only when the helper lists its feature, and Remove
- * on one of a pairing's two rows ends only that direction.
+ * saved before the device is let in, and Remove on one of a pairing's two rows ends only that direction.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { Channel } from '../../src/mms/netEngine/session/transport'
@@ -284,39 +283,5 @@ describe('pairing one way', () => {
     expect(policyOf(owner, onOwner.localId)).toMatchObject(view)
     await fabric.connect(caller, ownerOnCaller)
     expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ work: false })
-  }, 60_000)
-})
-
-describe('a 1.2 operation is sent only when the helper lists its feature', () => {
-  const fabric = new Fabric()
-  fabric.network.minor = 2
-  fabric.network.features = []
-  afterAll(() => fabric.close(), 60_000)
-
-  it('refuses the way list, the link check and removing one direction, and sends the helper nothing new', async () => {
-    const owner = await computer(fabric, 'old-owner'),
-      caller = await computer(fabric, 'old-caller')
-    expect(owner.mms.netEngine.status().features ?? []).toEqual([])
-    await expect(owner.dispatch('netEngine.routes.available', {}, true)).rejects.toMatchObject({
-      details: { reason: 'not_supported' }
-    })
-    const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
-    await expect(caller.dispatch('netEngine.join.check', { ticket: invite.uri }, true)).rejects.toMatchObject({
-      details: { reason: 'not_supported' }
-    })
-    await expect(caller.dispatch('netEngine.join.probe', { ticket: invite.uri }, true)).rejects.toMatchObject({
-      details: { reason: 'not_supported' }
-    })
-    for (const op of ['routes.available', 'join.check', 'join.probe'])
-      expect([...sent(owner, op), ...sent(caller, op)]).toEqual([])
-
-    const { callerOnOwner } = await fabric.pair(owner, caller)
-    await expect(owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'in' }, true)).rejects.toMatchObject({
-      details: { reason: 'not_supported' }
-    })
-    expect(sent(owner, 'grant.revoke_local')).toEqual([])
-    // Nothing changed: still both ways.
-    expect(rowFor(owner, caller)?.ways).toBeUndefined()
-    expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(true)
   }, 60_000)
 })

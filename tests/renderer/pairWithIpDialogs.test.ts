@@ -1,13 +1,12 @@
 // @vitest-environment jsdom
 /**
- * Pair with IP in the pairing dialogs (pair-with-IP design §4, "App"): the tabs show only when the helper lists
- * `pair-with-ip`; the code is typed forgivingly and sent in its canonical form; every way a join ends reads as one
+ * Pair with IP in the pairing dialogs (pair-with-IP design §4, "App"): the code is typed forgivingly and sent in its canonical form; every way a join ends reads as one
  * line; the host's tab shows the address, the code, the expiry and tries, then the Allow prompt with the device id,
  * "Waiting for <name> to reconnect" for a device allowed while away, and the code again once the request ended;
  * the joiner's tab shows each step, its own device id while it waits for Allow, and Cancel; closing the dialog drops
- * the typed code, but never ends the host's code: it stays open until used, expired or cancelled. Where the helper
- * lists `pair-with-ip-names`, the host shows its computer name beside the IP and the joiner types a name or an IP;
- * without it, an IP only. The daemon is stubbed at `platformRequest`.
+ * the typed code, but never ends the host's code: it stays open until used, expired or cancelled. The host shows its
+ * computer name beside the IP when the helper gives one, and the joiner types a name or an IP. The daemon is stubbed
+ * at `platformRequest`.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -37,9 +36,7 @@ function daemon(
       helper: { state: 'running' },
       devices: [],
       approvals: [],
-      sendLink: true,
       reach: { lan: true, tailnet: false, public: [], tunnels: [] } as unknown as NetEngineStatus['reach'],
-      features: ['route-readiness', 'pair-with-ip'],
       ...initial
     }
   }
@@ -116,7 +113,6 @@ const button = (name: string) =>
   )
 const tab = (name: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((item) => item.textContent?.trim() === name)
-const tabNames = () => [...document.querySelectorAll('.engine-dialog > .settings-seg [role="radio"]')].map((item) => item.textContent?.trim())
 const click = async (target: HTMLElement | undefined | null) => {
   expect(target).toBeTruthy()
   await act(async () => target!.click())
@@ -172,28 +168,6 @@ const approval = (fields: Partial<NetEngineApproval> = {}): NetEngineApproval =>
   ...fields
 })
 
-describe('the tabs', () => {
-  /** The buttons More options opens, by name. */
-  const moreOptions = async () => {
-    await click(button('More options'))
-    return [...document.querySelectorAll<HTMLButtonElement>('.engine-more .settings-btn')].map((item) => item.textContent?.trim())
-  }
-
-  it('show no Pair with IP, and SSH keeps its name, when the helper does not list pair-with-ip', async () => {
-    const d = daemon({ features: ['route-readiness'] })
-    await dialog(d, 'in')
-    // The link alone: no tabs to pick from.
-    expect(tabNames()).toEqual([])
-    await pickWay('Same Wi-Fi', 'Make link')
-    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
-    act(() => root.unmount())
-    root = createRoot(host)
-    await dialog(d, 'out')
-    expect(tabNames()).toEqual([])
-    expect(await moreOptions()).toEqual(['Scan QR code', 'SSH'])
-  })
-})
-
 describe('Let a device in → Pair with IP', () => {
   it('shows the address, the code, the expiry and tries; Allow shows the device id; away reads as waiting; ended goes back', async () => {
     const d = daemon()
@@ -203,7 +177,7 @@ describe('Let a device in → Pair with IP', () => {
     expect(fact('IP')).toBe('192.168.1.20')
     expect(fact('Port')).toBe('47100')
     expect(fact('Code')).toBe(CODE)
-    // No computer name where the helper doesn't dial names.
+    // No computer name where the helper gives none.
     expect(fact('Computer name')).toBeUndefined()
     expect(text()).toMatch(/Expires in (9|10):\d\d · 5 tries left/)
     // Other addresses open on demand.
@@ -244,10 +218,8 @@ describe('Let a device in → Pair with IP', () => {
 })
 
 describe('Use another computer → Pair with IP, with computer names', () => {
-  const NAMES = ['route-readiness', 'pair-with-ip', 'pair-with-ip-names'] as NetEngineStatus['features']
-
   it('sends an IPv6 address in brackets, typed with or without them', async () => {
-    const d = daemon({ features: NAMES })
+    const d = daemon()
     await dialog(d, 'out')
     await click(tab('Pair with IP'))
     await type(input('Computer name or IP'), 'fd00::5')
@@ -261,7 +233,7 @@ describe('Use another computer → Pair with IP, with computer names', () => {
 describe('Use another computer → Pair with IP', () => {
   async function fill(d: ReturnType<typeof daemon>, code: string) {
     await click(tab('Pair with IP'))
-    await type(input('IP address'), '192.168.1.20')
+    await type(input('Computer name or IP'), '192.168.1.20')
     await type(input('Port'), '47100')
     await type(input('Code'), code)
   }

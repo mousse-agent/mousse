@@ -48,7 +48,6 @@ import { openPlusDevices, plusWhenOn } from './usePlusAccount'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
-import { hasFeatures } from './ways'
 import { computerUpdateWay } from './computerUpdate'
 import { hostLabel, removalText, removalTitle } from './plusRows'
 import {
@@ -303,9 +302,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   }
   const canUse = !notInBuild
   const canLetIn = !notInBuild
-  // Ending one direction of a pairing both ways needs the helper's local revoke; without it Remove ends both.
-  const oneDirection = (device: NetEngineDevice, side: EngineSide): boolean =>
-    engineSides(device).length === 2 && (side === 'out' || hasFeatures(status, 'grant-revoke-local'))
+  // A pairing both ways can end one direction at a time.
+  const oneDirection = (device: NetEngineDevice): boolean => engineSides(device).length === 2
 
   /**
    * A computer that is behind gets its update in its detail: Update when this computer can update it (over SSH, or
@@ -521,7 +519,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         action: 'engine-remove-everywhere',
         onSelect: () => setEverywhere(device)
       })
-    if (!retired && removable.length === 2 && removable.every((side) => oneDirection(device, side)))
+    if (!retired && removable.length === 2 && oneDirection(device))
       for (const side of removable)
         menu.push({
           label: side === 'out' ? `Stop using ${device.name}…` : `Stop ${device.name} using this computer…`,
@@ -1248,7 +1246,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         <RemoveDialog
           device={removing.device}
           side={removing.side ?? engineSides(removing.device)[0]!}
-          oneDirection={!!removing.side && oneDirection(removing.device, removing.side)}
+          oneDirection={!!removing.side && oneDirection(removing.device)}
           busy={busy}
           onClose={() => setRemoving(undefined)}
           onRemove={(direction) => {

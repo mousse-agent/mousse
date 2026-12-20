@@ -30,7 +30,7 @@ import {
 } from './pairingParts'
 import { DirectInvitePanel, type DirectWay } from './PairWithIpParts'
 import { JoinedLine } from './SendLinkParts'
-import { hasFeatures, WAY_LABEL, WAY_ORDER, wayFix, wayReason } from './ways'
+import { WAY_LABEL, WAY_ORDER, wayFix, wayReason } from './ways'
 
 /** A code-free pairing link: the text to copy, which its QR code holds too. */
 interface Invite {
@@ -77,11 +77,8 @@ export function LetDeviceInDialog({
   const [view, setView] = useState<View | undefined>(
     initial?.kind === 'tunnel' ? 'tunnel' : initial?.kind === 'link' ? 'code' : undefined
   )
-  // Pair with IP, only from a helper that lists it. A Pair with IP code this computer shows already opens that tab.
-  const pairWithIp = hasFeatures(status, 'pair-with-ip')
-  const shownDirect = pairWithIp
-    ? engine?.directs?.find((item) => !item.ended && !item.enrolled)
-    : undefined
+  // A Pair with IP code this computer shows already opens that tab.
+  const shownDirect = engine?.directs?.find((item) => !item.ended && !item.enrolled)
   const [share, setShare] = useState<Share>(initial?.kind !== 'link' && shownDirect ? 'ip' : 'link')
   // The way of each tab, so switching tabs keeps the way each one shows.
   const [wayOf, setWayOf] = useState<Partial<Record<Share, NetEngineWay>>>(() =>
@@ -147,7 +144,7 @@ export function LetDeviceInDialog({
         {((!view && ready) || (view === 'ways' && !ways.list)) && !ways.error && (
           <DelayedLoader label="Checking connection options" />
         )}
-        {(view === 'ways' || view === 'code') && pairWithIp && !answering && (
+        {(view === 'ways' || view === 'code') && !answering && (
           <Segmented
             ariaLabel="How to share it"
             value={share}
@@ -173,14 +170,13 @@ export function LetDeviceInDialog({
         {view === 'tunnel' && (
           <CloudflareSetup
             connection={engine?.cloudflare}
-            readiness={hasFeatures(status, 'route-readiness')}
             onMake={() => makeFor('tunnel')}
             onOwnTunnel={() => onSetUp('tunnel')}
           />
         )}
         {view === 'code' && engine && (
           <>
-            {share === 'ip' && pairWithIp ? (
+            {share === 'ip' ? (
               way && DIRECT_WAYS.includes(way) ? (
                 <DirectInvitePanel
                   key={way}
@@ -565,7 +561,6 @@ function LinkStep({
         levels={levels}
         onLevel={(request, fields) => setLevels((all) => ({ ...all, [request]: fields }))}
         busy={busy}
-        showDevice={hasFeatures(status, 'pair-with-ip')}
         onAnswer={(item, yes, access) => void answer(item, yes, access)}
       />
     )

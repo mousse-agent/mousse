@@ -256,7 +256,8 @@ describe('relays (Phase 3)', () => {
       vi.setSystemTime(expiresAt * 1000 - 10_000)
       b.mms.netEngine.status()
       expect(device(b, aOnB)?.relay?.stale).toBeUndefined()
-      const call = timers.mock.calls.find(([, ms]) => typeof ms === 'number' && ms >= 10_000 && ms <= 11_000)
+      // Just past the expiry: a helper request's own 10 s deadline is not it.
+      const call = timers.mock.calls.find(([, ms]) => typeof ms === 'number' && ms > 10_000 && ms <= 11_000)
       expect(call).toBeDefined()
       timers.mockRestore()
 
