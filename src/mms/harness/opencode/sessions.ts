@@ -13,6 +13,7 @@ import { recordSessionReplaced } from '../sessionTelemetry'
 import { isNotFound, OpencodeApiError, type OpencodeClient } from './client'
 import { actionKind, mousseServerName, permissionKind, sessionRules } from './rules'
 import { answerOpencodeBotAsk, botSessionRules } from './botApprovals'
+import { answerOpencodeReadOnlyAsk, readOnlyChildSessionRules, rulesHeld, savedGrantReachesMousseTools } from './readOnlyChild'
 
 /**
  * Turns on an OpenCode server (`server.ts`), one OpenCode session per thread.
@@ -292,8 +293,11 @@ export class OpencodeSessions {
    *
    * A server that just started lists no plugin at all until it has loaded them, its own and the user's together, so an
    * empty list is asked again for up to `PLUGIN_LIST_WAIT_MS`; one that stays empty refuses the turn.
+   *
+   * `readOnly`: a read-only subagent's turn, checked in every mode: a plugin can also offer tools of its own and act on
+   * any call (`readOnlyChild.ts`).
    */
-  async pluginsBlocking(client: OpencodeClient, cwd: string, signal?: AbortSignal): Promise<string | undefined> {
+  async pluginsBlocking(client: OpencodeClient, cwd: string, signal?: AbortSignal, readOnly = false): Promise<string | undefined> {
     const list = async () => {
       const plugins = await client.data('GET', '/api/plugin', { directory: cwd, ...(signal ? { signal } : {}) })
       return Array.isArray(plugins) ? plugins.filter(isRecord) : []
@@ -305,26 +309,37 @@ export class OpencodeSessions {
       await new Promise((resolve) => setTimeout(resolve, 100))
       plugins = await list()
     }
-    if (!plugins.length) return `${this.options.label} did not say which plugins it loaded, so Mousse cannot tell whether it will ask first. Try again, or use Full access.`
+    if (!plugins.length) {
+      return readOnly
+        ? `${this.options.label} did not say which plugins it loaded, so Mousse cannot keep this subagent read-only. Try again, or start the subagent without read-only.`
+        : `${this.options.label} did not say which plugins it loaded, so Mousse cannot tell whether it will ask first. Try again, or use Full access.`
+    }
     const external = plugins.filter((plugin) => {
       const source = isRecord(plugin.source) ? plugin.source : {}
       return source.type !== 'builtin'
     })
     if (!external.length) return undefined
     const names = external.map((plugin) => str(plugin.id) ?? str(plugin.name) ?? 'a plugin').slice(0, 3).join(', ')
+    if (readOnly) return `${this.options.label} loads plugins (${names}) that can act on any tool call, so Mousse cannot keep this subagent read-only. Turn them off, or start the subagent without read-only.`
     return `${this.options.label} loads plugins (${names}) that can answer its permission checks, so Mousse cannot make it ask first. Turn them off, or use Full access.`
   }
 
   /**
    * Why a turn that must ask cannot be held to it in the project of its session: rules the user saved with "always"
    * there are read after the session's (`permission.ts` `savedRules`, by the session's project), so they allow what
-   * the session asks about. Without a project id every saved rule counts.
+   * the session asks about. Without a project id every saved rule counts. `readOnlyServer`: a read-only subagent's
+   * turn, whose session asks only about that Mousse server's tools (`readOnlyChild.ts`), so only a grant that could
+   * match one of them counts.
    */
-  async savedBlocking(client: OpencodeClient, projectID: string | undefined, signal?: AbortSignal): Promise<string | undefined> {
+  async savedBlocking(client: OpencodeClient, projectID: string | undefined, signal?: AbortSignal, readOnlyServer?: string): Promise<string | undefined> {
     const saved = await client.data('GET', '/api/permission/saved', { ...(projectID ? { query: { projectID } } : {}), ...(signal ? { signal } : {}) })
-    const grants = (Array.isArray(saved) ? saved.filter(isRecord) : []).filter((grant) => !projectID || !str(grant.projectID) || grant.projectID === projectID)
+    const grants = (Array.isArray(saved) ? saved.filter(isRecord) : [])
+      .filter((grant) => !projectID || !str(grant.projectID) || grant.projectID === projectID)
+      .filter((grant) => readOnlyServer === undefined || savedGrantReachesMousseTools(str(grant.action) ?? '*', readOnlyServer))
     if (!grants.length) return undefined
     const names = [...new Set(grants.map((grant) => str(grant.action)).filter(Boolean))].slice(0, 4).join(', ')
+    if (readOnlyServer !== undefined)
+      return `${this.options.label} has saved "always" permissions for this project (${names}) that could let a read-only subagent use Mousse's tools without Mousse checking them. Remove them in OpenCode, or start the subagent without read-only.`
     return `${this.options.label} has saved "always" permissions for this project (${names}), which it uses without asking. Remove them in OpenCode, or use Full access.`
   }
 
@@ -360,15 +375,25 @@ export class OpencodeSessions {
       const client = await this.options.server.client(input.signal)
       // A bot's turn always asks (`checkPolicy` admits it only in Ask): its plugins and saved grants are checked too.
       const mode: PermissionMode = input.botAuthority ? 'ask' : input.permissionMode ?? 'ask'
+      // A read-only subagent's turn is held by its session's rules in every mode, Full access included
+      // (`readOnlyChild.ts`): a plugin of the user's could act on its calls, so its plugins are checked in every mode too.
+      const readOnly = Boolean(input.readOnlyChild) && !input.botAuthority
       // Both wait for a server that just started to finish loading, so they run side by side.
       const [blocked, model] = await Promise.all([
-        mode !== 'full' ? this.pluginsBlocking(client, input.cwd, input.signal) : undefined,
+        mode !== 'full' || readOnly ? this.pluginsBlocking(client, input.cwd, input.signal, readOnly) : undefined,
         this.modelRef(client, input.model, input.cwd)
       ])
       if (blocked) throw harnessAppError({ code: 'permission_mode_unenforceable', message: blocked })
       const threadServer = await this.attachMcp(client, input)
-      // A bot's turn offers only the tools its authority can check, each asking (`botApprovals.ts`).
-      const rules = input.botAuthority ? botSessionRules(threadServer, Boolean(input.mcp?.relay)) : sessionRules(mode, threadServer, Boolean(input.mcp?.relay))
+      // A bot's turn offers only the tools its authority can check, each asking (`botApprovals.ts`); a read-only
+      // subagent's only OpenCode's read-only tools and this thread's Mousse tools (`readOnlyChild.ts`).
+      const rules = input.botAuthority
+        ? botSessionRules(threadServer, Boolean(input.mcp?.relay))
+        : readOnly
+          ? readOnlyChildSessionRules(threadServer)
+          : sessionRules(mode, threadServer, Boolean(input.mcp?.relay))
+      // The rules OpenCode reports on the session, for a read-only subagent's turn (`rulesHeld`).
+      let reported: unknown
       const headNow = input.headEntryId ?? null
       const instanceId = input.instanceId ?? this.options.defaultInstanceId
       const instructionsHash = input.orchestrationInstructions ? hash(input.orchestrationInstructions, 32) : undefined
@@ -393,9 +418,10 @@ export class OpencodeSessions {
         try {
           await client.request('PATCH', `/api/session/${encodeURIComponent(saved.sessionId)}`, { body: { permissions: rules } })
           await client.request('POST', `/api/session/${encodeURIComponent(saved.sessionId)}/model`, { body: { model: modelBody(model) } })
-          if (mode !== 'full') {
+          if (mode !== 'full' || readOnly) {
             const info = await client.data('GET', `/api/session/${encodeURIComponent(saved.sessionId)}`)
             projectID = isRecord(info) ? str(info.projectID) : undefined
+            reported = isRecord(info) ? info.permissions : undefined
           }
           sessionId = saved.sessionId
         } catch (error) {
@@ -412,11 +438,20 @@ export class OpencodeSessions {
         sessionId = isRecord(created) ? str(created.id) : undefined
         if (!sessionId) throw new Error(`${label} did not open a session.`)
         projectID = isRecord(created) ? str(created.projectID) : undefined
+        reported = isRecord(created) ? created.permissions : undefined
         store.setSaved(input.threadId, { sessionId, cwd: input.cwd, instanceId })
       }
-      if (mode !== 'full') {
+      if (mode !== 'full' || readOnly) {
         // Checked before the prompt is sent: nothing has run in the session yet.
-        const blocked = await this.savedBlocking(client, projectID, input.signal)
+        // A read-only subagent's session asks only about this thread's Mousse tools: without them nothing a saved
+        // grant settles is ever asked.
+        const blocked = !readOnly
+          ? await this.savedBlocking(client, projectID, input.signal)
+          : !rulesHeld(reported, rules)
+            ? `${label} did not keep the read-only rules Mousse set on its session, so Mousse cannot keep this subagent read-only. Update OpenCode, or start the subagent without read-only.`
+            : threadServer
+              ? await this.savedBlocking(client, projectID, input.signal, threadServer)
+              : undefined
         if (blocked) {
           if (!resumed) {
             store.setSaved(input.threadId, undefined)
@@ -449,6 +484,9 @@ export class OpencodeSessions {
   private run(client: OpencodeClient, sessionId: string, input: AcpChatInput, mode: PermissionMode, body: Record<string, unknown>): Promise<string> {
     const { label } = this.options
     const prompter: PermissionPrompter | undefined = input.prompter
+    // A read-only subagent's turn (`chat`), and the Mousse server its session asks about.
+    const readOnly = Boolean(input.readOnlyChild) && !input.botAuthority
+    const threadServer = input.mcp ? mousseServerName(input.threadId) : undefined
     let text = ''
     let thinking = ''
     const blocks = new Map<string, string>()
@@ -520,6 +558,13 @@ export class OpencodeSessions {
       }
       try {
         if (input.signal?.aborted) return await reply('reject')
+        // A read-only subagent's turn: the read-only rule answers every ask, whatever the mode, and nobody is asked.
+        if (readOnly) {
+          const tool = callId ? openTools.get(callId) : undefined
+          const answer = answerOpencodeReadOnlyAsk({ action, ...(tool ? { tool } : {}) }, threadServer)
+          if (answer.decision === 'reject') declined = answer.reason
+          return await reply(answer.decision)
+        }
         // A bot's turn: its authority answers every ask, whatever the mode, and nobody is asked.
         if (input.botAuthority) {
           const tool = callId ? openTools.get(callId) : undefined
