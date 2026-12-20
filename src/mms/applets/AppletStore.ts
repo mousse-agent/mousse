@@ -340,7 +340,10 @@ export class AppletStore {
         try {
           current = this.load(sourceThreadId, current.appletId, current.previousRevisionId)
         } catch (error) {
-          if (isEnoent(error)) break
+          if (isEnoent(error)) {
+            delete bundles.get(key)!.bundle.previousRevisionId
+            break
+          }
           throw error
         }
         isDirect = false
