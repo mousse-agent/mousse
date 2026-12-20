@@ -71,29 +71,150 @@ export interface BotQuestionRelay {
   questionId: string
   /** The thread's options, by id: a tapped label stands for the option of that label. */
   options: Array<{ id: string; label: string }>
+  /**
+   * A card of two or more questions shown as one bubble (docs/plans/owner-answer-relay.md, "Several questions in one
+   * card"), in the thread's order. The owner answers every one with one Send (`BotQuestionAnswer.card`), and the parts
+   * are what the card is answered and relayed by. `questionId` and `options` above are then its first question's.
+   */
+  parts?: BotRelayPart[]
+}
+
+/** One question of a card a bubble shows (`BotQuestionRelay.parts`), as the thread asked it. */
+export interface BotRelayPart {
+  questionId: string
+  prompt: string
+  /** The thread's options, by id: a tapped label stands for the option of that label. */
+  options: Array<{ id: string; label: string }>
+  /** Its options' labels as buttons when they fit (`buttonLabels`); empty: the bubble lists them as plain text. */
+  choices: string[]
+}
+
+/** The most questions of one thread's card a bot may show its owner as one bubble: as many as a `question_ask` card asks. */
+export const MAX_RELAY_CARD_QUESTIONS = 3
+
+/**
+ * A thread's waiting question as Mousse reads it from its request (`ownerRelayQuestion`): one question, or a card of up to
+ * `MAX_RELAY_CARD_QUESTIONS`, each with its words and options, in the thread's order.
+ */
+export interface ThreadRelayQuestions {
+  threadId: string
+  /** The thread's title now. */
+  title: string
+  requestId: string
+  questions: Array<{ questionId: string; prompt: string; options: Array<{ id: string; label: string }> }>
+}
+
+/**
+ * The thread's option labels when they fit as buttons: one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most
+ * `MAX_QUESTION_CHOICES`, each different. Otherwise none: the bubble lists them as plain text.
+ */
+function buttonLabels(options: ReadonlyArray<{ label: string }>): string[] {
+  const labels = options.map((option) => option.label)
+  const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
+    && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
+    && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
+  return fits ? labels : []
 }
 
 /**
  * A thread question as the bubble asks it: the thread's own words, and its options as choices when they fit as buttons
- * (one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most `MAX_QUESTION_CHOICES`, each different); otherwise none,
- * the bubble lists the options as plain text from `relay.options` (`threadOptionsOf`), and the owner answers in their
- * own words. "Other…" is always offered.
+ * (`buttonLabels`); otherwise none, the bubble lists the options as plain text from `relay.options` (`threadOptionsOf`),
+ * and the owner answers in their own words. "Other…" is always offered.
+ *
+ * A card of two or more questions is one question of the bot's (`relay.parts`): its words are the thread's questions,
+ * numbered, and each question's buttons (or listed options) and "Other…" are drawn under the bubble by number, with one
+ * Send for them all. It has no choices of its own, so neither a tap nor a reply in words answers it.
  */
-export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string }): BotQuestionSpec {
-  const { prompt, ...kept } = relay
-  const labels = relay.options.map((option) => option.label)
-  const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
-    && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
-    && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
-  return { question: prompt, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
+export function threadQuestionSpec(asked: ThreadRelayQuestions): BotQuestionSpec {
+  const [first, ...rest] = asked.questions
+  if (!first) throw new Error('A thread question has at least one question.')
+  const relay: BotQuestionRelay = { threadId: asked.threadId, title: asked.title, requestId: asked.requestId, questionId: first.questionId, options: first.options }
+  if (!rest.length) return { question: first.prompt, choices: buttonLabels(first.options).map((label) => ({ label })), other: true, relay }
+  const parts = asked.questions.map((question) => ({ questionId: question.questionId, prompt: question.prompt, options: question.options, choices: buttonLabels(question.options) }))
+  return { question: cardQuestionText(parts), choices: [], other: false, relay: { ...relay, parts } }
+}
+
+/** A card's words as its bubble shows them (and the chat's search, the bot's memory and an app that draws no card): its questions, numbered. */
+function cardQuestionText(parts: ReadonlyArray<Pick<BotRelayPart, 'prompt'>>): string {
+  return parts.map((part, index) => `${index + 1}. ${part.prompt}`).join('\n\n')
 }
 
 /**
  * The thread's option labels a bubble lists as plain text, exactly as the thread wrote them: those of a thread question
- * whose options are not its buttons. Undefined for any other question.
+ * whose options are not its buttons. Undefined for any other question, and for a card (`cardViewOf` lists its parts').
  */
 export function threadOptionsOf(spec: Pick<BotQuestionSpec, 'choices' | 'relay'>): string[] | undefined {
-  return spec.relay?.options.length && !spec.choices.length ? spec.relay.options.map((option) => option.label) : undefined
+  return spec.relay?.options.length && !spec.relay.parts && !spec.choices.length ? spec.relay.options.map((option) => option.label) : undefined
+}
+
+/**
+ * A card's questions as its bubble draws them under its words, in its order: each one's buttons, or its options listed as
+ * plain text, each label exactly as the thread wrote it, when they can't be buttons. Undefined for any other question.
+ */
+export function cardViewOf(spec: Pick<BotQuestionSpec, 'relay'>): Array<{ choices: string[]; options?: string[] }> | undefined {
+  return spec.relay?.parts?.map((part) => ({ choices: part.choices, ...(part.choices.length ? {} : { options: part.options.map((option) => option.label) }) }))
+}
+
+/** A card's answers as plain text, for an app that draws no card: each question's number and its answers to tap. */
+export function plainCard(spec: Pick<BotQuestionSpec, 'relay'>): string {
+  return (cardViewOf(spec) ?? []).map((part, index) => `${index + 1}. ${(part.choices.length ? part.choices : part.options ?? []).join(' · ')}`).join('\n')
+}
+
+/** One answer of a card, as the owner's window sends it, in the card's order: a button's label, or their own words. */
+export type BotCardAnswer = { choice: string } | { text: string }
+
+/** One answer of a card as kept with the question (`BotQuestionAnswer.card`): the label tapped, or the owner's words exactly as typed. */
+export interface BotCardPartAnswer {
+  questionId: string
+  choice?: string
+  text?: string
+}
+
+/**
+ * Whether `raw` has the shape of a card's answers (`bots.questions.answer` `answers`): one to `MAX_RELAY_CARD_QUESTIONS`
+ * of them, each a label or words, within `maxText` characters together. `cardAnswersOf` checks them against the card.
+ */
+export function cardAnswersShaped(raw: unknown, maxText: number): raw is BotCardAnswer[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_RELAY_CARD_QUESTIONS) return false
+  let total = 0
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
+    const keys = Object.keys(entry)
+    const value = (entry as Record<string, unknown>)[keys[0] ?? '']
+    if (keys.length !== 1 || (keys[0] !== 'choice' && keys[0] !== 'text') || typeof value !== 'string') return false
+    if (keys[0] === 'choice' && (!value || value.length > MAX_CHOICE_LABEL_CHARS)) return false
+    total += value.length
+  }
+  return total <= maxText
+}
+
+/**
+ * The owner's answers to a card (`BotQuestionRelay.parts`), checked against it, or why not: exactly one answer per
+ * question in the card's order, each one of that question's buttons or words that are not blank. Words are kept exactly
+ * as typed.
+ */
+export function cardAnswersOf(raw: unknown, parts: readonly BotRelayPart[]): BotCardPartAnswer[] | { problem: string } {
+  if (!Array.isArray(raw) || raw.length !== parts.length) return { problem: `Answer each of the card's ${parts.length} questions.` }
+  const answers: BotCardPartAnswer[] = []
+  for (const [index, part] of parts.entries()) {
+    const entry = raw[index] as Partial<Record<'choice' | 'text', unknown>> | null | undefined
+    if (typeof entry?.choice === 'string' && entry.text === undefined) {
+      if (!part.choices.includes(entry.choice)) return { problem: `Pick one of question ${index + 1}'s answers.` }
+      answers.push({ questionId: part.questionId, choice: entry.choice })
+    } else if (typeof entry?.text === 'string' && entry.choice === undefined) {
+      if (!entry.text.trim()) return { problem: `Answer question ${index + 1}.` }
+      answers.push({ questionId: part.questionId, text: entry.text })
+    } else return { problem: `Answer question ${index + 1}.` }
+  }
+  return answers
+}
+
+/**
+ * The owner's message for a card's answers, as the chat and the bot read it: each answer on its own line, numbered as the
+ * card's questions are. Words are trimmed here only; the answer keeps them exactly as typed (`BotQuestionAnswer.card`).
+ */
+export function cardAnswerText(answers: readonly BotCardPartAnswer[]): string {
+  return answers.map((answer, index) => `${index + 1}. ${answer.choice ?? answer.text?.trim() ?? ''}`).join('\n')
 }
 
 /** Whether work keeps working while this question is open (`question_ask` with `wait: false`). */
@@ -136,6 +257,11 @@ export interface BotQuestionAnswer {
   dueAt?: string
   /** The owner's answer after the bot went with its default (`by: 'default'` only). */
   late?: BotQuestionLateAnswer
+  /**
+   * The owner's answers to a card of a thread's questions (`BotQuestionRelay.parts`), one per question in its order,
+   * written with their message (`answer_message`). Forget drops them with it.
+   */
+  card?: BotCardPartAnswer[]
 }
 
 /** A question on a bot's message, as the app draws it: its answers to tap, and where it stands. */
@@ -174,6 +300,11 @@ export interface BotChatQuestion {
      * drawn as plain text that keeps every space and line break, never as Markdown.
      */
     options?: string[]
+    /**
+     * A card of several questions (`BotQuestionRelay.parts`), numbered as the bubble's words number them (`cardViewOf`):
+     * each one's buttons, or its options as plain text, and words of the owner's own. One Send answers them all.
+     */
+    card?: Array<{ choices: string[]; options?: string[] }>
   }
 }
 

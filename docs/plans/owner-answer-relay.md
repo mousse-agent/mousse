@@ -45,7 +45,7 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
   unless all of these hold:
   - the thread was started by this bot and is supervised by it (`supervisorOf`)
   - the request is a waiting question from the allowlisted origin
-  - the request has exactly one question
+  - the request has exactly one question (or up to three, shown as one card: "Several questions in one card")
 - **Binding.** The owner taps an option or replies to the bubble. The existing `bots.chat.send` transaction records the
   owner's row as the question's `answer_message`. That row and the question's relay target, together, are the binding.
 - **Relaying.** In the turn the owner's answer started, the bot calls `request_answer` with
@@ -90,6 +90,36 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
   - Where each binding stands (`owner-reply:` in `bot_memory_state`, no words) outlives a wipe, so none is reused.
 - **Closing stale copies.** The question service's `cleared` event withdraws the bot's open copy of that request; its
   bubble reads "No longer needed".
+
+## Several questions in one card
+
+A waiting `question_ask` card can ask up to three questions (the most a card holds). A bot shows such a card to its
+owner as one bubble and passes the answers on with one call. Every rule above holds, for each answer. A request with
+one question keeps the shape above, unchanged. What changes:
+
+- **Showing.** `threadRequest` takes a request with one to three questions. A request with more is refused with a
+  clear line, so the check stays right if the card's limit grows. With two or more, the bot's question keeps every
+  question in the thread's order (`relay.parts`): its words, its options, and its buttons when they fit, by the same
+  rule as one question. The bubble names the thread. Under it, each question in the thread's own words, with its
+  buttons (or its options listed as plain text, as above), and "Other…" for words. Then one Send, which stays off
+  until every question has an answer.
+- **Binding.** Send is one owner message (`bots.questions.answer` with `answers`, one per question in the card's
+  order). It is written in the same `bots.chat.send` transaction that answers the question with every part
+  (`answer.card`): a tap names its option's label (bound to that option's id), and typed words are kept exactly as
+  typed. The message's text lists the answers for the chat and the bot. The parts are what the relay reads, and Forget
+  drops them with the message, as it drops a single answer. These bind nothing: a reply in words to the card's
+  bubble, a tap on one answer alone, and answers that leave out or add a question.
+- **Relaying.** `request_answer { requestId, ownerReply }`, as for one question. Each check runs once for the call;
+  then each answer must name an option the thread offered, or be words that are not empty. `settleOwnerRelay` takes
+  every answer and settles the request with all of them at once, or refuses and settles nothing.
+- **What the asking agent gets.** The answers map has every question. `relayed` names each one, and how it was
+  answered (typed or tapped).
+- **Transcript.** One row for the card: one binding, one row, so Forget finds it as before. `ownerRelay.parts` holds
+  each question and its answer. Forget blanks the words of every part.
+- **Not in this slice.**
+  - A question that allows several options (`allowMultiple`) takes one option or words, as a single question does now.
+  - Answering one question of a card on its own.
+  - An app that does not draw cards shows the questions as text, with nothing to tap. The owner answers in the thread.
 
 ## Rejected
 

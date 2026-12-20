@@ -34,6 +34,7 @@ import { approvalFingerprint } from '../run/approvalFingerprint'
 import type { OpenQuestionCloseReason, OpenQuestionRecord, OpenQuestions } from '../run/OpenQuestions'
 import { describeQuestionAnswers } from './questionAnswers'
 import type { OwnerRelaySource } from '../../shared/ownerRelay'
+import { MAX_RELAY_CARD_QUESTIONS } from '../../shared/bots/personal/questions'
 import {
   answersFor,
   type AnsweredBy,
@@ -147,12 +148,15 @@ interface PendingRequest {
   onOwnerRelay?: (sources: Record<string, OwnerRelaySource>) => void
 }
 
-/** An owner's answer a bot relays to one question (`settleOwnerRelay`): their saved words, or the option they tapped. */
+/** An owner's answer a bot relays to one question of a request (`settleOwnerRelay`): their saved words, or the option they tapped. */
 export type OwnerRelayAnswer =
   | { questionId: string; kind: 'typed'; text: string }
   | { questionId: string; kind: 'option'; optionId: string }
 
-/** Why a relayed answer was not settled: the request is gone, takes no relay, or does not have that question or option. */
+/**
+ * Why a relayed answer was not settled: the request is gone, takes no relay, or the answers don't name each of its
+ * questions once, or name an option it does not offer.
+ */
 export type OwnerRelayRefusal = 'unknown' | 'not_relayable' | 'unknown_question' | 'unknown_option'
 
 /** A saved request that was settled while its provider callback still waits for the answer. */
@@ -500,40 +504,49 @@ export class UserQuestionService extends EventEmitter {
   }
 
   /**
-   * The question an owner's relayed answer may settle, or null: a plain question its asker waits on in this process, asked
-   * by an origin that takes a relay (`onOwnerRelay`), with exactly one question. Read from the request itself, never from
-   * the public view (`getRequest` cannot tell an approval whose save failed from a question).
+   * The questions an owner's relayed answers may settle, or null: a plain request its asker waits on in this process,
+   * asked by an origin that takes a relay (`onOwnerRelay`), with one question or a card of up to
+   * `MAX_RELAY_CARD_QUESTIONS`. Read from the request itself, never from the public view (`getRequest` cannot tell an
+   * approval whose save failed from a question).
    */
-  ownerRelayable(requestId: string): { threadId: string; question: PendingUserQuestions['questions'][number] } | null {
+  ownerRelayable(requestId: string): { threadId: string; questions: PendingUserQuestions['questions'] } | null {
     const pending = this.pending.get(requestId)
-    if (!pending || pending.durable || pending.approval || !pending.onOwnerRelay || pending.questions.length !== 1) return null
-    return { threadId: pending.threadId, question: pending.questions[0]! }
+    if (!pending || pending.durable || pending.approval || !pending.onOwnerRelay) return null
+    if (pending.questions.length < 1 || pending.questions.length > MAX_RELAY_CARD_QUESTIONS) return null
+    return { threadId: pending.threadId, questions: pending.questions }
   }
 
   /**
-   * Settles a plain question with an owner's answer their bot relays (docs/plans/owner-answer-relay.md): their exact
-   * words, or the option they tapped, and where it came from, which the asker is told beside the answers. Only a request
-   * `ownerRelayable` allows; an approval, a saved request, a question asked without waiting and a multi-question request
-   * are refused. Synchronous: of this and any other answer, the first one wins.
+   * Settles a plain request with an owner's answers their bot relays (docs/plans/owner-answer-relay.md): for each of its
+   * questions, their exact words or the option they tapped, and where it came from, which the asker is told beside the
+   * answers. Only a request `ownerRelayable` allows (an approval, a saved request and a question asked without waiting are
+   * refused), and only with one answer for each of its questions: every answer is settled at once, or none. Synchronous:
+   * of this and any other answer, the first one wins.
    */
-  settleOwnerRelay(requestId: string, threadId: string, answer: OwnerRelayAnswer, source: OwnerRelaySource): { ok: true } | { ok: false; reason: OwnerRelayRefusal } {
+  settleOwnerRelay(requestId: string, threadId: string, answers: readonly OwnerRelayAnswer[], source: Omit<OwnerRelaySource, 'kind'>): { ok: true } | { ok: false; reason: OwnerRelayRefusal } {
     const pending = this.pending.get(requestId)
     if (!pending || pending.threadId !== threadId) return { ok: false, reason: this.openRecord(requestId) ? 'not_relayable' : 'unknown' }
     const relayable = this.ownerRelayable(requestId)
     if (!relayable) return { ok: false, reason: 'not_relayable' }
-    if (relayable.question.id !== answer.questionId) return { ok: false, reason: 'unknown_question' }
-    let value: string
-    if (answer.kind === 'option') {
-      if (!relayable.question.options.some((option) => option.id === answer.optionId)) return { ok: false, reason: 'unknown_option' }
-      value = answer.optionId
-    } else {
-      if (!answer.text) return { ok: false, reason: 'unknown_question' }
-      value = answer.text
+    if (answers.length !== relayable.questions.length || new Set(answers.map((answer) => answer.questionId)).size !== answers.length) return { ok: false, reason: 'unknown_question' }
+    const values: UserQuestionAnswers = {}
+    const sources: Record<string, OwnerRelaySource> = {}
+    for (const answer of answers) {
+      const question = relayable.questions.find((entry) => entry.id === answer.questionId)
+      if (!question) return { ok: false, reason: 'unknown_question' }
+      if (answer.kind === 'option') {
+        if (!question.options.some((option) => option.id === answer.optionId)) return { ok: false, reason: 'unknown_option' }
+        values[answer.questionId] = answer.optionId
+      } else {
+        if (!answer.text) return { ok: false, reason: 'unknown_question' }
+        values[answer.questionId] = answer.text
+      }
+      sources[answer.questionId] = { ...source, kind: answer.kind }
     }
     if (pending.timer) clearTimeout(pending.timer)
     this.pending.delete(requestId)
-    try { pending.onOwnerRelay?.({ [answer.questionId]: source }) } catch { /* the answers still arrive */ }
-    pending.resolve({ [answer.questionId]: value })
+    try { pending.onOwnerRelay?.(sources) } catch { /* the answers still arrive */ }
+    pending.resolve(values)
     this.emit('cleared', { requestId, threadId: pending.threadId })
     return { ok: true }
   }
