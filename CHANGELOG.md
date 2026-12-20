@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Group chats now open a bot picker when you type `@`, send resolved bot mentions when the Group engine supports them, and show a plain notice instead of silently ignoring `@Name` when it does not or when the bot is not in the channel.
+
 - Same-network discovery now keeps recent announcements so dropped queries do not lose nearby computers, and stops retrying blocked outbound dials when an inbound direct connection already works.
 - Forking from any finished turn now works even when that turn has no code checkpoint, and applets in forked threads and side chats render, save state, and can be edited.
 - Settings now detects Windows Firewall block rules for mousse-helper.exe and active Public networks, and shows plain steps to allow Mousse.
