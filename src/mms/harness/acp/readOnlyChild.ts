@@ -31,7 +31,7 @@ function callArguments(rawInput: unknown, enveloped: boolean): Record<string, un
 }
 
 /** Whether a call of Mousse's own tool `tool` only reads, as a read-only Claude Code subagent's is judged. */
-function readsOnly(tool: string, args: Record<string, unknown>): boolean {
+export function mousseToolReadsOnly(tool: string, args: Record<string, unknown>): boolean {
   return !isToolAlias(tool) && READ_ONLY_MOUSSE_TOOLS.has(toolVariant(tool, args, 'thread') ?? tool)
 }
 
@@ -63,7 +63,7 @@ export function answerReadOnlyChildPermission(
   const served = enveloped ? { ...enveloped, exact: true } : name ? mousseServerToolOf(name) : undefined
   if (served?.exact) {
     if (served.server !== 'mousse') return refuse('This subagent is read-only; tools from other MCP servers are not available to it.')
-    return readsOnly(served.tool, callArguments(call.rawInput, Boolean(enveloped)))
+    return mousseToolReadsOnly(served.tool, callArguments(call.rawInput, Boolean(enveloped)))
       ? pick('allow_once')
       : refuse('This subagent is read-only; this Mousse tool can change threads or the workspace.')
   }
