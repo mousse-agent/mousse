@@ -19,7 +19,7 @@ function fixture(onConfigured?: () => void) {
 }
 const valid = (worktrees: Partial<StoragePolicy['worktrees']> = {}, captureDays: number | null = 30): StoragePolicy => ({
   schemaVersion: 1,
-  worktrees: { inactiveDays: 30, removeMerged: true, ...worktrees },
+  worktrees: { inactiveDays: 30, removeMerged: true, trimDays: 3, subagentDays: 1, ...worktrees },
   browser: { captureDays }
 })
 
@@ -37,6 +37,8 @@ describe('StoragePolicyStore', () => {
     ['a fraction', valid({ inactiveDays: 1.5 })],
     ['a string', valid({ inactiveDays: '30' as never })],
     ['negative capture days', valid({}, -1)],
+    ['zero trim days', valid({ trimDays: 0 })],
+    ['subagent days as text', valid({ subagentDays: '1' as never })],
     ['capture days over the bound', valid({}, 4000)],
     ['a missing flag', { ...valid(), worktrees: { inactiveDays: 30 } } as never],
     ['an unknown schema', { ...valid(), schemaVersion: 2 } as never],
@@ -51,6 +53,14 @@ describe('StoragePolicyStore', () => {
     const f = fixture()
     expect(() => f.policy.configure(valid(), false)).toThrow(/human-controlled/)
     expect(existsSync(join(f.store.root, 'storage-policy.json'))).toBe(false)
+  })
+
+  it('reads a policy saved before the trim rules existed with trimming on at its defaults, and keeps a trim rule turned off', () => {
+    const f = fixture(); mkdirSync(f.store.root, { recursive: true })
+    writeFileSync(join(f.store.root, 'storage-policy.json'), JSON.stringify({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false }, browser: { captureDays: null } }))
+    expect(f.policy.policy().worktrees).toEqual({ inactiveDays: null, removeMerged: false, trimDays: 3, subagentDays: 1 })
+    expect(f.policy.configure(valid({ trimDays: null, subagentDays: 7 }), true).worktrees).toMatchObject({ trimDays: null, subagentDays: 7 })
+    expect(new StoragePolicyStore(f.store, f.clock).policy().worktrees).toMatchObject({ trimDays: null, subagentDays: 7 })
   })
 
   it('refuses an unreadable stored policy instead of guessing', () => {
@@ -125,7 +135,8 @@ describe('first start after the recommended rules arrive', () => {
     expect(f.policy.initialize(() => true)).toBe('existing')
     expect(f.policy.policy()).toEqual(STORAGE_POLICY_EXISTING_INSTALL)
     expect(JSON.parse(readFileSync(join(f.store.root, 'storage-policy.json'), 'utf8'))).toEqual(STORAGE_POLICY_EXISTING_INSTALL)
-    expect(STORAGE_POLICY_EXISTING_INSTALL.worktrees).toEqual({ inactiveDays: null, removeMerged: false })
+    // The removal rules wait for the person; trimming, which removes only what a build makes again, is on.
+    expect(STORAGE_POLICY_EXISTING_INSTALL.worktrees).toEqual({ inactiveDays: null, removeMerged: false, trimDays: 3, subagentDays: 1 })
     expect(STORAGE_POLICY_EXISTING_INSTALL.browser.captureDays).toBeNull()
     expect(f.policy.reviewPending()).toBe(true)
   })

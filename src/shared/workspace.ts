@@ -124,8 +124,8 @@ export interface WorkspaceExecutionContext {
    */
   startNote?: string
   /**
-   * Set only when the thread's worktree is gone or no longer a Git repository and the turn runs in the project folder:
-   * the line the agent is told, with the first such turn's message.
+   * The line the agent is told with the turn's message: when the thread's worktree is gone or no longer a Git repository
+   * and the turn runs in the project folder, or when storage cleanup trimmed the worktree's dependency folders since.
    */
   workspaceNote?: string
 }
