@@ -94,7 +94,7 @@ export function useSyncGroupBotLooks(
   bindings: readonly GroupBotBindingRecord[],
   localBots: readonly { id: string; look?: BotLook }[],
   enabled: boolean,
-  onSynced: () => void,
+  onSynced: () => void | Promise<void>,
   request: Request = defaultRequest
 ): void {
   const { group } = view
@@ -141,7 +141,7 @@ export function useSyncGroupBotLooks(
           if (codeOf(error) === 'stale_revision') break
         }
       }
-      if (active && syncedAny) onSyncedRef.current()
+      if (active && syncedAny) void onSyncedRef.current()
     })()
     return () => {
       active = false
