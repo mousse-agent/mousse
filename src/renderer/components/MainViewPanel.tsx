@@ -56,7 +56,9 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
   botTarget?: string | null
 }) {
   const selectedView = useAppStore((s) => s.mainView)
-  const mainAreaOpen = useAppStore((s) => s.mainAreaOpen) && open
+  // A bot's panel open state comes from `open` (`botTarget.open`), not the thread panel's `mainAreaOpen`.
+  const appMainAreaOpen = useAppStore((s) => s.mainAreaOpen)
+  const mainAreaOpen = (botTarget ? true : appMainAreaOpen) && open
   // The Automations page covers the panel, except while it shows a run's thread (the panel then serves that thread).
   const inboxThread = useInboxShowsThread()
   const overlayOpen = useAppStore((s) => s.settingsOpen || s.usageOpen || (s.scheduledOpen && !inboxThread))
