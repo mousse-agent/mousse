@@ -199,7 +199,7 @@ import { RunTimeLimits } from './RunTimeLimits'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import { isRunningSubagent, isWorkingSubagent, SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type BackgroundTaskNoticeItem, type RunStanding, type SubagentForkRefusalCode, type SubagentForkRequest, type SubagentForkResult, type SubagentHoldReason, type SubagentNoticeItem, type SubagentSummary, type SubagentTakeawayCancelRequest, type SubagentTakeawayCancelResult, type SubagentTakeawayRequest, type SubagentTakeawayResult } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
-import type { DelegationFork, DelegationRequest, ForkPointSeed, SubagentRunsOn, ThreadCreation } from '../run/RunEngine'
+import type { DelegationFork, DelegationRequest, SubagentRunsOn, ThreadCreation } from '../run/RunEngine'
 import { latestModelHeadEntryId, sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
 import { buildSubagentForkPrompt, resolveForkPoint, takeawayBlock } from './subagentFork'
 import { forkOriginOf, isDirectForkDelegation, isDirectReviewWork, isTakeawayTransfer, subagentForkOf, takeawayOf } from '../run/delegation/forkedSubagent'
@@ -367,7 +367,7 @@ import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationRe
 import { conversationBoundaryOf, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
 import type { WorkspaceExecutionContext } from '../../shared/workspace'
 import { ThreadJournal } from '../data/ThreadJournal'
-import { coverageNotice, SnapshotRefusedError, snapshotOriginAsync, takeSnapshotAsync } from '../actions/snapshots'
+import { coverageNotice, SnapshotRefusedError, takeSnapshotAsync } from '../actions/snapshots'
 import { git as actionGit, gitAsync as actionGitAsync, requireCleanAsync as requireCleanWorkspaceAsync, tryGitAsync as actionTryGitAsync } from '../actions/git'
 import {
   claimNextNormal,
@@ -3934,7 +3934,6 @@ export class OrchestratorService extends EventEmitter {
       createThread: (creation) =>
         creation.kind === 'delegation' ? this.createChildThread(creation.request) : this.createForkThread(creation),
       deleteThread: (threadId) => this.discardCreatedThread(threadId),
-      forkPointSeed: (sourceThreadId, sourceRunId) => this.forkPointSeed(sourceThreadId, sourceRunId),
       pinForkCheckpoint: (threadId, sourceThreadId, sourceRunId) => this.pinForkCheckpoint(threadId, sourceThreadId, sourceRunId),
       publishFork: (threadId) => this.threadStore?.publishPendingFork(threadId),
       discardFork: (threadId) => this.discardPendingFork(threadId),
@@ -7644,12 +7643,12 @@ export class OrchestratorService extends EventEmitter {
   private async forkRemoteThreadAsAgent(
     service: RemoteLaunchedThreads,
     target: RemoteTarget,
-    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head' },
+    input: { atRunOrdinal?: number | 'latest_stable'; title?: string },
     options: { clientRequestId: string; actor: AgentActor }
   ): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
     const engine = this.runEngine
     const key = options.clientRequestId
-    const fingerprint = JSON.stringify([target.node, target.remoteThreadId, input.atRunOrdinal ?? 'latest_stable', input.title ?? null, input.seedFrom ?? null])
+    const fingerprint = JSON.stringify([target.node, target.remoteThreadId, input.atRunOrdinal ?? 'latest_stable', input.title ?? null])
     const receipt = engine.store.getReceipt(key)
     let mark: RoutedAgentMark
     if (receipt) {
@@ -10213,6 +10212,14 @@ export class OrchestratorService extends EventEmitter {
       localOnly: this.isLocalOnly(sourceThread.id),
       ...(this.isIncognito(sourceThread.id) ? { incognito: true } : {})
     })
+    const inheritedApplets = inherited
+      .filter((message) => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming)
+      .flatMap((message) =>
+        (message.presentationParts ?? [])
+          .flatMap((part) => (part.type === 'applet' ? [{ reference: part.reference, messageId: message.id }] : []))
+      )
+    const pending = this.threadStore.lifecycleStore.get(fork.id)
+    this.appletStore?.forkApplets(creation.sourceThreadId, fork.id, inheritedApplets, pending?.pendingFork ? pending.location : undefined)
     return { threadId: fork.id }
   }
 
@@ -10536,21 +10543,35 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * SPEC §16.2: a fork's first turn provisions the fork's own worktree at the source's code
-   * checkpoint for the fork run, or at the source worktree's current HEAD when that run has none.
-   * The seed is recorded on the fork transfer; failures are recorded and the fork provisions as usual.
+   * The code checkpoint representing the source's files right after `sourceRunId`: its own
+   * latest finished, non-undone code action, or the nearest preceding one across pure conversation
+   * turns and runs without an action. Stops at an uncheckpointed tool turn or a running/undone code action.
    */
-  /** The code checkpoint a source run left: its finished, non-conversation thread action. */
-  private forkCheckpoint(sourceDir: string, sourceRunId: string) {
-    return new ThreadActionService(sourceDir).list().find((action) => action.turnId === sourceRunId && action.scope !== 'conversation' && action.state !== 'running' && action.endSha)
-  }
-
-  /** SPEC §16.2 fork point (engine host): a source with a ready workspace needs a checkpoint at the run. */
-  private forkPointSeed(sourceThreadId: string, sourceRunId: string): ForkPointSeed {
-    const sourceDir = this.resolveThreadDir(sourceThreadId)
-    if (!sourceDir) return 'none'
-    if (new ThreadWorkspaceManager(sourceDir).load()?.lifecycle !== 'ready') return 'none'
-    return this.forkCheckpoint(sourceDir, sourceRunId) ? 'checkpoint' : 'missing'
+  private forkCheckpoint(sourceThreadId: string, sourceDir: string, sourceRunId: string) {
+    const actions = new ThreadActionService(sourceDir).list()
+    const liveCheckpointOf = (list: readonly ThreadAction[]) =>
+      [...list].reverse().find((action) => action.scope !== 'conversation' && action.state !== 'running' && action.state !== 'undone' && action.endSha)
+    const blocksCarryForward = (list: readonly ThreadAction[]) =>
+      list.some((action) =>
+        (action.scope === 'conversation' && (action.externalEffects?.length ?? 0) > 0) ||
+        (action.scope !== 'conversation' && (action.state === 'running' || action.state === 'undone'))
+      )
+    const ownActions = actions.filter((action) => action.turnId === sourceRunId)
+    const ownCheckpoint = liveCheckpointOf(ownActions)
+    if (ownCheckpoint) return ownCheckpoint
+    if (blocksCarryForward(ownActions)) return undefined
+    const runs = this.runEngine.listRuns(sourceThreadId)
+    const sourceRun = runs.find((run) => run.runId === sourceRunId)
+    if (!sourceRun) return undefined
+    for (const run of runs) {
+      if (run.ordinal >= sourceRun.ordinal) continue
+      const runActions = actions.filter((action) => action.turnId === run.runId)
+      if (!runActions.length) continue
+      const checkpoint = liveCheckpointOf(runActions)
+      if (checkpoint) return checkpoint
+      if (blocksCarryForward(runActions)) return undefined
+    }
+    return undefined
   }
 
   private async pinForkCheckpoint(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean> {
@@ -10559,13 +10580,27 @@ export class OrchestratorService extends EventEmitter {
     const threadDir = pending?.pendingFork ? pending.location : undefined
     const sourceDir = this.resolveThreadDir(sourceThreadId)
     const workspace = sourceDir ? new ThreadWorkspaceManager(sourceDir).load() : undefined
-    const checkpoint = sourceDir ? this.forkCheckpoint(sourceDir, sourceRunId) : undefined
-    if (!threadDir || workspace?.lifecycle !== 'ready' || !checkpoint?.endSha) {
-      throw new DomainRpcError('fork_point_unavailable', 'The selected fork checkpoint is no longer available.')
-    }
+    if (!threadDir || workspace?.lifecycle !== 'ready' || !existsSync(workspace.worktreePath)) return false
+    const checkpoint = sourceDir ? this.forkCheckpoint(sourceThreadId, sourceDir, sourceRunId) : undefined
+    if (!checkpoint?.endSha) return false
     const checkoutPath = workspace.integrationTarget?.checkoutPath ?? workspace.worktreePath
-    await pinForkCheckpoint(threadId, threadDir, checkoutPath, workspace.repositoryId, { id: checkpoint.id, endSha: checkpoint.endSha, receiptId: checkpoint.receiptId })
-    return true
+    try {
+      await pinForkCheckpoint(threadId, threadDir, checkoutPath, workspace.repositoryId, { id: checkpoint.id, endSha: checkpoint.endSha, receiptId: checkpoint.receiptId })
+      return true
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const unavailable =
+        /Undo checkpoint (?:is no longer available|has a pending release)/i.test(message) ||
+        /nonexistent object|bad object|not a valid object|not a valid SHA/i.test(message)
+      if (unavailable) {
+        console.warn('fork checkpoint unavailable; forking without a pinned checkpoint', { threadId, sourceThreadId, sourceRunId, error: message })
+        await retireForkCheckpoint(threadId, threadDir).catch((retireError: unknown) => {
+          console.warn('partial fork checkpoint could not be retired', { threadId, error: retireError })
+        })
+        return false
+      }
+      throw error
+    }
   }
 
   private async discardPendingFork(threadId: string): Promise<void> {
@@ -10665,25 +10700,13 @@ export class OrchestratorService extends EventEmitter {
       else if (!(await manager.resolveRepositoryAsync(projectPath)).capability.gitBacked) seed = { kind: 'not_git_backed' }
       else {
         const sourceDir = this.resolveThreadDir(fork.sourceThreadId)
-        const sourceRunId = String(fork.payload.sourceRunId ?? '')
-        const checkpoint = sourceDir ? this.forkCheckpoint(sourceDir, sourceRunId) : undefined
         const sourceWorkspace = sourceDir ? new ThreadWorkspaceManager(sourceDir).load() : undefined
-        // M5: the source's current HEAD stands in for a missing checkpoint only when the fork
-        // request accepted it (`seedFrom: 'current_head'`).
-        const headAccepted = fork.payload.seedFrom === 'current_head'
-        if (!checkpoint && sourceWorkspace?.lifecycle === 'ready' && !headAccepted)
-          throw new Error('fork_point_unavailable: the fork point has no code checkpoint and the fork did not accept the current head')
-        seed = checkpoint
-          ? { kind: 'checkpoint', sha: checkpoint.endSha, actionId: checkpoint.id }
-          : sourceWorkspace?.lifecycle === 'ready'
-            ? { kind: 'source_head', sha: await actionGitAsync(sourceWorkspace.worktreePath, ['rev-parse', 'HEAD']) }
-            : { kind: 'primary_head' }
-        // A checkpoint is a snapshot: the fork's worktree is made at the commit the snapshot was taken on (the source's
-        // HEAD then) and the snapshot's files are written over it, so no snapshot commit becomes the fork's branch.
-        const seedHead = checkpoint ? (await snapshotOriginAsync(sourceWorkspace?.worktreePath ?? projectPath, checkpoint.endSha)).head : undefined
+        const liveSourceWorktree = sourceWorkspace?.lifecycle === 'ready' && existsSync(sourceWorkspace.worktreePath)
+        seed = liveSourceWorktree
+          ? { kind: 'source_head', sha: await actionGitAsync(sourceWorkspace.worktreePath, ['rev-parse', 'HEAD']) }
+          : { kind: 'primary_head' }
         onStep?.('worktree')
-        await manager.provision(threadId, 'main', projectPath, signal, lease ?? undefined, checkpoint ? seedHead : typeof seed.sha === 'string' ? seed.sha : undefined, {
-          ...(checkpoint ? { snapshot: checkpoint.endSha, snapshotReceiptId: checkpoint.receiptId } : {}),
+        await manager.provision(threadId, 'main', projectPath, signal, lease ?? undefined, typeof seed.sha === 'string' ? seed.sha : undefined, {
           nameFrom, onNotice: this.restoreNotifier(threadId)
         })
       }
@@ -15480,11 +15503,11 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The applet revisions a thread's replies show, oldest first: completed replies only, as the window loads them
-   * (`applets.get`), and not those a fork inherited, whose bundles are in its parent's folder.
+   * (`applets.get`), including applets inherited by a fork or side chat.
    */
   private shownAppletReferences(messages: readonly ChatMessage[]): AppletReference[] {
     return messages
-      .filter(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming && !message.inherited)
+      .filter(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming)
       .flatMap(message => message.presentationParts ?? [])
       .flatMap(part => part.type === 'applet' ? [part.reference] : [])
   }

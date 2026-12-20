@@ -12,6 +12,85 @@ import { advertisedAddresses, FOUND_MAX, type FrontMdns } from './front'
 export const SERVICE = '_mousse._tcp.local'
 const TTL = 120
 const HOST_TTL = 120
+const CACHE_MAX = FOUND_MAX * 2
+
+type CachedSrv = { port: number; target: string; expiresAt: number }
+type MdnsCache = { srv: Map<string, CachedSrv>; hosts: Map<string, Map<string, number>> }
+
+function recordTtlMs(record: Record<string, any>): number {
+  const ttl = typeof record.ttl === 'number' && Number.isFinite(record.ttl) ? record.ttl : TTL
+  return Math.max(0, Math.min(ttl, TTL)) * 1_000
+}
+
+function pruneCache(cache: MdnsCache, now: number): void {
+  for (const [name, entry] of cache.srv) if (entry.expiresAt <= now) cache.srv.delete(name)
+  for (const [host, ips] of cache.hosts) {
+    for (const [ip, expiresAt] of ips) if (expiresAt <= now) ips.delete(ip)
+    if (ips.size === 0) cache.hosts.delete(host)
+  }
+}
+
+function capMap<K, V>(map: Map<K, V>, max: number): void {
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function cachePacket(packet: Packet, cache: MdnsCache, now: number): void {
+  const service = SERVICE.toLowerCase()
+  const list = [...(packet.answers ?? []), ...(packet.additionals ?? [])]
+  if (list.length === 0) return
+  pruneCache(cache, now)
+  for (const record of list) {
+    const name = typeof record.name === 'string' ? record.name.toLowerCase().replace(/\.$/u, '') : ''
+    const ttlMs = recordTtlMs(record)
+    if (record.type === 'PTR' && name === service && ttlMs === 0 && typeof record.data === 'string') {
+      const instance = record.data.toLowerCase().replace(/\.$/u, '')
+      cache.srv.delete(instance)
+    } else if (record.type === 'SRV' && name.endsWith(`.${service}`)) {
+      if (ttlMs === 0) {
+        cache.srv.delete(name)
+        continue
+      }
+      const data = record.data as { port?: unknown; target?: unknown } | undefined
+      if (typeof data?.port === 'number' && typeof data.target === 'string') {
+        cache.srv.set(name, {
+          port: data.port,
+          target: data.target.toLowerCase().replace(/\.$/u, ''),
+          expiresAt: now + ttlMs
+        })
+        capMap(cache.srv, CACHE_MAX)
+      }
+    } else if ((record.type === 'A' || record.type === 'AAAA') && name.endsWith('.local') && typeof record.data === 'string') {
+      const ip = record.data
+      if (!isIP(ip) || (record.type === 'AAAA' && /^fe80:/iu.test(ip))) continue
+      if (ttlMs === 0) {
+        const ips = cache.hosts.get(name)
+        if (ips) {
+          ips.delete(ip)
+          if (ips.size === 0) cache.hosts.delete(name)
+        }
+        continue
+      }
+      const ips = cache.hosts.get(name) ?? new Map<string, number>()
+      ips.set(ip, now + ttlMs)
+      capMap(ips, FOUND_MAX)
+      cache.hosts.set(name, ips)
+      capMap(cache.hosts, CACHE_MAX)
+    }
+  }
+}
+
+function cacheSnapshot(cache: MdnsCache, now: number): Parameters<typeof gather>[1] {
+  pruneCache(cache, now)
+  const srv = new Map<string, { port: number; target: string }>()
+  for (const [name, entry] of cache.srv) srv.set(name, { port: entry.port, target: entry.target })
+  const hosts = new Map<string, Set<string>>()
+  for (const [host, ips] of cache.hosts) hosts.set(host, new Set(ips.keys()))
+  return { srv, hosts }
+}
 
 type Packet = {
   questions?: Array<{ name: string; type: string }>
@@ -179,7 +258,7 @@ export function makeFrontMdns(
 ): FrontMdns {
   let record: { name: string; port: number } | undefined
   let closed = false
-  const browses = new Set<(packet: Packet) => void>()
+  const cache: MdnsCache = { srv: new Map(), hosts: new Map() }
   /** One open socket per network, with the send error codes it already logged: once each while it stays open. */
   type Held = { link: Link; mdns: Mdns; failed: Set<string> }
   const open = new Map<string, Held>()
@@ -221,7 +300,8 @@ export function makeFrontMdns(
       mdns.respond(records(current.name, current.port, TTL, held.link.addresses), sent(held))
     })
     mdns.on('response', (packet) => {
-      for (const listener of browses) listener(packet)
+      if (closed) return
+      cachePacket(packet, cache, Date.now())
     })
     if (record) mdns.respond(records(record.name, record.port, TTL, link.addresses), sent(held))
   }
@@ -271,17 +351,10 @@ export function makeFrontMdns(
     browse: (waitMs) =>
       new Promise<string[]>((resolve) => {
         if (closed) return resolve([])
-        const seen = {
-          srv: new Map<string, { port: number; target: string }>(),
-          hosts: new Map<string, Set<string>>()
-        }
-        const listener = (packet: Packet) => gather(packet, seen)
-        browses.add(listener)
         for (const held of open.values())
           held.mdns.query({ questions: [{ name: SERVICE, type: 'PTR' }] }, sent(held))
         const wait = setTimeout(() => {
-          browses.delete(listener)
-          resolve(resolved(seen))
+          resolve(closed ? [] : resolved(cacheSnapshot(cache, Date.now())))
         }, waitMs)
         wait.unref?.()
       }),
@@ -291,7 +364,8 @@ export function makeFrontMdns(
       for (const held of [...open.values()]) closeLink(held)
       record = undefined
       closed = true
-      browses.clear()
+      cache.srv.clear()
+      cache.hosts.clear()
     }
   }
 }

@@ -397,12 +397,6 @@ export interface ForkThreadRequest {
   title?: string
   /** A retry with the same id replays the first result. */
   clientRequestId: string
-  /**
-   * Where the fork's worktree comes from when the source has code but no checkpoint at the fork
-   * point: without `current_head` such a fork is refused (`fork_point_unavailable`); with it the
-   * fork starts from the source's current HEAD. Recorded in the transfer payload as `seedFrom`.
-   */
-  seedFrom?: 'checkpoint' | 'current_head'
   /** A side chat (`ThreadLineage.relationship: 'side'`): the fork lives in the source's side panel, not in any list. */
   sideChat?: boolean
   /** The thread whose agent or bot made the fork (`ForkStarter`); absent for a person's fork. */
@@ -432,13 +426,6 @@ export interface ForkStarter {
   threadId: string
   hidden?: boolean
 }
-
-/**
- * Whether a fork point has code to seed from (host view, SPEC §16.2): `checkpoint` (a code
- * checkpoint exists at the source run), `missing` (the source has a workspace but no checkpoint
- * there) or `none` (the source has no code workspace; nothing to seed).
- */
-export type ForkPointSeed = 'checkpoint' | 'missing' | 'none'
 
 /**
  * Thrown by a `runLocalAction` gate to refuse the action without creating a run; `value` is what
@@ -517,8 +504,6 @@ export interface DelegationHost {
   deleteThread(threadId: string): void
   /** The `turn.start` payload that runs `prompt` as the child run's turn (inside the transaction). */
   buildChildTurnPayload(input: { childThreadId: string; childRunId: string; prompt: string; request: DelegationRequest }): unknown
-  /** Whether the fork point after `sourceRunId` has a code checkpoint (`ForkPointSeed`). */
-  forkPointSeed?(sourceThreadId: string, sourceRunId: string): ForkPointSeed
   /** Pins a selected code checkpoint before the transfer is published. */
   pinForkCheckpoint?(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean>
   publishFork?(threadId: string): void
@@ -2110,11 +2095,9 @@ un_time_limits). */
 
   /**
    * `thread.fork` (SPEC §16.2), under the source thread's mutex: replay the receipt, or resolve the
-   * source run (forkable statuses only), check its fork point has code to seed from (a source with
-   * a workspace but no checkpoint there is refused, `fork_point_unavailable`, unless the caller
-   * accepts `seedFrom: 'current_head'`), create the fork thread (host callback, before the
-   * transaction) and then, in one transaction, its `fork` lineage and a `pending` fork transfer
-   * whose payload records the seed choice (`seedFrom`). A failed transaction deletes the new
+   * source run (forkable statuses only), create the fork thread (host callback, before the
+   * transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
+   * create its `fork` lineage and a `pending` fork transfer. A failed transaction deletes the new
    * thread and retires its pin. The checkpoint is pinned before the transfer becomes visible to the fork's first turn.
    */
   forkThread(input: ForkThreadRequest): Promise<ForkAccepted> {
@@ -2127,13 +2110,6 @@ un_time_limits). */
       const host = this.delegationHost
       if (!host) fail('internal', 'No thread host is attached to the run engine.')
       const source = this.forkSourceRun(input.sourceThreadId, input.atRunOrdinal)
-      const point = host.forkPointSeed?.(input.sourceThreadId, source.runId) ?? 'none'
-      if (point === 'missing' && input.seedFrom !== 'current_head')
-        reject(
-          'fork_point_unavailable',
-          `Run ${source.ordinal} of thread ${input.sourceThreadId} has no code checkpoint to fork from; pass seedFrom 'current_head' to fork from the source's current code.`
-        )
-      const seedFrom = point === 'missing' ? 'current_head' : point
       const pendingId = randomUUID()
       let threadId: string = pendingId
       let created = false
@@ -2151,7 +2127,7 @@ un_time_limits). */
           ...(input.remoteAgent ? { remoteAgent: input.remoteAgent } : {})
         }).threadId
         created = true
-        const pinned = seedFrom === 'checkpoint' && !input.sideChat && await host.pinForkCheckpoint?.(threadId, input.sourceThreadId, source.runId)
+        const pinned = !input.sideChat && Boolean(await host.pinForkCheckpoint?.(threadId, input.sourceThreadId, source.runId))
         accepted = this.store.db.transaction((): ForkAccepted => {
           this.delegations.createLineage({
             threadId,
@@ -2164,7 +2140,7 @@ un_time_limits). */
             sourceThreadId: input.sourceThreadId,
             targetThreadId: threadId,
             sourceRunOrdinal: source.ordinal,
-            payload: { sourceRunOrdinal: source.ordinal, sourceRunId: source.runId, seedFrom, ...(pinned ? { pinnedCheckpoint: true } : {}) }
+            payload: { sourceRunOrdinal: source.ordinal, sourceRunId: source.runId, ...(pinned ? { pinnedCheckpoint: true } : {}) }
           })
           const accepted = { threadId, transferId: transfer.transferId, sourceRunId: source.runId }
           this.store.putReceipt({

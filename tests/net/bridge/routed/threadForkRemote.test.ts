@@ -80,7 +80,7 @@ async function personThread() {
   return { thread, id: t.qualified(thread.id) }
 }
 
-const forkArgs = (sourceThreadId: string, clientRequestId: string) => ({ sourceThreadId, seedFrom: 'current_head', title: 'Try another way', clientRequestId })
+const forkArgs = (sourceThreadId: string, clientRequestId: string) => ({ sourceThreadId, title: 'Try another way', clientRequestId })
 
 describe('thread_fork of a thread on another computer (#2202)', () => {
   it('forks it there as the caller\'s own: started by that agent, held to that computer\'s limit, and its to change', async () => {
