@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { newId } from '../../src/shared/net'
 import { CHECK_ROUTE, eventually, Fabric, REAL_HELPER } from './checks/harness'
 
 it.skipIf(!REAL_HELPER || !!CHECK_ROUTE)('measures and selects LAN through two disposable local helpers', async () => {
@@ -11,6 +12,14 @@ it.skipIf(!REAL_HELPER || !!CHECK_ROUTE)('measures and selects LAN through two d
     await eventually(() => expect(view()?.routeChoice?.checks).toContainEqual({ key: 'local', ms: expect.any(Number) }))
     await book.dispatch('netEngine.route.choose', { node, key: 'local' }, true)
     await eventually(() => expect(view()?.routeChoice?.preferred).toBe('local'))
+    await fabric.restartHelper(book)
+    await eventually(() => {
+      expect(view()?.online).toBe(true)
+      expect(view()?.routeChoice?.preferred).toBe('local')
+    })
+    await expect(book.mms.netEngine.client(node).rpc('net.info', {}, {
+      id: newId('rpc'), deadlineMs: 10_000
+    })).resolves.toBeDefined()
     await book.dispatch('netEngine.route.choose', { node, key: 'automatic' }, true)
     await eventually(() => {
       expect(view()?.routeChoice?.checks.find(c => c.key === 'local')?.ms).toEqual(expect.any(Number))
