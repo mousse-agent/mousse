@@ -237,7 +237,7 @@ import { SpeechRelay } from './speech/SpeechRelay'
 import { BrowserHostTransport } from './browser/BrowserHostTransport'
 import { AgentBrowser } from './browser/AgentBrowser'
 import { systemClock } from './net/clock'
-import { usageStore } from './usage/UsageStore'
+import { CLAUDE_USAGE_ID, usageStore } from './usage/UsageStore'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
 import { onThreadBranchChanged } from './workspace/threadHeads'
@@ -976,7 +976,9 @@ export class MmsProfileServices {
     // A background catalogue refresh reaches the pickers as a snapshots event.
     this.catalogUnsubscribe = this.providerAuth.onCatalogChanged?.(() => this.harnessImpl?.catalogChanged())
     // Account/credential changes immediately drop cached limits and fence stale in-flight writes.
-    this.usageInvalidatedUnsubscribe = this.harnessImpl.instances.onUsageInvalidated?.((instanceId) => usageStore(this).invalidate(instanceId))
+    this.usageInvalidatedUnsubscribe = this.harnessImpl.instances.onUsageInvalidated?.((instanceId) =>
+      usageStore(this).invalidate(instanceId === 'claude' ? CLAUDE_USAGE_ID : instanceId)
+    )
     this.credentialsChangedUnsubscribe = this.providerAuth.onCredentialsChanged?.((providerId) => usageStore(this).invalidate(providerId))
     this.harnessImpl.startModelRefreshSchedule()
     this.orchestrator.setHarness(this.harnessImpl)
