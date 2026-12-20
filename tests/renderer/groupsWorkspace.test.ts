@@ -3358,10 +3358,21 @@ it.each([
   expect(create).not.toHaveBeenCalled()
 })
 
+it('explains a required update without offering a channel retry', async () => {
+  profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  vi.spyOn(api, 'groups.channels.info').mockRejectedValueOnce({ code: 'update_required' })
+  await click('Open #design')
+  expect(host.textContent).toContain('This Group needs a newer version of Mousse.')
+  expect(find('Retry')).toBeUndefined()
+})
+
 it('keeps the Group listed and shows a plain-word retry state instead of "No groups" when opening a channel fails', async () => {
   const { request } = profileClient()
   await mount('profile')
   await click('Expand Atlas')
+  const forget = vi.spyOn(useGroupsStore.getState().chat!, 'forgetDrafts')
   const detail = api['groups.channels.info']
   vi.spyOn(api, 'groups.channels.info')
     .mockRejectedValueOnce(Object.assign(new Error('trust_failed'), { code: 'trust_failed' }))
@@ -3371,6 +3382,7 @@ it('keeps the Group listed and shows a plain-word retry state instead of "No gro
   expect(host.textContent).not.toContain('No groups')
   expect(host.textContent).not.toContain('Could not open this channel. Refresh Groups.')
   expect(host.textContent).toContain("Could not verify this Group's server. Check that your computer's clock is accurate.")
+  expect(forget).not.toHaveBeenCalled()
   await click('Retry')
   expect(host.textContent).toContain('Notes for design')
   expect(request).toHaveBeenCalled()

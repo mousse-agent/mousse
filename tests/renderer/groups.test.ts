@@ -232,6 +232,20 @@ it('revalidates a denied edit without a refresh and keeps a still-readable chann
   expect(state().error).toBeTruthy()
 })
 
+it('hides denied edit details but keeps the directory when revalidation is offline', async () => {
+  const api = atlas()
+  state().activate('edit-offline')
+  await state().connect('edit-offline', api)
+  await state().open('atlas', 'design', 'channel')
+  api['groups.channels.posting'] = async () => {
+    throw { code: 'access_denied' }
+  }
+  vi.spyOn(api, 'groups.list').mockRejectedValueOnce({ code: 'unavailable' })
+  await state().save(state().view!, { kind: 'posting', adminsOnly: true })
+  expect(state()).toMatchObject({ view: null, panel: null })
+  expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
+})
+
 it.each(['list', 'details'])(
   'ignores a denied write after %s has redirected to general',
   async (source) => {
@@ -396,6 +410,7 @@ it.each([
   ['pass_required', 'Could not confirm access to this Group right now.', true],
   ['busy', 'The Group server is busy right now.', true],
   ['storage_unavailable', 'Local Group storage is unavailable right now.', true],
+  ['unsupported', 'Could not open this channel.', false],
   ['update_required', 'This Group needs a newer version of Mousse.', false]
 ] as const)(
   'keeps a Group listed when opening a channel fails with %s, explains why, and auto-retries only transient errors',

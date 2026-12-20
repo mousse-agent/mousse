@@ -184,7 +184,7 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: 'Local Group storage is unavailable right now.', retryable: true, denied: false, malformed: false }
   if (code === 'update_required')
     return { message: 'This Group needs a newer version of Mousse.', retryable: false, denied: false, malformed: false }
-  return { message: 'Could not open this channel right now.', retryable: true, denied: false, malformed: false }
+  return { message: 'Could not open this channel.', retryable: false, denied: false, malformed: false }
 }
 
 function uniqueIds(ids: string[]) {
@@ -495,7 +495,7 @@ interface GroupsState {
   busy: boolean
   refreshing: boolean
   listError: string | null
-  channelError: string | null
+  channelError: { message: string; retryable: boolean } | null
   channelRetrying: boolean
   error: string | null
   activate(profile: string | null): void
@@ -754,8 +754,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       (!code && (!get().online || !port.online()))
     const lostAccess = (code?: string) =>
       code === 'access_denied' || code === 'forbidden'
-    const lostDetailAccess = (code?: string) =>
-      lostAccess(code) || code === 'trust_failed'
     function failedRead(restore: boolean, clearGroups: boolean) {
       pendingTarget = restore && current() ? target : null
       navigation++
@@ -831,7 +829,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     function scoped<T>(request: Promise<T>, channelId?: string) {
       if (!chat) return request
       return request.catch((error) => {
-        if (current() && lostDetailAccess(codeOf(error))) chat.forgetDrafts(group, channelId)
+        if (current() && lostAccess(codeOf(error))) chat.forgetDrafts(group, channelId)
         throw error
       })
     }
@@ -858,7 +856,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         view,
         channelError: null,
         channelRetrying: false,
-        ...(prevChannelError && get().error === prevChannelError ? { error: null } : {})
+        ...(prevChannelError && get().error === prevChannelError.message ? { error: null } : {})
       })
     } catch (error) {
       if (!current()) return
@@ -904,7 +902,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         busy: false,
         refreshing: false,
         target,
-        channelError: failure.message,
+        channelError: failure,
         channelRetrying: false,
         error: failure.message
       })

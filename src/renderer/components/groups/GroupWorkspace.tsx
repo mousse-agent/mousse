@@ -358,14 +358,16 @@ export function GroupWorkspace() {
                 <Icon size={24} />
               </span>
               <h2>#{selectedChannel?.name ?? 'general'}</h2>
-              <p role={channelRetrying ? 'status' : 'alert'}>{channelError}</p>
+              <p role={channelRetrying ? 'status' : 'alert'}>{channelError.message}</p>
               {channelRetrying && <p role="status">Retrying…</p>}
-              <button
-                className="settings-btn"
-                onClick={() => void open(target.groupId, target.channelId, panel)}
-              >
-                Retry
-              </button>
+              {channelError.retryable && (
+                <button
+                  className="settings-btn"
+                  onClick={() => void open(target.groupId, target.channelId, panel)}
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
         </section>
