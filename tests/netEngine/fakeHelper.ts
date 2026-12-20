@@ -1673,6 +1673,11 @@ export class FakeHelper {
           if (this.ignoreShutdown) return
           reply()
           return void setImmediate(() => this.kill())
+        case 'path.preference':
+          return reply({ preference: null })
+        case 'path.try':
+          return message.activate ? reply({ error: 'timeout' }) :
+            message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
         case 'dial': {
           if (this.paused) return reply({ error: 'paused', reason: this.paused })
           const target = String(message.identity)
