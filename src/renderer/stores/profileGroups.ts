@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
-import { GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
+import { GROUP_SEND_MENTIONS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCalls,
   GroupCapabilities,
@@ -173,18 +173,19 @@ function conversation(
       }
       return page
     },
-    async send(view: GroupView, text?: string) {
+    async send(view: GroupView, text?: string, mentions: readonly string[] = []) {
       const { group, channel } = view
       if (!current(view) || (channel.adminsOnly && group.role === 'member')) return
       const id = key(view)
       const previous = store.getState().pending.get(id)
       if (previous?.busy || (previous ? text !== undefined : !isGroupMessageText(text))) return
+      const normalized = [...new Set(mentions)].sort().slice(0, 32)
       const input: GroupSend = previous?.input ?? {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: crypto.randomUUID().replaceAll('-', ''),
         text: text!,
-        mentions: []
+        mentions: normalized
       }
       const attempt = { input, busy: true }
       update(id, attempt)
@@ -263,6 +264,8 @@ export type ChatPort = Pick<
     transfer?: TransferPort
     // Only what the client advertised in its hello (Rule 7). The rest stays absent.
     edits: ReadonlySet<ChatEdit>
+    /** The client offers sending bot mention markers (`groups.send.mentions`). */
+    sendMentions?: boolean
     /** The client offers a member's own bots: register, remove, list, and the status read for a lost one. */
     botOps?: boolean
     /** The client offers sharing bot looks (`groups.bots.look` and `includeLook` on `groups.info`). */
@@ -406,6 +409,7 @@ export function profileGroups(profile: string) {
     const has = (method: string) => capabilities.includes(method)
     const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
     port.edits = edits
+    port.sendMentions = has(GROUP_SEND_MENTIONS)
     port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.commands.status'].every(has)
     botLook = has('groups.bots.look')
     messageMeta = has('groups.messages.meta')

@@ -13,6 +13,8 @@ const send: GroupSend = {
   clientMessageId: 'e'.repeat(32),
   mentions: []
 }
+const botA = '1'.repeat(32)
+const botB = '2'.repeat(32)
 const general = { channelId, name: 'general', isGeneral: true, unread: 0 }
 const summary = {
   groupId,
@@ -29,9 +31,13 @@ describe('Groups v1 validation', () => {
   it('accepts only complete exact calls with bounded canonical wire values', () => {
     expect(validInput('groups.list', {})).toBe(true)
     expect(validInput('groups.send', send)).toBe(true)
+    expect(validInput('groups.send', { ...send, mentions: [botA, botB] })).toBe(true)
     for (const patch of [
       { mentions: undefined },
-      { mentions: [memberId] },
+      { mentions: ['not-hex'] },
+      { mentions: [botA, botA] },
+      { mentions: Array.from({ length: 33 }, (_, i) => i.toString(16).padStart(32, '0')) },
+      { mentions: Object.assign([botA], { extra: true }) },
       { parent: null },
       { clientMessageId: 'A'.repeat(32) },
       { text: 'λ'.repeat(8193) },

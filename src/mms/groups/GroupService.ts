@@ -1,4 +1,5 @@
 import {
+  GROUP_SEND_MENTIONS,
   GROUP_WATCH,
   type GroupCalls,
   type GroupCapability,
@@ -38,8 +39,13 @@ const errors = new Set([
   'pass_expired',
   'stale_generation'
 ])
-/** Metadata is a flag for open/history, never a callable method. */
-const forwarded: readonly GroupCapability[] = [...methods, GROUP_WATCH, 'groups.messages.meta']
+/** Metadata and send-mentions are flags for open/history/send, never callable methods. */
+const forwarded: readonly GroupCapability[] = [
+  ...methods,
+  GROUP_WATCH,
+  'groups.messages.meta',
+  GROUP_SEND_MENTIONS
+]
 
 function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
@@ -230,7 +236,10 @@ class Session {
     // A GUI must not enter a channel that its client cannot read or send to.
     if (
       !(capabilities as string[]).includes(method) ||
-      (requireChat && !chatMethods.every((m) => capabilities.includes(m)))
+      (requireChat && !chatMethods.every((m) => capabilities.includes(m))) ||
+      (method === 'groups.send' &&
+        (input as { mentions?: string[] })?.mentions?.length &&
+        !(capabilities as string[]).includes(GROUP_SEND_MENTIONS))
     )
       throw failure('unsupported')
     const reply = await this.exchange(method, input, valid)

@@ -319,6 +319,58 @@ it('requests bot looks and message metadata when the client advertises them', as
   expect(open).toHaveBeenCalledWith({ groupId: 'atlas', channelId: 'design', includeMeta: true })
 })
 
+it('opens a bot mention picker on @, picks without sending, and sends resolved mentions when supported', async () => {
+  const { send } = profileClient(['groups.send.mentions'])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  await settle()
+  await typeMessage('@')
+  const listbox = document.body.querySelector('[role="listbox"][aria-label="Mention a bot"]')
+  expect(listbox).toBeTruthy()
+  expect(listbox?.textContent).toContain('Build')
+  expect(listbox?.textContent).toContain('Notes')
+  const textarea = document.body.querySelector('textarea')!
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(send).not.toHaveBeenCalled()
+  expect(textarea.value).toBe('@Notes ')
+  await composeMessage('@Notes please check @build and @notes!')
+  expect(send).toHaveBeenCalledOnce()
+  expect(send.mock.calls[0][0]).toMatchObject({
+    groupId: 'atlas',
+    channelId: 'general',
+    text: '@Notes please check @build and @notes!',
+    mentions: ['build', 'notes']
+  })
+})
+
+it('warns plainly when mentioning a bot whose Group build cannot send mentions or a bot not in the channel', async () => {
+  const { send } = profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await settle()
+  await typeMessage('@Notes hi')
+  expect(document.body.textContent).toContain("Bot mentions aren't active in this Group build yet.")
+  expect(document.body.textContent).toContain('@Notes will send as plain text.')
+  await typeMessage('@Build hi')
+  expect(document.body.textContent).toContain("Build isn't in #design.")
+  await composeMessage('@Notes hi')
+  expect(send).toHaveBeenCalledOnce()
+  expect(send.mock.calls[0][0]).toMatchObject({
+    groupId: 'atlas',
+    channelId: 'design',
+    text: '@Notes hi',
+    mentions: []
+  })
+  expect(document.body.textContent).toContain("Notes wasn't notified")
+})
+
 it('shows no live mention highlight when the message at that sequence has another ID', async () => {
   const { open, push } = profileClient(undefined, [], { watch: true })
   await mount('profile')

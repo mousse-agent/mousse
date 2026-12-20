@@ -255,4 +255,25 @@ describe('profile child transport', () => {
     await expect(Promise.all(calls)).resolves.toHaveLength(8)
     await groups.close()
   })
+  it('refuses non-empty mentions unless the client advertises groups.send.mentions', async () => {
+    const mentionId = '1'.repeat(32)
+    const withMentions: GroupSend = { ...send, mentions: [mentionId] }
+    const without = setup()
+    const denied = without.groups.call('groups.send', withMentions)
+    without.child.receive(hello)
+    await expect(denied).rejects.toMatchObject({ code: 'unsupported' })
+    expect(without.child.requests).toHaveLength(1)
+    await without.groups.close()
+
+    const supported = setup()
+    const sent = supported.groups.call('groups.send', withMentions)
+    supported.child.receive(
+      frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send', 'groups.send.mentions'] } })
+    )
+    await Promise.resolve()
+    expect(supported.child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.send', input: withMentions }])
+    supported.child.receive(frame({ re: 2, result: receipt }))
+    await expect(sent).resolves.toEqual(receipt)
+    await supported.groups.close()
+  })
 })
