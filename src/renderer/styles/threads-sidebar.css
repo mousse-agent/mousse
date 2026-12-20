@@ -947,7 +947,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 /* A private thread's lock and the clock of one that archives itself: inline before the title's first word (the base
    stylesheet makes every svg a block, which put each icon on a line of its own). */
-.threads-sidebar-card-title :is(.thread-private-icon, .thread-expiry-icon > svg) {
+.threads-sidebar-card-title :is(.thread-private-icon, .thread-expiry-icon > svg, .thread-muted-icon > svg) {
   display: inline-block;
   margin-right: 4px;
   vertical-align: -0.1em;

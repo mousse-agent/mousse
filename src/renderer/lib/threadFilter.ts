@@ -1,5 +1,6 @@
 import type { Thread } from '../../shared/types'
 import { qualifyId } from '../../shared/threadRef'
+import { isThreadHiddenAny, isThreadUserHidden } from '../../shared/threadHide'
 
 /**
  * The sidebar's thread filter (`ThreadFilterBar`): which threads its Projects and Threads tabs list.
@@ -29,6 +30,7 @@ export interface ThreadFilter {
   botIds: string[]
   computerIds: string[]
   archived: boolean
+  hidden: boolean
 }
 
 export const SHOW_LABELS: Record<ThreadShow, string> = { mine: 'My threads', bots: 'Bot threads', all: 'All' }
@@ -85,10 +87,16 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
   const answered = thread.answeredAs
   const botId = startedBotIdHere(thread, context.self)
   const answeredBotId = answeredBotIdHere(thread, context.self)
+  const words = queryWords(filter.query)
+  if (filter.hidden) {
+    if (!isThreadHiddenAny(thread)) return false
+  } else if (!words.length && !thread.archivedAt && isThreadUserHidden(thread)) {
+    return false
+  }
   if (filter.botIds.length > 0) {
     if (!(botId && filter.botIds.includes(botId)) && !(answeredBotId && filter.botIds.includes(answeredBotId))) return false
-  } else if (filter.show === 'mine') {
-    // A thread an agent or a bot keeps out of the sidebar is not listed, unless it is archived.
+  } else if (filter.show === 'mine' && !filter.hidden && !words.length) {
+    // A thread an agent or a bot keeps out of the sidebar is not listed, unless it is archived, hidden view is on, or searching.
     if (thread.hidden && !thread.archivedAt) return false
   } else if (filter.show === 'bots' && !bot) {
     return false
@@ -98,7 +106,6 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
     const computer = thread.node ?? LOCAL_COMPUTER_ID
     if (!filter.computerIds.includes(computer)) return false
   }
-  const words = queryWords(filter.query)
   if (!words.length) return true
   const haystack = [
     thread.name,
@@ -149,7 +156,7 @@ export function keepPickedIds(
 
 /** Whether anything narrows the list beyond the default (My threads, nothing typed). */
 export function filterNarrows(filter: ThreadFilter): boolean {
-  return filter.show !== 'mine' || filter.botIds.length > 0 || filter.projectIds !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
+  return filter.show !== 'mine' || filter.botIds.length > 0 || filter.projectIds !== null || filter.computerIds.length > 0 || filter.archived || filter.hidden || queryWords(filter.query).length > 0
 }
 
 export interface FilterOption {

@@ -13,6 +13,7 @@ import { isBotRef } from '../bots/marks/BotMarksStore'
 import { requestWorkScope } from '../execution/workScope'
 import { agentMessageWords } from '../../shared/agentMessageWords'
 import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
+import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
 import { PROMPT_HISTORY_VIEW, promptHistoryOf } from '../../shared/promptHistory'
 import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
@@ -504,8 +505,11 @@ function isPerson(connection: HandlerContext['connection']): boolean {
  * orchestrator without a window's connection) leaves it hidden.
  */
 function showWrittenThread(ctx: HandlerContext, threadId: string): void {
-  if (!isPerson(ctx.connection) || !ctx.mms.threads.getThread(threadId)?.hidden) return
-  ctx.mms.threads.setThreadHidden(threadId, false)
+  if (!isPerson(ctx.connection)) return
+  const thread = ctx.mms.threads.getThread(threadId)
+  if (!thread || (!thread.hidden && !thread.hide)) return
+  ctx.mms.threads.setThreadHide(threadId, null, { clearBotHidden: true })
+  ctx.mms.threadHide?.reschedule()
   ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreadsVersioned().threads })
 }
 
@@ -3227,6 +3231,36 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
     }
+    case 'threads.setMute': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'muted'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (typeof p.muted !== 'boolean') throw new DomainRpcError('invalid_params', 'muted must be a boolean', { threadId })
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const thread = ctx.mms.threads.setThreadMuted(threadId, p.muted)
+      const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
+      ctx.emitEvent?.('threads.updated', { threads })
+      return { thread, threads: listedThreadsFor(ctx, threads), version }
+    }
+    case 'threads.setHide': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'hide'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const current = ctx.mms.threads.getThread(threadId)
+      if (!current) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const rawHide = p.hide
+      if (rawHide !== null) {
+        if (current.lineage) throw new DomainRpcError('invalid_params', 'Subagents cannot be hidden on their own', { threadId })
+        if (current.archivedAt) throw new DomainRpcError('invalid_params', 'An archived thread cannot be hidden', { threadId })
+        const problem = hideRefusal(rawHide)
+        if (problem) throw new DomainRpcError('invalid_params', problem, { threadId })
+      }
+      const thread = ctx.mms.threads.setThreadHide(threadId, rawHide as ThreadHide | null, { clearBotHidden: rawHide === null })
+      ctx.mms.threadHide?.reschedule()
+      const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
+      ctx.emitEvent?.('threads.updated', { threads })
+      return { thread, threads: listedThreadsFor(ctx, threads), version }
+    }
     case 'threads.dismissArchiveKept': {
       // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
       const p = isObject(params) ? params : {}
@@ -4411,7 +4445,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // Subagents whose thread is gone come apart from `subagents`, so a client that does not know them lists only
       // live ones; the transcript still draws their cards from them.
-      return { threadId, subagents: buildSubagentView(sources, threadId), removed: buildRemovedSubagentView(sources, threadId) }
+      const callerNode = ctx.connection?.bridgeCaller?.node
+      const localize = <T extends { computer?: { node: string; name: string; online: boolean; ref?: string; lastError?: string; stopRequested?: true; local?: true } }>(rows: readonly T[]): T[] => {
+        if (!callerNode) return [...rows]
+        return rows.map((row) => {
+          const computer = row.computer
+          if (!computer || computer.local) return row
+          const ref = computer.ref ? parseQualifiedId(computer.ref) : undefined
+          const sameRef = ref?.node === callerNode
+          if (computer.node !== callerNode && !sameRef) return row
+          return {
+            ...row,
+            computer: {
+              ...computer,
+              ...(sameRef ? { ref: ref.id } : {}),
+              local: true as const
+            }
+          }
+        })
+      }
+      return {
+        threadId,
+        subagents: localize(buildSubagentView(sources, threadId)),
+        removed: localize(buildRemovedSubagentView(sources, threadId))
+      }
     }
     case 'agents.list': {
       const p = isObject(params) ? params : {}

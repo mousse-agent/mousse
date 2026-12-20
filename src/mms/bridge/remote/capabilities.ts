@@ -25,6 +25,8 @@ export const BRIDGE_REMOTE_METHODS = {
   // thread is deleted, for good.
   'threads.regenerateTitle': { capability: 'write', mutating: true },
   'threads.setExpiry': { capability: 'write', mutating: true },
+  'threads.setMute': { capability: 'write', mutating: true },
+  'threads.setHide': { capability: 'write', mutating: true },
   'threads.delete': { capability: 'write', mutating: true },
   'orchestrator.send': { capability: 'chat', mutating: true },
   'orchestrator.steer': { capability: 'chat', mutating: true },

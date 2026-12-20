@@ -63,6 +63,8 @@ export const GIT_ACCESS = {
   'threads.rename': 'none',
   'threads.pin': 'none',
   'threads.setHidden': 'none',
+  'threads.setMute': 'none',
+  'threads.setHide': 'none',
   'threads.archive': 'owned',
   'threads.dismissArchiveKept': 'none',
   'threads.focus': 'owned',

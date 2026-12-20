@@ -1425,6 +1425,12 @@ const api = {
     /** When the thread archives itself (`Thread.expiresAt`); null: never. */
     setExpiry: (threadId: string, expiresAt: string | null, stopsRun?: boolean): Promise<Thread> =>
       invoke('threads:setExpiry', threadId, expiresAt, stopsRun),
+    /** Mutes or unmutes the thread's notifications (`Thread.muted`). */
+    setMute: (threadId: string, muted: boolean): Promise<Thread> =>
+      invoke('threads:setMute', threadId, muted),
+    /** Hides the thread from the default sidebar (`Thread.hide`), or null to unhide (also clears bot `hidden`). */
+    setHide: (threadId: string, hide: import('../shared/threadHide').ThreadHide | null): Promise<Thread> =>
+      invoke('threads:setHide', threadId, hide),
     reorder: (projectId: string | undefined, threadIds: string[]): Promise<Thread[]> =>
       invoke('threads:reorder', projectId, threadIds),
     /**

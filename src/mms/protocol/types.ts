@@ -307,6 +307,8 @@ export const PROTOCOL_METHODS = [
   'threads.rename',
   'threads.pin',
   'threads.setHidden',
+  'threads.setMute',
+  'threads.setHide',
   'threads.archive',
   'threads.dismissArchiveKept',
   'threads.focus',

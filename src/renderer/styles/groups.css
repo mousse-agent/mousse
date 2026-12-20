@@ -350,3 +350,14 @@
 .group-request-actions { display: inline-flex; gap: 4px; }
 .group-request-approve { color: var(--accent); }
 .group-request-code { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.group-header-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.group-invite-field { display: flex; align-items: center; gap: 6px; }
+.group-invite-field input { flex: 1; min-width: 0; }
+.group-invite-field .copy-announce { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.group-invite-field .copy-announce-status:empty { display: none; }
+.group-invite-field .copy-announce-status { font-size: 12px; color: var(--text-secondary); }
+.group-invite-field .copy-announce-status.failed { color: var(--danger); }
+.group-pending-invites .settings-group { padding-top: 8px; }
+.group-pending-invites .settings-item-control { display: inline-flex; align-items: center; gap: 6px; }
+.group-pending-invites > p { margin-top: 6px; }

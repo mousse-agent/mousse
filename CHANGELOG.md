@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The subagents list beside a thread on another computer keeps up again: running subagents show, rows no longer stick on Starting, and finished ones stay listed.
+- Groups now show an Invite people button in the header and settings, list pending invites you can copy or revoke in the session, and explain invite and join errors in plain words.
+- You can mute a thread to silence its notifications and badge count, or hide it for a set time, until it replies, or forever, and bring it back from the Hidden filter or search.
 - Short or quiet dictation clips are recognized more reliably with Moonshine speech models instead of coming back empty or cut off.
 - In voice chat you can always talk over a reply to stop it, and the Interrupt by voice setting is gone.
 - Voice chat's "One moment" style updates now start at once and no longer hold up the reply.
@@ -26,6 +28,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Creating a Group no longer warns you to check its status when setup just takes a little longer.
 - Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
 - Computers linked through your Mousse ID now show their real name instead of a generic label like "Linux x64".
+- Opening a remote subagent that runs on this computer now opens it directly instead of showing a pairing error.
 - The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
 - A long message sent into a running reply no longer leaves the chat on blank space when it folds.
 - Typing in a bot chat no longer lags in long chats.

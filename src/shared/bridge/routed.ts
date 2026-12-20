@@ -794,6 +794,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Show in sidebar, and hiding again, of a thread an agent or a bot started there (`Thread.hidden`). The owner refuses to
   // hide a thread a person started, from anywhere.
   'threads.setHidden': write('thread', ['threadId', 'hidden'], THREAD_AND_PROJECT),
+  'threads.setMute': write('thread', ['threadId', 'muted'], THREAD_AND_PROJECT),
+  'threads.setHide': write('thread', ['threadId', 'hide'], THREAD_AND_PROJECT),
   'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled'], THREAD_AND_PROJECT),
   // When the thread archives itself, or null for never; the owner's daemon archives it.
   'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun'], THREAD_AND_PROJECT),

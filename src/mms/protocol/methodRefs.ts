@@ -64,6 +64,8 @@ const DECLARED = {
   'threads.rename': AS_ROUTED,
   'threads.pin': AS_ROUTED,
   'threads.setHidden': AS_ROUTED,
+  'threads.setMute': AS_ROUTED,
+  'threads.setHide': AS_ROUTED,
   'threads.archive': AS_ROUTED,
   'threads.dismissArchiveKept': AS_ROUTED,
   'threads.focus': KEYS,

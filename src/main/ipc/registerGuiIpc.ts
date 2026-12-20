@@ -379,7 +379,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'computers.threadFiles', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold',
+  'orchestrator.sendAccepted', 'computers.threadFiles', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.setMute', 'threads.setHide', 'threads.chainHold',
   'threads.dismissArchiveKept',
   'ownerAddress.set', 'ownerAddress.shown'
 ])
@@ -3544,6 +3544,22 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
       'threads.setExpiry',
       { threadId, expiresAt, ...(stopsRun === true ? { stopsRun: true } : {}) }
+    )
+    broadcastIfRouted([threadId], res)
+    return res.thread
+  })
+  registerHandler('threads:setMute', async (_e, threadId: string, muted: boolean) => {
+    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
+      'threads.setMute',
+      { threadId, muted }
+    )
+    broadcastIfRouted([threadId], res)
+    return res.thread
+  })
+  registerHandler('threads:setHide', async (_e, threadId: string, hide: import('../../shared/threadHide').ThreadHide | null) => {
+    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
+      'threads.setHide',
+      { threadId, hide }
     )
     broadcastIfRouted([threadId], res)
     return res.thread

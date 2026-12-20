@@ -273,6 +273,8 @@ export interface SubagentComputer {
   lastError?: string
   /** A Stop has not reached that computer yet; it is sent when that computer answers. */
   stopRequested?: true
+  /** True when the subagent runs on the computer currently viewing the parent thread (`ref` is its plain local thread id). */
+  local?: true
 }
 
 /**

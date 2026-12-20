@@ -81,7 +81,7 @@ export function offers(
   const hosted = state.groups.find((g) => g.groupId === groupId)?.hosted
   // Leaving and deleting exist only where a client advertises them, never by default.
   if (method === 'groups.leave' || method === 'groups.delete') return !!state.edits?.has(method)
-  return !hosted && (method === 'groups.invite' || allows(state.edits, method))
+  return method === 'groups.invite' || (!hosted && allows(state.edits, method))
 }
 const panelMethods: Partial<Record<NonNullable<Panel>, EditMethod>> = {
   create: 'groups.channels.create',
@@ -312,6 +312,15 @@ export type InviteOperation = Readonly<{
   expires: number
   status: 'pending' | 'ready' | 'retry' | 'unavailable'
   retryAt?: number
+  errorCode?: string
+}>
+
+/** An active invite link issued in this session. Kept in memory only, never persisted to disk. */
+export type IssuedInvite = Readonly<{
+  inviteId: string
+  memberId: string
+  locator: string
+  expires: number
 }>
 
 const canInvite = (group: GroupSummary) =>
@@ -392,6 +401,9 @@ interface GroupsState {
   join: JoinSession | null
   pendingJoin: PendingJoin | null
   invitationOps: ReadonlyMap<string, InviteOperation>
+  issuedInvites: ReadonlyMap<string, readonly IssuedInvite[]>
+  recordInvite(groupId: string, invite: IssuedInvite): void
+  forgetInvite(groupId: string, inviteId: string): void
   invitations: {
     allowed(view: GroupView): boolean
     send(view: GroupView, request: InviteRequest): Promise<InviteResult>
@@ -465,6 +477,7 @@ const initial = {
   join: null,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
+  issuedInvites: new Map<string, readonly IssuedInvite[]>(),
   botWrites: new Map<string, GroupBotWrite>(),
   departure: null,
   requests: new Map<string, JoinRequests>(),
@@ -609,6 +622,19 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     }
     return kept
   }
+  function retainedIssuedInvites(groups: GroupSummary[]) {
+    const previous = get().issuedInvites
+    if (!previous.size) return previous
+    const now = Date.now()
+    const kept = new Map<string, readonly IssuedInvite[]>()
+    for (const group of groups) {
+      const items = previous.get(group.groupId)
+      if (!items?.length || !canInvite(group)) continue
+      const live = items.filter((item) => item.memberId === group.myMemberId && item.expires > now)
+      if (live.length) kept.set(group.groupId, live)
+    }
+    return kept
+  }
   // Receipt verification collects a private snapshot. Only regular refreshes
   // own the listing marker used to coordinate pending settings writes.
   let partialList = false
@@ -671,7 +697,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (!rows || token !== read) return
         groups = rows
         get().chat?.reconcile(groups)
-        set({ groups, invitationOps: retainedInvitations(groups) })
+        set({
+          groups,
+          invitationOps: retainedInvitations(groups),
+          issuedInvites: retainedIssuedInvites(groups)
+        })
         if (partialList) set({ error: PARTIAL_GROUPS })
         else if (get().error === PARTIAL_GROUPS) set({ error: null })
       } catch (error) {
@@ -680,7 +710,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const transportFailed = listing === token
         listing = undefined
         if (lostAccess(code)) get().chat?.forgetDrafts()
-        if (code === 'access_denied' || code === 'forbidden') set({ invitationOps: new Map() })
+        if (code === 'access_denied' || code === 'forbidden')
+          set({ invitationOps: new Map(), issuedInvites: new Map() })
         failedRead(transportFailed && interrupted(code))
         return
       }
@@ -752,7 +783,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (code === 'access_denied' || code === 'forbidden') {
         const invitationOps = new Map(get().invitationOps)
         invitationOps.delete(groupId)
-        set({ invitationOps })
+        const issuedInvites = new Map(get().issuedInvites)
+        issuedInvites.delete(groupId)
+        set({ invitationOps, issuedInvites })
       }
       redirect(
         null,
@@ -1038,13 +1071,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const port = api
       const group = get().groups.find((g) => g.groupId === groupId)
       const list = port?.['groups.pending.list']
-      // A hosted Group's requests belong to the hosted provider (slice D3), never the chat client.
       if (
         !port ||
         !list ||
         !get().approvals ||
         !group ||
-        group.hosted ||
         !canApprove(group) ||
         !port.online()
       )
@@ -1092,6 +1123,26 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       requests.set(groupId, { ...entry, refocus: undefined })
       set({ requests })
     },
+    recordInvite(groupId, invite) {
+      const now = Date.now()
+      if (invite.expires <= now) return
+      const issuedInvites = new Map(get().issuedInvites)
+      const existing = (issuedInvites.get(groupId) ?? []).filter(
+        (item) => item.inviteId !== invite.inviteId && item.memberId === invite.memberId && item.expires > now
+      )
+      issuedInvites.set(groupId, [Object.freeze(invite), ...existing].slice(0, 32))
+      set({ issuedInvites })
+    },
+    forgetInvite(groupId, inviteId) {
+      const existing = get().issuedInvites.get(groupId)
+      if (!existing?.length) return
+      const next = existing.filter((item) => item.inviteId !== inviteId)
+      if (next.length === existing.length) return
+      const issuedInvites = new Map(get().issuedInvites)
+      if (next.length) issuedInvites.set(groupId, next)
+      else issuedInvites.delete(groupId)
+      set({ issuedInvites })
+    },
     async decide(view, requestId, approve) {
       const port = api
       const { group } = view
@@ -1103,7 +1154,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         !decide ||
         !status ||
         !canApprove(group) ||
-        get().groups.find((g) => g.groupId === group.groupId)?.hosted ||
         !port.online() ||
         current?.deciding ||
         !current?.items.some((r) => r.requestId === requestId)
@@ -1253,6 +1303,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({
         groups,
         invitationOps: retainedInvitations(groups),
+        issuedInvites: retainedIssuedInvites(groups),
         view,
         target,
         panel: null,
