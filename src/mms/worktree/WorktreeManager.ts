@@ -187,8 +187,10 @@ export class WorktreeManager {
       // The plan's pattern file is read before anything is made (`worktreeCheckout.ts`); a missing one refuses the worktree.
       const plan = await worktreeCheckoutPlan(repository.root)
       beforeCreate?.({ path: identity.path, branch: identity.branch, repositoryRoot: repository.root, baseSha })
-      await addWorktree({ cwd: repository.root, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan, prefix: safety })
-      if (options?.owner) await recordWorktreeMade(this.installationHome, { path: identity.path, repositoryId, branch: identity.branch, owner: options.owner })
+      const owner = options?.owner
+      // In the worktree list as soon as Git has added it.
+      const afterAdd = owner ? () => recordWorktreeMade(this.installationHome, { path: identity.path, repositoryId, branch: identity.branch, owner }) : undefined
+      await addWorktree({ cwd: repository.root, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan, prefix: safety, afterAdd })
       await checkoutGit.raw([...safety, 'update-ref', '--no-deref', `refs/mousse/agents/${agentId}/base`, baseSha])
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

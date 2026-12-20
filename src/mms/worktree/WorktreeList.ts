@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { atomicWriteJsonAsync } from '../data/AtomicFs'
 import { getMousseHomeDir } from '../data/paths'
 import { runReadOnlyGitAsync } from '../git/readOnlyGit'
-import { chosenFolderHolding, disconnectedWorktreeFolder, worktreeRegistrationOf } from './worktreeLayout'
+import { chosenFolderHolding, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
 
 /**
  * The worktree list: one record for every worktree Mousse makes, for the whole installation, in
@@ -77,6 +77,8 @@ export interface WorktreeCheckReport {
   adopted: number
   /** Worktrees older versions made whose folder was already gone: there is nothing on disk to manage, so no record. */
   goneBeforeAdoption: number
+  /** Folders an older record names that Git does not register as a worktree of that repository: never Mousse's to claim. */
+  notRegistered: number
   live: number
   trimmed: number
   lost: number
@@ -224,14 +226,13 @@ export class WorktreeList {
   async touch(path: string, now = Date.now()): Promise<void> {
     await this.ready()
     const id = this.byPath.get(fold(path))
-    const record = id ? this.byId.get(id) : undefined
-    if (record) await this.stamp(record, now)
+    if (id) await this.stamp(id, now)
   }
 
   /** Stamps the worktrees a thread works in as its own (its worktree, or a subagent's own) as used at `now`. */
   async touchThread(profileId: string, threadId: string, now = Date.now()): Promise<void> {
     for (const record of await this.ownedByThread(profileId, threadId)) {
-      if (record.owner.kind === 'thread' || record.owner.kind === 'subagent') await this.stamp(record, now)
+      if (record.owner.kind === 'thread' || record.owner.kind === 'subagent') await this.stamp(record.id, now)
     }
   }
 
@@ -239,16 +240,17 @@ export class WorktreeList {
   async renameBranch(path: string, branch: string): Promise<void> {
     await this.ready()
     const id = this.byPath.get(fold(path))
-    const record = id ? this.byId.get(id) : undefined
-    if (record && record.branch !== branch) await this.write({ ...record, branch })
+    if (id) await this.update(id, (current) => current.branch === branch ? undefined : { ...current, branch })
   }
 
   /**
    * Compares every record with the disk once, a slice at a time so the service keeps answering. `adopt` first adds the
    * worktrees older versions made that have no record: every thread's and subagent's named by a `workspace.json` in any
-   * profile, and every workflow agent's named by its record. Only those whose folder is there, or whose drive or folder
-   * root is not (rule 6), get one: a folder already gone leaves nothing to manage. That reads each thread's folder once,
-   * so it runs at start; without it the work follows the worktrees only.
+   * profile, and every workflow agent's named by its record. Only those whose folder is there and registered by Git as a
+   * worktree of that repository, or whose drive or folder root is not there (rule 6), get one: a folder already gone
+   * leaves nothing to manage, and a folder Git does not register (one a provision found occupied and refused, say) is not
+   * Mousse's. An unfinished provision is skipped. That reads each thread's folder once, so it runs at start; without it
+   * the work follows the worktrees only.
    *
    * A record whose folder is there is live (a trimmed one stays trimmed). One whose folder is gone becomes lost, unless
    * its drive or its worktree folder root is not there: then it is left as it is.
@@ -259,7 +261,7 @@ export class WorktreeList {
     const now = options.now ?? Date.now
     await this.ready()
     const pace = pacer()
-    const report: WorktreeCheckReport = { records: 0, adopted: 0, goneBeforeAdoption: 0, live: 0, trimmed: 0, lost: 0, unchanged: 0, changed: 0, ms: 0 }
+    const report: WorktreeCheckReport = { records: 0, adopted: 0, goneBeforeAdoption: 0, notRegistered: 0, live: 0, trimmed: 0, lost: 0, unchanged: 0, changed: 0, ms: 0 }
     const disk = new DiskView(this.home)
     const seen = new Set<string>()
     const count = (state: WorktreeState | undefined): void => { if (state) report[state.kind]++; else report.unchanged++ }
@@ -270,11 +272,14 @@ export class WorktreeList {
         const current = id ? this.byId.get(id) : undefined
         if (current) {
           // Kept current from the thread's own record: the branch a rename an older version made settled on.
-          if (found.branch && current.branch !== found.branch && sameOwner(current.owner, found.owner)) await this.writeLogged({ ...current, branch: found.branch })
+          if (found.branch && current.branch !== found.branch && sameOwner(current.owner, found.owner)) {
+            await this.update(current.id, (latest) => ({ ...latest, branch: found.branch })).catch(logWriteFailure)
+          }
           continue
         }
         const state = await disk.stateOf(found.path, { kind: 'live' }, now())
         if (state?.kind === 'lost') { report.goneBeforeAdoption++; await pace(); continue }
+        if (state && !await registeredWith(found.path, found.repositoryId)) { report.notRegistered++; await pace(); continue }
         const record: WorktreeRecord = {
           schemaVersion: 1,
           id: randomUUID(),
@@ -290,7 +295,7 @@ export class WorktreeList {
         // The same path may have been registered while the disk was read.
         if (this.byPath.has(fold(found.path))) continue
         seen.add(record.id)
-        await this.writeLogged(record)
+        await this.write(record).catch(logWriteFailure)
         report.adopted++
         count(state)
         await pace()
@@ -301,10 +306,10 @@ export class WorktreeList {
       if (seen.has(before.id)) continue
       const state = await disk.stateOf(before.path, before.state, now())
       count(state)
-      // Written only when it changed, and only when nothing else changed the record meanwhile.
-      if (state && state.kind !== before.state.kind && this.byId.get(before.id) === before) {
-        report.changed++
-        await this.writeLogged({ ...before, state })
+      // Written only when it changed, onto the record as it is now; one moved or changed state meanwhile is left as it is.
+      if (state && state.kind !== before.state.kind) {
+        const changed = this.update(before.id, (latest) => latest.path === before.path && latest.state.kind === before.state.kind ? { ...latest, state } : undefined)
+        if (await changed.catch((error: unknown) => { logWriteFailure(error); return true })) report.changed++
       }
       await pace()
     }
@@ -319,9 +324,19 @@ export class WorktreeList {
     return this.startCheck
   }
 
-  private async stamp(record: WorktreeRecord, now: number): Promise<void> {
-    if (now - Date.parse(record.lastUsedAt) < TOUCH_EVERY_MS) return
-    await this.write({ ...record, lastUsedAt: new Date(now).toISOString() })
+  private async stamp(id: string, now: number): Promise<void> {
+    await this.update(id, (latest) => now - Date.parse(latest.lastUsedAt) < TOUCH_EVERY_MS ? undefined : { ...latest, lastUsedAt: new Date(now).toISOString() })
+  }
+
+  /**
+   * Changes a record from what it holds now: `change` reads the current record and returns the next one (or undefined
+   * to leave it), and the write follows with nothing awaited in between, so changes made meanwhile are never written over.
+   */
+  private async update(id: string, change: (current: WorktreeRecord) => WorktreeRecord | undefined): Promise<boolean> {
+    const current = this.byId.get(id)
+    const next = current && change(current)
+    if (next) await this.write(next)
+    return Boolean(next)
   }
 
   /**
@@ -329,13 +344,6 @@ export class WorktreeList {
    * still under way. A write that fails is logged by the caller; the next change of the record, or the next start's
    * adoption, writes it again.
    */
-  /** {@link write} for the check: a record that cannot be written is logged and the check goes on. */
-  private async writeLogged(record: WorktreeRecord): Promise<void> {
-    await this.write(record).catch((error: unknown) => {
-      console.warn('[worktrees] a worktree record could not be written', { error: error instanceof Error ? error.message : String(error) })
-    })
-  }
-
   private write(record: WorktreeRecord): Promise<void> {
     this.keep(record)
     const file = join(this.folder, `${record.id}.json`)
@@ -387,13 +395,24 @@ export class WorktreeList {
   }
 }
 
+/** A record the check could not write is logged; the check goes on. */
+function logWriteFailure(error: unknown): void {
+  console.warn('[worktrees] a worktree record could not be written', { error: error instanceof Error ? error.message : String(error) })
+}
+
+/** Whether Git registers the folder at `path` as a linked worktree of the repository `repositoryId` (read from its files). */
+async function registeredWith(path: string, repositoryId: string): Promise<boolean> {
+  const registration = await worktreeRegistrationOf(path)
+  return !('problem' in registration) && registration.repositoryId === repositoryId
+}
+
 function sameOwner(a: WorktreeOwner, b: WorktreeOwner): boolean {
   return a.kind === b.kind && ownerKey(a) === ownerKey(b)
 }
 
 /**
  * What the disk says of a record's folder, for one check. Whether a chosen worktree folder is connected is asked once per
- * folder (`disconnectedWorktreeFolder`).
+ * folder, only reading (`folderConnectedReadOnly`): nothing is made on an unplugged drive's empty mount point.
  */
 class DiskView {
   private readonly connected = new Map<string, Promise<boolean>>()
@@ -405,7 +424,7 @@ class DiskView {
     const folder = chosenFolderHolding(path)
     if (folder) {
       let connected = this.connected.get(folder)
-      if (!connected) this.connected.set(folder, (connected = disconnectedWorktreeFolder(path).then((offline) => !offline, () => false)))
+      if (!connected) this.connected.set(folder, (connected = folderConnectedReadOnly(folder)))
       if (!await connected) return undefined
     }
     let present: boolean
@@ -500,11 +519,12 @@ async function* madeWorktrees(home: string, pace: () => Promise<void>, stopping:
         if (text(task.taskId) && text(task.location) && isAbsolute(task.location)) { location = task.location; threadId = task.taskId }
       } catch { continue }
       if (!location || !threadId) continue
-      let workspace: { kind?: unknown; threadId?: unknown; worktreePath?: unknown; repositoryId?: unknown; branch?: unknown; lastVerifiedAt?: unknown } | undefined
+      let workspace: { kind?: unknown; threadId?: unknown; worktreePath?: unknown; repositoryId?: unknown; branch?: unknown; lastVerifiedAt?: unknown; lifecycle?: unknown } | undefined
       try {
         workspace = JSON.parse(await readFile(join(location, 'workspace.json'), 'utf8')) as typeof workspace
       } catch { continue }
-      if (!workspace || workspace.kind !== undefined || !text(workspace.worktreePath) || !isAbsolute(workspace.worktreePath) || !text(workspace.repositoryId)) continue
+      // An unfinished provision may name a folder it found occupied and refused: its thread's next turn settles it.
+      if (!workspace || workspace.kind !== undefined || workspace.lifecycle === 'provisioning' || !text(workspace.worktreePath) || !isAbsolute(workspace.worktreePath) || !text(workspace.repositoryId)) continue
       const { owner, updatedAt } = await threadOwnerOf(location, profile.id, text(workspace.threadId) ? workspace.threadId : threadId)
       const lastUsedAt = updatedAt ?? isoTime(workspace.lastVerifiedAt)
       yield { path: workspace.worktreePath, repositoryId: workspace.repositoryId, branch: typeof workspace.branch === 'string' ? workspace.branch : '', owner, ...(lastUsedAt ? { lastUsedAt } : {}) }
@@ -518,8 +538,8 @@ async function* madeWorktrees(home: string, pace: () => Promise<void>, stopping:
       if (!name.endsWith('.json')) continue
       try {
         const path = join(workflows, name)
-        const record = JSON.parse(await readFile(path, 'utf8')) as { kind?: unknown; profileId?: unknown; threadId?: unknown; worktreePath?: unknown; repositoryId?: unknown; branch?: unknown }
-        if (record.kind !== 'git-worktree' || !text(record.threadId) || !text(record.worktreePath) || !isAbsolute(record.worktreePath) || !text(record.repositoryId)) continue
+        const record = JSON.parse(await readFile(path, 'utf8')) as { kind?: unknown; profileId?: unknown; threadId?: unknown; worktreePath?: unknown; repositoryId?: unknown; branch?: unknown; lifecycle?: unknown }
+        if (record.kind !== 'git-worktree' || record.lifecycle !== 'ready' || !text(record.threadId) || !text(record.worktreePath) || !isAbsolute(record.worktreePath) || !text(record.repositoryId)) continue
         const written = (await stat(path)).mtime.toISOString()
         yield {
           path: record.worktreePath,
