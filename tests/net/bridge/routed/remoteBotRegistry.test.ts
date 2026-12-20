@@ -178,12 +178,14 @@ describe('the bots of another computer', () => {
     const saved = h.disk()
     h.alternate.add(h.node)
     await registry.reconcile()
-    expect(registry.rows()).toEqual([])
+    expect(registry.displayRows()).toEqual([])
+    expect(registry.rows().map(bot => bot.botId)).toEqual([KEEPER, WRITER])
+    expect(registry.row(h.node, KEEPER)?.botId).toBe(KEEPER)
     expect(registry.computers()).toEqual([])
     expect(h.disk()).toEqual(saved)
     expect(h.hub.dropCopy).not.toHaveBeenCalled()
     h.alternate.clear()
-    expect(registry.rows().map(bot => bot.botId)).toEqual([KEEPER, WRITER])
+    expect(registry.displayRows().map(bot => bot.botId)).toEqual([KEEPER, WRITER])
   })
 
   it('stay listed from the copy, marked offline, while their computer is away; the chat copy stays readable', async () => {

@@ -354,16 +354,20 @@ export class RemoteBotRegistry {
 
   // ------------------------------------------------------------------ reads
 
-  /** Every bot of the other computers this one lists: each computer's in its feed's order. */
+  /** All qualified references remain usable for explicit sends and outbox delivery. */
   rows(): RemoteBotRow[] {
     this.load()
     const out: RemoteBotRow[] = []
-    const hidden = this.options.alternateRoutes?.(new Set(this.computersByNode.keys()))
     for (const c of this.computersByNode.values()) {
-      if (hidden?.has(c.node)) continue
       for (const bot of c.bots.values()) out.push(this.rowOf(c, bot))
     }
     return out
+  }
+
+  displayRows(): RemoteBotRow[] {
+    const rows = this.rows()
+    const hidden = this.options.alternateRoutes?.(new Set(this.computersByNode.keys()))
+    return hidden?.size ? rows.filter(row => !hidden.has(row.node)) : rows
   }
 
   /** One bot by its qualified id. */
