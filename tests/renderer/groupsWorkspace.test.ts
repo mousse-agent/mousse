@@ -1940,7 +1940,7 @@ it.each([
 })
 
 it('opens Join Group from the Create a new Group dialog and joins with a pasted code', async () => {
-  enableCreation(api)
+  api.enableCreation()
   enableJoin(api, 'join-returning')
   await mount()
   await click('Create a new Group')
