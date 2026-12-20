@@ -106,16 +106,16 @@ describe('EnginePlus', () => {
     expect(readPlusState({ link_state: 'linked' })).toEqual({ state: 'unlinked' })
   })
 
-  it('follows plus.state: degraded, offline since a time and back, keeping the account it read', async () => {
+  it('follows plus.state, which carries the whole status: degraded, offline since a time and back', async () => {
     const h = helper({ 'plus.status': LINKED })
     const plus = new EnginePlus(() => undefined)
     plus.attach(h.stub)
     await settle()
-    h.emit({ ev: 'plus.state', state: 'degraded' })
+    h.emit({ ev: 'plus.state', ...LINKED, state: 'degraded', since: null })
     expect(plus.view().plus).toMatchObject({ state: 'degraded', plan: 'active' })
-    h.emit({ ev: 'plus.state', state: 'offline', since: 1_700_000_000 })
+    h.emit({ ev: 'plus.state', ...LINKED, state: 'offline', since: 1_700_000_000 })
     expect(plus.view().plus).toMatchObject({ state: 'offline', since: 1_700_000_000, plan: 'active' })
-    h.emit({ ev: 'plus.state', state: 'connected' })
+    h.emit({ ev: 'plus.state', ...LINKED, state: 'connected', since: null })
     expect(plus.view().plus).toMatchObject({ state: 'connected', plan: 'active' })
     expect(plus.view().plus).not.toHaveProperty('since')
     expect(plus.linked()).toBe(true)

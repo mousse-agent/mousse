@@ -66,9 +66,9 @@ describe('Plus through the engine (Phase 4)', () => {
   }, 60_000)
 
   it('shows an outage and its end, as the helper says them', async () => {
-    a.fake!.emit({ ev: 'plus.state', state: 'offline', since: 1_700_000_000 })
+    a.fake!.emit({ ev: 'plus.state', ...LINKED, state: 'offline', since: 1_700_000_000 })
     await eventually(() => expect(status().plus).toMatchObject({ state: 'offline', since: 1_700_000_000 }))
-    a.fake!.emit({ ev: 'plus.state', state: 'connected' })
+    a.fake!.emit({ ev: 'plus.state', ...LINKED, state: 'connected', since: null })
     await eventually(() => expect(status().plus?.state).toBe('connected'))
   })
 

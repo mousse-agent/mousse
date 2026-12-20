@@ -327,7 +327,9 @@ export class EnginePlus {
   private event(event: Json): void {
     if (typeof event.ev === 'string' && event.ev.startsWith('plus.') && !enginePlusOn()) return
     switch (event.ev) {
+      // `plus.state` carries the whole status, on every change of the state (§7).
       case 'plus.status':
+      case 'plus.state':
         return this.status(event)
       case 'plus.link':
         this.statusRevision++
@@ -343,16 +345,6 @@ export class EnginePlus {
         // is signed out, with nothing to show as an error.
         void this.refreshStatus()
         return
-      case 'plus.state': {
-        if (!this.plus) return
-        const state = readPlusState(event)
-        // Signed in or out since the last read: read the whole state (account, plan, usage) again.
-        if (plusLinked(state) !== plusLinked(this.plus)) return void this.refreshStatus()
-        const next: NetEnginePlus & { since?: number } = { ...this.plus, ...state }
-        if (next.state !== 'offline') delete next.since
-        this.plus = next
-        return this.changed()
-      }
       case 'plus.relay': {
         const interactive = relayClass(event.interactive)
         const bulk = relayClass(event.bulk)
