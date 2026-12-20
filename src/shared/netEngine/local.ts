@@ -388,7 +388,7 @@ export interface NetEngineDevice {
   /** Keys match the selectable route rows. Absence means this pairing cannot initiate a route. */
   routeChoice?: {
     preferred?: string
-    checks: Array<{ key: string; ms?: number; failed?: boolean; busy?: boolean }>
+    checks: Array<{ key: string; ms?: number; failed?: boolean; busy?: boolean; standby?: boolean }>
   }
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
   offered?: string[]
@@ -621,6 +621,7 @@ export const ENGINE_FEATURES = [
   // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
   'direct-status',
   'path-choice',
+  'path-callback',
   // Account trust: client apps on this computer's Mousse Plus account (`account.status`, `account.devices`).
   'account-access',
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,

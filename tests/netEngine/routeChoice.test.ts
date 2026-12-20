@@ -42,6 +42,9 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
       fabric.network.routes.set(identity, [`tcp://192.168.64.${last}:47100`])
       fabric.network.ports.set(identity, 47100)
     }
+    const relay = 'relay://relay.example.net:443'
+    const relays: import('./fakeHelper').FakeRelays = { available: true, relays: [], peers: new Map(), grants: new Map() }
+    fabric.network.relays.set(Buffer.from('endpoint-desk').toString('hex'), relays)
     const desk = await fabric.computer('desk')
     const book = await fabric.computer('book')
     desk.fake!.delayNextPreferenceRead = true
@@ -53,6 +56,13 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
     await eventually(() => expect(view()?.checks).toEqual(expect.arrayContaining([
       { key: 'local', ms: 4 }, { key: tunnel, busy: true }
     ])))
+    relays.peers.set(book.endpoint, { routes: [{ destination: relay, relay: '00'.repeat(32), from: 'manifest',
+      approved: true, source: 'manifest' }], manifest: null, keys: true, caller: null })
+    desk.fake!.emit({ ev: 'peer.relay.offered', identity: book.endpoint, destination: relay })
+    await eventually(() => expect(view()?.checks).toEqual(expect.arrayContaining([
+      { key: relay, standby: true }, { key: 'local', ms: 4 }
+    ])))
+    expect(desk.fake!.requests.some(r => r.op === 'path.try' && r.way === 'relay')).toBe(false)
     const choose = (key: string) => desk.dispatch('netEngine.route.choose', { node, key }, true)
     const attempts = () => desk.fake!.requests.filter(r => r.op === 'path.try' && r.activate)
     await expect(choose('tcp://192.168.64.99:47100')).rejects.toThrow()

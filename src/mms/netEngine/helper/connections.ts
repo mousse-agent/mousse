@@ -717,7 +717,9 @@ export class EngineHelper {
     const peer = this.options.peers.byIdentity(String(event.identity), grant, requested)
     if (!peer) return undefined
     if (direction === 'outbound') this.clearAttachRetry(conn)
-    this.reverse.get(conn)?.resetStreams('cancelled')
+    const previous = this.reverse.get(conn)
+    previous?.close('cancelled')
+    previous?.resetStreams('cancelled')
     const connection = new HelperConnection(
       this.channel,
       conn,
@@ -733,7 +735,19 @@ export class EngineHelper {
     this.reverse.set(conn, connection)
     void this.options.attach(connection).then(
       () => {
-        if (direction === 'outbound') this.clearAttachRetry(conn)
+        if (direction === 'outbound') {
+          this.clearAttachRetry(conn)
+          // Wire support alone doesn't prove that the peer accepts calls back.
+          const route = deviceRoute(connection.route)
+          if (this.has('path-callback') && connection.isOpen() && this.reverse.get(conn) === connection &&
+              (route === 'lan' || route === 'tailnet' || route === 'public' || route === 'quic')) {
+            const signal = (ready: boolean) => {
+              if (this.ups.has(conn)) void this.channel.request('path.callback', { conn, ready }).catch(() => undefined)
+            }
+            signal(true)
+            connection.onClose(() => signal(false))
+          }
+        }
         settled?.(true)
       },
       () => {

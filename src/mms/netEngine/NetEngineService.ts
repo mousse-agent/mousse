@@ -2420,13 +2420,16 @@ export class NetEngineService implements EngineDirectoryPort {
         eligible.add(node)
         const targets = this.routeTargets(device)
         const cached = this.routeChecks.get(node)
-        const signature = JSON.stringify([...targets])
+        const active = started.sessions.inUse(node)
+        const direct = active && deviceRoute(active.route)
+        const standby = !!direct && direct !== 'relay'
+        const signature = JSON.stringify([standby, ...targets])
         if (!cached || cached.identity !== row.endpoint || cached.helper !== this.helper ||
             cached.signature !== signature || cached.until <= Date.now()) {
           const entry = {
             identity: row.endpoint, helper: this.helper, signature,
             failures: cached?.helper === this.helper && cached.identity === row.endpoint ? cached.failures : 0,
-            until: Infinity, view: { checks: [...targets.keys()].map(key => ({ key })) }
+            until: Infinity, view: { checks: [...targets].map(([key, target]) => standby && target.way === 'relay' ? { key, standby: true } : { key }) }
           }
           this.routeChecks.set(node, entry)
           void this.checkRoutes(node, entry, targets)
@@ -2750,7 +2753,7 @@ export class NetEngineService implements EngineDirectoryPort {
           const row = liveRow(node)
           const path = sessions.inUse(node)
           if (row && path?.reversed && this.helper?.has('path-choice') &&
-              (deviceRoute(path.route) !== 'lan' || this.routeChecks.get(node)?.view.preferred) &&
+              (deviceRoute(path.route) === 'relay' || this.routeChecks.get(node)?.view.preferred) &&
               row.ways !== 'in' && !row.phoneBots && !rt.policy.get(node).blocked && pairing.accepted(node) && !this.cutOff(node)) {
             void this.helper.dial(row.endpoint, node, 'automatic').catch(() => undefined)
           }
@@ -3525,12 +3528,13 @@ export class NetEngineService implements EngineDirectoryPort {
           t.address === saved.address && t.destination === saved.destination)?.[0] ?? 'unavailable'
         // The preference read and the callback hello can finish in either order.
         const path = this.started?.sessions.inUse(node)
-        if (current() && path?.reversed && deviceRoute(path.route) === 'lan' && !helper.holds(identity, 'out')) {
+        if (current() && path?.reversed && deviceRoute(path.route) !== 'relay' && !helper.holds(identity, 'out')) {
           void helper.dial(identity, node, 'automatic').catch(() => undefined)
         }
       }
       for (const check of view.checks) {
         if (!current()) return
+        if (check.standby) continue
         try {
           const { ms } = await helper.request('path.try', { identity, ...targets.get(check.key), activate: false })
           if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) check.ms = Math.round(ms)

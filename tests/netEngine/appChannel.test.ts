@@ -133,6 +133,29 @@ describe('what the app queues for the helper', () => {
 })
 
 describe('the helper, as the app sees it', () => {
+  it('reports a usable inbound LAN callback only after the reverse hello and clears it on withdrawal', async () => {
+    const p = pipe()
+    const node = 'account' as NodeId
+    let accept!: () => void
+    const hello = new Promise<void>(resolve => { accept = resolve })
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: endpoint => ({ node, endpoint, grant: '2' }) },
+      attach: connection => connection.direction === 'outbound' ? hello : Promise.resolve(),
+      name: () => 'Desk'
+    })
+    helper.info = { proto: [1, 2], features: ['path-callback'] }
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true,
+      route: { kind: 'tcp', class: 'lan' } }))
+    expect(helper.callBack('ab', node)).toBe(2)
+    expect(p.written).toHaveLength(0)
+    accept()
+    await hello
+    helper.dropCallBack('ab')
+    const signals = p.written.map(frame => JSON.parse(frame.body.toString('utf8')))
+    expect(signals).toEqual([true, false].map(ready => expect.objectContaining({ op: 'path.callback', conn: 2, ready })))
+    for (const signal of signals) p.push(jsonFrame({ re: signal.id, ready: signal.ready }))
+  })
+
   it('passes a restored preference to the first outbound session without a reopen event', async () => {
     const p = pipe()
     const attached: EngineConnection[] = []
