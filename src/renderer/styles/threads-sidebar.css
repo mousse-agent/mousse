@@ -2138,3 +2138,72 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 .threads-sidebar-pr-popover-line:focus-visible .threads-sidebar-pr-popover-open {
   opacity: 1;
 }
+
+/* Bot chats matched while searching in the Threads sidebar. */
+.threads-sidebar-bot-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px var(--ui-gutter, 12px) 10px;
+}
+
+.threads-sidebar-bot-hits-heading {
+  padding: 2px 8px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.threads-sidebar-bot-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--ui-row-radius, 7px);
+  text-align: left;
+  color: var(--text-primary);
+  transition: background 0.12s;
+}
+
+.threads-sidebar-bot-hit:hover {
+  background: color-mix(in srgb, var(--text-secondary) 11%, transparent);
+}
+
+.threads-sidebar-bot-hit:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.threads-sidebar-bot-hit-face {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.threads-sidebar-bot-hit-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.threads-sidebar-bot-hit-name,
+.threads-sidebar-bot-hit-snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.threads-sidebar-bot-hit-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.threads-sidebar-bot-hit-snippet {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}

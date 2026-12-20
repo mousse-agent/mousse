@@ -94,17 +94,59 @@ describe('thread search index', () => {
     const many = thread(store, 'A many', Array.from({ length: 60 }, (_, i) => message(`a${i}`, `needle ${i}`)))
     const hidden = thread(store, 'B hidden', [message('b1', 'needle hidden')])
     const last = thread(store, 'C last', [message('c0', 'nothing'), message('c1', 'one needle')])
+    // Give deterministic recency timestamps so ordering is newest-first (`last`, `hidden`, `many`).
+    store.updateThreadMeta(many, { updatedAt: '2026-01-01T00:00:01.000Z' })
+    store.updateThreadMeta(hidden, { updatedAt: '2026-01-01T00:00:02.000Z' })
+    store.updateThreadMeta(last, { updatedAt: '2026-01-01T00:00:03.000Z' })
     const fromMany = Array.from({ length: 60 }, (_, i) => `a${i}`)
     for (const query of ['needle', 'ne']) {
       // Every thread first, so the searches that hide one run right after one that listed it.
       const all = await store.searchThreadsAsync(query, 100)
-      expect(messageIds(all)).toEqual([...fromMany, 'b1', 'c1'])
-      expect(messageIds(await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== hidden }))).toEqual([...fromMany, 'c1'])
+      expect(messageIds(all)).toEqual(['c1', 'b1', ...fromMany])
+      expect(messageIds(await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== hidden }))).toEqual(['c1', ...fromMany])
       const perThread = (await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== many, perThread: true })).filter((hit) => hit.matchType === 'message')
-      expect(perThread.map((hit) => [hit.threadId, hit.messageId])).toEqual([[hidden, 'b1'], [last, 'c1']])
+      expect(perThread.map((hit) => [hit.threadId, hit.messageId])).toEqual([[last, 'c1'], [hidden, 'b1']])
     }
     expect(answers.length).toBe(6)
     for (const { asked, got } of answers) expect(got.filter((id) => !asked.includes(id))).toEqual([])
+  })
+
+  it('matches multi-word queries within a message, across messages, and across title plus message', async () => {
+    const store = open(home())
+    const inOne = thread(store, 'Trip ideas', [message('m1', 'Thinking about going skydiving in Dubai next month')])
+    const split = thread(store, 'Weekend plan', [message('s1', 'Book skydiving tickets'), message('s2', 'Hotel near Dubai marina')])
+    const titlePlusMsg = thread(store, 'Personal bucket list', [message('t1', 'First tandem skydiving jump')])
+    const onlyOneWord = thread(store, 'Unrelated', [message('u1', 'Skydiving gear review')])
+    store.updateThreadMeta(onlyOneWord, { updatedAt: '2026-01-01T00:00:01.000Z' })
+    store.updateThreadMeta(titlePlusMsg, { updatedAt: '2026-01-01T00:00:02.000Z' })
+    store.updateThreadMeta(split, { updatedAt: '2026-01-01T00:00:03.000Z' })
+    store.updateThreadMeta(inOne, { updatedAt: '2026-01-01T00:00:04.000Z' })
+
+    // Both words in one message and split across messages match; thread with only one word does not.
+    const hits = await store.searchThreadsAsync('skydiving dubai', 20)
+    expect(hits.map((h) => h.threadId)).toEqual([inOne, split])
+
+    // Sidebar perThread search also matches split-across-messages and title+message combinations.
+    const perThread = await store.searchThreadsAsync('skydiving dubai', 20, { perThread: true })
+    expect(perThread.map((h) => h.threadId)).toEqual([inOne, split])
+
+    const combined = await store.searchThreadsAsync('personal skydiving', 20, { perThread: true })
+    expect(combined.map((h) => h.threadId)).toEqual([titlePlusMsg])
+
+    // Multi-word title match works even when words are not adjacent.
+    const titleHits = await store.searchThreadsAsync('personal list', 20, { titlesOnly: true })
+    expect(titleHits.map((h) => h.threadId)).toEqual([titlePlusMsg])
+  })
+
+  it('prefers newer threads over older alphabetically-earlier ones when limit is reached', async () => {
+    const store = open(home())
+    const oldAlpha = thread(store, 'AAA old thread', [message('o1', 'skydiving old')])
+    const newerZeta = thread(store, 'ZZZ recent thread', [message('n1', 'skydiving recent')])
+    store.updateThreadMeta(oldAlpha, { updatedAt: '2026-01-01T00:00:01.000Z' })
+    store.updateThreadMeta(newerZeta, { updatedAt: '2026-01-02T00:00:01.000Z' })
+
+    const topOne = await store.searchThreadsAsync('skydiving', 1)
+    expect(topOne.map((h) => h.threadId)).toEqual([newerZeta])
   })
 
   it('never answers for a thread that is being moved, even from a warm cache', async () => {

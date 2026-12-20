@@ -579,20 +579,22 @@ export class ThreadDbEngine {
   }
 
   /**
-   * Transcript messages whose text contains `needle` with JavaScript's case-insensitive comparison
-   * (`toLowerCase().includes`), oldest first, as the JSON search read them. Every row is checked: SQLite's own case
+   * Transcript messages whose text contains every whitespace-separated word of `needle` with JavaScript's
+   * case-insensitive comparison (`toLowerCase().includes`), oldest first. Every row is checked: SQLite's own case
    * folding only knows ASCII, so it cannot narrow the scan without losing matches.
    */
   searchTranscript(dir: string, needle: string, limit: number): Array<{ id: string; content: string }> {
     const connection = this.open(dir)
-    const lowered = needle.toLowerCase()
+    const words = [...new Set(needle.trim().toLowerCase().split(/\s+/).filter(Boolean))]
+    if (!words.length) return []
     const out: Array<{ id: string; content: string }> = []
     for (const row of this.statement(connection, "SELECT payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord, rid").iterate() as Iterable<{ payload: string; blob_paths: string | null }>) {
       // Long text lives in blobs; it is put back (image data is not) before the text is compared.
       const payload = row.blob_paths ? hydratePayload(dir, row.payload, row.blob_paths, { images: false }).payload : row.payload
       const message = JSON.parse(payload) as { id?: unknown; content?: unknown }
       const content = typeof message.content === 'string' ? message.content : ''
-      if (typeof message.id === 'string' && content.toLowerCase().includes(lowered)) out.push({ id: message.id, content })
+      const lower = content.toLowerCase()
+      if (typeof message.id === 'string' && words.every((word) => lower.includes(word))) out.push({ id: message.id, content })
       if (out.length >= limit) break
     }
     return out

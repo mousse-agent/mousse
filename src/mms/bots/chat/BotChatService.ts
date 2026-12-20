@@ -302,6 +302,41 @@ export function replyLine(quoted: QuotedMessage): string {
   return quoted.author === 'bot' ? `(Replying to your message: "${cut}")` : `(About their earlier message: "${cut}")`
 }
 
+/** One match from searching personal bots and their owner-visible chats. */
+export interface BotChatSearchHit {
+  botId: string
+  botName: string
+  homeThreadId?: string
+  matchType: 'bot' | 'message'
+  messageId?: string
+  author?: 'owner' | 'bot'
+  at?: string
+  snippet?: string
+  updatedAt: string
+}
+
+function botChatSnippet(text: string, phrase: string, words: readonly string[]): string {
+  const lower = text.toLowerCase()
+  let index = phrase ? lower.indexOf(phrase) : -1
+  let length = phrase.length
+  if (index === -1) {
+    for (const word of words) {
+      const at = lower.indexOf(word)
+      if (at !== -1 && (index === -1 || at < index)) {
+        index = at
+        length = word.length
+      }
+    }
+  }
+  if (index === -1) {
+    index = 0
+    length = 0
+  }
+  const start = Math.max(0, index - 40)
+  const end = Math.min(text.length, index + length + 40)
+  return (start > 0 ? '…' : '') + text.slice(start, end).replace(/\s+/g, ' ').trim() + (end < text.length ? '…' : '')
+}
+
 interface BotChatSendInput {
   botId: string
   text: string
@@ -779,6 +814,107 @@ export class BotChatService {
     const messages = this.store.messages(botId, { ...(page.beforeSeq !== undefined ? { beforeSeq: page.beforeSeq } : {}), limit }).map((row) => this.engine.chat.toMessage(row))
     const live = this.engine.liveActivity(botId)
     return { messages, ...(live ? { live } : {}) }
+  }
+
+  /**
+   * Searches active personal bots (name, description, and owner-visible chat messages).
+   * Multi-word queries match across a bot's name and its messages (e.g. "loki skydiving").
+   */
+  searchChats(
+    query: string,
+    options: { limit?: number; perBot?: boolean; titlesOnly?: boolean; allow?: (botId: string) => boolean } = {}
+  ): BotChatSearchHit[] {
+    const normalized = query.trim().toLowerCase()
+    const words = [...new Set(normalized.split(/\s+/).filter(Boolean))]
+    if (!words.length) return []
+    const limit = Math.max(1, options.limit ?? 50)
+    const perBot = options.perBot === true
+    const hits: Array<BotChatSearchHit & { score: number }> = []
+    for (const reg of this.store.listRegistry()) {
+      if (options.allow && !options.allow(reg.botId)) continue
+      let def: BotDefinition
+      try { def = this.engine.definitionOf(reg.botId) } catch { continue }
+      const botName = def.name
+      const homeThreadId = reg.homeThreadId ?? undefined
+      const lastAt = this.store.lastMessage(reg.botId)?.at ?? reg.createdAt
+      const nameLower = botName.toLowerCase()
+      const descLower = (def.description ?? '').toLowerCase()
+      const metaLower = `${nameLower} ${descLower}`
+      let matchedBot = false
+      if (words.every((w) => nameLower.includes(w))) {
+        hits.push({ botId: reg.botId, botName, ...(homeThreadId ? { homeThreadId } : {}), matchType: 'bot', updatedAt: lastAt, score: nameLower.includes(normalized) ? 0 : 0.5 })
+        matchedBot = true
+      } else if (words.every((w) => metaLower.includes(w))) {
+        hits.push({ botId: reg.botId, botName, ...(homeThreadId ? { homeThreadId } : {}), matchType: 'bot', updatedAt: lastAt, score: 1 })
+        matchedBot = true
+      }
+      if (options.titlesOnly) continue
+      const remaining = words.filter((w) => !nameLower.includes(w))
+      if (!remaining.length) continue
+      if (perBot && matchedBot) continue
+      const rows = this.store.searchMessages(reg.botId, remaining, { limit: perBot ? 1 : limit, crossMessage: perBot })
+      for (const row of rows) {
+        const lower = row.text.toLowerCase()
+        const exact = lower.includes(normalized)
+        const allInRow = remaining.every((w) => lower.includes(w))
+        hits.push({
+          botId: reg.botId,
+          botName,
+          ...(homeThreadId ? { homeThreadId } : {}),
+          matchType: 'message',
+          messageId: row.id,
+          author: row.author,
+          at: row.at,
+          snippet: botChatSnippet(row.text, normalized, remaining),
+          updatedAt: row.at,
+          score: exact ? 1.5 : allInRow ? 2 : 2.5
+        })
+      }
+    }
+    hits.sort((a, b) => a.score - b.score || b.updatedAt.localeCompare(a.updatedAt) || a.botName.localeCompare(b.botName))
+    return hits.slice(0, limit).map(({ score: _score, ...hit }) => hit)
+  }
+
+  /** Resolves an active personal bot by id, `bot:<id>`, `bot:<name>`, or `mousse://bot/<id>`. */
+  resolveBot(ref: string): { botId: string; name: string; description: string; homeThreadId?: string } | undefined {
+    const trimmed = ref.trim()
+    if (!trimmed) return undefined
+    let key = trimmed
+    const link = /^mousse:\/\/bot\/([^/?#]+)/i.exec(trimmed)
+    if (link) key = decodeURIComponent(link[1]!)
+    else if (trimmed.toLowerCase().startsWith('bot:')) key = trimmed.slice(4).trim()
+    if (!key) return undefined
+    const lowered = key.toLowerCase()
+    const entries = this.store.listRegistry()
+    for (const reg of entries) {
+      if (reg.botId !== key) continue
+      try {
+        const def = this.engine.definitionOf(reg.botId)
+        return { botId: reg.botId, name: def.name, description: def.description, ...(reg.homeThreadId ? { homeThreadId: reg.homeThreadId } : {}) }
+      } catch {
+        return undefined
+      }
+    }
+    const byName: Array<{ botId: string; name: string; description: string; homeThreadId?: string }> = []
+    for (const reg of entries) {
+      try {
+        const def = this.engine.definitionOf(reg.botId)
+        if (def.name.toLowerCase() === lowered) {
+          byName.push({ botId: reg.botId, name: def.name, description: def.description, ...(reg.homeThreadId ? { homeThreadId: reg.homeThreadId } : {}) })
+        }
+      } catch { /* ignore */ }
+    }
+    return byName.length === 1 ? byName[0] : undefined
+  }
+
+  /** Owner-visible chat transcript of an active bot, oldest first, for `thread_read`. */
+  readChat(botId: string): { botId: string; name: string; description: string; homeThreadId?: string; messages: Array<{ id: string; author: 'owner' | 'bot'; at: string; text: string }> } | undefined {
+    const reg = this.store.registry(botId)
+    if (!reg || reg.deletedAt) return undefined
+    let def: BotDefinition
+    try { def = this.engine.definitionOf(botId) } catch { return undefined }
+    const messages = this.store.allShownMessages(botId).map((row) => ({ id: row.id, author: row.author, at: row.at, text: row.text }))
+    return { botId, name: def.name, description: def.description, ...(reg.homeThreadId ? { homeThreadId: reg.homeThreadId } : {}), messages }
   }
 
   /**

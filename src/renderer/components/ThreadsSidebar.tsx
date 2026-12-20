@@ -9,7 +9,10 @@ import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
 import { AlertTriangle, Archive, ChevronRight, Folder, FolderOpen, GitFork, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
 import '../styles/private-threads.css'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
-import { useThreadMessageMatches } from '../hooks/useThreadMessageMatches'
+import { useSidebarSearchMatches } from '../hooks/useThreadMessageMatches'
+import { foldText } from '../commands/paletteRank'
+import { openBotMessage } from '../lib/botMessageLink'
+import { BotFace } from './bots/face/BotFace'
 
 import type { Project, Thread, ThreadActivitySnapshot, ThreadActivityState } from '../../shared/types'
 import { isDefaultThreadName, isThreadStarted } from '../../shared/threadTitle'
@@ -1093,8 +1096,25 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const hasOtherComputers = hasRemoteProjects || hasRemoteThreads || Object.keys(computers).length > 0
   // A thread's bot is named as the Bots list names it: a bot of another computer by `<node>:<botId>`.
   const selfNode = devices.find((device) => device.self)?.node
-  // What is typed also finds the threads whose messages hold it.
-  const messageMatches = useThreadMessageMatches(filterQuery)
+  // What is typed also finds the threads and personal bot chats whose messages hold it.
+  const { threadIds: messageMatches, botMatches } = useSidebarSearchMatches(filterQuery)
+  const searchQueryWords = useMemo(() => queryWords(filterQuery), [filterQuery])
+  const hasQuery = searchQueryWords.length > 0
+  const matchingBotChats = useMemo(() => {
+    if (!hasQuery || filterArchived || filterHidden || filterProjectIds !== null) return []
+    return bots
+      .filter((bot) => {
+        if (filterBotIds.length > 0 && !filterBotIds.includes(bot.id)) return false
+        if (filterComputerIds.length > 0) {
+          const computer = bot.lives?.node ?? LOCAL_COMPUTER_ID
+          if (!filterComputerIds.includes(computer)) return false
+        }
+        if (botMatches.has(bot.id)) return true
+        const haystack = foldText([bot.name, bot.description, bot.last?.text, bot.lives?.name].filter(Boolean).join('\n'))
+        return searchQueryWords.every((word) => haystack.includes(word))
+      })
+      .map((bot) => ({ bot, match: botMatches.get(bot.id) }))
+  }, [hasQuery, filterArchived, filterHidden, filterProjectIds, bots, filterBotIds, filterComputerIds, botMatches, searchQueryWords])
   const inFilter = useMemo(() => {
     const projectById = new Map(projects.map((project) => [project.id, project]))
     const botById = new Map(bots.map((bot) => [bot.id, bot]))
@@ -1472,7 +1492,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const key = `project:${groupId}`
     if (!groupOpen(groupId)) return [key]
     const shown = projectThreadsOf(groupId)
-    const visible = expandedProjectThreadLists.has(groupId) ? shown : shown.slice(0, PROJECT_THREAD_PREVIEW_LIMIT)
+    const visible = hasQuery || expandedProjectThreadLists.has(groupId) ? shown : shown.slice(0, PROJECT_THREAD_PREVIEW_LIMIT)
     return [key, ...visible.map((thread) => `thread:${thread.id}`)]
   })
   const highlightedKey = `thread:${openSubagentParentId ?? activeThreadId}`
@@ -2146,7 +2166,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
    * shown, or while they fold away (`foldingLists`).
    */
   const renderGroupThreads = (groupId: string, groupThreads: Thread[]) => {
-    const showAll = expandedProjectThreadLists.has(groupId)
+    const showAll = hasQuery || expandedProjectThreadLists.has(groupId)
     const drawn = showAll || foldingLists.has(groupId) ? groupThreads : groupThreads.slice(0, PROJECT_THREAD_PREVIEW_LIMIT)
     return (
       <>
@@ -2159,7 +2179,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             clipped: !showAll && index >= PROJECT_THREAD_PREVIEW_LIMIT
           }))}
         </div>
-        {groupThreads.length > PROJECT_THREAD_PREVIEW_LIMIT && (
+        {!hasQuery && groupThreads.length > PROJECT_THREAD_PREVIEW_LIMIT && (
           <button
             type="button"
             className="threads-sidebar-show-more"
@@ -2170,6 +2190,36 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           </button>
         )}
       </>
+    )
+  }
+
+  const renderMatchingBotChats = () => {
+    if (!matchingBotChats.length) return null
+    return (
+      <div className="threads-sidebar-bot-hits" aria-label="Matching bot chats">
+        <div className="threads-sidebar-bot-hits-heading">Bot chats</div>
+        {matchingBotChats.map(({ bot, match }) => (
+          <button
+            key={bot.id}
+            type="button"
+            className="threads-sidebar-bot-hit"
+            onClick={() => {
+              if (match?.messageId) void openBotMessage(bot.id, match.messageId)
+              else void useChatsStore.getState().openBot(bot.id)
+            }}
+          >
+            <span className="threads-sidebar-bot-hit-face" aria-hidden="true">
+              <BotFace look={bot.look} state="idle" size={20} view="head" still />
+            </span>
+            <span className="threads-sidebar-bot-hit-text">
+              <span className="threads-sidebar-bot-hit-name">{bot.name}</span>
+              {(match?.snippet || bot.last?.text) && (
+                <span className="threads-sidebar-bot-hit-snippet">{match?.snippet ?? bot.last?.text}</span>
+              )}
+            </span>
+          </button>
+        ))}
+      </div>
     )
   }
 
@@ -2289,6 +2339,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       <div className="threads-sidebar-section threads-sidebar-section-projects" role="tabpanel" id={`${tabsId}-${contentView === 'projects' ? 'threads' : 'projects'}-panel`} aria-labelledby={`${tabsId}-threads-tab`} hidden={contentView !== 'projects'}>
 
         {contentView === 'projects' && renderNeedsMe()}
+        {contentView === 'projects' && renderMatchingBotChats()}
 
         {projectGroups.length === 0 && (
 
@@ -2307,7 +2358,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
         )}
 
-        {projectGroups.length > 0 && treeGroupIds.length === 0 && (
+        {projectGroups.length > 0 && treeGroupIds.length === 0 && !(hasQuery && (matchingBotChats.length > 0 || archivedThreads.length > 0)) && (
           <div className="threads-sidebar-tree">
             <div className="threads-sidebar-empty">{filtering ? 'No matching threads' : 'No projects shown'}</div>
           </div>
@@ -2591,6 +2642,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
       <div className="threads-sidebar-section threads-sidebar-section-feed" role="tabpanel" id={`${tabsId}-${contentView === 'projects' ? 'feed' : 'threads'}-panel`} aria-labelledby={`${tabsId}-threads-tab`} hidden={contentView !== 'threads'}>
         {contentView === 'threads' && renderNeedsMe()}
+        {contentView === 'threads' && renderMatchingBotChats()}
         {/* Cards render only while the tab shows (or is coming in), so a change to the list does not redraw a hidden copy
             of it; and only the cards in view, as Archived draws its own (ArchivedList). */}
         {(contentView === 'threads' || sidebarView === 'threads') && feedRows.length > 0 ? (
@@ -2605,7 +2657,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           />
         ) : (
           <div className={FEED_LIST_CLASS} {...feedListProps}>
-            {(contentView === 'threads' || sidebarView === 'threads') && feedThreads.length === 0 && (
+            {(contentView === 'threads' || sidebarView === 'threads') && feedThreads.length === 0 && !(hasQuery && (matchingBotChats.length > 0 || archivedThreads.length > 0)) && (
               <div className="threads-sidebar-empty">{filtering ? 'No matching threads' : 'No threads'}</div>
             )}
           </div>
@@ -2621,10 +2673,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       {/* Outside the scroll, so it stays in view however far the list is scrolled. */}
       {contentView === 'threads' && renderWorking()}
 
-      {/* The same footer under Projects and Threads: one "Archived" disclosure; the whole heading opens and closes it. */}
+      {/* The same footer under Projects and Threads: one "Archived" disclosure; the whole heading opens and closes it.
+          Auto-opens while searching when archived threads match so results are not hidden behind a collapsed bar. */}
+      {(() => {
+        const showArchived = archivedExpanded || (hasQuery && !filterArchived && archivedThreads.length > 0)
+        return (
       <div ref={footerRef} className="threads-sidebar-footer" hidden={footerHidden}>
 
-        <section className={`threads-sidebar-section threads-sidebar-section-archived${archivedExpanded ? ' expanded' : ' collapsed'}`} aria-label="Archived">
+        <section className={`threads-sidebar-section threads-sidebar-section-archived${showArchived ? ' expanded' : ' collapsed'}`} aria-label="Archived">
 
           <div className="threads-sidebar-heading">
             <button
@@ -2638,7 +2694,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                 if (footer && heading) footer.style.setProperty('--threads-sidebar-archived-head', `${heading.getBoundingClientRect().bottom - footer.getBoundingClientRect().top}px`)
                 setArchivedExpanded((expanded) => !expanded)
               }}
-              aria-expanded={archivedExpanded}
+              aria-expanded={showArchived}
             >
               <Archive size={14} strokeWidth={2} className="threads-sidebar-archived-icon" aria-hidden="true" />
               <span>Archived</span>
@@ -2650,7 +2706,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           {/* Built only while open, and only the cards in view (ArchivedList). A long list opens at once: its height
               motion would lay out the footer on every frame. */}
           <div ref={archivedScrollRef} className="threads-sidebar-archived-scroll">
-          <Collapse open={archivedExpanded} itemCount={archivedThreads.length} animate={sidebarAnimations && archivedThreads.length <= COLLAPSE_LONG_LIST}>
+          <Collapse open={showArchived} itemCount={archivedThreads.length} animate={sidebarAnimations && archivedThreads.length <= COLLAPSE_LONG_LIST}>
             {archivedThreads.length === 0 ? (
               <div className="threads-sidebar-tree threads-sidebar-thread-feed threads-sidebar-archived-list">
                 <div className="threads-sidebar-empty">No archived threads</div>
@@ -2673,6 +2729,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         </section>
 
       </div>
+        )
+      })()}
 
       {deleteRequest && (
         <DeleteArchivedDialog

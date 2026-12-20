@@ -2,7 +2,7 @@ import { ALWAYS_OPTION_ID, PERMISSION_KEYS } from '../../../../shared/permission
 import { modelFacingReplyText } from '../../../../shared/applets'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import { isIncognitoThread, isLocalOnlyThread, isNativeHelperThread, isSideChatThread, ownBotOf, subagentDescendantsIn, visibleThreads } from '../../../../shared/threadLineage'
-import type { QueuedMessage, Thread, ThreadNativeHelper, UserQuestionAnswers } from '../../../../shared/types'
+import type { ChatMessage, QueuedMessage, Thread, ThreadNativeHelper, UserQuestionAnswers } from '../../../../shared/types'
 import { agentMessageWords } from '../../../../shared/agentMessageWords'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { ThreadPullRequestLink } from '../../../../shared/pullRequests'
@@ -983,7 +983,14 @@ function showAction(host: AppToolHost, threadId: string, actor: AgentActor, summ
  * The thread the central check holds a call to: a plain id names a thread here, checked as always; a qualified id names
  * a thread on another computer, which only `RemoteThreadsHost.reach` decides (the handler branches at its top).
  */
+function isBotChatRef(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim().toLowerCase()
+  return trimmed.startsWith('bot:') || trimmed.startsWith('mousse://bot/')
+}
+
 function localTarget(args: Record<string, unknown>, caller: McpCaller): { threadId?: string } | undefined {
+  if (isBotChatRef(args.threadId)) return {}
   if (isQualifiedId(args.threadId)) return undefined
   return { threadId: (args.threadId as string | undefined) ?? caller.threadId }
 }
@@ -2388,7 +2395,20 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const rows = found.results
       .filter((hit) => typeof hit.threadId === 'string' && (manage || hit.matchType !== 'message'))
       .slice(0, limit)
-      .map(({ snippet, ...hit }) => ({ ...hit, link: linkOf(hit.threadId as string), computer: computer.computer, ...(manage && snippet !== undefined ? { snippet } : {}) }))
+      .map(({ snippet, ...hit }) => {
+        const botId = typeof (hit as { botId?: unknown }).botId === 'string' ? (hit as { botId: string }).botId : undefined
+        const qualifiedBotId = botId ? `${computer.node}:${botId}` : undefined
+        const link = qualifiedBotId
+          ? `mousse://bot/${qualifiedBotId}${typeof hit.messageId === 'string' ? `/message/${hit.messageId}` : ''}`
+          : linkOf(hit.threadId as string)
+        return {
+          ...hit,
+          ...(qualifiedBotId ? { kind: 'bot_chat' as const, botId: qualifiedBotId, botName: hit.threadName } : {}),
+          link,
+          computer: computer.computer,
+          ...(manage && snippet !== undefined ? { snippet } : {})
+        }
+      })
     const { taken, capped } = fitPage(rows, envelope)
     return remoteData(ctx, `What a search found on ${computer.computer}`, {
       ...envelope,
@@ -2497,11 +2517,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   return [
     {
       name: 'thread_read',
-      description: `Read a thread. To catch up on one, start small: view "summary" is what it is (title, project, model, status, when its last turn completed, its pull request, how many messages), none of its content; view "recent" is its last turns (turns: default ${RECENT_TURNS_DEFAULT}, up to ${RECENT_TURNS_MAX}), each its prompt, a line per step and its final answer, trimmed. view "events" (default): run events (runs, attempts, delegations, tool calls) of any thread. Page with afterSeq. view "messages": the full transcript of any thread; page with afterIndex. Each message holds at most ${THREAD_MESSAGE_MAX_CHARS} characters: one marked truncated continues when you pass its index as afterIndex and its nextTextOffset as textOffset. A response holds at most ${THREAD_READ_MAX_BYTES / 1024} KB: a page that reaches it has fewer items and capped: true, and nextAfterSeq or nextAfterIndex continues it. A run's final text is cut to ${THREAD_RESULT_MAX_CHARS} characters; read it in full in the messages. A personal bot reads its owner\'s threads, and the subagents below them, with the same views, pages and caps; "summary" is its default and adds one line of the thread's last reply, and its "messages" without afterIndex are the newest ones. ${REMOTE_REACH} It is read there, with the same pages and limits, and the ids in it are named the way this computer names them.`,
+      description: `Read a thread or a personal bot's chat (pass "bot:<name>", "bot:<id>" or "mousse://bot/<id>" as threadId). To catch up on one, start small: view "summary" is what it is (title, project, model, status, when its last turn completed, its pull request, how many messages), none of its content; view "recent" is its last turns (turns: default ${RECENT_TURNS_DEFAULT}, up to ${RECENT_TURNS_MAX}), each its prompt, a line per step and its final answer, trimmed. view "events" (default for threads): run events (runs, attempts, delegations, tool calls) of any thread. Page with afterSeq. view "messages" (default for bot chats): the full transcript; page with afterIndex. Each message holds at most ${THREAD_MESSAGE_MAX_CHARS} characters: one marked truncated continues when you pass its index as afterIndex and its nextTextOffset as textOffset. A response holds at most ${THREAD_READ_MAX_BYTES / 1024} KB: a page that reaches it has fewer items and capped: true, and nextAfterSeq or nextAfterIndex continues it. A run's final text is cut to ${THREAD_RESULT_MAX_CHARS} characters; read it in full in the messages. A personal bot reads its owner\'s threads, and the subagents below them, with the same views, pages and caps; "summary" is its default and adds one line of the thread's last reply, and its "messages" without afterIndex are the newest ones. ${REMOTE_REACH} It is read there, with the same pages and limits, and the ids in it are named the way this computer names them.`,
       inputSchema: {
         type: 'object',
         properties: {
-          threadId: { type: 'string', description: `Defaults to your thread. Its id or its link (mousse://thread/…). A plain id pasted from another of your computers is read on the computer that lists it. ${THREAD_TAG_GUIDANCE}` },
+          threadId: { type: 'string', description: `Defaults to your thread. Its id, its link (mousse://thread/…), or a personal bot chat ("bot:<name>", "bot:<id>", "mousse://bot/<id>"). A plain id pasted from another of your computers is read on the computer that lists it. ${THREAD_TAG_GUIDANCE}` },
           view: { type: 'string', enum: ['summary', 'recent', 'messages', 'events', 'delegations'], description: 'Defaults to events (summary for a personal bot). delegations: the work your thread delegated, with its status; no threadId.' },
           turns: { type: 'integer', minimum: 1, maximum: RECENT_TURNS_MAX, description: `recent: how many of the last turns (default ${RECENT_TURNS_DEFAULT}).` },
           afterSeq: { type: 'integer', minimum: 0, description: 'events: return events after this sequence number.' },
@@ -2520,8 +2540,50 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           throw new Error(args.threadId === undefined ? 'view "delegations" lists the work an agent\'s thread delegated; it is not available here.' : 'view "delegations" reads your own thread: leave out threadId.')
         const threadId = args.threadId === undefined ? ctx.caller.threadId : args.threadId
         if (typeof threadId !== 'string' || !threadId) throw new Error('threadId must be a non-empty string')
-        if (isQualifiedId(threadId)) return readOnComputer(threadId, args, ctx)
         const scope = ctx.scope ?? 'own'
+        // Reading an owner's personal bot chat ("bot:<name>", "bot:<id>", "mousse://bot/<id>"): owner-visible messages only.
+        if (!ctx.turn.bot && isBotChatRef(threadId)) {
+          if (scope !== 'manage') throw new McpToolError('mousse_scope_denied', `Bot chat ${threadId} is not available to this credential.`)
+          if (!host.readBotChat) return notAvailable('thread_read bot chat')
+          const chat = host.readBotChat(threadId)
+          if (!chat) return refused('unavailable', `Bot chat ${threadId} was not found.`, { data: { reason: 'bot_not_found' } })
+          const view = args.view === undefined ? 'messages' : args.view
+          if (view !== 'summary' && view !== 'recent' && view !== 'messages') {
+            throw new Error("view for a bot chat must be 'summary', 'recent' or 'messages'")
+          }
+          const botRef = `bot:${chat.botId}`
+          const botLink = `mousse://bot/${chat.botId}`
+          const all: ChatMessage[] = chat.messages.map((m) => ({
+            id: m.id,
+            role: m.author === 'owner' ? 'user' : 'assistant',
+            content: m.text,
+            timestamp: m.at
+          }))
+          const envelope = { kind: 'bot_chat' as const, botId: chat.botId, botName: chat.name, threadId: botRef, link: botLink, view, scope }
+          if (view === 'summary') {
+            const last = chat.messages[chat.messages.length - 1]
+            return json({
+              ...envelope,
+              title: oneLine(chat.name),
+              description: oneLine(chat.description),
+              messages: chat.messages.length,
+              ...(last ? { lastMessageAt: last.at } : {}),
+              hint: SUMMARY_NEXT
+            })
+          }
+          if (view === 'recent') {
+            const turns = boundedInt(args.turns, 'turns', 1, RECENT_TURNS_MAX, RECENT_TURNS_DEFAULT)
+            return json(recentView({ ...envelope, title: oneLine(chat.name) }, rowsOf(all), all.length, turns))
+          }
+          const afterIndex = boundedInt(args.afterIndex, 'afterIndex', 0, Number.MAX_SAFE_INTEGER, 0)
+          const limit = boundedInt(args.limit, 'limit', 1, THREAD_MESSAGES_MAX_LIMIT, THREAD_MESSAGES_DEFAULT_LIMIT)
+          const textOffset = boundedInt(args.textOffset, 'textOffset', 0, Number.MAX_SAFE_INTEGER, 0)
+          const problem = textOffsetProblem(all, afterIndex, textOffset)
+          if (problem) throw new Error(problem)
+          const rows = messageRows(all, { afterIndex, limit, textOffset, maxChars: THREAD_MESSAGE_MAX_CHARS })
+          return json(messagesPage({ ...envelope, total: all.length }, rows, afterIndex))
+        }
+        if (isQualifiedId(threadId)) return readOnComputer(threadId, args, ctx)
         // A personal bot ("use your threads"): a one-line summary by default, the transcript only when it asks, capped.
         if (ctx.turn.bot) return botRead(threadId, args, ctx.caller.threadId)
         const view = args.view === undefined ? 'events' : args.view
@@ -2700,7 +2762,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_search',
-      description: `Search thread titles, project names and message text; message matches carry a snippet. Subagent threads are searched too: a hit on one says subagent: true with its parentThreadId. ${REMOTE_LISTS} That computer searches the messages of its newest threads only, and a computer that is offline, stopped sharing its threads or does not answer within ${SEARCH_MS / 1000} s is named in notSearched (with code and why) instead of results.`,
+      description: `Search thread titles, project names, message text, and personal bot chats (like @Loki); message matches carry a snippet. Bot chat hits have kind: "bot_chat", botId, threadId: "bot:<botId>", and a mousse://bot/ link, and can be read with thread_read. Subagent threads are searched too: a hit on one says subagent: true with its parentThreadId. ${REMOTE_LISTS} That computer searches the messages of its newest threads only, and a computer that is offline, stopped sharing its threads or does not answer within ${SEARCH_MS / 1000} s is named in notSearched (with code and why) instead of results.`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -2740,7 +2802,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (!meta || !isSubagentThread(engine, meta)) return undefined
           return meta.lineage?.parentThreadId ?? engine.delegations.getLineage(threadId)?.parentThreadId
         }
-        const results = (await host.searchThreads(args.query, limit, {
+        const threadResults = (await host.searchThreads(args.query, limit, {
           // A personal bot finds exactly what it may reach by id (`botThreadReach`); it reads subagents, as it lists them.
           allow: (found) => bot ? botMayList(host, engine, ctx.caller.threadId, found, inventory, true) : agentMayFind(found),
           hideSubagents: false,
@@ -2762,7 +2824,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         // A personal bot: each hit as a handle and one line, framed as data from the owner's threads.
         if (bot)
           return botData('Your owner\'s threads that match', {
-            results: results.map((hit) => ({
+            results: threadResults.map((hit) => ({
               threadId: hit.threadId,
               link: hit.link,
               title: oneLine(hit.threadName),
@@ -2772,6 +2834,34 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
               ...('snippet' in hit && typeof hit.snippet === 'string' ? { snippet: oneLine(hit.snippet) } : {})
             }))
           })
+        // Regular thread agents also search the owner's personal bot chats (`bot_messages`), returning `kind: 'bot_chat'` hits.
+        const botChatResults = host.searchBotChats
+          ? host.searchBotChats(args.query, limit, { titlesOnly: !manage })
+            .filter((hit) => manage || hit.matchType !== 'message')
+            .map((hit) => ({
+              kind: 'bot_chat' as const,
+              botId: hit.botId,
+              botName: hit.botName,
+              threadId: `bot:${hit.botId}`,
+              threadName: hit.botName,
+              link: hit.messageId ? `mousse://bot/${hit.botId}/message/${hit.messageId}` : `mousse://bot/${hit.botId}`,
+              matchType: hit.matchType,
+              ...(hit.messageId ? { messageId: hit.messageId } : {}),
+              ...(hit.author ? { author: hit.author } : {}),
+              ...(hit.at ? { at: hit.at } : {}),
+              ...(manage && hit.snippet !== undefined ? { snippet: hit.snippet } : {})
+            }))
+          : []
+        let results: Array<Record<string, unknown>>
+        if (!botChatResults.length) {
+          results = threadResults
+        } else if (threadResults.length + botChatResults.length <= limit) {
+          results = [...threadResults, ...botChatResults]
+        } else {
+          const reserve = Math.min(botChatResults.length, Math.max(5, Math.floor(limit / 4)))
+          const threadCap = Math.max(0, limit - reserve)
+          results = [...threadResults.slice(0, threadCap), ...botChatResults.slice(0, limit - Math.min(threadResults.length, threadCap))]
+        }
         return json({ results })
       }
     },

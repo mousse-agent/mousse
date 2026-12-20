@@ -2884,6 +2884,49 @@ export class BotStore {
     return rows.map(messageOf).reverse()
   }
 
+  /** All owner-visible messages of `botId`, oldest first. */
+  allShownMessages(botId: string): BotMessageRow[] {
+    return this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq ASC`, botId).map(messageOf)
+  }
+
+  /**
+   * Owner-visible messages of `botId` containing every lowercased word in `words`, newest first.
+   * Uses JavaScript's `toLowerCase()` so Unicode folding matches thread search. When `crossMessage` is true
+   * and no single message holds all words, falls back to the newest message with the first word once every word
+   * has appeared somewhere in the bot's shown chat.
+   */
+  searchMessages(botId: string, words: readonly string[], options: { limit: number; crossMessage?: boolean }): BotMessageRow[] {
+    if (!words.length || options.limit <= 0) return []
+    const stmt = this.db.statement(
+      `SELECT * FROM bot_messages WHERE bot_id = ? AND COALESCE(text, '') != '' AND ${SHOWN_MESSAGE} ORDER BY seq DESC`
+    )
+    const out: BotMessageRow[] = []
+    const seenWords = options.crossMessage && words.length > 1 ? new Set<string>() : null
+    let fallback: BotMessageRow | undefined
+    for (const raw of stmt.iterate(botId) as Iterable<Row>) {
+      const text = str(raw.text) ?? ''
+      const lower = text.toLowerCase()
+      let allMatch = true
+      for (const word of words) {
+        if (lower.includes(word)) {
+          if (seenWords) seenWords.add(word)
+        } else {
+          allMatch = false
+        }
+      }
+      if (allMatch) {
+        out.push(messageOf(raw))
+        if (out.length >= options.limit) return out
+      } else if (seenWords && !fallback && lower.includes(words[0]!)) {
+        fallback = messageOf(raw)
+      }
+    }
+    if (!out.length && seenWords && seenWords.size === words.length && fallback) {
+      out.push(fallback)
+    }
+    return out
+  }
+
   lastMessage(botId: string): BotMessageRow | undefined {
     const row = this.get(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT 1`, botId)
     return row ? messageOf(row) : undefined

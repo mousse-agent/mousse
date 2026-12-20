@@ -159,15 +159,21 @@ export interface ThreadSearchResult {
   archived?: true
 }
 
-type ScoredSearchResult = ThreadSearchResult & { score: number }
+type ScoredSearchResult = ThreadSearchResult & { score: number; updatedAt: string }
+
+interface SearchCandidateGroup {
+  query: string
+  words: string[]
+  threads: Thread[]
+}
 
 interface SearchPlan {
   normalized: string
+  words: string[]
   projectNameById: Map<string, string>
   titles: ScoredSearchResult[]
-  /** Threads that may match, in the order transcripts are read. */
-  candidates: Thread[]
-  /** The candidates whose transcripts a bounded scan reads. */
+  /** Candidate threads grouped by the words still needed from their transcripts. */
+  candidateGroups: SearchCandidateGroup[]
 }
 
 export interface MessagePageResult {
@@ -2904,12 +2910,17 @@ export class ThreadDataStore extends EventEmitter {
   async searchThreadsAsync(query: string, limit = 50, options: ThreadSearchOptions = {}): Promise<ThreadSearchResult[]> {
     const plan = this.searchPlan(query, options)
     if (!plan) return []
-    const indexed: Array<Thread & { dir: string }> = []
-    for (const thread of plan.candidates) {
-      try { indexed.push({ ...thread, dir: this.listedThreadDir(thread.id) }) }
-      catch { /* The thread may have moved while the list was read. */ }
+    const messages: ScoredSearchResult[] = []
+    for (const group of plan.candidateGroups) {
+      const indexed: Array<Thread & { dir: string }> = []
+      for (const thread of group.threads) {
+        try { indexed.push({ ...thread, dir: this.listedThreadDir(thread.id) }) }
+        catch { /* The thread may have moved while the list was read. */ }
+      }
+      if (!indexed.length) continue
+      const groupHits = await this.indexedMessageResults(indexed, plan, group, limit, options)
+      messages.push(...groupHits)
     }
-    const messages = indexed.length ? await this.indexedMessageResults(indexed, plan, limit, options) : []
     return this.finishSearch([...plan.titles, ...messages], limit)
   }
 
@@ -2918,12 +2929,19 @@ export class ThreadDataStore extends EventEmitter {
    * are found or the matches run out (a result that repeats another's does not count). If the index cannot answer,
    * each thread's transcript is searched in the read worker instead, so a broken cache never breaks search.
    */
-  private async indexedMessageResults(indexed: Array<Thread & { dir: string }>, plan: SearchPlan, limit: number, options: ThreadSearchOptions): Promise<ScoredSearchResult[]> {
+  private async indexedMessageResults(
+    indexed: Array<Thread & { dir: string }>,
+    plan: SearchPlan,
+    group: SearchCandidateGroup,
+    limit: number,
+    options: ThreadSearchOptions
+  ): Promise<ScoredSearchResult[]> {
     const perThread = options.perThread === true
     const byId = new Map(indexed.map((thread) => [thread.id, thread]))
-    const ordered = [...indexed].sort((a, b) => a.name.localeCompare(b.name))
+    const ordered = [...indexed].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name))
     const out: ScoredSearchResult[] = []
     const distinct = new Set<string>()
+    const hitThreads = new Set<string>()
     const keyOf = (result: ScoredSearchResult) => perThread ? result.threadId : `${result.threadId}:${result.messageId}:${result.snippet}`
     try {
       // The index's first sweep is sent first, so the worker answers from a caught-up (or rebuilt) index.
@@ -2931,16 +2949,38 @@ export class ThreadDataStore extends EventEmitter {
       this.flushIndexNotices()
       const batch = Math.max(limit, 50)
       for (let offset = 0; distinct.size < limit; offset += batch) {
-        const hits = await this.threadDb().client.callIndex('indexSearch', this.homeDir, { query: plan.normalized, threads: ordered, limit: batch, offset, perThread })
+        const hits = await this.threadDb().client.callIndex('indexSearch', this.homeDir, { query: group.query, threads: ordered, limit: batch, offset, perThread })
         for (const hit of hits) {
           const thread = byId.get(hit.threadId)
           if (!thread) continue
-          for (const result of this.messageResults(thread, plan, [{ id: hit.messageId, content: hit.body }])) {
+          for (const result of this.messageResults(thread, plan, group.words, [{ id: hit.messageId, content: hit.body }], perThread)) {
             out.push(result)
             distinct.add(keyOf(result))
+            hitThreads.add(thread.id)
           }
         }
         if (hits.length < batch) break
+      }
+      // For multi-word queries in non-perThread mode, also match threads whose words are split across messages.
+      if (!perThread && group.words.length > 1 && distinct.size < limit) {
+        const remainingThreads = ordered.filter((thread) => !hitThreads.has(thread.id))
+        if (remainingThreads.length) {
+          const crossHits = await this.threadDb().client.callIndex('indexSearch', this.homeDir, {
+            query: group.query,
+            threads: remainingThreads,
+            limit: limit - distinct.size,
+            offset: 0,
+            perThread: true
+          })
+          for (const hit of crossHits) {
+            const thread = byId.get(hit.threadId)
+            if (!thread) continue
+            for (const result of this.messageResults(thread, plan, group.words, [{ id: hit.messageId, content: hit.body }], true)) {
+              out.push(result)
+              distinct.add(keyOf(result))
+            }
+          }
+        }
       }
       return out
     } catch (error) {
@@ -2951,12 +2991,12 @@ export class ThreadDataStore extends EventEmitter {
       // enough distinct results are found.
       const scans = options.maxMessageThreads === undefined
         ? ordered
-        : [...ordered].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, options.maxMessageThreads)
+        : ordered.slice(0, options.maxMessageThreads)
       for (const thread of scans) {
         if (distinct.size >= limit) break
         try {
-          const found = await this.threadDb().client.call('searchTranscript', thread.dir, plan.normalized, perThread ? 1 : Number.MAX_SAFE_INTEGER)
-          for (const result of this.messageResults(thread, plan, found)) {
+          const found = await this.threadDb().client.call('searchTranscript', thread.dir, group.query, perThread ? 1 : Number.MAX_SAFE_INTEGER)
+          for (const result of this.messageResults(thread, plan, group.words, found, false)) {
             out.push(result)
             distinct.add(keyOf(result))
           }
@@ -2971,7 +3011,8 @@ export class ThreadDataStore extends EventEmitter {
   /** Who may be matched (decided before anything is matched), and the title and project matches. */
   private searchPlan(query: string, options: ThreadSearchOptions): SearchPlan | undefined {
     const normalized = query.trim().toLowerCase()
-    if (!normalized) return undefined
+    const words = [...new Set(normalized.split(/\s+/).filter(Boolean))]
+    if (!words.length) return undefined
     const projectNameById = new Map(this.projectManager.listProjects().map((p) => [p.id, p.name]))
     const inventory = this.listAllThreads()
     let threads = options.hideSubagents ? visibleThreads(inventory) : inventory
@@ -2979,34 +3020,108 @@ export class ThreadDataStore extends EventEmitter {
     // result slots or message scans.
     if (options.allow) threads = threads.filter((thread) => options.allow!(thread))
     const titles: ScoredSearchResult[] = []
-    const candidates: Thread[] = []
+    const groupsByKey = new Map<string, SearchCandidateGroup>()
+    const addCandidate = (candidateWords: string[], thread: Thread) => {
+      const key = candidateWords.join(' ')
+      let group = groupsByKey.get(key)
+      if (!group) {
+        group = { query: key, words: candidateWords, threads: [] }
+        groupsByKey.set(key, group)
+      }
+      group.threads.push(thread)
+    }
     for (const thread of threads) {
       if (thread.archivedAt && !options.includeArchived) continue
       // Skip pure empty drafts; startedAt may be backfilled above via ensureStartedAt.
       if (!thread.startedAt && isDefaultThreadName(thread.name)) continue
       const projectName = thread.projectId ? projectNameById.get(thread.projectId) : undefined
-      const base = { threadId: thread.id, threadName: thread.name, projectId: thread.projectId, projectName, ...(thread.archivedAt ? { archived: true as const } : {}) }
-      if (thread.name.toLowerCase().includes(normalized)) titles.push({ ...base, matchType: 'thread', score: 0 })
-      if (projectName && projectName.toLowerCase().includes(normalized)) titles.push({ ...base, matchType: 'project', score: 1 })
-      candidates.push(thread)
+      const base = {
+        threadId: thread.id,
+        threadName: thread.name,
+        projectId: thread.projectId,
+        projectName,
+        updatedAt: thread.updatedAt ?? thread.createdAt ?? '',
+        ...(thread.archivedAt ? { archived: true as const } : {})
+      }
+      const titleLower = thread.name.toLowerCase()
+      const projectLower = (projectName ?? '').toLowerCase()
+      const botLower = [thread.startedByBot?.name, thread.answeredAs?.name].filter(Boolean).join(' ').toLowerCase()
+      const metaLower = [titleLower, projectLower, botLower].filter(Boolean).join(' ')
+
+      const exactTitle = titleLower.includes(normalized)
+      const allInTitle = !exactTitle && words.length > 1 && words.every((w) => titleLower.includes(w))
+      if (exactTitle) titles.push({ ...base, matchType: 'thread', score: 0 })
+      else if (allInTitle) titles.push({ ...base, matchType: 'thread', score: 0.5 })
+      if (projectName && projectLower.includes(normalized)) {
+        titles.push({ ...base, matchType: 'project', score: 1 })
+      } else if (!exactTitle && !allInTitle && words.length > 1 && words.every((w) => metaLower.includes(w))) {
+        titles.push({ ...base, matchType: 'thread', score: 1 })
+      }
+
+      if (options.titlesOnly) continue
+      const missing = words.length > 1 ? words.filter((w) => !metaLower.includes(w)) : words
+      if (missing.length === 0) {
+        // Metadata already matched every word; in non-perThread mode still surface snippets matching all words.
+        if (!options.perThread) addCandidate(words, thread)
+      } else {
+        addCandidate(missing, thread)
+      }
     }
-    return { normalized, projectNameById, titles, candidates: options.titlesOnly ? [] : candidates }
+    return { normalized, words, projectNameById, titles, candidateGroups: [...groupsByKey.values()] }
   }
 
-  private messageResults(thread: Thread, plan: SearchPlan, messages: Array<{ id: string; content: string }>): ScoredSearchResult[] {
+  private messageResults(
+    thread: Thread,
+    plan: SearchPlan,
+    matchWords: readonly string[],
+    messages: Array<{ id: string; content: string }>,
+    allowPartial: boolean
+  ): ScoredSearchResult[] {
     const out: ScoredSearchResult[] = []
     const projectName = thread.projectId ? plan.projectNameById.get(thread.projectId) : undefined
+    const updatedAt = thread.updatedAt ?? thread.createdAt ?? ''
     for (const message of messages) {
       const content = message.content ?? ''
-      const index = content.toLowerCase().indexOf(plan.normalized)
-      if (index === -1) continue
+      const lower = content.toLowerCase()
+      const exactIndex = lower.indexOf(plan.normalized)
+      let index = exactIndex
+      let length = plan.normalized.length
+      let score = 1.8
+      if (index === -1) {
+        const allPresent = matchWords.every((w) => lower.includes(w))
+        if (!allPresent && !allowPartial) continue
+        let firstAt = -1
+        let firstLen = 0
+        for (const word of matchWords) {
+          const at = lower.indexOf(word)
+          if (at !== -1 && (firstAt === -1 || at < firstAt)) {
+            firstAt = at
+            firstLen = word.length
+          }
+        }
+        if (firstAt === -1) continue
+        index = firstAt
+        length = firstLen
+        score = allPresent ? 2 : 2.5
+      }
       const start = Math.max(0, index - 40)
-      const end = Math.min(content.length, index + plan.normalized.length + 40)
+      const end = Math.min(content.length, index + length + 40)
       const snippet =
         (start > 0 ? '…' : '') +
         content.slice(start, end).replace(/\s+/g, ' ').trim() +
         (end < content.length ? '…' : '')
-      out.push({ threadId: thread.id, threadName: thread.name, projectId: thread.projectId, projectName, matchType: 'message', snippet, messageId: message.id, score: 2 })
+      out.push({
+        threadId: thread.id,
+        threadName: thread.name,
+        projectId: thread.projectId,
+        projectName,
+        ...(thread.archivedAt ? { archived: true as const } : {}),
+        matchType: 'message',
+        snippet,
+        messageId: message.id,
+        score,
+        updatedAt
+      })
     }
     return out
   }
@@ -3014,7 +3129,7 @@ export class ThreadDataStore extends EventEmitter {
   private finishSearch(results: ScoredSearchResult[], limit: number): ThreadSearchResult[] {
     const seen = new Set<string>()
     return results
-      .sort((a, b) => a.score - b.score || a.threadName.localeCompare(b.threadName))
+      .sort((a, b) => a.score - b.score || b.updatedAt.localeCompare(a.updatedAt) || a.threadName.localeCompare(b.threadName))
       .filter((result) => {
         const key = `${result.threadId}:${result.matchType}:${result.messageId ?? ''}:${result.snippet ?? ''}`
         if (seen.has(key)) return false
@@ -3022,7 +3137,7 @@ export class ThreadDataStore extends EventEmitter {
         return true
       })
       .slice(0, limit)
-      .map(({ score: _score, ...rest }) => rest)
+      .map(({ score: _score, updatedAt: _updatedAt, ...rest }) => rest)
   }
 
   /**

@@ -504,6 +504,8 @@ export interface ThreadSearchResult {
   matchType: 'thread' | 'project' | 'message'
   snippet?: string
   messageId?: string
+  /** On a result from a personal bot's chat: the bot's id on the computer that runs it. */
+  botId?: string
   /** On a result from another of the user's computers: the computer that runs the thread. */
   node?: string
   /** The thread is archived. */

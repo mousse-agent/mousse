@@ -6038,6 +6038,8 @@ export class OrchestratorService extends EventEmitter {
       threadModels: () => this.harness.listedLlmProviders({ kind: 'device' }).flatMap((provider) =>
         provider.instanceId ? provider.models.map((model) => ({ instanceId: provider.instanceId!, entry: provider.label, model: model.id, name: model.label })) : []),
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
+      searchBotChats: (query, limit, options) => this.botThreads?.searchBotChats?.(query, limit, options) ?? [],
+      readBotChat: (ref) => this.botThreads?.readBotChat?.(ref),
       // Another thread's agent reads a copy that keeps no secret this thread's running turn showed its person.
       threadMessages: (threadId) => {
         const messages = this.visibleMessagesWithoutLoading(threadId)

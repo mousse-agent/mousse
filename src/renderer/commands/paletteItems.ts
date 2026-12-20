@@ -1,4 +1,5 @@
 import { COMMANDS_IN_DISPLAY_ORDER, commandAllowedInContext, type CommandContext, type CommandId } from '../../shared/commands'
+import { qualifyId } from '../../shared/threadRef'
 import { visibleThreads } from '../../shared/threadLineage'
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { Project, Thread, ThreadSearchResult } from '../../shared/types'
@@ -174,6 +175,7 @@ export function buildPaletteGroups({
 
   // A bot's chat and a chat each run in a thread of their own: it is found as the bot or the chat, never as a thread.
   const places = new Map<string, ChatPlace & { title: string; detail: string }>()
+  const botById = new Map(bots.map((bot) => [bot.id, bot]))
   for (const bot of bots) if (bot.homeThreadId) places.set(bot.homeThreadId, { kind: 'bot', id: bot.id, title: bot.name, detail: 'Bot chat' })
   for (const chat of chats) if (chat.threadId) places.set(chat.threadId, { kind: 'chat', id: chat.id, title: chat.name, detail: chat.kind === 'group' ? 'Group' : 'Chat' })
   const notChats = (pool: readonly Thread[]) => pool.filter((thread) => !places.has(thread.id))
@@ -185,6 +187,20 @@ export function buildPaletteGroups({
   // The bot that started it (or "Quick chat with <bot>"), where it is, and (outside the Archived group) that it is archived.
   const where = (bot: string | undefined, projectName: string | undefined, node: string | undefined, archived = false): string | undefined =>
     [bot, projectName, node ? computerName(node) : undefined, archived ? 'Archived' : undefined].filter(Boolean).join(' · ') || undefined
+  // Bot chat message hits carry `botId` directly (works even before `homeThreadId` exists or across computers).
+  for (const hit of messages) {
+    if (!hit.botId) continue
+    const localBotId = hit.node ? qualifyId(hit.node, hit.botId) : hit.botId
+    if (!places.has(hit.threadId)) {
+      const bot = botById.get(localBotId)
+      places.set(hit.threadId, {
+        kind: 'bot',
+        id: localBotId,
+        title: bot?.name ?? hit.threadName,
+        detail: where('Bot chat', undefined, hit.node) ?? 'Bot chat'
+      })
+    }
+  }
   const threadItem = (thread: Thread, inArchived = false): Extract<PaletteItem, { kind: 'thread' }> => {
     const group = thread.projectId ? groupById.get(groupOf.get(thread.projectId) ?? '') : undefined
     return {
@@ -322,19 +338,46 @@ function messageHitRows(
 }
 
 /**
- * Splits `text` into runs and marks every case-insensitive occurrence of `match`, as the message
- * search matches (lower case, accents kept).
+ * Splits `text` into runs and marks every case-insensitive occurrence of `match` (exact phrase first,
+ * falling back to each whitespace-separated word for multi-word queries).
  */
 export function markMatches(text: string, match: string): Array<{ text: string; match: boolean }> {
-  const needle = match.toLowerCase()
+  const needle = match.trim().toLowerCase()
   if (!needle) return [{ text, match: false }]
   const haystack = text.toLowerCase()
+  if (haystack.includes(needle)) {
+    const runs: Array<{ text: string; match: boolean }> = []
+    let from = 0
+    for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, from)) {
+      if (at > from) runs.push({ text: text.slice(from, at), match: false })
+      runs.push({ text: text.slice(at, at + needle.length), match: true })
+      from = at + needle.length
+    }
+    if (from < text.length) runs.push({ text: text.slice(from), match: false })
+    return runs
+  }
+  const words = [...new Set(needle.split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length)
+  if (words.length <= 1) return [{ text, match: false }]
+  const spans: Array<[number, number]> = []
+  for (const word of words) {
+    for (let at = haystack.indexOf(word); at !== -1; at = haystack.indexOf(word, at + word.length)) {
+      spans.push([at, at + word.length])
+    }
+  }
+  if (!spans.length) return [{ text, match: false }]
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged: Array<[number, number]> = []
+  for (const [start, end] of spans) {
+    const last = merged[merged.length - 1]
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end)
+    else merged.push([start, end])
+  }
   const runs: Array<{ text: string; match: boolean }> = []
   let from = 0
-  for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, from)) {
-    if (at > from) runs.push({ text: text.slice(from, at), match: false })
-    runs.push({ text: text.slice(at, at + needle.length), match: true })
-    from = at + needle.length
+  for (const [start, end] of merged) {
+    if (start > from) runs.push({ text: text.slice(from, start), match: false })
+    runs.push({ text: text.slice(start, end), match: true })
+    from = end
   }
   if (from < text.length) runs.push({ text: text.slice(from), match: false })
   return runs

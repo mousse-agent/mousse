@@ -12828,6 +12828,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /** Searches active personal bots and their owner-visible chats (`BotThreads.searchBotChats`). */
+  searchBotChats(query: string, limit: number, options?: { titlesOnly?: boolean }) {
+    return this.service.searchChats(query, { limit, titlesOnly: options?.titlesOnly })
+  }
+
+  /** Reads an active personal bot's owner-visible chat by ref (`BotThreads.readBotChat`). */
+  readBotChat(ref: string) {
+    const resolved = this.service.resolveBot(ref)
+    return resolved ? this.service.readChat(resolved.botId) : undefined
+  }
+
   /**
    * "Use your threads" was removed or switched off (About), or the bot was deleted: the bot's
    * messages still waiting in its owner's threads are withdrawn (`BotEngineHost.threadsWithdrawn`). A bot with no chat
