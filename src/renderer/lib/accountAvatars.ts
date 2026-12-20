@@ -12,14 +12,14 @@ import tide from '../assets/avatars/tide.svg'
 import truffle from '../assets/avatars/truffle.svg'
 import { stableIndex } from './profilePalette'
 
-export interface MousseIdAvatar {
+export interface AccountAvatar {
   id: string
   name: string
   url: string
 }
 
 /** The default Mousse ID pictures: gradient folds with grain, in the order of the preview page. */
-export const MOUSSE_ID_AVATARS: readonly MousseIdAvatar[] = [
+export const ACCOUNT_AVATARS: readonly AccountAvatar[] = [
   { id: 'lilac', name: 'Lilac', url: lilac },
   { id: 'sorbet', name: 'Sorbet', url: sorbet },
   { id: 'lagoon', name: 'Lagoon', url: lagoon },
@@ -35,4 +35,4 @@ export const MOUSSE_ID_AVATARS: readonly MousseIdAvatar[] = [
 ]
 
 /** The picture an account shows by default: picked from its key, so it stays the same everywhere and across restarts. */
-export const mousseIdAvatarFor = (seed: string): MousseIdAvatar => MOUSSE_ID_AVATARS[stableIndex(seed, MOUSSE_ID_AVATARS.length)]!
+export const accountAvatarFor = (seed: string): AccountAvatar => ACCOUNT_AVATARS[stableIndex(seed, ACCOUNT_AVATARS.length)]!
