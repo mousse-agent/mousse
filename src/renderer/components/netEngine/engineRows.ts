@@ -773,6 +773,14 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     else if (unreachable) Object.assign(route, { state: 'failed', reason })
   }
   // The cost order the route selector uses: the cheapest healthy route is the one in use.
+  for (const check of device.routeChoice?.checks ?? []) {
+    const row = routes.find(route => route.key === check.key)
+    if (!row || row.state === 'in use') continue
+    row.state = check.failed ? 'failed' : check.ms === undefined ? 'not confirmed' : 'available'
+    row.why = check.failed ? 'Couldn’t connect from here' : check.ms === undefined ? 'Checking…' : undefined
+    row.link = check.ms === undefined ? undefined : `${check.ms} ms`
+    delete row.reason
+  }
   return routes.sort((a, b) => ROUTE_COST[a.cls] - ROUTE_COST[b.cls])
 }
 

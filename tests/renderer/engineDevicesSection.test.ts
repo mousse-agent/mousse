@@ -1760,6 +1760,24 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(rows.filter((row) => row.includes('In use'))).toHaveLength(1)
   })
 
+  it('measures LAN beside an inbound relay and lets the owner choose and clear it after fallback', async () => {
+    const peer = device({ node: 'n1', state: 'connected', online: true, route: 'relay',
+      dialledThere: true, transport: 'tcp', rttMs: 565,
+      routeChoice: { checks: [{ key: 'local', ms: 4 }] } })
+    const d = daemon({ devices: [peer] })
+    await mount()
+    expect(routeRows().join(' ')).toContain('Available · 4 ms')
+    await click(button('Use'))
+    await d.change({ devices: [{ ...peer, routeChoice: {
+      preferred: 'local', checks: [{ key: 'local', failed: true }]
+    } }] })
+    expect(document.body.textContent).toContain('Your route is unavailable')
+    await click(button('Automatic'))
+    expect(d.called('netEngine.route.choose')).toEqual([
+      { node: 'n1', key: 'local' }, { node: 'n1', key: 'automatic' }
+    ])
+  })
+
   it('shows the transport of a connection only the other computer made', async () => {
     daemon({
       devices: [
