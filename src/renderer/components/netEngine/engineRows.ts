@@ -777,7 +777,15 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     const row = routes.find(route => route.key === check.key)
     if (check.standby || !row || row.state === 'in use' || unreachable || (device.sshParked && row.cls === 'ssh')) continue
     row.state = check.failed ? 'failed' : check.ms === undefined ? 'not confirmed' : 'available'
-    row.why = check.busy ? 'Check delayed' : check.failed ? 'Couldn’t connect from here' : check.ms === undefined ? 'Checking…' : undefined
+    row.why = check.busy
+      ? 'Check delayed'
+      : check.notFound
+        ? 'Not found on this network yet'
+        : check.failed
+          ? 'Couldn’t connect from here'
+          : check.ms === undefined
+            ? 'Checking…'
+            : undefined
     row.link = check.ms === undefined ? undefined : `${check.ms} ms`
     delete row.reason
   }

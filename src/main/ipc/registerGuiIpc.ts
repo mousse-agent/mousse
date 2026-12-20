@@ -136,6 +136,7 @@ import { join } from 'node:path'
 import { expandFolderPath, makeProjectFolder } from './projectFolders'
 import { openExternalSafely } from '../safeExternalUrl'
 import { createWindowsLanFirewall } from './windowsLanFirewall'
+import { findNetHelper } from '../../mms/netEngine/helper/process'
 import { dispatchMcpAuthBrowser } from '../mcpAuthBrowser'
 import {
   attachWindowStateListeners,
@@ -3975,7 +3976,10 @@ export function registerGuiIpc(
   )
 
   // These checks and the Windows settings window belong to this desktop, never to a paired computer.
-  const lanFirewall = createWindowsLanFirewall(process.execPath)
+  const helperExecutable = app.isPackaged
+    ? findNetHelper({ packaged: true, resources: process.resourcesPath, executable: process.execPath })
+    : undefined
+  const lanFirewall = createWindowsLanFirewall(process.execPath, helperExecutable)
   registerHandler('lanFirewall:status', () => app.isPackaged ? lanFirewall.status() : 'unknown')
   registerHandler('lanFirewall:openSettings', () => app.isPackaged && lanFirewall.openSettings())
 
