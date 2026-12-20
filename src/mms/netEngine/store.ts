@@ -334,9 +334,11 @@ export class DeviceRegistry {
     return row ? DeviceRegistry.deviceKey(row) : node
   }
 
-  activeNode(key: string): NodeId | undefined {
-    return this.db.database.prepare(`SELECT local_id FROM net_engine_peers WHERE device_key=? AND state NOT IN (${NOT_SERVING}) ORDER BY paired_at DESC LIMIT 1`)
-      .get(key)?.local_id as NodeId | undefined
+  activeNode(key: string, skip?: (node: NodeId) => boolean): NodeId | undefined {
+    const rows = this.db.database
+      .prepare(`SELECT local_id FROM net_engine_peers WHERE device_key=? AND state NOT IN (${NOT_SERVING}) ORDER BY paired_at DESC`)
+      .all(key) as Array<{ local_id: NodeId }>
+    return rows.find((row) => !skip?.(row.local_id))?.local_id
   }
 
   constructor(private readonly db: NetDatabase) {
