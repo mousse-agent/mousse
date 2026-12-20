@@ -1,0 +1,321 @@
+#!/usr/bin/env node
+// Uploads a phase-2 nightly artifact set to the existing GitHub prerelease and keeps
+// SHA256SUMS-<version>.txt complete, sorted, and free of duplicate lines.
+//
+// Binary files are uploaded first, SHA256SUMS is updated and verified against their local SHA-256,
+// and only then is any update feed (nightly*.yml) uploaded — so no installed app sees an update
+// before its download and checksum are live.
+//
+//   node scripts/nightly-release-assets.mjs upload --tag v<ver> --version <ver> --dir <dir> [--require-assets a,b]
+//   node scripts/nightly-release-assets.mjs sync-checksums --tag v<ver> --version <ver>
+import { execFileSync } from 'node:child_process'
+import { createHash, randomInt } from 'node:crypto'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const SHA256_HEX = /^[0-9a-f]{64}$/
+const DIGEST_PREFIX = /^sha256:([0-9a-fA-F]{64})$/
+const SUM_LINE = /^([0-9a-fA-F]{64}) [ *](.+)$/
+const NIGHTLY_FEED = /^nightly.*\.yml$/
+
+export function checksumsFileName(version) {
+  return `SHA256SUMS-${version}.txt`
+}
+
+export function parseAssetDigest(digest) {
+  if (typeof digest !== 'string') return undefined
+  const match = DIGEST_PREFIX.exec(digest.trim())
+  return match ? match[1].toLowerCase() : undefined
+}
+
+function asciiCompare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** Splits flat files in a folder into payload assets and nightly update feeds. */
+export function splitReleaseFiles(fileNames) {
+  const payload = []
+  const feeds = []
+  for (const name of [...fileNames].sort(asciiCompare)) {
+    if (NIGHTLY_FEED.test(name)) feeds.push(name)
+    else payload.push(name)
+  }
+  return { payload, feeds }
+}
+
+/**
+ * Builds the canonical SHA256SUMS text from GitHub release asset metadata (`name`, `state`, `digest`).
+ * Excludes the checksum file itself and assets still uploading. Throws on duplicate names or a missing
+ * sha256 digest so a broken entry is never published silently.
+ */
+export function buildChecksums(assets, sumsName) {
+  const entries = new Map()
+  for (const asset of assets) {
+    if (!asset || asset.state !== 'uploaded' || asset.name === sumsName) continue
+    if (entries.has(asset.name)) throw new Error(`Duplicate uploaded release asset: ${asset.name}`)
+    const hex = parseAssetDigest(asset.digest)
+    if (!hex) throw new Error(`Release asset ${asset.name} has no sha256 digest (got ${String(asset.digest)})`)
+    entries.set(asset.name, hex)
+  }
+  if (entries.size === 0) throw new Error('No uploaded release assets found to checksum')
+  return [...entries.entries()]
+    .sort(([a], [b]) => asciiCompare(a, b))
+    .map(([name, hex]) => `${hex}  ${name}\n`)
+    .join('')
+}
+
+/** Returns human-readable problems if any required asset is missing from `assets`. */
+export function missingAssets(assets, requiredNames) {
+  const uploaded = new Set(assets.filter((asset) => asset?.state === 'uploaded').map((asset) => asset.name))
+  return requiredNames.filter((name) => !uploaded.has(name))
+}
+
+/** Checks that every expected asset is present in `assets` with the exact local SHA-256 hex. */
+export function findChecksumProblems(assets, expectedHashes) {
+  const byName = new Map(assets.filter((asset) => asset?.state === 'uploaded').map((asset) => [asset.name, asset]))
+  const problems = []
+  for (const [name, expected] of Object.entries(expectedHashes)) {
+    const asset = byName.get(name)
+    if (!asset) {
+      problems.push(`missing uploaded asset ${name}`)
+      continue
+    }
+    const remote = parseAssetDigest(asset.digest)
+    if (remote !== expected.toLowerCase()) {
+      problems.push(`digest mismatch for ${name}: expected ${expected.slice(0, 12)}, got ${String(asset.digest)}`)
+    }
+  }
+  return problems
+}
+
+/** Parses a SHA256SUMS file and reports duplicate lines or malformed entries. */
+export function parseChecksums(text) {
+  const entries = new Map()
+  const duplicates = []
+  const malformed = []
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\r$/, '')
+    if (!line) continue
+    const match = SUM_LINE.exec(line)
+    if (!match) {
+      malformed.push(line)
+      continue
+    }
+    const [, hex, name] = match
+    if (entries.has(name)) duplicates.push(name)
+    entries.set(name, hex.toLowerCase())
+  }
+  return { entries, duplicates, malformed }
+}
+
+/**
+ * Keeps SHA256SUMS-<version>.txt converged with the live release asset list even when several
+ * phase-2 jobs finish together: uploads only when changed, pauses briefly, and re-checks the live
+ * release and checksum file to heal any concurrent clobber.
+ */
+export async function reconcileChecksums({
+  sumsName,
+  expectedHashes = {},
+  listAssets,
+  readRemoteSums,
+  uploadSums,
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  maxAttempts = 6,
+  jitterMs = () => randomInt(1500, 3001)
+}) {
+  let lastError
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const assets = await listAssets()
+    const problems = findChecksumProblems(assets, expectedHashes)
+    if (problems.length > 0) {
+      lastError = new Error(problems.join('; '))
+      if (attempt < maxAttempts) await wait(jitterMs())
+      continue
+    }
+    const desired = buildChecksums(assets, sumsName)
+    const current = await readRemoteSums()
+    if (current !== desired) {
+      await uploadSums(desired)
+      await wait(jitterMs())
+    }
+    const verifiedAssets = await listAssets()
+    const verifiedDesired = buildChecksums(verifiedAssets, sumsName)
+    const verifiedSums = await readRemoteSums()
+    if (verifiedSums === verifiedDesired) return { attempts: attempt, updated: current !== desired, text: verifiedDesired }
+    lastError = new Error(`${sumsName} changed during verification; retrying`)
+  }
+  throw lastError ?? new Error(`Failed to reconcile ${sumsName}`)
+}
+
+/**
+ * Uploads payload files, reconciles their checksums, then uploads any update feeds and reconciles
+ * checksums again so the feeds themselves appear in SHA256SUMS-<version>.txt.
+ */
+export async function uploadWithFeedOrdering({
+  fileNames,
+  requireAssets = [],
+  hashFile,
+  listAssets,
+  uploadFiles,
+  reconcile
+}) {
+  if (requireAssets.length > 0) {
+    const assets = await listAssets()
+    const missing = missingAssets(assets, requireAssets)
+    if (missing.length > 0) throw new Error(`Required release assets are not uploaded yet: ${missing.join(', ')}`)
+  }
+  const { payload, feeds } = splitReleaseFiles(fileNames)
+  if (payload.length > 0) {
+    const payloadHashes = {}
+    for (const name of payload) payloadHashes[name] = await hashFile(name)
+    await uploadFiles(payload)
+    await reconcile(payloadHashes)
+  }
+  if (feeds.length > 0) {
+    const feedHashes = {}
+    for (const name of feeds) feedHashes[name] = await hashFile(name)
+    await uploadFiles(feeds)
+    await reconcile(feedHashes)
+  }
+  return { payload, feeds }
+}
+
+function sha256File(filePath) {
+  const hex = createHash('sha256').update(readFileSync(filePath)).digest('hex')
+  if (!SHA256_HEX.test(hex)) throw new Error(`Invalid sha256 computed for ${filePath}`)
+  return hex
+}
+
+function runGh(args, options = {}) {
+  return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options })
+}
+
+async function retryGh(label, fn, attempts = 3) {
+  let lastError
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return fn()
+    } catch (error) {
+      lastError = error
+      if (attempt === attempts) break
+      const delayMs = attempt * 2000
+      console.error(`[nightly-release-assets] ${label} failed (attempt ${attempt}/${attempts}); retrying in ${delayMs}ms`)
+      await new Promise((resolve) => setTimeout(resolve, delayMs))
+    }
+  }
+  throw lastError
+}
+
+function parseArgs(argv) {
+  const [command, ...rest] = argv
+  const flags = {}
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (!arg.startsWith('--')) throw new Error(`Unexpected argument: ${arg}`)
+    const value = rest[++i]
+    if (value === undefined) throw new Error(`Missing value for ${arg}`)
+    flags[arg.slice(2)] = value
+  }
+  return { command, flags }
+}
+
+function makeGitHubOps(tag, sumsName, dir) {
+  const tempDir = mkdtempSync(join(tmpdir(), 'mousse-sums-'))
+  const cleanup = () => rmSync(tempDir, { recursive: true, force: true })
+  const listAssets = async () =>
+    retryGh('list release assets', () => JSON.parse(runGh(['release', 'view', tag, '--json', 'assets'])).assets ?? [])
+  const readRemoteSums = async () => {
+    const target = join(tempDir, sumsName)
+    rmSync(target, { force: true })
+    try {
+      runGh(['release', 'download', tag, '--pattern', sumsName, '--dir', tempDir, '--clobber'])
+      return readFileSync(target, 'utf8')
+    } catch {
+      return null
+    }
+  }
+  const uploadFiles = async (names) => {
+    const paths = names.map((name) => join(dir, name))
+    await retryGh(`upload ${names.join(', ')}`, () => runGh(['release', 'upload', tag, '--clobber', ...paths]))
+  }
+  const uploadSums = async (content) => {
+    const target = join(tempDir, sumsName)
+    writeFileSync(target, content, 'utf8')
+    await retryGh(`upload ${sumsName}`, () => runGh(['release', 'upload', tag, '--clobber', target]))
+  }
+  return { listAssets, readRemoteSums, uploadFiles, uploadSums, cleanup }
+}
+
+async function main(argv) {
+  const { command, flags } = parseArgs(argv)
+  const tag = flags.tag
+  const version = flags.version
+  if (!tag || !version) throw new Error('Both --tag and --version are required')
+  const sumsName = checksumsFileName(version)
+
+  if (command === 'sync-checksums') {
+    const ops = makeGitHubOps(tag, sumsName, process.cwd())
+    try {
+      const result = await reconcileChecksums({
+        sumsName,
+        listAssets: ops.listAssets,
+        readRemoteSums: ops.readRemoteSums,
+        uploadSums: ops.uploadSums
+      })
+      console.log(`[nightly-release-assets] ${sumsName} synced (updated=${result.updated}, attempts=${result.attempts})`)
+      process.stdout.write(result.text)
+    } finally {
+      ops.cleanup()
+    }
+    return
+  }
+
+  if (command === 'upload') {
+    const dir = flags.dir
+    if (!dir || !existsSync(dir)) throw new Error('--dir must point to an existing folder')
+    const fileNames = readdirSync(dir)
+      .filter((name) => statSync(join(dir, name)).isFile())
+      .map((name) => basename(name))
+    if (fileNames.length === 0) throw new Error(`No files found in ${dir}`)
+    const requireAssets = flags['require-assets']
+      ? flags['require-assets'].split(',').map((item) => item.trim()).filter(Boolean)
+      : []
+    const ops = makeGitHubOps(tag, sumsName, dir)
+    try {
+      const uploaded = await uploadWithFeedOrdering({
+        fileNames,
+        requireAssets,
+        hashFile: (name) => sha256File(join(dir, name)),
+        listAssets: ops.listAssets,
+        uploadFiles: ops.uploadFiles,
+        reconcile: (expectedHashes) =>
+          reconcileChecksums({
+            sumsName,
+            expectedHashes,
+            listAssets: ops.listAssets,
+            readRemoteSums: ops.readRemoteSums,
+            uploadSums: ops.uploadSums
+          })
+      })
+      console.log(
+        `[nightly-release-assets] uploaded payload=[${uploaded.payload.join(', ')}] feeds=[${uploaded.feeds.join(', ')}]`
+      )
+    } finally {
+      ops.cleanup()
+    }
+    return
+  }
+
+  throw new Error('Usage: nightly-release-assets.mjs upload|sync-checksums --tag <tag> --version <version> [--dir <dir>] [--require-assets a,b]')
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    await main(process.argv.slice(2))
+  } catch (error) {
+    console.error(`[nightly-release-assets] ${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = 1
+  }
+}
