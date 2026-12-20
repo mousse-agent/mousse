@@ -99,7 +99,7 @@ describe('messages sent one after another', () => {
     const taken = prepared.steer!.take()!
     // The owner's own words, in one block that asks for an answer, then what to do with them.
     expect(taken.text.startsWith('<mousse_message from="owner" reply="required">\nmousse\n</mousse_message>\n\n')).toBe(true)
-    expect(taken.text).toContain("Your reply so far went to them as it stands: don't repeat it.")
+    expect(taken.text).toContain("What you wrote since your last tool call reaches them as it stands: don't repeat it.")
     prepared.steer!.accepted(taken.token)
     await finish(f, payload, 'completed', { text: 'You were right: I told the acrylic thread in mousse to retake the screenshots.' })
     expect(f.store.activation(turn!.id)).toMatchObject({ status: 'done' })

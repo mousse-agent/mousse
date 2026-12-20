@@ -97,6 +97,7 @@ describe('bots.chat.send', () => {
   it.each([
     ['an answer after it', { text: 'Then leave Hetzner out.', messageId: 't-answer' }, ['Hourly VPS table', 'Then leave Hetzner out.']],
     ['nothing after it', { text: 'Hourly VPS table', messageId: 't-table' }, ['Hourly VPS table']],
+    ['only an applet added to its row', { text: 'Hourly VPS table\n\n[Prices applet]', messageId: 't-table' }, ['Hourly VPS table', '[Prices applet]']],
     ['nothing after it, and the runtime says the read cut it', { text: 'Hourly VPS table', messageId: 't-table', unanswered: true }, ['Hourly VPS table']]
   ] as const)('a reply written before the owner\'s next message reaches them as it stands, once (%s)', async (_label, end, replies) => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: `vps-${_label}` })

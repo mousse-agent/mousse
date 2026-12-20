@@ -162,6 +162,7 @@ import { isProviderTurnCap, type Enforceability, type HarnessError, type Provide
 import type { NeutralTool } from '../../../shared/harness/tools'
 import type { RunEngine } from '../../run/RunEngine'
 import { SPOKEN_REPLY_PREAMBLE } from '../../run/spokenReply'
+import { unshownReplyText } from '../../run/transcript/TranscriptAssembler'
 import { TERMINAL_RUN_STATUSES, type BotDelegation, type BotTurnPayload, type DelegationRecord, type RunRecord } from '../../run/types'
 import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
@@ -10044,9 +10045,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A failed turn's final message is the provider's error, never the bot's words: it is not a reply. The exception is a
     // turn that reached its runtime's turn cap: its work goes on, and what it said last is kept (`continueAfterTurnCap`).
     const capped = run.status === 'failed' && isProviderTurnCap(run.outcome?.error)
-    // Words the owner already has (`postReplyBeforeSteer`): the turn wrote nothing after their message.
-    const posted = outcome.messageId !== undefined && this.store.message(replyBeforeSteerId(row.id, dispatch.n, outcome.messageId)) !== undefined
-    const text = run.status === 'failed' && !capped ? undefined : posted ? '' : outcome.text
+    // The turn's last row already went out when the owner's message reached it (`postReplyBeforeSteer`): only what the
+    // turn added to that row since (an applet it published) is left to post.
+    const posted = outcome.messageId !== undefined ? this.store.message(replyBeforeSteerId(row.id, dispatch.n, outcome.messageId)) : undefined
+    const text = run.status === 'failed' && !capped ? undefined : posted ? unshownReplyText(outcome.text ?? '', [posted.text]) : outcome.text
     if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text })
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or
@@ -17464,7 +17466,7 @@ function managedWorkFinding(text?: string | null): string | undefined {
  * conversation, answered in the one reply the turn is writing, never as a separate request.
  */
 export function chatSteerText(messages: readonly string[]): string {
-  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. Your reply so far went to them as it stands: don't repeat it. Go on from there and answer this too.`
+  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. What you wrote since your last tool call reaches them as it stands: don't repeat it. Go on from there and answer this too.`
 }
 
 /** The chat row of the reply a turn had written when the owner's message reached it: one per thread row it holds. */
