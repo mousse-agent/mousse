@@ -67,11 +67,11 @@ import { isCardRunning } from "./tools/subagent-card-logic";
 import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from "../../../components/secrets/secretRequestPart";
 import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
-import { BackgroundNotice, NoteNoticeGroup, SettleNotice, SubagentNotice, WakeNoticeGroup } from "./tools/SubagentNotice";
+import { BackgroundNotice, NoticeGroup, SettleNotice, SubagentNotice, type NoticeGroupKind } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useForkedReviews, useSubagentCards } from "./tools/subagent-cards-context";
-import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, isNoteOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice } from "../../adapters/subagentNotice";
+import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, isNoteOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice, type ShownNoticeItem } from "../../adapters/subagentNotice";
 import { readSettleNoticeMeta, settleNoticeOutcome, type ShownSettleItem } from "../../adapters/settleNotice";
 import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
 import { openThread } from "../../../lib/openThread";
@@ -98,12 +98,13 @@ import {
   turnAnswer,
   type AssistantToolItem,
   turnFoldParts,
-  wakeNoticeRuns,
+  noticeRuns,
   partWorkTimes,
   turnWaitSpans,
   activeMs,
   type WaitSpan,
   type ToolPartBase,
+  type TurnSegment,
 } from "./utils/assistant-blocks";
 import { PromptEditButton, PromptUndoButton, PromptVersionSwitcher } from "../../../components/PromptUndoControls";
 import { RepeatThisMenu } from "../../../components/automations/RepeatThis";
@@ -1036,6 +1037,17 @@ function isSteeredMessage(message: UIMessage): boolean {
 export function readSteerGroup(message: UIMessage): UIMessage[] | undefined {
   const group = (message.metadata as { steerGroup?: unknown } | undefined)?.steerGroup;
   return Array.isArray(group) ? (group as UIMessage[]) : undefined;
+}
+
+/** True when a turn segment is a steer group whose messages are all still unread (`waiting` or `uncertain`). */
+function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[]): boolean {
+  if (segment.kind !== "message") return false;
+  const group = readSteerGroup(answerMsgs[segment.msgIndex]!);
+  if (!group || group.length === 0) return false;
+  return group.every((message) => {
+    const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
+    return state === "waiting" || state === "uncertain";
+  });
 }
 
 /** True when `key` is the copy key (`user-<id>`) of a message steered into this turn's reply. */
@@ -3473,16 +3485,21 @@ const TurnRow = memo(function TurnRow({
           // has followed yet counts too, as it will if the turn ends there.
           const failedNow = (item: AssistantToolItem) =>
             isUnrecoveredFailure(item.part) || (isTurnStreaming && Boolean(item.part.toolCallId && turnFailures.has(item.part.toolCallId)));
-          // The turn's current run of work: its last segment while it streams, when that is calls and thoughts (a
-          // run of calls, or thoughts alone). The live row is that run: it has no group line while it runs, and takes
-          // one, titled once, when text starts or the turn ends.
+          // The turn's current run of work: its last segment while it streams, looking past any trailing unread pending
+          // steers so sending a steer never collapses the active thought/tool run or drops a duplicate row below it.
           const liveTurn = isLastTurn && isStreaming;
-          const lastSegment = segments[segments.length - 1];
+          let liveTailEnd = segments.length;
+          if (isTurnStreaming || liveBeforeOutput) {
+            while (liveTailEnd > 0 && isPendingSteerSegment(segments[liveTailEnd - 1]!, answerMsgs)) {
+              liveTailEnd -= 1;
+            }
+          }
+          const lastSegment = liveTailEnd > 0 ? segments[liveTailEnd - 1] : undefined;
           const liveRunMsgs = !liveTurn || !lastSegment || lastSegment.kind === "cards"
             ? []
             : lastSegment.kind === "tools" ? lastSegment.msgIndices : [lastSegment.msgIndex];
           const liveRunItems = liveRunMsgs.flatMap((msgIndex) => analyses[msgIndex]!.toolItems);
-          const liveRunIndex = liveRunItems.length > 0 ? segments.length - 1 : -1;
+          const liveRunIndex = liveRunItems.length > 0 ? liveTailEnd - 1 : -1;
           // The latest thought of the current run, for the live row's first line.
           const runThought = liveRunItems.filter((item) => item.part.type === "tool-Thinking").at(-1)?.part;
           const runKeyOf = (firstId: string) => (item: AssistantToolItem, k: number) => item.part.toolCallId ?? `${firstId}-tool-${k}`;
@@ -3497,17 +3514,15 @@ const TurnRow = memo(function TurnRow({
               rows: liveRunItems.map((item, k) => renderTool(item.part, item.nestedTools, keyOf(item, k))),
             };
           })();
-          const wakeNotices = segments.map((segment) => {
+          const groupableNotices = segments.map((segment): { kind: NoticeGroupKind; id: string; items: ShownNoticeItem[] } | null => {
             if (segment.kind !== "message") return null;
             const message = answerMsgs[segment.msgIndex]!;
-            const items = readSubagentNotice(message);
-            return items?.every((item) => item.event === "wake") ? { id: message.id, items } : null;
-          });
-          const noteNotices = segments.map((segment) => {
-            if (segment.kind !== "message") return null;
-            const message = answerMsgs[segment.msgIndex]!;
-            const items = readSubagentNotice(message);
-            return items && isNoteOnlyNotice(items) ? { id: message.id, items } : null;
+            const items = readSubagentNotice(message) as ShownNoticeItem[] | null;
+            if (!items) return null;
+            if (items.every((item) => item.event === "wake")) return { kind: "wake", id: message.id, items };
+            if (isNoteOnlyNotice(items)) return { kind: "note", id: message.id, items };
+            if (isMonitorOnlyNotice(items)) return { kind: "monitor", id: message.id, items };
+            return null;
           });
           const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow; subagentIds?: string[] } => {
             if (segment.kind === "cards") {
@@ -3663,26 +3678,22 @@ const TurnRow = memo(function TurnRow({
           // one started folds away, so they stay one row until that fold is opened.
           const shownOpen = parts.flatMap(({ from, to }, k) => Array.from({ length: to - from }, () => open.has(k) || foldingIn));
           const hiddenRows = rows.map((row, index) => row.node == null || (folded[index]! && !shownOpen[index]));
-          for (const run of wakeNoticeRuns(wakeNotices.map(Boolean), hiddenRows)) {
-            const group = run.map((index) => wakeNotices[index]!);
-            if (group.length === 1 && group[0]!.items.length === 1) continue;
-            rows[run[0]!]!.node = <WakeNoticeGroup key={group[0]!.id} notices={group} />;
-            for (const index of run.slice(1)) rows[index]!.node = null;
-          }
-          for (const run of wakeNoticeRuns(noteNotices.map(Boolean), hiddenRows)) {
-            const group = run.map((index) => noteNotices[index]!);
-            if (group.length === 1 && group[0]!.items.length === 1) continue;
-            rows[run[0]!]!.node = <NoteNoticeGroup key={`notes-${group[0]!.id}`} notices={group} />;
-            for (const index of run.slice(1)) rows[index]!.node = null;
+          for (const kind of ["wake", "note", "monitor"] as const) {
+            for (const run of noticeRuns(groupableNotices.map((entry) => entry?.kind === kind), hiddenRows)) {
+              const group = run.map((index) => groupableNotices[index]!);
+              if (group.length === 1 && group[0]!.items.length === 1) continue;
+              rows[run[0]!]!.node = <NoticeGroup key={`${kind}-${group[0]!.id}`} kind={kind} notices={group} />;
+              for (const index of run.slice(1)) rows[index]!.node = null;
+            }
           }
           // Notices with nothing in view between them draw as one block, so their rows keep the notice's own tight
           // spacing instead of the gap between turn rows. A part's start and a change of fold end the block.
           const partStarts = new Set(parts.map(({ from }) => from));
-          // Rows a wake-up group took in draw nothing now, so they part no blocks.
+          // Rows a notice group took in draw nothing now, so they part no blocks.
           const unseenRows = rows.map((row, index) => hiddenRows[index]! || row.node == null);
           const noticeRows = segments.map((segment, index) => segment.kind === "message" && rows[index]!.node != null && isResultNotice(answerMsgs[segment.msgIndex]!));
           const rowMsgId = (index: number) => { const segment = segments[index]!; return segment.kind === "message" ? answerMsgs[segment.msgIndex]!.id : ""; };
-          for (const run of wakeNoticeRuns(noticeRows, unseenRows)) {
+          for (const run of noticeRuns(noticeRows, unseenRows)) {
             let block: number[] = [];
             const close = () => {
               // A single notice is wrapped too, so the block keeps its first row's element as more notices join it.
@@ -3772,6 +3783,7 @@ const TurnRow = memo(function TurnRow({
             return segment.kind === "message" ? answerMsgs[segment.msgIndex]!.id : `${answerMsgs[segment.msgIndices[0]!]!.id}-${segment.kind}`;
           };
           const drawn: React.ReactNode[] = [];
+          const trailingSteers: React.ReactNode[] = [];
           parts.forEach(({ from, to }, k) => {
             let run: React.ReactNode[] = [];
             let runKey = "";
@@ -3786,6 +3798,11 @@ const TurnRow = memo(function TurnRow({
             };
             for (let index = from; index < to; index += 1) {
               const node = rows[index]!.node;
+              if (index >= liveTailEnd) {
+                flush();
+                if (node != null) trailingSteers.push(node);
+                continue;
+              }
               if (node != null && folded[index]) {
                 if (run.length === 0) runKey = segmentKey(index);
                 run.push(node);
@@ -3848,6 +3865,7 @@ const TurnRow = memo(function TurnRow({
                     run={isTurnStreaming || liveBeforeOutput ? liveRun : undefined}
                   />
                 )}
+                {trailingSteers}
               </div>
               {!isTurnStreaming && (
                 <TurnEditSummary threadId={threadId} messages={turn.assistantMsgs} turnId={(turn.userMsg as { turnId?: string } | undefined)?.turnId} />

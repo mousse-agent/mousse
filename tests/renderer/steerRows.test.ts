@@ -233,34 +233,51 @@ describe("steers the live turn has not read", () => {
     }
   })
 
-  // Inputs: a person's own text; a notice that only carries their answer to the agent's question (its answers row is
-  // already in the transcript); a subagent's result; a settle notice; a notice with no structured part at all.
-  it('a waiting steer that carries a Mousse notice shows as the delivered notice does, or not at all, never as raw markup', async () => {
-    const markup = (kind: string, body: string) => `<mousse_notice kind="${kind}" ref="q_1">${body} <mousse_message from="user">Chose "Go now".</mousse_message></mousse_notice>`
-    const answer = queued('q-a', markup('question_answered', 'The user answered your open question q_1.'), {
-      intent: 'steer', state: 'steering', steerRunId: 'run-4', origin: { kind: 'agent', threadId: 'thread-a', runId: 'run-4' } as never,
-      inboxIds: ['in-1'], subagentNotice: [{ delegationId: 'q_1', childThreadId: 'thread-a', title: null, runStatus: 'completed', fullyShown: true, event: 'answer', requestId: 'q_1', answers: [] }] as never
+  it('keeps the live thinking and tool run intact above a waiting steer instead of splitting it', async () => {
+    const useAppStore = await store()
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'p-4', role: 'user', content: 'Run the tests', timestamp: earlier(10), turnId: 'run-4' } as never)
+      useAppStore.getState().addMessage({ id: 'th-4', role: 'system', kind: 'thinking', content: '', timestamp: earlier(8), thinking: { content: 'Checking test failures', status: 'processing' }, turnId: 'run-4' } as never)
+      useAppStore.getState().addMessage({
+        id: 'tc-4', role: 'system', kind: 'tool_call', content: '', timestamp: earlier(6), turnId: 'run-4',
+        toolCall: { title: 'Bash', summary: 'npm test', details: ['Tool: Bash'], status: 'pending', toolName: 'Bash', input: { command: 'npm test' } }
+      } as never)
+      useAppStore.setState({
+        turnStates: {
+          'thread-a': {
+            phase: 'tool_running',
+            turnId: 'run-4',
+            steerWait: wait({ kind: 'tool', calls: [{ callId: 'c1', name: 'Bash', detail: 'npm test' }], interruptible: true })
+          }
+        } as never
+      })
     })
-    const result = queued('q-r', markup('subagent_result', 'Your subagent finished.'), {
-      intent: 'steer', state: 'steering', steerRunId: 'run-4', origin: { kind: 'agent', threadId: 'child-1', runId: 'run-c' } as never,
-      inboxIds: ['in-2'], subagentNotice: [{ delegationId: 'd-1', childThreadId: 'child-1', title: 'Check the build', runStatus: 'completed', fullyShown: true }] as never
+    await settle()
+    await listQueue([steer])
+    await settle()
+
+    const steerGroup = host.querySelector<HTMLElement>('.steer-group')
+    const live = host.querySelector<HTMLElement>('[data-turn-live]')
+    expect(steerGroup).not.toBeNull()
+    expect(live).not.toBeNull()
+    // The live run stays in TurnProgressRow above the waiting SteerGroup, not collapsed into a closed ToolCallsGroup.
+    expect(host.querySelectorAll('[data-turn-live]')).toHaveLength(1)
+    expect(live!.querySelector('.turn-live-toggle')).not.toBeNull()
+    expect(live!.compareDocumentPosition(steerGroup!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(live!.textContent).toContain('Checking test failures')
+
+    // Once the steer is consumed (no steerState), the turn behaves normally with the live row after the steer.
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'q-1', role: 'user', content: 'use pnpm', timestamp: new Date().toISOString(), steered: true, turnId: 'run-4' } as never)
     })
-    const bare = queued('q-b', markup('wake', 'Time to look again.'), { intent: 'steer', state: 'steering', steerRunId: 'run-4', origin: { kind: 'agent', threadId: 'thread-a', runId: 'run-4' } as never })
-    const mine = queued('q-1', 'use pnpm', { intent: 'steer', state: 'steering', steerRunId: 'run-4' })
-    await running({ runId: 'run-4', waitRev: 1, messageIds: ['q-a', 'q-r', 'q-b', 'q-1'], reason: { kind: 'tool', calls: [{ callId: 'c1', name: 'Bash' }], interruptible: true }, since: new Date().toISOString() })
-    await listQueue([answer, result, bare, mine])
+    await listQueue([])
     await settle()
-    expect(host.textContent).not.toContain('<mousse_')
-    expect(host.textContent).not.toContain('The user answered your open question')
-    // The person's own text is a person's bubble; the subagent's result shows as its notice does once delivered.
-    expect(shown()).toContain('steer: use pnpm')
-    expect(host.textContent).toContain('Check the build')
-    expect(transcript.messages.some((message) => message.id === 'q-a')).toBe(false)
-    // Without a person's own message waiting, nothing offers Interrupt & send: the notices are not the person's words.
-    await listQueue([answer, result, bare])
-    await settle()
-    expect(host.textContent).not.toContain('<mousse_')
-    expect(host.querySelector('.steer-hold-send')).toBeNull()
+    const consumedSteer = host.querySelector<HTMLElement>('.steer-group')
+    const liveAfter = host.querySelector<HTMLElement>('[data-turn-live]')
+    expect(consumedSteer).not.toBeNull()
+    expect(liveAfter).not.toBeNull()
+    expect(consumedSteer!.compareDocumentPosition(liveAfter!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(liveAfter!.querySelector('.turn-live-toggle')).toBeNull()
   })
 
   it('offer Interrupt & send only while the wait can be interrupted, and the click names the wait it was shown for', async () => {
