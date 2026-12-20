@@ -48,10 +48,21 @@ export async function readMountPoints(platform: NodeJS.Platform = process.platfo
 }
 
 /**
- * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a link, or a real folder Git
- * listed whole (`whole`) on the worktree's device with no mount at or below it, with no link between it and the worktree.
+ * Why nothing in the worktree at `root` may be trimmed: on Linux, a mount anywhere inside it (strictly below its real
+ * root), which a bind mount above a folder would otherwise hide from the folder's own checks. Undefined otherwise.
  */
-async function problem(root: string, folder: string, whole: boolean, rootDevice: number, mounts: readonly string[] | undefined): Promise<{ reason: string } | { link: boolean }> {
+async function holdsMount(root: string, mounts: readonly string[] | undefined): Promise<string | undefined> {
+  if (!mounts) return undefined
+  const real = await realpath(root)
+  return mounts.some((mount) => mount.startsWith(real + sep)) ? 'The worktree holds a mount' : undefined
+}
+
+/**
+ * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a link, or a real folder Git
+ * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A build output folder
+ * (`out`, `dist`, `build`, `target`) with a `.git` directly in it is a checkout of its own (a gh-pages worktree, say).
+ */
+async function problem(root: string, folder: string, whole: boolean, rootDevice: number): Promise<{ reason: string } | { link: boolean }> {
   const path = resolve(root, folder)
   try { await assertLifecyclePathAsync(root, dirname(path)) } catch { return { reason: `A folder above ${folder} is a link` } }
   let stat
@@ -60,10 +71,7 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
   // Git lists a folder with a trailing `/` only when it ignores all of it; without one, it saw a link or a file there.
   if (!stat.isDirectory() || !whole) return { reason: `${folder} is not a folder Git ignores whole` }
   if (stat.dev !== rootDevice) return { reason: `${folder} is on another drive or mount` }
-  if (mounts) {
-    const real = await realpath(path)
-    if (mounts.some((mount) => mount === real || mount.startsWith(real + sep))) return { reason: `${folder} is or holds a mount` }
-  }
+  if (BESIDE.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && await lstat(join(path, '.git')).then(() => true, () => false)) return { reason: `${folder} is a Git checkout` }
   return { link: false }
 }
 
@@ -86,12 +94,14 @@ export async function checkTrimFolders(worktree: string, mounts: readonly string
   }
   const result: TrimCheck = { folders: [], skipped: [] }
   if (!candidates.length) return result
+  const mounted = await holdsMount(worktree, mounts)
+  if (mounted) return { folders: [], skipped: candidates.map(({ folder }) => ({ folder, reason: mounted })) }
   // Git lists a folder whole only when nothing in it is tracked; asked again, so a forced add is never trimmed.
   const tracked = (await readOnlyGitAsync(worktree, ['ls-files', '-z', '--', ...candidates.map(({ folder }) => `:(literal)${folder}`)], LISTING_MAX_BUFFER)).split('\0').filter(Boolean)
   const rootDevice = (await lstat(worktree)).dev
   for (const { folder, whole } of candidates) {
     if (tracked.some((path) => path === folder || path.startsWith(`${folder}/`))) { result.skipped.push({ folder, reason: `${folder} has tracked files` }); continue }
-    const found = await problem(worktree, folder, whole, rootDevice, mounts)
+    const found = await problem(worktree, folder, whole, rootDevice)
     if ('reason' in found) result.skipped.push({ folder, reason: found.reason })
     else result.folders.push({ folder, link: found.link })
   }
@@ -149,8 +159,10 @@ export function trimJournalPath(lifecycleRoot: string): string {
 export async function moveTrimFoldersAside(root: string, folders: readonly TrimFolder[], journal: TrimJournal, mounts: readonly string[] | undefined, inUse: () => string | undefined = () => undefined): Promise<{ moved: Array<{ folder: string; aside: string }>; links: string[]; skipped: Array<{ folder: string; reason: string }> }> {
   const result = { moved: [] as Array<{ folder: string; aside: string }>, links: [] as string[], skipped: [] as Array<{ folder: string; reason: string }> }
   const rootDevice = (await lstat(root)).dev
+  const mounted = await holdsMount(root, mounts)
+  if (mounted) return { ...result, skipped: folders.map(({ folder }) => ({ folder, reason: mounted })) }
   for (const { folder, link } of folders) {
-    const found = await problem(root, folder, !link, rootDevice, mounts)
+    const found = await problem(root, folder, !link, rootDevice)
     const busy = inUse()
     if (busy) { result.skipped.push({ folder, reason: busy }); break }
     if ('reason' in found) { result.skipped.push({ folder, reason: found.reason }); continue }

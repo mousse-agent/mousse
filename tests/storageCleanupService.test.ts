@@ -1258,6 +1258,15 @@ describe('trim rule', () => {
     expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'))).toBe(true)
   }, 60_000)
 
+  it('stops before the renames when the rule is turned off during the run', async () => {
+    let f: Fixture | undefined
+    // The thread's idle check under cleanup's own lease is the last step before the renames: the person saves Off then.
+    f = fixture({ idle: () => { if (f && isExecutionLeaseHeld(f.location)) setPolicy(f, trim({ trimDays: null })); return undefined } })
+    setPolicy(f, trim()); dependencies(f.worktree, f.repo)
+    expect(item(await f.service.run('schedule'), 'worktree-trim')).toMatchObject({ outcome: 'kept', reason: 'Settings changed since check' })
+    expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'))).toBe(true)
+  }, 60_000)
+
   it.each([
     ['trims a subagent worktree unused for 2 days under a 1 day rule, not its thread under 3 days', 1, true],
     ['keeps a subagent worktree unused for 2 days under a 3 day rule', 3, false]

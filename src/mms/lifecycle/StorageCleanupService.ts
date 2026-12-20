@@ -748,7 +748,7 @@ export class StorageCleanupService {
     // After the worktree rules, so a worktree they just retired is not trimmed first. Trimming loses nothing a build does
     // not make again, so it is not paused when the clock moved backwards.
     if (snapshot && storagePolicyTrims(snapshot.policy) && !this.stopping) {
-      try { items.push(...await this.trimPhase(snapshot.policy, startedMs, allowed)) }
+      try { items.push(...await this.trimPhase(snapshot, startedMs, allowed)) }
       catch (error) { items.push({ rule: 'worktree-trim', label: 'Dependency folders', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
     if (snapshot && (removes || trigger === 'manual')) {
@@ -1359,17 +1359,17 @@ export class StorageCleanupService {
    * Trims every worktree the trim rules make due: what a stopped run left renamed aside goes first, then each due worktree
    * in turn (`trim`). A confirmed plan (`allowed`) trims only the worktrees it named.
    */
-  private async trimPhase(policy: StoragePolicy, now: number, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
+  private async trimPhase(snapshot: PolicySnapshot, now: number, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
     const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
     await deleteTrimLeftovers(journal)
     const mounts = await readMountPoints()
     const items: StorageCleanupItem[] = []
-    for (const group of await this.trimGroups(policy, allowed)) {
+    for (const group of await this.trimGroups(snapshot.policy, allowed)) {
       if (this.stopping) break
       let verdict: TrimVerdict
       try { verdict = await this.evaluateTrim(group, mounts, now) } catch (error) { verdict = { keep: (error as Error).message } }
       if ('keep' in verdict) items.push({ ...this.trimBase(group), bytes: 0, outcome: 'kept', reason: verdict.keep })
-      else if ('trim' in verdict) items.push(await this.trim(group, verdict, mounts, journal))
+      else if ('trim' in verdict) items.push(await this.trim(group, verdict, mounts, journal, snapshot.digest))
       await yieldToLoop()
     }
     return items
@@ -1380,7 +1380,7 @@ export class StorageCleanupService {
    * aside and lets the leases go: a turn waits only for the renames. The folders are then measured and deleted, and the
    * next turn in the worktree is told which went (`takeTrimNote`). A folder whose rename fails stays for the next run.
    */
-  private async trim(group: TrimGroup, verdict: Extract<TrimVerdict, { trim: unknown }>, mounts: readonly string[] | undefined, journal: TrimJournal): Promise<StorageCleanupItem> {
+  private async trim(group: TrimGroup, verdict: Extract<TrimVerdict, { trim: unknown }>, mounts: readonly string[] | undefined, journal: TrimJournal, policyDigest: string): Promise<StorageCleanupItem> {
     const base = this.trimBase(group)
     const kept = (reason: string): StorageCleanupItem => ({ ...base, bytes: 0, outcome: 'kept', reason })
     const leases: ThreadLeaseHandle[] = []
@@ -1400,7 +1400,9 @@ export class StorageCleanupService {
       }
       const busy = this.trimBusy(group)
       if (busy) return kept(busy)
-      moved = await moveTrimFoldersAside(group.path, verdict.trim, journal, mounts, () => this.trimBusy(group))
+      // Right before each rename: a policy saved during the run (the rule turned off, say) stops the renames still to come.
+      const stillDue = (): string | undefined => this.deps.policy.digest() !== policyDigest ? 'Settings changed since check' : this.trimBusy(group)
+      moved = await moveTrimFoldersAside(group.path, verdict.trim, journal, mounts, stillDue)
     } catch (error) {
       return kept((error as Error).message)
     } finally {

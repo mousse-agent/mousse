@@ -41,9 +41,9 @@ function repository(): { root: string; repo: string; outside: string } {
 
 describe('which folders a trim deletes', () => {
   // The inputs, one folder each: a wholly ignored node_modules at the top and deep down; one with a tracked file; dist
-  // with and without a package.json beside it; build without one; target with a Cargo.toml; a node_modules that is a
-  // link; one on another drive; one holding a mount (from the mount table); ignored things off the drop list (.env, cache/).
-  it('takes only drop-list folders Git ignores whole, a link as a link, and nothing on another drive or mount', async () => {
+  // with and without a package.json beside it; build without one; target with a Cargo.toml; a dist that is a Git checkout
+  // of its own; a node_modules that is a link; one on another drive; ignored things off the drop list (.env, cache/).
+  it('takes only drop-list folders Git ignores whole, a link as a link, and nothing on another drive or in its own checkout', async () => {
     const { repo, outside } = repository()
     write(join(repo, 'node_modules', 'pkg', 'index.js'))
     write(join(repo, 'packages', 'a', 'package.json'), '{}'); write(join(repo, 'packages', 'a', 'node_modules', 'dep', 'index.js'))
@@ -55,10 +55,11 @@ describe('which folders a trim deletes', () => {
     write(join(repo, 'crate', 'Cargo.toml'), '[package]'); write(join(repo, 'crate', 'target', 'debug', 'app'))
     mkdirSync(join(repo, 'linked')); symlinkSync(outside, join(repo, 'linked', 'node_modules'), 'dir')
     write(join(repo, 'device', 'node_modules', 'pkg', 'index.js')); otherDevice.add(join(repo, 'device', 'node_modules'))
-    write(join(repo, 'mounted', 'node_modules', 'inner', 'index.js'))
+    write(join(repo, 'site', 'package.json'), '{}'); write(join(repo, 'site', 'dist', '.git', 'HEAD'), 'ref: refs/heads/gh-pages'); write(join(repo, 'site', 'dist', 'index.html'))
     write(join(repo, '.env'), 'SECRET=1'); write(join(repo, 'cache', 'blob'))
 
-    const check = await checkTrimFolders(repo, ['/', join(repo, 'mounted', 'node_modules', 'inner')])
+    // The root mount is above the worktree and holds it, as on any machine; it never stops a trim.
+    const check = await checkTrimFolders(repo, ['/'])
     expect(check.folders.sort((a, b) => a.folder.localeCompare(b.folder))).toEqual([
       { folder: 'crate/target', link: false },
       { folder: 'linked/node_modules', link: true },
@@ -68,8 +69,16 @@ describe('which folders a trim deletes', () => {
     ])
     expect(check.skipped.sort((a, b) => a.folder.localeCompare(b.folder))).toEqual([
       { folder: 'device/node_modules', reason: 'device/node_modules is on another drive or mount' },
-      { folder: 'mounted/node_modules', reason: 'mounted/node_modules is or holds a mount' }
+      { folder: 'site/dist', reason: 'site/dist is a Git checkout' }
     ])
+  })
+
+  it('trims nothing in a worktree with a mount inside it, even one above the folder', async () => {
+    const { repo } = repository()
+    write(join(repo, 'packages', 'pkg', 'package.json'), '{}'); write(join(repo, 'packages', 'pkg', 'node_modules', 'dep', 'index.js'))
+    expect((await checkTrimFolders(repo, ['/'])).folders).toEqual([{ folder: 'packages/pkg/node_modules', link: false }])
+    // A bind mount at packages/pkg: the folder below it looks like any other to lstat.
+    expect(await checkTrimFolders(repo, ['/', join(repo, 'packages', 'pkg')])).toEqual({ folders: [], skipped: [{ folder: 'packages/pkg/node_modules', reason: 'The worktree holds a mount' }] })
   })
 })
 
