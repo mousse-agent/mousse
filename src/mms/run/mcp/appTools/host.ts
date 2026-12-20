@@ -242,7 +242,7 @@ export interface RemoteThreadsHost {
    * records the fork as a thread the caller launched there. A refusal is thrown with its code (`RemoteThreadRefusal`);
    * an answer the link lost is `uncertain`, and the same `clientRequestId` learns what became of it.
    */
-  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head' }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
+  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */

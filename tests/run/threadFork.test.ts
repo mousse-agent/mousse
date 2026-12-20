@@ -10,9 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { CommandRejection } from '../../src/mms/run/db/RunStoreError'
-import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
-import { RunEngine, type ForkAccepted, type ForkPointSeed, type RunTerminalStatus } from '../../src/mms/run/RunEngine'
-import { RunStore } from '../../src/mms/run/RunStore'
+import { type ForkAccepted, type RunTerminalStatus } from '../../src/mms/run/RunEngine'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import { closeSharedThreadDbClient } from '../../src/mms/data/threadDb/threadDbClient'
 import { testHarness } from '../../src/mms/run/testkit/harness'
@@ -419,47 +417,265 @@ describe('thread fork (SPEC §16.2)', () => {
 })
 
 describe('fork point seeding (M5)', () => {
-  let profileHome: string | undefined
+  let foundation: ReturnType<typeof gitFoundationFixture> | undefined
   afterEach(() => {
-    if (profileHome) rmSync(profileHome, { recursive: true, force: true })
-    profileHome = undefined
+    foundation?.dispose()
+    foundation = undefined
   })
 
-  const engineWith = (seed: ForkPointSeed) => {
-    profileHome = mkdtempSync(join(tmpdir(), 'mousse-fork-seed-'))
-    const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome })) })
-    let forks = 0
-    const created: string[] = []
-    engine.setDelegationHost({
-      createThread: () => {
-        forks += 1
-        created.push(`fork-${forks}`)
-        return { threadId: `fork-${forks}` }
-      },
-      deleteThread: () => undefined,
-      buildChildTurnPayload: () => null,
-      forkPointSeed: () => seed
-    })
-    return { engine, created }
+  const bootWithRepo = async (onTurn: (input: TurnInput) => string) => {
+    foundation = gitFoundationFixture()
+    const f = foundation
+    const pi = piAdapter(onTurn)
+    const service = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'daemon', requireOwnership: false })
+    service.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: service.threads.lifecycleStore.profileHome }))
+    await service.start()
+    service.afterReady()
+    await service.untilStartupLifecycleDone()
+    const stop = async () => {
+      try {
+        await service.stop()
+        await service.threads.flushSearchIndex()
+      } finally {
+        await closeSharedThreadDbClient()
+      }
+    }
+    return { f, service, stop }
   }
 
-  const completedRun = async (engine: RunEngine) => {
-    const sent = await engine.dispatch({ kind: 'send', threadId: 'source', clientRequestId: 'source-1', source: 'gui' })
+  const completedRun = async (service: MousseMainService, threadId: string, clientRequestId: string) => {
+    const sent = await service.runEngine.dispatch({ kind: 'send', threadId, clientRequestId, source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
-    engine.markStarting(sent.runId)
-    engine.markRunning(sent.runId)
-    engine.markTerminal(sent.runId, 'completed')
+    service.runEngine.markStarting(sent.runId)
+    service.runEngine.markRunning(sent.runId)
+    service.runEngine.markTerminal(sent.runId, 'completed')
+    return sent
   }
 
-  it('refuses fork_point_unavailable without a checkpoint; seedFrom current_head forks and records it', async () => {
-    const { engine, created } = engineWith('missing')
-    await completedRun(engine)
-    const refused = await engine.forkThread({ sourceThreadId: 'source', clientRequestId: 'fork-a' }).catch((error: unknown) => error)
-    expect(refused).toBeInstanceOf(CommandRejection)
-    expect((refused as CommandRejection).reason).toBe('fork_point_unavailable')
-    expect(created).toEqual([])
-    const forked = await engine.forkThread({ sourceThreadId: 'source', clientRequestId: 'fork-b', seedFrom: 'current_head' })
-    expect(engine.transfers.get(forked.transferId)!.payload).toMatchObject({ seedFrom: 'current_head' })
-    engine.store.db.close()
-  })
+  it('carries forward and pins the preceding code checkpoint when forking at a conversation-only turn', async () => {
+    const { f, service, stop } = await bootWithRepo((input) => {
+      if (input.prompt.includes('Write v1')) writeFileSync(join(input.cwd!, 'value.txt'), 'v1\n')
+      return 'done'
+    })
+    try {
+      const project = service.projects.openProject(f.repo)
+      const source = service.threads.createThread('Source', project.id)
+      service.orchestrator.setThreadModelOverride(source.id, PI)
+      await service.orchestrator.send({ content: 'Write v1', mode: 'agent' }, false, { threadId: source.id, clientRequestId: 'carry-src-1' })
+
+      const sourceDir = service.threads.getThreadDir(source.id)
+      const sourceWorkspace = new ThreadWorkspaceManager(sourceDir).load()!
+      const actions = new ThreadActionService(sourceDir)
+      const codeAction = actions.list().find((action) => action.scope !== 'conversation' && action.endSha)!
+      expect(codeAction).toBeDefined()
+
+      // A pure conversation turn after the code checkpoint (no externalEffects).
+      const convRun = await completedRun(service, source.id, 'carry-src-2')
+      actions.replace([
+        ...actions.view(),
+        {
+          id: 'conv-only-action',
+          scope: 'conversation',
+          turnId: convRun.runId,
+          conversationBranchId: 'main',
+          presentationMessageStart: 2,
+          presentationMessageEnd: 3,
+          startSha: '',
+          endSha: '',
+          commits: [],
+          changedPaths: [],
+          childIntegrations: [],
+          externalEffects: [],
+          reversible: true,
+          state: 'completed',
+          createdAt: new Date().toISOString()
+        }
+      ])
+
+      // Mutate the source worktree after turn 1 so seeding from live HEAD would differ from the checkpoint.
+      writeFileSync(join(sourceWorkspace.worktreePath, 'value.txt'), 'dirty-later\n')
+
+      const forked = await service.runEngine.forkThread({
+        sourceThreadId: source.id,
+        atRunOrdinal: convRun.ordinal,
+        clientRequestId: 'carry-fork'
+      })
+      expect(service.runEngine.transfers.get(forked.transferId)!.payload.pinnedCheckpoint).toBe(true)
+
+      await service.orchestrator.send('Use carried checkpoint', false, { threadId: forked.threadId, clientRequestId: 'carry-fork-send' })
+      const forkWorkspace = new ThreadWorkspaceManager(service.threads.getThreadDir(forked.threadId)).load()!
+      expect(readFileSync(join(forkWorkspace.worktreePath, 'value.txt'), 'utf8')).toBe('v1\n')
+      expect(service.runEngine.transfers.get(forked.transferId)!.payload.seed).toMatchObject({
+        kind: 'checkpoint',
+        sha: codeAction.endSha,
+        actionId: codeAction.id
+      })
+    } finally {
+      await stop()
+    }
+  }, 180_000)
+
+  it('forks unpinned and seeds from live source_head for an uncheckpointed tool turn or expired Undo ref', async () => {
+    const { f, service, stop } = await bootWithRepo((input) => {
+      if (input.prompt.includes('Write v1')) writeFileSync(join(input.cwd!, 'value.txt'), 'v1\n')
+      return 'done'
+    })
+    try {
+      const project = service.projects.openProject(f.repo)
+      const source = service.threads.createThread('Source', project.id)
+      service.orchestrator.setThreadModelOverride(source.id, PI)
+      await service.orchestrator.send({ content: 'Write v1', mode: 'agent' }, false, { threadId: source.id, clientRequestId: 'unpinned-src-1' })
+
+      const sourceDir = service.threads.getThreadDir(source.id)
+      const sourceWorkspace = new ThreadWorkspaceManager(sourceDir).load()!
+      const actions = new ThreadActionService(sourceDir)
+      const codeAction = actions.list().find((action) => action.scope !== 'conversation' && action.endSha)!
+      expect(codeAction.receiptId).toBeDefined()
+
+      // Advance source worktree HEAD so source_head is distinguishable from primary HEAD.
+      writeFileSync(join(sourceWorkspace.worktreePath, 'source-only.txt'), 'committed on source\n')
+      git(sourceWorkspace.worktreePath, 'add', 'source-only.txt')
+      git(sourceWorkspace.worktreePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'source head')
+      const sourceHead = git(sourceWorkspace.worktreePath, 'rev-parse', 'HEAD')
+      expect(sourceHead).not.toBe(git(f.repo, 'rev-parse', 'HEAD'))
+
+      // (1) Uncheckpointed conversation turn with externalEffects stops the backward walk.
+      const uncheckpointedRun = await completedRun(service, source.id, 'unpinned-src-2')
+      actions.replace([
+        ...actions.view(),
+        {
+          id: 'uncheckpointed-tool-action',
+          scope: 'conversation',
+          turnId: uncheckpointedRun.runId,
+          conversationBranchId: 'main',
+          presentationMessageStart: 2,
+          presentationMessageEnd: 3,
+          startSha: '',
+          endSha: '',
+          commits: [],
+          changedPaths: [],
+          childIntegrations: [],
+          externalEffects: [{ kind: 'unknown', description: 'Dispatched tools without a workspace checkpoint.', reversible: false }],
+          reversible: false,
+          state: 'completed',
+          createdAt: new Date().toISOString()
+        }
+      ])
+
+      const toolFork = await service.runEngine.forkThread({
+        sourceThreadId: source.id,
+        atRunOrdinal: uncheckpointedRun.ordinal,
+        clientRequestId: 'unpinned-tool-fork'
+      })
+      expect(service.runEngine.transfers.get(toolFork.transferId)!.payload.pinnedCheckpoint).toBeUndefined()
+      await service.orchestrator.send('Continue from source head', false, { threadId: toolFork.threadId, clientRequestId: 'unpinned-tool-send' })
+      expect(service.runEngine.transfers.get(toolFork.transferId)!.payload.seed).toEqual({ kind: 'source_head', sha: sourceHead })
+      const toolForkWorkspace = new ThreadWorkspaceManager(service.threads.getThreadDir(toolFork.threadId)).load()!
+      expect(readFileSync(join(toolForkWorkspace.worktreePath, 'source-only.txt'), 'utf8')).toBe('committed on source\n')
+
+      // (2) Expired Undo ref at a code-checkpoint turn falls back to unpinned source_head instead of refusing.
+      git(f.repo, 'update-ref', '-d', `refs/mousse/changes/${codeAction.receiptId}/after`)
+      const expiredFork = await service.runEngine.forkThread({
+        sourceThreadId: source.id,
+        atRunOrdinal: 1,
+        clientRequestId: 'unpinned-expired-fork'
+      })
+      expect(service.runEngine.transfers.get(expiredFork.transferId)!.payload.pinnedCheckpoint).toBeUndefined()
+      await service.orchestrator.send('Continue after expired ref', false, { threadId: expiredFork.threadId, clientRequestId: 'unpinned-expired-send' })
+      expect(service.runEngine.transfers.get(expiredFork.transferId)!.payload.seed).toEqual({ kind: 'source_head', sha: sourceHead })
+    } finally {
+      await stop()
+    }
+  }, 180_000)
+
+  it('forks unpinned and seeds from primary_head when workspace.json says ready but the source worktree folder is missing on disk', async () => {
+    const { f, service, stop } = await bootWithRepo((input) => {
+      if (input.prompt.includes('Write v1')) writeFileSync(join(input.cwd!, 'value.txt'), 'v1\n')
+      return 'done'
+    })
+    try {
+      const project = service.projects.openProject(f.repo)
+      const source = service.threads.createThread('Source', project.id)
+      service.orchestrator.setThreadModelOverride(source.id, PI)
+      await service.orchestrator.send({ content: 'Write v1', mode: 'agent' }, false, { threadId: source.id, clientRequestId: 'missing-wt-src' })
+
+      const sourceDir = service.threads.getThreadDir(source.id)
+      const sourceWorkspace = new ThreadWorkspaceManager(sourceDir).load()!
+      expect(sourceWorkspace.lifecycle).toBe('ready')
+      rmSync(sourceWorkspace.worktreePath, { recursive: true, force: true })
+      expect(existsSync(sourceWorkspace.worktreePath)).toBe(false)
+      // workspace.json still claims lifecycle: 'ready'.
+      expect(new ThreadWorkspaceManager(sourceDir).load()?.lifecycle).toBe('ready')
+
+      const forked = await service.runEngine.forkThread({
+        sourceThreadId: source.id,
+        atRunOrdinal: 1,
+        clientRequestId: 'missing-wt-fork'
+      })
+      expect(service.runEngine.transfers.get(forked.transferId)!.payload.pinnedCheckpoint).toBeUndefined()
+
+      await service.orchestrator.send('Continue from primary', false, { threadId: forked.threadId, clientRequestId: 'missing-wt-send' })
+      expect(service.runEngine.transfers.get(forked.transferId)!.payload.seed).toEqual({ kind: 'primary_head' })
+      const forkWorkspace = new ThreadWorkspaceManager(service.threads.getThreadDir(forked.threadId)).load()!
+      expect(forkWorkspace.lifecycle).toBe('ready')
+      expect(existsSync(forkWorkspace.worktreePath)).toBe(true)
+    } finally {
+      await stop()
+    }
+  }, 180_000)
+
+  it('does not carry forward an undone code action into a later conversation turn fork', async () => {
+    const { f, service, stop } = await bootWithRepo((input) => {
+      if (input.prompt.includes('Write v1')) writeFileSync(join(input.cwd!, 'value.txt'), 'v1\n')
+      if (input.prompt.includes('Write v2')) writeFileSync(join(input.cwd!, 'value.txt'), 'v2\n')
+      return 'done'
+    })
+    try {
+      const project = service.projects.openProject(f.repo)
+      const source = service.threads.createThread('Source', project.id)
+      service.orchestrator.setThreadModelOverride(source.id, PI)
+      await service.orchestrator.send({ content: 'Write v1', mode: 'agent' }, false, { threadId: source.id, clientRequestId: 'undo-cf-1' })
+      await service.orchestrator.send({ content: 'Write v2', mode: 'agent' }, false, { threadId: source.id, clientRequestId: 'undo-cf-2' })
+
+      const sourceDir = service.threads.getThreadDir(source.id)
+      const actionsPath = join(sourceDir, 'actions.json')
+      const actions = JSON.parse(readFileSync(actionsPath, 'utf8')) as Array<Record<string, unknown>>
+      const run2Action = actions.find((action) => action.turnId === `run:thread:${source.id}:ordinal:2`)!
+      // Simulate Undo of run 2: action2 is marked undone while its endSha (v2) remains recorded.
+      run2Action.state = 'undone'
+      const run3 = await service.runEngine.dispatch({ kind: 'send', threadId: source.id, clientRequestId: 'undo-cf-3', source: 'gui' })
+      if (run3.status !== 'accepted') throw new Error('run3 not accepted')
+      service.runEngine.markStarting(run3.runId)
+      service.runEngine.markRunning(run3.runId)
+      service.runEngine.markTerminal(run3.runId, 'completed')
+      actions.push({
+        scope: 'conversation',
+        id: 'conv-after-undo',
+        turnId: run3.runId,
+        conversationBranchId: 'main',
+        presentationMessageStart: 0,
+        presentationMessageEnd: 2,
+        startSha: '',
+        endSha: '',
+        commits: [],
+        changedPaths: [],
+        childIntegrations: [],
+        externalEffects: [],
+        reversible: true,
+        state: 'completed',
+        createdAt: new Date().toISOString()
+      })
+      writeFileSync(actionsPath, JSON.stringify(actions, null, 2))
+
+      const forked = await service.runEngine.forkThread({
+        sourceThreadId: source.id,
+        atRunOrdinal: 3,
+        clientRequestId: 'undo-cf-fork'
+      })
+      // Must NOT pin the undone run 2 checkpoint.
+      expect(service.runEngine.transfers.get(forked.transferId)!.payload.pinnedCheckpoint).toBeUndefined()
+    } finally {
+      await stop()
+    }
+  }, 180_000)
 })

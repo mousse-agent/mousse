@@ -20,6 +20,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
+import { pinForkCheckpoint } from '../src/mms/workspace/forkCheckpointPin'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
 import { UndoRetentionService } from '../src/mms/actions/UndoRetentionService'
@@ -224,8 +225,8 @@ it('a copied thread in another profile cannot publish the same-OID claim during 
   expect(peer.get('copy')).toBeUndefined()
   const fork = join(f.root, 'fork-workspace')
   mkdirSync(fork)
-  await expect(new ThreadWorkspaceManager(fork).provision('fork', 'main', f.repo, undefined, undefined, undefined, {
-    snapshot: receipt.afterSha, snapshotReceiptId: receipt.id
+  await expect(pinForkCheckpoint('fork', fork, f.repo, resolveRepositoryIdentity(f.repo).key, {
+    id: 'fork-action', endSha: receipt.afterSha, receiptId: receipt.id
   })).rejects.toThrow('pending release')
   const recovered = await release.release(workspace.worktreePath)
   expect(recovered.releasedRefs).toEqual(receipt.retainedRefs)
