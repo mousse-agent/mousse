@@ -338,7 +338,10 @@ function InfoPanel({
 }
 
 export function GroupWorkspace() {
-  const { view, panel, show, error, online, chat, profile, botOps, botLook, refresh } = useGroupsStore()
+  const {
+    view, panel, show, error, channelError, channelRetrying, online, chat,
+    profile, botOps, botLook, refresh, target, groups, open
+  } = useGroupsStore()
   const storeBots = useBotsStore((s) => s.bots)
   const localBots = useMemo(
     () => storeBots.map((b) => ({ id: b.id, name: b.name, look: b.look })),
@@ -349,7 +352,6 @@ export function GroupWorkspace() {
     () => (view ? buildGroupBotLooks(view.group.bots, bindings, localBots) : new Map<string, BotLook>()),
     [view, bindings, localBots]
   )
-  const { channelError, channelRetrying, target, groups, open } = useGroupsStore()
   if (!view) {
     const selectedGroup = target ? groups.find((g) => g.groupId === target.groupId) : undefined
     const selectedChannel = selectedGroup?.channels.find((c) => c.channelId === target?.channelId)
