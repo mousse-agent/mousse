@@ -95,6 +95,8 @@ let live: Element | null = null
   },
   /** A button's centre, in page pixels, for a real click. */
   point: (selector: string) => { const box = document.querySelector(selector)!.getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) } },
+  /** The composer field's height, in px. */
+  composerHeight: () => Math.round(document.querySelector('.bot-input-area textarea')!.getBoundingClientRect().height),
   /** The middle of the chat, for a real wheel. */
   middle: () => { const box = transcript().getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) } },
   scroll: (to: number) => { transcript().scrollTop = to },
