@@ -354,7 +354,7 @@ it('shows the bot face and name for bot replies and mention chips from message h
       channelId: 'c'.repeat(32),
       head: '2',
       messages: [
-        { messageId: '1'.repeat(32), sequence: '1', memberId: me, text: 'ping', mentions: [botId, otherBot] },
+        { messageId: '1'.repeat(32), sequence: '1', memberId: jo, text: 'ping', mentions: [botId, otherBot] },
         { messageId: '2'.repeat(32), sequence: '2', memberId: jo, botId, text: 'on it' }
       ]
     })),
@@ -370,8 +370,8 @@ it('shows the bot face and name for bot replies and mention chips from message h
   const articles = [...host.querySelectorAll('article.chat-participant-message')]
   expect(articles).toHaveLength(2)
   // First message: human sender with ChatAvatar, two mention entries (BotFace chip + plain fallback).
-  expect(articles[0]!.querySelector('strong')?.textContent).toBe('Mina')
-  expect(articles[0]!.querySelector('.chat-avatar')?.textContent).toBe('M')
+  expect(articles[0]!.querySelector('strong')?.textContent).toBe('Jo')
+  expect(articles[0]!.querySelector('.chat-avatar')?.textContent).toBe('J')
   const mentionChip = articles[0]!.querySelector('.bot-tag.is-group')
   expect(mentionChip?.querySelector('.bot-tag-name')?.textContent).toBe('Helper')
   expect(mentionChip?.querySelector('.bot-face')?.getAttribute('data-colour')).toBe('teal')
@@ -381,6 +381,132 @@ it('shows the bot face and name for bot replies and mention chips from message h
   expect(articles[1]!.querySelector('.chat-avatar')).toBeNull()
   expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-colour')).toBe('teal')
   expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-kind')).toBe('mousse')
+})
+
+it('shows bot bubble actions and run metadata only for bot messages with run details, hides reactions, and quotes replies into the composer', async () => {
+  const localView = {
+    group: {
+      groupId,
+      name: 'Atlas',
+      revision: '3',
+      myMemberId: me,
+      role: 'member',
+      members: [
+        { memberId: me, name: 'Mina', role: 'member' },
+        { memberId: jo, name: 'Jo', role: 'member' }
+      ],
+      bots: [
+        { botId, name: 'Helper', ownerMemberId: jo, online: true, look: 'v1|teal|glasses|mousse|round|white' }
+      ],
+      channels: []
+    },
+    channel: { channelId: 'c'.repeat(32), name: 'general', adminsOnly: false }
+  }
+  const chatStore = createStore(() => ({
+    drafts: new Map<string, string>(),
+    pending: new Map(),
+    liveMentions: new Map(),
+    revision: 0,
+    live: 'off' as const
+  }))
+  const edit = vi.fn((_view: unknown, text: string) => {
+    chatStore.setState({ drafts: new Map([['k', text]]) })
+  })
+  const chat = {
+    store: chatStore,
+    key: () => 'k',
+    invalidate: vi.fn(),
+    open: vi.fn(async () => ({
+      groupId,
+      channelId: 'c'.repeat(32),
+      head: '4',
+      messages: [
+        {
+          messageId: '1'.repeat(32),
+          sequence: '1',
+          memberId: jo,
+          text: 'Person message',
+          botRun: { workedMs: 60000, chips: [{ icon: 'read', text: 'Should stay hidden' }] }
+        },
+        {
+          messageId: '2'.repeat(32),
+          sequence: '2',
+          memberId: jo,
+          botId,
+          text: 'Bot reply with metadata',
+          at: '2026-12-20T18:42:00.000Z',
+          botRun: { workedMs: 72000, chips: [{ icon: 'read', text: 'Read logs' }] }
+        },
+        {
+          messageId: '3'.repeat(32),
+          sequence: '3',
+          memberId: jo,
+          botId,
+          text: 'Plain bot reply'
+        },
+        {
+          messageId: '4'.repeat(32),
+          sequence: '4',
+          memberId: me,
+          text: 'My own message'
+        }
+      ]
+    })),
+    forgetDrafts: vi.fn(),
+    edit,
+    send: vi.fn(),
+    discard: vi.fn()
+  }
+  await act(async () => {
+    root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
+  })
+  await flush()
+  const articles = [...host.querySelectorAll('article.chat-participant-message')]
+  expect(articles).toHaveLength(4)
+
+  const [personRow, botWithMetaRow, botPlainRow, ownRow] = articles
+
+  // Reactions are hidden everywhere while Spaces has no reaction support.
+  expect(host.querySelectorAll('.bot-react-bar')).toHaveLength(0)
+
+  // Incoming person message: Read aloud + Copy + Reply, NO run metadata even if attached.
+  expect(personRow!.querySelector('button[aria-label="Read aloud"]')).not.toBeNull()
+  expect(personRow!.querySelector('button[aria-label="Copy"]')).not.toBeNull()
+  expect(personRow!.querySelector('button[aria-label="Reply"]')).not.toBeNull()
+  expect(personRow!.querySelector('.bot-worked')).toBeNull()
+
+  // Bot message with run metadata: Read aloud + Copy + Reply, time, and expandable Worked toggle.
+  expect(botWithMetaRow!.querySelector('button[aria-label="Read aloud"]')).not.toBeNull()
+  expect(botWithMetaRow!.querySelector('button[aria-label="Copy"]')).not.toBeNull()
+  expect(botWithMetaRow!.querySelector('button[aria-label="Reply"]')).not.toBeNull()
+  expect(botWithMetaRow!.querySelector('.bot-bubble-time')).not.toBeNull()
+  const worked = botWithMetaRow!.querySelector<HTMLButtonElement>('.bot-worked')
+  expect(worked?.textContent).toContain('Worked for')
+  expect(botWithMetaRow!.querySelector('.bot-steps')).toBeNull()
+  await act(async () => {
+    worked!.click()
+  })
+  expect(botWithMetaRow!.querySelector('.bot-steps')?.textContent).toContain('Read logs')
+
+  // Consecutive bot message without metadata: grouped (no start class/name), no Worked toggle, no avatar spacer gap missing.
+  expect(botPlainRow!.classList.contains('is-group-start')).toBe(false)
+  expect(botPlainRow!.querySelector('.bot-worked')).toBeNull()
+  expect(botPlainRow!.querySelector('.bot-bubble-time')).toBeNull()
+  expect(botWithMetaRow!.querySelector('.group-avatar-spacer')).not.toBeNull()
+  expect(botPlainRow!.querySelector('.bot-face')).not.toBeNull()
+
+  // Own message: right-aligned bot-you bubble with Copy + Reply, no Read aloud, no avatar, no Worked toggle.
+  expect(ownRow!.classList.contains('bot-you')).toBe(true)
+  expect(ownRow!.querySelector('button[aria-label="Copy"]')).not.toBeNull()
+  expect(ownRow!.querySelector('button[aria-label="Reply"]')).not.toBeNull()
+  expect(ownRow!.querySelector('button[aria-label="Read aloud"]')).toBeNull()
+  expect(ownRow!.querySelector('.bot-worked')).toBeNull()
+
+  // Clicking Reply inserts a Markdown quote into the composer draft.
+  await act(async () => {
+    botWithMetaRow!.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click()
+  })
+  expect(edit).toHaveBeenCalledWith(localView, '> Helper: Bot reply with metadata\n\n')
 })
 
 it('syncs multiple bot looks sequentially per profile, retries stale revisions, and cancels on unmount', async () => {

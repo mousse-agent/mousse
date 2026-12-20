@@ -442,6 +442,59 @@
   font-size: var(--settings-fs-small, 12.5px);
   color: var(--text-secondary);
 }
+/* Group channel messages reuse bot chat bubble and action bar styling (bots.css). */
+.group-transcript {
+  --bot-text: 1rem;
+  --bot-meta: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+.group-transcript .chat-participant-message {
+  margin-block: 0;
+}
+.group-transcript .chat-participant-message.is-group-start {
+  margin-top: 16px;
+}
+.group-transcript .chat-participant-message:not(.is-group-start) {
+  margin-top: 3px;
+}
+.group-transcript .chat-participant-message:first-child {
+  margin-top: 0;
+}
+.group-transcript .chat-participant-message.bot-message > .bot-from-row {
+  max-width: 86%;
+}
+.group-transcript .bot-bubble,
+.group-transcript .bot-you-bubble {
+  font-size: var(--bot-text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.group-transcript .group-message-text {
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.group-transcript .bot-from-face {
+  display: inline-flex;
+}
+.group-transcript .bot-from-face .chat-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.group-transcript .group-avatar-spacer {
+  flex: none;
+  width: 28px;
+}
+.group-transcript .group-person-name {
+  color: var(--text-secondary);
+}
 .group-workspace .chat-network-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 .group-composer { position: relative; }
 .group-mention-picker {
