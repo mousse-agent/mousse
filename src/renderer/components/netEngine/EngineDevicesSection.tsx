@@ -737,7 +737,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             <SettingsGroup title="Routes" description={relayNotes || undefined} className="prov-editor-section">
               {routes.length > 1 && routes.map(route => (
                 <SettingsRow key={route.node} title={route.fromAccount ? 'Mousse ID' : 'Direct pairing'}
-                  description={route.online || route.state === 'connected' ? 'Online' : 'Offline'}
+                  description={route.state === 'connecting' ? 'Connecting' : route.online || route.state === 'connected' ? 'Online' : 'Offline'}
                   control={route.node === device.node ? 'Selected' : (
                     <button type="button" className="settings-btn" disabled={busy} onClick={() => setEditingRoute(route.node)}>
                       Manage route

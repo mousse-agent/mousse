@@ -425,6 +425,18 @@ describe('Settings → Devices, new networking', () => {
     expect(rowOf('n1')).toBeTruthy()
   })
 
+  it('shows a two-way route with only inbound connected as connecting', async () => {
+    daemon({
+      computerConflicts: [{ computer: 'cmp_1', name: 'Studio', holder: 'n1', refused: 'n2', at: 1 }],
+      devices: [
+        device({ node: 'n1', deviceId: 'same', online: true }),
+        device({ node: 'n2', deviceId: 'same', fromAccount: true, online: false, state: 'connecting' })
+      ]
+    })
+    await mount()
+    expect(detailText()).toContain('Mousse IDConnecting')
+  })
+
   it('lists every pairing once, saying which way it works', async () => {
     daemon({
       devices: [
