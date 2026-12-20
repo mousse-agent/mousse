@@ -276,10 +276,10 @@ it('watches the open Group and reads again what changed', async () => {
   expect(host.textContent).toContain('Notes for design')
   // Ended on purpose (`groups.unwatch`): nothing to say.
   await push({ groupId: 'atlas', reason: 'ended', error: 'unwatched' })
-  expect(host.textContent).not.toContain('Live updates paused.')
-  // The watch stopped: the view says so and stays open.
+  expect(host.textContent).not.toContain('Reconnecting…')
+  // The watch stopped: the view says so quietly and stays open.
   await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
-  expect(host.textContent).toContain('Live updates paused.')
+  expect(host.textContent).toContain('Reconnecting…')
   expect(host.textContent).toContain('Notes for design')
 })
 
@@ -476,6 +476,172 @@ it('says when the client watches too many Groups for this one to update live', a
   await click('Open #design')
   expect(host.textContent).toContain('Notes for design')
   expect(host.textContent).toContain('Too many Groups open for live updates.')
+})
+
+it('polls the open channel and re-subscribes with backoff after a watch drops', async () => {
+  vi.useFakeTimers()
+  try {
+    const { request, open, push } = profileClient(undefined, [], { watch: true })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+
+    // The watch drops: show Reconnecting…, do not flash Loading messages…, poll and re-subscribe.
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    expect(host.textContent).toContain('Reconnecting…')
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('reconnecting')
+
+    const opensBefore = open.mock.calls.length
+    open.mockImplementationOnce(async (input) => ({
+      ...input,
+      head: '2',
+      messages: [{ messageId: 'polled', memberId: 'jo', sequence: '2', text: 'Arrived via fallback poll' }]
+    }))
+    // First retry fails once while polling catches up the new message.
+    const baseImpl = request.getMockImplementation()!
+    let failNextWatch = true
+    request.mockImplementation(async (method: string, input: unknown) => {
+      if (method === 'groups.watch' && failNextWatch) {
+        failNextWatch = false
+        throw Object.assign(new Error('unavailable'), { code: 'unavailable' })
+      }
+      return baseImpl(method, input)
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100)
+    })
+    expect(open.mock.calls.length).toBeGreaterThan(opensBefore)
+    expect(host.textContent).toContain('Arrived via fallback poll')
+    expect(host.textContent).not.toContain('Loading messages…')
+    expect(watchCalls(request, 'groups.watch').length).toBeGreaterThanOrEqual(1)
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('reconnecting')
+
+    // Second retry succeeds: watch is back on and Reconnecting… clears.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4100)
+    })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    expect(host.textContent).not.toContain('Reconnecting…')
+
+    // No further polling once the live watch is back.
+    const opensAfterReconnect = open.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35000)
+    })
+    expect(open.mock.calls.length).toBe(opensAfterReconnect)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('pauses watch retries while hidden and resumes immediately when visible again', async () => {
+  vi.useFakeTimers()
+  const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+  let hidden = false
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => (hidden ? 'hidden' : 'visible')
+  })
+  try {
+    const { push, open } = profileClient(undefined, [], { watch: true })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+
+    hidden = true
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    const opensWhileHidden = open.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000)
+    })
+    expect(open.mock.calls.length).toBe(opensWhileHidden)
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('reconnecting')
+
+    // Becoming visible resumes immediately.
+    hidden = false
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    expect(host.textContent).not.toContain('Reconnecting…')
+  } finally {
+    if (visibility) Object.defineProperty(document, 'visibilityState', visibility)
+    else Reflect.deleteProperty(document, 'visibilityState')
+    vi.useRealTimers()
+  }
+})
+
+it('retries and polls when the initial groups.watch call fails', async () => {
+  vi.useFakeTimers()
+  try {
+    const { request, open } = profileClient(undefined, [], { watch: true })
+    const baseImpl = request.getMockImplementation()!
+    let failFirst = true
+    request.mockImplementation(async (method: string, input: unknown) => {
+      if (method === 'groups.watch' && failFirst) {
+        failFirst = false
+        throw Object.assign(new Error('timeout'), { code: 'timeout' })
+      }
+      return baseImpl(method, input)
+    })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('reconnecting')
+    expect(host.textContent).toContain('Reconnecting…')
+
+    open.mockImplementationOnce(async (input) => ({
+      ...input,
+      head: '2',
+      messages: [{ messageId: 'm2', memberId: 'jo', sequence: '2', text: 'Recovered live message' }]
+    }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100)
+    })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    expect(host.textContent).not.toContain('Reconnecting…')
+    expect(host.textContent).toContain('Recovered live message')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the Send button enabled during incremental live refresh', async () => {
+  const { open, push } = profileClient(undefined, [], { watch: true })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await settle()
+  await typeMessage('Still composing')
+  const held = Promise.withResolvers<Awaited<ReturnType<typeof open>>>()
+  open.mockImplementationOnce(() => held.promise)
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2' })
+  expect(host.textContent).not.toContain('Loading messages…')
+  expect(button('Send message').hasAttribute('disabled')).toBe(false)
+  await act(async () => {
+    held.resolve({
+      groupId: 'atlas',
+      channelId: 'design',
+      head: '2',
+      messages: [{ messageId: 'm2', memberId: 'jo', sequence: '2', text: 'Background update' }]
+    })
+    await Promise.resolve()
+  })
+  expect(host.textContent).toContain('Background update')
 })
 
 async function typeMessage(text: string) {
