@@ -362,7 +362,7 @@ export function GroupWorkspace() {
         aria-label="Chats workspace"
         aria-busy={(!channelError && !error) || undefined}
       >
-        <section className="chat-conversation">
+        <section className="chat-conversation group-conversation">
           {selectedGroup && (
             <header className="chat-conversation-header">
               <span className="group-symbol">
@@ -466,7 +466,7 @@ function GroupWorkspaceContent({
   const canInviteHere = !!invitations?.allowed(view)
   return (
     <main className="chat-workspace group-workspace settings-scope" aria-label="Chats workspace">
-      <section className="chat-conversation">
+      <section className="chat-conversation group-conversation">
         <header className="chat-conversation-header">
           <span className="group-symbol">
             <Icon size={16} />

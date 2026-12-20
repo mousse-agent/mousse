@@ -218,6 +218,42 @@ describe('groups.watch', () => {
     expect(events).toEqual([])
     await groups.close()
   })
+
+  it('answers pass.needed and retries once on pass_required when starting a hosted watch', async () => {
+    const { child, groups } = await started()
+    const broker = vi.fn(async () => {})
+    groups.setPassBroker(broker)
+    const need = {
+      ev: 'pass.needed',
+      purpose: 'open',
+      groupId,
+      spaceId: groupId,
+      devicePublicKey: '04' + '11'.repeat(64)
+    }
+    const events: GroupWatchEvent[] = []
+    const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', (e) => events.push(e))
+    await tick()
+    const first = child.requests.at(-1)!
+    expect(first.op).toBe('groups.watch')
+    child.receive(need)
+    child.receive({ re: first.id, error: 'pass_required' })
+    await tick()
+    await tick()
+    expect(broker).toHaveBeenCalledTimes(1)
+    expect(broker).toHaveBeenCalledWith([
+      { purpose: 'open', groupId, spaceId: groupId, devicePublicKey: '04' + '11'.repeat(64) }
+    ])
+    const second = child.requests.at(-1)!
+    expect(second.op).toBe('groups.watch')
+    expect(second.id).not.toBe(first.id)
+    // Early-renewal event beside the ok ack is forwarded without failing the watch.
+    child.receive(need)
+    child.receive({ re: second.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
+    await expect(reply).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    await tick()
+    expect(broker).toHaveBeenCalledTimes(2)
+    await groups.close()
+  })
 })
 
 describe('watch frames with a watchId (mousse-spaces #58)', () => {
