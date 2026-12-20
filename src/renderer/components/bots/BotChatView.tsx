@@ -40,7 +40,7 @@ import { BotFilePreviews, BotSameFilesContext, type BotSameFiles } from './BotFi
 import { asPictureInfo } from '../../../shared/pictureInfo'
 import { botWebOriginalUrl, remoteBotOriginalUrl, remoteBotPictureId, remoteBotPictureRef, remoteBotPictureUrl } from './remoteBotPictures'
 import { webPictureUrl } from '../../lib/webPictures'
-import { BotEmojiButton } from './BotEmoji'
+import { BotComposer } from './BotComposer'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotFileAskReplies } from './BotFileAskReplies'
@@ -70,12 +70,12 @@ import { ReportButton } from '../bugReports/ReportButton'
 import { BotSidePanel, REMOTE_SIDE_VIEWS, botFilesFolder, useBotSidePanel } from './BotSidePanel'
 import { botSetupBlock } from './botSetup'
 import { BotMemoryDialog } from './BotMemoryDialog'
-import { ChatComposer, type AttachedFile, type VoiceMessage } from '../ChatComposer'
+import type { AttachedFile } from '../ChatComposer'
 import type { VoiceChatSource } from '../../voice/useVoiceChat'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import type { ChatReference } from '../../../shared/chatReferences'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
-import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
+import { ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
@@ -105,7 +105,6 @@ import { useSelfNode } from '../../lib/computers'
 const EMPTY: BotChatMessage[] = []
 const NO_FILES: AttachedFile[] = []
 const NO_OWNER_FILES: readonly { name: string; path: string }[] = []
-const NO_VOICE: VoiceMessage[] = []
 const NO_REFERENCES: ChatReference[] = []
 
 /**
@@ -118,7 +117,6 @@ function addBotReference(botId: string, reference: ChatReference): void {
   if (refused) throw new Error(refused)
   useBotsStore.getState().addReference(botId, reference)
 }
-const NO_SKILLS: never[] = []
 const NO_MARKS = new Map<string, OwnerMarks>()
 const NO_NOTES: BotLocalNote[] = []
 /** The chat's turn waits for the internet (its work, if any, says so in the header's list). */
@@ -128,7 +126,6 @@ const OFFLINE_TEXT = 'Waiting for internet'
  * calls never flickers there: the newest waits its turn, and the ones between are never shown.
  */
 export const DOING_HOLD_MS = 1000
-const ignore = () => {}
 
 /**
  * The one red line of a bot's error, with its one way out (bot-ui §4.9). `settled`: what it said is over (a pause that
@@ -1234,12 +1231,13 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
   return <>
     {/* A pasted key: kept as a secret (for a bot of another computer, in that computer's store) or sent as text. */}
     {pasted.offer}
-    <ComposerNoticeProvider>
-      {notices}
       {/* A bot picks its own model: no model picker, context ring, permission mode or skills. Its `/` commands are
           the owner's, run by Mousse and never sent (runBotCommand.ts). */}
-      <ChatComposer
+      <BotComposer
         key={bot.id}
+        field={field}
+        leadingActions={grant}
+        notices={notices}
         input={draft}
         onInputChange={pasted.change}
         keyHint={pasted.keyHint}
@@ -1262,24 +1260,14 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
         threadTagRefusal={botTagRefusal}
         // A bot of another computer takes what its computer checks: fewer bytes than this computer's own bots.
         messageLimit={remote ? MAX_REMOTE_BOT_CHAT_BYTES : MAX_BOT_CHAT_TEXT}
-        voiceMessages={NO_VOICE}
-        onVoiceMessagesChange={ignore}
-        enabledSkills={NO_SKILLS}
-        disableSkillsPicker
-        slashCommands={false}
         placeholder={`Message ${bot.name}`}
         stoppable={working}
-        extraActions={<>
-          {grant}
-          <BotEmojiButton field={field} value={draft} onChange={pasted.change} />
-        </>}
         onSend={() => { if (pasted.beforeSend()) void submitBotChat(bot.id) }}
         onStop={() => void store().stop(bot.id, bot.chat?.activationId)}
         lastPrompt={lastPrompt}
         voiceChat={voiceChat}
         onVoiceChatStateChange={onVoiceChatStateChange}
       />
-    </ComposerNoticeProvider>
   </>
 }
 
