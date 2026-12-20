@@ -69,6 +69,13 @@ export function hasSpeechAttachments(attachments: SpeechAttachments | undefined)
   return Boolean((attachments.applets && attachments.applets.length > 0) || (attachments.images ?? 0) > 0 || (attachments.files ?? 0) > 0)
 }
 
+/** Union of expression capabilities kept before forwarding to a remote host (which applies its own model's filter). */
+const REMOTE_SPEECH_CAPABILITIES: SpeechCapabilities = {
+  preserveParentheses: true,
+  preserveAngleTags: SUPERTONIC_EXPRESSION_TAGS,
+  preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS
+}
+
 /** Resolves text-cleaning capabilities for a local model, selection, or read-aloud route. */
 export function speechCapabilitiesFor(target: ReadAloudRoute | ReadAloudSelection | LocalTtsModel | null | undefined): SpeechCapabilities {
   if (!target) return {}
@@ -77,6 +84,7 @@ export function speechCapabilitiesFor(target: ReadAloudRoute | ReadAloudSelectio
     if (target.runtime === 'supertonic') return { preserveAngleTags: SUPERTONIC_EXPRESSION_TAGS }
     return {}
   }
+  if (target.source === 'remote') return REMOTE_SPEECH_CAPABILITIES
   if (target.source === 'local') {
     if (target.modelId === 'kokoro-82m') return { preserveParentheses: true }
     if (target.modelId === 'supertonic-3') return { preserveAngleTags: SUPERTONIC_EXPRESSION_TAGS }
@@ -453,7 +461,9 @@ function flattenBrackets(text: string, preserveParentheses = false): string {
   while (stack.length > 1) {
     const frame = stack.pop()!
     const inner = tidyPunctuation(frame.buf)
-    if (inner && hasSpokenContent(inner)) stack[stack.length - 1].buf += `, ${inner}`
+    if (inner && hasSpokenContent(inner)) {
+      stack[stack.length - 1].buf += preserveParentheses && frame.open === '(' ? ` (${inner}` : `, ${inner}`
+    }
   }
   return stack[0].buf
 }
@@ -576,14 +586,25 @@ interface SpokenBlock {
 }
 
 const REFERENCE_NOUNS: Record<ReferenceKind, string> = {
-  code: '(?:code|snippet|script|command|diff|patch|implementation)',
-  diagram: '(?:diagram|chart|flowchart|graph|mermaid)',
-  table: '(?:table|comparison|matrix|breakdown)',
-  applet: '(?:applet|widget|interactive|mini app)',
-  image: '(?:image|picture|photo|screenshot|visual|figure)',
-  file: '(?:file|attachment|document|pdf|report|export|log)',
-  formula: '(?:formula|equation|expression|math)',
-  link: '(?:link|url|source|page|reference)'
+  code: '(?:codes?|snippets?|scripts?|commands?|diffs?|patches?|implementations?)',
+  diagram: '(?:diagrams?|charts?|flowcharts?|graphs?|mermaid)',
+  table: '(?:tables?|comparisons?|matrix|matrices|breakdowns?)',
+  applet: '(?:applets?|widgets?|interactives?|mini apps?)',
+  image: '(?:images?|pictures?|photos?|screenshots?|visuals?|figures?)',
+  file: '(?:files?|attachments?|documents?|pdfs?|reports?|exports?|logs?)',
+  formula: '(?:formulas?|equations?|expressions?|math)',
+  link: '(?:links?|urls?|sources?|pages?|references?)'
+}
+const REFERENCE_KINDS = Object.keys(REFERENCE_NOUNS) as ReferenceKind[]
+const REFERENCE_NOUN_RES: Record<ReferenceKind, RegExp> = {
+  code: new RegExp(`\\b${REFERENCE_NOUNS.code}\\b`, 'i'),
+  diagram: new RegExp(`\\b${REFERENCE_NOUNS.diagram}\\b`, 'i'),
+  table: new RegExp(`\\b${REFERENCE_NOUNS.table}\\b`, 'i'),
+  applet: new RegExp(`\\b${REFERENCE_NOUNS.applet}\\b`, 'i'),
+  image: new RegExp(`\\b${REFERENCE_NOUNS.image}\\b`, 'i'),
+  file: new RegExp(`\\b${REFERENCE_NOUNS.file}\\b`, 'i'),
+  formula: new RegExp(`\\b${REFERENCE_NOUNS.formula}\\b`, 'i'),
+  link: new RegExp(`\\b${REFERENCE_NOUNS.link}\\b`, 'i')
 }
 const GLOBAL_REFERENCE_POINTER_RE = /\b(?:in chat|in the chat|in the document|for your reference)\b/i
 const LOCATION_POINTER = '(?:below|above|see|check|shown|listed|attached)'
@@ -618,15 +639,18 @@ function rawParagraphText(nodes: readonly RootContent[]): string {
   return out
 }
 
+const isIgnorableInline = (child: RootContent): boolean =>
+  child.type === 'break' || (child.type === 'text' && !child.value.trim())
+
 function isPureImageParagraph(children: readonly RootContent[]): number {
-  const meaningful = children.filter((child) => !(child.type === 'text' && !child.value.trim()))
+  const meaningful = children.filter((child) => !isIgnorableInline(child))
   if (meaningful.length === 0) return 0
   let count = 0
   for (const child of meaningful) {
     if (child.type === 'image') {
       count += 1
     } else if (child.type === 'link') {
-      const inner = child.children.filter((c) => !(c.type === 'text' && !c.value.trim()))
+      const inner = child.children.filter((c) => !isIgnorableInline(c))
       if (inner.length === 0 || !inner.every((c) => c.type === 'image')) return 0
       count += inner.length
     } else {
@@ -637,7 +661,7 @@ function isPureImageParagraph(children: readonly RootContent[]): number {
 }
 
 function isPureBareLinkParagraph(children: readonly RootContent[]): number {
-  const meaningful = children.filter((child) => !(child.type === 'text' && !child.value.trim()))
+  const meaningful = children.filter((child) => !isIgnorableInline(child))
   if (meaningful.length === 0) return 0
   let count = 0
   for (const child of meaningful) {
@@ -656,10 +680,11 @@ function isPureBareLinkParagraph(children: readonly RootContent[]): number {
   return count
 }
 
-function isPureFormulaParagraph(children: readonly RootContent[]): boolean {
-  const raw = rawParagraphText(children).trim()
+function isPureFormulaParagraph(children: readonly RootContent[], rawSource?: string): boolean {
+  const raw = (rawSource ?? rawParagraphText(children)).trim()
   if (!raw) return false
-  if (/^\$\$[\s\S]+\$\$$/.test(raw) || /^\\\[[\s\S]+\\\]$/.test(raw)) return true
+  // Match one single display-math block without spanning across two separate blocks.
+  if (/^\$\$(?:(?!\$\$).)+\$\$$/s.test(raw) || /^\\\[(?:(?!\\\]).)+\\\]$/s.test(raw)) return true
   if (!COMPLEX_LATEX_RE.test(raw)) return false
   // Strip LaTeX commands, delimiters, and math tokens; skip reference only if meaningful prose words remain.
   const remainder = raw
@@ -722,13 +747,19 @@ function formatReference(ref: SpokenReference, surface: SpeechSurface): string {
 
 function isReferenceMentioned(ref: SpokenReference, lastHumanProse: string): boolean {
   if (!lastHumanProse) return false
-  if (GLOBAL_REFERENCE_POINTER_RE.test(lastHumanProse)) return true
   if (ref.kind === 'applet' && ref.titles && ref.titles.length > 0) {
     const lower = lastHumanProse.toLowerCase()
-    const hasAppletWordOrPointer = /\bapplet\b/i.test(lastHumanProse) || new RegExp(`\\b${LOCATION_POINTER}\\b`, 'i').test(lastHumanProse)
+    const hasAppletWordOrPointer = /\bapplets?\b/i.test(lastHumanProse) || new RegExp(`\\b${LOCATION_POINTER}\\b`, 'i').test(lastHumanProse)
     if (hasAppletWordOrPointer && ref.titles.every((title) => lower.includes(title.toLowerCase()))) return true
   }
-  return REFERENCE_POINTER_RES[ref.kind].test(lastHumanProse)
+  if (REFERENCE_POINTER_RES[ref.kind].test(lastHumanProse)) return true
+  if (GLOBAL_REFERENCE_POINTER_RE.test(lastHumanProse)) {
+    // Exclude "for your reference" so the word "reference" does not look like a link noun.
+    const withoutPhrase = lastHumanProse.replace(/\bfor your reference\b/gi, ' ')
+    const mentionedKinds = REFERENCE_KINDS.filter((kind) => REFERENCE_NOUN_RES[kind].test(withoutPhrase))
+    if (mentionedKinds.length === 0 || mentionedKinds.includes(ref.kind)) return true
+  }
+  return false
 }
 
 function appendAttachmentRefs(
@@ -793,20 +824,6 @@ function resolveRawItems(
   return blocks
 }
 
-/** Renders unmentioned attachment references (applets, images, files) as spoken sentences. */
-export function speechAttachmentReferences(
-  attachments: SpeechAttachments | undefined,
-  options: { surface?: SpeechSurface; previousSpokenText?: string; english?: boolean } = {}
-): string {
-  if (!hasSpeechAttachments(attachments)) return ''
-  const items: RawBlockItem[] = []
-  appendAttachmentRefs(attachments, new Set(), items)
-  return resolveRawItems(items, options.surface ?? 'chat', options.previousSpokenText)
-    .map((block) => block.text)
-    .join(' ')
-    .trim()
-}
-
 /** Renders attachment references not already covered by `markdown`'s own human prose or applet fences. */
 export function unmentionedAttachmentReferences(
   markdown: string,
@@ -820,7 +837,7 @@ export function unmentionedAttachmentReferences(
   if (normalized.trim()) {
     const items: RawBlockItem[] = []
     const tree = mdParser.parse(normalized)
-    collectBlocks(tree.children as RootContent[], looksEnglish(normalized), undefined, (input) => input, seenAppletTitles, items)
+    collectBlocks(tree.children as RootContent[], normalized, looksEnglish(normalized), undefined, (input) => input, seenAppletTitles, items)
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const item = items[i]!
       if (item.kind === 'prose') {
@@ -870,6 +887,7 @@ function tableCellText(cell: TableCell | undefined, preserveParentheses: boolean
 
 function collectBlocks(
   nodes: readonly RootContent[],
+  source: string,
   english: boolean,
   capabilities: SpeechCapabilities | undefined,
   restore: (input: string) => string,
@@ -910,7 +928,10 @@ function collectBlocks(
         out.push({ kind: 'ref', ref: { kind: 'link', count: linkCount } })
         continue
       }
-      if (isPureFormulaParagraph(node.children)) {
+      const start = node.position?.start.offset
+      const end = node.position?.end.offset
+      const rawSlice = start !== undefined && end !== undefined ? source.slice(start, end) : undefined
+      if (isPureFormulaParagraph(node.children, rawSlice)) {
         out.push({ kind: 'ref', ref: { kind: 'formula', count: 1 } })
         continue
       }
@@ -919,13 +940,13 @@ function collectBlocks(
       continue
     }
     if (node.type === 'blockquote') {
-      collectBlocks(node.children, english, capabilities, restore, seenAppletTitles, out)
+      collectBlocks(node.children, source, english, capabilities, restore, seenAppletTitles, out)
       continue
     }
     if (node.type === 'list') {
       for (const item of node.children) {
         const before = out.length
-        collectBlocks(item.children, english, capabilities, restore, seenAppletTitles, out)
+        collectBlocks(item.children, source, english, capabilities, restore, seenAppletTitles, out)
         const last = out.at(-1)
         if (out.length > before && last?.kind === 'prose') last.pauseAfter = PAUSE_LIST_ITEM
       }
@@ -1108,6 +1129,20 @@ function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CH
         sentences[i] = { ...s, text: rest }
         endsMid = true
         pauseAfter = clausePause(body)
+      } else if (s.text.length > maxChars) {
+        // Hard ceiling (e.g. Groq Orpheus 200-char limit): ignore the number-word guard or hard-slice a giant token.
+        const lastSpace = s.text.lastIndexOf(' ', maxChars)
+        const hardCut = lastSpace > 0 ? lastSpace : maxChars
+        body = s.text.slice(0, hardCut).trim()
+        const rest = s.text.slice(lastSpace > 0 ? lastSpace + 1 : hardCut).trim()
+        if (rest) {
+          sentences[i] = { ...s, text: rest }
+          endsMid = true
+          pauseAfter = clausePause(body)
+        } else {
+          pauseAfter = s.pauseAfter
+          i++
+        }
       } else {
         body = s.text
         pauseAfter = s.pauseAfter
@@ -1167,7 +1202,7 @@ function spokenBlocks(markdown: string, options: SpeechPipelineOptions): SpokenB
     const english = options.english ?? looksEnglish(normalized)
     const protectedDoc = protectEngineTags(normalized, options.capabilities)
     const tree = mdParser.parse(protectedDoc.text)
-    collectBlocks(tree.children as RootContent[], english, options.capabilities, protectedDoc.restore, seenAppletTitles, items)
+    collectBlocks(tree.children as RootContent[], protectedDoc.text, english, options.capabilities, protectedDoc.restore, seenAppletTitles, items)
   }
   appendAttachmentRefs(options.attachments, seenAppletTitles, items)
   return resolveRawItems(items, options.surface ?? 'chat', options.previousSpokenText)
@@ -1194,14 +1229,12 @@ export function splitSpeechChunks(text: string, maxChars: number): string[] {
  * so audio starts while the reply is still arriving.
  */
 export function createStreamSegmenter(): (piece: SpeechPiece) => SpeechChunk[] {
-  let count = 0
   let midSentence = false
   return ({ text, continues = false, pauseAfter }) => {
     const cleaned = text.replace(/\s+/g, ' ').trim()
     if (!cleaned || !hasSpokenContent(cleaned)) return []
-    const isFirst = count === 0
-    const limit = isFirst && continues ? FIRST_CHUNK_MAX : MAX_SEGMENT_CHARS
-    const target = isFirst && continues ? FIRST_CHUNK_TARGET : MAX_SEGMENT_CHARS
+    const limit = MAX_SEGMENT_CHARS
+    const target = MAX_SEGMENT_CHARS
     const out: SpeechChunk[] = []
     let rest = cleaned
     while (rest) {
@@ -1216,7 +1249,6 @@ export function createStreamSegmenter(): (piece: SpeechPiece) => SpeechChunk[] {
           endsMidSentence: endsMid
         })
         midSentence = endsMid
-        count++
       }
       rest = cut !== null ? rest.slice(cut).trim() : ''
     }

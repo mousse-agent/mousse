@@ -63,25 +63,27 @@ describe('ProviderAuthService.synthesizeSpeech', () => {
     })
   })
 
-  it('requests wav for Groq Orpheus and caps its chunks at 200 characters', async () => {
+  it('requests wav through ProviderAuthService for Groq Orpheus and caps its chunks at 200 characters', async () => {
     expect(providerTtsFormat('groq', 'canopylabs/orpheus-v1-english')).toBe('wav')
     expect(providerTtsMaxChars('groq', 'canopylabs/orpheus-v1-english')).toBe(200)
     expect(providerTtsFormat('openai', 'gpt-4o-mini-tts')).toBe('mp3')
     expect(providerTtsMaxChars('openai', 'gpt-4o-mini-tts')).toBe(4096)
 
-    const { calls, fetchImpl } = recordingFetch(() => new Response(AUDIO))
-    const result = await requestOpenAiSpeech({
-      baseUrl: 'https://api.groq.com/openai/v1',
-      apiKey: 'sk-test',
-      model: 'canopylabs/orpheus-v1-english',
-      voice: 'troy',
-      text: '[cheerful] Hello!',
-      providerLabel: 'Groq',
-      responseFormat: 'wav',
-      fetchImpl
+    await withService(async (service) => {
+      await service.setApiKey('groq', 'gsk-groq-test')
+      const { calls, fetchImpl } = recordingFetch(() => new Response(AUDIO))
+      const result = await service.synthesizeSpeech(
+        { providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', text: '[cheerful] Hello!' },
+        fetchImpl
+      )
+      expect(JSON.parse(String(calls[0]!.init.body))).toMatchObject({
+        model: 'canopylabs/orpheus-v1-english',
+        voice: 'troy',
+        response_format: 'wav',
+        input: '[cheerful] Hello!'
+      })
+      expect(result.mimeType).toBe('audio/wav')
     })
-    expect(JSON.parse(String(calls[0]!.init.body))).toMatchObject({ response_format: 'wav', input: '[cheerful] Hello!' })
-    expect(result.mimeType).toBe('audio/wav')
   })
 
   it('requires a stored credential', async () => {

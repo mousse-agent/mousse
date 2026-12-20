@@ -64,23 +64,40 @@ function lastBlockBoundary(markdown: string): number {
   return boundary
 }
 
-/** Returns index of the first line of an unfinished trailing pipe table, or -1. */
+const GFM_TABLE_SEP_RE = /^\s*\|?[\s:|-]+\|[\s:|-]*$/
+const GFM_SINGLE_COL_SEP_RE = /^\s*\|[\s:]*-+[\s:]*\|?\s*$/
+const isGfmSeparator = (line: string): boolean =>
+  line.includes('-') && (GFM_TABLE_SEP_RE.test(line) || GFM_SINGLE_COL_SEP_RE.test(line))
+
+/** Returns index of the first line of an unfinished trailing GFM pipe table, or -1. */
 function trailingTableStart(markdown: string): number {
   const lines = markdown.split('\n')
+  const offsets: number[] = []
+  let running = 0
+  for (const line of lines) {
+    offsets.push(running)
+    running += line.length + 1
+  }
   let end = lines.length - 1
   while (end >= 0 && !lines[end]!.trim()) end -= 1
-  if (end < 0 || !lines[end]!.includes('|')) return -1
-  let start = end
-  while (start > 0 && lines[start - 1]!.trim() && lines[start - 1]!.includes('|')) {
-    start -= 1
+  if (end < 0) return -1
+  let lastBlank = end
+  while (lastBlank >= 0 && lines[lastBlank]!.trim()) lastBlank -= 1
+  // Once a header + separator pair exists in the trailing block, hold back the whole table even if the newest cell has no `|` yet.
+  for (let i = lastBlank + 1; i < end; i += 1) {
+    if (lines[i]!.includes('|') && isGfmSeparator(lines[i + 1]!)) return offsets[i]!
   }
-  // Compute character offset of `lines[start]`.
-  let offset = 0
-  for (let i = 0; i < start; i += 1) offset += lines[i]!.length + 1
-  return offset
+  // Fallback while the header or separator row is still being typed.
+  if (end > lastBlank + 1 && /^\s*\|?[\s:-]+$/.test(lines[end]!) && /[-:]/.test(lines[end]!) && lines[end - 1]!.includes('|')) {
+    return offsets[end - 1]!
+  }
+  if (!lines[end]!.includes('|')) return -1
+  let start = end
+  while (start > lastBlank + 1 && lines[start - 1]!.includes('|')) start -= 1
+  return offsets[start]!
 }
 
-/** Avoids speaking an unclosed code fence, unfinished pipe table, or half-typed inline link/code span. */
+/** Avoids speaking an unclosed code fence, unfinished table, inline code span, link/image, or parenthetical. */
 function safeStreamingSlice(markdown: string): string {
   const fences = markdown.match(/^\s{0,3}(`{3,}|~{3,})/gm)?.length ?? 0
   if (fences % 2 === 1) {
@@ -95,12 +112,61 @@ function safeStreamingSlice(markdown: string): string {
     const prevStart = markdown.lastIndexOf('\n', lineBreak - 1) + 1
     if (tail.trim() || markdown.slice(prevStart, lineBreak).includes('|')) return markdown.slice(0, prevStart)
   }
-  // Hold back an unclosed inline code backtick or markdown link/bracket at the tail.
-  const ticks = (tail.match(/`/g) ?? []).length
-  if (ticks % 2 === 1) return markdown.slice(0, markdown.lastIndexOf('`'))
-  const openBracket = tail.lastIndexOf('[')
-  if (openBracket >= 0 && tail.indexOf(']', openBracket) < 0) return markdown.slice(0, lineBreak + 1 + openBracket)
-  return markdown
+
+  let cut = markdown.length
+  const parenStack: number[] = []
+  const bracketStack: number[] = []
+  const lastBracketOpen = new Map<number, number>()
+  let inTick = false
+  let tickStart = -1
+  for (let i = 0; i < markdown.length; i += 1) {
+    const ch = markdown[i]!
+    if (ch === '`') {
+      if (inTick) {
+        inTick = false
+        tickStart = -1
+      } else {
+        inTick = true
+        tickStart = i
+      }
+      continue
+    }
+    if (inTick) continue
+    if (ch === '(') {
+      parenStack.push(i)
+    } else if (ch === ')') {
+      if (parenStack.length > 0) parenStack.pop()
+    } else if (ch === '[') {
+      bracketStack.push(i)
+    } else if (ch === ']') {
+      if (bracketStack.length > 0) lastBracketOpen.set(i, bracketStack.pop()!)
+    }
+  }
+  if (inTick && tickStart >= 0) cut = Math.min(cut, tickStart)
+  if (parenStack.length > 0) {
+    const openParen = parenStack[0]!
+    if (openParen > 0 && markdown[openParen - 1] === ']' && lastBracketOpen.has(openParen - 1)) {
+      let target = lastBracketOpen.get(openParen - 1)!
+      if (target > 0 && markdown[target - 1] === '!') target -= 1
+      cut = Math.min(cut, target)
+    } else {
+      cut = Math.min(cut, openParen)
+    }
+  }
+  if (bracketStack.length > 0) {
+    let target = bracketStack[0]!
+    if (target > 0 && markdown[target - 1] === '!') target -= 1
+    cut = Math.min(cut, target)
+  }
+  // Hold back `![alt]` while the following `(` has not arrived yet, and a bare `!` that could begin `![`.
+  if (cut === markdown.length && markdown.endsWith(']') && lastBracketOpen.has(markdown.length - 1)) {
+    const open = lastBracketOpen.get(markdown.length - 1)!
+    if (open > 0 && markdown[open - 1] === '!') cut = open - 1
+  }
+  if (cut === markdown.length && /(?:^|[\s\n])!$/.test(markdown)) {
+    cut -= 1
+  }
+  return cut < markdown.length ? markdown.slice(0, cut) : markdown
 }
 
 async function* piecesFrom(stream: ReadableStream<SpeechPiece>, signal: AbortSignal): AsyncGenerator<SpeechPiece> {
@@ -212,7 +278,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       output.enqueue({ text: piece, pauseAfter: sentence.pauseAfter })
     }
     if (flush && latestHumanProse) lastHumanProse = latestHumanProse
-    if (!spokenAny && !isProvider) {
+    if (!spokenAny && !isProvider && !sentences[0]?.synthetic) {
       const opening = earlyOpening(text.slice(emittedText.length).trimStart())
       if (opening) {
         spokenAny = true
@@ -227,9 +293,19 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
     if (markdown.slice(-delta.length - 1).includes('\n')) {
       const boundary = lastBlockBoundary(markdown.slice(blockStart))
       if (boundary > 0) {
-        emitFrom(markdown.slice(blockStart, blockStart + boundary), true)
-        blockStart += boundary
-        emittedText = ''
+        const blockRaw = markdown.slice(blockStart, blockStart + boundary)
+        const probeSentences = markdownToSpeechSentences(blockRaw, {
+          english: lockedEnglish ?? looksEnglish(blockRaw),
+          capabilities,
+          previousSpokenText: lastHumanProse
+        })
+        // Keep synthetic-only blocks buffered so consecutive rich blocks coalesce into one reference.
+        const onlySynthetic = probeSentences.length > 0 && probeSentences.every((sentence) => sentence.synthetic)
+        if (!onlySynthetic) {
+          emitFrom(blockRaw, true)
+          blockStart += boundary
+          emittedText = ''
+        }
       }
     }
     // Until audio starts every delta may complete the opening; after that, parse again only when a

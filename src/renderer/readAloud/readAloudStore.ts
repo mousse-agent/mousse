@@ -194,7 +194,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
       const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
       const { selection } = get()
-      const capabilities = targetNode ? undefined : speechCapabilitiesFor(selection)
+      const capabilities = speechCapabilitiesFor(targetNode ? { source: 'remote', node: targetNode } : selection)
       const text = markdownToSpeechText(markdown, { surface, attachments, capabilities })
       if (!text) {
         endSession()
@@ -205,7 +205,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         const route: ReadAloudRoute = { source: 'remote', node: targetNode }
         let remoteMarkdown = markdown
         if (surface === 'document') {
-          remoteMarkdown = markdownToSpeechText(markdown, { surface: 'document', attachments })
+          remoteMarkdown = markdownToSpeechText(markdown, { surface: 'document', attachments, capabilities })
         } else if (hasSpeechAttachments(attachments)) {
           const refText = unmentionedAttachmentReferences(markdown, attachments, 'chat')
           if (refText) remoteMarkdown = markdown.trim() ? `${markdown}\n\n${refText}` : refText

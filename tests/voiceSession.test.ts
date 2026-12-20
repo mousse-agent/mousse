@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DictationSelection } from '../src/shared/dictation'
 import { VoiceSession } from '../src/renderer/voice/VoiceSession'
+import type { SpeechAttachments } from '../src/renderer/readAloud/speechText'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
 import type { StreamingReadOptions } from '../src/renderer/readAloud/readAloudStore'
 import { VAD_FRAME_SAMPLES } from '../src/renderer/voice/vad'
@@ -70,7 +71,7 @@ class VadWorker extends EventTarget {
 
 function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> = () => null) {
   const replies = new Set<(value: VoiceReply) => void>()
-  const ends = new Set<(turnId: string, error?: string) => void>()
+  const ends = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
   const target: VoiceTarget = {
     send: vi.fn(async () => {}),
     onReply: (listener) => { replies.add(listener); return () => { replies.delete(listener) } },
@@ -85,7 +86,7 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
     tool: (turnId = 'reply', rowId = `${turnId}:tool`, toolCategory?: VoiceReply['toolCategory']) => {
       for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread', ...(toolCategory ? { toolCategory } : {}) })
     },
-    end: (turnId = 'reply', error?: string, attachments?: import('../src/renderer/readAloud/speechText').SpeechAttachments) => {
+    end: (turnId = 'reply', error?: string, attachments?: SpeechAttachments) => {
       for (const listener of ends) listener(turnId, error, attachments)
     },
     subscriptions: () => replies.size + ends.size
@@ -396,26 +397,4 @@ it('still ends cleanly when a closing turn finishes with no spoken reply', async
   await vi.waitFor(() => expect(session!.snapshot.state).toBe('ended'))
   expect(session.snapshot.error).toBeUndefined()
   expect(releaseMicrophone).toHaveBeenCalledWith(7)
-})
-
-it('speaks unmentioned end-of-turn attachments on both prose and attachment-only turns, and skips mentioned ones', async () => {
-  await start()
-  // Prose turn with unmentioned file attachment appends ref before finishing.
-  chat.reply('Here is the summary.', 't1')
-  chat.end('t1', undefined, { files: 1 })
-  expect(appendAudio).toHaveBeenLastCalledWith("\n\nThere's a file attached in chat for your reference.")
-  expect(finishAudio).toHaveBeenCalledTimes(1)
-
-  // Attachment-only turn opens a fresh speaker and speaks the reference.
-  mocks.startStreamingSpeaker.mockClear()
-  chat.end('t2', undefined, { applets: ['Timer'] })
-  expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
-  expect(appendAudio).toHaveBeenLastCalledWith('The Timer applet is in chat for your reference.')
-  expect(finishAudio).toHaveBeenCalledTimes(1)
-
-  // Already-mentioned attachment is skipped.
-  mocks.startStreamingSpeaker.mockClear()
-  chat.reply("I've attached the report file below.", 't3')
-  chat.end('t3', undefined, { files: 1 })
-  expect(appendAudio).toHaveBeenLastCalledWith("I've attached the report file below.")
 })

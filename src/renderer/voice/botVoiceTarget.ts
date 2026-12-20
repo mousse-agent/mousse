@@ -101,7 +101,8 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
       const afterLive = live ? tools.filter((tool) => tool.afterMessageId === live.messageId) : []
       for (const tool of tools) if (!afterLive.includes(tool)) rows.push(toolRow(tool))
       if (live && liveTurnId && !rows.some((row) => row.rowId === live.messageId)) {
-        rows.push({ botId, turnId: liveTurnId, rowId: live.messageId, text: live.text })
+        const liveMedia = replyImages({ id: live.messageId, author: 'bot', kind: 'text', text: live.text }, remote, botId)
+        rows.push({ botId, turnId: liveTurnId, rowId: live.messageId, text: liveReplyText(liveMedia.text) })
       }
       for (const tool of afterLive) rows.push(toolRow(tool))
       return { activeTurnId, rows, failures, ...(attachments.size ? { attachments } : {}) }

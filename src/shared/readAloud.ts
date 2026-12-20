@@ -651,7 +651,8 @@ export const SUPERTONIC_EXPRESSION_TAGS = [
 /** Bracketed vocal directions documented for Groq's `canopylabs/orpheus-v1-english` only. */
 export const GROQ_ORPHEUS_ENGLISH_DIRECTIONS = [
   'cheerful', 'whisper', 'sad', 'angry', 'excited', 'fearful', 'surprised', 'laugh', 'chuckle', 'sigh',
-  'gasp', 'cough', 'sniffle', 'groan', 'yawn', 'dramatic', 'serious', 'calm', 'warm', 'friendly'
+  'gasp', 'cough', 'sniffle', 'groan', 'yawn', 'dramatic', 'serious', 'calm', 'warm', 'friendly',
+  'professionally', 'authoritatively', 'formally', 'confidently', 'casual'
 ] as const
 
 export interface ProviderSpeechRequest {

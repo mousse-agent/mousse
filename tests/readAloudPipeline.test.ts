@@ -12,8 +12,9 @@ import {
   createStreamSegmenter,
   markdownToSpeechChunks,
   markdownToSpeechText,
-  speechAttachmentReferences,
   speechCapabilitiesFor,
+  splitSpeechChunks,
+  unmentionedAttachmentReferences,
   type SpeechPiece,
   type SpeechPipelineOptions
 } from '../src/renderer/readAloud/speechText'
@@ -258,12 +259,21 @@ describe('streaming speaker', () => {
       // A synthetic image reference never suppresses a subsequent file reference.
       ['![a](https://x.test/a.png)\n![b](https://x.test/b.png)', "There are two images in chat for your reference. There's a file attached in chat for your reference.", { attachments: { files: 1 } }],
       // Titled applet mentioned with "applet" suppresses duplicate reference.
-      ['The Budget applet is ready.\n\n```mousse-applet\n{"title":"Budget"}\n```', 'The Budget applet is ready.']
+      ['The Budget applet is ready.\n\n```mousse-applet\n{"title":"Budget"}\n```', 'The Budget applet is ready.'],
+      // R7: escaped display math emits formula ref; two inline display blocks do not drop prose between them.
+      ['\\[x^2+y^2=z^2\\]', "There's a formula in chat for your reference."],
+      ['$$x=1$$ does not imply $$y=2$$', 'does not imply.'],
+      // R8: hard breaks inside pure image or bare-link paragraphs still classify as references.
+      ['![a](https://x.test/a.png)  \n![b](https://x.test/b.png)', 'There are two images in chat for your reference.'],
+      ['https://example.com  \nhttps://example.org', 'There are two links in chat for your reference.'],
+      // R9: kind-aware global pointer and plural nouns.
+      ['See the code in chat.\n\n```sh\nls\n```', 'See the code in chat. There\'s a file attached in chat for your reference.', { attachments: { files: 1 } }],
+      ['Check the attached files.', 'Check the attached files.', { attachments: { files: 2 } }]
     ]
     for (const [markdown, expected, opts] of rows) {
       expect(markdownToSpeechText(markdown, opts), markdown).toBe(expected)
     }
-    expect(speechAttachmentReferences({ applets: ['Timer', 'Notes'], files: 2 }, { surface: 'document' }))
+    expect(unmentionedAttachmentReferences('', { applets: ['Timer', 'Notes'], files: 2 }, 'document'))
       .toBe('The Timer and Notes applets are in the document for your reference. There are two files attached in the document for your reference.')
   })
 
@@ -276,10 +286,25 @@ describe('streaming speaker', () => {
     expect(markdownToSpeechText('<LAUGH>\nHi there <sigh> <unknown>.', { capabilities: supertonic })).toBe('<laugh> Hi there <sigh>.')
 
     const orpheusEn = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
-    expect(markdownToSpeechText('[CHEERFUL] Hi [FYI] and [laugh](https://example.com).', { capabilities: orpheusEn })).toBe('[cheerful] Hi, for your information, and laugh.')
+    expect(markdownToSpeechText('[CHEERFUL] [professionally] [authoritatively] [formally] [confidently] [casual] Hi, this is for you [FYI] and [laugh](https://example.com).', { capabilities: orpheusEn, english: true }))
+      .toBe('[cheerful] [professionally] [authoritatively] [formally] [confidently] [casual] Hi, this is for you, for your information, and laugh.')
 
     const orpheusAr = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-arabic-saudi', label: 'Orpheus AR' })
     expect(markdownToSpeechText('[whisper] Hi <laugh>.', { capabilities: orpheusAr })).toBe('whisper, Hi.')
+
+    const remote = speechCapabilitiesFor({ source: 'remote', node: 'nod_pc' })
+    expect(markdownToSpeechText('<laugh> Hi (quietly) [whisper].', { capabilities: remote })).toBe('<laugh> Hi (quietly) [whisper].')
+  })
+
+  it('enforces maxChars as a hard ceiling in splitSpeechChunks for number phrases and oversized tokens', () => {
+    const expanded = markdownToSpeechText('123456789 987654321 123456789')
+    expect(expanded.length).toBeGreaterThan(200)
+    const chunks = splitSpeechChunks(expanded, 200)
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(200)
+
+    const tokenChunks = splitSpeechChunks('x'.repeat(450), 200)
+    expect(tokenChunks.map((c) => c.length)).toEqual([200, 200, 51])
   })
 
   it('does not append a period to mid-sentence Supertonic cuts', () => {
@@ -295,12 +320,33 @@ describe('streaming speaker', () => {
     const segment = createStreamSegmenter()
     const first = segment({ text: 'Here is a complete opening sentence with more than sixty characters in total.', continues: false })
     expect(first).toHaveLength(1)
+    const clause = segment({ text: 'Even though the build ran smoothly across every single check last night,', continues: true })
+    expect(clause).toHaveLength(1)
 
     const long = await streamReply('Sure so the main reason it failed is the cache. More words follow here.', 1)
     expect(long.pieces[0]).toEqual({ text: 'Sure so the main reason it failed is the cache.', pauseAfter: 0.5 })
     const short = await streamReply('Yes. It worked fine in the end, as we hoped.', 1)
     expect(short.pieces[0]!.text).toBe('Yes.')
     expect(short.firstPieceAt).toBe('Yes. I'.length)
+
+    // R1: unclosed parenthesis on Kokoro is held back until closed (no `,` vs `(` prefix mismatch).
+    const parenStream = await streamReply('I handled this (including the tests) and it worked. Here are the results.', 3)
+    expect(parenStream.pieces.map((p) => p.text)).toEqual([
+      'I handled this (including the tests) and it worked.',
+      'Here are the results.'
+    ])
+
+    // R2: streaming image markdown in tiny deltas does not emit `!` or break prefix matching.
+    const imageStream = await streamReply('![chart](https://example.com/chart.png)', 3)
+    expect(imageStream.pieces.map((p) => p.text)).toEqual(["There's an image in chat for your reference."])
+
+    // R3: GFM table without leading pipes is held back whole even on 2-char deltas.
+    const noPipeTable = await streamReply('A | B\n---|---\na | b\nc | d\ne | f\ng | h', 2)
+    expect(noPipeTable.pieces.map((p) => p.text)).toEqual(["There's a table in chat for your reference."])
+
+    // R5: consecutive code fences separated by a blank line coalesce into one reference.
+    const twoCodes = await streamReply('```ts\nconst a = 1\n```\n\n```ts\nconst b = 2\n```', 4)
+    expect(twoCodes.pieces.map((p) => p.text)).toEqual(['There are two code snippets in chat for your reference.'])
 
     // Provider streaming skips mid-clause earlyOpening and gathers complete sentences.
     const provider = await streamReply(
