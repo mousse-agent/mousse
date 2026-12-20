@@ -6,8 +6,9 @@
 // and only then is any update feed (nightly*.yml) uploaded — so no installed app sees an update
 // before its download and checksum are live.
 //
-//   node scripts/nightly-release-assets.mjs upload --tag v<ver> --version <ver> --dir <dir> [--require-assets a,b]
+//   node scripts/nightly-release-assets.mjs upload --tag v<ver> --version <ver> --dir <dir> [--skip-feeds|--only-feeds] [--require-assets a,b]
 //   node scripts/nightly-release-assets.mjs sync-checksums --tag v<ver> --version <ver>
+//   node scripts/nightly-release-assets.mjs mark-tests-failed --tag v<ver> --version <ver>
 import { execFileSync } from 'node:child_process'
 import { createHash, randomInt } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -19,6 +20,14 @@ const SHA256_HEX = /^[0-9a-f]{64}$/
 const DIGEST_PREFIX = /^sha256:([0-9a-fA-F]{64})$/
 const SUM_LINE = /^([0-9a-fA-F]{64}) [ *](.+)$/
 const NIGHTLY_FEED = /^nightly.*\.yml$/
+export const TESTS_FAILED_BANNER = '> **Tests failed — not offered as an update.**'
+
+/** Prepends the failed-tests warning to release notes once (idempotent on reruns). */
+export function prependTestsFailedBanner(body) {
+  const trimmed = typeof body === 'string' ? body.trimStart() : ''
+  if (trimmed.toLowerCase().includes('tests failed — not offered as an update')) return trimmed
+  return trimmed ? `${TESTS_FAILED_BANNER}\n\n${trimmed}` : `${TESTS_FAILED_BANNER}\n`
+}
 
 export function checksumsFileName(version) {
   return `SHA256SUMS-${version}.txt`
@@ -155,6 +164,7 @@ export async function reconcileChecksums({
  */
 export async function uploadWithFeedOrdering({
   fileNames,
+  mode = 'both',
   requireAssets = [],
   hashFile,
   listAssets,
@@ -167,19 +177,23 @@ export async function uploadWithFeedOrdering({
     if (missing.length > 0) throw new Error(`Required release assets are not uploaded yet: ${missing.join(', ')}`)
   }
   const { payload, feeds } = splitReleaseFiles(fileNames)
-  if (payload.length > 0) {
+  const wantPayload = mode === 'both' || mode === 'payload-only'
+  const wantFeeds = mode === 'both' || mode === 'feeds-only'
+  const uploadedPayload = wantPayload ? payload : []
+  const uploadedFeeds = wantFeeds ? feeds : []
+  if (uploadedPayload.length > 0) {
     const payloadHashes = {}
-    for (const name of payload) payloadHashes[name] = await hashFile(name)
-    await uploadFiles(payload)
+    for (const name of uploadedPayload) payloadHashes[name] = await hashFile(name)
+    await uploadFiles(uploadedPayload)
     await reconcile(payloadHashes)
   }
-  if (feeds.length > 0) {
+  if (uploadedFeeds.length > 0) {
     const feedHashes = {}
-    for (const name of feeds) feedHashes[name] = await hashFile(name)
-    await uploadFiles(feeds)
+    for (const name of uploadedFeeds) feedHashes[name] = await hashFile(name)
+    await uploadFiles(uploadedFeeds)
     await reconcile(feedHashes)
   }
-  return { payload, feeds }
+  return { payload: uploadedPayload, feeds: uploadedFeeds }
 }
 
 function sha256File(filePath) {
@@ -208,15 +222,22 @@ async function retryGh(label, fn, attempts = 3) {
   throw lastError
 }
 
+const BOOLEAN_FLAGS = new Set(['skip-feeds', 'only-feeds'])
+
 function parseArgs(argv) {
   const [command, ...rest] = argv
   const flags = {}
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]
     if (!arg.startsWith('--')) throw new Error(`Unexpected argument: ${arg}`)
+    const name = arg.slice(2)
+    if (BOOLEAN_FLAGS.has(name)) {
+      flags[name] = true
+      continue
+    }
     const value = rest[++i]
     if (value === undefined) throw new Error(`Missing value for ${arg}`)
-    flags[arg.slice(2)] = value
+    flags[name] = value
   }
   return { command, flags }
 }
@@ -272,7 +293,32 @@ async function main(argv) {
     return
   }
 
+  if (command === 'mark-tests-failed') {
+    const tempDir = mkdtempSync(join(tmpdir(), 'mousse-notes-'))
+    try {
+      const current = await retryGh('read release notes', () =>
+        JSON.parse(runGh(['release', 'view', tag, '--json', 'body'])).body ?? ''
+      )
+      const next = prependTestsFailedBanner(current)
+      if (next !== current) {
+        const notesPath = join(tempDir, 'notes.md')
+        writeFileSync(notesPath, next, 'utf8')
+        await retryGh('edit release notes', () => runGh(['release', 'edit', tag, '--notes-file', notesPath]))
+        console.log(`[nightly-release-assets] marked ${tag} as tests failed`)
+      } else {
+        console.log(`[nightly-release-assets] ${tag} already marked as tests failed`)
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+    return
+  }
+
   if (command === 'upload') {
+    if (flags['skip-feeds'] && flags['only-feeds']) {
+      throw new Error('Pass at most one of --skip-feeds or --only-feeds')
+    }
+    const mode = flags['skip-feeds'] ? 'payload-only' : flags['only-feeds'] ? 'feeds-only' : 'both'
     const dir = flags.dir
     if (!dir || !existsSync(dir)) throw new Error('--dir must point to an existing folder')
     const fileNames = readdirSync(dir)
@@ -286,6 +332,7 @@ async function main(argv) {
     try {
       const uploaded = await uploadWithFeedOrdering({
         fileNames,
+        mode,
         requireAssets,
         hashFile: (name) => sha256File(join(dir, name)),
         listAssets: ops.listAssets,
@@ -308,7 +355,7 @@ async function main(argv) {
     return
   }
 
-  throw new Error('Usage: nightly-release-assets.mjs upload|sync-checksums --tag <tag> --version <version> [--dir <dir>] [--require-assets a,b]')
+  throw new Error('Usage: nightly-release-assets.mjs upload|sync-checksums|mark-tests-failed --tag <tag> --version <version> [--dir <dir>] [--skip-feeds|--only-feeds] [--require-assets a,b]')
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

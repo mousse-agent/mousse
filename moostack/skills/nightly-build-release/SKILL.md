@@ -44,9 +44,9 @@ Repeat until a run publishes. There is no retry limit. Stop and report only when
 
 ## Confirm the release
 
-Nightlies publish in two phases: **Publish nightly** creates the prerelease as soon as checks, Linux x64 and Windows x64 app finish; each remaining target uploads its files and checksums as it finishes, and **Upload macOS update feed** publishes `nightly-mac.yml` only once both macOS builds are uploaded. **Finalize checksums** reconciles `SHA256SUMS-<version>.txt` after all phase-2 jobs settle and fails the run naming any missing platform (leaving the published release up for platforms that succeeded).
+Nightlies publish binaries separately from update feeds: **Publish nightly** creates the prerelease as soon as Linux x64 finishes (~6 min), and each other package uploads its installers/archives and checksums as it finishes without feeds. Each platform's update feed (`nightly-linux.yml`, `nightly-linux-arm64.yml`, `nightly.yml`, and `nightly-mac.yml` once both macOS builds are up) is uploaded only after both that platform's binaries are uploaded and **Checks** pass. If **Checks** fail, no update feeds are published, **Finalize release** marks the release notes `Tests failed — not offered as an update`, and the run fails. **Finalize release** also reconciles `SHA256SUMS-<version>.txt` and fails the run naming any missing platform.
 
-When the run ends (or after phase 1 for Linux x64 / Windows x64 installs), check `gh release list --limit 3` and `gh release view v<version>` for the new `<next stable>-nightly.<UTC date>.<run number>` prerelease and its assets. Tell the user the version, the commit it was built from, any missing platforms if a phase-2 job failed, and what changed since the previous nightly (the release notes list the PRs).
+When the run ends (or once a platform's binaries are uploaded and checks have passed), check `gh release list --limit 3` and `gh release view v<version>` for the new `<next stable>-nightly.<UTC date>.<run number>` prerelease and its assets. Tell the user the version, the commit it was built from, whether checks passed and update feeds were published, any missing platforms, and what changed since the previous nightly (the release notes list the PRs).
 
 ## Install it on the user's machine
 

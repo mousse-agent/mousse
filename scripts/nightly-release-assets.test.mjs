@@ -7,8 +7,10 @@ import {
   missingAssets,
   parseAssetDigest,
   parseChecksums,
+  prependTestsFailedBanner,
   reconcileChecksums,
   splitReleaseFiles,
+  TESTS_FAILED_BANNER,
   uploadWithFeedOrdering
 } from './nightly-release-assets.mjs'
 
@@ -147,6 +149,7 @@ describe('uploadWithFeedOrdering', () => {
       () =>
         uploadWithFeedOrdering({
           fileNames: ['nightly-mac.yml'],
+          mode: 'feeds-only',
           requireAssets: ['Mousse-arm64-mac.zip', 'Mousse-x64-mac.zip'],
           hashFile: async () => hexA,
           listAssets: async () => [asset('Mousse-arm64-mac.zip', hexA)],
@@ -156,5 +159,36 @@ describe('uploadWithFeedOrdering', () => {
       /Mousse-x64-mac\.zip/
     )
     assert.deepEqual(events, [])
+  })
+
+  it('supports payload-only and feeds-only modes separately', async () => {
+    const payloadEvents = []
+    await uploadWithFeedOrdering({
+      fileNames: ['nightly-linux.yml', 'Mousse-0.3.2.AppImage'],
+      mode: 'payload-only',
+      hashFile: async () => hexA,
+      listAssets: async () => [],
+      uploadFiles: async (names) => payloadEvents.push(`upload:${names.join(',')}`),
+      reconcile: async (hashes) => payloadEvents.push(`reconcile:${Object.keys(hashes).join(',')}`)
+    })
+    assert.deepEqual(payloadEvents, ['upload:Mousse-0.3.2.AppImage', 'reconcile:Mousse-0.3.2.AppImage'])
+
+    const feedEvents = []
+    await uploadWithFeedOrdering({
+      fileNames: ['nightly-linux.yml', 'Mousse-0.3.2.AppImage'],
+      mode: 'feeds-only',
+      requireAssets: ['Mousse-0.3.2.AppImage'],
+      hashFile: async () => hexB,
+      listAssets: async () => [asset('Mousse-0.3.2.AppImage', hexA)],
+      uploadFiles: async (names) => feedEvents.push(`upload:${names.join(',')}`),
+      reconcile: async (hashes) => feedEvents.push(`reconcile:${Object.keys(hashes).join(',')}`)
+    })
+    assert.deepEqual(feedEvents, ['upload:nightly-linux.yml', 'reconcile:nightly-linux.yml'])
+  })
+
+  it('prepends the failed-tests banner once without duplicating it', () => {
+    const once = prependTestsFailedBanner('Nightly build of abc123.')
+    assert.equal(once, `${TESTS_FAILED_BANNER}\n\nNightly build of abc123.`)
+    assert.equal(prependTestsFailedBanner(once), once)
   })
 })
