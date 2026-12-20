@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a thread a bot started asks you several questions at once, the bot can show them as one card in its chat, and one Send passes all your answers to the thread as yours.
 - Limits now loads remote limits, merges Codex accounts, shows OpenRouter balance, hides local servers, and is compact.
 - Personal bots can now use local models and API-key providers again, and providers that cannot run bots show up in the bot model picker with the reason why.
 - Read aloud and voice chat now briefly point to code, diagrams, large tables, applets, images, files, formulas, and links instead of skipping them, keep supported voice expression tags, and speak with smoother pauses.

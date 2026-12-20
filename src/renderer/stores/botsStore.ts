@@ -6,6 +6,7 @@ import type { BotChatMessage, BotChatQuote, BotChip, BotDetail, BotSummary } fro
 import type { BotTalkUsage } from '../../shared/bots/personal/talkUsage'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry } from '../../shared/bots/personal/memory'
+import type { BotCardAnswer } from '../../shared/bots/personal/questions'
 import type { BotModelPick, BotModelSlots } from '../../shared/bots/personal/definition'
 import type { NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import { BOT_SANDBOX_DRAFT_DEFAULT, type NewBotSandbox } from '../../shared/bots/personal/sandbox'
@@ -339,13 +340,13 @@ interface BotsState {
   answer(botId: string, askId: string, answer: BotAskAnswer): Promise<void>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<boolean>
   /**
-   * The owner taps one of a question's answers: it is their reply to the question, which the bot answers. False when it
-   * was not sent (the error says why, or the service has no buttons for questions).
+   * The owner taps one of a question's answers (or sends a card's answers together): it is their reply to the question,
+   * which the bot answers. False when it was not sent (the error says why, or the service has no buttons for questions).
    */
   answerAction(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now'): Promise<BotActionRefusal | null>
   /** The owner's Continue or Stop on what the bot holds for them (`BotSummary.chainHold`). Rejects with why it did nothing. */
   answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void>
-  answerQuestion(botId: string, questionId: string, choice: string): Promise<boolean>
+  answerQuestion(botId: string, questionId: string, choice: string | BotCardAnswer[]): Promise<boolean>
   /**
    * The owner's reaction on one of the bot's messages: shown at once, and put back as it was when the service refuses
    * it. `null` removes it. It never starts a turn.

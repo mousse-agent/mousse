@@ -126,7 +126,7 @@ import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
-import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type BotQuestionRelay, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
 import { nudgeSlot, actionNudgeId, type ActionNudgeFollowUp } from './questionFollowUps'
@@ -508,9 +508,10 @@ export interface BotEngineHost {
   launchedThreads?(creatorThreadIds: ReadonlySet<string>, botId: string): BotLaunchedThread[]
   /**
    * The question of a thread bot `botId` started that it may show its owner to answer through it
-   * (docs/plans/owner-answer-relay.md), as the thread asked it, or why not. Absent: none can be shown.
+   * (docs/plans/owner-answer-relay.md), as the thread asked it (one question, or a card of several), or why not. Absent:
+   * none can be shown.
    */
-  ownerRelayQuestion?(botId: string, requestId: string): (BotQuestionRelay & { prompt: string }) | { refused: string }
+  ownerRelayQuestion?(botId: string, requestId: string): ThreadRelayQuestions | { refused: string }
   /** Forget reached owner answers relayed to threads: those threads' rows lose the words. Returns the rows done with. */
   forgetOwnerRelays?(rows: ReadonlyArray<{ threadId: string; rowId: string }>): Array<{ threadId: string; rowId: string }>
   /**
@@ -13918,7 +13919,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * `question_ask` with `threadRequest` (docs/plans/owner-answer-relay.md): the chat turn shows its owner the question a
    * thread it started waits on, as Mousse reads it from the thread's request (`ownerRelayQuestion`): its words and options,
-   * never the bot's. Nothing follows it up (no nudge, no default): the thread waits on it, and the bot's chat lists it.
+   * never the bot's. A card of several questions is one question of the bot's, answered with one Send. Nothing follows it
+   * up (no nudge, no default): the thread waits on it, and the bot's chat lists it.
    */
   askThreadQuestion(botId: string, activationId: string, requestId: string): { asked: boolean; text: string; questionIds?: string[] } {
     const row = this.store.activation(activationId)
@@ -13927,7 +13929,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!question) return { asked: false, text: 'Thread questions can\'t be shown here.' }
     if ('refused' in question) return { asked: false, text: question.refused }
     const asked = this.askOwner(botId, activationId, [{ spec: threadQuestionSpec(question) }])
-    return asked.asked ? { ...asked, text: `Shown to your owner under your reply, as "${plainLabel(question.title, 60)}" asks it.` } : asked
+    const title = plainLabel(question.title, 60)
+    const count = question.questions.length
+    return asked.asked
+      ? { ...asked, text: count > 1 ? `Shown to your owner under your reply as one card of ${count} questions, as "${title}" asks them; they answer them all with one Send.` : `Shown to your owner under your reply, as "${title}" asks it.` }
+      : asked
   }
 
   /**

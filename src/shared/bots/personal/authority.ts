@@ -89,15 +89,21 @@ export interface BotChatTranscript {
   messages: Array<{ id: string; author: 'owner' | 'bot'; at: string; text: string }>
 }
 
-/** An owner's answer, bound in their bot's chat to one question of one of their threads, checked for a turn. */
+/**
+ * An owner's answer, bound in their bot's chat to one question of one of their threads (or to every question of a card
+ * of them, docs/plans/owner-answer-relay.md), checked for a turn.
+ */
 export interface OwnerReplyBinding {
-  target: { threadId: string; requestId: string; questionId: string }
-  /** Typed: the owner's saved message, exactly. Option: the id of the thread's option they tapped. */
-  answer: { kind: 'typed'; text: string } | { kind: 'option'; optionId: string; label: string }
+  target: { threadId: string; requestId: string }
+  /** One per question it answers, in the thread's order: one, or every question of a card. */
+  answers: Array<{ questionId: string; answer: OwnerReplyAnswer }>
   /** The owner's saved message in the bot's chat. */
   messageId: string
   botName: string
 }
+
+/** Typed: the owner's saved words, exactly. Option: the id of the thread's option they tapped. */
+export type OwnerReplyAnswer = { kind: 'typed'; text: string } | { kind: 'option'; optionId: string; label: string }
 
 /** Where a binding stands: reserved by a call that has not recorded its outcome yet, delivered, or closed undelivered. */
 export type OwnerReplyState =

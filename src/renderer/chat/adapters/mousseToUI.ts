@@ -599,7 +599,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
         toolCallId: msg.id,
         state: 'output-available',
         input: {
-          questions: [{ prompt: relay.prompt, chosen: relay.option ? [relay.option.label] : [], ...(relay.text ? { reply: relay.text } : {}) }],
+          // A card's row names each question it answered (`parts`); one question's is the row itself.
+          questions: (relay.parts ?? [relay]).map((part) => ({ prompt: part.prompt, chosen: part.option ? [part.option.label] : [], ...(part.text ? { reply: part.text } : {}) })),
           relay: { botId: relay.botId, botName: relay.botName, messageId: relay.messageId, ...(relay.forgotten ? { forgotten: true } : {}) },
         },
       } as unknown as UIMessage['parts'][number]]

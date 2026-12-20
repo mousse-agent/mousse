@@ -51,7 +51,7 @@ import {
   type BotDeviceChoice,
   type NewBotAccess
 } from '../../../shared/bots/personal/deviceAccess'
-import { lateAnsweringLine, plainChoices, type BotQuestionLateAnswer, type BotQuestionSpec } from '../../../shared/bots/personal/questions'
+import { cardAnswersOf, cardAnswerText, lateAnsweringLine, plainChoices, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer, type BotQuestionSpec } from '../../../shared/bots/personal/questions'
 import { grantedPermissions, permissionId, starterManifest, withoutPermission } from './projection'
 import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
@@ -254,6 +254,7 @@ export function messageInput(
   const asked = question?.(row.questionId)
   if (asked?.status === 'defaulted' && row.id && asked.answerMessage === row.id) return `${lateLineOf(asked)}\n\n${body}`
   // A thread's question the bot showed them: it passes their answer on by the question's id (docs/plans/owner-answer-relay.md).
+  if (asked?.spec.relay?.parts) return `${relayCardAnsweringLine(asked.spec.question, asked.spec.relay.title, row.questionId)}\n\n${body}`
   if (asked?.spec.relay) return `${relayAnsweringLine(asked.spec.question, asked.spec.relay.title, row.questionId)}\n\n${body}`
   return `${answeringLine(asked?.spec.question ?? reply.text)}\n\n${body}`
 }
@@ -261,6 +262,14 @@ export function messageInput(
 /** The line before the owner's answer to a thread's question the bot showed them: which thread, and how to pass it on. */
 export function relayAnsweringLine(question: string, title: string, questionId: string): string {
   return `(Answering the question of your thread "${cutQuote(title)}" you showed them: "${cutQuote(question)}". To pass their answer on to that thread as theirs, call request_answer with ownerReply "${questionId}" and no answers.)`
+}
+
+/**
+ * The line before the owner's answers to a card of a thread's questions the bot showed them: which thread, its questions
+ * (numbered, as the answers are), and how to pass every answer on at once.
+ */
+export function relayCardAnsweringLine(questions: string, title: string, questionId: string): string {
+  return `(Answering the questions of your thread "${cutQuote(title)}" you showed them as one card: "${cutQuote(questions)}". Their answers are numbered as its questions are. To pass them all on to that thread as theirs, call request_answer with ownerReply "${questionId}" and no answers.)`
 }
 
 /** The line before the owner's late answer to a question the bot went on with its default for: the question, and the default. */
@@ -1096,7 +1105,7 @@ export class BotChatService {
     }
   }
 
-  async answerQuestion(input: { botId: string; questionId: string; choice: string; clientRequestId: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
+  async answerQuestion(input: { botId: string; questionId: string; choice?: string; answers?: readonly BotCardAnswer[]; clientRequestId: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
     this.engine.definitionOf(input.botId)
     const existing = this.store.messageByRequest(input.clientRequestId)
     if (existing) {
@@ -1106,6 +1115,17 @@ export class BotChatService {
       return { message: again.message, ...this.bubbleOf(input.questionId) }
     }
     const question = this.questionToAnswer(input.botId, input.questionId)
+    // A card of a thread's questions, answered all at once with one Send (docs/plans/owner-answer-relay.md): one owner
+    // message, which answers the card with every answer, each a label or their words exactly as typed.
+    const parts = question.lane === 'chat' ? question.spec.relay?.parts : undefined
+    if (input.answers !== undefined || parts) {
+      if (!parts || input.choice !== undefined) throw new BotEngineError('invalid_params', parts ? 'Answer each of the card\'s questions, then send.' : 'Pick one of the question\'s answers.')
+      const card = cardAnswersOf(input.answers, parts)
+      if ('problem' in card) throw new BotEngineError('invalid_params', card.problem)
+      const { message, started } = await this.send({ botId: input.botId, text: cardAnswerText(card), clientRequestId: input.clientRequestId, replyTo: question.messageId!, ...(input.from ? { from: input.from } : {}) }, { questionId: question.id, card })
+      await started
+      return { message, ...this.bubbleOf(question.id) }
+    }
     const choice = question.spec.choices.find((entry) => entry.label === input.choice)
     if (!choice) throw new BotEngineError('invalid_params', 'Pick one of the question\'s answers.')
     // A question the bot's work waits on: the tap answers the work, which goes on with it; no chat turn starts. Once the
@@ -1233,7 +1253,7 @@ export class BotChatService {
    * once the turn has started (or the message joined one). What `started` does synchronously (the queued turn taking the
    * lane) runs before this returns, so messages keep their order however the caller waits.
    */
-  private async send(input: BotChatSendInput, tap?: { questionId: string; choice: string }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
+  private async send(input: BotChatSendInput, tap?: { questionId: string; choice: string } | { questionId: string; card: BotCardPartAnswer[] }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
     // A bot being moved was snapshotted already: a message written here now would be lost when its copy is retired.
     if (this.engine.transfer.isTransferring(input.botId)) {
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Send this once the move finishes.')
@@ -1303,10 +1323,13 @@ export class BotChatService {
         // The question this message answers: the one tapped, or the one its reply names (its bubble, or a nudge of it),
         // when a tap could still answer it. Read in the transaction, so a tap on another device is never answered twice.
         const asked = tap ? this.store.question(tap.questionId) : replyTo?.questionId && replyTo.author === 'bot' ? this.store.question(replyTo.questionId) : undefined
-        const answering = asked && asked.lane === 'chat' && (asked.status === 'open' || asked.status === 'moved_on') ? asked : undefined
+        // A card of a thread's questions is answered only by its answers sent together, never by a reply in words or a
+        // single tap; nor are those answers anything else's.
+        const card = tap && 'card' in tap ? tap.card : undefined
+        const answering = asked && asked.lane === 'chat' && (asked.status === 'open' || asked.status === 'moved_on') && Boolean(asked.spec.relay?.parts) === Boolean(card) ? asked : undefined
         // A question the bot already went ahead on with its default (a chat's, or one whose work ended): the owner's late
         // answer, kept with the default, and the bot hears that it had gone ahead.
-        const late = !answering && asked?.status === 'defaulted' && !asked.answer?.late && (asked.lane === 'chat' || this.workAnswerMode(asked) === 'chat') ? asked : undefined
+        const late = !answering && !card && asked?.status === 'defaulted' && !asked.answer?.late && (asked.lane === 'chat' || this.workAnswerMode(asked) === 'chat') ? asked : undefined
         if (tap && !answering && !late) throw new BotEngineError(asked?.status === 'withdrawn' ? 'question_closed' : 'question_answered', asked?.status === 'withdrawn' ? 'This question is no longer open.' : 'This was already answered.')
         const answers = answering ?? late
         const posted = this.engine.chat.post({
@@ -1321,8 +1344,8 @@ export class BotChatService {
           ...(replyTo ? { replyTo: replyTo.id } : {}),
           ...(answers ? { questionId: answers.id } : {})
         })
-        if (answering) this.store.answerQuestion(answering.id, tap ? { choice: tap.choice, by: 'owner', tapped: true } : { text, by: 'owner' }, posted.id)
-        if (late) this.store.lateAnswer(late.id, tap ? { choice: tap.choice, tapped: true } satisfies BotQuestionLateAnswer : { text }, posted.id)
+        if (answering) this.store.answerQuestion(answering.id, card ? { by: 'owner', card } : tap && 'choice' in tap ? { choice: tap.choice, by: 'owner', tapped: true } : { text, by: 'owner' }, posted.id)
+        if (late) this.store.lateAnswer(late.id, tap && 'choice' in tap ? { choice: tap.choice, tapped: true } satisfies BotQuestionLateAnswer : { text }, posted.id)
         // Any other question still open is moved past: the owner wrote something else, and the bot hears what it had asked.
         // The ones asked with the question answered stay open: the owner answers a batch one tap at a time.
         const moved = this.store.moveOnQuestions(input.botId, posted.id, answers)

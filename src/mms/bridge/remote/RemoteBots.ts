@@ -23,7 +23,7 @@ import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, 
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotSchedule } from '../../../shared/bots/personal/definition'
-import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
+import { cardAnswersShaped, MAX_CHOICE_LABEL_CHARS, type BotCardAnswer } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_REMOTE_BOT_CHAT_BYTES, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
@@ -558,7 +558,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
-      ok(text(p.choice, MAX_CHOICE_LABEL_CHARS))
+      // A tap names one answer; a card's answers come together, one per question (version 2).
+      ok(p.answers !== undefined ? p.choice === undefined && cardAnswersShaped(p.answers, REMOTE_BOT_MESSAGE_BYTES) : text(p.choice, MAX_CHOICE_LABEL_CHARS))
       break
     case 'bots.create':
       ok(lookOf(p.look))
@@ -1873,7 +1874,7 @@ export function remoteBotMethods(options: {
         const { message, question } = await port.answerQuestion({
           botId: botId(p),
           questionId: p.questionId as string,
-          choice: p.choice as string,
+          ...(p.answers !== undefined ? { answers: p.answers as BotCardAnswer[] } : { choice: p.choice as string }),
           clientRequestId: p.clientRequestId as string,
           from: { limit: limitOf(context), node: context.caller.node }
         })
