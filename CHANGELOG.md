@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your Mousse ID now shows a soft gradient picture instead of a coloured letter.
 - Local file links and inline code chips in chat now look quieter so replies are easier to read, and web links show each site's own favicon when available with the monochrome icon as a fallback.
 - Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
 - Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.

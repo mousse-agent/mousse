@@ -1,4 +1,4 @@
-/** The eight colours shared by the account avatar and the profile colour dots. */
+/** The eight profile colours, for the profile avatar and its colour dots. */
 export const PROFILE_SWATCHES = [
   { name: 'Slate', color: '#4d6088' },
   { name: 'Violet', color: '#604880' },
@@ -12,12 +12,15 @@ export const PROFILE_SWATCHES = [
 
 export const PROFILE_PALETTE: readonly string[] = PROFILE_SWATCHES.map((swatch) => swatch.color)
 
-/** A stable palette colour for a string, so one account or profile always gets the same one. */
-export function paletteColorFor(seed: string): string {
+/** A stable index below `length` for a string, so one account or profile always gets the same pick. */
+export function stableIndex(seed: string, length: number): number {
   let hash = 0
   for (const char of seed) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
-  return PROFILE_PALETTE[hash % PROFILE_PALETTE.length]!
+  return hash % length
 }
+
+/** A stable palette colour for a string, so one account or profile always gets the same one. */
+export const paletteColorFor = (seed: string): string => PROFILE_PALETTE[stableIndex(seed, PROFILE_PALETTE.length)]!
 
 /**
  * A profile's colour wherever it shows (sidebar footer, rail avatar, menu dots): the stored one, else a palette

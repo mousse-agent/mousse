@@ -45,7 +45,7 @@
 .profile-switcher.profile-sidebar-loading { min-height: 44px; }
 .profile-switcher-sidebar > button:not(.profile-sidebar-trigger) { padding: 8px; font-size: 12px; }
 
-/* Avatars: the profile's own, and the account's (palette colour from profilePalette.ts). */
+/* Avatars: the profile's own (palette colour from profilePalette.ts), and the account's picture (mousseIdAvatars.ts). */
 .profile-avatar {
   display: inline-grid;
   place-items: center;
@@ -54,7 +54,7 @@
   height: 24px;
   overflow: hidden;
   border-radius: 50%;
-  /* The colour is always set inline (profileColor / paletteColorFor), the same in every theme. */
+  /* A profile's colour is set inline (profileColor), the same in every theme; the account's is its picture. */
   box-shadow: none;
   color: white;
   font-size: 11px;

@@ -59,8 +59,9 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(menu.columns.map((column: any) => column.label)).toEqual(['Account', 'Profiles'])
     expect(menu.columns[0].box.left).toBe(menu.columns[1].box.left)
     expect(menu.columns[0].box.top).toBeLessThan(menu.columns[1].box.top)
+    // A signed-in account shows its Mousse ID picture, not a letter.
     // The email is never in the clear: scrambled and blurred until clicked, as provider account emails are.
-    expect(menu.identity).toMatchObject({ name: 'Mousse ID', email: expect.stringContaining('Plus'), avatar: 52, emptyAvatar: false, hiddenEmail: 'Show email' })
+    expect(menu.identity).toMatchObject({ name: 'Mousse ID', email: expect.stringContaining('Plus'), avatar: 52, emptyAvatar: false, hiddenEmail: 'Show email', picture: expect.stringMatching(/^data:image\/svg\+xml/) })
     expect(menu.identity.shownText).not.toContain('ada.lovelace@example.com')
     expect(menu.profiles.map((row: any) => [row.name, row.checked, row.check])).toEqual([['Adithya', 'true', true], ['Studio', 'false', false], ['Design', 'false', false]])
     expect(menu.kebabs).toEqual(['Adithya profile actions', 'Studio profile actions', 'Design profile actions'])
