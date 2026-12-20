@@ -480,9 +480,10 @@ export class HelperConnection implements EngineConnection {
 
 /** The pairing a helper identity belongs to, and the grant it holds on this computer. */
 export interface HelperPeers {
+  hasAlternates?(identity: string): boolean
   /** `uses`: this computer uses that one (false for a pairing that only lets it in here); unset reads as true. */
   byIdentity(
-    identity: string, grant?: string
+    identity: string, grant?: string, requested?: NodeId
   ): { node: NodeId; grant: string; endpoint: string; uses?: boolean } | undefined
 }
 
@@ -507,6 +508,10 @@ export class EngineHelper {
   /** Connections up for an identity with no pairing here yet, by the helper's number. */
   private readonly pendingStreams = new Map<number, Record<string, unknown>[]>()
   private readonly unclaimed = new Map<number, Record<string, unknown>>()
+  /** A dial reply and conn.up may arrive in either order. Only the connection number binds them. */
+  private readonly dialing = new Map<string, number>()
+  private readonly requested = new Map<number, { identity: string; node: NodeId }>()
+  private readonly awaitingDial = new Set<number>()
   /** Live outbound connections whose app-level attach failed while the helper still holds them up. */
   private readonly attachRetries = new Map<number, { timer: ReturnType<typeof setTimeout>; failures: number }>()
   private readonly pausedListeners: Array<(reason: string | undefined) => void> = []
@@ -533,6 +538,9 @@ export class EngineHelper {
       this.unclaimed.clear()
       this.pendingStreams.clear()
       this.ups.clear()
+      this.awaitingDial.clear()
+      this.requested.clear()
+      this.dialing.clear()
       this.trying.clear()
       for (const entry of this.attachRetries.values()) clearTimeout(entry.timer)
       this.attachRetries.clear()
@@ -562,11 +570,30 @@ export class EngineHelper {
    * Asks the helper to connect to a pairing; its `conn.up` attaches the connection. A connection the helper holds
    * up already (`already`) whose use here ended (its hello was refused) is attached again.
    */
-  async dial(identity: string): Promise<{ conn?: number; already: boolean }> {
+  async dial(identity: string, node?: NodeId): Promise<{ conn?: number; already: boolean }> {
+    if (node && this.options.peers.hasAlternates?.(identity) === false) node = undefined
     // A connection the other computer dialled that carries calls both ways is this computer's way to it: no dial back.
-    const both = this.callBack(identity)
+    const both = this.callBack(identity, node)
     if (both !== undefined) return { conn: both, already: true }
-    const answer = await this.channel.request('dial', { identity })
+    if (node) this.dialing.set(identity, (this.dialing.get(identity) ?? 0) + 1)
+    let answer
+    try {
+      answer = await this.channel.request('dial', { identity })
+      if (node && typeof answer.conn === 'number' && !this.connections.has(answer.conn))
+        this.requested.set(answer.conn, { identity, node })
+    } finally {
+      if (node) {
+        const remaining = (this.dialing.get(identity) ?? 1) - 1
+        if (remaining) this.dialing.set(identity, remaining)
+        else this.dialing.delete(identity)
+        for (const conn of this.awaitingDial) {
+          const event = this.ups.get(conn)
+          if (event?.identity !== identity || (remaining && !this.requested.has(conn))) continue
+          this.awaitingDial.delete(conn)
+          this.claimConn(conn, event, event)
+        }
+      }
+    }
     this.reattach(identity)
     return {
       ...(typeof answer.conn === 'number' ? { conn: answer.conn } : {}),
@@ -581,7 +608,7 @@ export class EngineHelper {
    */
   reattach(identity: string, inbound = false): void {
     for (const [conn, event] of [...this.ups]) {
-      if (event.identity !== identity || (!inbound && event.dir !== 'out') || this.unclaimed.has(conn)) continue
+      if (event.identity !== identity || (!inbound && event.dir !== 'out') || this.unclaimed.has(conn) || this.awaitingDial.has(conn)) continue
       const connection = this.connections.get(conn)
       if (connection?.isOpen()) continue
       connection?.resetStreams('cancelled')
@@ -595,12 +622,12 @@ export class EngineHelper {
    * (again, when its use ended, as a hello the other computer refused before it granted this computer). Answers that
    * connection's number, or undefined without one. The helper says `both` only once the caller's HELLO agreed it.
    */
-  callBack(identity: string): number | undefined {
-    if (this.options.peers.byIdentity(identity)?.uses === false) return undefined
+  callBack(identity: string, node?: NodeId): number | undefined {
+    if (this.options.peers.byIdentity(identity, undefined, node)?.uses === false) return undefined
     for (const [conn, event] of this.ups) {
       if (event.identity !== identity || event.dir !== 'in' || event.both !== true) continue
       const inbound = this.connections.get(conn)
-      if (!inbound?.isOpen()) continue
+      if (!inbound?.isOpen() || (node && inbound.peer !== node)) continue
       if (!this.reverse.get(conn)?.isOpen()) this.attachReverse(conn, event, 'outbound')
       return conn
     }
@@ -611,10 +638,11 @@ export class EngineHelper {
    * Calls `identity` back once on a connection it dialled here, whether or not this computer uses it yet: true once
    * that computer served the call (its hello answered, so it holds a live grant for this one), false otherwise.
    */
-  async served(identity: string): Promise<boolean> {
+  async served(identity: string, node?: NodeId): Promise<boolean> {
     for (const [conn, event] of [...this.ups]) {
       if (event.identity !== identity || event.dir !== 'in' || event.both !== true) continue
-      if (!this.connections.get(conn)?.isOpen()) continue
+      const incoming = this.connections.get(conn)
+      if (!incoming?.isOpen() || (node && incoming.peer !== node)) continue
       if (await this.tryCallBack(conn, event)) return true
     }
     return false
@@ -647,7 +675,8 @@ export class EngineHelper {
     retryFailures = 0,
     role?: string
   ): HelperConnection | undefined {
-    const peer = this.options.peers.byIdentity(String(event.identity), grant)
+    const requested = direction === 'outbound' ? this.connections.get(conn)?.peer : undefined
+    const peer = this.options.peers.byIdentity(String(event.identity), grant, requested)
     if (!peer) return undefined
     if (direction === 'outbound') this.clearAttachRetry(conn)
     this.reverse.get(conn)?.resetStreams('cancelled')
@@ -868,7 +897,8 @@ export class EngineHelper {
       this.unclaimed.set(conn, event)
       return
     }
-    const peer = this.options.peers.byIdentity(identity, grant)
+    const target = direction === 'outbound' ? this.requested.get(conn) : undefined
+    const peer = this.options.peers.byIdentity(identity, grant, target?.identity === identity ? target.node : undefined)
     if (!peer) {
       this.unclaimed.set(conn, event)
       return
@@ -904,6 +934,10 @@ export class EngineHelper {
       )
         return
       this.ups.set(event.conn, event)
+      if (event.dir === 'out' && this.dialing.has(event.identity) && !this.requested.has(event.conn)) {
+        this.awaitingDial.add(event.conn)
+        return
+      }
       this.up(event)
       return
     }
@@ -913,6 +947,8 @@ export class EngineHelper {
       this.unclaimed.delete(event.conn)
       this.pendingStreams.delete(event.conn)
       this.ups.delete(event.conn)
+      this.awaitingDial.delete(event.conn)
+      this.requested.delete(event.conn)
       this.trying.delete(event.conn)
       const reason = typeof event.reason === 'string' ? event.reason : 'closed'
       const other = this.reverse.get(event.conn)
@@ -946,6 +982,15 @@ export class EngineHelper {
       const handle = event.handle,
         label = event.label
       if (typeof handle !== 'number') return
+      if (typeof event.conn === 'number' && this.awaitingDial.has(event.conn)) {
+        const waiting = this.pendingStreams.get(event.conn) ?? []
+        if (waiting.length >= 32) this.channel.reset(handle, 'refused')
+        else {
+          waiting.push(event)
+          this.pendingStreams.set(event.conn, waiting)
+        }
+        return
+      }
       const cls = event.class === 'bulk' ? 'bulk' : 'interactive'
       const role = typeof event.role === 'string' && GRANT_ROLE.test(event.role) ? event.role : undefined
       const pending =
@@ -1006,7 +1051,7 @@ export class EngineHelper {
       if (
         up?.both === true &&
         !this.reverse.get(event.conn as number)?.isOpen() &&
-        this.options.peers.byIdentity(String(up.identity))?.uses !== false
+        this.options.peers.byIdentity(String(up.identity), undefined, connection.peer)?.uses !== false
       )
         this.attachReverse(event.conn as number, up, 'outbound')
     }

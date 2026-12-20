@@ -133,6 +133,45 @@ describe('what the app queues for the helper', () => {
 })
 
 describe('the helper, as the app sees it', () => {
+  it('calls back on the pairing identified by the inbound grant', async () => {
+    const p = pipe()
+    const attached: NodeId[] = []
+    const direct = 'direct' as NodeId
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint, grant, requested) => ({
+        node: grant === '2' ? account : requested ?? direct, grant: grant ?? '1', endpoint
+      }) },
+      attach: async connection => { attached.push(connection.peer) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true }))
+    expect(helper.callBack('ab', direct)).toBeUndefined()
+    expect(helper.callBack('ab', account)).toBe(2)
+    expect(attached).toEqual([account, account])
+  })
+
+  it.each([false, true])('attaches the requested pairing by connection number, event first %s', async (early) => {
+    const p = pipe()
+    const attached: NodeId[] = []
+    const direct = 'direct' as NodeId
+    const account = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint, _grant, requested) => ({ node: requested ?? direct, grant: '1', endpoint }) },
+      attach: async connection => { attached.push(connection.peer) },
+      name: () => 'Desk'
+    })
+    const dial = helper.dial('ab', account)
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    const up = () => p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
+    if (early) up()
+    p.push(jsonFrame({ re: request.id, conn: 2 }))
+    await dial
+    if (!early) up()
+    p.push(jsonFrame({ ev: 'conn.up', conn: 3, identity: 'ab', dir: 'out' }))
+    expect(attached).toEqual([account, direct])
+  })
+
   it('releases the streams of a connection that went down, with their credit', () => {
     const p = pipe()
     const ended: Array<string | undefined> = []
