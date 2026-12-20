@@ -44,7 +44,9 @@ Repeat until a run publishes. There is no retry limit. Stop and report only when
 
 ## Confirm the release
 
-When the run ends with success, check `gh release list --limit 3` and `gh release view v<version>` for the new `<next stable>-nightly.<UTC date>.<run number>` prerelease and its assets. Tell the user the version, the commit it was built from and what changed since the previous nightly (the release notes list the PRs).
+Nightlies publish in two phases: **Publish nightly** creates the prerelease as soon as checks, Linux x64 and Windows x64 app finish; each remaining target uploads its files and checksums as it finishes, and **Upload macOS update feed** publishes `nightly-mac.yml` only once both macOS builds are uploaded. **Finalize checksums** reconciles `SHA256SUMS-<version>.txt` after all phase-2 jobs settle and fails the run naming any missing platform (leaving the published release up for platforms that succeeded).
+
+When the run ends (or after phase 1 for Linux x64 / Windows x64 installs), check `gh release list --limit 3` and `gh release view v<version>` for the new `<next stable>-nightly.<UTC date>.<run number>` prerelease and its assets. Tell the user the version, the commit it was built from, any missing platforms if a phase-2 job failed, and what changed since the previous nightly (the release notes list the PRs).
 
 ## Install it on the user's machine
 
