@@ -301,11 +301,10 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         })
         // Keep synthetic-only blocks buffered so consecutive rich blocks coalesce into one reference.
         const onlySynthetic = probeSentences.length > 0 && probeSentences.every((sentence) => sentence.synthetic)
-        if (!onlySynthetic) {
-          emitFrom(blockRaw, true)
-          blockStart += boundary
-          emittedText = ''
-        }
+        if (onlySynthetic) return
+        emitFrom(blockRaw, true)
+        blockStart += boundary
+        emittedText = ''
       }
     }
     // Until audio starts every delta may complete the opening; after that, parse again only when a

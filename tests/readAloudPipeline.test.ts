@@ -266,8 +266,10 @@ describe('streaming speaker', () => {
       // R8: hard breaks inside pure image or bare-link paragraphs still classify as references.
       ['![a](https://x.test/a.png)  \n![b](https://x.test/b.png)', 'There are two images in chat for your reference.'],
       ['https://example.com  \nhttps://example.org', 'There are two links in chat for your reference.'],
-      // R9: kind-aware global pointer and plural nouns.
+      // R9: kind-aware global pointer and plural nouns (including singular "patch" and excluding "for your reference").
       ['See the code in chat.\n\n```sh\nls\n```', 'See the code in chat. There\'s a file attached in chat for your reference.', { attachments: { files: 1 } }],
+      ['See the code in chat for your reference.\n\nhttps://example.com', "See the code in chat for your reference. There's a link in chat for your reference."],
+      ['See the patch below.\n\n```diff\n-a\n+b\n```', 'See the patch below.'],
       ['Check the attached files.', 'Check the attached files.', { attachments: { files: 2 } }]
     ]
     for (const [markdown, expected, opts] of rows) {
@@ -305,6 +307,12 @@ describe('streaming speaker', () => {
 
     const tokenChunks = splitSpeechChunks('x'.repeat(450), 200)
     expect(tokenChunks.map((c) => c.length)).toEqual([200, 200, 51])
+
+    const surrogateChunks = splitSpeechChunks('a'.repeat(199) + '𠀀' + 'b'.repeat(20), 200)
+    for (const chunk of surrogateChunks) {
+      expect(chunk.length).toBeLessThanOrEqual(200)
+      expect(chunk.isWellFormed()).toBe(true)
+    }
   })
 
   it('does not append a period to mid-sentence Supertonic cuts', () => {
@@ -317,10 +325,9 @@ describe('streaming speaker', () => {
     expect(earlyOpening('First of all, the cache was stale ')).toBe('First of all,')
     expect(earlyOpening('One two three four five six and seven eight nine ten eleven twelve thirteen fourteen ')).toBe('One two three four five six')
 
-    const segment = createStreamSegmenter()
-    const first = segment({ text: 'Here is a complete opening sentence with more than sixty characters in total.', continues: false })
+    const first = createStreamSegmenter()({ text: 'Here is a complete opening sentence with more than sixty characters in total.', continues: false })
     expect(first).toHaveLength(1)
-    const clause = segment({ text: 'Even though the build ran smoothly across every single check last night,', continues: true })
+    const clause = createStreamSegmenter()({ text: 'Even though the build ran smoothly across every single check last night,', continues: true })
     expect(clause).toHaveLength(1)
 
     const long = await streamReply('Sure so the main reason it failed is the cache. More words follow here.', 1)
@@ -347,6 +354,20 @@ describe('streaming speaker', () => {
     // R5: consecutive code fences separated by a blank line coalesce into one reference.
     const twoCodes = await streamReply('```ts\nconst a = 1\n```\n\n```ts\nconst b = 2\n```', 4)
     expect(twoCodes.pieces.map((p) => p.text)).toEqual(['There are two code snippets in chat for your reference.'])
+
+    // R5 re-check: partial second URL after a buffered link does not break prefix matching for later prose.
+    streamed.pieces = []
+    const linkSpeaker = startStreamingSpeaker('message-links', 'thread-1')!
+    linkSpeaker.append('https://example.com\n\nhtt')
+    await drain()
+    linkSpeaker.append('ps://example.org\n\nDone.')
+    await drain()
+    linkSpeaker.finish()
+    await linkSpeaker.done
+    expect(streamed.pieces.map((p) => p.text)).toEqual([
+      'There are two links in chat for your reference.',
+      'Done.'
+    ])
 
     // Provider streaming skips mid-clause earlyOpening and gathers complete sentences.
     const provider = await streamReply(

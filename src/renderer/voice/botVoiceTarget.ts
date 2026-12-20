@@ -10,6 +10,14 @@ import { observeVoiceTarget } from './observeVoiceTarget'
 import { toolCueCategory } from './processingCues'
 import type { VoiceReply, VoiceTarget } from './voiceTarget'
 
+function stripIncompleteTrailingImage(text: string): string {
+  const unclosed = text.search(/!(?:\[[^\]]*(?:\]\([^)]*)?)?$/)
+  if (unclosed < 0) return text
+  // Leave sentence-ending `!` alone; only hold back `!` when it starts a line/whitespace or is followed by `[`.
+  if (text[unclosed + 1] !== '[' && unclosed > 0 && !/[\s\n]/.test(text[unclosed - 1]!)) return text
+  return text.slice(0, unclosed).trimEnd()
+}
+
 export function createBotVoiceTarget(botId: string): VoiceTarget {
   const { profileId } = useBotsStore.getState()
   let spoken: BotChatMessage | undefined
@@ -101,7 +109,9 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
       const afterLive = live ? tools.filter((tool) => tool.afterMessageId === live.messageId) : []
       for (const tool of tools) if (!afterLive.includes(tool)) rows.push(toolRow(tool))
       if (live && liveTurnId && !rows.some((row) => row.rowId === live.messageId)) {
-        const liveMedia = replyImages({ id: live.messageId, author: 'bot', kind: 'text', text: live.text }, remote, botId)
+        // Hold back an unfinished Markdown image while streaming so extracting it on completion keeps the live prefix intact.
+        const stableLiveText = stripIncompleteTrailingImage(live.text)
+        const liveMedia = replyImages({ id: live.messageId, author: 'bot', kind: 'text', text: stableLiveText }, remote, botId)
         rows.push({ botId, turnId: liveTurnId, rowId: live.messageId, text: liveReplyText(liveMedia.text) })
       }
       for (const tool of afterLive) rows.push(toolRow(tool))

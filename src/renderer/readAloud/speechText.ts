@@ -586,7 +586,7 @@ interface SpokenBlock {
 }
 
 const REFERENCE_NOUNS: Record<ReferenceKind, string> = {
-  code: '(?:codes?|snippets?|scripts?|commands?|diffs?|patches?|implementations?)',
+  code: '(?:codes?|snippets?|scripts?|commands?|diffs?|patch(?:es)?|implementations?)',
   diagram: '(?:diagrams?|charts?|flowcharts?|graphs?|mermaid)',
   table: '(?:tables?|comparisons?|matrix|matrices|breakdowns?)',
   applet: '(?:applets?|widgets?|interactives?|mini apps?)',
@@ -747,16 +747,16 @@ function formatReference(ref: SpokenReference, surface: SpeechSurface): string {
 
 function isReferenceMentioned(ref: SpokenReference, lastHumanProse: string): boolean {
   if (!lastHumanProse) return false
+  // Exclude "for your reference" so the word "reference" never matches as a link noun.
+  const prose = lastHumanProse.replace(/\bfor your reference\b/gi, ' ')
   if (ref.kind === 'applet' && ref.titles && ref.titles.length > 0) {
-    const lower = lastHumanProse.toLowerCase()
-    const hasAppletWordOrPointer = /\bapplets?\b/i.test(lastHumanProse) || new RegExp(`\\b${LOCATION_POINTER}\\b`, 'i').test(lastHumanProse)
+    const lower = prose.toLowerCase()
+    const hasAppletWordOrPointer = /\bapplets?\b/i.test(prose) || new RegExp(`\\b${LOCATION_POINTER}\\b`, 'i').test(prose)
     if (hasAppletWordOrPointer && ref.titles.every((title) => lower.includes(title.toLowerCase()))) return true
   }
-  if (REFERENCE_POINTER_RES[ref.kind].test(lastHumanProse)) return true
+  if (REFERENCE_POINTER_RES[ref.kind].test(prose)) return true
   if (GLOBAL_REFERENCE_POINTER_RE.test(lastHumanProse)) {
-    // Exclude "for your reference" so the word "reference" does not look like a link noun.
-    const withoutPhrase = lastHumanProse.replace(/\bfor your reference\b/gi, ' ')
-    const mentionedKinds = REFERENCE_KINDS.filter((kind) => REFERENCE_NOUN_RES[kind].test(withoutPhrase))
+    const mentionedKinds = REFERENCE_KINDS.filter((kind) => REFERENCE_NOUN_RES[kind].test(prose))
     if (mentionedKinds.length === 0 || mentionedKinds.includes(ref.kind)) return true
   }
   return false
@@ -1132,7 +1132,11 @@ function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CH
       } else if (s.text.length > maxChars) {
         // Hard ceiling (e.g. Groq Orpheus 200-char limit): ignore the number-word guard or hard-slice a giant token.
         const lastSpace = s.text.lastIndexOf(' ', maxChars)
-        const hardCut = lastSpace > 0 ? lastSpace : maxChars
+        let hardCut = lastSpace > 0 ? lastSpace : maxChars
+        if (lastSpace <= 0 && hardCut > 1) {
+          const code = s.text.charCodeAt(hardCut - 1)
+          if (code >= 0xd800 && code <= 0xdbff) hardCut -= 1
+        }
         body = s.text.slice(0, hardCut).trim()
         const rest = s.text.slice(lastSpace > 0 ? lastSpace + 1 : hardCut).trim()
         if (rest) {
