@@ -574,15 +574,24 @@ export class EngineHelper {
    * Asks the helper to connect to a pairing; its `conn.up` attaches the connection. A connection the helper holds
    * up already (`already`) whose use here ended (its hello was refused) is attached again.
    */
-  async dial(identity: string, node?: NodeId): Promise<{ conn?: number; already: boolean }> {
-    if (node && this.options.peers.hasAlternates?.(identity) === false) node = undefined
+  async dial(
+    identity: string,
+    node?: NodeId,
+    target?: { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string } | 'automatic'
+  ): Promise<{ conn?: number; already: boolean }> {
+    if (target) {
+      const peer = node && this.options.peers.byIdentity(identity, undefined, node)
+      if (!peer || peer.node !== node || peer.uses === false) throw new NetError('peer_offline')
+    } else if (node && this.options.peers.hasAlternates?.(identity) === false) node = undefined
     // A connection the other computer dialled that carries calls both ways is this computer's way to it: no dial back.
-    const both = this.callBack(identity, node)
+    const both = target ? undefined : this.callBack(identity, node)
     if (both !== undefined) return { conn: both, already: true }
     if (node) this.dialing.set(identity, (this.dialing.get(identity) ?? 0) + 1)
     let answer
     try {
-      answer = await this.channel.request('dial', { identity })
+      answer = target && target !== 'automatic'
+        ? await this.channel.request('path.try', { ...target, identity, activate: true })
+        : await this.channel.request('dial', { identity })
       if (node && typeof answer.conn === 'number') {
         const connection = this.connections.get(answer.conn)
         if (connection?.isOpen()) await this.shareOutbound(connection, identity, node)

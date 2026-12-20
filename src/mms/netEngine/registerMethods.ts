@@ -25,6 +25,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.join.code': ['invitation', 'code'],
   'netEngine.plus.code': ['code'],
   'netEngine.retry': ['node'],
+  'netEngine.route.choose': ['node', 'key'],
   'netEngine.remove': ['node'],
   'netEngine.address.add': ['node', 'address'],
   'netEngine.removeEverywhere.plan': ['node'],
@@ -315,6 +316,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.join.direct.dismiss':
               engine.pairing().dismissDirect(p.join)
+              return engine.status()
+            case 'netEngine.route.choose':
+              await engine.chooseRoute(p.node, p.key)
               return engine.status()
             case 'netEngine.retry':
               await engine.retry(p.node)

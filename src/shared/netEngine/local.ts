@@ -16,6 +16,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.join',
   'netEngine.join.code',
   'netEngine.retry',
+  'netEngine.route.choose',
   'netEngine.remove',
   'netEngine.address.add',
   'netEngine.plus.signIn',
@@ -384,6 +385,11 @@ export interface NetEngineDevice {
    * per kind (helper feature `direct-status`).
    */
   directMisses?: NetEngineDirectMiss[]
+  /** Keys match the selectable route rows. Absence means this pairing cannot initiate a route. */
+  routeChoice?: {
+    preferred?: string
+    checks: Array<{ key: string; ms?: number; failed?: boolean }>
+  }
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
   offered?: string[]
   /** Its SSH route as the owner typed it (`user@host` or an alias), when one was set up for it over SSH. */
@@ -614,6 +620,7 @@ export const ENGINE_FEATURES = [
   'confirmed-link',
   // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
   'direct-status',
+  'path-choice',
   // Account trust: client apps on this computer's Mousse Plus account (`account.status`, `account.devices`).
   'account-access',
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,

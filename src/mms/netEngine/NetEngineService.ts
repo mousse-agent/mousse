@@ -2410,6 +2410,25 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(cutOff ? { needsUpdate: cutOff } : {})
         }
       })
+    if (this.helper?.has('path-choice')) {
+      for (const device of devices) {
+        const row = started.peers.serving(device.node as NodeId)
+        if (!row || device.direction === 'in' || row.phoneBots || !started.pairing.accepted(device.node as NodeId) ||
+            started.rt.policy.get(device.node as NodeId).blocked || this.cutOff(device.node as NodeId)) continue
+        const targets = this.routeTargets(device)
+        const cached = this.routeChecks.get(device.node as NodeId)
+        if (!cached || cached.identity !== row.endpoint || cached.helper !== this.helper ||
+            cached.signature !== JSON.stringify([...targets]) || cached.until <= Date.now()) {
+          const entry = {
+            identity: row.endpoint, helper: this.helper, signature: JSON.stringify([...targets]),
+            until: Infinity, view: { checks: [...targets.keys()].map(key => ({ key })) }
+          }
+          this.routeChecks.set(device.node as NodeId, entry)
+          void this.checkRoutes(device.node as NodeId, entry, targets)
+        }
+        device.routeChoice = this.routeChecks.get(device.node as NodeId)?.view
+      }
+    }
     for (const key of [...this.since.keys()]) if (!seen.has(key)) this.since.delete(key)
     // A pairing's relay info going stale shows then too.
     const stale = this.relayView ? nextStale(this.relayView, now) : undefined
@@ -2719,6 +2738,11 @@ export class NetEngineService implements EngineDirectoryPort {
           // A: its first live connection to B confirms an SSH add (1b §3.4 step 6).
           // Stopping: the store is closed, and nothing is written.
           const row = liveRow(node)
+          const path = sessions.inUse(node)
+          if (row && path?.reversed && path.route?.kind === 'relay' && this.helper?.has('path-choice') &&
+              row.ways !== 'in' && !row.phoneBots && !rt.policy.get(node).blocked && pairing.accepted(node) && !this.cutOff(node)) {
+            void this.helper.dial(row.endpoint, node, 'automatic').catch(() => undefined)
+          }
           if (row?.source === 'ssh' && row.state === 'ssh_granted') this.sshAdd().connected(row)
           this.changed()
         },
@@ -3454,6 +3478,73 @@ export class NetEngineService implements EngineDirectoryPort {
     await front.attach(helper, info)
   }
 
+  private readonly routeChecks = new Map<NodeId, RouteCheck>()
+
+  private routeTargets(device: NetEngineDevice): Map<string, RouteTarget> {
+    const targets = new Map<string, RouteTarget>()
+    targets.set('local', { way: 'lan' })
+    for (const address of storedRoutes([...(device.addresses ?? []), ...(device.approvedAddresses ?? [])])) {
+      const parsed = parseRoute(address)
+      const way = parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct'
+      targets.set(address === QUIC_ROUTE ? 'quic' : address, { way, address })
+    }
+    if (device.sshRoute) targets.set('ssh', { way: 'direct', address: device.sshRoute })
+    for (const key of device.relay?.allowed ?? []) {
+      const destination = key.startsWith(HIDDEN_RELAY_PREFIX)
+        ? this.relayView?.peers.get(this.require().peers.serving(device.node as NodeId)!.endpoint.toLowerCase())
+          ?.routes.find(route => this.hiddenRelay(route.destination) === key)?.destination
+        : key
+      if (destination) targets.set(key, { way: 'relay', destination })
+    }
+    return targets
+  }
+
+  private async checkRoutes(node: NodeId, entry: RouteCheck, targets: Map<string, RouteTarget>): Promise<void> {
+    const { helper, identity, view } = entry
+    const current = () => this.helper === helper && this.routeChecks.get(node) === entry &&
+      this.started?.peers.serving(node)?.endpoint === identity && !this.started.rt.policy.get(node).blocked
+    try {
+      const { preference } = await helper.request('path.preference', { identity })
+      if (preference && typeof preference === 'object') {
+        const saved = preference as RouteTarget
+        view.preferred = [...targets].find(([, t]) => t.way === saved.way &&
+          t.address === saved.address && t.destination === saved.destination)?.[0] ?? 'unavailable'
+      }
+      for (const check of view.checks) {
+        if (!current()) return
+        try {
+          const { ms } = await helper.request('path.try', { identity, ...targets.get(check.key), activate: false })
+          if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) check.ms = Math.round(ms)
+          else check.failed = true
+        } catch {
+          check.failed = true
+        }
+        if (current()) this.changed()
+      }
+    } catch {
+      // An unavailable helper cannot confirm the saved choice.
+    } finally {
+      entry.until = Date.now() + 60_000
+    }
+  }
+
+  async chooseRoute(node: NodeId, key: string): Promise<void> {
+    const helper = this.featured('path-choice')
+    this.refuseCutOff(node)
+    const device = this.devices().find(d => d.node === node)
+    const row = this.require().peers.serving(node)
+    if (!device?.routeChoice || !row) throw new NetError('forbidden')
+    const target = key === 'automatic' ? 'automatic' : this.routeTargets(device).get(key)
+    if (!target) throw new NetError('bad_request')
+    try {
+      if (target === 'automatic') await helper.request('path.preference', { identity: row.endpoint, preference: null })
+      await helper.dial(row.endpoint, node, target)
+    } finally {
+      this.routeChecks.delete(node)
+      this.changed()
+    }
+  }
+
   /** Asks the helper to connect to a pairing; its client attaches when the connection comes up. */
   async dial(node: NodeId): Promise<void> {
     const row = this.require().peers.serving(node)
@@ -4051,3 +4142,13 @@ function reachError(error: unknown): unknown {
   return error
 }
 
+
+
+type RouteTarget = { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string }
+interface RouteCheck {
+  identity: string
+  helper: EngineHelper
+  signature: string
+  until: number
+  view: NonNullable<NetEngineDevice['routeChoice']>
+}

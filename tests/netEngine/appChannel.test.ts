@@ -133,6 +133,30 @@ describe('what the app queues for the helper', () => {
 })
 
 describe('the helper, as the app sees it', () => {
+  it.each([true, false])('selects LAN for the callback pairing with conn.up first %s', async early => {
+    const p = pipe()
+    const account = 'account' as NodeId
+    const attached: NodeId[] = []
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: (endpoint, grant, requested) => ({
+        node: requested ?? (grant ? account : 'direct' as NodeId), grant: '2', endpoint
+      }) },
+      attach: async connection => { attached.push(connection.peer) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true }))
+    expect(helper.callBack('ab', account)).toBe(2)
+    const dial = helper.dial('ab', account, { way: 'lan' })
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    expect(request).toMatchObject({ op: 'path.try', identity: 'ab', activate: true, way: 'lan' })
+    const up = () => p.push(jsonFrame({ ev: 'conn.up', conn: 3, identity: 'ab', dir: 'out' }))
+    if (early) up()
+    p.push(jsonFrame({ re: request.id, conn: 3 }))
+    await dial
+    if (!early) up()
+    expect(attached).toEqual([account, account, account])
+  })
+
   it('moves a live owner onto a fresh dial even without a path.reopen event', async () => {
     const p = pipe()
     const attached: EngineConnection[] = []
