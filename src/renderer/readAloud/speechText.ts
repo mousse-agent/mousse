@@ -2,6 +2,13 @@ import type { RootContent, TableCell } from 'mdast'
 import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
+import {
+  GROQ_ORPHEUS_ENGLISH_DIRECTIONS,
+  SUPERTONIC_EXPRESSION_TAGS,
+  type LocalTtsModel,
+  type ReadAloudSelection
+} from '../../shared/readAloud'
+import type { ReadAloudRoute } from '../speech/speechRoute'
 
 /** Where a spoken chunk sits inside its sentence. */
 export interface SentenceCut {
@@ -23,6 +30,20 @@ export interface SpeechPiece {
   pauseAfter?: number
 }
 
+export type SpeechSurface = 'chat' | 'document'
+
+export interface SpeechAttachments {
+  applets?: readonly string[]
+  images?: number
+  files?: number
+}
+
+export interface SpeechCapabilities {
+  preserveParentheses?: boolean
+  preserveAngleTags?: readonly string[]
+  preserveBracketDirections?: readonly string[]
+}
+
 export interface SpeechPipelineOptions {
   /** Hold back an incomplete trailing word/sentence while markdown is still streaming. */
   streaming?: boolean
@@ -32,6 +53,40 @@ export interface SpeechPipelineOptions {
   fastStart?: boolean
   /** Spell out numbers/dates/units/short forms for English text. Auto-detected when omitted. */
   english?: boolean
+  /** Where the content is shown, for natural spoken references. Defaults to 'chat'. */
+  surface?: SpeechSurface
+  /** Non-markdown items shown alongside the text (applets, images, handed files). */
+  attachments?: SpeechAttachments
+  /** Engine-specific formatting/tags to keep intact instead of stripping or flattening. */
+  capabilities?: SpeechCapabilities
+  /** Last human-written prose spoken before this chunk, for streaming reference deduplication. */
+  previousSpokenText?: string
+}
+
+/** True when `attachments` carries any applet, image, or file reference to speak. */
+export function hasSpeechAttachments(attachments: SpeechAttachments | undefined): boolean {
+  if (!attachments) return false
+  return Boolean((attachments.applets && attachments.applets.length > 0) || (attachments.images ?? 0) > 0 || (attachments.files ?? 0) > 0)
+}
+
+/** Resolves text-cleaning capabilities for a local model, selection, or read-aloud route. */
+export function speechCapabilitiesFor(target: ReadAloudRoute | ReadAloudSelection | LocalTtsModel | null | undefined): SpeechCapabilities {
+  if (!target) return {}
+  if ('runtime' in target) {
+    if (target.runtime === 'kokoro') return { preserveParentheses: true }
+    if (target.runtime === 'supertonic') return { preserveAngleTags: SUPERTONIC_EXPRESSION_TAGS }
+    return {}
+  }
+  if (target.source === 'local') {
+    if (target.modelId === 'kokoro-82m') return { preserveParentheses: true }
+    if (target.modelId === 'supertonic-3') return { preserveAngleTags: SUPERTONIC_EXPRESSION_TAGS }
+    return {}
+  }
+  // Exact match only: do not enable English bracket directions for Arabic Orpheus.
+  if (target.source === 'provider' && target.providerId === 'groq' && target.modelId === 'canopylabs/orpheus-v1-english') {
+    return { preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS }
+  }
+  return {}
 }
 
 export const FIRST_CHUNK_TARGET = 40
@@ -374,34 +429,33 @@ function cleanRawText(input: string): string {
 }
 
 /** Flattens balanced ( ), [ ], { } recursively so nested brackets become smooth comma pauses and empty asides vanish. */
-function flattenBrackets(text: string): string {
-  const stack: string[] = ['']
+function flattenBrackets(text: string, preserveParentheses = false): string {
+  const stack: Array<{ open: string; buf: string }> = [{ open: '', buf: '' }]
   const openToClose: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
-  const expected: string[] = []
   for (const ch of text) {
     if (ch in openToClose) {
-      stack.push('')
-      expected.push(openToClose[ch])
+      stack.push({ open: ch, buf: '' })
     } else if ((ch === ')' || ch === ']' || ch === '}') && stack.length > 1) {
-      const inner = tidyPunctuation(stack.pop()!)
-      expected.pop()
-      // Drop pure empty/metadata brackets and fold real asides as comma pauses.
+      const frame = stack.pop()!
+      const inner = tidyPunctuation(frame.buf)
+      // Drop pure empty/metadata brackets and fold real asides as comma pauses (or keep parens when the engine handles them).
       if (inner && hasSpokenContent(inner)) {
-        stack[stack.length - 1] += `, ${inner}, `
+        stack[stack.length - 1].buf += preserveParentheses && frame.open === '(' ? ` (${inner}) ` : `, ${inner}, `
       } else {
-        stack[stack.length - 1] += ' '
+        stack[stack.length - 1].buf += ' '
       }
     } else if (ch === ')' || ch === ']' || ch === '}') {
-      stack[stack.length - 1] += ' '
+      stack[stack.length - 1].buf += ' '
     } else {
-      stack[stack.length - 1] += ch
+      stack[stack.length - 1].buf += ch
     }
   }
   while (stack.length > 1) {
-    const inner = tidyPunctuation(stack.pop()!)
-    if (inner && hasSpokenContent(inner)) stack[stack.length - 1] += `, ${inner}`
+    const frame = stack.pop()!
+    const inner = tidyPunctuation(frame.buf)
+    if (inner && hasSpokenContent(inner)) stack[stack.length - 1].buf += `, ${inner}`
   }
-  return stack[0]
+  return stack[0].buf
 }
 
 function tidyPunctuation(text: string): string {
@@ -429,25 +483,363 @@ export function hasSpokenContent(text: string): boolean {
   return /[\p{L}\p{N}]/u.test(text)
 }
 
-function finalizeSpokenText(raw: string, english: boolean): string {
-  let text = flattenBrackets(cleanRawText(raw))
+interface TagProtector {
+  text: string
+  restore: (input: string) => string
+}
+
+const escapeRe = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Replaces allowlisted vocal tags/directions outside code spans and fences with ASCII word sentinels
+ * before Remark parses, so Remark (even on standalone line-leading `<laugh>`) and text cleaning leave
+ * them intact.
+ */
+function protectEngineTags(markdown: string, capabilities: SpeechCapabilities | undefined): TagProtector {
+  const angleTags = capabilities?.preserveAngleTags?.filter(Boolean) ?? []
+  const bracketDirs = capabilities?.preserveBracketDirections?.filter(Boolean) ?? []
+  if (angleTags.length === 0 && bracketDirs.length === 0) {
+    return { text: markdown, restore: (input) => input }
+  }
+  let prefix = 'ZZQTAG'
+  while (markdown.includes(prefix)) prefix += 'X'
+  const values: string[] = []
+  const stash = (tag: string): string => {
+    const id = values.push(tag.toLowerCase()) - 1
+    return `${prefix}${id}ZZQ`
+  }
+  const angleRe = angleTags.length > 0 ? new RegExp(`<(${angleTags.map(escapeRe).join('|')})>`, 'gi') : null
+  const bracketRe = bracketDirs.length > 0 ? new RegExp(`\\[(${bracketDirs.map(escapeRe).join('|')})\\](?![([:])`, 'gi') : null
+  const protectProse = (segment: string): string => {
+    let out = segment
+    if (angleRe) out = out.replace(angleRe, (match) => stash(match))
+    if (bracketRe) out = out.replace(bracketRe, (match) => stash(match))
+    return out
+  }
+  const replaceOutsideInlineCode = (line: string): string =>
+    line.split(/(`+[^`]*`+)/).map((part, idx) => (idx % 2 === 1 ? part : protectProse(part))).join('')
+
+  let fence: string | null = null
+  const lines = markdown.split('\n').map((line) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && !line.trim().slice(marker.length).trim()) {
+        fence = null
+      }
+      return line
+    }
+    if (marker) {
+      fence = marker
+      return line
+    }
+    return replaceOutsideInlineCode(line)
+  })
+  const restoreRe = values.length > 0 ? new RegExp(`${prefix}(\\d+)ZZQ`, 'g') : null
+  return {
+    text: lines.join('\n'),
+    restore: (input) => (restoreRe ? input.replace(restoreRe, (_m, idx) => values[Number(idx)] ?? '') : input)
+  }
+}
+
+function finalizeSpokenText(raw: string, english: boolean, capabilities?: SpeechCapabilities, restore?: (input: string) => string): string {
+  let text = flattenBrackets(cleanRawText(raw), Boolean(capabilities?.preserveParentheses))
   text = tidyPunctuation(text)
   if (english && text) {
     text = tidyPunctuation(expandEnglishPhrasing(text))
   } else {
     text = text.replace(/#/g, ' ').replace(/\s*\/\s*/g, ' ')
   }
+  if (restore) text = restore(text)
   return hasSpokenContent(text) ? text : ''
+}
+
+// ---------------------------------------------------------------------------------------------
+// Smart spoken references (code, diagrams, large tables, applets, images, files, formulas, links)
+// ---------------------------------------------------------------------------------------------
+
+type ReferenceKind = 'code' | 'diagram' | 'table' | 'applet' | 'image' | 'file' | 'formula' | 'link'
+
+interface SpokenReference {
+  kind: ReferenceKind
+  count: number
+  titles?: string[]
+}
+
+type RawBlockItem =
+  | { kind: 'prose'; text: string; pauseAfter: number }
+  | { kind: 'ref'; ref: SpokenReference }
+
+interface SpokenBlock {
+  text: string
+  pauseAfter: number
+  synthetic?: true
+}
+
+const REFERENCE_NOUNS: Record<ReferenceKind, string> = {
+  code: '(?:code|snippet|script|command|diff|patch|implementation)',
+  diagram: '(?:diagram|chart|flowchart|graph|mermaid)',
+  table: '(?:table|comparison|matrix|breakdown)',
+  applet: '(?:applet|widget|interactive|mini app)',
+  image: '(?:image|picture|photo|screenshot|visual|figure)',
+  file: '(?:file|attachment|document|pdf|report|export|log)',
+  formula: '(?:formula|equation|expression|math)',
+  link: '(?:link|url|source|page|reference)'
+}
+const GLOBAL_REFERENCE_POINTER_RE = /\b(?:in chat|in the chat|in the document|for your reference)\b/i
+const LOCATION_POINTER = '(?:below|above|see|check|shown|listed|attached)'
+const REFERENCE_POINTER_RES: Record<ReferenceKind, RegExp> = {
+  code: new RegExp(`(?:\\b${LOCATION_POINTER}\\b[\\s\\S]{0,40}\\b${REFERENCE_NOUNS.code}\\b|\\b${REFERENCE_NOUNS.code}\\b[\\s\\S]{0,40}\\b(?:below|above|shown|listed|attached)\\b)`, 'i'),
+  diagram: new RegExp(`(?:\\b${LOCATION_POINTER}\\b[\\s\\S]{0,40}\\b${REFERENCE_NOUNS.diagram}\\b|\\b${REFERENCE_NOUNS.diagram}\\b[\\s\\S]{0,40}\\b(?:below|above|shown|listed|attached)\\b)`, 'i'),
+  table: new RegExp(`(?:\\b${LOCATION_POINTER}\\b[\\s\\S]{0,40}\\b${REFERENCE_NOUNS.table}\\b|\\b${REFERENCE_NOUNS.table}\\b[\\s\\S]{0,40}\\b(?:below|above|shown|listed|attached)\\b)`, 'i'),
+  applet: new RegExp(`(?:\\b${LOCATION_POINTER}\\b[\\s\\S]{0,40}\\b${REFERENCE_NOUNS.applet}\\b|\\b${REFERENCE_NOUNS.applet}\\b[\\s\\S]{0,40}\\b(?:below|above|shown|listed|attached)\\b)`, 'i'),
+  image: new RegExp(`(?:\\b${LOCATION_POINTER}\\b[\\s\\S]{0,40}\\b${REFERENCE_NOUNS.image}\\b|\\b${REFERENCE_NOUNS.image}\\b[\\s\\S]{0,40}\\b(?:below|above|shown|listed|attached)\\b)`, 'i'),
+  file: new RegExp(`(?:\\b${LOCATION_POINTER}\\b[\\s\\S]{0,40}\\b${REFERENCE_NOUNS.file}\\b|\\b${REFERENCE_NOUNS.file}\\b[\\s\\S]{0,40}\\b(?:below|above|shown|listed|attached)\\b)`, 'i'),
+  formula: new RegExp(`(?:\\b${LOCATION_POINTER}\\b[\\s\\S]{0,40}\\b${REFERENCE_NOUNS.formula}\\b|\\b${REFERENCE_NOUNS.formula}\\b[\\s\\S]{0,40}\\b(?:below|above|shown|listed|attached)\\b)`, 'i'),
+  link: new RegExp(`(?:\\b${LOCATION_POINTER}\\b[\\s\\S]{0,40}\\b${REFERENCE_NOUNS.link}\\b|\\b${REFERENCE_NOUNS.link}\\b[\\s\\S]{0,40}\\b(?:below|above|shown|listed|attached)\\b)`, 'i')
+}
+const TINY_TABLE_MAX_ROWS = 3
+const TINY_TABLE_MAX_COLS = 3
+const TINY_TABLE_MAX_CHARS = 180
+const COMPLEX_LATEX_RE = /\\(?:begin\{|frac\{|sum\b|int\b|prod\b|sqrt\{|matrix\b|pmatrix\b|bmatrix\b)/
+const BARE_URL_RE = /^(?:https?:\/\/|www\.)\S+$/i
+
+function normalizeUrlForCompare(value: string): string {
+  return value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
+}
+
+function rawParagraphText(nodes: readonly RootContent[]): string {
+  let out = ''
+  for (const node of nodes as readonly unknown[] as Array<Record<string, unknown>>) {
+    const type = node.type as string
+    if (type === 'text' || type === 'inlineCode') out += String(node.value ?? '')
+    else if (type === 'break') out += '\n'
+    else if (Array.isArray(node.children)) out += rawParagraphText(node.children as RootContent[])
+  }
+  return out
+}
+
+function isPureImageParagraph(children: readonly RootContent[]): number {
+  const meaningful = children.filter((child) => !(child.type === 'text' && !child.value.trim()))
+  if (meaningful.length === 0) return 0
+  let count = 0
+  for (const child of meaningful) {
+    if (child.type === 'image') {
+      count += 1
+    } else if (child.type === 'link') {
+      const inner = child.children.filter((c) => !(c.type === 'text' && !c.value.trim()))
+      if (inner.length === 0 || !inner.every((c) => c.type === 'image')) return 0
+      count += inner.length
+    } else {
+      return 0
+    }
+  }
+  return count
+}
+
+function isPureBareLinkParagraph(children: readonly RootContent[]): number {
+  const meaningful = children.filter((child) => !(child.type === 'text' && !child.value.trim()))
+  if (meaningful.length === 0) return 0
+  let count = 0
+  for (const child of meaningful) {
+    if (child.type === 'text') {
+      const tokens = child.value.trim().split(/\s+/).filter(Boolean)
+      if (tokens.length === 0 || !tokens.every((tok) => BARE_URL_RE.test(tok))) return 0
+      count += tokens.length
+    } else if (child.type === 'link') {
+      const text = rawParagraphText(child.children as unknown as RootContent[]).trim()
+      if (!text || normalizeUrlForCompare(text) !== normalizeUrlForCompare(child.url)) return 0
+      count += 1
+    } else {
+      return 0
+    }
+  }
+  return count
+}
+
+function isPureFormulaParagraph(children: readonly RootContent[]): boolean {
+  const raw = rawParagraphText(children).trim()
+  if (!raw) return false
+  if (/^\$\$[\s\S]+\$\$$/.test(raw) || /^\\\[[\s\S]+\\\]$/.test(raw)) return true
+  if (!COMPLEX_LATEX_RE.test(raw)) return false
+  // Strip LaTeX commands, delimiters, and math tokens; skip reference only if meaningful prose words remain.
+  const remainder = raw
+    .replace(/\$\$|\\\[|\\\]|\\\(|\\\)|\$/g, ' ')
+    .replace(/\\(?:begin|end)\{[^}]*\}/g, ' ')
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .replace(/[{}()[\]^_+=*/<>|\\&.,;:!?0-9-]/g, ' ')
+  return !/\b\p{L}{2,}\b/u.test(remainder)
+}
+
+function extractAppletTitle(source: string): string | undefined {
+  try {
+    const parsed = JSON.parse(source) as { title?: unknown }
+    if (typeof parsed?.title === 'string' && parsed.title.trim()) return parsed.title.trim()
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+function formatTitleList(titles: readonly string[]): string {
+  if (titles.length === 1) return titles[0]!
+  if (titles.length === 2) return `${titles[0]} and ${titles[1]}`
+  return `${titles.slice(0, -1).join(', ')}, and ${titles.at(-1)}`
+}
+
+function formatReference(ref: SpokenReference, surface: SpeechSurface): string {
+  const place = surface === 'document' ? 'in the document' : 'in chat'
+  const many = ref.count !== 1
+  const num = numberToWords(ref.count)
+  if (ref.kind === 'applet') {
+    const titles = ref.titles?.filter(Boolean) ?? []
+    if (titles.length === ref.count && titles.length > 0) {
+      return many
+        ? `The ${formatTitleList(titles)} applets are ${place} for your reference.`
+        : `The ${titles[0]} applet is ${place} for your reference.`
+    }
+    return many
+      ? `There are ${num} applets ${place} for your reference.`
+      : `There's an applet ${place} for your reference.`
+  }
+  if (ref.kind === 'file') {
+    return many
+      ? `There are ${num} files attached ${place} for your reference.`
+      : `There's a file attached ${place} for your reference.`
+  }
+  const labels: Record<Exclude<ReferenceKind, 'applet' | 'file'>, [string, string]> = {
+    code: ['a code snippet', 'code snippets'],
+    diagram: ['a diagram', 'diagrams'],
+    table: ['a table', 'tables'],
+    image: ['an image', 'images'],
+    formula: ['a formula', 'formulas'],
+    link: ['a link', 'links']
+  }
+  const [one, plural] = labels[ref.kind]
+  return many
+    ? `There are ${num} ${plural} ${place} for your reference.`
+    : `There's ${one} ${place} for your reference.`
+}
+
+function isReferenceMentioned(ref: SpokenReference, lastHumanProse: string): boolean {
+  if (!lastHumanProse) return false
+  if (GLOBAL_REFERENCE_POINTER_RE.test(lastHumanProse)) return true
+  if (ref.kind === 'applet' && ref.titles && ref.titles.length > 0) {
+    const lower = lastHumanProse.toLowerCase()
+    const hasAppletWordOrPointer = /\bapplet\b/i.test(lastHumanProse) || new RegExp(`\\b${LOCATION_POINTER}\\b`, 'i').test(lastHumanProse)
+    if (hasAppletWordOrPointer && ref.titles.every((title) => lower.includes(title.toLowerCase()))) return true
+  }
+  return REFERENCE_POINTER_RES[ref.kind].test(lastHumanProse)
+}
+
+function appendAttachmentRefs(
+  attachments: SpeechAttachments | undefined,
+  seenAppletTitles: Set<string>,
+  out: RawBlockItem[]
+): void {
+  if (!attachments) return
+  for (const rawTitle of attachments.applets ?? []) {
+    const title = rawTitle.trim()
+    const key = title.toLowerCase()
+    if (title && seenAppletTitles.has(key)) continue
+    if (title) seenAppletTitles.add(key)
+    out.push({ kind: 'ref', ref: { kind: 'applet', count: 1, ...(title ? { titles: [title] } : {}) } })
+  }
+  if ((attachments.images ?? 0) > 0) {
+    out.push({ kind: 'ref', ref: { kind: 'image', count: attachments.images! } })
+  }
+  if ((attachments.files ?? 0) > 0) {
+    out.push({ kind: 'ref', ref: { kind: 'file', count: attachments.files! } })
+  }
+}
+
+function groupConsecutiveRefs(items: readonly RawBlockItem[]): RawBlockItem[] {
+  const out: RawBlockItem[] = []
+  for (const item of items) {
+    const prev = out.at(-1)
+    if (item.kind === 'ref' && prev?.kind === 'ref' && prev.ref.kind === item.ref.kind) {
+      prev.ref.count += item.ref.count
+      if (item.ref.titles?.length) {
+        const merged = [...(prev.ref.titles ?? [])]
+        for (const title of item.ref.titles) {
+          if (!merged.some((existing) => existing.toLowerCase() === title.toLowerCase())) merged.push(title)
+        }
+        prev.ref.titles = merged
+      }
+      continue
+    }
+    out.push(item.kind === 'ref'
+      ? { kind: 'ref', ref: { kind: item.ref.kind, count: item.ref.count, ...(item.ref.titles ? { titles: [...item.ref.titles] } : {}) } }
+      : item)
+  }
+  return out
+}
+
+function resolveRawItems(
+  items: readonly RawBlockItem[],
+  surface: SpeechSurface,
+  previousSpokenText: string | undefined
+): SpokenBlock[] {
+  const blocks: SpokenBlock[] = []
+  let lastHumanProse = previousSpokenText?.trim() ?? ''
+  for (const item of groupConsecutiveRefs(items)) {
+    if (item.kind === 'prose') {
+      blocks.push({ text: item.text, pauseAfter: item.pauseAfter })
+      lastHumanProse = item.text
+      continue
+    }
+    if (isReferenceMentioned(item.ref, lastHumanProse)) continue
+    blocks.push({ text: formatReference(item.ref, surface), pauseAfter: PAUSE_PARAGRAPH, synthetic: true })
+  }
+  return blocks
+}
+
+/** Renders unmentioned attachment references (applets, images, files) as spoken sentences. */
+export function speechAttachmentReferences(
+  attachments: SpeechAttachments | undefined,
+  options: { surface?: SpeechSurface; previousSpokenText?: string; english?: boolean } = {}
+): string {
+  if (!hasSpeechAttachments(attachments)) return ''
+  const items: RawBlockItem[] = []
+  appendAttachmentRefs(attachments, new Set(), items)
+  return resolveRawItems(items, options.surface ?? 'chat', options.previousSpokenText)
+    .map((block) => block.text)
+    .join(' ')
+    .trim()
+}
+
+/** Renders attachment references not already covered by `markdown`'s own human prose or applet fences. */
+export function unmentionedAttachmentReferences(
+  markdown: string,
+  attachments: SpeechAttachments | undefined,
+  surface: SpeechSurface = 'chat'
+): string {
+  if (!hasSpeechAttachments(attachments)) return ''
+  const normalized = markdown.replace(/\r\n?/g, '\n')
+  const seenAppletTitles = new Set<string>()
+  let lastHumanProse = ''
+  if (normalized.trim()) {
+    const items: RawBlockItem[] = []
+    const tree = mdParser.parse(normalized)
+    collectBlocks(tree.children as RootContent[], looksEnglish(normalized), undefined, (input) => input, seenAppletTitles, items)
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i]!
+      if (item.kind === 'prose') {
+        lastHumanProse = item.text
+        break
+      }
+    }
+  }
+  const refItems: RawBlockItem[] = []
+  appendAttachmentRefs(attachments, seenAppletTitles, refItems)
+  return resolveRawItems(refItems, surface, lastHumanProse)
+    .map((block) => block.text)
+    .join(' ')
+    .trim()
 }
 
 // ---------------------------------------------------------------------------------------------
 // Single-pass AST walk: blocks -> clean prose -> spoken chunks with pause hints
 // ---------------------------------------------------------------------------------------------
-
-interface SpokenBlock {
-  text: string
-  pauseAfter: number
-}
 
 function inlineText(nodes: readonly RootContent[]): string {
   let out = ''
@@ -472,52 +864,98 @@ function inlineText(nodes: readonly RootContent[]): string {
   return out
 }
 
-function tableCellText(cell: TableCell | undefined): string {
-  return cell ? tidyPunctuation(flattenBrackets(inlineText(cell.children as unknown as RootContent[]))) : ''
+function tableCellText(cell: TableCell | undefined, preserveParentheses: boolean): string {
+  return cell ? tidyPunctuation(flattenBrackets(inlineText(cell.children as unknown as RootContent[]), preserveParentheses)) : ''
 }
 
-function collectBlocks(nodes: readonly RootContent[], english: boolean, out: SpokenBlock[]): void {
+function collectBlocks(
+  nodes: readonly RootContent[],
+  english: boolean,
+  capabilities: SpeechCapabilities | undefined,
+  restore: (input: string) => string,
+  seenAppletTitles: Set<string>,
+  out: RawBlockItem[]
+): void {
+  const preserveParens = Boolean(capabilities?.preserveParentheses)
   for (const node of nodes) {
-    if (node.type === 'code' || node.type === 'thematicBreak' || node.type === 'html' || node.type === 'yaml' || node.type === 'definition') {
+    if (node.type === 'thematicBreak' || node.type === 'html' || node.type === 'yaml' || node.type === 'definition') {
+      continue
+    }
+    if (node.type === 'code') {
+      const lang = node.lang?.trim().toLowerCase() ?? ''
+      if (lang === 'mousse-applet') {
+        const title = extractAppletTitle(node.value)
+        if (title) seenAppletTitles.add(title.toLowerCase())
+        out.push({ kind: 'ref', ref: { kind: 'applet', count: 1, ...(title ? { titles: [title] } : {}) } })
+      } else if (lang === 'mermaid') {
+        out.push({ kind: 'ref', ref: { kind: 'diagram', count: 1 } })
+      } else {
+        out.push({ kind: 'ref', ref: { kind: 'code', count: 1 } })
+      }
       continue
     }
     if (node.type === 'heading') {
-      const text = finalizeSpokenText(inlineText(node.children as unknown as RootContent[]), english)
-      if (text) out.push({ text, pauseAfter: PAUSE_PARAGRAPH })
+      const text = finalizeSpokenText(inlineText(node.children as unknown as RootContent[]), english, capabilities, restore)
+      if (text) out.push({ kind: 'prose', text, pauseAfter: PAUSE_PARAGRAPH })
       continue
     }
     if (node.type === 'paragraph') {
-      const text = finalizeSpokenText(inlineText(node.children as unknown as RootContent[]), english)
-      if (text) out.push({ text, pauseAfter: PAUSE_PARAGRAPH })
+      const imageCount = isPureImageParagraph(node.children)
+      if (imageCount > 0) {
+        out.push({ kind: 'ref', ref: { kind: 'image', count: imageCount } })
+        continue
+      }
+      const linkCount = isPureBareLinkParagraph(node.children)
+      if (linkCount > 0) {
+        out.push({ kind: 'ref', ref: { kind: 'link', count: linkCount } })
+        continue
+      }
+      if (isPureFormulaParagraph(node.children)) {
+        out.push({ kind: 'ref', ref: { kind: 'formula', count: 1 } })
+        continue
+      }
+      const text = finalizeSpokenText(inlineText(node.children as unknown as RootContent[]), english, capabilities, restore)
+      if (text) out.push({ kind: 'prose', text, pauseAfter: PAUSE_PARAGRAPH })
       continue
     }
     if (node.type === 'blockquote') {
-      collectBlocks(node.children, english, out)
+      collectBlocks(node.children, english, capabilities, restore, seenAppletTitles, out)
       continue
     }
     if (node.type === 'list') {
       for (const item of node.children) {
         const before = out.length
-        collectBlocks(item.children, english, out)
-        if (out.length > before) out[out.length - 1].pauseAfter = PAUSE_LIST_ITEM
+        collectBlocks(item.children, english, capabilities, restore, seenAppletTitles, out)
+        const last = out.at(-1)
+        if (out.length > before && last?.kind === 'prose') last.pauseAfter = PAUSE_LIST_ITEM
       }
-      if (out.length > 0) out[out.length - 1].pauseAfter = PAUSE_PARAGRAPH
+      const last = out.at(-1)
+      if (last?.kind === 'prose') last.pauseAfter = PAUSE_PARAGRAPH
       continue
     }
     if (node.type === 'table') {
       const [header, ...rows] = node.children
-      const headers = header ? header.children.map(tableCellText) : []
-      for (const row of rows) {
-        const cells = row.children.map(tableCellText)
+      const headers = header ? header.children.map((cell) => tableCellText(cell, preserveParens)) : []
+      const rowCells = rows.map((row) => row.children.map((cell) => tableCellText(cell, preserveParens)))
+      const colCount = Math.max(headers.length, ...rowCells.map((cells) => cells.length), 0)
+      const totalChars =
+        headers.reduce((sum, cell) => sum + cell.length, 0) +
+        rowCells.reduce((sum, cells) => sum + cells.reduce((rowSum, cell) => rowSum + cell.length, 0), 0)
+      if (rows.length > TINY_TABLE_MAX_ROWS || colCount > TINY_TABLE_MAX_COLS || totalChars > TINY_TABLE_MAX_CHARS) {
+        out.push({ kind: 'ref', ref: { kind: 'table', count: 1 } })
+        continue
+      }
+      for (const cells of rowCells) {
         const parts: string[] = []
         for (let i = 0; i < cells.length; i++) {
           if (!cells[i]) continue
           parts.push(i > 0 && headers[i] && headers[i].length <= 24 ? `${headers[i]} ${cells[i]}` : cells[i])
         }
-        const text = finalizeSpokenText(parts.join(', '), english)
-        if (text) out.push({ text, pauseAfter: PAUSE_LIST_ITEM })
+        const text = finalizeSpokenText(parts.join(', '), english, capabilities, restore)
+        if (text) out.push({ kind: 'prose', text, pauseAfter: PAUSE_LIST_ITEM })
       }
-      if (out.length > 0) out[out.length - 1].pauseAfter = PAUSE_PARAGRAPH
+      const last = out.at(-1)
+      if (last?.kind === 'prose') last.pauseAfter = PAUSE_PARAGRAPH
     }
   }
 }
@@ -613,6 +1051,8 @@ export interface SpeechSentence {
   pauseAfter: number
   /** Last sentence of its paragraph, heading, list item or table row. */
   endsBlock: boolean
+  /** True when generated as a reference to code, a table, an applet, etc. */
+  synthetic?: true
 }
 
 function blockSentences(blocks: readonly SpokenBlock[]): SpeechSentence[] {
@@ -621,7 +1061,12 @@ function blockSentences(blocks: readonly SpokenBlock[]): SpeechSentence[] {
     const parts = splitSentences(block.text)
     parts.forEach((part, idx) => {
       const last = idx === parts.length - 1
-      sentences.push({ text: ensureEndMark(part, false), endsBlock: last, pauseAfter: last ? block.pauseAfter : PAUSE_SENTENCE })
+      sentences.push({
+        text: ensureEndMark(part, false),
+        endsBlock: last,
+        pauseAfter: last ? block.pauseAfter : PAUSE_SENTENCE,
+        ...(block.synthetic ? { synthetic: true } : {})
+      })
     })
   }
   return sentences
@@ -699,26 +1144,33 @@ function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CH
 
 /**
  * Single pure pipeline: parses markdown structure once, drops/humanizes non-spoken artifacts
- * (code, paths, URLs, IDs, emojis, nested brackets, colons, math), and emits spoken chunks with
- * natural pause hints.
+ * (code, paths, URLs, IDs, emojis, nested brackets, colons, math), emits spoken references for
+ * rich blocks/attachments, and outputs chunks with natural pause hints.
  */
 export function markdownToSpeechChunks(markdown: string, options: SpeechPipelineOptions = {}): SpeechChunk[] {
-  const blocks = spokenBlocks(markdown, options.english)
+  const blocks = spokenBlocks(markdown, options)
   return blocks.length === 0 ? [] : chunkBlocks(blocks, options)
 }
 
 /** The spoken sentences of `markdown` in order, each with its pause, for a reply that is still streaming. */
-export function markdownToSpeechSentences(markdown: string, english?: boolean): SpeechSentence[] {
-  return blockSentences(spokenBlocks(markdown, english))
+export function markdownToSpeechSentences(markdown: string, options: SpeechPipelineOptions = {}): SpeechSentence[] {
+  return blockSentences(spokenBlocks(markdown, options))
 }
 
-function spokenBlocks(markdown: string, english: boolean | undefined): SpokenBlock[] {
+function spokenBlocks(markdown: string, options: SpeechPipelineOptions): SpokenBlock[] {
   const normalized = markdown.replace(/\r\n?/g, '\n')
-  if (!normalized.trim()) return []
-  const tree = mdParser.parse(normalized)
-  const blocks: SpokenBlock[] = []
-  collectBlocks(tree.children as RootContent[], english ?? looksEnglish(normalized), blocks)
-  return blocks
+  const hasAttachments = hasSpeechAttachments(options.attachments)
+  if (!normalized.trim() && !hasAttachments) return []
+  const items: RawBlockItem[] = []
+  const seenAppletTitles = new Set<string>()
+  if (normalized.trim()) {
+    const english = options.english ?? looksEnglish(normalized)
+    const protectedDoc = protectEngineTags(normalized, options.capabilities)
+    const tree = mdParser.parse(protectedDoc.text)
+    collectBlocks(tree.children as RootContent[], english, options.capabilities, protectedDoc.restore, seenAppletTitles, items)
+  }
+  appendAttachmentRefs(options.attachments, seenAppletTitles, items)
+  return resolveRawItems(items, options.surface ?? 'chat', options.previousSpokenText)
 }
 
 /** Plain spoken text for preview/remote speech. Returns '' when nothing is speakable. */
@@ -748,8 +1200,8 @@ export function createStreamSegmenter(): (piece: SpeechPiece) => SpeechChunk[] {
     const cleaned = text.replace(/\s+/g, ' ').trim()
     if (!cleaned || !hasSpokenContent(cleaned)) return []
     const isFirst = count === 0
-    const limit = isFirst ? FIRST_CHUNK_MAX : MAX_SEGMENT_CHARS
-    const target = isFirst ? FIRST_CHUNK_TARGET : MAX_SEGMENT_CHARS
+    const limit = isFirst && continues ? FIRST_CHUNK_MAX : MAX_SEGMENT_CHARS
+    const target = isFirst && continues ? FIRST_CHUNK_TARGET : MAX_SEGMENT_CHARS
     const out: SpeechChunk[] = []
     let rest = cleaned
     while (rest) {

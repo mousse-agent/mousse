@@ -10,7 +10,14 @@ import { disposeLocalEngine, speakWithLocalModel } from './localEngine'
 import { PauseGate, transitionReadAloud, type ReadAloudEvent, type ReadAloudStatus, type SpeakOptions } from './playback'
 import { speakWithProvider } from './providerEngine'
 import { loadReadAloudSelection, saveReadAloudSelection } from './selection'
-import { markdownToSpeechText } from './speechText'
+import {
+  hasSpeechAttachments,
+  markdownToSpeechText,
+  speechCapabilitiesFor,
+  unmentionedAttachmentReferences,
+  type SpeechAttachments,
+  type SpeechSurface
+} from './speechText'
 
 export type { ReadAloudStatus } from './playback'
 
@@ -19,12 +26,16 @@ interface PendingRead {
   text: string
   threadId: string | null
   botId: string | null
+  surface?: SpeechSurface
+  attachments?: SpeechAttachments
 }
 
 export interface ReadAloudOptions {
   inThread?: boolean
   node?: string | null
   botId?: string
+  surface?: SpeechSurface
+  attachments?: SpeechAttachments
   /** Overrides this window's saved speed (e.g. previewing another computer's configured speed). */
   speed?: number
 }
@@ -64,6 +75,7 @@ interface ReadAloudState {
 }
 
 interface StreamingRead {
+  route: ReadAloudRoute
   signal: AbortSignal
   abort: () => void
   setPaused: (paused: boolean) => void
@@ -176,29 +188,39 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         return
       }
       get().syncProfile(useAppStore.getState().profileId)
-      const text = markdownToSpeechText(markdown)
+      const surface = options?.surface
+      const attachments = options?.attachments
+      const botId = options?.botId ?? null
+      const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
+      const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
+      const { selection } = get()
+      const capabilities = targetNode ? undefined : speechCapabilitiesFor(selection)
+      const text = markdownToSpeechText(markdown, { surface, attachments, capabilities })
       if (!text) {
         endSession()
         showError(key, 'There is nothing to read aloud in this message')
         return
       }
-      const botId = options?.botId ?? null
-      const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
-      const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
       if (targetNode) {
         const route: ReadAloudRoute = { source: 'remote', node: targetNode }
-        beginSession(key, threadId, botId, route, (speakOpts) => speakOnRemoteComputer(targetNode, markdown, speakOpts), undefined, options?.speed)
+        let remoteMarkdown = markdown
+        if (surface === 'document') {
+          remoteMarkdown = markdownToSpeechText(markdown, { surface: 'document', attachments })
+        } else if (hasSpeechAttachments(attachments)) {
+          const refText = unmentionedAttachmentReferences(markdown, attachments, 'chat')
+          if (refText) remoteMarkdown = markdown.trim() ? `${markdown}\n\n${refText}` : refText
+        }
+        beginSession(key, threadId, botId, route, (speakOpts) => speakOnRemoteComputer(targetNode, remoteMarkdown, speakOpts), undefined, options?.speed)
         return
       }
-      const { selection } = get()
       if (!selection) {
         endSession()
-        set({ pickerOpen: true, pending: { key, text: markdown, threadId, botId } })
+        set({ pickerOpen: true, pending: { key, text: markdown, threadId, botId, surface, attachments } })
         return
       }
       beginSession(key, threadId, botId, selection, (speakOpts) =>
         selection.source === 'local'
-          ? speakWithLocalModel(selection.modelId, markdown, speakOpts)
+          ? speakWithLocalModel(selection.modelId, markdown, speakOpts, { surface, attachments })
           : speakWithProvider(selection.providerId, selection.modelId, text, speakOpts),
         undefined,
         options?.speed
@@ -215,6 +237,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       }
       const { mine, done } = beginSession(key, threadId, lifecycle?.botId ?? null, route, (opts) => speak(route, opts), lifecycle)
       return {
+        route,
         signal: mine.controller.signal,
         abort: () => {
           if (session === mine) endSession()
@@ -251,10 +274,14 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       get().setSelection(selection)
       set({ pickerOpen: false, pending: null })
       if (!pending) return
-      const text = markdownToSpeechText(pending.text)
+      const text = markdownToSpeechText(pending.text, {
+        surface: pending.surface,
+        attachments: pending.attachments,
+        capabilities: speechCapabilitiesFor(selection)
+      })
       beginSession(pending.key, pending.threadId, pending.botId, selection, (speakOpts) =>
         selection.source === 'local'
-          ? speakWithLocalModel(selection.modelId, pending.text, speakOpts)
+          ? speakWithLocalModel(selection.modelId, pending.text, speakOpts, { surface: pending.surface, attachments: pending.attachments })
           : speakWithProvider(selection.providerId, selection.modelId, text, speakOpts)
       )
     },

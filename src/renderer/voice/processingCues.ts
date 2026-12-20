@@ -27,7 +27,7 @@ export function toolCueCategory(name: string | undefined): ToolCueCategory {
 
 export const CUE_PHRASES: Readonly<Record<CueContext, readonly string[]>> = {
   /** The first cue, while nothing has happened yet. */
-  thinking: ['Let me think about that.', 'One moment.', 'Hmm, let me think.', 'Give me a second.', 'Thinking it over.'],
+  thinking: ['Let me think about that.', 'One moment.', 'Hold on a second.', 'Give me a second.', 'Thinking it over.'],
   /** The first cue after a tool started, or a later one after another tool started. */
   checking: ['Let me check that for you.', 'Looking into it.', 'Let me look that up.', 'Checking now.', 'One sec, let me check.'],
   /** Later cues. */

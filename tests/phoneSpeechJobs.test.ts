@@ -669,5 +669,22 @@ describe('phone speech host loop', () => {
       expect(fwdResult).toEqual({ ok: true, clips: 1 })
       expect(forwardedParams).toEqual([{ text: 'Hello.', speed: 2.5 }, { text: 'Hello.' }])
     })
+
+    it('chunks Groq Orpheus English speech at 200 characters while keeping bracket directions', async () => {
+      const synthesizeProvider = vi.fn(async () => ({ audio: new Uint8Array([1, 2]), mimeType: 'audio/wav' }))
+      const fake = fakeDeps({ synthesizeProvider })
+      fake.deps.setReadAloudSelection({
+        source: 'provider',
+        providerId: 'groq',
+        modelId: 'canopylabs/orpheus-v1-english',
+        label: 'Groq · Orpheus'
+      })
+      const text = `[cheerful] ${'This is a sentence that keeps going smoothly. '.repeat(6)}`
+      const result = await runPhoneSpeechJob(job('speak', 'readAloud', { text }), fake.deps, io().io)
+      expect(result).toMatchObject({ ok: true })
+      expect(synthesizeProvider.mock.calls.length).toBeGreaterThan(1)
+      expect(synthesizeProvider.mock.calls[0]![0].text).toContain('[cheerful]')
+      for (const [req] of synthesizeProvider.mock.calls) expect(req.text.length).toBeLessThanOrEqual(200)
+    })
   })
 })

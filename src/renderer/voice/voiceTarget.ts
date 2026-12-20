@@ -1,4 +1,5 @@
 import type { VoiceConversation } from '../../shared/microphone'
+import type { SpeechAttachments } from '../readAloud/speechText'
 import type { ToolCueCategory } from './processingCues'
 
 export interface VoiceSendOptions {
@@ -23,7 +24,7 @@ export interface VoiceTarget {
   send(text: string, options?: VoiceSendOptions): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
   /** Called after the last text update, or with an error if a turn failed or could not start. */
-  onTurnEnd(listener: (turnId: string, error?: string) => void): () => void
+  onTurnEnd(listener: (turnId: string, error?: string, attachments?: SpeechAttachments) => void): () => void
   /** The conversation it talks in; null while a Quick chat has no thread yet. */
   conversation(): VoiceConversation | null
 }

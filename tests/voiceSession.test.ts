@@ -85,7 +85,9 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
     tool: (turnId = 'reply', rowId = `${turnId}:tool`, toolCategory?: VoiceReply['toolCategory']) => {
       for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread', ...(toolCategory ? { toolCategory } : {}) })
     },
-    end: (turnId = 'reply', error?: string) => { for (const listener of ends) listener(turnId, error) },
+    end: (turnId = 'reply', error?: string, attachments?: import('../src/renderer/readAloud/speechText').SpeechAttachments) => {
+      for (const listener of ends) listener(turnId, error, attachments)
+    },
     subscriptions: () => replies.size + ends.size
   }
 }
@@ -360,6 +362,28 @@ it('closes after the closing reply finishes playing when voice.end targets this 
   expect(releaseMicrophone).toHaveBeenCalledWith(7)
 })
 
+it('speaks unmentioned end-of-turn attachments on both prose and attachment-only turns, and skips mentioned ones', async () => {
+  await start()
+  // Prose turn with unmentioned file attachment appends ref before finishing.
+  chat.reply('Here is the summary.', 't1')
+  chat.end('t1', undefined, { files: 1 })
+  expect(appendAudio).toHaveBeenLastCalledWith("\n\nThere's a file attached in chat for your reference.")
+  expect(finishAudio).toHaveBeenCalledTimes(1)
+
+  // Attachment-only turn opens a fresh speaker and speaks the reference.
+  mocks.startStreamingSpeaker.mockClear()
+  chat.end('t2', undefined, { applets: ['Timer'] })
+  expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
+  expect(appendAudio).toHaveBeenLastCalledWith('The Timer applet is in chat for your reference.')
+  expect(finishAudio).toHaveBeenCalledTimes(1)
+
+  // Already-mentioned attachment is skipped.
+  mocks.startStreamingSpeaker.mockClear()
+  chat.reply("I've attached the report file below.", 't3')
+  chat.end('t3', undefined, { files: 1 })
+  expect(appendAudio).toHaveBeenLastCalledWith("I've attached the report file below.")
+})
+
 it('still ends cleanly when a closing turn finishes with no spoken reply', async () => {
   chat = fakeTarget(() => ({ threadId: 'thread' }))
   session = new VoiceSession({ target: chat.target, onChange: vi.fn(), endGraceMs: 0 })
@@ -372,4 +396,26 @@ it('still ends cleanly when a closing turn finishes with no spoken reply', async
   await vi.waitFor(() => expect(session!.snapshot.state).toBe('ended'))
   expect(session.snapshot.error).toBeUndefined()
   expect(releaseMicrophone).toHaveBeenCalledWith(7)
+})
+
+it('speaks unmentioned end-of-turn attachments on both prose and attachment-only turns, and skips mentioned ones', async () => {
+  await start()
+  // Prose turn with unmentioned file attachment appends ref before finishing.
+  chat.reply('Here is the summary.', 't1')
+  chat.end('t1', undefined, { files: 1 })
+  expect(appendAudio).toHaveBeenLastCalledWith("\n\nThere's a file attached in chat for your reference.")
+  expect(finishAudio).toHaveBeenCalledTimes(1)
+
+  // Attachment-only turn opens a fresh speaker and speaks the reference.
+  mocks.startStreamingSpeaker.mockClear()
+  chat.end('t2', undefined, { applets: ['Timer'] })
+  expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
+  expect(appendAudio).toHaveBeenLastCalledWith('The Timer applet is in chat for your reference.')
+  expect(finishAudio).toHaveBeenCalledTimes(1)
+
+  // Already-mentioned attachment is skipped.
+  mocks.startStreamingSpeaker.mockClear()
+  chat.reply("I've attached the report file below.", 't3')
+  chat.end('t3', undefined, { files: 1 })
+  expect(appendAudio).toHaveBeenLastCalledWith("I've attached the report file below.")
 })

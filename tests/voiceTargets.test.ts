@@ -89,3 +89,31 @@ it('keeps the spoken turn open when unrelated bot work fails', async () => {
   expect(ended).toHaveBeenCalledExactlyOnceWith('chat', undefined)
   stop()
 })
+
+it('emits bot turn attachments on turn end without double-counting extracted local images', async () => {
+  const bot = summary('bot', { chat: { activationId: 'chat' }, work: [] })
+  const service = fakeBots({ bots: [bot] })
+  setBotsClient(service.client)
+  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
+  const target = createBotVoiceTarget('bot')
+  const ended = vi.fn()
+  const replied = vi.fn()
+  const stopEnd = target.onTurnEnd(ended)
+  const stopReply = target.onReply(replied)
+  const reply = message(1, {
+    id: 'answer',
+    author: 'bot',
+    kind: 'text',
+    activationId: 'chat',
+    text: 'Look at this.\n\n![shot](file:///tmp/shot.png)',
+    applets: [{ reference: { appletId: 'a1', revisionId: 'r1', sourceHash: 'h', title: 'Calc', description: 'calc' } }] as never
+  })
+  useBotsStore.setState({
+    bots: [{ ...bot, chat: undefined }],
+    chats: { bot: { messages: [reply], hasMore: false, loadingOlder: false, loaded: true, stale: false } }
+  })
+  expect(ended).toHaveBeenCalledExactlyOnceWith('chat', undefined, { applets: ['Calc'], images: 1 })
+  expect(replied).toHaveBeenCalledWith(expect.objectContaining({ text: 'Look at this.' }))
+  stopEnd()
+  stopReply()
+})

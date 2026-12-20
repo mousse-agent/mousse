@@ -20,7 +20,7 @@ export function MarkdownFileSpeechControls({ scope, path }: { scope: string; pat
     <button type="button" className="markdown-file-speech-button" aria-label={label}
       title={error ?? (status === 'loading' ? 'Preparing audio, click to stop' : label)}
       aria-busy={status === 'loading' || undefined}
-      onClick={() => useReadAloudStore.getState().toggle(speechKey, markdown, { inThread: false })}>
+      onClick={() => useReadAloudStore.getState().toggle(speechKey, markdown, { inThread: false, surface: 'document' })}>
       {status === 'loading' ? <Loader2 size={13} className="animate-spin" /> : status === 'idle' ? <VolumeHigh size={13} /> : <Stop size={13} />}
     </button>
     {playing && <>
