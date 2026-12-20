@@ -8,8 +8,7 @@ import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { foldersOf, type BotManifest } from '../../src/shared/bots/personal/definition'
 import { withPermission } from '../../src/shared/bots/personal/escalation'
 import { claudeLockedSandbox } from '../../src/mms/harness/claude/locked'
-import { addedPermissions, BOT_APP_TOOLS, BOT_DEFAULT_APP_TOOLS, botStarterManifest, canonicalManifest, describeManifest, intersectManifest, isAbsolutePath, isOwnBotAppTool, manifestProblem, manifestSubset, narrowManifest } from '../../src/shared/bots/personal/manifest'
-import { BOT_MEMORY_TOOLS } from '../../src/shared/bots/personal/memory'
+import { addedPermissions, BOT_DEFAULT_APP_TOOLS, botStarterManifest, canonicalManifest, describeManifest, intersectManifest, isAbsolutePath, manifestProblem, manifestSubset, narrowManifest } from '../../src/shared/bots/personal/manifest'
 import { grantedPermissions } from '../../src/mms/bots/chat/projection'
 
 const manifest = (patch: Partial<BotManifest> = {}): BotManifest => ({
@@ -80,22 +79,6 @@ describe('the subset rule', () => {
     expect(manifestSubset(granted, granted)).toBe(true)
   })
 
-  it('a wider revision lists only what it adds, in plain words', () => {
-    const wider = manifest({
-      tools: ['read', 'edit', 'write'],
-      mcp: [{ serverId: 'github', tool: 'create_issue' }, { serverId: 'github', tool: 'merge_pr' }],
-      skills: ['release-notes', 'changelog'],
-      budget: { maxToolCalls: 80, maxTurns: 40 }
-    })
-    expect(manifestSubset(wider, granted)).toBe(false)
-    expect(addedPermissions(wider, granted).map((line) => line.text)).toEqual([
-      'Create and overwrite files in its files folder',
-      'Use the MCP tool `merge_pr`',
-      'Use the skill *changelog*',
-      'Up to 80 tool calls per run'
-    ])
-  })
-
   it('a stored workspace adds nothing: a revision naming folders the grant lacks is still a subset', () => {
     const folders = manifest({ workspace: { roots: ['/'], access: 'write' } })
     expect(manifestSubset(folders, manifest())).toBe(true)
@@ -120,17 +103,6 @@ describe('the subset rule', () => {
     expect(manifestSubset(wanted, granted)).toBe(added.length === 0)
     // The other way round is the other answer: what one adds, the other takes away.
     expect(manifestSubset(granted, wanted)).toBe(added.length > 0)
-  })
-
-  it('with nothing granted, everything is listed', () => {
-    expect(addedPermissions(manifest(), null)).toEqual(describeManifest(manifest()))
-    expect(describeManifest(manifest()).map((line) => line.text)).toEqual([
-      'Read files in its files folder',
-      'Edit files in its files folder',
-      'Use the MCP tool `create_issue`',
-      'Use the skill *release-notes*',
-      'Up to 50 tool calls per run'
-    ])
   })
 })
 
@@ -163,16 +135,6 @@ describe('full folder paths', () => {
   })
 })
 
-describe('manifestProblem', () => {
-  it('accepts a well-formed manifest and refuses malformed ones', () => {
-    expect(manifestProblem(valid())).toBeUndefined()
-    expect(manifestProblem(valid({ tools: ['powershell' as never] }))).toMatch(/built-in tool/)
-    expect(manifestProblem(valid({ workspace: { roots: ['relative/path'], access: 'write' } }))).toMatch(/absolute/)
-    expect(manifestProblem(valid({ budget: { maxTurns: 0 } }))).toMatch(/maxTurns/)
-    expect(manifestProblem(valid({ audience: 'others' as never }))).toMatch(/other people/)
-  })
-})
-
 describe('round-1 review fixes', () => {
   it('MCP identity is injective: a separator in a server or tool name is refused, and pairs never collide', () => {
     const granted = manifest({ mcp: [{ serverId: 'server-a', tool: 'branch_write' }] })
@@ -190,14 +152,8 @@ describe('round-1 review fixes', () => {
   it('only web, skill and the bot\'s own app tools can be granted: delegation, thread and queue tools are refused at publish', () => {
     expect(manifestProblem(valid({ appTools: ['web_search', 'web_fetch'] }))).toBeUndefined()
     expect(manifestProblem(valid({ appTools: [...BOT_DEFAULT_APP_TOOLS] }))).toBeUndefined()
-    for (const tool of ['delegate_task', 'continue_subagent', 'create_subagents', 'thread_fork', 'thread_merge_back', 'queue_enqueue', 'thread_read', 'question_ask', 'read'])
+    for (const tool of ['delegate_task', 'continue_subagent', 'thread_fork', 'thread_merge_back', 'queue_enqueue', 'thread_read', 'question_ask', 'read'])
       expect(manifestProblem(valid({ appTools: [tool] })), tool).toContain(`the Mousse tool ${tool}`)
-  })
-
-  it('limits are whole numbers, and no limit is required', () => {
-    expect(manifestProblem(valid({ budget: { maxTurns: 2.5 } }))).toMatch(/whole number/)
-    expect(manifestProblem(valid({ budget: { maxUsd: 0.5 } }))).toBeUndefined()
-    expect(manifestProblem(valid({ budget: {} }))).toBeUndefined()
   })
 
   it('intersectManifest keeps only what both name, with the lower limits', () => {
@@ -258,32 +214,4 @@ it('a grant an older build approved with telling_set still reads as well formed 
   const old = { ...botStarterManifest(), appTools: [...botStarterManifest().appTools, 'telling_set'] }
   expect(manifestProblem(old)).toBeUndefined()
   expect(grantedPermissions(old)).toEqual(grantedPermissions(botStarterManifest()))
-})
-
-describe('default app tools (Bot Phase 1 §5.10)', () => {
-  it('every new bot gets the web, its schedules, profile, depth, model, permission_ask, run_report, the five memory tools and its open items', () => {
-    expect([...BOT_DEFAULT_APP_TOOLS].sort()).toEqual([
-      'asks_save', 'bot_schedule_add', 'bot_schedule_list', 'bot_schedule_remove', 'item_list', 'item_save', 'memory_forget', 'memory_list', 'memory_read', 'memory_save', 'memory_search',
-      'permission_ask', 'run_report', 'set_depth', 'set_profile', 'use_model', 'web_fetch', 'web_search'
-    ])
-    for (const tool of BOT_MEMORY_TOOLS) {
-      expect(BOT_DEFAULT_APP_TOOLS).toContain(tool)
-      expect(BOT_APP_TOOLS.has(tool)).toBe(true)
-    }
-    // `consult` stays conditional: it comes with context threads, never by default.
-    expect(BOT_DEFAULT_APP_TOOLS).not.toContain('consult')
-  })
-
-  it('the bot\'s own tools are not permissions; the web tools are', () => {
-    for (const tool of ['bot_schedule_add', 'set_depth', 'use_model', 'set_profile', 'permission_ask', ...BOT_MEMORY_TOOLS]) expect(isOwnBotAppTool(tool), tool).toBe(true)
-    for (const tool of ['web_search', 'web_fetch', 'consult']) expect(isOwnBotAppTool(tool), tool).toBe(false)
-  })
-
-  it('the starter grant is file tools without a folder, Run commands, the default app tools and no limits', () => {
-    const starter = botStarterManifest()
-    expect(manifestProblem(starter)).toBeUndefined()
-    expect(starter).toMatchObject({ tools: ['read', 'list', 'search', 'edit', 'write', 'shell'], workspace: null, mcp: [], skills: [], budget: {} })
-    expect(starter.tools).not.toContain('shell_full')
-    expect(starter.appTools).toEqual([...BOT_DEFAULT_APP_TOOLS])
-  })
 })

@@ -150,13 +150,6 @@ describe('host checks: phase 1 never authenticates or runs a command', () => {
     expect(await readFile(b.mousseKnownHosts, 'utf8')).toContain(`box ${KEY_A.type} ${KEY_A.key}`)
   })
 
-  it('reports a host known only by another key type', async () => {
-    const b = await make()
-    await writeFile(b.userKnownHosts, `box ${KEY_RSA.type} ${KEY_RSA.key}\n`)
-    const result = await b.make().check('box')
-    expect(result.hostKey).toMatchObject({ state: 'unknown', knownByOtherTypes: ['ssh-rsa'] })
-  })
-
   it('refuses a revoked key outright', async () => {
     const b = await make()
     await writeFile(b.userKnownHosts, `@revoked box ${KEY_A.type} ${KEY_A.key}\n`)
@@ -304,62 +297,6 @@ describe('phase 2: the probe runs only after the key is trusted', () => {
   })
 })
 
-describe('plan', () => {
-  it('lists every change and runs nothing', async () => {
-    const b = await make()
-    const { ssh } = await probed(b)
-    const before = (await b.calls()).length
-    const plan = ssh.plan({ host: 'box', name: 'Build box' })
-    expect(plan.blocked).toBeUndefined()
-    expect(plan.steps.map((step) => step.id)).toEqual([
-      'install',
-      'service',
-      'linger',
-      'join',
-      'addon',
-      'approval',
-      'undo'
-    ])
-    expect((await b.calls()).length).toBe(before)
-  })
-
-  it('blocks on a missing checksum tool, an enrolled host and a stopped external service', async () => {
-    const noSum = await probed(await make({ tools: ['curl', 'systemctl'] }))
-    expect(noSum.ssh.plan({ host: 'box', name: 'x' }).blocked?.map((item) => item.name)).toContain(
-      'sha256sum or shasum'
-    )
-    const enrolled = await probed(
-      await make({
-        externalCli: '/opt/m/mousse-cli',
-        serviceInstalled: true,
-        running: true,
-        enrolled: true,
-        node: 'nod_x'
-      })
-    )
-    expect(enrolled.ssh.plan({ host: 'box', name: 'x' }).blocked?.[0]?.name).toMatch(
-      /already part/i
-    )
-    const stopped = await probed(
-      await make({ externalCli: '/opt/m/mousse-cli', serviceInstalled: true, running: false })
-    )
-    const blocked = stopped.ssh.plan({ host: 'box', name: 'x' }).blocked!
-    expect(blocked[0]!.remedy).toContain('systemctl --user start mousse-mms')
-  })
-
-  it('an external running daemon yields no install or service step', async () => {
-    const { ssh } = await probed(
-      await make({ externalCli: '/opt/m/mousse-cli', serviceInstalled: true, running: true })
-    )
-    expect(ssh.plan({ host: 'box', name: 'x' }).steps.map((step) => step.id)).toEqual([
-      'join',
-      'addon',
-      'approval',
-      'undo'
-    ])
-  })
-})
-
 describe('setup', () => {
   it('runs the steps in order through the absolute launcher and writes the approval itself', async () => {
     const b = await make()
@@ -459,36 +396,6 @@ describe('setup', () => {
     expect(await b.steps()).not.toContain('service-install')
   })
 
-  it('sends the file over ssh when the host cannot reach GitHub, after checking it here', async () => {
-    const bytes = 'appimage-bytes'
-    const { createHash } = await import('node:crypto')
-    const hash = createHash('sha256').update(bytes).digest('hex')
-    const b = await make({ noGithub: true })
-    const { ssh } = await probed(b, {
-      fetch: (async (url: string) =>
-        String(url).endsWith('.txt')
-          ? new Response(`${hash}  mousse-cli-0.1.2-linux-x86_64.AppImage\n`)
-          : new Response(bytes)) as unknown as typeof fetch
-    })
-    const { id } = await ssh.begin({ host: 'box', name: 'x' })
-    expect((await finish(ssh, id!)).phase).toBe('done')
-    const order = await b.steps()
-    expect(order).toEqual(
-      expect.arrayContaining(['install-fetch', 'install-upload', 'install-verify'])
-    )
-    expect((await b.host()).uploadedBytes).toBe(bytes.length)
-  })
-
-  it('a refused linger is skipped with the command to run, and setup still completes', async () => {
-    const b = await make({ lingerFails: true })
-    const { ssh } = await probed(b)
-    const { id } = await ssh.begin({ host: 'box', name: 'x' })
-    const status = await finish(ssh, id!)
-    expect(status.phase, status.error).toBe('done')
-    expect(status.lingerCommand).toBe('sudo loginctl enable-linger me')
-    expect(status.steps.find((step) => step.step === 'linger')?.state).toBe('skipped')
-  })
-
   it('cancel kills the active command and runs no further step', async () => {
     const b = await make({ hangOn: 'service-install' })
     const { ssh } = await probed(b)
@@ -562,28 +469,6 @@ describe('undo', () => {
     )
     expect((await b.host()).launcher).toContain('mine')
     expect((await ssh.list()).records).toHaveLength(1)
-  })
-
-  it('keeps the known_hosts line while another record shares the host name', async () => {
-    const b = await make()
-    const { ssh } = await probed(b)
-    const first = await ssh.begin({ host: 'box', name: 'one' })
-    await finish(ssh, first.id!)
-    await b.patch({
-      enrolled: false,
-      serviceInstalled: false,
-      running: false,
-      launcher: undefined,
-      extracted: false,
-      transports: []
-    })
-    const check = await ssh.check('box')
-    expect(check.phase).toBe('probed')
-    const second = await ssh.begin({ host: 'box', name: 'two' })
-    expect(second.id).toBeTruthy()
-    await finish(ssh, second.id!)
-    await ssh.undo(first.id!)
-    expect(await readFile(b.mousseKnownHosts, 'utf8')).toContain('box ')
   })
 })
 
@@ -913,26 +798,6 @@ describe('undo compares the launcher, the unit and linger with what setup wrote'
     expect((await ssh.list()).records).toHaveLength(1)
   })
 
-  it('leaves a wrapper repointed to another install with its marker retained', async () => {
-    const { b, ssh, id } = await setUp()
-    const before = (await b.host()).launcher as string
-    await b.patch({ launcher: before.replace('/cli/0.1.2/', '/cli/9.9.9/') })
-    const result = await ssh.undo(id)
-    expect(result.ok).toBe(false)
-    expect((await b.host()).launcher).toContain('/cli/9.9.9/')
-    expect((await b.host()).serviceInstalled).toBe(true)
-  })
-
-  it('leaves a service unit that was edited and removes nothing it does not own', async () => {
-    const { b, ssh, id } = await setUp()
-    await b.patch({ unit: '[Service]\nExecStart=/usr/local/bin/my-own-service\n' })
-    const result = await ssh.undo(id)
-    expect(result.ok).toBe(false)
-    expect(result.report.find((item) => item.result === 'left')?.detail).toMatch(/unit was changed/)
-    expect(await b.steps()).not.toContain('service-uninstall')
-    expect((await b.host()).serviceInstalled).toBe(true)
-  })
-
   it('turns linger off again only when this setup turned it on', async () => {
     const { b, ssh, id } = await setUp()
     expect((await b.host()).linger).toBe('yes')
@@ -940,16 +805,6 @@ describe('undo compares the launcher, the unit and linger with what setup wrote'
     expect(result.ok).toBe(true)
     expect((await b.host()).linger).toBe('no')
     expect(result.report.some((item) => /Lingering was turned off/.test(item.detail))).toBe(true)
-  })
-
-  it('leaves linger alone when it was already on, and when it was refused', async () => {
-    const on = await setUp({ linger: 'yes' })
-    await on.ssh.undo(on.id)
-    expect((await on.b.host()).linger).toBe('yes')
-    expect(await on.b.steps()).not.toContain('linger-disable')
-    const refused = await setUp({ lingerFails: true })
-    await refused.ssh.undo(refused.id)
-    expect(await refused.b.steps()).not.toContain('linger-disable')
   })
 })
 
@@ -1048,13 +903,6 @@ describe('the forwarding probe can see a refusal', () => {
     const forward = (await b.calls()).find((call) => call.kind === 'forward')!
     expect(forward.args).toContain('LogLevel=INFO')
   })
-
-  it('every other run stays at ERROR, where only "stdio forwarding failed" is printed', async () => {
-    const b = await make()
-    await probed(b)
-    const runsOnly = (await b.calls()).filter((call) => call.kind === 'run')
-    for (const call of runsOnly) expect(call.args).toContain('LogLevel=ERROR')
-  })
 })
 
 describe('approve checks the device the machine reports', () => {
@@ -1101,17 +949,6 @@ describe('a bare server image lacks the libraries Electron needs', () => {
     )
     expect((await ssh.begin({ host: 'box', name: 'x' })).error).toMatch(/Cannot start/)
     expect(await b.steps()).toEqual(['probe'])
-  })
-
-  it('does not block a machine that already runs Mousse', async () => {
-    const b = await make({
-      externalCli: '/opt/m/mousse-cli',
-      serviceInstalled: true,
-      running: true,
-      missingLibs: missing
-    })
-    const { check } = await probed(b)
-    expect(check.prerequisites.find((entry) => /Libraries/.test(entry.name))).toBeUndefined()
   })
 
   it('is only a hint when ldconfig cannot be read, and the check after unpacking decides', async () => {

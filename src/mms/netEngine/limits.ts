@@ -41,8 +41,8 @@ export interface EngineLimits {
    */
   uploadIdleMs: number
   /**
-   * How often, in bytes, the computer taking such a value saves how much it holds and says so: what a restart on either
-   * side goes on from. A whole number of 32 KiB parts (`ROUTED_STAGE_PART_BYTES`).
+   * Spacing of upload checkpoints on a fast link, in whole 32 KiB parts (`ROUTED_STAGE_PART_BYTES`).
+   * The first part and progress on a slow link are saved sooner.
    */
   uploadSaveBytes: number
   /** The least time a result lookup is given, however little of the call's own deadline is left. */
@@ -224,7 +224,7 @@ export interface EngineLimits {
   pairLinkMaxChars: number
   /** How long adding this computer's own relay (pasting its link, `relay.enroll`) may take: the helper resolves and dials it. */
   relayEnrollDeadlineMs: number
-  /** Most relay routes one device's row asks about at once ("<host> can be reached through relay … Allow?"). */
+  /** Most relay routes one device's row asks about at once ("<host> can also be reached through a relay you haven't used before… Allow?"). */
   relayOffersShown: number
   /** How long a burst of relay events is gathered before the relay lists are read again (once each). */
   relayReadDebounceMs: number
@@ -303,7 +303,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   blobDeadlineMs: 120_000,
   appendDeadlineMs: 60_000,
   uploadIdleMs: 60_000,
-  uploadSaveBytes: 256 * 1024,
+  uploadSaveBytes: 2 * 1024 * 1024,
   resultWaitFloorMs: 15_000,
   hubRoutedDeadlineMs: 30_000,
   renewIntervalMs: 60 * 60_000,
@@ -579,57 +579,6 @@ export function engineLimitProblems(): readonly string[] {
   return loaded!.problems
 }
 
-/**
- * The deliberate defects the owner checks switch on (`MOUSSE_NET_ENGINE_CONTROL`), each proving its check fails
- * when the thing it guards is broken. Read only by an unpackaged build: an installed app never breaks itself.
- */
-export const ENGINE_CONTROLS = [
-  // phase1a.picker-v1-off
-  'roster-only-directory',
-  'no-renewal',
-  // phase1a.private-streams
-  'second-reader',
-  // phase1a.once-or-unknown
-  'no-host-dedupe',
-  // phase1a.pair-both-ways
-  'no-consent-journal',
-  // phase1a.removal
-  'keep-engine-work',
-  'teardown-on-event-only',
-  // phase1a.path-switch
-  'abort-on-path-replaced',
-  // phase1b.link-app
-  'link-pinned-journal',
-  'already-grants-back',
-  'pin-promotes-kind2',
-  'link-approvals-lost',
-  'link-scheme-registered',
-  // phase1b.routes-app (and phase1b.ssh-add-app)
-  'plus-probe',
-  'egress-probe',
-  'lan-only-candidates',
-  'route-leak',
-  // phase1b.ssh-add-app
-  'refuse-if-paired',
-  'ssh-row-pairback',
-  'profile-before-journal',
-  'grant-id-not-checked',
-  'retry-after-connected',
-  'overwrite-1a-row',
-  'own-row-not-resumed',
-  'existing-reply-not-kept',
-  'removal-skips-unsaved-grant',
-  'ssh-row-not-converted',
-  'remote-autostart',
-  // phase1b.editor-app, phase1b.no-rpc-without-grant: the engine editor refusal skips the editor switch
-  'tunnel-ignores-editor',
-  // phase1b.editor-app: engine rights changes do not run reconcile
-  'no-reconcile'
-] as const
-export type EngineControl = (typeof ENGINE_CONTROLS)[number]
-
-const CONTROL_VARIABLE = 'MOUSSE_NET_ENGINE_CONTROL'
-
 /** Whether this code runs from an installed app (inside its `app.asar`). */
 export function packagedBuild(): boolean {
   try {
@@ -637,33 +586,4 @@ export function packagedBuild(): boolean {
   } catch {
     return true
   }
-}
-
-/** Reads the control from `env`; a name that is not a known control, or any control in an installed app, is reported. */
-export function readEngineControl(
-  env: NodeJS.ProcessEnv,
-  packaged = packagedBuild()
-): { control?: EngineControl; problems: string[] } {
-  const raw = env[CONTROL_VARIABLE]?.trim()
-  if (!raw) return { problems: [] }
-  if (packaged) return { problems: [`${CONTROL_VARIABLE} is ignored by an installed app`] }
-  if (!(ENGINE_CONTROLS as readonly string[]).includes(raw))
-    return {
-      problems: [`${CONTROL_VARIABLE}=${JSON.stringify(raw)} is not a known control; none is on`]
-    }
-  return { control: raw as EngineControl, problems: [] }
-}
-
-let control: { control?: EngineControl; problems: string[] } | undefined
-
-/** Whether the owner check's control `name` is on in this process (read once). */
-export function engineControl(name: EngineControl): boolean {
-  control ??= readEngineControl(process.env)
-  return control.control === name
-}
-
-/** What was wrong with the control variable, reported with the limits. */
-export function engineControlProblems(): readonly string[] {
-  control ??= readEngineControl(process.env)
-  return control.problems
 }

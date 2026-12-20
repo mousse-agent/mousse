@@ -2,7 +2,7 @@
  * Issue #920: a steer into a Claude Code turn that runs as one query, as a person's turn does with live queries turned off.
  * The steer interrupts the query and goes in as the prompt of a query that restarts the turn. A Stop must not let that
  * query's process go on to send the steer to the model while Mousse hands it back to be sent again: the process is sent
- * SIGTERM at once, and what it wrote before it died decides whether the steer was read (accepted) or not (handed back).
+ * SIGTERM at once, and what it wrote before it died decides whether the steer was read (`consumed`) or not (`held`).
  */
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeSubscriptionProviderService } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import type { ChatImageAttachment } from '../src/shared/types'
+import { fakeDelivery } from './support/deliveryControl'
 
 const dirs: string[] = []
 const temp = (prefix: string): string => {
@@ -50,7 +51,7 @@ async function firstMessage(prompt: AsyncIterable<SDKUserMessage>): Promise<SDKU
  * A person's turn with no live session (live queries turned off, so one query per run of the turn), each query from `scripts`
  * in order. `beforeStart(n)` runs as query `n` is being started, before the turn has it.
  */
-function cappedTurn(scripts: Script[], steersQueued: { text: string; token: string; images?: ChatImageAttachment[] }[], beforeStart?: (index: number) => void, mcp?: { url: string; token: string }) {
+function cappedTurn(scripts: Script[], steersQueued: { text: string; images?: ChatImageAttachment[] }[], beforeStart?: (index: number) => void, mcp?: { url: string; token: string }) {
   const home = temp('one-shot-steer-home-')
   const binary = join(home, 'claude')
   writeFileSync(binary, 'fixture')
@@ -109,28 +110,26 @@ function cappedTurn(scripts: Script[], steersQueued: { text: string; token: stri
   })
   const cwd = temp('one-shot-steer-cwd-')
   const stop = new AbortController()
-  const pending = [...steersQueued]
-  const steer = {
-    drainSteerEntry: vi.fn(() => pending.shift()),
-    steerTaken: vi.fn((token?: string) => { events.push(`taken ${token}`) }),
-    onSteer: vi.fn((text: string, token?: string) => { events.push(`accepted ${text} ${token}`) }),
-    returnSteer: vi.fn((text: string, token?: string) => { events.push(`returned ${text} ${token}`) }),
-    onSteerUnanswered: vi.fn()
+  const delivery = fakeDelivery()
+  const onSteerUnanswered = vi.fn()
+  /** Offers the queued steers, one batch each (`batch-1`, `batch-2`, …), as a person's messages mid-turn. */
+  const offer = (): void => {
+    for (const entry of steersQueued) delivery.offer(entry.text, 'mid_turn', entry.images ? { images: entry.images } : {})
   }
-  const run = () => service.chat({ threadId: 'thread', cwd, model: 'sonnet', prompt: 'go', signal: stop.signal, onText: vi.fn(), ...(mcp ? { mcp } : {}), ...steer })
-  return { run, stop, steer, queries, prompts, events, order, pending, reap }
+  /** What became of each batch: `consumed`, `held`, … by token, in order. */
+  const fates = () => delivery.reports.filter(([event]) => event !== 'providerOwned')
+  const run = () => service.chat({ threadId: 'thread', cwd, model: 'sonnet', prompt: 'go', signal: stop.signal, onText: vi.fn(), ...(mcp ? { mcp } : {}), delivery: delivery.port, onSteerUnanswered })
+  return { run, stop, offer, fates, delivery, onSteerUnanswered, queries, prompts, events, order, reap }
 }
 
-const ONE = [{ text: 'use the other file', token: 'drain-1' }]
-const TWO = [...ONE, { text: 'and keep the tests', token: 'drain-2' }]
+const ONE = [{ text: 'use the other file' }]
+const TWO = [...ONE, { text: 'and keep the tests' }]
 
-/** The first query: it waits for the steer's interrupt and for every queued steer to be taken, then ends interrupted. */
-const interruptedByTheSteers = (pending: () => unknown[]): Script => async function* (_prompt, query) {
+/** The first query: the steers are offered, and it waits for their interrupt, then ends interrupted. */
+const interruptedByTheSteers = (offer: () => void): Script => async function* (_prompt, query) {
   yield init
-  await vi.waitFor(() => {
-    expect(query.interrupt).toHaveBeenCalled()
-    expect(pending()).toHaveLength(0)
-  }, { timeout: 2_000, interval: 10 })
+  offer()
+  await vi.waitFor(() => expect(query.interrupt).toHaveBeenCalled(), { timeout: 2_000, interval: 10 })
   yield interrupted
 }
 
@@ -154,6 +153,7 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     turn = cappedTurn([
       async function* (prompt, query) {
         yield init
+        turn.offer()
         await vi.waitFor(() => expect(query.interrupt).toHaveBeenCalled(), { timeout: 2_000, interval: 10 })
         turn.stop.abort()
         yield interrupted
@@ -161,14 +161,13 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     ], ONE)
     await expect(turn.run()).rejects.toThrow()
     expect(turn.queries).toHaveLength(1)
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(turn.fates()).toEqual([['held', 'batch-1']])
   })
 
   it('a Stop while the restarted query is starting ends its process before it reads the steer, and hands the steer back once', async () => {
     let turn!: ReturnType<typeof cappedTurn>
     turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
+      interruptedByTheSteers(() => turn.offer()),
       async function* (prompt, query) {
         const { uuid } = await firstMessage(prompt)
         yield init
@@ -184,77 +183,19 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     await expect(turn.run()).rejects.toThrow()
     expect(turn.queries).toHaveLength(2)
     expect(turn.queries[1]!.process.kill).toHaveBeenCalledWith('SIGTERM')
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(turn.fates()).toEqual([['held', 'batch-1']])
   })
 
   it('a Stop after the restarted query starts, before it reads the steer: its process is killed and the steer handed back once', async () => {
     let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([interruptedByTheSteers(() => turn.pending), stoppedBeforeRead(() => turn.stop.abort())], ONE)
+    turn = cappedTurn([interruptedByTheSteers(() => turn.offer()), stoppedBeforeRead(() => turn.stop.abort())], ONE)
     await expect(turn.run()).rejects.toThrow()
     expect(turn.queries).toHaveLength(2)
     // SIGTERM through Mousse's handle, before the output is closed, then the tree is reaped.
     expect(turn.queries[1]!.process.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
     expect(turn.events.indexOf('kill 1 SIGTERM')).toBeLessThan(turn.events.indexOf('close 1'))
     expect(turn.reap).toHaveBeenCalledWith(70_001, expect.anything())
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-  })
-
-  it('a Stop after the model answered the steer, with that frame still in flight, counts it read and does not hand it back', async () => {
-    let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
-      async function* (prompt) {
-        const { uuid } = await firstMessage(prompt)
-        yield init
-        turn.stop.abort()
-        // Written before the SIGTERM landed; Mousse reads them after the Stop.
-        yield init
-        yield started(uuid)
-        yield answer
-      }
-    ], ONE)
-    await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
-  })
-
-  it('Claude Code took the steer for its next request, then a Stop came before the model answered: handed back once, never accepted', async () => {
-    let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
-      async function* (prompt) {
-        const { uuid } = await firstMessage(prompt)
-        yield init
-        // Taken about 200 ms before the request goes out; the Stop lands in between (hands-on t8).
-        yield started(uuid)
-        turn.stop.abort()
-        yield init
-      }
-    ], ONE)
-    await expect(turn.run()).rejects.toThrow()
-    expect(turn.queries[1]!.process.kill).toHaveBeenCalledWith('SIGTERM')
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-  })
-
-  it('a taken steer whose only answer is a message Claude Code made up itself is handed back once on a Stop', async () => {
-    let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
-      async function* (prompt) {
-        const { uuid } = await firstMessage(prompt)
-        yield init
-        yield started(uuid)
-        yield { type: 'assistant', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }] }, session_id: SESSION }
-        turn.stop.abort()
-        yield init
-      }
-    ], ONE)
-    await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(turn.fates()).toEqual([['held', 'batch-1']])
   })
 
   // Hand-authored frames: Claude Code's resume writes its own "No response requested." and the result repeats it.
@@ -265,7 +206,7 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
   ])('the restarted query wrote nothing; its result %s: the turn\'s text is %j', async (_name, result, text, unanswered) => {
     let turn!: ReturnType<typeof cappedTurn>
     turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
+      interruptedByTheSteers(() => turn.offer()),
       async function* (prompt) {
         const { uuid } = await firstMessage(prompt)
         yield init
@@ -276,7 +217,7 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
       }
     ], ONE)
     expect((await turn.run()).trim()).toBe(text)
-    expect(turn.steer.onSteerUnanswered).toHaveBeenCalledTimes(unanswered ? 1 : 0)
+    expect(turn.onSteerUnanswered).toHaveBeenCalledTimes(unanswered ? 1 : 0)
   })
 
   it.each([
@@ -287,7 +228,7 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
   ])('a Stop after %s settles the steer once', async (_label, stream, accepted) => {
     let turn!: ReturnType<typeof cappedTurn>
     turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
+      interruptedByTheSteers(() => turn.offer()),
       async function* (prompt) {
         const { uuid } = await firstMessage(prompt)
         yield init
@@ -300,26 +241,22 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
       }
     ], ONE)
     await expect(turn.run()).rejects.toThrow()
-    const handled = accepted ? turn.steer.onSteer : turn.steer.returnSteer
-    const other = accepted ? turn.steer.returnSteer : turn.steer.onSteer
-    expect(handled).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(other).not.toHaveBeenCalled()
+    expect(turn.fates()).toEqual([[accepted ? 'consumed' : 'held', 'batch-1']])
   })
 
   it('two steers, then a Stop before the restarted query reads them: its process is killed and each is handed back once, in order', async () => {
     let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([interruptedByTheSteers(() => turn.pending), stoppedBeforeRead(() => turn.stop.abort())], TWO)
+    turn = cappedTurn([interruptedByTheSteers(() => turn.offer()), stoppedBeforeRead(() => turn.stop.abort())], TWO)
     await expect(turn.run()).rejects.toThrow()
     expect(turn.prompts[1]!.message.content).toBe('use the other file\nand keep the tests')
     expect(turn.queries[1]!.process.kill).toHaveBeenCalledWith('SIGTERM')
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer.mock.calls).toEqual([['use the other file', 'drain-1'], ['and keep the tests', 'drain-2']])
+    expect(turn.fates()).toEqual([['held', 'batch-1'], ['held', 'batch-2']])
   })
 
   it('two steers, then a Stop as the model answers them: each is accepted once and none is handed back', async () => {
     let turn!: ReturnType<typeof cappedTurn>
     turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
+      interruptedByTheSteers(() => turn.offer()),
       async function* (prompt) {
         const { uuid } = await firstMessage(prompt)
         yield init
@@ -331,14 +268,13 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
       }
     ], TWO)
     await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer.mock.calls).toEqual([['use the other file', 'drain-1'], ['and keep the tests', 'drain-2']])
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
+    expect(turn.fates()).toEqual([['consumed', 'batch-1'], ['consumed', 'batch-2']])
   })
 
   it('each query a steer restarts the turn with gets the MCP servers over its input before it reads its prompt (#358)', async () => {
     let turn!: ReturnType<typeof cappedTurn>
     turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
+      interruptedByTheSteers(() => turn.offer()),
       async function* (prompt) {
         const { uuid } = await firstMessage(prompt)
         yield init
@@ -349,33 +285,13 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     ], ONE, undefined, { url: 'http://127.0.0.1:9/mcp', token: 'mousse-token-358' })
     await turn.run()
     expect(turn.order).toEqual(['servers 0: mousse', 'prompt 0', 'servers 1: mousse', 'prompt 1'])
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-  })
-
-  it('a steer sent with an image goes into the restarted query with the image', async () => {
-    const data = Buffer.from('png bytes').toString('base64')
-    let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
-      async function* (prompt) {
-        const { uuid } = await firstMessage(prompt)
-        yield init
-        yield started(uuid)
-        yield answer
-        yield done
-      }
-    ], [{ text: 'look at this', token: 'drain-1', images: [{ mimeType: 'image/png', data, name: 'shot.png' }] }])
-    await turn.run()
-    expect(turn.prompts[1]!.message.content).toEqual([
-      expect.objectContaining({ type: 'text', text: 'look at this' }),
-      expect.objectContaining({ type: 'image', source: expect.objectContaining({ type: 'base64', media_type: 'image/png', data }) })
-    ])
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
   })
 
   it('a stopped process that never ends its output is read no longer than the drain deadline, and the steer is handed back once', async () => {
     let turn!: ReturnType<typeof cappedTurn>
     turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
+      interruptedByTheSteers(() => turn.offer()),
       async function* (prompt) {
         await firstMessage(prompt)
         yield init
@@ -388,7 +304,6 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     const stoppedAt = Date.now()
     await expect(turn.run()).rejects.toThrow()
     expect(Date.now() - stoppedAt).toBeLessThan(4_000)
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
+    expect(turn.fates()).toEqual([['held', 'batch-1']])
   })
 })

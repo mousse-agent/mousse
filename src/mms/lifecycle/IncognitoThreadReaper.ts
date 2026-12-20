@@ -80,6 +80,9 @@ export const INCOGNITO_RESCAN_MS = 10 * 60_000
 
 /** What an agent in an incognito chat is told when it asks to start a thread that is not a subagent. */
 export const INCOGNITO_LAUNCH_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot start threads that would outlive it. Use a subagent (thread_create with kind "subagent") instead.'
+
+/** Why an incognito chat starts no forked subagent: the fork would keep a copy of its conversation (issue #3456). */
+export const INCOGNITO_FORK_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so its conversation is not copied into a forked subagent. Start a subagent without fork, or fork from a regular chat.'
 /** What an agent in an incognito chat is told when it asks for a scheduled job or an automation. */
 export const INCOGNITO_AUTOMATION_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot create or change scheduled jobs or automations.'
 /** What an agent in an incognito chat is told when it asks to message a bot or a thread outside its own chat. */

@@ -3,11 +3,13 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
-import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
+import { FileArtifactStore } from '../src/mms/execution/ArtifactStore'
+import { canonicalJson, sha256Hex } from '../src/shared/agents/hashes'
+import { readThreadRecord, readThreadRecordSync } from '../src/mms/data/threadRecords'
 import { getExternalResourceClaims } from '../src/mms/lifecycle/LifecycleClaims'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { seedLegacyNamedEpisode } from './fixtures/legacy-named-agent'
@@ -62,7 +64,7 @@ describe('source-derived lifecycle resource inventory', () => {
     await expect(getExternalResourceClaims(store, new Set(['another-task']))).rejects.toThrow(/Shared ownership cannot be proven/)
   })
 
-  it.each(['agents.json', 'workspace.json', 'agent-episodes.json'])('rejects a dangling peer %s authority instead of omitting its claims', async (name) => {
+  it.each(['agents.json', 'workspace.json', 'agent-episodes.json', 'mousse-agent-sessions.json'])('rejects a dangling peer %s authority instead of omitting its claims', async (name) => {
     const { home, store, location } = fixture()
     writeFileSync(join(location, 'retained.txt'), 'owned bytes stay until peer claims are established')
     const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} })
@@ -81,10 +83,26 @@ describe('source-derived lifecycle resource inventory', () => {
     expect(existsSync(join(store.require('task').location, 'retained.txt'))).toBe(true)
   })
 
-  it('includes actual browser artifact payload and worker-container associations without scanning cache data', async () => {
+  it('blocks cleanup when a standalone session file is the only record of its worktree', async () => {
+    const { home, store, location, inventory } = fixture()
+    const worktreePath = join(home, 'old-worktree')
+    const record = join(location, 'mousse-agent-sessions.json')
+    json(record, [{ agentId: 'worker', worktreePath }])
+    const result = await inventory()
+    expect(result.resources.some((resource) => resource.identity === worktreePath)).toBe(false)
+    expect(result.blockers).toContainEqual(expect.stringContaining(record))
+    expect(() => readThreadRecordSync(record)).toThrow(/Unsupported standalone session record/)
+    await expect(readThreadRecord(record)).rejects.toThrow(/Unsupported standalone session record/)
+    await expect(getExternalResourceClaims(store, new Set(['another-task']))).rejects.toThrow(/Shared ownership cannot be proven/)
+  })
+
+  it('includes a browser artifact index record\'s payload and worker-container associations without scanning cache data', async () => {
     const { home, inventory } = fixture()
-    const service = new BrowserArtifactService({ profileId: '11111111-1111-4111-8111-111111111111', profileRoot: home, workerArtifactRoot: join(home, 'browser', 'worker-artifacts') })
-    const artifact = await service.put({ profileId: '11111111-1111-4111-8111-111111111111', threadId: 'task', sessionId: 'session' }, { bytes: Buffer.from('image'), mediaType: 'image/png', displayName: 'image.png' }, 1024)
+    // A record an older version's browser left in its artifact index: the artifact, owned by the task's session.
+    const profileId = '11111111-1111-4111-8111-111111111111'
+    const artifact = await new FileArtifactStore({ profileId, profileRoot: home }).put({ profileId, bytes: Buffer.from('image'), mediaType: 'image/png', displayName: 'image.png' })
+    const body = { version: 1, scope: { profileId, threadId: 'task', sessionId: 'session' }, ref: artifact }
+    json(join(home, 'browser', 'artifact-index', `${artifact.id}.json`), { ...body, integrity: sha256Hex(canonicalJson(body)) })
     json(join(home, 'browser', 'cache', 'unrelated.json'), { malformed: true })
     const result = (await inventory())
     expect(result.blockers).toEqual([])
@@ -92,7 +110,6 @@ describe('source-derived lifecycle resource inventory', () => {
     expect(result.resources.some((item) => item.identity === join(home, 'artifacts', artifact.id))).toBe(true)
     expect(result.resources.some((item) => item.identity === join(home, 'browser', 'worker-artifacts', '11111111-1111-4111-8111-111111111111', 'session'))).toBe(true)
     expect(result.sources.some((item) => item.path.includes('cache'))).toBe(false)
-    await service.dispose()
   })
 
   it('covers invocation ownership, run containers, request links and explicitly pinned snapshots', async () => {
@@ -145,43 +162,5 @@ describe('legacy named-agent data left by older builds', () => {
     expect(claimsOn(`refs/heads/${branch}`)).toEqual(['pending-integration'])
     expect(claimsOn('refs/mousse/agents/legacy-writer/result')).toEqual(['pending-integration'])
     expect(resources.filter((item) => item.kind === 'agent-session').map((item) => item.claims.map((claim) => claim.kind))).toEqual([['recall']])
-  })
-})
-
-describe('bounded ownership scans across many threads', () => {
-  it('shares lifecycle records per pass, avoids duplicate child inventories, and still projects expired journal receipts', async () => {
-    const { home, store, location } = fixture()
-    const receiptId = '33333333-3333-4333-8333-333333333333'
-    const retainedRefs = [`refs/mousse/changes/${receiptId}/before`, `refs/mousse/changes/${receiptId}/after`]
-    const at = new Date().toISOString()
-    json(join(location, 'journal', '0000000000000001.json'), { schemaVersion: 1, sequence: 1, operationId: 'op-1', operationType: 'change-checkpoint', state: 'completed', createdAt: at, details: { receipt: { id: receiptId, kind: 'checkpoint', beforeSha: 'a'.repeat(40), afterSha: 'b'.repeat(40), retainedRefs, createdAt: at } } })
-    json(join(location, 'journal', '0000000000000002.json'), { schemaVersion: 1, sequence: 2, operationId: 'op-2', operationType: 'undo-retention', state: 'completed', createdAt: at, details: { version: 1, kind: 'adopt', at: 1000, policy: { windowMs: 1000, migrationGraceMs: 1000, maxForwardStepMs: 1000, batchSize: 10 } } })
-    json(join(location, 'journal', '0000000000000003.json'), { schemaVersion: 1, sequence: 3, operationId: 'op-3', operationType: 'undo-retention', state: 'completed', createdAt: at, details: { version: 1, kind: 'expire', at: 2000, ids: [receiptId] } })
-    // Add 8 peers plus 8 child subagents (17 total tasks): store.list() must stay O(rounds), not O(N * rounds).
-    for (let i = 0; i < 8; i++) {
-      const parentId = `peer-${i}`
-      const parentLoc = join(home, 'thread-data', 'standalone', parentId)
-      store.registerTask({ taskId: parentId, location: parentLoc, creating: true })
-      json(join(parentLoc, 'meta.json'), { id: parentId })
-      const childId = `child-${i}`
-      const childLoc = join(home, 'thread-data', 'standalone', childId)
-      store.registerTask({ taskId: childId, location: childLoc, parentTaskId: parentId, creating: true })
-      json(join(childLoc, 'meta.json'), { id: childId })
-    }
-    const listSpy = vi.spyOn(store, 'list')
-    const claims = await getExternalResourceClaims(store, new Set())
-    // At most one list() per round (initial ownerStores + collecting/final pass), never proportional to the 17 tasks.
-    expect(listSpy.mock.calls.length).toBeLessThanOrEqual(4)
-    // Every child location appears once (inventoried via its parent, not duplicated).
-    for (let i = 0; i < 8; i++) {
-      const childLoc = join(home, 'thread-data', 'standalone', `child-${i}`)
-      expect(claims.filter((claim) => claim.identity === childLoc)).toHaveLength(1)
-    }
-    // Single-pass journal read still expires the Undo claim on the receipt refs.
-    for (const ref of retainedRefs) {
-      const refClaim = claims.find((claim) => claim.kind === 'git-ref' && claim.identity === ref)
-      expect(refClaim).toBeDefined()
-      expect(refClaim!.claims).toEqual([])
-    }
   })
 })

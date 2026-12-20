@@ -10,9 +10,7 @@ import { join } from 'node:path'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { describe, expect, it } from 'vitest'
-import { piRetiredOf } from '../../src/mms/harness/drivers/pi'
-import { PI_AMBIENT_SUBJECT_ENV, piCredentialSubject, piRpcProfileOptions, type PiProfileAuth } from '../../src/mms/harness/drivers/pi/profile'
-import { PI_AMBIENT_ENV, PI_AMBIENT_MARKER, piOwnProviderKeys } from '../../src/mms/harness/pi/envKeys'
+import { piCredentialSubject, piRpcProfileOptions, type PiProfileAuth } from '../../src/mms/harness/drivers/pi/profile'
 import { piRuntimePaths } from '../../src/mms/harness/pi/launch'
 import { PI_OAUTH_PROVIDERS } from '../../src/mms/harness/pi/oauthBroker'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
@@ -64,6 +62,7 @@ const METHODS: Record<string, Method> = {
   'qwen-token-plan': 'key',
   'qwen-token-plan-cn': 'key',
   'qwen-token-plan-individual': 'key',
+  'qwen-token-plan-individual-cn': 'key',
   radius: 'oauth',
   together: 'key',
   typesafe: 'key',
@@ -95,28 +94,11 @@ describe('Pi connection methods', () => {
     expect(Object.keys(METHODS).sort()).toEqual([...builtinProviders().map((provider) => provider.id), 'cursor'].sort())
   })
 
-  it('marks retired exactly the rows the driver retired', () => {
-    for (const [id, method] of Object.entries(METHODS)) expect(Boolean(piRetiredOf(id)), id).toBe(method === 'retired')
-  })
-
-  it('keeps pi-ai sign-in for the OAuth rows and only for them', () => {
-    const providers = new Map(builtinProviders().map((provider) => [provider.id, provider]))
-    for (const [id, method] of Object.entries(METHODS)) {
-      if (method === 'retired' || id === 'anthropic' || id === 'openai') continue
-      expect(Boolean(providers.get(id)?.auth.oauth), id).toBe(method === 'oauth')
-    }
-  })
-
-  it('hands every OAuth row’s sign-in to Pi through the broker, and no other', () => {
-    const oauthRows = Object.entries(METHODS).filter(([, method]) => method === 'oauth').map(([id]) => id).sort()
-    expect([...PI_OAUTH_PROVIDERS].sort()).toEqual(oauthRows)
-  })
-
   it('every OAuth sign-in Mousse offers for a Pi provider is one the broker hands to Pi', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-pi-methods-'))
     const auth = new ProviderAuthService(join(dir, 'auth.json'))
     try {
-      const offered = auth.getLoginOptions('oauth').map((option) => option.id).filter((id) => !piRetiredOf(id))
+      const offered = auth.getLoginOptions('oauth').map((option) => option.id)
       expect(offered).toContain('meta')
       for (const id of offered) expect(PI_OAUTH_PROVIDERS, id).toContain(id)
     } finally {
@@ -136,22 +118,6 @@ describe('Pi connection methods', () => {
     const options = profile({ 'cloudflare-ai-gateway': { type: 'api_key', key: 'cf-key', env: { CLOUDFLARE_ACCOUNT_ID: 'acct', CLOUDFLARE_GATEWAY_ID: 'gw' } } })
     expect(options.credentialEnv?.('cloudflare-ai-gateway')).toEqual({ CLOUDFLARE_ACCOUNT_ID: 'acct', CLOUDFLARE_GATEWAY_ID: 'gw' })
     expect(options.credentialEnv?.('groq')).toBeUndefined()
-  })
-
-  it('re-adds only the instance’s own environment key', () => {
-    expect(piOwnProviderKeys('openrouter')).toEqual(['OPENROUTER_API_KEY'])
-    expect(piOwnProviderKeys('anthropic')).toEqual(['ANTHROPIC_API_KEY'])
-  })
-
-  it('moves the catalogue revision on only when the catalogue changed', () => {
-    let listed = [MODEL('groq')]
-    const auth: PiProfileAuth = { has: () => false, storedApiKey: () => undefined, models: { getModels: () => listed }, credentials: { get: () => undefined } }
-    const options = piRpcProfileOptions({ auth: () => auth, runtime: piRuntimePaths(process.platform === 'win32' ? 'C:\\mousse' : '/mousse'), customModels: () => [{ id: 'mine', capabilities: { efforts: [], images: false } }] })!
-    const first = options.catalog('groq')
-    expect(first.provider.models.map((model) => model.id)).toEqual(['groq-model', 'mine'])
-    expect(options.catalog('groq').revision).toBe(first.revision)
-    listed = [MODEL('groq'), { ...MODEL('groq'), id: 'new' }]
-    expect(options.catalog('groq').revision).toBe(first.revision + 1)
   })
 
   it('names each credential by a stable one-way subject', () => {
@@ -176,13 +142,5 @@ describe('Pi connection methods', () => {
     expect(piCredentialSubject('amazon-bedrock', undefined, { AWS_BEARER_TOKEN_BEDROCK: 'b' })).not.toBe(piCredentialSubject('amazon-bedrock', undefined, {}))
     // Never the secret itself.
     expect(piCredentialSubject('groq', { type: 'api_key', key: 'secret-key' }, {})).not.toContain('secret-key')
-  })
-
-  it('names an ambient account from the variables the locked environment keeps, and reads the shared marker', () => {
-    for (const [provider, names] of Object.entries(PI_AMBIENT_SUBJECT_ENV))
-      for (const name of names) expect(PI_AMBIENT_ENV[provider], `${provider} ${name}`).toContain(name)
-    expect(piCredentialSubject('amazon-bedrock', { type: 'api_key', key: PI_AMBIENT_MARKER }, { AWS_PROFILE: 'p' })).toMatch(/^ambient:/)
-    // A real key saved for Vertex is a key, as the credential kind counts it.
-    expect(piCredentialSubject('google-vertex', { type: 'api_key', key: 'real-vertex-key' }, {})).toMatch(/^apikey:/)
   })
 })

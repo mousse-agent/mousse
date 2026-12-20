@@ -1,3 +1,4 @@
+import { useAppStore } from '../stores/appStore'
 import { useChatsStore } from '../stores/chatsStore'
 
 /**
@@ -15,7 +16,7 @@ export function openBotMessage(botId: string, messageId: string): Promise<void> 
   const attempt = ++latest
   pending = null
   return useChatsStore.getState().openBot(botId).then(() => {
-    if (attempt !== latest || useChatsStore.getState().activeBotId !== botId) return
+    if (attempt !== latest || useChatsStore.getState().activeBotId !== botId || useAppStore.getState().sidebarMode !== 'chats') return
     pending = { botId, messageId }
     for (const listener of listeners) listener()
   }, () => undefined)

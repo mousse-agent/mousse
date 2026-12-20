@@ -63,43 +63,42 @@ export const execRunner: ExecutableRunner = async (executable, args, options) =>
  * Where gh is when it is not found by name: a packaged macOS app gets a minimal PATH, so Homebrew's gh is missed, and a
  * gh that winget just installed is not on the PATH Mousse started with.
  */
-export function ghFallbackPaths(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
+function ghInstallPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
   if (platform === 'darwin' || platform === 'linux') return ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/home/linuxbrew/.linuxbrew/bin/gh']
   if (platform !== 'win32') return []
   const folders = [env.ProgramFiles ?? 'C:\\Program Files', env.LOCALAPPDATA ? `${env.LOCALAPPDATA}\\Programs` : null]
   return folders.flatMap((folder) => (folder ? [`${folder}\\GitHub CLI\\gh.exe`] : []))
 }
 
-export function createGhFallbackRunner(
-  base: ExecutableRunner,
-  platform: NodeJS.Platform = process.platform
-): ExecutableRunner {
-  const fallbacks = ghFallbackPaths(platform)
-  let remembered: string | null = null
-  return async (executable, args, options) => {
-    if (executable !== 'gh') return base(executable, args, options)
-    if (remembered) return base(remembered, args, options)
-    try {
-      return await base('gh', args, options)
-    } catch (error) {
-      if (!isMissingExecutable(error)) throw error
-      for (const candidate of fallbacks) {
-        try {
-          const result = await base(candidate, args, options)
-          remembered = candidate
-          return result
-        } catch (candidateError) {
-          if (isMissingExecutable(candidateError)) continue
-          remembered = candidate
-          throw candidateError
+/** Tries each supported installation only when the executable could not be started. */
+export function createGitHubCli(platform = process.platform, env = process.env) {
+  const paths = ghInstallPaths(platform, env)
+  let installed: string | undefined
+  return async <T>(operate: (executable: string) => Promise<T>): Promise<T> => {
+    const candidates = new Set([installed ?? 'gh', 'gh', ...paths])
+    let missing: unknown
+    for (const candidate of candidates) {
+      try {
+        const result = await operate(candidate)
+        installed = candidate
+        return result
+      } catch (error) {
+        if (!isMissingExecutable(error)) {
+          installed = candidate
+          throw error
         }
+        missing ??= error
       }
-      throw error
     }
+    installed = undefined
+    throw missing
   }
 }
 
-export const defaultRunner = createGhFallbackRunner(execRunner)
+export const withGitHubCli = createGitHubCli()
+
+export const gitHubRunner: ExecutableRunner = (executable, args, options) =>
+  executable === 'gh' ? withGitHubCli((gh) => execRunner(gh, args, options)) : execRunner(executable, args, options)
 
 export function processMessage(error: unknown): string {
   if (!error || typeof error !== 'object') return String(error)

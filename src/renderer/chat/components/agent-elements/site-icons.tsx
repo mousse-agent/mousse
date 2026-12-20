@@ -3,8 +3,8 @@ import { IconGitHub } from "./icons";
 import type { SiteMark } from "./link-label";
 
 /**
- * Monochrome vector site marks drawn in `currentColor` (the link colour) before web links in chat.
- * All marks are offline inline SVGs with zero network requests.
+ * Monochrome vector site marks drawn in `currentColor` before web links in chat while an origin
+ * favicon is loading or when one is unavailable. Zero network requests.
  */
 
 type MarkProps = SVGProps<SVGSVGElement> & { mark: SiteMark; className?: string };

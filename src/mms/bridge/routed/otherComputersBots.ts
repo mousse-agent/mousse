@@ -51,7 +51,7 @@ export function otherComputerStatus(feed: FeedState, bots: number): OtherCompute
  * access there and the bot's Devices.
  */
 export function otherComputersBots(options: {
-  registry: Pick<RemoteBotRegistry, 'rows' | 'reach'>
+  registry: Pick<RemoteBotRegistry, 'rows' | 'reach'> & Partial<Pick<RemoteBotRegistry, 'displayRows'>>
   callBot(node: NodeId, method: string, params: Record<string, unknown>, options: { write: true; idem: string; deadlineMs: number }): Promise<unknown>
   /** Whether `node` offers `method` to other devices; false when it can't say (an older computer). */
   offers(node: NodeId, method: string): Promise<boolean>
@@ -73,7 +73,8 @@ export function otherComputersBots(options: {
     return version ? { computerVersion: version } : {}
   }
   const list = (): ReturnType<OtherComputersBotsPort['list']> => {
-    const bots: OtherComputerBot[] = options.registry.rows().map((row) => ({
+    const visible = options.registry.displayRows?.() ?? options.registry.rows()
+    const bots: OtherComputerBot[] = visible.map((row) => ({
       id: row.id,
       botId: row.botId,
       name: row.name,

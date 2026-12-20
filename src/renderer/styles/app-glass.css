@@ -1,0 +1,34 @@
+/*
+ * In-app glass (Settings → Appearance → In-app glass): menus, lists and dialogs frost what is behind them in the app.
+ * Independent of window transparency (themes/acrylic.css): it works the same on an opaque window. The fill keeps at
+ * least --app-glass-alpha (0.66 or more, set from the dial by lib/appGlass.ts) of the theme's raised colour, so text
+ * stays readable; the blur softens what shows through. The composer has its own glass (Chat → Frosted composer).
+ */
+html[data-app-glass='true'] {
+  --ui-menu-fill: color-mix(in srgb, var(--ui-raised) calc(var(--app-glass-alpha, 0.8) * 100%), transparent);
+}
+
+html[data-app-glass='true'] :is(
+  .threads-context-menu,
+  .composer-workspace-menu,
+  .bot-menu,
+  .bot-model-pop,
+  .bot-tasks-popover,
+  .bot-grant-pick,
+  .side-card-git-popover,
+  .side-card-device-menu,
+  .files-places-menu,
+  .files-reading-menu,
+  .browser-menu,
+  .chat-mention-menu > div,
+  .chat-network-actions > div,
+  .chat-network-publish[open],
+  .ui-select-list,
+  .review-menu,
+  .ui-modal-surface,
+  .thread-side-card-layer--overlay .thread-side-card
+) {
+  background-color: var(--ui-menu-fill);
+  -webkit-backdrop-filter: blur(var(--app-glass-blur, 14px)) saturate(1.15);
+  backdrop-filter: blur(var(--app-glass-blur, 14px)) saturate(1.15);
+}

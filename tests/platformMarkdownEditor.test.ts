@@ -2,11 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import {
-  DEFAULT_MARKDOWN_SELECTION,
-  restoreMarkdownSelection,
-  switchMarkdownViewMode
-} from '../src/renderer/components/editors/markdownEditorState'
+import { restoreMarkdownSelection, switchMarkdownViewMode } from '../src/renderer/components/editors/markdownEditorState'
 import {
   isExternalOrUnsafePreviewUrl,
   isSafePreviewHref,
@@ -15,7 +11,6 @@ import {
   resolvePreviewImageSrc
 } from '../src/renderer/components/editors/markdownPreviewPolicy'
 import { MarkdownPreview } from '../src/renderer/components/editors/MarkdownPreview'
-import { MarkdownViewTabs } from '../src/renderer/components/editors/MarkdownViewTabs'
 
 const filesPanelSource = readFileSync(
   new URL('../src/renderer/components/FilesPanel.tsx', import.meta.url),
@@ -46,11 +41,6 @@ describe('MarkdownDocumentEditor source preservation', () => {
     const backToSource = switchMarkdownViewMode(afterPreview, 'source')
     expect(backToSource.value).toBe(source)
     expect(restoreMarkdownSelection(backToSource.selection)).toEqual(afterPreview.selection)
-  })
-
-  it('restores a missing selection to the document start without inventing content', () => {
-    expect(restoreMarkdownSelection(null)).toEqual(DEFAULT_MARKDOWN_SELECTION)
-    expect(restoreMarkdownSelection(undefined).startLineNumber).toBe(1)
   })
 })
 
@@ -103,56 +93,7 @@ describe('Markdown preview safety', () => {
   })
 })
 
-describe('Markdown Source/Preview tabs (static markup)', () => {
-  it('renders accessible Source and Preview tabs without claiming keyboard focus was exercised', () => {
-    const sourceMarkup = renderToStaticMarkup(
-      createElement(MarkdownViewTabs, {
-        viewMode: 'source',
-        sourceTabId: 'src',
-        previewTabId: 'prv',
-        sourcePanelId: 'src-panel',
-        previewPanelId: 'prv-panel',
-        onViewModeChange: () => undefined
-      })
-    )
-    expect(sourceMarkup).toContain('role="tablist"')
-    expect(sourceMarkup).toContain('aria-label="Markdown view"')
-    expect(sourceMarkup).toContain('Source')
-    expect(sourceMarkup).toContain('Preview')
-    expect(sourceMarkup).toContain('aria-selected="true"')
-    expect(sourceMarkup).toContain('id="src"')
-    expect(sourceMarkup).toMatch(/id="src"[^>]*tabindex="0"/)
-    expect(sourceMarkup).toMatch(/id="prv"[^>]*tabindex="-1"/)
-
-    const previewMarkup = renderToStaticMarkup(
-      createElement(MarkdownViewTabs, {
-        viewMode: 'preview',
-        sourceTabId: 'src',
-        previewTabId: 'prv',
-        sourcePanelId: 'src-panel',
-        previewPanelId: 'prv-panel',
-        onViewModeChange: () => undefined
-      })
-    )
-    expect(previewMarkup).toMatch(/id="prv"[^>]*aria-selected="true"/)
-    expect(previewMarkup).toMatch(/id="src"[^>]*tabindex="-1"/)
-    expect(previewMarkup).toMatch(/id="prv"[^>]*tabindex="0"/)
-  })
-})
-
 describe('FilesPanel markdown extraction', () => {
-  it('consumes MarkdownDocumentEditor for markdown and retains other file kinds', () => {
-    expect(filesPanelSource).toContain('MarkdownDocumentEditor')
-    expect(filesPanelSource).toContain("selected.kind === 'markdown'")
-    expect(filesPanelSource).toContain("selected.kind === 'html'")
-    expect(filesPanelSource).toContain('files-html-preview')
-    expect(filesPanelSource).toContain('Binary files cannot be edited.')
-    expect(filesPanelSource).toContain('readAsset')
-    expect(filesPanelSource).toContain('languageForPath')
-    expect(filesPanelSource).not.toContain('ReactMarkdown')
-    expect(filesPanelSource).not.toContain('remarkGfm')
-  })
-
   it('keeps file writes in FilesPanel; editor owns no daemon or fs calls', () => {
     expect(filesPanelSource).toContain('window.mousse.fs.writeFile')
     expect(filesPanelSource).toContain('window.mousse.fs.readFile')

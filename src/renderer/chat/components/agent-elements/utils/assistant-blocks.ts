@@ -44,7 +44,7 @@ export function isV5ToolPart(part: unknown): part is ToolPartBase {
  * Rows that need their own surface and never join an activity group or fold behind a finished turn's
  * "Worked for" line: questions and what the user answered, an approval card, a plan to approve.
  */
-const STANDALONE_TOOL_TYPES = new Set(["tool-Question", "tool-QuestionAnswers", "tool-QuickAction", "tool-PlanWrite"]);
+const STANDALONE_TOOL_TYPES = new Set(["tool-Question", "tool-QuestionAnswers", "tool-QuickAction", "tool-PlanWrite", "tool-Workflow"]);
 
 /** A call drawn on its own surface, never inside a group (see `STANDALONE_TOOL_TYPES`). */
 export function isStandaloneToolType(type: string): boolean {
@@ -559,15 +559,15 @@ export function foldTurnWork(rows: FoldRow[]): boolean[] {
 }
 
 /**
- * The runs of a turn's wake-up notice rows that read as next to each other: nothing in view between them, only rows
- * that draw nothing or that a closed fold hides (the work each wake-up started). Each run lists its row indices in
- * order; a wake-up with nothing to join is a run of one.
+ * The runs of a turn's notice rows that read as next to each other: nothing in view between them, only rows that draw
+ * nothing or that a closed fold hides (the work each notice started). Each run lists its row indices in order; a
+ * notice with nothing to join is a run of one.
  */
-export function wakeNoticeRuns(isWake: readonly boolean[], hidden: readonly boolean[]): number[][] {
+export function noticeRuns(matched: readonly boolean[], hidden: readonly boolean[]): number[][] {
   const runs: number[][] = [];
   let current: number[] | null = null;
-  isWake.forEach((wake, index) => {
-    if (wake) {
+  matched.forEach((matches, index) => {
+    if (matches) {
       if (current) current.push(index);
       else runs.push((current = [index]));
     } else if (!hidden[index]) {

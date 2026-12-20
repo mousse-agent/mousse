@@ -4,7 +4,7 @@ import type { RunEngine } from '../../RunEngine'
 import { familyOf, recordAddress, recordedAddress, resolveAddress, type AddressSources } from '../../addressing'
 import { resolveSubagent, visibleSubagents } from '../../delegation/subagentAddress'
 import { isLifecycleIdentity } from '../../../lifecycle/ResourceLifecycleStore'
-import { rootedInWebhook, runEngineTreeFacts } from '../../../platform/browserTreeGrants'
+import { rootedInWebhook, runEngineTreeFacts } from '../../webhookProvenance'
 import type { ThreadAddresses } from './addressedCall'
 import type { ThreadHomes } from './threadHomes'
 import { appearanceTools } from './appearance'
@@ -63,7 +63,7 @@ export { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX, agentMessage, agentMessageText
 export type { BotAppToolDeps } from './bots'
 export { AUTOMATION_TOOL_NAMES, type AutomationToolHost } from './automations'
 export { THEME_READ_TOOL, THEME_SET_TOOL, type AppearanceToolHost } from './appearance'
-export { VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES, type VoiceSettings, type VoiceSettingsToolHost } from './voice'
+export { VOICE_CHAT_END_TOOL, VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES, type VoiceSettings, type VoiceSettingsToolHost } from './voice'
 export type { BotMemoryToolHost } from './botMemory'
 export { TERMINAL_READ_TOOL } from './terminals'
 export { MONITOR_PERMISSION_KEY, MONITOR_TOOL_NAMES } from './monitors'
@@ -73,15 +73,9 @@ export type { ComputerUseToolHost } from './computer'
 export type { ExtensionSummonablePanel, ExtensionToolHost } from './host'
 export { bindExtensionToolHost, EXTENSION_PANEL_LIST_TOOL, EXTENSION_PANEL_OPEN_TOOL, EXTENSION_TOOL_NAMES, summonPayloadProblem } from './extensions'
 export {
-  delegationToolDefinitions,
-  dispatchDelegationTool,
-  DELEGATION_TOOL_NAMES,
-  LISTED_DELEGATION_TOOL_NAMES,
   type DelegateTaskInput,
   type DelegationToolCall,
   type DelegationToolHost,
-  type NamedAgentRecallRequest,
-  type NamedAgentToolRequest,
   type SubagentRef
 } from './delegation'
 
@@ -258,7 +252,6 @@ export function createAppToolRegistry(input: {
   const models = shareWakeTools(bots.filter((tool) => tool.name === MODEL_LIST_TOOL), delegation.filter((tool) => tool.name === MODEL_LIST_TOOL))
   // `thread_create` starts a subagent (`delegate_task`'s declaration) or a thread (the thread family's): one tool, two
   // kinds. It is listed where `delegate_task` was, first: a runtime with a tight schema budget (Antigravity) keeps it.
-  // `delegate_task` and `create_subagent` are old names of its subagent kind.
   const threadCreate = threadCreateTool({ subagent: delegation.find((tool) => tool.name === 'delegate_task')!, thread: threads.find((tool) => tool.name === 'thread_create') })
   add('delegation', delegation.flatMap((tool) => (tool.name === MODEL_LIST_TOOL ? models : tool.name === 'delegate_task' ? [threadCreate] : isToolAlias(tool.name) && !isRunningVariant(tool.name) ? [] : [tool])))
   add('questions', [...shareWakeTools(bots.filter((tool) => QUESTION_TOOLS.includes(tool.name)), askUserTools(host)), answers, ...secretTools(host), ...bugReportTools(host)])
@@ -276,7 +269,7 @@ export function createAppToolRegistry(input: {
   add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : [])])
   add('projectGit', projectGitTools(host))
   add('profiler', profilerTools(host, engine))
-  add('appearance', [...appearanceTools(host), ...voiceTools(host)])
+  add('appearance', [...appearanceTools(host), ...voiceTools(host, input.bots)])
   add('terminals', terminalTools(host))
   const extensions = typeof input.extensions === 'function' ? input.extensions : () => input.extensions as ExtensionToolHost | undefined
   add('extensions', extensionPanelTools(extensions, () => registry))

@@ -132,20 +132,56 @@ export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: Shown
   );
 }
 
-export function WakeNoticeGroup({ notices }: {
-  notices: ReadonlyArray<{ id: string; items: readonly SubagentNoticeItem[] }>;
+export type NoticeGroupKind = "wake" | "note" | "monitor";
+
+/**
+ * Consecutive wake-ups, agent notes, or monitor/command reports collapsed behind one quiet summary row; clicking
+ * opens each individual notice row.
+ */
+export function NoticeGroup({ kind, notices }: {
+  kind: NoticeGroupKind;
+  notices: ReadonlyArray<{ id: string; items: readonly ShownNoticeItem[] }>;
 }) {
-  const count = notices.reduce((total, notice) => total + notice.items.length, 0);
-  const details = notices.flatMap(({ items }) => items.map((item) => wakeNoticeLine(item).detail));
-  const targets = details.map((detail) => detail.match(/^([\w.-]+\/[\w.-]+#\d+)\b/)?.[1]);
-  const prCount = new Set(targets).size;
+  const allItems = notices.flatMap((notice) => notice.items);
+  const count = allItems.reduce((total, item) => total + (item.repeats ?? 1), 0);
+  let icon: IconComponent;
+  let tone = "done";
+  let label: string;
+
+  if (kind === "wake") {
+    const details = allItems.map((item) => wakeNoticeLine(item).detail);
+    const targets = details.map((detail) => detail.match(/^([\w.-]+\/[\w.-]+#\d+)\b/)?.[1]);
+    const prCount = new Set(targets).size;
+    icon = Bell;
+    label = `${count} wake-ups${targets.every(Boolean) ? ` across ${prCount} ${prCount === 1 ? "PR" : "PRs"}` : ""}`;
+  } else if (kind === "note") {
+    const senders = new Set(allItems.map((item) => noteNoticeName(item)));
+    const from = senders.size === 1 ? ` from ${[...senders][0]}` : ` from ${senders.size} senders`;
+    icon = MessageSquare;
+    label = `${count} notes${from}`;
+  } else {
+    const allBackground = allItems.every((item) => item.monitor?.kind === "background");
+    const lines = allItems.map((item) => ({ item, line: monitorNoticeLine(item) }));
+    const failed = lines.reduce((total, entry) => total + (entry.line.tone === "failed" ? (entry.item.repeats ?? 1) : 0), 0);
+    const allDone = lines.every((entry) => entry.item.monitor?.end != null && entry.line.tone === "done");
+    icon = allBackground ? Terminal : Activity;
+    tone = failed > 0 ? "failed" : "done";
+    label = allBackground
+      ? failed > 0
+        ? `${count} commands (${failed} failed)`
+        : allDone
+          ? `${count} commands finished`
+          : `${count} commands`
+      : failed > 0
+        ? `${count} monitors (${failed} failed)`
+        : `${count} monitor updates`;
+  }
+
   return (
     <details className="subagent-notice wake-notice-group">
       <summary className="subagent-notice-row">
-        <NoticeMark icon={Bell} tone="done" />
-        <span className="subagent-notice-name">
-          {count} wake-ups{targets.every(Boolean) && ` across ${prCount} ${prCount === 1 ? "PR" : "PRs"}`}
-        </span>
+        <NoticeMark icon={icon} tone={tone} />
+        <span className="subagent-notice-name">{label}</span>
         <IconChevronDown className="wake-notice-chevron" size={13} aria-hidden="true" />
       </summary>
       {notices.map(({ id, items }) => (

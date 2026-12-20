@@ -41,6 +41,8 @@ interface Known {
   owner: string[]
   /** Destinations approved for this peer (`join {approved}` and the owner's addresses). */
   approved: Set<string>
+  /** Destinations the owner removed (`peer.route.remove`): tombstones, listed by `approvals.list` as `removed`. */
+  removed: Set<string>
   /** The owner's SSH routes (`{route_id, selector, shell}`). */
   ssh: Array<Record<string, unknown>>
 }
@@ -158,6 +160,7 @@ export class FakeNetwork {
    */
   readonly receipts = new Map<string, string>()
   /** Grants the account made (a Plus phone's), as the helper lists them (`source: 'account'`); it never removes one. */
+  readonly computerBindings = new Map<string, string>()
   readonly accountGrants = new Set<string>()
   /** By helper identity: an op fails (`busy`, a helper still starting) this many more times before it answers. */
   readonly failing = new Map<string, Record<string, number>>()
@@ -196,6 +199,13 @@ export class FakeNetwork {
   readonly provisional = new Map<string, Map<string, { grant: number; invitation: string; role?: string; repair: boolean }>>()
   /** Pair with IP: provisional grants commit only when a test says (`directCommit`), not at once. */
   holdCommits = false
+  /**
+   * Pair with IP as the helper serves it: a first-time device's connection comes up while its grant is provisional,
+   * so `conn.up` names no grant (it reads the grant served, and a provisional one is not served yet). The grant commits
+   * on the device's first stream, which names it: `grant.committed` before that `stream.incoming` (`commit-first`) or
+   * after it (`stream-first`). Unset: the connection names the provisional grant, which commits at once.
+   */
+  provisionalUnnamed?: 'commit-first' | 'stream-first'
   /** How long a new in-person or Pair with IP invitation lasts, in seconds (the helper's ticket lifetime, 600). */
   inviteLifetimeSecs = 600
   /** Pair with IP completions each joiner keeps until `join.ack`, by joiner identity (they survive its restarts). */
@@ -284,7 +294,7 @@ export class FakeNetwork {
     let mine = this.known.get(self)
     if (!mine) this.known.set(self, (mine = new Map()))
     let entry = mine.get(peer)
-    if (!entry) mine.set(peer, (entry = { hints: [], owner: [], approved: new Set(), ssh: [] }))
+    if (!entry) mine.set(peer, (entry = { hints: [], owner: [], approved: new Set(), removed: new Set(), ssh: [] }))
     return entry
   }
 
@@ -551,8 +561,9 @@ export class FakeNetwork {
       ...(route ? { route } : {})
     }
     this.conns.add(conn)
+    const provisional = this.provisionalUnnamed && this.provisional.get(identity)?.get(from.identity)
     from.connUp(conn, conn.id[from.identity]!, identity, 'out')
-    to.connUp(conn, conn.id[identity]!, from.identity, 'in', grant)
+    to.connUp(conn, conn.id[identity]!, from.identity, 'in', provisional && !provisional.repair ? undefined : grant)
     return conn.id[from.identity]!
   }
 
@@ -606,7 +617,9 @@ export class FakeNetwork {
       return mine
     }
     // The dialler calls: served under the grant the dialled side holds for it, named with its role (unless the
-    // network plays helpers that do not name it).
+    // network plays helpers that do not name it). Its first stream commits a provisional grant (`provisionalUnnamed`).
+    const commits = this.provisionalUnnamed !== undefined && this.provisional.get(to.identity)?.has(from.identity)
+    if (commits && this.provisionalUnnamed === 'commit-first') to.directCommit(from)
     const grant = this.grants.get(to.identity)?.get(from.identity)
     to.incoming(
       theirs,
@@ -615,6 +628,7 @@ export class FakeNetwork {
       cls,
       grant === undefined || !this.streamRoles ? undefined : { grant, role: this.roleOf(grant).role }
     )
+    if (commits && this.provisionalUnnamed === 'stream-first') to.directCommit(from)
     return mine
   }
 
@@ -748,6 +762,7 @@ export interface FakePlus {
 }
 
 export class FakeHelper {
+  delayNextPreferenceRead = false
   alive = true
   /** Every request its app sent, in order. */
   readonly requests: Array<Record<string, any>> = []
@@ -998,7 +1013,7 @@ export class FakeHelper {
     known.approved.add(route)
     const conn = this.network.dial(joiner, this.identity, [route])
     request.reply({ flow: request.flow, ...done, already: false, conn })
-    if (!this.network.holdCommits) setImmediate(() => this.directCommit(joiner))
+    if (!this.network.holdCommits && !this.network.provisionalUnnamed) setImmediate(() => this.directCommit(joiner))
   }
 
   /** Pair with IP: `joiner` opened its first stream; its provisional grant commits (and replaces an older one). */
@@ -1659,6 +1674,15 @@ export class FakeHelper {
           if (this.ignoreShutdown) return
           reply()
           return void setImmediate(() => this.kill())
+        case 'path.preference':
+          if (this.delayNextPreferenceRead && !('preference' in message)) {
+            this.delayNextPreferenceRead = false
+            return reply({ error: 'no_peer' })
+          }
+          return reply({ preference: null })
+        case 'path.try':
+          return message.activate ? reply({ error: 'timeout' }) :
+            message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
         case 'dial': {
           if (this.paused) return reply({ error: 'paused', reason: this.paused })
           const target = String(message.identity)
@@ -1776,6 +1800,8 @@ export class FakeHelper {
                 destination,
                 source: known.owner.includes(destination) ? 'owner' : 'ticket'
               })
+          for (const [peer, known] of this.network.knownPeers(this.identity))
+            for (const destination of known.removed) entries.push({ identity: peer, destination, source: 'removed' })
           return reply({ approvals: entries })
         }
         case 'invite.create': {
@@ -2106,6 +2132,7 @@ export class FakeHelper {
               ...(this.lists('grant-roles') ? { revision } : {}),
               expires_at: null,
               receipt: this.network.receipts.get(String(grant)) ?? null,
+              computer_binding: this.network.computerBindings.get(String(grant)),
               ...(this.network.accountGrants.has(String(grant)) ? { source: 'account' } : {}),
               ...(this.relays ? { relay: this.relays.grants.get(caller) ?? 'no_key' } : {}),
               ...this.versionRefusal(caller)
@@ -2173,7 +2200,19 @@ export class FakeHelper {
             const ssh = entries.filter(
               (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object'
             )
+            // Direct QUIC needs a relay route to find public addresses, as the helper checks.
+            const quic = routes.some((route) => route === 'quic' || route === 'quic://direct')
+            const relayed = (this.network.relays.get(this.identity)?.peers.get(String(message.identity))?.routes ?? []).some(
+              (route) => route.approved
+            )
+            if (quic && !relayed)
+              return reply({
+                error: 'needs_relay',
+                reason: 'Direct QUIC needs a relay route to find public addresses; add a relay route too'
+              })
             for (const route of routes) {
+              // Direct QUIC: a way with no address, as the helper writes it.
+              if (route === 'quic://direct' || route === 'quic') continue
               const parsed = parseRoute(route)
               const loopback = parsed?.literal && isLoopbackIp(parsed.host)
               if (!parsed || parsed.kind === 'ssh' || (routeClass(parsed) === 'forbidden' && !loopback))
@@ -2185,6 +2224,8 @@ export class FakeHelper {
             known.owner = routes
             known.ssh = ssh
             for (const route of routes) known.approved.add(route)
+            // Setting a route again lifts its tombstone.
+            for (const route of routes) known.removed.delete(route)
             this.addresses.set(identity, routes)
             return reply({ routes })
           }
@@ -2195,6 +2236,26 @@ export class FakeHelper {
             return reply({ error: 'bad_route', reason: `${bad} is not a private-range address` })
           this.addresses.set(String(message.identity), routes)
           return reply({ routes })
+        }
+        case 'peer.route.remove': {
+          // As the helper: the route goes, with its approvals, and stays gone (a tombstone).
+          const identity = String(message.identity)
+          const destination = String(message.destination)
+          const known = this.network.knownFor(this.identity, identity)
+          known.owner = known.owner.filter((route) => route !== destination)
+          known.approved.delete(destination)
+          known.removed.add(destination)
+          // A relay route removed is no longer approved either.
+          for (const route of this.network.relays.get(this.identity)?.peers.get(identity)?.routes ?? [])
+            if (route.destination === destination) {
+              route.approved = false
+              route.source = null
+            }
+          this.addresses.set(
+            identity,
+            (this.addresses.get(identity) ?? []).filter((route) => route !== destination)
+          )
+          return reply({ removed: destination })
         }
         case 'stream.open': {
           const conn = this.conns.get(Number(message.conn))

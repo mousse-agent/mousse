@@ -336,7 +336,9 @@ html.platform-darwin .titlebar-left {
   height: calc(var(--titlebar-height) * 0.32);
 }
 
-.icon-btn-titlebar:hover:not(:disabled) {
+/* A title bar button whose menu is open keeps its hover look while the pointer is on the menu. */
+.icon-btn-titlebar:hover:not(:disabled),
+.icon-btn-titlebar[aria-haspopup='menu'][aria-expanded='true'] {
   background: rgba(var(--accent-rgb), 0.16);
   color: var(--text-primary);
 }
@@ -1223,9 +1225,33 @@ html[data-chat-width='full'] .chat {
   font-size: 12.5px;
 }
 
-/* Add project under an empty thread's composer; Create agent in the empty Chats tab (chats.css). */
+/* Open folder / Clone repo under an empty thread's composer; Create agent in the empty Chats tab (chats.css). */
 .chat-empty-add-project {
-  margin: 16px auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 14px auto 0;
+}
+
+.chat-empty-project-action {
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.chat-empty-project-action:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.chat-empty-project-action:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
 }
 
 /* The notice above the composer (ComposerNoticeSlot): one quiet line in the transcript's metadata type,
@@ -3960,7 +3986,7 @@ html[data-theme='high-contrast'] {
 }
 
 /* The panel takes focus only as a fallback when it has no field or control to focus. */
-:is(.modal, .integration-modal):focus { outline: none; }
+.modal:focus { outline: none; }
 
 .modal-header {
   display: flex;
@@ -3972,7 +3998,7 @@ html[data-theme='high-contrast'] {
 }
 
 /* Without a visible title the close button keeps its corner and the content leads. */
-:is(.modal, .integration-modal).untitled > .modal-header {
+.modal.untitled > .modal-header {
   justify-content: flex-end;
   padding-bottom: 0;
 }
@@ -3987,9 +4013,9 @@ html[data-theme='high-contrast'] {
 }
 
 /* Self-contained so it works outside Settings, where the settings tokens are unset. */
-:is(.modal, .integration-modal, .downloads-popover) .modal-close { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; margin-left: auto; border-radius: var(--ui-control-radius); color: var(--text-secondary); transition: background-color 0.15s, color 0.15s; }
-:is(.modal, .integration-modal, .downloads-popover) .modal-close:hover:not(:disabled) { background: var(--ui-hover); color: var(--text-primary); }
-:is(.modal, .integration-modal, .downloads-popover) .modal-close:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+:is(.modal, .downloads-popover) .modal-close { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; margin-left: auto; border-radius: var(--ui-control-radius); color: var(--text-secondary); transition: background-color 0.15s, color 0.15s; }
+:is(.modal, .downloads-popover) .modal-close:hover:not(:disabled) { background: var(--ui-hover); color: var(--text-primary); }
+:is(.modal, .downloads-popover) .modal-close:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 .modal-body > p { margin: 0 0 12px; line-height: 1.6; }
 .modal-body > p:last-child { margin-bottom: 0; }
 /* The footer is its own row under the scrolling body: the dialog inset on the
@@ -4449,28 +4475,23 @@ html[data-theme='high-contrast'] {
 .browser-access-agent .browser-access-icon { color: var(--accent); }
 .browser-access-human .browser-access-icon { color: var(--text-primary); }
 
-/* Who is using the in-app tab, beside the address bar (`BrowserActivityIndicator`); nothing while it is idle. */
+/* Who has the in-app tab, beside the address bar (`BrowserActivityIndicator`): the take-over toggle alone. */
 .browser-activity {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   flex-shrink: 0;
-  padding: 0 4px 0 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
 }
 
-.browser-activity-icon { flex-shrink: 0; }
-.browser-activity-agent-busy .browser-activity-icon { color: var(--accent); }
-.browser-activity-agent-waiting .browser-activity-icon { opacity: 0.6; animation: browser-activity-pulse 1.6s steps(12, jump-none) infinite; }
-@keyframes browser-activity-pulse { 50% { opacity: 0.25; } }
+/* The take-over toggle of every browser view (`BrowserTakeOverToggle`): a toolbar icon button like its neighbours.
+   Pressed (the person has the page) it takes the toolbar's own "on" colour; while the agent waits for the page back,
+   its Play icon pulses gently. Both states are the same size: nothing moves when it changes. */
+.browser-toolbar-btn.browser-take-over[aria-pressed='true'] { color: var(--accent); }
+.browser-take-over.is-waiting svg { animation: browser-take-over-pulse 1.6s steps(12, jump-none) infinite; }
+@keyframes browser-take-over-pulse { 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) {
-  .browser-activity-agent-waiting .browser-activity-icon { animation: none; }
+  .browser-take-over.is-waiting svg { animation: none; }
 }
-[data-motion='off'] .browser-activity-agent-waiting .browser-activity-icon { animation: none; }
-.browser-activity-resume { padding: 2px 8px; border: 1px solid var(--ui-line); border-radius: 6px; background: transparent; color: var(--text-primary); font-size: 12px; cursor: pointer; }
-.browser-activity-resume:hover:not(:disabled) { background: var(--ui-hover); }
-.browser-activity-resume:disabled { opacity: .5; cursor: default; }
+[data-motion='off'] .browser-take-over.is-waiting svg { animation: none; }
 
 /* The last browser action's result or error, directly under the toolbar. */
 .browser-notice {
@@ -6510,87 +6531,6 @@ button.chat-user-image { background: color-mix(in oklab, var(--color-an-foregrou
 .assistant-response-metadata dd {
   margin: 0;
   text-align: right;
-}
-
-.subscription-usage-overlay {
-  position: fixed;
-  -webkit-app-region: no-drag;
-  inset: 0;
-  z-index: 1200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.subscription-usage-modal {
-  width: min(440px, 100%);
-  overflow: hidden;
-}
-
-.subscription-usage-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.subscription-usage-header h3,
-.subscription-usage-header p,
-.subscription-usage-status {
-  margin: 0;
-}
-
-.subscription-usage-header h3 {
-  font-size: 15px;
-}
-
-.subscription-usage-header p {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.subscription-usage-close {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  color: var(--text-secondary);
-  background: transparent;
-}
-
-.subscription-usage-close:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
-}
-
-.subscription-usage-body {
-  padding: 16px;
-}
-
-.subscription-usage-loading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-}
-
-.subscription-usage-status {
-  color: var(--text-secondary);
-}
-
-.subscription-usage-content {
-  margin: 0;
-  overflow: auto;
-  font: inherit;
-  line-height: 1.55;
-  white-space: pre-wrap;
 }
 
 .sr-only {

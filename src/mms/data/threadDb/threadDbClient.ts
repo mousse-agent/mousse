@@ -9,7 +9,7 @@
  *   requests in the order they were sent, so every later write or read takes the answers of the ones before it first.
  * - The read worker runs everything whose cost grows with a thread or the profile (`call`): loading a thread, pages,
  *   checks and exports. Nothing waits for it synchronously, and it never delays a save.
- * - Search index work and imports each have a worker of their own, started on first use, so neither delays a page.
+ * - Search index work has its own worker, started on first use, so it never delays a page.
  *
  * When the built worker script is not beside this bundle (tests running from source), both run in-process.
  */
@@ -92,8 +92,8 @@ export function threadDbWriteCount(dir: string): number {
   return threadDbWrites.get(resolve(dir)) ?? 0
 }
 /**
- * The search index and import workers stop after this long without a request, and start again on the next one. Each
- * idle worker holds about 11 MB (its own V8 heap and the worker bundle), and both are used in bursts.
+ * The read, search index and import workers stop after this long without a request, and start again on the next one. Each
+ * idle worker holds about 11 MB (its own V8 heap and the worker bundle), and reads often stop after the first page.
  */
 export const IDLE_WORKER_STOP_MS = 2 * 60_000
 
@@ -127,7 +127,7 @@ export const WORKER_CRASH_BACKOFF = { firstMs: 1_000, maxMs: 5 * 60_000 }
 /** The code of the error an index request gets while its worker backs off: it is skipped, not run. */
 export const WORKER_BACKOFF_CODE = 'THREAD_DB_WORKER_BACKOFF'
 
-type AsyncRole = 'read' | 'index' | 'import'
+type AsyncRole = 'read' | 'index'
 
 /** Unexpected stops in a row of one worker role, and when it may start again. */
 interface CrashRun { crashes: number; delayMs: number; until: number; fellBack?: boolean }
@@ -216,6 +216,8 @@ class AsyncWorker {
     })
     // After the listeners: adding a message listener refs a worker again.
     this.worker.unref()
+    // The reader starts before the first page request and may never receive one.
+    if (role === 'read') this.armIdle()
   }
 
   call(op: string, args: unknown[]): Promise<unknown> {
@@ -277,7 +279,6 @@ export class ThreadDbClient {
   private writerStats?: Int32Array
   private reader?: AsyncWorker
   private indexer?: AsyncWorker
-  private importer?: AsyncWorker
   private script?: string
   private syncPort?: MessagePort
   /**
@@ -293,12 +294,12 @@ export class ThreadDbClient {
   private pumpingOn?: Int32Array
   private closed = false
   private readonly idleWorkerStopMs: number
-  /** Index and import workers that went idle and are closing; `close` waits for them. */
+  /** Async workers that went idle and are closing; `close` waits for them. */
   private readonly retiring = new Set<Promise<void>>()
   private readonly crashBackoff: { firstMs: number; maxMs: number }
   /** Each worker role's current run of unexpected stops; none while its worker answers. */
   private readonly crashRuns = new Map<AsyncRole, CrashRun>()
-  /** Unexpected stops of the read, index and import workers since the client started (the memory monitor's count). */
+  /** Unexpected stops of the read and index workers since the client started (the memory monitor's count). */
   private crashCount = 0
   /** Runs reads in-process while the read worker backs off; made on first use. */
   private fallbackRead?: ThreadDbEngine
@@ -319,7 +320,7 @@ export class ThreadDbClient {
     this.writerScript = script
     this.startWriter()
     this.script = script
-    this.reader = this.startReader()
+    this.reader = this.startIdleWorker('read')
   }
 
   private writerScript?: string
@@ -508,7 +509,6 @@ export class ThreadDbClient {
     }
   }
 
-  /** Work that grows with a thread or the profile, off the event loop. */
   /**
    * Work that grows with a thread or the profile, off the event loop. While the read worker backs off after crashing
    * (`WORKER_CRASH_BACKOFF`), reads run in-process instead, as they do without workers: slower for the loop, but a
@@ -527,7 +527,7 @@ export class ThreadDbClient {
         this.fallbackRead ??= new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
         return runInProcess(this.fallbackRead, op, args)
       }
-      this.reader = this.startReader()
+      this.reader = this.startIdleWorker('read')
     }
     return this.reader.call(op, args) as Promise<Result<K>>
   }
@@ -551,29 +551,6 @@ export class ThreadDbClient {
       this.indexer = this.startIdleWorker('index')
     }
     return this.indexer.call(op, args) as Promise<Result<K>>
-  }
-
-  /**
-   * Building a thread's database from its JSON files, in a worker of its own (started on first use): an import reads
-   * and checks the whole thread, and must never hold up a page or a search. In-process mode runs it on the read
-   * engine. While the worker backs off after crashing, an import waits for the backoff to end, then runs.
-   */
-  callImport<K extends Op>(op: K, ...args: Args<K>): Promise<Result<K>> {
-    return this.callImportNow(op, ...args).finally(() => noteThreadDbWrite(op, args[0]))
-  }
-
-  private callImportNow<K extends Op>(op: K, ...args: Args<K>): Promise<Result<K>> {
-    if (this.closed) return Promise.reject(new Error('Thread database client is closed'))
-    if (this.inlineRead) return this.call(op, ...args)
-    if (!this.importer) {
-      const run = this.backingOff('import')
-      if (run) {
-        return new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, run.until - Date.now())).unref?.())
-          .then(() => this.callImport(op, ...args))
-      }
-      this.importer = this.startIdleWorker('import')
-    }
-    return this.importer.call(op, args) as Promise<Result<K>>
   }
 
   /** The role's run of crashes while it may not start a worker yet, else undefined. */
@@ -609,14 +586,14 @@ export class ThreadDbClient {
   }
 
   /**
-   * An index or import worker that ends itself once idle. It is forgotten first, so a request that comes while it
+   * An asynchronous worker that ends itself once idle. It is forgotten first, so a request that comes while it
    * closes starts a new worker instead of reaching this one.
    */
-  private startIdleWorker(role: 'index' | 'import'): AsyncWorker {
+  private startIdleWorker(role: AsyncRole): AsyncWorker {
+    const slot = role === 'read' ? 'reader' : 'indexer'
     const forget = (): boolean => {
-      if (role === 'index' ? this.indexer !== worker : this.importer !== worker) return false
-      if (role === 'index') this.indexer = undefined
-      else this.importer = undefined
+      if (this[slot] !== worker) return false
+      this[slot] = undefined
       return true
     }
     const worker: AsyncWorker = new AsyncWorker(this.script!, role, {
@@ -638,22 +615,10 @@ export class ThreadDbClient {
     return worker
   }
 
-  /** The read worker; one that died is forgotten, and the next read starts a new one (after its backoff). */
-  private startReader(): AsyncWorker {
-    const worker: AsyncWorker = new AsyncWorker(this.script!, 'read', {
-      onExit: (crashed) => {
-        if (this.reader === worker) this.reader = undefined
-        if (crashed) this.noteCrash('read')
-      },
-      onAnswer: () => this.noteAnswer('read')
-    })
-    return worker
-  }
-
   /** Workers running now, by role, for tests and diagnostics. */
   workerRoles(): string[] {
     if (this.mode === 'inline') return []
-    return [this.writer && 'write', this.reader && 'read', this.indexer && 'index', this.importer && 'import'].filter((role): role is string => Boolean(role))
+    return [this.writer && 'write', this.reader && 'read', this.indexer && 'index'].filter((role): role is string => Boolean(role))
   }
 
   /** Closes the write worker's connection to a thread's database (checkpointing it) before its folder moves. */
@@ -667,14 +632,14 @@ export class ThreadDbClient {
    * The memory monitor's counts: running worker threads, the SQLite connections they hold, and each one's heap in
    * bytes, read only from the stats each worker writes itself. It sends no request, so it never keeps a worker
    * alive, restarts one that ended, or waits on a busy one. A worker this client no longer holds is not counted.
-   * `workerCrashes` counts the read, index and import workers that stopped unexpectedly since the client started.
+   * `workerCrashes` counts the read and index workers that stopped unexpectedly since the client started.
    */
   async diagnostics(): Promise<{ workers: number; connections: number | null; workerHeaps: number[]; workerCrashes: number }> {
     if (this.closed) return { workers: 0, connections: 0, workerHeaps: [], workerCrashes: this.crashCount }
     if (this.inlineWrite) {
       return { workers: 0, connections: this.inlineWrite.openCount() + (this.inlineRead?.openCount() ?? 0), workerHeaps: [], workerCrashes: 0 }
     }
-    const held = [this.writerStats, this.reader?.stats, this.indexer?.stats, this.importer?.stats]
+    const held = [this.writerStats, this.reader?.stats, this.indexer?.stats]
     let workers = 0
     let connections = 0
     const workerHeaps: number[] = []
@@ -694,18 +659,16 @@ export class ThreadDbClient {
   }
 
   /**
-   * Closes the search index and ends the index and import workers, after they answer the requests already sent to them.
+   * Closes the search index after the worker answers requests already sent to it.
    * Called when a profile closes. Otherwise the index worker keeps `thread-index.db` open until it has been idle for
-   * `idleWorkerStopMs`, and on Windows an open file blocks moving or removing the profile's folder. The next index or
-   * import request starts a new worker.
+   * `idleWorkerStopMs`, and on Windows an open file blocks moving or removing the profile's folder. The next index request starts a new worker.
    */
   async closeIndex(): Promise<void> {
     if (this.closed) return
     this.inlineRead?.closeEverything()
-    const workers = [this.indexer, this.importer].filter((worker): worker is AsyncWorker => Boolean(worker))
+    const worker = this.indexer
     this.indexer = undefined
-    this.importer = undefined
-    await Promise.all([...workers.map((worker) => worker.retire().catch(() => undefined)), ...this.retiring])
+    await Promise.all([worker?.retire().catch(() => undefined), ...this.retiring])
   }
 
   async close(): Promise<void> {
@@ -721,7 +684,7 @@ export class ThreadDbClient {
     this.closed = true
     this.inlineRead?.closeEverything()
     this.fallbackRead?.closeEverything()
-    await Promise.all([this.writer?.terminate(), this.reader?.terminate(), this.indexer?.terminate(), this.importer?.terminate(), ...this.retiring])
+    await Promise.all([this.writer?.terminate(), this.reader?.terminate(), this.indexer?.terminate(), ...this.retiring])
   }
 }
 

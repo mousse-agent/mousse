@@ -4,7 +4,6 @@ import type { BridgeNodePolicy } from '../../shared/net/local'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
 import type { NetService } from '../net/NetService'
-import { engineControl } from '../netEngine/limits'
 import type { BridgeClient } from '../netEngine/session/client'
 import type { EngineStream } from '../netEngine/session/transport'
 import { accountDevices } from './remote/botReach'
@@ -18,6 +17,7 @@ export type { BridgeClient }
 
 /** One `bridge.nodes` row. v1 rows come from `NetService.nodesView()`; engine rows carry `source: 'engine'`. */
 export interface PeerRow {
+  alternateRoute?: true
   node: NodeId
   name?: string
   caps: string[]
@@ -53,6 +53,7 @@ export interface EngineDirectoryPort {
   /** The engine's switch is off, or it has started: what it lists is known. */
   settled(): boolean
   rows(): PeerRow[]
+  alternateRoutes?(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId>
   /** Whether `node` is one of this profile's engine pairings (in any state). */
   isEngine(node: NodeId): boolean
   serving(node: NodeId): boolean
@@ -72,9 +73,7 @@ export interface EngineDirectoryPort {
   computerStatus?(node: NodeId): ComputerStatus | undefined
   /** Hears each computer whose status changed, or went with its pairing. */
   onComputerStatus?(listener: (node: NodeId) => void): () => void
-  /** Opens one live view of a bot's browser there (`mousse.botview`); throws `peer_offline` when not connected. */
-  openBotView?(node: NodeId): EngineStream
-  /** Opens one live view of a thread agent's browser there (a bulk `mousse.rpc` stream); `peer_offline` when not connected. */
+  /** Opens one live view of a thread's browser there (a bulk `mousse.rpc` stream); `peer_offline` when not connected. */
   openThreadView?(node: NodeId): EngineStream
   online(node: NodeId): boolean
   bind(stream: StreamId, node: NodeId): void
@@ -104,7 +103,7 @@ export class PeerDirectory {
     private readonly options: {
       net: Pick<
         NetService,
-        | 'featureEnabled'
+        | 'v1On'
         | 'nodesView'
         | 'runtime'
         | 'session'
@@ -148,12 +147,7 @@ export class PeerDirectory {
   engineOn(): boolean {
     return !!this.engine()
   }
-  private v1On(): boolean {
-    return this.options.net.featureEnabled('netBridge')
-  }
   private engine(): EngineDirectoryPort | undefined {
-    // The picker check's control: a directory that reads only the v1 roster.
-    if (engineControl('roster-only-directory')) return undefined
     const engine = this.options.engine()
     return engine?.on() ? engine : undefined
   }
@@ -179,7 +173,7 @@ export class PeerDirectory {
    */
   accountDevices(): NodeId[] | undefined {
     // While the engine is still starting its pairings are not known yet: no device is taken as gone.
-    if (!engineControl('roster-only-directory') && this.options.engine()?.settled() === false)
+    if (this.options.engine()?.settled() === false)
       return undefined
     const engine = this.engine()
     let v1: NodeId[] | undefined
@@ -203,14 +197,21 @@ export class PeerDirectory {
     }
   }
 
+  /** Display only. An alternate route still owns its policy and cached data. */
+  alternateRoutes(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId> {
+    return this.engine()?.alternateRoutes?.(eligible) ?? new Set()
+  }
+
   /** The `bridge.nodes` view: v1's rows while v1 is on, then the engine's pairings. */
   async nodes(): Promise<{ nodes: PeerRow[] }> {
     const engine = this.engine()
-    if (!this.v1On() && !engine) throw new NetError('disabled')
-    const v1 = this.v1On()
+    if (!this.options.net.v1On() && !engine) throw new NetError('disabled')
+    const v1 = this.options.net.v1On()
       ? ((await this.options.net.nodesView()) as { nodes: PeerRow[] }).nodes
       : []
-    return { nodes: [...v1, ...(engine?.rows() ?? [])].map((row) => this.named(row)) }
+    const rows = engine?.rows() ?? []
+    const hidden = this.alternateRoutes(new Set(rows.map(row => row.node)))
+    return { nodes: [...v1, ...rows.map(row => hidden.has(row.node) ? { ...row, alternateRoute: true as const } : row)].map((row) => this.named(row)) }
   }
 
   /**
@@ -222,7 +223,7 @@ export class PeerDirectory {
    */
   computers(options: { notUsed?: boolean } = {}): ComputerRef[] | undefined {
     const engine = this.engine()
-    const v1 = this.v1On() ? v1Computers(this.options.net) : []
+    const v1 = this.options.net.v1On() ? v1Computers(this.options.net) : []
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
@@ -240,9 +241,9 @@ export class PeerDirectory {
    * only source and its roster unreadable).
    */
   botComputers(): { computers: ComputerRef[]; v1Unknown: boolean } | undefined {
-    if (!engineControl('roster-only-directory') && this.options.engine()?.settled() === false) return undefined
+    if (this.options.engine()?.settled() === false) return undefined
     const engine = this.engine()
-    const v1 = this.v1On() ? v1Computers(this.options.net, { away: true }) : []
+    const v1 = this.options.net.v1On() ? v1Computers(this.options.net, { away: true }) : []
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
@@ -297,19 +298,8 @@ export class PeerDirectory {
   }
 
   /**
-   * One live view of a bot's browser on `node` (`mousse.botview`): an engine pairing's alone; `peer_offline` when it is
-   * not connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
-   */
-  openBotView(node: NodeId): EngineStream {
-    const engine = this.options.engine()
-    if (!engine?.isEngine(node) || !engine.openBotView) throw new NetError('incompatible_peer')
-    if (!engine.on()) throw new NetError('peer_offline')
-    return engine.openBotView(node)
-  }
-
-  /**
-   * One live view of a thread agent's browser on `node`, on the thread lane: an engine pairing's alone; `peer_offline`
-   * when it is not connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
+   * One live view of a thread's browser on `node`, on the thread lane: an engine pairing's alone; `peer_offline` when it
+   * is not connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
    */
   openThreadView(node: NodeId): EngineStream {
     const engine = this.options.engine()

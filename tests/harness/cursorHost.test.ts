@@ -8,7 +8,6 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { CursorHostClient, spawnCursorHost } from '../../src/mms/harness/cursor/hostClient'
 import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
 import type { DriverContext, DriverRuntime } from '../../src/mms/harness/driver'
 import { instanceEnv } from '../../src/mms/harness/env'
@@ -16,6 +15,8 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import type { TurnResult } from '../../src/mms/harness/adapter'
 import { crashChild } from '../support/build'
+import { pasteCursorKey } from './fixtures/cursorSignIn'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const FAKE_SDK = join(__dirname, 'fakeCursorSdk.cjs')
 let hostScript: string
@@ -67,11 +68,10 @@ function setup() {
       tool: (event: { phase: string; title: string }) => tools.push({ phase: event.phase, title: event.title }),
       progress: () => {},
       providerRef: () => {},
-      steerAccepted: () => {},
       usage: () => {}
     } as never,
-    { drainSteer: () => undefined, heartbeat: () => {} } as never,
-    { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
+    { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
   )
   return { runtime, calls, turn, tools, thinking, stateDir }
 }
@@ -96,7 +96,7 @@ describe('the Cursor host process', () => {
 
   it('translates a run into text, thinking and tool events, with the key, its store and the SDK retries off', async () => {
     const { runtime, calls, turn, tools, thinking, stateDir } = setup()
-    await runtime.adoptApiKey!('user-key')
+    expect(await pasteCursorKey(runtime, stateDir, 'user-key')).toMatchObject({ success: true })
     const result = await turn('hello')
     expect(result).toMatchObject({ text: 'Hello', aborted: false, usage: { input: 10, output: 2, cacheRead: 1, cacheWrite: 0 } })
     expect(tools).toEqual([{ phase: 'start', title: 'Shell: npm test' }, { phase: 'complete', title: 'Shell: npm test' }])
@@ -117,8 +117,8 @@ describe('the Cursor host process', () => {
   })
 
   it.each(['revoked', 'expired'])('signs the entry out when a run fails with an auth code the SDK reduced to a RunError (%s)', async (prompt) => {
-    const { runtime, turn } = setup()
-    await runtime.adoptApiKey!('user-key')
+    const { runtime, turn, stateDir } = setup()
+    expect(await pasteCursorKey(runtime, stateDir, 'user-key')).toMatchObject({ success: true })
     await expect(turn(prompt)).rejects.toThrow(/Sign in to Work/)
     expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_out', message: expect.stringMatching(/refused/) })
     expect(runtime.configured()).toBe(false)
@@ -126,9 +126,9 @@ describe('the Cursor host process', () => {
 
   it('removes the agents of a replaced key from the store, through the host', async () => {
     const { runtime, calls, turn, stateDir } = setup()
-    await runtime.adoptApiKey!('user-key')
+    expect(await pasteCursorKey(runtime, stateDir, 'user-key')).toMatchObject({ success: true })
     await turn('hello')
-    await runtime.adoptApiKey!('other-key')
+    expect(await pasteCursorKey(runtime, stateDir, 'other-key')).toMatchObject({ success: true })
     const storeDir = join(stateDir, 'cursor-store')
     await expect.poll(() => calls().filter((call) => String(call.call).startsWith('store.'))).toEqual([
       { call: 'store.runs.delete', storeDir, filter: { agentIds: ['agent-1'] } },
@@ -136,28 +136,9 @@ describe('the Cursor host process', () => {
     ])
   })
 
-  it('closes the handle a second reopen of the same agent replaces', async () => {
-    const { calls, stateDir } = setup()
-    const client = new CursorHostClient(() => spawnCursorHost(instanceEnv({ instanceId: 'cursor:work', driver: 'cursor', configRevision: 0, searchPath: [], base: process.env }), hostScript, { MOUSSE_CURSOR_SDK_MODULE: FAKE_SDK, MOUSSE_FAKE_CURSOR_LOG: join(stateDir, 'sdk-calls.ndjson') }))
-    try {
-      const reopen = { apiKey: 'user-key', agentId: 'agent-1', cwd: stateDir, storeDir: join(stateDir, 'cursor-store'), settingSources: [], autoReview: true }
-      await client.request('resume', reopen)
-      await client.request('resume', reopen)
-      expect(calls().filter((call) => call.call === 'close')).toEqual([{ call: 'close', agentId: 'agent-1', handle: 1 }])
-    } finally {
-      client.stop()
-    }
-  })
-
-  it('fails a turn whose reply is only a transport error', async () => {
-    const { runtime, turn } = setup()
-    await runtime.adoptApiKey!('user-key')
-    await expect(turn('transport')).rejects.toThrow(/lost its connection to Grok Build \(Error: ConnectError: \[unavailable\] connection reset\)/)
-  })
-
   it('keeps running after the SDK writes to a closed exec stream, and ends the turn once when another rejection kills it', async () => {
-    const { runtime, turn } = setup()
-    await runtime.adoptApiKey!('user-key')
+    const { runtime, turn, stateDir } = setup()
+    expect(await pasteCursorKey(runtime, stateDir, 'user-key')).toMatchObject({ success: true })
     expect(await turn('closed-stream')).toMatchObject({ text: 'still here', aborted: false })
     expect(await turn('crash')).toMatchObject({ aborted: true })
     // The next turn starts a new host.

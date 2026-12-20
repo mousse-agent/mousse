@@ -7,12 +7,9 @@ import { join } from 'node:path'
 import type { ChatAgent, LocalChatAssignDeviceInput as ChatAssignDeviceInput, ChatCancelInput, LocalChatConversation as ChatConversation, ChatCreateInput, ChatDevice, ChatMessage, ChatParticipant, ChatSendInput, ChatsSnapshot, LocalChatSummary as ChatSummary } from '../../shared/chats'
 import type { AgentExecutionHistoryEntry, AgentExecutionResult, AgentRuntimeToolApprovalRequest } from '../../shared/agents/execution'
 import type { AgentRuntimeKind, ResolvedAgentDefinition } from '../../shared/agents/types'
-import type { BrowserRuntimePort } from '../../shared/browser/runtime'
-import type { ExecutionContext } from '../../shared/execution/types'
 import type { AgentDefinitionRegistry } from '../agentDefinitions/AgentDefinitionRegistry'
 import type { AgentResolver } from '../agentDefinitions/AgentResolver'
 import type { MmsProfileServices } from '../MmsProfileServices'
-import type { AgentRuntimeHostWithBrowser } from '../orchestrator/browser'
 import { OwnedWorkBarrier, type OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
 import { threadScope } from '../execution/workScope'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -71,7 +68,6 @@ export class AgentChatService {
   private readonly active = new Map<string, ActiveChatRun>()
   private readonly creations = new Map<string, Promise<ChatConversation>>()
   private readonly device: ChatDevice
-  private browserRuntime?: BrowserRuntimePort
   private networkBindingGuard?: (chatId: string) => boolean
   private readonly changeListeners = new Set<() => void>()
   private recoveryTimer?: ReturnType<typeof setTimeout>
@@ -102,7 +98,6 @@ export class AgentChatService {
       questions.off!('cleared', onQuestion)
     }
   }
-  setBrowserRuntime(port: BrowserRuntimePort | undefined): void { this.browserRuntime = port }
   setNetworkBindingGuard(guard: (chatId: string) => boolean): void { this.networkBindingGuard = guard }
   assertPublishable(chatId: string): ChatConversation {
     this.lifecycle.assertAccepting()
@@ -196,7 +191,7 @@ export class AgentChatService {
           threadId: thread.id, turnId: `chat-instructions:${randomUUID()}`, actor: { kind: 'user' },
           conversationBranchId: metadata.conversationBranchId, workspacePath: workspaceRoot,
           presentationMessageStart: 0, presentationMessageEnd: 0,
-          nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' }
+          conversationBoundary: { headEntryId: null }
         }, () => copyFile(source, target))
       }
     } else {
@@ -209,7 +204,7 @@ export class AgentChatService {
       conversation: { id, kind: input.kind, name, threadId: thread.id, projectId: input.projectId, participants,
         createdAt: at, updatedAt: at, messages: [] } }
     this.store.write(record)
-    this.options.services.events.broadcast('threads:updated', this.options.services.threads.listAllThreads())
+    this.options.services.events.emit({ channel: 'threads:updated', data: this.options.services.threads.listAllThreads() })
     this.changed()
     return this.get(id)
   }
@@ -225,20 +220,6 @@ export class AgentChatService {
     const record = this.store.read(groupId)
     if (record.conversation.kind !== 'group') throw new DomainRpcError('invalid_params', 'Shared resources require a group chat')
     return this.binding(record)
-  }
-  /** Only the exact admitted agent execution may use the chat's shared browser authority. */
-  assertBrowserExecution(context: ExecutionContext): ChatResourceBinding {
-    if (context.profileId !== this.profileId || context.actor.kind !== 'agent' || !context.runId) throw new DomainRpcError('browser_scope_mismatch', 'Browser execution does not belong to this chat profile')
-    for (const [chatId, owned] of this.active) {
-      if (owned.executionId !== context.runId || owned.threadId !== context.threadId || owned.agentId !== context.actor.definitionId
-        || owned.controller.signal.aborted || this.lifecycle.stopping) continue
-      const record = this.store.read(chatId)
-      this.assertRun(record, owned)
-      const participant = record.conversation.participants.find((entry) => entry.id === owned.agentId)
-      if (!participant || participant.definitionRevision !== context.actor.definitionRevision) throw new DomainRpcError('browser_scope_mismatch', 'Browser agent revision changed')
-      return this.binding(record)
-    }
-    throw new DomainRpcError('browser_scope_mismatch', 'Browser execution is not the active chat agent')
   }
   private binding(record: ChatRecord): ChatResourceBinding {
     return { profileId: this.profileId, chatId: record.conversation.id, threadId: record.conversation.threadId, projectId: record.conversation.projectId,
@@ -387,11 +368,10 @@ export class AgentChatService {
         this.assertResolved(resolved, agent)
         const executionId = randomUUID()
         // The chat holds the backing thread's lease for the whole response: each agent's turn borrows it.
-        const host: AgentRuntimeHostWithBrowser & DefinitionHostBindings = { workspaceRoots: [workspaceRoot], lease: { kind: 'borrowed', handle: owned.lease },
+        const host: DefinitionHostBindings = { workspaceRoots: [workspaceRoot], lease: { kind: 'borrowed', handle: owned.lease },
           approveToolRequest: (request) => this.approve(chatId, owned, executionId, request, signal),
           // The chat's person watches the reply and answers its questions in the chat.
-          attended: true,
-          ...(this.browserRuntime ? { browserRuntime: this.browserRuntime } : {}) }
+          attended: true }
         assertRuntimeSettingsSupported(resolved, host)
         const history = this.history(record.conversation, agent, message.id)
         owned.executionId = executionId
@@ -404,7 +384,7 @@ export class AgentChatService {
           heldThreadLease: owned.lease, conversationBranchId: metadata.conversationBranchId, workspacePath: workspaceRoot,
           presentationMessageStart: actions!.latest(metadata.conversationBranchId)?.presentationMessageEnd ?? 0,
           presentationMessageEnd: record.conversation.messages.length,
-          nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' },
+          conversationBoundary: { headEntryId: null },
           externalEffects: [{ kind: 'unknown', reversible: false, description: 'Agent tools may affect external services or ignored files.' }]
         } : undefined
         // Edits made outside this response are recorded as their own action first, so its Undo leaves them.

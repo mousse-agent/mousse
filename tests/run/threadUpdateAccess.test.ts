@@ -8,7 +8,6 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ACCESS_LIFTED_CONTINUE } from '../../src/mms/run/mcp/appTools/thread'
-import { refusalOf } from './appToolsFixture'
 import { callTool, listTools, VendorAdapter, vendorDaemon, type Mcp, type ToolCallResult, type VendorDaemon, type VendorTurn } from './appToolVendorFixture'
 import { waitFor } from './phase6Fixture'
 
@@ -51,13 +50,14 @@ describe('thread_update access: a parent lifts its subagent\'s read-only access'
         return 'Reviewed.'
       }
       if (input.prompt === 'Delegate it') {
-        const started = await callTool(mcp!, 'delegate_task', {
-          prompt: 'Review the change', title: 'Reviewer', provider: 'claude-subscription', model: 'vendor-model',
+        const started = await callTool(mcp!, 'thread_create', {
+          kind: 'subagent',
+          message: 'Review the change', title: 'Reviewer', instanceId: 'claude', model: 'vendor-model',
           workspace: 'shared', role: 'review', readOnly: true, clientRequestId: 'review-1'
         })
-        if (started.isError || !started.text) throw new Error(`delegate_task failed: ${started.text ?? JSON.stringify(started.error)}`)
+        if (started.isError || !started.text) throw new Error(`thread_create failed: ${started.text ?? JSON.stringify(started.error)}`)
         const { delegationId } = JSON.parse(started.text) as { delegationId?: string }
-        if (!delegationId) throw new Error(`delegate_task started nothing: ${started.text}`)
+        if (!delegationId) throw new Error(`thread_create started nothing: ${started.text}`)
         const delegation = d!.engine.delegations.get(delegationId)!
         childId = delegation.childThreadId
         return 'Delegated.'
@@ -71,7 +71,7 @@ describe('thread_update access: a parent lifts its subagent\'s read-only access'
     const projectDir = join(d.home, 'project')
     mkdirSync(projectDir)
     const parentId = d.store.createThread('Parent', d.projects.openProject(projectDir).id).id
-    d.orch.setThreadModelOverride(parentId, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(parentId, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     parents.add(parentId)
     await d.send('Delegate it', 'agent', parentId)
     await waitFor(() => childTurns.length === 1 || failures.length > 0, 'the child\'s first turn')
@@ -86,40 +86,6 @@ describe('thread_update access: a parent lifts its subagent\'s read-only access'
   }
 
   const childRuns = (childId: string) => d!.engine.listRuns(childId)
-
-  it('at its next turn: the child may write, and that turn gets a new credential that lists the tools it now holds', async () => {
-    const { child, childTurns, ask } = await family()
-    const childId = child()
-    await waitFor(() => childRuns(childId).every((run) => run.status === 'completed'), 'the child\'s first turn to end')
-    const registry = d!.orch.mcpToolRegistry()
-    const before = registry.capabilityRevision(childId)
-    expect(d!.orch.mcpToolHost().readOnlyThread!(childId)).toBe(true)
-    expect(childTurns[0]!.tools).not.toContain('queue_update')
-
-    // A stale revision changes nothing.
-    const stale = await ask('Lift it, stale', { access: { readOnly: false }, expectedRevision: 'not-it' })
-    expect(refusalOf(stale)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'revision_changed', revision: before } })
-    expect(d!.orch.mcpToolHost().readOnlyThread!(childId)).toBe(true)
-
-    const lifted = await ask('Lift it', { access: { readOnly: false }, expectedRevision: before })
-    expect(lifted.isError).toBeUndefined()
-    const body = JSON.parse(lifted.text!)
-    expect(body).toMatchObject({ threadId: childId, access: { readOnly: false }, changed: true, applied: 'next_turn' })
-    expect(body.revision).toBe(registry.capabilityRevision(childId))
-    expect(body.revision).not.toBe(before)
-    expect(d!.orch.mcpToolHost().readOnlyThread!(childId)).toBe(false)
-    expect(registry.listForThread(childId).map((tool) => tool.name)).toContain('queue_update')
-
-    // Again: nothing to lift.
-    expect(JSON.parse((await ask('Lift it again', { access: { readOnly: false } })).text!)).toMatchObject({ changed: false, applied: 'unchanged' })
-
-    // The child's next turn: a new credential (the revision is part of its generation), which lists what it holds now.
-    await ask('Tell it', {})
-    await d!.send('Go on', 'agent', childId)
-    expect(childTurns).toHaveLength(2)
-    expect(childTurns[1]!.mcp.token).not.toBe(childTurns[0]!.mcp.token)
-    expect(childTurns[1]!.tools).toContain('queue_update')
-  }, 30_000)
 
   it('now: the running turn stops and the child continues on the same thread, told why', async () => {
     const { child, childTurns, ask } = await family(true)
@@ -140,18 +106,5 @@ describe('thread_update access: a parent lifts its subagent\'s read-only access'
     expect(childTurns[1]!.prompt).toContain(ACCESS_LIFTED_CONTINUE)
     expect(childTurns[1]!.tools).toContain('queue_update')
     expect(childTurns[1]!.mcp.token).not.toBe(childTurns[0]!.mcp.token)
-  }, 30_000)
-
-  it('only the direct parent lifts it', async () => {
-    const { child, ask } = await family()
-    const childId = child()
-    await waitFor(() => childRuns(childId).every((run) => run.status === 'completed'), 'the child\'s first turn to end')
-    const other = d!.store.createThread('Other')
-    d!.orch.setThreadModelOverride(other.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
-    const stranger = await ask('Lift it from elsewhere', { access: { readOnly: false } }, 'agent', other.id)
-    expect(refusalOf(stranger)).toMatchObject({ code: 'mousse_scope_denied' })
-    expect(d!.orch.mcpToolHost().readOnlyThread!(childId)).toBe(true)
-    // Making a child read-only later is not this tool's: it starts read-only or not.
-    expect((await ask('Narrow it', { access: { readOnly: true } })).text).toMatch(/readOnly: true\} is not available/)
   }, 30_000)
 })

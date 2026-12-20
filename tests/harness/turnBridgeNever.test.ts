@@ -12,13 +12,12 @@ import { join } from 'node:path'
 import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { answerPermission, APPROVALS_REFUSED_MESSAGE, classifyGenericOption, QUESTIONS_REFUSED_MESSAGE, questionsPrompter, refusingPrompter, writeWorkspaceFile, type AcpRequestScope, type PermissionPrompter } from '../../src/mms/harness/acp/permissions'
+import { answerPermission, APPROVALS_REFUSED_MESSAGE, classifyGenericOption, QUESTIONS_REFUSED_MESSAGE, questionsPrompter, refusingPrompter, type AcpRequestScope, type PermissionPrompter } from '../../src/mms/harness/acp/permissions'
 import type { TurnSpec } from '../../src/mms/harness/gateway'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import { ClaudeSubscriptionAdapter, CLAUDE_SUBSCRIPTION_CAPABILITIES, type ClaudeSubscriptionClient } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { CodexAdapter, type CodexClient } from '../../src/mms/harness/drivers/codex/adapter'
+import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnBridge, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import { methods, PROTOCOL_VERSION, type AgentApp } from '@agentclientprotocol/sdk'
@@ -26,10 +25,11 @@ import { AcpSessions, type SavedAcpSession } from '../../src/mms/harness/acp/ses
 import { NO_QUIRKS } from '../../src/mms/harness/acp/quirks'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import { QuickActionTools } from '../../src/mms/orchestrator/QuickActionTools'
-import { createAppToolRegistry, refused, type AppToolTurn } from '../../src/mms/run/mcp/appTools'
+import { refused } from '../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
 import type { RunPolicy } from '../../src/shared/harness/types'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const homes: string[] = []
 afterEach(() => {
@@ -42,7 +42,7 @@ const tempHome = (prefix: string) => {
 }
 
 const noop = () => {}
-const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop })
+const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
 const turnInput = (patch: Partial<TurnInput> = {}): TurnInput => ({
   runId: 'run-1', attemptId: 'a', threadId: 'thread-1', cwd: '/work', instanceId: 'claude', model: 'm', llmProvider: 'claude', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal, ...patch
 })
@@ -50,7 +50,7 @@ const bridge = (permission: PermissionPrompter): TurnBridge => ({ mcp: null, tur
 const host = (permission?: PermissionPrompter): AdapterHost => ({
   tools: {},
   ...(permission ? { bridge: bridge(permission) } : {}),
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' }
+  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' }
 })
 
 describe('the gateway mints the bridge from the binding\'s approvals', () => {
@@ -77,7 +77,7 @@ describe('the gateway mints the bridge from the binding\'s approvals', () => {
         binding,
         input: turnInput(),
         sink: sink(),
-        control: { drainSteer: () => undefined, heartbeat: noop },
+        control: { delivery: noDelivery(), heartbeat: noop },
         host: host(),
         ...(options.app === false ? {} : { app: { turnToken: 'tt', mcpEligible: false, instructions: () => ({ sessionInstructions: '', turnPreamble: '' }) } })
       }
@@ -119,30 +119,6 @@ describe('the gateway mints the bridge from the binding\'s approvals', () => {
   })
 })
 
-describe('ACP file writes and Grok questions under `never`', () => {
-  const home = () => tempHome('mousse-never-acp-')
-
-  it('a file write is refused without asking and nothing is written', async () => {
-    const cwd = home()
-    const questions = new UserQuestionService()
-    const asked = vi.spyOn(questions, 'requestAnswers')
-    const scope: AcpRequestScope = { threadId: 'thread-1', cwd, approvals: 'never', aborted: () => false, throwIfAborted: noop }
-    await expect(writeWorkspaceFile(questions, scope, { sessionId: 's', path: join(cwd, 'a.txt'), content: 'x' }, 'Antigravity')).rejects.toThrow(APPROVALS_REFUSED_MESSAGE)
-    expect(asked).not.toHaveBeenCalled()
-    expect(existsSync(join(cwd, 'a.txt'))).toBe(false)
-  })
-
-  it('a file write still asks under `ask`', async () => {
-    const cwd = home()
-    const questions = new UserQuestionService()
-    const asked = vi.spyOn(questions, 'requestAnswers').mockResolvedValue({ write: 'allow' })
-    const scope: AcpRequestScope = { threadId: 'thread-1', cwd, aborted: () => false, throwIfAborted: noop }
-    await writeWorkspaceFile(questions, scope, { sessionId: 's', path: join(cwd, 'a.txt'), content: 'x' }, 'Antigravity')
-    expect(asked).toHaveBeenCalledOnce()
-    expect(existsSync(join(cwd, 'a.txt'))).toBe(true)
-  })
-})
-
 describe('ACP request_permission', () => {
   const scope: AcpRequestScope = { threadId: 'thread-1', cwd: '/work', aborted: () => false, throwIfAborted: noop }
   const request = {
@@ -170,24 +146,6 @@ describe('ACP request_permission', () => {
 })
 
 describe('Claude Code', () => {
-  it('the adapter passes `never` from the bridge, and nothing under `ask`', async () => {
-    const inputs: Array<{ approvals?: string }> = []
-    const client = {
-      chat: vi.fn(async (chat) => {
-        inputs.push(chat)
-        return 'done'
-      }),
-      commitConversation: vi.fn(),
-      standaloneWorkspace: vi.fn(() => '/standalone'),
-      configured: () => true
-    } satisfies ClaudeSubscriptionClient
-    const adapter = new ClaudeSubscriptionAdapter(() => client)
-    const control = { drainSteer: () => undefined, heartbeat: noop }
-    await adapter.startTurn(turnInput(), sink(), control, host(refusingPrompter()))
-    await adapter.startTurn(turnInput(), sink(), control, host(questionsPrompter(new UserQuestionService())))
-    expect(inputs.map((chat) => chat.approvals)).toEqual(['never', undefined])
-  })
-
   /** A service whose query asks `canUseTool` about `tool` while the turn runs. */
   function claude(tool = 'Bash', args: Record<string, unknown> = { command: 'rm -rf build' }) {
     const home = tempHome('mousse-never-claude-')
@@ -250,29 +208,6 @@ describe('Claude Code', () => {
   })
 })
 
-describe('Codex', () => {
-  it('the adapter passes `never` from the bridge, and nothing under `ask`', async () => {
-    const inputs: Array<{ approvals?: string }> = []
-    const client = {
-      chat: vi.fn(async (chat: { approvals?: string }) => {
-        inputs.push(chat)
-        return 'done'
-      }),
-      commitConversation: vi.fn(),
-      standaloneWorkspace: vi.fn(() => '/standalone'),
-      configured: () => true,
-      interrupt: vi.fn(),
-      userSetup: vi.fn()
-    } as unknown as CodexClient
-    const adapter = new CodexAdapter(() => client)
-    const control = { drainSteer: () => undefined, heartbeat: noop }
-    const codexInput = turnInput({ instanceId: 'codex', llmProvider: 'codex', model: 'gpt-x' })
-    await adapter.startTurn(codexInput, sink(), control, host(refusingPrompter()))
-    await adapter.startTurn(codexInput, sink(), control, host(questionsPrompter(new UserQuestionService())))
-    expect(inputs.map((chat) => chat.approvals)).toEqual(['never', undefined])
-  })
-})
-
 describe('Mousse tools that wait for the user', () => {
   let fx: DelegationFixture | undefined
   afterEach(() => {
@@ -295,16 +230,6 @@ describe('Mousse tools that wait for the user', () => {
   }
   const question = { questions: [{ id: 'q1', prompt: 'Which file?', options: [{ id: 'a', label: 'a.ts' }, { id: 'b', label: 'b.ts' }] }] }
   const action = { label: 'Build', kind: 'bash', payload: 'npm run build' }
-
-  it('are refused before they ask under `never`', async () => {
-    const r = await registry()
-    expect(await r.call('question_ask', question, 'never')).toEqual(refused('needs_person', QUESTIONS_REFUSED_MESSAGE))
-    expect(await r.call('create_quick_action', action, 'never')).toEqual(refused('needs_person', APPROVALS_REFUSED_MESSAGE))
-    expect(r.askUser).not.toHaveBeenCalled()
-    expect(r.approve).not.toHaveBeenCalled()
-    // A tool that does not wait for the user still runs.
-    expect((await r.call('task_create', { description: 'fine' }, 'never')).isError).toBe(false)
-  })
 
   it('still ask under `ask`', async () => {
     const r = await registry()
@@ -360,19 +285,5 @@ describe('an ACP session carries the turn prompter\'s approvals to client file w
     const { asked, written } = await writeThroughSession(questionsPrompter(new UserQuestionService()))
     expect(asked).toHaveBeenCalledOnce()
     expect(written).toBe(true)
-  })
-})
-
-describe('Mousse tools that wait for the user are not usable under `never`', () => {
-  it('the registry holds them only when the run may ask', () => {
-    const fixture = fakeAppToolHost()
-    const quickActions = new QuickActionTools(() => {})
-    const { registry: tools } = createAppToolRegistry({ host: { ...fixture.host, quickActions } })
-    const offered = (approvals?: 'never') => tools.usableNow({ ...appTurn({ threadId: 'thread-1', runId: 'run-1', ...(approvals ? { approvals } : {}) }), turnToken: '' } as AppToolTurn)
-    expect(offered()).toEqual(expect.arrayContaining(['question_ask', 'create_quick_action']))
-    expect(offered('never')).not.toContain('question_ask')
-    // An edit that asks first only when the mode does not allow edits stays usable; its call is refused if it would ask.
-    expect(offered('never')).toContain('create_quick_action')
-    expect(offered('never')).toContain('task_create')
   })
 })

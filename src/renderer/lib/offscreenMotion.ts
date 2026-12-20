@@ -12,28 +12,54 @@ import '../styles/offscreen-motion.css'
  * comes back. Nothing is unmounted. A Web Animation (lib/turning.tsx) is paused through `onChange`.
  *
  * One IntersectionObserver serves every watched element, and one `visibilitychange` listener the document; both exist
- * only while something is watched. Where there is no IntersectionObserver, only the window's visibility counts.
+ * only while something is watched. A full-window dialog also pauses motion outside it, including new indicators.
  */
 
-type Watched = { intersecting: boolean; offscreen: boolean | undefined; onChange?: (offscreen: boolean) => void }
+type Purpose = 'motion' | 'face' | 'visibility'
+type Watched = { purpose: Purpose; intersecting: boolean; offscreen: boolean | undefined; onChange?: (offscreen: boolean) => void }
 
 const watched = new Map<Element, Watched>()
 let observer: IntersectionObserver | null = null
+
+// React ref for full-window overlays. Children mount first, so insert a parent below its open child.
+const covers: HTMLElement[] = []
+export function coverMotion(overlay: HTMLElement | null): (() => void) | undefined {
+  if (!overlay) return
+  const child = covers.findIndex((other) => overlay.contains(other))
+  covers.splice(child < 0 ? covers.length : child, 0, overlay)
+  onVisibility(overlay.ownerDocument)
+  return () => {
+    covers.splice(covers.indexOf(overlay), 1)
+    overlay.removeAttribute('data-motion-foreground')
+    onVisibility(overlay.ownerDocument)
+  }
+}
 
 function windowHidden(): boolean {
   return typeof document !== 'undefined' && document.visibilityState === 'hidden'
 }
 
 function apply(element: Element, entry: Watched): void {
-  const offscreen = windowHidden() || !entry.intersecting
+  const cover = covers.at(-1)
+  // File reads depend only on visibility. Faces have their own unfocused still-pose policy.
+  const offscreen = windowHidden() || !entry.intersecting ||
+    (entry.purpose !== 'visibility' && !!cover && !cover.contains(element)) ||
+    (entry.purpose === 'motion' && !element.ownerDocument.hasFocus())
   if (offscreen === entry.offscreen) return
   entry.offscreen = offscreen
   element.toggleAttribute('data-offscreen', offscreen)
   entry.onChange?.(offscreen)
 }
 
-function onVisibility(): void {
+function onVisibility(doc: Document | undefined = typeof document !== 'undefined' ? document : undefined): void {
+  const top = covers.at(-1)
+  for (const cover of covers) cover.toggleAttribute('data-motion-foreground', cover === top)
+  ;(top?.ownerDocument ?? doc)?.body?.toggleAttribute('data-motion-foreground-active', Boolean(top))
   for (const [element, entry] of watched) apply(element, entry)
+}
+
+function handleDocumentVisibility(): void {
+  onVisibility()
 }
 
 function onIntersect(entries: IntersectionObserverEntry[]): void {
@@ -49,13 +75,15 @@ function onIntersect(entries: IntersectionObserverEntry[]): void {
  * Watches `element` until the returned function is called: `data-offscreen` is set on it while it is out of view or
  * the window is hidden, and `onChange` hears each change.
  */
-export function watchOffscreen(element: Element, onChange?: (offscreen: boolean) => void): () => void {
+export function watchOffscreen(element: Element, onChange?: (offscreen: boolean) => void, purpose: Purpose = 'motion'): () => void {
   if (watched.size === 0) {
-    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    document.addEventListener('visibilitychange', handleDocumentVisibility)
+    window.addEventListener('focus', handleDocumentVisibility)
+    window.addEventListener('blur', handleDocumentVisibility)
     if (typeof IntersectionObserver !== 'undefined') observer = new IntersectionObserver(onIntersect)
   }
-  // Seen until the observer's first report, which comes at once.
-  const entry: Watched = { intersecting: true, offscreen: undefined, onChange }
+  // Wait for the first intersection before scheduling GPU work for a face.
+  const entry: Watched = { purpose, intersecting: purpose !== 'face' || !observer, offscreen: undefined, onChange }
   watched.set(element, entry)
   observer?.observe(element)
   apply(element, entry)
@@ -67,7 +95,9 @@ export function watchOffscreen(element: Element, onChange?: (offscreen: boolean)
     if (watched.size > 0) return
     observer?.disconnect()
     observer = null
-    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('focus', handleDocumentVisibility)
+    window.removeEventListener('blur', handleDocumentVisibility)
+    document.removeEventListener('visibilitychange', handleDocumentVisibility)
   }
 }
 

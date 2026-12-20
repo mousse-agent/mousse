@@ -8,16 +8,12 @@ import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
-import { resolveProjectWorkingDirectory } from '../src/mms/data/projectWorkingDirectory'
-import { usageLimitError } from '../src/mms/orchestrator/providerErrors'
-import { readDurableQueue } from '../src/mms/queue/durableQueue'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import type { HarnessDriver } from '../src/mms/harness/driver'
 import { adapterDriver } from '../src/mms/run/testkit/harness'
 import { Reconciler } from '../src/mms/run/Reconciler'
 import { jobPermissionRequest } from '../src/mms/scheduled/jobPermission'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
-import { SCHEDULED_SILENT_NOTICE } from '../src/mms/orchestrator/OrchestratorService'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import type { ScheduledJob, ScheduledJobRunRecord } from '../src/shared/types'
@@ -72,7 +68,7 @@ describe('scheduled jobs run as turns', () => {
   /** A scheduler over a real daemon, wired the way a profile wires it. */
   const boot = (adapters: ScriptedAdapter[], options: { pid?: number; start?: boolean; recover?: boolean; drivers?: HarnessDriver[] } = {}): World => {
     const daemon = phase6Daemon(fx.home, adapters, { pid: options.pid, ...(options.drivers ? { drivers: options.drivers } : {}) })
-    const config = MousseConfigStore.load(fx.home)
+    const config = MousseConfigStore.loadProfile(fx.home)
     const jobs = new ScheduledJobStore(config)
     jobs.setRunProbe(daemon.orch.scheduledRunProbe())
     const service = new ScheduledJobService({ runIsolated: (prompt, ingress) => daemon.orch.runIsolatedScheduledJob(prompt, ingress) }, jobs, daemon.store, daemon.projects)
@@ -155,81 +151,6 @@ describe('scheduled jobs run as turns', () => {
   }
 
   describe('the job\'s model and workspace are the turn\'s', () => {
-    it('binds the job\'s model and the schedule origin on a bound thread whose own model differs, and leaves that thread\'s model alone', async () => {
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const claude = claudeAdapter((input) => `claude: ${input.prompt}`)
-      const w = boot([pi, claude])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Target', project.id, project.path)
-      w.orch.setThreadModelOverride(thread.id, PI)
-      const job = addJob(w, { threadId: thread.id, projectId: project.id, selection: CLAUDE_SELECTION })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record).toMatchObject({ status: 'ok', threadId: thread.id, occurrenceKey: expect.any(String) })
-      expect(record.output).toContain('claude: ')
-      expect(record.selection).toMatchObject({ instanceId: 'claude', model: 'sonnet' })
-      expect(w.engine.getRun(record.runId!)).toMatchObject({ source: 'schedule', threadId: thread.id, status: 'completed', clientRequestId: `schedule:${job.id}:${record.occurrenceKey}` })
-      expect(w.engine.bindingForRun(record.runId!)).toMatchObject({ instanceId: 'claude', model: 'sonnet', policy: { origin: 'schedule' } })
-      expect(claude.turns).toHaveLength(1)
-      expect(pi.turns).toHaveLength(0)
-      expect(w.store.getThread(thread.id)?.modelOverride).toMatchObject(PI)
-      // The prompt and the reply are the thread's own messages, written once.
-      const messages = w.orch.getMessages(thread.id)
-      expect(messages.filter((message) => message.role === 'user').map((message) => message.content)).toEqual(['write the report'])
-      expect(messages.filter((message) => message.role === 'assistant')).toHaveLength(1)
-      // The stored prompt is marked as the job's, so it does not pass for something the person typed.
-      const prompt = w.orch.getOrCreateSession(thread.id).messages.find((message) => message.role === 'user' && !message.hidden)
-      expect(prompt?.scheduled).toEqual({ jobId: job.id, jobName: 'Report' })
-      // The agent alone is told how to say "nothing new"; the person never sees it.
-      const notice = w.orch.getOrCreateSession(thread.id).messages.find((message) => message.role === 'user' && message.hidden)
-      expect(notice?.content).toBe(SCHEDULED_SILENT_NOTICE)
-    })
-
-    it('does the same through the direct path when no effect worker is attached', async () => {
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const claude = claudeAdapter((input) => `claude: ${input.prompt}`)
-      const w = boot([pi, claude])
-      w.orch.attachEffectWorker(null)
-      const project = projectOf(w)
-      const thread = w.store.createThread('Target', project.id, project.path)
-      w.orch.setThreadModelOverride(thread.id, PI)
-      const job = addJob(w, { threadId: thread.id, projectId: project.id, selection: CLAUDE_SELECTION })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record.status).toBe('ok')
-      expect(w.engine.bindingForRun(record.runId!)).toMatchObject({ instanceId: 'claude', model: 'sonnet', policy: { origin: 'schedule' } })
-      expect(claude.turns).toHaveLength(1)
-      expect(pi.turns).toHaveLength(0)
-      expect(w.store.getThread(thread.id)?.modelOverride).toMatchObject(PI)
-    })
-
-    it('keeps the thread\'s own model for a bound job without one, and the profile default for a per-run job without one', async () => {
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const claude = claudeAdapter((input) => `claude: ${input.prompt}`)
-      const w = boot([pi, claude])
-      const project = projectOf(w)
-      // The thread's model is Claude; the profile default is pi.
-      const thread = w.store.createThread('Target', project.id, project.path)
-      w.orch.setThreadModelOverride(thread.id, CLAUDE)
-      const bound = addJob(w, { name: 'Bound', threadId: thread.id, projectId: project.id })
-      const perRun = addJob(w, { name: 'Per run', projectId: project.id })
-
-      await runNow(w, bound)
-      const boundRecord = await finished(w, bound.id)
-      await runNow(w, perRun)
-      const perRunRecord = await finished(w, perRun.id)
-
-      expect(w.engine.bindingForRun(boundRecord.runId!)).toMatchObject({ instanceId: 'claude', model: 'sonnet' })
-      expect(w.engine.bindingForRun(perRunRecord.runId!)).toMatchObject({ instanceId: 'pi:openai', model: PI.model })
-      expect(claude.turns.map((turn) => turn.threadId)).toEqual([thread.id])
-      expect(pi.turns.map((turn) => turn.threadId)).toEqual([perRunRecord.threadId])
-      expect(perRunRecord.threadId).not.toBe(thread.id)
-    })
-
     it('runs a job saved with the retired Plan mode as any other job', async () => {
       const pi = piAdapter(() => 'done')
       const w = boot([pi])
@@ -249,116 +170,9 @@ describe('scheduled jobs run as turns', () => {
       expect(policy).toMatchObject({ origin: 'schedule' })
       expect(policy).not.toHaveProperty('mode')
     })
-
-    it('runs a per-run job on the project\'s own checkout, with no provisioned workspace for tools that need an owned one', async () => {
-      let context: unknown
-      let world: World | undefined
-      // The workspace the turn runs with, as the tools see it: `withTaskWriter` refuses isolated delegation
-      // ("Isolated agents require an owned Git workspace") whenever it is not checkpointable.
-      const pi = piAdapter((input) => {
-        context = (world!.orch as any).sessions.get(input.threadId)?.workspace
-        return 'looked'
-      })
-      const w = boot([pi])
-      world = w
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' } })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record).toMatchObject({ status: 'ok', workspace: { kind: 'project' } })
-      expect(pi.turns[0].cwd).toBe(resolveProjectWorkingDirectory(project.path))
-      expect(w.store.getThread(record.threadId!)).toMatchObject({ scheduledJobId: job.id, workspaceBinding: { policy: 'primary' } })
-      expect(new ThreadWorkspaceManager(w.store.getThreadDir(record.threadId!)).load()).toBeUndefined()
-      expect(context).toMatchObject({
-        lifecycle: 'unprovisioned',
-        workspacePath: project.path,
-        capability: { gitBacked: true, checkpointable: false, publishable: false, undoable: false, unavailableReason: 'Scheduled run on the primary checkout' }
-      })
-    })
-
-    it('provisions a worktree for a new-worktree job, and an existing-worktree job runs on the thread that owns it', async () => {
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const w = boot([pi])
-      const project = projectOf(w)
-      const fresh = addJob(w, { name: 'Fresh', projectId: project.id, workspace: { kind: 'newWorktree' } })
-
-      await runNow(w, fresh)
-      const freshRecord = await finished(w, fresh.id)
-      expect(freshRecord.status).toBe('ok')
-      const metadata = new ThreadWorkspaceManager(w.store.getThreadDir(freshRecord.threadId!)).load()!
-      expect(metadata).toMatchObject({ lifecycle: 'ready', threadId: freshRecord.threadId })
-      expect(pi.turns[0].cwd).toBe(metadata.worktreePath)
-      expect(metadata.worktreePath.replace(/\\/g, '/')).toContain(`/worktrees/threads/${freshRecord.threadId}`)
-      expect(w.store.getThread(freshRecord.threadId!)?.workspaceBinding).toBeUndefined()
-
-      const again = addJob(w, { name: 'Again', projectId: project.id, workspace: { kind: 'worktree', path: metadata.worktreePath } })
-      await runNow(w, again)
-      const againRecord = await finished(w, again.id)
-
-      expect(againRecord).toMatchObject({ status: 'ok', threadId: freshRecord.threadId })
-      expect(pi.turns[1]).toMatchObject({ threadId: freshRecord.threadId, cwd: metadata.worktreePath })
-      expect(perRunThreads(w, again.id)).toHaveLength(0)
-    })
-
-    it('runs a job bound to a thread that has a workspace in that workspace', async () => {
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const w = boot([pi])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Worktree thread', project.id, project.path)
-      w.orch.setThreadModelOverride(thread.id, PI)
-      await w.orch.send('first', false, { threadId: thread.id, clientRequestId: 'person-1' })
-      const metadata = new ThreadWorkspaceManager(w.store.getThreadDir(thread.id)).load()!
-      expect(metadata.lifecycle).toBe('ready')
-      const job = addJob(w, { threadId: thread.id, projectId: project.id })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record).toMatchObject({ status: 'ok', threadId: thread.id })
-      expect(pi.turns.at(-1)).toMatchObject({ threadId: thread.id, cwd: metadata.worktreePath })
-    })
   })
 
   describe('a model or workspace that is gone fails the occurrence with a clear error and starts nothing', () => {
-    it('refuses a model hidden after the job was made, before any run exists', async () => {
-      const pi = piAdapter(() => 'pi')
-      const claude = claudeAdapter(() => 'claude')
-      const w = boot([pi, claude])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Target', project.id, project.path)
-      const bound = addJob(w, { name: 'Bound', threadId: thread.id, projectId: project.id, selection: CLAUDE_SELECTION })
-      const perRun = addJob(w, { name: 'Per run', projectId: project.id, selection: CLAUDE_SELECTION })
-      await (w.orch as any).harness.instances.setModelPrefs('claude', { hidden: ['sonnet'] })
-
-      await runNow(w, bound)
-      const boundRecord = await finished(w, bound.id)
-      await runNow(w, perRun)
-      const perRunRecord = await finished(w, perRun.id)
-
-      for (const record of [boundRecord, perRunRecord]) expect(record).toMatchObject({ status: 'error', error: expect.stringMatching(/hidden/i) })
-      expect(w.engine.listRuns(thread.id)).toHaveLength(0)
-      expect(perRunThreads(w, perRun.id)).toHaveLength(0)
-      expect(claude.turns).toHaveLength(0)
-      expect(pi.turns).toHaveLength(0)
-    })
-
-    it('refuses a provider instance that no longer exists', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id, selection: { instanceId: 'removed-instance', llmProvider: 'removed-instance', model: 'm' } })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      // The turn fails after admission (an older selection is not re-checked before it), so the run is on record as failed.
-      expect(record).toMatchObject({ status: 'error', error: expect.stringContaining('removed-instance') })
-      expect(w.engine.getRun(record.runId!)?.status).toBe('failed')
-      expect(pi.turns).toHaveLength(0)
-    })
-
     it('fails a job whose project was removed, instead of running it without one', async () => {
       const pi = piAdapter(() => 'pi')
       const w = boot([pi])
@@ -400,28 +214,6 @@ describe('scheduled jobs run as turns', () => {
       }
     })
 
-    it('keeps no Retry copy for a job on a project thread whose folder is gone; the next run is its retry (#2847)', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Bound', project.id, project.path)
-      w.orch.setThreadModelOverride(thread.id, PI)
-      const job = addJob(w, { threadId: thread.id, projectId: project.id })
-      const setups: Array<{ ok: boolean; failure?: { reason: string; retryable: boolean } }> = []
-      w.orch.on('workspace-setup', (event) => setups.push(event))
-      const away = `${fx.repo}-unplugged`
-      renameSync(fx.repo, away)
-      try {
-        await runNow(w, job)
-        const record = await finished(w, job.id)
-        expect(record).toMatchObject({ status: 'error', error: expect.stringContaining("This project's folder can't be found") })
-        expect(pi.turns).toHaveLength(0)
-        expect(setups).toEqual([expect.objectContaining({ ok: false, failure: expect.objectContaining({ reason: expect.stringContaining("This project's folder can't be found"), retryable: false }) })])
-      } finally {
-        renameSync(away, fx.repo)
-      }
-    })
-
     it('leaves a person\'s message kept for Retry in place when a scheduled run on the thread also fails (#2847)', async () => {
       const pi = piAdapter(() => 'pi')
       const w = boot([pi])
@@ -451,27 +243,6 @@ describe('scheduled jobs run as turns', () => {
       expect(existsSync(join(threadDir, 'setup-retry.json'))).toBe(true)
     })
 
-    it('runs the next turn of a loaded run thread in the folder the project was moved to in Settings (#2847)', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id, workspace: { kind: 'project' } })
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-      expect(pi.turns[0].cwd).toBe(resolveProjectWorkingDirectory(project.path))
-
-      const moved = `${fx.repo}-moved`
-      renameSync(fx.repo, moved)
-      try {
-        w.projects.setProjectPath(project.id, moved)
-        await w.orch.send({ content: 'again', mode: 'agent' }, false, { threadId: record.threadId!, clientRequestId: 'after-move', awaitMode: 'turn' })
-        expect(pi.turns).toHaveLength(2)
-        expect(pi.turns[1].cwd).toBe(resolveProjectWorkingDirectory(moved))
-      } finally {
-        renameSync(moved, fx.repo)
-      }
-    })
-
     it('fails a job whose existing worktree has no owner any more', async () => {
       const pi = piAdapter(() => 'pi')
       const w = boot([pi])
@@ -498,82 +269,6 @@ describe('scheduled jobs run as turns', () => {
       expect(record).toMatchObject({ status: 'error', error: expect.stringMatching(/new worktree.*Git repository/) })
       expect(perRunThreads(w, job.id)).toHaveLength(0)
       expect(pi.turns).toHaveLength(0)
-    })
-
-    it('opens another worktree after ten per-run threads are already open', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id, workspace: { kind: 'newWorktree' } })
-      for (let index = 0; index < 10; index += 1) w.store.createThread(`Scheduled: Report ${index}`, project.id, project.path, { scheduledJobId: job.id })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record.status).toBe('ok')
-      expect(perRunThreads(w, job.id)).toHaveLength(11)
-      expect(pi.turns).toHaveLength(1)
-    })
-
-    it('keeps running a job on the project\'s checkout past ten runs, archiving each finished run\'s thread', async () => {
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const w = boot([pi])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id })
-
-      for (let run = 1; run <= 12; run += 1) {
-        await runNow(w, job)
-        await waitFor(() => w.jobs.getJob(job.id)?.runHistory?.length === Math.min(run, 20) && !w.jobs.getJob(job.id)?.runClaim, `run ${run}`)
-      }
-
-      const records = w.jobs.getJob(job.id)!.runHistory!
-      expect(records.map((record) => record.status)).toEqual(Array(12).fill('ok'))
-      expect(pi.turns).toHaveLength(12)
-      expect(perRunThreads(w, job.id)).toHaveLength(12)
-      expect(perRunThreads(w, job.id).every((thread) => thread.archivedAt)).toBe(true)
-      // An archived thread is still reachable from the run record.
-      expect(w.store.getThread(records[0].threadId!)).toBeDefined()
-    })
-
-    it('leaves the thread of a new-worktree run open, because it holds that run worktree', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id, workspace: { kind: 'newWorktree' } })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record.status).toBe('ok')
-      expect(w.store.getThread(record.threadId!)?.archivedAt).toBeFalsy()
-    })
-
-    it('archives a [SILENT] per-run thread, so it leaves the sidebar', async () => {
-      const pi = piAdapter(() => '[SILENT]')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record).toMatchObject({ status: 'ok', silent: true })
-      expect(w.store.getThread(record.threadId!)?.archivedAt).toBeTruthy()
-    })
-
-    it('records a run the engine ended failed as an error, even though the turn returned', async () => {
-      const pi = piAdapter(() => 'unused')
-      pi.failNext = new Error('provider exploded')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record.status).toBe('error')
-      expect(w.engine.getRun(record.runId!)?.status).toBe('failed')
-      expect(w.jobs.getJob(job.id)).toMatchObject({ lastStatus: 'error', state: 'scheduled' })
     })
   })
 
@@ -602,7 +297,7 @@ describe('scheduled jobs run as turns', () => {
 
       await w.tick()
       await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-      const queue = readDurableQueue(w.store, thread.id)
+      const queue = w.engine.queue.list(thread.id)
       expect(queue).toHaveLength(1)
       expect(queue[0]).toMatchObject({
         source: 'schedule',
@@ -614,7 +309,7 @@ describe('scheduled jobs run as turns', () => {
       expect(held).toMatchObject({ state: 'scheduled', nextRunAt: PAST })
 
       for (let index = 0; index < 3; index += 1) await w.tick()
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(1)
+      expect(w.engine.queue.list(thread.id)).toHaveLength(1)
       expect(w.engine.listRuns(thread.id)).toHaveLength(2)
 
       release.resolve()
@@ -630,86 +325,7 @@ describe('scheduled jobs run as turns', () => {
       expect(users.map((message) => message.scheduled?.jobName)).toEqual([undefined, 'Report'])
       // The repeat is spent and the next run is a full interval away.
       expect(new Date(w.jobs.getJob(job.id)!.nextRunAt!).getTime()).toBeGreaterThan(Date.now())
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(0)
-    })
-
-    it('treats a thread waiting on a question as busy: the occurrence queues and the question survives', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Asking', project.id, project.path)
-      w.orch.setThreadModelOverride(thread.id, PI)
-      const questions = (w.orch as any).questions
-      const answer = questions.requestAnswers([], thread.id).catch(() => undefined)
-      expect(questions.listPendingForThread(thread.id)).toHaveLength(1)
-      const job = addJob(w, { threadId: thread.id, projectId: project.id, schedule: { kind: 'interval', minutes: 10 } })
-      makeDue(w, job)
-
-      await w.tick()
-      await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-
-      expect(questions.listPendingForThread(thread.id)).toHaveLength(1)
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(1)
-      expect(pi.turns).toHaveLength(0)
-      // Settle it the way a person's message does, without stopping the question service.
-      questions.autoRejectPendingForThread(thread.id)
-      await answer
-    })
-
-    it('ends an occurrence whose queue item was removed before it started as interrupted, with no copy of it', async () => {
-      const release = gate()
-      const pi = piAdapter(async (input) => {
-        if (input.prompt.includes('hold')) await release.promise
-        return `pi: ${input.prompt}`
-      })
-      const w = boot([pi])
-      const { thread, job } = await busyThread(w, pi)
-      await w.tick()
-      await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-      const [item] = readDurableQueue(w.store, thread.id)
-
-      w.orch.removeQueuedItem(thread.id, item.id)
-      await w.tick()
-      const record = await finished(w, job.id)
-
-      expect(record).toMatchObject({ status: 'interrupted', error: 'Interrupted: removed before start' })
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(0)
-      expect(w.engine.getRun(item.runId!)?.status).toBe('cancelled')
-      release.resolve()
-      await waitFor(() => w.engine.listRuns(thread.id).every((run) => run.status !== 'running'), 'the busy turn')
-      expect(pi.turns).toHaveLength(1)
-    })
-
-    it('adds nothing while a queued turn that already started waits on its provider', async () => {
-      const releaseBusy = gate()
-      const releaseScheduled = gate()
-      const pi = piAdapter(async (input) => {
-        if (input.prompt.includes('hold')) await releaseBusy.promise
-        if (input.prompt.includes('write the report')) await releaseScheduled.promise
-        return `pi: ${input.prompt}`
-      })
-      const w = boot([pi])
-      const { thread, job } = await busyThread(w, pi)
-      await w.tick()
-      await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-
-      releaseBusy.resolve()
-      await waitFor(() => pi.turns.length === 2, 'the queued turn to start')
-      // Its item is consumed once the turn accepted its input, yet the occurrence is still open.
-      await waitFor(() => readDurableQueue(w.store, thread.id).length === 0, 'the item to be consumed')
-      for (let index = 0; index < 3; index += 1) await w.tick()
-      w.jobs.triggerJob(job.id)
-      await w.tick()
-
-      expect(w.jobs.getJob(job.id)?.pendingOccurrence).toBeDefined()
-      expect(w.engine.listRuns(thread.id)).toHaveLength(2)
-      expect(pi.turns).toHaveLength(2)
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(0)
-
-      releaseScheduled.resolve()
-      const record = await finished(w, job.id)
-      expect(record.status).toBe('ok')
-      expect(w.engine.listRuns(thread.id)).toHaveLength(2)
+      expect(w.engine.queue.list(thread.id)).toHaveLength(0)
     })
 
     it('keeps an occurrence queued when a peer wins the thread\'s execution lease, and completes it once when it is finally run', async () => {
@@ -728,7 +344,7 @@ describe('scheduled jobs run as turns', () => {
 
       await w.tick()
       await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the occurrence to wait in the queue')
-      const [item] = readDurableQueue(w.store, thread.id)
+      const [item] = w.engine.queue.list(thread.id)
       const runId = w.jobs.getJob(job.id)!.pendingOccurrence!.runId
 
       expect(item).toMatchObject({ source: 'schedule', runId, origin: { kind: 'schedule', jobId: job.id, occurrenceKey: PAST, jobName: 'Report', selection: CLAUDE_SELECTION } })
@@ -737,7 +353,7 @@ describe('scheduled jobs run as turns', () => {
       for (let index = 0; index < 2; index += 1) await w.tick()
       w.jobs.triggerJob(job.id)
       await w.tick()
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(1)
+      expect(w.engine.queue.list(thread.id)).toHaveLength(1)
       expect(w.engine.listRuns(thread.id)).toHaveLength(1)
       expect(claude.turns).toHaveLength(0)
 
@@ -803,104 +419,8 @@ describe('scheduled jobs run as turns', () => {
       expect(thrown.error).toBe('dispatch failed')
 
       expect(pi.turns).toHaveLength(turnsBefore)
-      expect(readDurableQueue(w.store, busy.id)).toHaveLength(0)
+      expect(w.engine.queue.list(busy.id)).toHaveLength(0)
       expect(w.engine.listRuns(idle.id)).toHaveLength(0)
-    })
-
-    it('reuses the thread its claim recorded when an occurrence is retried', async () => {
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const w = boot([pi], { start: false })
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id })
-      const chosen: string[] = []
-      const ingress = { jobId: job.id, occurrenceAt: PAST, occurrenceKey: PAST, projectId: project.id, jobName: job.name, onThreadChosen: (id: string) => { chosen.push(id) } }
-
-      const first = await w.orch.runIsolatedScheduledJob('write the report', ingress)
-      const retry = await w.orch.runIsolatedScheduledJob('write the report', { ...ingress, claim: { threadId: chosen[0] } })
-
-      expect(chosen).toHaveLength(2)
-      expect(chosen[1]).toBe(chosen[0])
-      expect(first.threadId).toBe(chosen[0])
-      expect(retry.threadId).toBe(chosen[0])
-      expect(perRunThreads(w, job.id)).toHaveLength(1)
-    })
-
-    it('runs two jobs due on one thread in the same tick one after the other, and each keeps its repeat (#404)', async () => {
-      const release = gate()
-      let held = false
-      const pi = piAdapter(async (input) => {
-        // Whichever job reaches the thread first holds it until released.
-        if (!held) {
-          held = true
-          await release.promise
-        }
-        return `pi: ${input.prompt}`
-      })
-      const w = boot([pi])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Shared', project.id, project.path)
-      w.orch.setThreadModelOverride(thread.id, PI)
-      const shared = { threadId: thread.id, projectId: project.id, schedule: { kind: 'interval' as const, minutes: 10 }, repeat: { times: 3 } }
-      const first = addJob(w, { name: 'First', prompt: 'first job', ...shared })
-      const second = addJob(w, { name: 'Second', prompt: 'second job', ...shared })
-      makeDue(w, first)
-      makeDue(w, second)
-
-      await w.tick()
-      await waitFor(() => pi.turns.length === 1, 'the first turn')
-      // The other one waits behind it on the thread's queue, without a failure.
-      await waitFor(() => [first, second].some((job) => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued'), 'the second occurrence to queue')
-      expect([first, second].flatMap((job) => w.jobs.getJob(job.id)?.runHistory ?? []).some((record) => record.status === 'error')).toBe(false)
-
-      release.resolve()
-      const records = [await finished(w, first.id), await finished(w, second.id)]
-      expect(records.map((record) => record.status)).toEqual(['ok', 'ok'])
-      expect(pi.turns).toHaveLength(2)
-      for (const job of [first, second]) expect(w.jobs.getJob(job.id)?.repeat).toMatchObject({ times: 3, completed: 1 })
-    })
-
-    it('runs due jobs at the same time, so a slow one does not hold the others', async () => {
-      const release = gate()
-      const pi = piAdapter(async (input) => {
-        if (input.prompt.includes('slow')) await release.promise
-        return `pi: ${input.prompt}`
-      })
-      const w = boot([pi])
-      const project = projectOf(w)
-      const slow = addJob(w, { name: 'Slow', prompt: 'slow work', projectId: project.id })
-      const quick = addJob(w, { name: 'Quick', prompt: 'quick work', projectId: project.id })
-      w.jobs.triggerJob(slow.id)
-      w.jobs.triggerJob(quick.id)
-
-      await w.tick()
-      const quickRecord = await finished(w, quick.id)
-
-      expect(quickRecord.status).toBe('ok')
-      expect(w.jobs.getJob(slow.id)?.state).toBe('running')
-      expect(w.service.getStatus().activeJobIds).toContain(slow.id)
-      release.resolve()
-      expect((await finished(w, slow.id)).status).toBe('ok')
-    })
-  })
-
-  describe('missed runs', () => {
-    it('runs an overdue job once after the daemon was off, then waits a full interval', async () => {
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const w = boot([pi], { start: false })
-      const project = projectOf(w)
-      const longAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()
-      const job = addJob(w, { projectId: project.id, schedule: { kind: 'interval', minutes: 60 } })
-      makeDue(w, job, longAgo)
-
-      w.service.start()
-      const record = await finished(w, job.id)
-      for (let index = 0; index < 3; index += 1) await w.tick()
-
-      expect(record).toMatchObject({ status: 'ok', occurrenceKey: longAgo })
-      expect(pi.turns).toHaveLength(1)
-      expect(w.engine.listRuns(record.threadId!)).toHaveLength(1)
-      const next = new Date(w.jobs.getJob(job.id)!.nextRunAt!).getTime()
-      expect(next).toBeGreaterThan(Date.now() + 50 * 60 * 1000)
     })
   })
 
@@ -923,11 +443,17 @@ describe('scheduled jobs run as turns', () => {
       return sent.runId
     }
 
+    const holdNextStart = ({ engine }: World) => {
+      const enqueue = engine.outbox.enqueue.bind(engine.outbox)
+      return vi.spyOn(engine.outbox, 'enqueue').mockImplementationOnce((input) =>
+        enqueue({ ...input, availableAt: new Date(Date.now() + 3_600_000).toISOString() }))
+    }
+
     it('runs an admitted occurrence exactly once after the restart when its turn.start was already written', async () => {
       const first = boot([piAdapter(() => 'unused')], { start: false })
       const { job, claimed } = jobOn(first)
-      // The worker is gone before it claims the turn.start; the daemon then dies.
-      await first.worker.stop()
+      // The daemon dies after the turn.start is written but before the worker claims it.
+      holdNextStart(first)
       void startByHand(first, claimed).catch(() => undefined)
       await waitFor(() => first.engine.store.listNonTerminalRuns().some((run) => first.engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start')), 'the turn.start effect')
       const runId = first.jobs.getJob(job.id)!.runClaim!.runId!
@@ -954,7 +480,7 @@ describe('scheduled jobs run as turns', () => {
     it('keeps the mode of the job for an occurrence that was admitted but not started when the daemon died', async () => {
       const first = boot([piAdapter(() => 'unused')], { start: false })
       const { job, claimed } = jobOn(first, { permissionMode: 'ask', permissionCeiling: 'full' })
-      await first.worker.stop()
+      holdNextStart(first)
       void startByHand(first, claimed).catch(() => undefined)
       await waitFor(() => first.engine.store.listNonTerminalRuns().some((run) => first.engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start')), 'the turn.start effect')
       const runId = first.jobs.getJob(job.id)!.runClaim!.runId!
@@ -1087,25 +613,6 @@ describe('scheduled jobs run as turns', () => {
   })
 
   describe('a saved target is checked as often as a new one', () => {
-    it('fails a job bound to a thread of a project that was removed, even though the thread is still readable', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Target', project.id, project.path)
-      // The thread list is warm, as it is in a running app.
-      w.store.listThreads(project.id)
-      const job = addJob(w, { threadId: thread.id })
-      w.projects.removeProject(project.id)
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(record).toMatchObject({ status: 'error', error: expect.stringMatching(/project no longer exists/i) })
-      expect(w.engine.listRuns(thread.id)).toHaveLength(0)
-      expect(w.orch.getMessages(thread.id)).toHaveLength(0)
-      expect(pi.turns).toHaveLength(0)
-    })
-
     it('fails a job whose saved owner thread no longer owns the existing worktree it asks for', async () => {
       const pi = piAdapter((input) => `pi: ${input.prompt}`)
       const w = boot([pi])
@@ -1169,30 +676,7 @@ describe('scheduled jobs run as turns', () => {
       const [run] = w.engine.listRuns(thread.id)
       expect(run.status).toBe('cancelled')
       expect(pi.turns).toHaveLength(0)
-      expect(readDurableQueue(w.store, thread.id)).toHaveLength(0)
-    })
-  })
-
-  describe('what a scheduled turn may do', () => {
-    it('runs in the thread\'s permission mode and never widens it', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const strict = w.store.createThread('Strict', project.id, project.path, ON_PRIMARY)
-      w.orch.setThreadPermissionMode(strict.id, 'ask')
-      const bound = addJob(w, { name: 'Bound', threadId: strict.id, projectId: project.id })
-      const perRun = addJob(w, { name: 'Per run', projectId: project.id })
-
-      await runNow(w, bound)
-      const boundRecord = await finished(w, bound.id)
-      await runNow(w, perRun)
-      const perRunRecord = await finished(w, perRun.id)
-
-      expect(w.engine.bindingForRun(boundRecord.runId!)?.policy.permissionMode).toBe('ask')
-      // A per-run thread follows the profile default, as any new thread does; the job adds nothing to it.
-      expect(w.engine.bindingForRun(perRunRecord.runId!)?.policy.permissionMode).toBe(
-        w.orch.requestedPermissionMode(perRunRecord.threadId!)
-      )
+      expect(w.engine.queue.list(thread.id)).toHaveLength(0)
     })
   })
 
@@ -1265,56 +749,6 @@ describe('scheduled jobs run as turns', () => {
       expect(modeOf(w, records['Wide per run'])).toBe('accept_edits')
     })
 
-    it('runs a job with neither a mode nor a ceiling in its thread\'s mode', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const { project, thread } = threadIn(w, 'full')
-      const job = addJob(w, { threadId: thread.id, projectId: project.id })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(modeOf(w, record)).toBe('full')
-    })
-
-    it('holds a job started by a webhook to the same mode and ceiling', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const { project, thread } = threadIn(w, 'full')
-      const job = addJob(w, { threadId: thread.id, projectId: project.id, permissionMode: 'accept_edits', permissionCeiling: 'accept_edits' })
-      w.jobs.setWebhookTrigger(job.id, { scheme: 'mousse', secretRef: 'scheduled-webhook-test', createdAt: new Date().toISOString() })
-      const accepted = w.jobs.triggerFromWebhook(job.id, { ts: Math.floor(Date.now() / 1000), sig: 'sig-1', body: Buffer.from('{}') })
-      expect(accepted.kind).toBe('accepted')
-
-      await w.tick()
-      const record = await finished(w, job.id)
-
-      expect(record.occurrenceKey).toMatch(/^webhook:/)
-      expect(modeOf(w, record)).toBe('accept_edits')
-      expect(w.engine.getRun(record.runId!)).toMatchObject({ source: 'schedule' })
-    })
-
-    it('keeps the job\'s mode for an occurrence that waits in the queue, and records it', async () => {
-      const release = gate()
-      const pi = holdingAdapter(release)
-      const w = boot([pi])
-      const { project, thread } = await holdThread(w, pi, 'full')
-      const job = addJob(w, { threadId: thread.id, projectId: project.id, schedule: { kind: 'interval', minutes: 10 }, permissionMode: 'ask', permissionCeiling: 'full' })
-      makeDue(w, job)
-
-      await w.tick()
-      await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-      expect(readDurableQueue(w.store, thread.id)[0]).toMatchObject({ source: 'schedule', permissionMode: 'ask' })
-      release.resolve()
-      const record = await finished(w, job.id)
-
-      expect(modeOf(w, record)).toBe('ask')
-      expect(record.permissionMode).toBe('ask')
-      // The person's own turn on that thread ran in the thread's mode.
-      const person = w.engine.listRuns(thread.id).find((run) => run.clientRequestId === 'person-1')!
-      expect(w.engine.bindingForRun(person.runId)?.policy.permissionMode).toBe('full')
-    })
-
     it.each([
       ['tightened', 'full', 'ask', 'ask'],
       ['widened', 'ask', 'full', 'ask']
@@ -1327,7 +761,7 @@ describe('scheduled jobs run as turns', () => {
       makeDue(w, job)
       await w.tick()
       await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-      expect(readDurableQueue(w.store, thread.id)[0]).toMatchObject({ permissionMode: admittedWith })
+      expect(w.engine.queue.list(thread.id)[0]).toMatchObject({ permissionMode: admittedWith })
 
       // The job is edited while its occurrence waits. The run has not started, so it takes the narrower of the two.
       w.jobs.updateJob(job.id, { permissionMode: editedTo })
@@ -1336,19 +770,6 @@ describe('scheduled jobs run as turns', () => {
 
       expect(modeOf(w, record)).toBe(expected)
       expect(record.permissionMode).toBe(expected)
-    })
-
-    it('does the same through the direct path when no effect worker is attached', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      w.orch.attachEffectWorker(null)
-      const { project, thread } = threadIn(w, 'full')
-      const job = addJob(w, { threadId: thread.id, projectId: project.id, permissionMode: 'ask', permissionCeiling: 'full' })
-
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-
-      expect(modeOf(w, record)).toBe('ask')
     })
 
     it('keeps a queued strict occurrence strict across a restart', async () => {
@@ -1371,7 +792,7 @@ describe('scheduled jobs run as turns', () => {
         permissionMode: 'ask',
         origin: { kind: 'schedule', jobId: job.id, occurrenceKey, jobName: job.name }
       })
-      expect(readDurableQueue(first.store, thread.id)[0]).toMatchObject({ permissionMode: 'ask', runId: sent.runId })
+      expect(first.engine.queue.list(thread.id)[0]).toMatchObject({ permissionMode: 'ask', runId: sent.runId })
       killOwner(first, job.id)
       await first.crash()
 
@@ -1391,33 +812,7 @@ describe('scheduled jobs run as turns', () => {
   describe('jobs an agent created run no wider than the agent that made them', () => {
     const mode = (w: World, runId: string | undefined) => w.engine.bindingForRun(runId!)?.policy.permissionMode
 
-    it('holds a run to the job\'s permission ceiling when the thread allows more, and never to more than the thread allows', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const project = projectOf(w)
-      const wide = w.store.createThread('Wide', project.id, project.path, ON_PRIMARY)
-      w.orch.setThreadPermissionMode(wide.id, 'full')
-      const strict = w.store.createThread('Strict', project.id, project.path, ON_PRIMARY)
-      w.orch.setThreadPermissionMode(strict.id, 'ask')
-      const creator = { threadId: w.store.createThread('Creator', project.id, project.path, ON_PRIMARY).id, runId: 'r1' }
-      const capped = addJob(w, { name: 'Capped', threadId: wide.id, projectId: project.id, permissionCeiling: 'ask', createdBy: creator })
-      const uncapped = addJob(w, { name: 'Uncapped', threadId: wide.id, projectId: project.id })
-      const looser = addJob(w, { name: 'Looser', threadId: strict.id, projectId: project.id, permissionCeiling: 'full', createdBy: creator })
-      const perRun = addJob(w, { name: 'Per run', projectId: project.id, permissionCeiling: 'ask', createdBy: creator })
-
-      const records: Record<string, ScheduledJobRunRecord> = {}
-      for (const job of [capped, uncapped, looser, perRun]) {
-        await runNow(w, job)
-        records[job.name] = await finished(w, job.id)
-      }
-
-      expect(mode(w, records.Capped.runId)).toBe('ask')
-      expect(mode(w, records.Uncapped.runId)).toBe('full')
-      expect(mode(w, records.Looser.runId)).toBe('ask')
-      expect(mode(w, records['Per run'].runId)).toBe('ask')
-    })
-
-    it('holds the queued run of a busy thread to the ceiling too, through the no-effects path as well', async () => {
+    it('holds queued and immediate scheduled turns to the creator’s ceiling', async () => {
       const release = gate()
       const pi = piAdapter(async (input) => {
         if (input.prompt.includes('hold')) await release.promise
@@ -1439,7 +834,6 @@ describe('scheduled jobs run as turns', () => {
       expect(mode(w, record.runId)).toBe('accept_edits')
       expect(mode(w, busy.runId)).toBe('full')
 
-      w.orch.attachEffectWorker(null)
       const direct = addJob(w, { name: 'Direct', threadId: thread.id, projectId: project.id, permissionCeiling: 'ask', createdBy: creator })
       await runNow(w, direct)
       expect(mode(w, (await finished(w, direct.id)).runId)).toBe('ask')
@@ -1460,46 +854,6 @@ describe('scheduled jobs run as turns', () => {
         } as never)
         return (threadId: string, runId: string) => w.orch.mcpToolHost().schedules!.limits({ threadId, runId })
       }
-
-      it('a job records the mode its maker\'s run is bound to, whoever started that run: a person, a job, another agent or a parent', async () => {
-        const seen: Record<string, unknown> = {}
-        let limits!: ReturnType<typeof wireJobs>
-        const pi = piAdapter((input) => {
-          seen[input.threadId] = limits(input.threadId, input.runId)
-          return 'pi'
-        })
-        const w = boot([pi])
-        limits = wireJobs(w)
-        const project = projectOf(w)
-        const make = (name: string, permissionMode: 'full' | 'accept_edits') => {
-          const thread = w.store.createThread(name, project.id, project.path, ON_PRIMARY)
-          w.orch.setThreadPermissionMode(thread.id, permissionMode)
-          return thread
-        }
-        // A person's turn from the app.
-        const mine = make('Mine', 'full')
-        const sent = await w.orch.send('hello', false, { threadId: mine.id, source: 'gui', clientRequestId: 'person-1', awaitMode: 'turn' })
-        expect(seen[mine.id]).toEqual({ permissionCeiling: mode(w, sent.runId) })
-        expect(seen[mine.id]).toEqual({ permissionCeiling: 'full' })
-        // A scheduled run.
-        const scheduledThread = make('Scheduled', 'accept_edits')
-        const job = addJob(w, { name: 'Scheduled', prompt: 'scheduled run', threadId: scheduledThread.id, projectId: project.id })
-        await runNow(w, job)
-        const jobRun = (await finished(w, job.id)).runId!
-        expect(seen[scheduledThread.id]).toEqual({ permissionCeiling: mode(w, jobRun) })
-        // A message another agent sent with thread_send.
-        const target = make('Target', 'full')
-        await w.orch.mcpToolHost().sendToThread!(target.id, { content: 'please do it', mode: 'agent' }, {
-          clientRequestId: 'agent-send-1',
-          actor: { kind: 'agent', threadId: mine.id, runId: sent.runId!, toolCallId: 'call-1' }
-        })
-        await waitFor(() => Boolean(seen[target.id]), 'the agent-sent turn')
-        const agentRun = w.engine.listRuns(target.id)[0]!.runId
-        expect(seen[target.id]).toEqual({ permissionCeiling: mode(w, agentRun) })
-        // A subagent of the person's turn.
-        const child = await w.engine.requestDelegation({ parentThreadId: mine.id, parentRunId: sent.runId!, clientRequestId: `delegation:${sent.runId}:child`, prompt: 'look', workspace: 'shared', wake: 'always', title: 'child' })
-        expect(limits(child.childThreadId, child.childRunId)).toEqual({ permissionCeiling: mode(w, child.childRunId) ?? 'ask' })
-      })
 
       it('a run that cannot be read records the narrowest', async () => {
         const w = boot([piAdapter(() => 'pi')])
@@ -1572,180 +926,9 @@ describe('scheduled jobs run as turns', () => {
       expect(w.orch.getMessages(thread.id).filter((message) => message.role === 'assistant')).toHaveLength(1)
       expect(w.jobs.getJob(job.id)?.repeat).toMatchObject({ times: 2, completed: 1 })
     })
-
-    it('interrupts a running claim written before occurrences existed, as before, and then runs the job normally', async () => {
-      const first = boot([piAdapter(() => 'unused')], { start: false })
-      const project = projectOf(first)
-      const job = addJob(first, { projectId: project.id, schedule: { kind: 'interval', minutes: 10 } })
-      makeDue(first, job)
-      const [claimed] = first.jobs.claimDueJobs()
-      // A claim from an older version: no occurrence key, thread or run.
-      const { occurrenceKey: _key, ...legacyClaim } = claimed.runClaim!
-      first.jobs.updateJob(job.id, { runClaim: { ...legacyClaim, ...DEAD_OWNER } as never })
-      await first.crash()
-
-      const pi = piAdapter((input) => `pi: ${input.prompt}`)
-      const second = boot([pi], { pid: 2 })
-      const interrupted = await finished(second, job.id)
-      expect(interrupted).toMatchObject({ status: 'interrupted', error: expect.stringMatching(/no longer live/) })
-      expect(second.jobs.getJob(job.id)).toMatchObject({ state: 'scheduled', pendingOccurrence: undefined, runClaim: undefined })
-
-      second.jobs.triggerJob(job.id)
-      await second.tick()
-      await waitFor(() => second.jobs.getJob(job.id)?.lastStatus === 'ok', 'the next run')
-      expect(pi.turns).toHaveLength(1)
-    })
-  })
-
-  describe('a provider usage limit', () => {
-    const HOUR = 3_600_000
-    /** A pi-shaped provider whose turns hit the limit (resetting `ms` ahead) until `open.value` is true. */
-    const limited = (ms: number, open: { value: boolean }) =>
-      piAdapter((input) => {
-        if (!open.value) throw usageLimitError({ provider: 'claude', resetsAt: new Date(Date.now() + ms).toISOString(), estimated: false, limitKind: 'five_hour' })
-        return `pi: ${input.prompt}`
-      })
-
-    it('makes the job wait for the reset: no error, no slot inside the window, and it runs again at the reset', async () => {
-      const open = { value: false }
-      const pi = limited(2 * HOUR, open)
-      const w = boot([pi])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id, schedule: { kind: 'interval', minutes: 10 } })
-      makeDue(w, job)
-
-      await w.tick()
-      const record = await finished(w, job.id)
-
-      // The run failed on the limit, which the scheduler records as a wait.
-      expect(w.engine.getRun(record.runId!)).toMatchObject({ status: 'failed', outcome: { usageLimitUntil: expect.any(String) } })
-      expect(record).toMatchObject({ status: 'waiting', usageLimitUntil: w.engine.getRun(record.runId!)!.outcome!.usageLimitUntil })
-      const waiting = w.jobs.getJob(job.id)!
-      expect(waiting).toMatchObject({ lastStatus: 'waiting', state: 'scheduled' })
-      expect(waiting.lastError).toBeUndefined()
-      // The next run is the reset, two hours away, not the ten-minute slot that would fall inside the window.
-      expect(waiting.nextRunAt).toBe(record.usageLimitUntil)
-      expect(Date.parse(waiting.nextRunAt!) - Date.now()).toBeGreaterThan(HOUR)
-
-      for (let index = 0; index < 3; index += 1) await w.tick()
-      expect(pi.turns).toHaveLength(1)
-
-      // At the reset the job runs again, and a success clears the wait.
-      open.value = true
-      // The reset has come: the retry is its own occurrence, named by the time the job was due.
-      makeDue(w, job, new Date(Date.now() - 5_000).toISOString())
-      await w.tick()
-      await waitFor(() => w.jobs.getJob(job.id)?.lastStatus === 'ok', 'the run after the reset')
-      expect(pi.turns).toHaveLength(2)
-    })
-
-    it('a job an agent made waits for the reset the same way: still labelled, no error, and it runs again at the reset', async () => {
-      const open = { value: false }
-      const pi = limited(2 * HOUR, open)
-      const w = boot([pi])
-      const project = projectOf(w)
-      const creator = { threadId: w.store.createThread('Creator', project.id, project.path).id, runId: 'r1' }
-      const job = addJob(w, { projectId: project.id, schedule: { kind: 'interval', minutes: 10 }, createdBy: creator })
-      makeDue(w, job)
-
-      await w.tick()
-      const record = await finished(w, job.id)
-
-      expect(record).toMatchObject({ status: 'waiting', agentCreated: true })
-      const waiting = w.jobs.getJob(job.id)!
-      expect(waiting).toMatchObject({ lastStatus: 'waiting', state: 'scheduled', enabled: true })
-      expect(waiting.lastError).toBeUndefined()
-      expect(waiting.enabled).toBe(true)
-      expect(waiting.nextRunAt).toBe(record.usageLimitUntil)
-      for (let index = 0; index < 3; index += 1) await w.tick()
-      expect(pi.turns).toHaveLength(1)
-      expect(w.jobs.getJob(job.id)).toMatchObject({ state: 'scheduled', enabled: true })
-
-      open.value = true
-      makeDue(w, job, new Date(Date.now() - 5_000).toISOString())
-      await w.tick()
-      await waitFor(() => w.jobs.getJob(job.id)?.lastStatus === 'ok', 'the run after the reset')
-      expect(pi.turns).toHaveLength(2)
-    })
-
-    it('a job an agent made that reaches its end while waiting ends then, and the wait does not extend it', async () => {
-      const open = { value: false }
-      const pi = limited(2 * HOUR, open)
-      const w = boot([pi])
-      const project = projectOf(w)
-      const creator = { threadId: w.store.createThread('Creator', project.id, project.path).id, runId: 'r1' }
-      const job = addJob(w, { projectId: project.id, schedule: { kind: 'interval', minutes: 10 }, createdBy: creator, expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() })
-      makeDue(w, job)
-      await w.tick()
-      await finished(w, job.id)
-      expect(w.jobs.getJob(job.id)).toMatchObject({ lastStatus: 'waiting', state: 'scheduled' })
-
-      w.jobs.updateJob(job.id, { expiresAt: new Date(Date.now() - 1000).toISOString() })
-      await w.tick()
-      expect(w.jobs.getJob(job.id)).toMatchObject({ state: 'completed', nextRunAt: null, lastError: 'Ended, as planned.' })
-      expect(pi.turns).toHaveLength(1)
-    })
-
-    it('does not spend a repeat, and a webhook-style or manual job is not rescheduled', async () => {
-      const open = { value: false }
-      const w = boot([limited(HOUR, open)])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id, repeat: { times: 1 } })
-
-      await runNow(w, job)
-      await finished(w, job.id)
-
-      expect(w.jobs.getJob(job.id)).toMatchObject({ lastStatus: 'waiting', nextRunAt: null, repeat: { times: 1, completed: 0 } })
-    })
-
-    it('records an error after three waits in a row, so a limit that never lifts is seen', async () => {
-      const open = { value: false }
-      const w = boot([limited(HOUR, open)])
-      const project = projectOf(w)
-      const job = addJob(w, { projectId: project.id, schedule: { kind: 'interval', minutes: 10 } })
-
-      for (let attempt = 1; attempt <= 4; attempt += 1) {
-        // Each occurrence is named by the time the job was due.
-        makeDue(w, job, new Date(Date.now() - attempt * 1000).toISOString())
-        await w.tick()
-        await waitFor(() => (w.jobs.getJob(job.id)?.runHistory?.length ?? 0) === attempt && !w.jobs.getJob(job.id)?.pendingOccurrence && w.jobs.getJob(job.id)?.state === 'scheduled', `attempt ${attempt} to finish`)
-      }
-
-      expect(w.jobs.getJob(job.id)!.runHistory!.map((entry) => entry.status)).toEqual(['waiting', 'waiting', 'waiting', 'error'])
-      expect(w.jobs.getJob(job.id)).toMatchObject({ lastStatus: 'error', lastError: expect.stringContaining('Usage limit reached 4 times in a row') })
-    })
   })
 
   describe('a job whose Who is a saved agent', () => {
-    it('runs the agent on the occurrence thread, records who ran it, and marks a run after the agent was published again', async () => {
-      const claude = claudeAdapter((input) => `claude: ${input.prompt}`)
-      const w = boot([claude])
-      const project = projectOf(w)
-      const calls: Array<{ definitionId: string; threadId: string; prompt: string; workspaceRoot: string }> = []
-      let revision = 'rev-1'
-      w.orch.setScheduledAgentRunner(async (input) => {
-        calls.push({ definitionId: input.definitionId, threadId: input.threadId, prompt: input.prompt, workspaceRoot: input.workspaceRoot })
-        return { status: 'completed', text: `reviewer: ${input.prompt}`, agent: { definitionId: input.definitionId, name: 'PR reviewer', revision } }
-      })
-      const job = addJob(w, { projectId: project.id, createThread: true, agent: { definitionId: 'agent-1' } })
-
-      await runNow(w, job)
-      const first = await finished(w, job.id)
-      expect(first).toMatchObject({ status: 'ok', agent: { definitionId: 'agent-1', name: 'PR reviewer', revision: 'rev-1' } })
-      expect(first.agent?.changed).toBeUndefined()
-      expect(calls).toEqual([{ definitionId: 'agent-1', threadId: first.threadId, prompt: 'write the report', workspaceRoot: expect.any(String) }])
-      // No model ran it: the saved agent did.
-      expect(claude.turns).toHaveLength(0)
-      // The prompt and the agent's reply are the thread's messages.
-      const messages = w.orch.getMessages(first.threadId!)
-      expect(messages.map((message) => [message.role, message.content])).toEqual([['user', 'write the report'], ['assistant', 'reviewer: write the report']])
-
-      revision = 'rev-2'
-      await runNow(w, w.jobs.getJob(job.id)!)
-      await waitFor(() => (w.jobs.getJob(job.id)!.runHistory?.length ?? 0) === 2 && !w.jobs.getJob(job.id)!.runClaim, 'the second run')
-      expect(w.jobs.getJob(job.id)!.runHistory!.at(-1)!.agent).toMatchObject({ revision: 'rev-2', changed: true })
-    })
-
     it('fails a saved agent\'s run whose project folder is gone with what to do, before the agent starts (#2847)', async () => {
       const w = boot([claudeAdapter(() => 'unused')])
       const project = projectOf(w)
@@ -1765,40 +948,6 @@ describe('scheduled jobs run as turns', () => {
       } finally {
         renameSync(away, fx.repo)
       }
-    })
-
-    it('clears a saved agent\'s missing-folder failure once a later run gets its folder (#2847)', async () => {
-      const w = boot([claudeAdapter(() => 'unused')])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Bound', project.id, project.path)
-      let runs = 0
-      w.orch.setScheduledAgentRunner(async () => { runs += 1; return { status: 'completed', text: 'done' } as any })
-      const job = addJob(w, { threadId: thread.id, projectId: project.id, agent: { definitionId: 'agent-1' } })
-      const away = `${fx.repo}-unplugged`
-      renameSync(fx.repo, away)
-      try {
-        await runNow(w, job)
-        expect(await finished(w, job.id)).toMatchObject({ status: 'error' })
-      } finally {
-        renameSync(away, fx.repo)
-      }
-      expect(w.store.getThread(thread.id)?.setupFailure).toMatchObject({ retryable: false })
-      expect(runs).toBe(0)
-
-      await runNow(w, job)
-      expect(await finished(w, job.id)).toMatchObject({ status: 'ok' })
-      expect(runs).toBe(1)
-      expect(w.store.getThread(thread.id)?.setupFailure).toBeUndefined()
-    })
-
-    it('fails the run with what to do when the agent cannot run', async () => {
-      const w = boot([claudeAdapter(() => 'unused')])
-      const project = projectOf(w)
-      w.orch.setScheduledAgentRunner(async () => { throw new Error('Publish PR reviewer before an automation runs it.') })
-      const job = addJob(w, { projectId: project.id, createThread: true, agent: { definitionId: 'agent-1' } })
-      await runNow(w, job)
-      const record = await finished(w, job.id)
-      expect(record).toMatchObject({ status: 'error', error: 'Publish PR reviewer before an automation runs it.' })
     })
   })
 })

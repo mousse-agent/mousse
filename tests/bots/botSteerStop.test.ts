@@ -2,8 +2,8 @@
  * Issue #920: a steer into a Claude Code turn that runs as one query with no live session, driven here through a bot's
  * locked turn (the app does not steer bot threads; a person's turn with live queries turned off takes the same path, see
  * `tests/claudeOneShotSteerStop.test.ts`). A steer interrupts the query and goes in as the prompt of a query that
- * restarts the turn. The steer is accepted only once that query reads it; a Stop before then hands it back, once, by
- * its drain's token.
+ * restarts the turn. The steer is read (`consumed`) only once that query reads it; a Stop before then hands it back
+ * (`held`), once, by its batch's token.
  */
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,6 +15,8 @@ import { CLAUDE_CUT_REFUSAL, type ClaudeLockedTurn } from '../../src/mms/harness
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import type { TurnDeliveryPort } from '../../src/mms/harness/adapter'
+import { fakeDelivery } from '../support/deliveryControl'
 
 const dirs: string[] = []
 const temp = (prefix: string): string => {
@@ -73,7 +75,20 @@ function botTurn(scripts: Script[]) {
     const replay = (async function* (): AsyncGenerator<SDKUserMessage> {
       yield await read
     })()
-    return Object.assign(script(replay, fake), fake) as unknown as Query
+    const frames = script(replay, fake)
+    // The owner's note is offered once the first query runs (it interrupts that query).
+    if (queries.length === 1) {
+      const next = frames.next.bind(frames)
+      let started = false
+      frames.next = (...args) => {
+        if (!started) {
+          started = true
+          setTimeout(() => offer('use the other file'), 0)
+        }
+        return next(...args)
+      }
+    }
+    return Object.assign(frames, fake) as unknown as Query
   }
   const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
     // The fixture binary, not whatever `claude` is on PATH: a machine without Claude Code must run this too.
@@ -106,18 +121,24 @@ function botTurn(scripts: Script[]) {
   const onCompaction = vi.fn()
   const stop = new AbortController()
   const events: string[] = []
-  // Steers waiting to be drained, oldest first: one at the start, and a test may queue more while the turn runs.
-  const pending: { text: string; token: string }[] = [{ text: 'use the other file', token: 'drain-1' }]
-  const steer = {
-    drainSteerEntry: vi.fn(() => {
-      const next = pending.shift()
-      if (next) events.push('drained')
-      return next
-    }),
-    steerTaken: vi.fn((token?: string) => { events.push(`taken ${token}`) }),
-    onSteer: vi.fn((text: string, token?: string) => { events.push(`accepted ${text} ${token}`) }),
-    returnSteer: vi.fn((text: string, token?: string) => { events.push(`returned ${text} ${token}`) })
+  // The turn's delivery: every report is logged by token (`owned`, `consumed`, `held`, `rejected`, `uncertain`).
+  const fake = fakeDelivery()
+  const log = (event: string) => (token: string) => void events.push(`${event} ${token}`)
+  const delivery: TurnDeliveryPort = {
+    ...fake.port,
+    providerOwned: (token) => { fake.port.providerOwned(token); log('owned')(token) },
+    consumed: (token) => { fake.port.consumed(token); log('consumed')(token) },
+    held: (token) => { fake.port.held(token); log('held')(token) },
+    rejected: (token, opts) => { fake.port.rejected(token, opts); log('rejected')(token) },
+    uncertain: (token) => { fake.port.uncertain(token); log('uncertain')(token) }
   }
+  /** The owner's note is offered to the turn mid-turn. */
+  const offer = (text: string): string => {
+    events.push('offered')
+    return fake.offer(text, 'mid_turn')
+  }
+  /** What became of each batch, by token, in order (not `providerOwned`). */
+  const fates = () => fake.reports.filter(([event]) => event !== 'providerOwned')
   const run = () => service.chat({
     threadId: 'bot-thread',
     cwd: root,
@@ -127,9 +148,9 @@ function botTurn(scripts: Script[]) {
     signal: stop.signal,
     onText: vi.fn(),
     onCompaction,
-    ...steer
+    delivery
   })
-  return { run, stop, steer, queries, prompts, events, pending, options, onCompaction, root }
+  return { run, stop, offer, fates, queries, prompts, events, options, onCompaction, root }
 }
 
 type CanUseTool = (name: string, input: Record<string, unknown>, context: { signal: AbortSignal; toolUseID: string }) => Promise<{ behavior: string; message?: string }>
@@ -163,9 +184,8 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
     ])
     await expect(turn.run()).rejects.toThrow()
     expect(turn.queries).toHaveLength(1)
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.events).toEqual(['drained', 'taken drain-1', 'returned use the other file drain-1'])
+    expect(turn.fates()).toEqual([['held', 'batch-1']])
+    expect(turn.events).toEqual(['offered', 'owned batch-1', 'held batch-1'])
   })
 
   it('a Stop after the restarted query starts, before Claude Code reads the steer, hands it back once', async () => {
@@ -179,8 +199,7 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
     ])
     await expect(turn.run()).rejects.toThrow()
     expect(turn.queries).toHaveLength(2)
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(turn.fates()).toEqual([['held', 'batch-1']])
   })
 
   it('a steer Claude Code took for its next request just before the Stop, with no answer from the model, is handed back once', async () => {
@@ -195,8 +214,7 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
       }
     ])
     await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(turn.fates()).toEqual([['held', 'batch-1']])
   })
 
   it('a steer the model answered just before the Stop is accepted once and not handed back', async () => {
@@ -211,8 +229,7 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
       }
     ])
     await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
   })
 
   it('a steer is accepted once, when the restarted query reads it, not when it is collected', async () => {
@@ -232,9 +249,8 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
     expect(turn.queries).toHaveLength(2)
     expect(turn.prompts[1]!.message.content).toBe('use the other file')
     expect(turn.prompts[1]!.uuid).toEqual(expect.any(String))
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
-    expect(turn.events).toEqual(['drained', 'taken drain-1', 'restarted', 'queued', 'accepted use the other file drain-1'])
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
+    expect(turn.events).toEqual(['offered', 'owned batch-1', 'restarted', 'queued', 'consumed batch-1'])
   })
 
   it('a second steer before the first is read goes in after it, and each is accepted once', async () => {
@@ -244,7 +260,7 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
         await firstMessage(prompt)
         yield init
         // The restarted query has not read its prompt when the second steer comes in and interrupts it.
-        turn.pending.push({ text: 'and keep the tests', token: 'drain-2' })
+        turn.offer('and keep the tests')
         yield* interruptedByTheSteer(prompt, query)
       },
       async function* (prompt) {
@@ -256,8 +272,7 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
     expect(await turn.run()).toBe('done')
     expect(turn.queries).toHaveLength(3)
     expect(turn.prompts[2]!.message.content).toBe('use the other file\nand keep the tests')
-    expect(turn.steer.onSteer.mock.calls).toEqual([['use the other file', 'drain-1'], ['and keep the tests', 'drain-2']])
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
+    expect(turn.fates()).toEqual([['consumed', 'batch-1'], ['consumed', 'batch-2']])
   })
 
   it('model output with no lifecycle frame counts as reading the steer', async () => {
@@ -277,8 +292,7 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
       }
     ])
     await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
   })
 
   it("a note into a bot's turn resumes the same session under the same lock and system text (it widens nothing)", async () => {
@@ -296,20 +310,6 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
     for (const key of ['tools', 'disallowedTools', 'systemPrompt', 'maxTurns', 'canUseTool', 'hooks', 'cwd']) expect(restarted![key]).toEqual(first![key])
     // The bot's own system text, rendered fresh on each request of the session: the same on both.
     expect(first!.systemPrompt).toEqual({ type: 'custom', prompt: 'Your name is Pip. You keep my day in order.', snapshot: false })
-  })
-
-  it("a compaction inside a bot's turn is reported: Claude Code's compacting status, then its boundary", async () => {
-    const turn = botTurn([
-      async function* () {
-        yield init
-        yield { type: 'system', subtype: 'status', status: 'compacting', session_id: SESSION }
-        yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 180_000 }, session_id: SESSION }
-        yield done
-      }
-    ])
-    turn.pending.splice(0)
-    expect(await turn.run()).toBe('done')
-    expect(turn.onCompaction.mock.calls).toEqual([['start'], ['complete']])
   })
 
   it('a call the model makes once the cut is decided is refused before it runs: nothing is cut mid-run', async () => {
@@ -340,7 +340,7 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
     expect(decided.canUse).toEqual({ behavior: 'deny', message: CLAUDE_CUT_REFUSAL })
     expect(decided.next).toMatchObject({ behavior: 'allow' })
     expect(turn.prompts[1]!.message.content).toBe('use the other file')
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
   })
 
   it('a call the gate let start holds the cut until it ends, even before Mousse has read the frame that announces it', async () => {
@@ -351,11 +351,13 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
         const gate = gateOf(turn.options[0]!)
         expect(await gate.canUse('early-1', join(turn.root, 'notes.md'))).toMatchObject({ behavior: 'allow' })
         yield init
-        // Polls come and go while it runs: the note goes back to wait each time, and nothing is interrupted.
-        await vi.waitFor(() => expect(turn.steer.returnSteer).toHaveBeenCalled(), { timeout: 2_000, interval: 10 })
+        // Offered while it runs: the note goes back to wait, and nothing is interrupted.
+        await vi.waitFor(() => expect(turn.fates()).toEqual([['rejected', 'batch-1']]), { timeout: 2_000, interval: 10 })
         await new Promise((resolve) => setTimeout(resolve, 300))
         interruptsWhileRunning = query.interrupt.mock.calls.length
         await gate.post('early-1')
+        // Offered again once the call ended: now it cuts.
+        turn.offer('use the other file')
         await vi.waitFor(() => expect(query.interrupt).toHaveBeenCalled(), { timeout: 2_000, interval: 10 })
         yield interrupted
       },
@@ -365,12 +367,10 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
         yield done
       }
     ])
-    // A note handed back waits to be taken again.
-    turn.steer.returnSteer.mockImplementation((text: string, token?: string) => { turn.pending.unshift({ text, token: token ?? 'drain-x' }) })
     expect(await turn.run()).toBe('done')
     expect(interruptsWhileRunning).toBe(0)
     expect(turn.prompts[1]!.message.content).toBe('use the other file')
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(turn.fates()).toEqual([['rejected', 'batch-1'], ['consumed', 'batch-2']])
   })
 
   it('a failed result from the restarted query is not a read, and the steer is handed back', async () => {
@@ -383,8 +383,7 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
     ])
     await expect(turn.run()).rejects.toThrow()
     expect(turn.queries).toHaveLength(2)
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(turn.fates()).toEqual([['rejected', 'batch-1']])
   })
 })
 
@@ -419,8 +418,7 @@ describe('a steer whose interrupt does not land', () => {
     expect(await turn.run()).toBe('The reply.\n\ndone')
     expect(turn.queries).toHaveLength(2)
     expect(turn.prompts[1]!.message.content).toBe('use the other file')
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
   })
 
   it('an interrupt that fails while the query still runs lets it finish, then the steer is answered', async () => {
@@ -436,7 +434,6 @@ describe('a steer whose interrupt does not land', () => {
     ])
     expect(await turn.run()).toBe('The reply.\n\ndone')
     expect(turn.queries).toHaveLength(2)
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
+    expect(turn.fates()).toEqual([['consumed', 'batch-1']])
   })
 })

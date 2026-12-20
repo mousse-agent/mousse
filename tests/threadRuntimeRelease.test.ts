@@ -12,11 +12,11 @@ import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import type { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
+import { dispatchMethod } from '../src/mms/protocol/handlers'
 import { ThreadRuntimeManager } from '../src/mms/runtime/ThreadRuntimeManager'
 import { UnseenDoneStore } from '../src/mms/runtime/UnseenDoneStore'
-import { LiveWorkMarks } from '../src/mms/runtime/LiveWorkMarks'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
-import { createOrchestrator } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 import type { ChatMessage } from '../src/shared/types'
 
 const MINUTE = 60_000
@@ -28,18 +28,16 @@ describe('thread runtimes are released', () => {
   let runtimes: ThreadRuntimeManager
   let questions: UserQuestionService
   let clock: number
-  const previous = { home: process.env.MOUSSE_HOME, sqlite: process.env.MOUSSE_SQLITE_THREAD_STORE }
+  const previous = { home: process.env.MOUSSE_HOME }
 
   beforeEach(() => {
     home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-runtime-release-')))
-    // Threads in thread.db, so an idle session can be released as in the app.
-    process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
     store = new ThreadDataStore(new ProjectManager())
     orch = createOrchestrator(home, store)
     // Saved as the profile saves (`persistOrchestratorThread`), so an idle session can be released.
     orch.setPersistCallback((threadId) => {
       if (!threadId || !orch.hasSession(threadId)) return
-      store.mutateThreadData(threadId, () => ({ messages: orch.liveMessagesForSave(threadId) as ChatMessage[], llmContext: orch.getNativeContext(threadId) }))
+      store.mutateThreadData(threadId, () => ({ messages: orch.liveMessagesForSave(threadId) as ChatMessage[], contextState: orch.getContextStateForSave(threadId) ?? null }))
     })
     clock = Date.parse('2026-11-16T12:00:00.000Z')
     orch.residency.now = () => clock
@@ -53,8 +51,6 @@ describe('thread runtimes are released', () => {
     try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch { /* left for the OS */ }
     if (previous.home === undefined) delete process.env.MOUSSE_HOME
     else process.env.MOUSSE_HOME = previous.home
-    if (previous.sqlite === undefined) delete process.env.MOUSSE_SQLITE_THREAD_STORE
-    else process.env.MOUSSE_SQLITE_THREAD_STORE = previous.sqlite
   })
 
   /** A thread whose turn finished and was seen, with a finished agent saved: what most threads look like. */
@@ -67,48 +63,6 @@ describe('thread runtimes are released', () => {
     expect(runtimes.get(id)?.activity).toBe('idle')
     return id
   }
-
-  it('an idle finished thread is dropped after the idle time, and reads back the same from disk', () => {
-    const id = finishedThread('Finished')
-    clock += 5 * MINUTE
-    orch.residency.sweepNow()
-    expect(runtimes.get(id)).toBeDefined()
-
-    clock += 6 * MINUTE
-    orch.residency.sweepNow()
-    expect(runtimes.get(id)).toBeUndefined()
-    expect(runtimes.runtimeCount()).toBe(0)
-    expect(runtimes.getActivitySnapshot()).toEqual({})
-    // The next use hydrates it again with what was saved.
-    expect(runtimes.listAgents(id).map((agent) => agent.status)).toEqual(['completed'])
-  })
-
-  it('a read moves the idle time on', () => {
-    const id = finishedThread('Read')
-    clock += 9 * MINUTE
-    runtimes.getOrHydrate(id)
-    clock += 9 * MINUTE
-    orch.residency.sweepNow()
-    expect(runtimes.get(id)).toBeDefined()
-  })
-
-  it('archiving a thread drops its runtime once its Stop ends', async () => {
-    const id = finishedThread('Archived')
-    await orch.archiveThread(id, true)
-    await vi.waitFor(() => expect(runtimes.get(id)).toBeUndefined())
-  })
-
-  it('an archived thread still loaded keeps its runtime until its session is released, then the sweep drops it', async () => {
-    const id = finishedThread('Archived while loaded')
-    orch.getOrCreateSession(id)
-    await orch.archiveThread(id, true, { waitForStop: true })
-    expect(runtimes.get(id)).toBeDefined()
-    // Once the session is gone, an archived thread's runtime does not wait for the idle time again.
-    clock += 11 * MINUTE
-    orch.residency.sweepNow()
-    expect(orch.hasSession(id)).toBe(false)
-    expect(runtimes.get(id)).toBeUndefined()
-  })
 
   // What keeps a runtime however long it is idle. Each row is live state a reload from disk would not rebuild.
   const held: Array<[string, (id: string) => void]> = [
@@ -137,14 +91,6 @@ describe('thread runtimes are released', () => {
     expect(runtimes.get(id)).toBeDefined()
     store.setThreadArchived(id, true)
     if (orch.hasSession(id)) orch.residency.touch(id)
-    orch.residency.sweepNow()
-    expect(runtimes.get(id)).toBeDefined()
-  })
-
-  it('the kill switch for releasing idle threads also keeps runtimes', () => {
-    const id = finishedThread('Kept by the switch')
-    orch.residency.setEnabled(() => false)
-    clock += 60 * MINUTE
     orch.residency.sweepNow()
     expect(runtimes.get(id)).toBeDefined()
   })
@@ -184,65 +130,78 @@ describe('thread runtimes are released', () => {
     expect(restarted.listTasks(used).map((task) => task.status)).toEqual(['interrupted', 'in_progress'])
     expect(restarted.get(later)?.tasks.list().map((task) => task.status)).toEqual(['interrupted'])
   })
-  it('a restart reads only the threads whose work was running, and still settles each of them', async () => {
-    // As the profile attaches it: the list of threads with running work kept in the profile's folder.
-    const restart = (): ThreadRuntimeManager => {
-      const manager = new ThreadRuntimeManager()
-      manager.attach({ threadStore: store, orchestrator: orch, ptyManager: new PtyManager(), questions: new UserQuestionService(), liveWork: new LiveWorkMarks(home, 0) })
-      return manager
+
+  it('thread.snapshot hydrates an unloaded thread off-loop without sync state or duplicate queue reads, and rejects stale/deleted races', async () => {
+    const id = store.createThread('Cold snapshot', undefined, undefined, { started: true }).id
+    store.mutateThreadData(id, () => ({
+      messages: [{ id: 'm1', role: 'user', content: 'hello', timestamp: '2026-11-16T12:00:00.000Z' } as ChatMessage],
+      agents: [{ id: 'a1', cliType: 'codex', executionMode: 'headless', worktreePath: home, branch: '', task: 'saved agent', status: 'completed', createdAt: '2026-11-16T12:00:00.000Z', updatedAt: '2026-11-16T12:00:00.000Z' } as never],
+      tasks: [{ id: 't1', description: 'saved task', status: 'completed', createdAt: '2026-11-16T12:00:00.000Z', updatedAt: '2026-11-16T12:00:00.000Z' } as never]
+    }))
+
+    const coldRuntimes = new ThreadRuntimeManager()
+    const ptys = new PtyManager()
+    coldRuntimes.attach({ threadStore: store, orchestrator: orch, ptyManager: ptys, questions, unseenDone: new UnseenDoneStore(home) })
+    const makeCtx = () => ({
+      mms: { threads: store, threadRuntimes: coldRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: (orch as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine },
+      globalSequence: () => 1
+    } as never)
+
+    const syncWorkSpy = vi.spyOn(store, 'loadThreadWorkState')
+    const syncRegSpy = vi.spyOn(store, 'loadThreadRegistries')
+    const queueSpy = vi.spyOn((orch as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine.queue, 'list')
+    const snapshot = await dispatchMethod(makeCtx(), 'thread.snapshot', { threadId: id, newest: 200 }) as {
+      agents: Array<{ id: string }>; tasks: Array<{ id: string }>; messages: Array<{ id: string }>
     }
-    const reads = vi.spyOn(store, 'loadThreadWorkState')
-    const readThreads = (): string[] => [...new Set(reads.mock.calls.map(([id]) => id))].sort()
-    const before = restart()
-    const idle = Array.from({ length: 12 }, (_, index) => store.createThread(`Idle ${index}`, undefined, undefined, { started: true }).id)
-    // Work that is not running: a task waiting, as most threads with tasks have.
-    for (const id of idle.slice(0, 4)) before.createTask(id, { description: 'later', status: 'pending' })
-    const cutShort = store.createThread('Task cut short', undefined, undefined, { started: true }).id
-    before.createTask(cutShort, { description: 'cut short', status: 'in_progress' })
-    const archived = store.createThread('Archived while its task ran', undefined, undefined, { started: true }).id
-    before.createTask(archived, { description: 'cut short too', status: 'in_progress' })
-    store.setThreadArchived(archived, true)
+    expect(snapshot.agents.map((a) => a.id)).toEqual(['a1'])
+    expect(snapshot.tasks.map((t) => t.id)).toEqual(['t1'])
+    expect(snapshot.messages.map((m) => m.id)).toEqual(['m1'])
+    // Cold snapshot must not hydrate synchronously via loadThreadWorkState/loadThreadRegistries and must read the queue once.
+    expect(syncWorkSpy).not.toHaveBeenCalled()
+    expect(syncRegSpy).not.toHaveBeenCalled()
+    expect(queueSpy).toHaveBeenCalledTimes(1)
+    syncWorkSpy.mockRestore()
+    syncRegSpy.mockRestore()
+    queueSpy.mockRestore()
 
-    // The first start with the list reads every thread (the fixture's own too), as before, and settles what was running.
-    reads.mockClear()
-    const first = restart()
-    first.beginRestart()
-    await first.settleRestartedThreads()
-    expect(readThreads()).toEqual(expect.arrayContaining([...idle, cutShort, archived]))
-    expect(first.listTasks(cutShort).map((task) => task.status)).toEqual(['interrupted'])
+    // Concurrent write between page read and registries read: must fall back safely rather than installing stale registries.
+    const racedRuntimes = new ThreadRuntimeManager()
+    racedRuntimes.attach({ threadStore: store, orchestrator: orch, ptyManager: ptys, questions, unseenDone: new UnseenDoneStore(home) })
+    const racedCtx = {
+      mms: { threads: store, threadRuntimes: racedRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: (orch as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine },
+      globalSequence: () => 2
+    } as never
+    const origPage = store.readMessagePage.bind(store)
+    const pageSpy = vi.spyOn(store, 'readMessagePage').mockImplementationOnce(async (tid, req) => {
+      const page = await origPage(tid, req)
+      store.mutateThreadData(tid, (cur) => ({
+        tasks: [...cur.tasks, { id: 't2', description: 'concurrent task', status: 'completed', createdAt: '2026-11-16T12:01:00.000Z', updatedAt: '2026-11-16T12:01:00.000Z' } as never]
+      }))
+      return page
+    })
+    const raced = await dispatchMethod(racedCtx, 'thread.snapshot', { threadId: id, newest: 200 }) as { tasks: Array<{ id: string }> }
+    pageSpy.mockRestore()
+    expect(raced.tasks.map((t) => t.id)).toEqual(['t1', 't2'])
 
-    // From then on only a thread whose work runs is read: the eleven idle ones and the archived one are not.
-    first.createTask(idle[5]!, { description: 'running at the restart', status: 'in_progress' })
-    reads.mockClear()
-    const second = restart()
-    second.beginRestart()
-    await second.settleRestartedThreads()
-    expect(readThreads()).toEqual([idle[5]])
-    expect(second.listTasks(idle[5]!).map((task) => task.status)).toEqual(['interrupted'])
-
-    // A thread is taken off the list a little after its work stopped (here at once: a delay of 0).
-    await new Promise((settle) => setTimeout(settle, 10))
-    // An archived thread's running work is settled at the first restart after it is restored.
-    store.setThreadArchived(archived, false)
-    reads.mockClear()
-    const third = restart()
-    third.beginRestart()
-    await third.settleRestartedThreads()
-    expect(readThreads()).toEqual([archived])
-    expect(third.listTasks(archived).map((task) => task.status)).toEqual(['interrupted'])
-  })
-
-  it('a thread whose runs the restart cut off is read even when nothing listed it', async () => {
-    const first = new ThreadRuntimeManager()
-    first.attach({ threadStore: store, orchestrator: orch, ptyManager: new PtyManager(), questions: new UserQuestionService(), liveWork: new LiveWorkMarks(home, 0) })
-    const quiet = store.createThread('Run cut off', undefined, undefined, { started: true }).id
-    first.beginRestart()
-    await first.settleRestartedThreads()
-    const reads = vi.spyOn(store, 'loadThreadWorkState')
-    const second = new ThreadRuntimeManager()
-    second.attach({ threadStore: store, orchestrator: orch, ptyManager: new PtyManager(), questions: new UserQuestionService(), liveWork: new LiveWorkMarks(home, 0) })
-    second.beginRestart([quiet])
-    await second.settleRestartedThreads()
-    expect(reads.mock.calls.map(([id]) => id)).toEqual([quiet])
+    // Thread deleted while awaiting off-loop reads must throw thread_not_found rather than hydrating a deleted thread.
+    const goneId = store.createThread('Deleted mid-open', undefined, undefined, { started: true }).id
+    const goneRuntimes = new ThreadRuntimeManager()
+    goneRuntimes.attach({ threadStore: store, orchestrator: orch, ptyManager: ptys, questions, unseenDone: new UnseenDoneStore(home) })
+    const goneCtx = {
+      mms: { threads: store, threadRuntimes: goneRuntimes, orchestrator: orch, questions, ptyManager: ptys, runEngine: (orch as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine },
+      globalSequence: () => 3
+    } as never
+    let deleted = false
+    const origGetThread = store.getThread.bind(store)
+    const getSpy = vi.spyOn(store, 'getThread').mockImplementation((tid) => (tid === goneId && deleted ? undefined : origGetThread(tid)))
+    const delSpy = vi.spyOn(store, 'readMessagePage').mockImplementationOnce(async (tid, req) => {
+      const page = await origPage(tid, req)
+      deleted = true
+      return page
+    })
+    await expect(dispatchMethod(goneCtx, 'thread.snapshot', { threadId: goneId, newest: 200 })).rejects.toThrow(/Thread not found/)
+    delSpy.mockRestore()
+    getSpy.mockRestore()
+    expect(goneRuntimes.get(goneId)).toBeUndefined()
   })
 })

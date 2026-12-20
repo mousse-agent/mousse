@@ -3,7 +3,7 @@ import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
 import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
-import { hiddenChatActivity, unattendedChatTurn } from '../activation/unattended'
+import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
 import { replyPreviewText } from '../../../shared/threadPreview'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
@@ -148,8 +148,8 @@ export interface PostInput {
   cards?: BotCard[]
   /**
    * A bot's message that asks its owner while its work waits (its question's bubble, a held action's card): it takes the
-   * pictures the activation's tools handed it since its last message (`takeToolFiles`), as a dispatch's message does, so
-   * the owner sees a screenshot before they answer, not under the work's later report.
+   * pictures and files the activation kept for its next message since its last one (`takeToolFiles`: what it attached),
+   * as a dispatch's message does, so the owner sees them before they answer, not under the work's later report.
    */
   toolImages?: true
   /** A service notice that stays in chat without its own notification. */
@@ -707,12 +707,15 @@ export class BotChatProjection {
     const error: BotError | undefined = registry?.error?.error ?? (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
     const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
-    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !hiddenChatActivity(row))
+    // A wake-up's or a thread's notice's turn shows once it runs, so the owner can stop it; waiting, it is not the bot's work yet.
+    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !hiddenChatActivity(row) || row.status === 'running')
     const live = liveRows.length
     // The owner sees their own reply first. While their side is free, the chat can show a reply to another bot.
     const chatRows = liveRows.filter((row) => row.lane === 'chat')
+    // A turn of the side that waits at a wall holds its place: what queued behind it (a message, a tap) waits for the
+    // owner's answer, so it is not shown as the chat's turn, and the bot reads as waiting on them.
     const shownTurn = (rows: BotActivationRow[]) => rows.find((row) => row.status === 'running')
-      ?? (paused || error ? undefined : rows.find((row) => row.status === 'queued'))
+      ?? (paused || error || rows.some((row) => row.status === 'waiting_grant') ? undefined : rows.find((row) => row.status === 'queued'))
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn
@@ -801,9 +804,11 @@ export class BotChatProjection {
       ...(chatTurn ? { chat: {
         activationId: chatTurn.id,
         ...(chatTurn.offline ? { offline: true as const } : {}),
-        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId ? { threadId: chatTurn.threadId } : {}) } : {})
+        // Only another bot's message names its thread, so only its reply streams: a wake-up's or a thread's notice's words
+        // may be internal or end silent (`[SILENT]`), and the chat shows only what it posts.
+        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && noticeClass(chatTurn) === 'botmsg' ? { threadId: chatTurn.threadId } : {}) } : {})
       } } : {}),
-      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && noticeClass(botMessageTurn) === 'botmsg'
         ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),

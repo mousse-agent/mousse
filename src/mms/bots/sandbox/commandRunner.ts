@@ -16,16 +16,7 @@ import { mousseHeldSpawn, type MousseRunnerFolders } from './mousseRunner'
  * - keeps a command that provably never started because the sandbox can't start (`hold`), for the owner's Allow once or
  *   Keep allowing on the card; an owner's change drops it (`fence`);
  * - knows which running commands started under which setting (`started`), so a change stops the ones it must.
- *
- * `MOUSSE_BOT_RUNNER=legacy` turns the route off (`botRunnerRoute`): commands start as before, and the saved settings
- * keep their meaning.
  */
-
-/** Whether background commands start through the runner (the default) or as before it (`MOUSSE_BOT_RUNNER=legacy`). */
-export function botRunnerRoute(env: NodeJS.ProcessEnv = process.env): 'runner' | 'legacy' {
-  const value = env.MOUSSE_BOT_RUNNER?.trim().toLowerCase()
-  return value === 'legacy' || value === 'off' || value === '0' ? 'legacy' : 'runner'
-}
 
 /**
  * The Windows helper (`mousse-bot-run.exe`). A packaged app takes only its own `resources\bot-runner`; a checkout only

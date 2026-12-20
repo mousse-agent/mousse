@@ -167,6 +167,7 @@ export function atlas() {
     const creation: GroupCreationAdapter = {
       recoveryScope: crypto.randomUUID(),
       displayName: 'Mina',
+      servers: true,
       protectInput: () => crypto.randomUUID(),
       'groups.prepare': async () => ({ state: 'ready' }),
       'groups.connect': async () => ({

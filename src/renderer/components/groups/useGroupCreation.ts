@@ -9,9 +9,17 @@ type Active = () => boolean
 const groups = useGroupsStore.getState
 const id = () => crypto.randomUUID().replaceAll('-', '')
 const failure = (code?: string) =>
-  code === 'limit' || code === 'group_limit'
+  code === 'expired' ? 'Setup expired. You can create a new Group.'
+  : code === 'cancelled' ? 'Group creation cancelled.'
+  : code === 'limit' || code === 'group_limit'
     ? 'Group limit reached'
-    : 'Could not create this Group. Try again.'
+    : code === 'hosted_unsupported'
+      ? 'Mousse Plus Groups need a newer Mousse on this computer.'
+      : code === 'hosted_not_ready'
+        ? 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
+        : 'Could not create this Group. Try again.'
+
+const stillCreating = 'Your Group is still being set up. Check status again in a minute.'
 
 export function useGroupCreation(session: CreationSession, close: () => void) {
   const { port } = session
@@ -22,6 +30,8 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
   const [server, setServer] = useState<{ host: string; serverHandle: string }>()
   const [draft, setDraft] = useState<GroupCreateRequest>()
   const input = useRef<HTMLInputElement>(null)
+  // The setup code, kept apart from the link field; both go to the client together, once.
+  const codeInput = useRef<HTMLInputElement>(null)
   const offerInvite = useRef<(() => void) | undefined>(undefined)
   const preparing = useRef<string | undefined>(undefined)
   const generation = useRef(0)
@@ -31,6 +41,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     generation.current++
     running.current = false
     if (input.current) input.current.value = ''
+    if (codeInput.current) codeInput.current.value = ''
     const operationId = preparing.current
     preparing.current = undefined
     if (operationId) void port['groups.cancel']({ operationId }).catch(() => {})
@@ -107,13 +118,26 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       field.value = ''
     }
   }
+  // The client reads the setup link and its code as one value, separated by a space.
+  function takeLink() {
+    const code = codeInput.current
+    if (code && !code.value.trim()) {
+      code.focus()
+      throw new Error()
+    }
+    const value = code?.value.trim()
+    if (code) code.value = ''
+    const field = input.current
+    if (value && field?.value.trim()) field.value = `${field.value.trim()} ${value}`
+    return takeInput()
+  }
   const discover = () =>
     void run(async (active) => {
       const result = await bounded(
         port['groups.connect']({
           intent: 'create',
           locator: 'server_link',
-          codeHandle: takeInput()
+          codeHandle: takeLink()
         })
       )
       if (!active()) return
@@ -144,12 +168,44 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
         })
       )
       if (!active()) return
+      if (result.state === 'failed') {
+        // A finish already sent may still commit for up to 11 minutes: the client keeps the claim, and Connect
+        // again resumes it. Anything else needs a new link or code.
+        if (result.errorCode === 'pairing_pending') {
+          setError('Your server is still finishing pairing. Try Connect again in a few minutes.')
+          return
+        }
+        preparing.current = undefined
+        setCandidate(undefined)
+        setStep('link')
+        setError(
+          result.errorCode === 'pairing_failed'
+            ? 'The setup code was not accepted. Check it and try again.'
+            : 'Could not pair with this server. Check the link and try again.'
+        )
+        return
+      }
       if (result.state !== 'ready' || !result.serverHandle) throw new Error()
       preparing.current = undefined
       setServer({ host: candidate.host, serverHandle: result.serverHandle })
       setCandidate(undefined)
       setStep('draft')
     })
+
+  /**
+   * Creating waits for the service's own answer, not a fixed few seconds: the service bounds each step of a hosted
+   * setup (the Group client, Plus and the node), and a first hosted Group can take longer than other calls. When that
+   * answer is lost or late, what this computer saved says whether the Group exists, before anyone is told to check.
+   */
+  async function creating(request: GroupCreateRequest) {
+    try {
+      return await port['groups.create'](request)
+    } catch (error) {
+      const saved = await bounded(port['groups.status']({ operationId: request.opId })).catch(() => undefined)
+      if (saved?.state === 'created' || saved?.state === 'failed') return saved
+      throw error
+    }
+  }
 
   async function submit(
     request: GroupCreateRequest,
@@ -166,11 +222,11 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     }
     let result = check
       ? await bounded(port['groups.status']({ operationId: request.opId }))
-      : await bounded(port['groups.create'](request))
+      : await creating(request)
     // A newer chat choice leaves the operation available for an explicit check.
     if (!active() || !sameSelection()) return
     if (check && result.state === 'retry') {
-      result = await bounded(port['groups.create'](request))
+      result = await creating(request)
       if (!active() || !sameSelection()) return
     }
     if (result.state === 'failed') {
@@ -179,17 +235,18 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setError(failure(result.errorCode))
       return
     }
-    if (result.state !== 'created') return
-    // One deadline covers the list and both details. The dialog stays live
-    // for Check status, but the expired read can no longer commit navigation.
+    if (result.state !== 'created') {
+      setError(stillCreating)
+      return
+    }
+    // Wait for the service's bounded info reads instead of cutting off a newly created Group at 10 seconds.
     let verifying = true
-    const opened = await bounded(
-      useChatsStore
-        .getState()
-        .openGroupReceipt(result.groupId, result.channelId, () => verifying && active())
-    ).finally(() => {
-      verifying = false
-    })
+    const opened = await useChatsStore
+      .getState()
+      .openGroupReceipt(result.groupId, result.channelId, () => verifying && active())
+      .finally(() => {
+        verifying = false
+      })
     if (!active()) return
     if (!opened) {
       setError('Your Group is not available yet. Check again to open it.')
@@ -261,6 +318,19 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       if (result.state !== 'ready' || result.serverHandle) throw new Error()
       await submit(draft, active, sameSelection)
     })
+  const cancelCreation = () => void run(async (active) => {
+    const pending = groups().pendingCreation
+    if (pending?.request.target !== 'hosted') return
+    const result = await bounded(port['groups.cancel']({operationId: pending.request.opId}))
+    if (!active()) return
+    if (result.state === 'active') return submit(pending.request,active,captureChatSelection(),true)
+    if (result.state === 'cancelling') {
+      setError('Cancellation requested. Check status to confirm.')
+      return
+    }
+    useGroupsStore.setState({ pendingCreation: null })
+    dismiss()
+  })
   const check = () =>
     void run(async (active) => {
       const pending = groups().pendingCreation
@@ -299,6 +369,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     server,
     candidate,
     input,
+    codeInput,
     draft,
     dismiss,
     finish,
@@ -309,6 +380,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     create,
     signIn,
     check,
+    cancelCreation,
     addAgents
   }
 }

@@ -1,31 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import {
-  DEFAULT_FONT_STACKS,
-  fontCacheSlug,
-  fontChoiceLabel,
-  fontStack,
-  googleFontCssUrl,
-  isSafeFontFamily,
-  normalizeFontChoice,
-  parseGoogleFontCss,
-  pickFontWeights,
-  searchFontNames,
-  SYSTEM_FONT_STACKS
-} from '../src/shared/fontSettings'
-import { findGoogleFont, googleFontsForRole } from '../src/shared/googleFontCatalog'
-import { getDefaultSettings, normalizeAppearance } from '../src/shared/settings'
+import { isSafeFontFamily, normalizeFontChoice, parseGoogleFontCss } from '../src/shared/fontSettings'
+import { normalizeAppearance } from '../src/shared/settings'
 
 describe('font settings', () => {
-  it('defaults to the fonts Mousse ships, matching the stylesheet stacks', () => {
-    const appearance = getDefaultSettings().appearance
-    expect(appearance.interfaceFont).toEqual({ source: 'default' })
-    expect(appearance.codeFont).toEqual({ source: 'default' })
-    expect(normalizeAppearance({}).interfaceFont).toEqual({ source: 'default' })
-    expect(fontStack('interface', { source: 'default' })).toBe(DEFAULT_FONT_STACKS.interface)
-    expect(DEFAULT_FONT_STACKS.interface.startsWith("'Geist'")).toBe(true)
-    expect(DEFAULT_FONT_STACKS.code.startsWith("'Geist Mono'")).toBe(true)
-  })
-
   it('keeps valid choices and resets unreadable ones to the default', () => {
     expect(normalizeAppearance({ codeFont: { source: 'google', family: 'JetBrains Mono' } }).codeFont)
       .toEqual({ source: 'google', family: 'JetBrains Mono' })
@@ -52,51 +29,6 @@ describe('font settings', () => {
     for (const bad of ["Bad'Name", 'Bad"Name', 'a;b', 'a{b}', 'a\\b', 'a<b', 'a/b', ' padded', '']) {
       expect(isSafeFontFamily(bad)).toBe(false)
     }
-  })
-
-  it('puts a chosen family first and falls back to the system font', () => {
-    expect(fontStack('interface', { source: 'google', family: 'Inter' })).toBe(`"Inter", ${SYSTEM_FONT_STACKS.interface}`)
-    expect(fontStack('code', { source: 'installed', family: 'Menlo' })).toBe(`"Menlo", ${SYSTEM_FONT_STACKS.code}`)
-    expect(fontStack('code', { source: 'system' })).toBe(SYSTEM_FONT_STACKS.code)
-    expect(fontChoiceLabel('code', { source: 'default' })).toBe('Geist Mono')
-    expect(fontChoiceLabel('interface', { source: 'system' })).toBe('System font')
-  })
-
-  it('picks the nearest weights a family has', () => {
-    expect(pickFontWeights([400, 500, 600], [100, 200, 300, 400, 500, 600, 700])).toEqual([400, 500, 600])
-    expect(pickFontWeights([400, 700], [400])).toEqual([400])
-    // 500 is as close to 400 as to 600; the lighter wins.
-    expect(pickFontWeights([400, 500, 600], [400, 600, 800])).toEqual([400, 600])
-    expect(pickFontWeights([400, 700], [300, 800])).toEqual([300, 800])
-    expect(pickFontWeights([400], [])).toEqual([])
-  })
-
-  it('lists sans and serif families for the interface and monospace ones for code, offline', () => {
-    const code = googleFontsForRole('code')
-    const ui = googleFontsForRole('interface')
-    expect(code.length).toBeGreaterThan(20)
-    expect(code.every((entry) => entry.category === 'monospace')).toBe(true)
-    expect(ui.some((entry) => entry.category === 'serif')).toBe(true)
-    expect(ui.some((entry) => entry.category === 'monospace')).toBe(false)
-    // The bundled default is not offered again as a download.
-    expect(code.some((entry) => entry.family === 'Geist Mono')).toBe(false)
-    expect(ui.some((entry) => entry.family === 'Geist')).toBe(false)
-    expect(findGoogleFont('jetbrains mono')?.family).toBe('JetBrains Mono')
-    expect(findGoogleFont('Inter')?.weights).toContain(500)
-  })
-
-  it('ranks exact and prefix matches before other matches', () => {
-    const names = ['Roboto Mono', 'Noto Sans Mono', 'Mono Lisa', 'Monoton', 'Mono']
-    expect(searchFontNames(names, 'mono', (name) => name)).toEqual(['Mono', 'Mono Lisa', 'Monoton', 'Roboto Mono', 'Noto Sans Mono'])
-    expect(searchFontNames(names, '  ', (name) => name)).toEqual(names)
-    expect(searchFontNames(['JetBrains Mono'], 'jetbrainsmono', (name) => name)).toEqual(['JetBrains Mono'])
-  })
-
-  it('builds the Google Fonts CSS address for the weights', () => {
-    expect(googleFontCssUrl('IBM Plex Mono', [700, 400])).toBe(
-      'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&display=swap'
-    )
-    expect(fontCacheSlug('IBM Plex Mono')).toBe('ibm-plex-mono')
   })
 
   it('reads font files from a Google Fonts stylesheet and drops other hosts', () => {

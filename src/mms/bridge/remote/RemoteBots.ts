@@ -1,5 +1,18 @@
+import { parseBrowserHostInput, type BrowserHostInput } from '../../../shared/browserHostTransport'
+import { botBrowserControl, botBrowserView, type BotBrowserSource } from './botBrowser'
+import {
+  isHoldId,
+  isRequestId,
+  isWatchId,
+  legacyHoldRequest,
+  legacySentInputs,
+  legacyTabRequest,
+  type LegacyBotBrowsers,
+  type LegacyHoldRequest,
+  type LegacySent,
+  type LegacyTabRequest
+} from './legacyBotBrowser'
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
-import type { BotBrowserRefusalReason } from '../../bots/browser/BotTabs'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
@@ -57,10 +70,6 @@ import {
 } from '../../../shared/bots/personal/remoteApplets'
 import { createHash } from 'node:crypto'
 import { isAbsolute, relative } from 'node:path'
-import { holdRequest, isHoldId, isRequestId, isWatchId, sentInputs, tabRequest, viewPlatform } from '../../browser/viewer/watchedParams'
-import { browserNavigationUrl } from '../../../shared/browser/validation'
-import type { BotBrowserHoldRequest, BotBrowserSent, BotBrowserTabRequest } from '../../../shared/bots/personal/browser'
-import type { RemoteBotBrowsers } from './RemoteBotBrowsers'
 import {
   BOT_TRANSFER_CHUNK_BYTES,
   BOT_TRANSFER_MAX_BUNDLE_BYTES,
@@ -240,6 +249,15 @@ const PARAMS_BYTES = 64 * 1024
 const paramsBytesOf = (method: RemoteBotMethod): number =>
   method === 'bots.botMessage.send' || method === 'bots.threadMessage.send' || method === 'bots.botMessage.news' || method === 'bots.botMessage.carry' ? MESSAGE_PARAMS_BYTES : PARAMS_BYTES
 
+/** What `parse` reads, or `bad_request` when it refuses. */
+function parsedOrBad<T>(parse: () => T): T {
+  try {
+    return parse()
+  } catch {
+    throw new NetError('bad_request')
+  }
+}
+
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
   if (
     !value ||
@@ -262,6 +280,40 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
   if (required.includes('clientRequestId'))
     ok(typeof p.clientRequestId === 'string' && REQUEST_ID.test(p.clientRequestId))
   switch (method) {
+    case 'bots.browser.control':
+      ok(typeof p.tabId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.tabId))
+      // The pointer input is the old phone apps' alone (`bots.browser.send`); this row takes what it always took.
+      if (p.op === 'input') {
+        ok(parseBrowserHostInput(p.input) !== null && parseBrowserHostInput(p.input)!.kind !== 'pointer' && !Object.hasOwn(p, 'requestId'))
+      } else if (p.op === 'resume') {
+        ok(isRequestId(p.requestId) && !Object.hasOwn(p, 'input'))
+      } else {
+        ok((p.op === 'take' || p.op === 'release' || p.op === 'close') && !Object.hasOwn(p, 'input') && !Object.hasOwn(p, 'requestId'))
+      }
+      ok(whole(p.epoch, 1) && whole(p.documentVersion, 1))
+      break
+    case 'bots.browser.view':
+      if (p.tabId !== undefined) ok(typeof p.tabId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.tabId))
+      break
+    // The rows of the phone apps released before the native browser, checked as they always were.
+    case 'bots.browser.get':
+      ok(p.viewId === undefined || isWatchId(p.viewId))
+      break
+    case 'bots.browser.hold':
+      ok(isWatchId(p.viewId))
+      p.request = parsedOrBad(() => legacyHoldRequest(p.request))
+      break
+    case 'bots.browser.send':
+      ok(isWatchId(p.viewId) && isHoldId(p.holdId))
+      p.inputs = parsedOrBad(() => legacySentInputs(p.inputs))
+      break
+    case 'bots.browser.tab':
+      ok(isWatchId(p.viewId))
+      p.request = parsedOrBad(() => legacyTabRequest(p.request))
+      break
+    case 'bots.browser.resume':
+      ok(isWatchId(p.viewId) && isHoldId(p.holdId) && isRequestId(p.requestId))
+      break
     case 'bots.chat.list':
       if (p.beforeSeq !== undefined) ok(whole(p.beforeSeq, 1))
       if (p.limit !== undefined) ok(whole(p.limit, 1, MAX_BOT_CHAT_PAGE))
@@ -621,35 +673,6 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.model !== undefined) ok(text(p.model, MAX_BOT_MODEL_CHARS))
       break
     }
-    // The bot's browser: the same checks as this computer's own window's (`registerBotBrowserMethods`).
-    case 'bots.browser.get':
-      ok(p.viewId === undefined || isWatchId(p.viewId))
-      break
-    case 'bots.browser.open':
-      ok(p.viewId === undefined || isWatchId(p.viewId))
-      checked(() => {
-        if (p.url !== undefined) p.url = browserNavigationUrl(p.url)
-        p.platform = viewPlatform(p.platform)
-        if (p.platform === undefined) delete p.platform
-      })
-      break
-    case 'bots.browser.hold':
-      ok(isWatchId(p.viewId))
-      checked(() => { p.request = holdRequest(p.request) })
-      break
-    case 'bots.browser.send':
-      ok(isWatchId(p.viewId) && isHoldId(p.holdId))
-      checked(() => { p.inputs = sentInputs(p.inputs) })
-      // Files come from this computer's own file dialog alone.
-      ok((p.inputs as Array<{ input?: { kind?: unknown } }>).every((sent) => sent.input?.kind !== 'files'))
-      break
-    case 'bots.browser.tab':
-      ok(isWatchId(p.viewId))
-      checked(() => { p.request = tabRequest(p.request) })
-      break
-    case 'bots.browser.resume':
-      ok(isWatchId(p.viewId) && isHoldId(p.holdId) && isRequestId(p.requestId))
-      break
     default:
       break
   }
@@ -933,9 +956,6 @@ export function remoteAppletStatePage(state: unknown, offset: number): RemoteApp
   return { size: json.length, offset, hash, dataB64: json.subarray(offset, offset + REMOTE_APPLET_PAGE_BYTES).toString('base64') }
 }
 
-/** Why a bot's browser could not open for its owner (`BotTabs.open`), passed on as `browser_<reason>`. */
-const BOT_BROWSER_REFUSALS: ReadonlySet<string> = new Set(['no_window', 'tab_not_ready', 'tab_in_use', 'tab_held'] satisfies BotBrowserRefusalReason[])
-
 /** An engine refusal as a plain error; it never becomes an uncertain outcome. */
 function refusal(error: unknown): never {
   if (error instanceof NetError) throw error
@@ -957,14 +977,6 @@ function refusal(error: unknown): never {
   if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
   // A thread's message past the bot's flood guard (`BotEngine.threadMessage`): the thread is told so.
   if (code === 'agent_hops_exceeded') throw new NetError('conflict', message, { details: { reason: code } })
-  // A browser hold that ended (taken back, run out): the window says it no longer holds it.
-  if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
-  // A bot's browser that could not open here, with why (`BotBrowserRefusalReason`): the device's window says it in its
-  // own words, since a refusal's message does not travel.
-  if (code === 'setup_required' || code === 'human_controlled') {
-    const why = (error as { details?: { reason?: unknown } }).details?.reason
-    if (typeof why === 'string' && BOT_BROWSER_REFUSALS.has(why)) throw new NetError('conflict', message, { details: { reason: `browser_${why}` } })
-  }
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
   if (code === 'stale') throw new NetError('conflict', message, { details: { reason: 'stale' } })
   // A kept background command no longer waiting (answered on another device, dropped): nothing started.
@@ -1096,6 +1108,9 @@ export async function openRemoteBotFile(
 export function remoteBotMethods(options: {
   /** The profile's bots; undefined when its `bots.db` could not be opened. */
   bots(): RemoteBotsPort | undefined
+  browser?: BotBrowserSource
+  /** The bots' browsers as the phone apps released before the native browser read and use them (`legacyBotBrowser.ts`). */
+  legacyBrowser?: Pick<LegacyBotBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
   /**
    * The most this computer lets the calling device run a turn in (Settings, Devices). A message from it holds what the
    * bot starts or messages in that chat turn to it, and its Allow of "use your threads" needs Full access. The service
@@ -1143,11 +1158,6 @@ export function remoteBotMethods(options: {
    * only for an applet a message of the named bot shows. Absent: those rows answer as for an applet that is not there.
    */
   applets?: RemoteBotAppletStore
-  /**
-   * The bots' browsers as another device reads, takes over and opens them (`RemoteBotBrowsers`), after this gate: Use
-   * to read, Full for the rest. Absent: those rows answer that the browser is unavailable.
-   */
-  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open' | 'tab'> & Partial<Pick<RemoteBotBrowsers, 'resume'>>
   /**
    * Where a memory export from another device may go (`bots.memory.export`): `homes`, the Mousse data folders here (the
    * profile's and the installation's), and the folder rules, for `remoteSaveFolder`. Absent: the export refuses.
@@ -1256,7 +1266,9 @@ export function remoteBotMethods(options: {
   const method = (
     name: RemoteBotMethod,
     handle: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => Promise<unknown>,
-    firstCheck?: { check: Check }
+    firstCheck?: { check: Check },
+    /** What an earlier run of this call did, when its outcome is unknown (`RpcMethod.recover`); undefined: nothing. */
+    recover?: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => unknown
   ): RpcMethod => ({
     method: name,
     family: 'bridge',
@@ -1267,7 +1279,16 @@ export function remoteBotMethods(options: {
     ...(remoteBotLedgerMatch(name) ? { ledgerMatch: remoteBotLedgerMatch(name) } : {}),
     validate: (value) => validateRemoteBotParams(name, value),
     authorize: (value, context) => known(value, context, name),
-    authorizeResult: (execution, caller) => savedResult(execution, caller, name),
+    authorizeResult: (execution, caller, result) => {
+      const message = (result as { message?: { id?: unknown } } | undefined)?.message?.id
+      if (name === 'bots.chat.send' && typeof message === 'string') {
+        admit(caller.node, name)
+        const bot = options.bots()?.botOfSentMessage(message)
+        if (!bot || (options.reach && !options.reach.canReach(bot, caller.node))) absent()
+        return
+      }
+      savedResult(execution, caller, name)
+    },
     ...(firstCheck
       ? {
           authorizeNew: (value: unknown, context: RpcContext): void | Promise<void> => {
@@ -1275,6 +1296,16 @@ export function remoteBotMethods(options: {
             const checked = refusing(() => firstCheck.check(p, bots(context, name), context))
             // An async check (one that reads what this computer offers now) refuses as plainly.
             return checked instanceof Promise ? checked.catch(refusal) : undefined
+          }
+        }
+      : {}),
+    ...(recover
+      ? {
+          recover: async (value: unknown, context: RpcContext): Promise<unknown> => {
+            const p = value as Record<string, unknown>
+            if (typeof p.botId === 'string') reachable(p.botId, context)
+            const found = recover(p, bots(context, name), context)
+            return found === undefined ? undefined : phone(context) ? phoneBotResult(found) : found
           }
         }
       : {}),
@@ -1491,31 +1522,48 @@ export function remoteBotMethods(options: {
   const streams = options.openStream
     ? [streamMethod('bridge.bots.open', options.openStream), streamMethod('bridge.bot.open', options.openStream)]
     : []
-  const browsers = (): NonNullable<typeof options.browsers> => {
-    if (!options.browsers) throw new NetError('conflict', 'The browser is unavailable on this computer.')
-    return options.browsers
+  const legacy = (): NonNullable<typeof options.legacyBrowser> => {
+    if (!options.legacyBrowser) throw new NetError('conflict', 'The browser is unavailable on this computer.')
+    return options.legacyBrowser
   }
   return [
     ...streams,
-    method('bots.browser.get', async (p, _port, context) => browsers().view(context.caller.node, botId(p), p.viewId as string | undefined)),
-    method('bots.browser.open', async (p, _port, context) =>
-      browsers().open(context.caller.node, botId(p), {
-        ...(p.url ? { url: p.url as string } : {}),
-        ...(p.viewId ? { viewId: p.viewId as string } : {}),
-        ...(p.platform ? { platform: p.platform as 'mac' | 'other' } : {})
-      })
-    ),
-    method('bots.browser.hold', async (p, _port, context) => browsers().hold(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserHoldRequest)),
-    method('bots.browser.tab', async (p, _port, context) => browsers().tab(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserTabRequest)),
-    method('bots.browser.resume', async (p, _port, context) => {
-      const views = browsers()
-      if (!views.resume) throw new NetError('bad_request', 'This computer cannot let its bots go on from there.')
-      return views.resume(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.requestId as string)
-    }),
-    method('bots.browser.send', async (p, _port, context) =>
-      browsers().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[])
-    ),
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
+    method('bots.browser.control', async (p, _port, context) => {
+      if (!options.browser) throw new NetError('conflict', 'Browser unavailable')
+      const id = botId(p)
+      return botBrowserControl(options.browser, id, {
+        tabId: p.tabId as string,
+        ...(p.op === 'input'
+          ? { op: 'input' as const, input: p.input as BrowserHostInput }
+          : p.op === 'resume'
+            ? { op: 'resume' as const, requestId: p.requestId as string }
+            : { op: p.op as 'take' | 'release' | 'close' }),
+        epoch: p.epoch as number, documentVersion: p.documentVersion as number
+      }, context, () => {
+        admit(context.caller.node, 'bots.browser.control')
+        reachable(id, context)
+      })
+    }),
+    method('bots.browser.get', async (p, _port, context) =>
+      legacy().get(context.caller.node, botId(p), p.viewId as string | undefined, context.signal)),
+    method('bots.browser.hold', async (p, _port, context) =>
+      legacy().hold(context.caller.node, botId(p), p.viewId as string, p.request as LegacyHoldRequest, context.signal)),
+    method('bots.browser.send', async (p, _port, context) =>
+      legacy().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as LegacySent[], context.signal)),
+    method('bots.browser.tab', async (p, _port, context) =>
+      legacy().tab(context.caller.node, botId(p), p.viewId as string, p.request as LegacyTabRequest, context.signal)),
+    method('bots.browser.resume', async (p, _port, context) =>
+      legacy().resume(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.requestId as string, context.signal)),
+    method('bots.browser.view', async (p, _port, context) => {
+      if (!options.browser) throw new NetError('conflict', 'Browser unavailable')
+      const id = botId(p)
+      return botBrowserView(options.browser, id, p.tabId as string | undefined, context, () => {
+        admit(context.caller.node, 'bots.browser.view')
+        reachable(id, context)
+        return options.reach?.level(context.caller.node) === 'full'
+      })
+    }),
     method('bots.chat.list', async (p, port, context) =>
       fittedPage(
         // Pictures described only as this device may read them: in the bot's files folder, through its checks.
@@ -1675,7 +1723,13 @@ export function remoteBotMethods(options: {
       if (staged?.length) stagingOf().check(context.caller.node, botId(p), staged)
       const ids = sentIds(p)
       if (ids.length) sentFiles(() => sentOf().checkFiles(context.caller.node, ids, botSendMethod(botId(p))))
-    })),
+    }), (p, port, context) => {
+      // A send whose first run stopped with no known outcome (this computer restarted as it ran): the message it saved,
+      // found by its request id, answers the retry. None saved: the send runs again.
+      const saved = port.sentByRequest(botId(p), p.clientRequestId as string)
+      if (saved === null) throw new RpcRefusal('conflict', 'message_deleted')
+      return saved ? { message: fitted(remoteBotMessage(saved, botId(p), context.caller.node)) } : undefined
+    }),
     method('bots.botMessage.send', async (p, port, context) => {
       const from = p.from as { botId: string; name: string; chain: number }
       try {
@@ -1781,7 +1835,7 @@ export function remoteBotMethods(options: {
         refusal(error)
       }
     }),
-    method('bots.chat.stop', async (p, port) => port.chatStop(botId(p))),
+    method('bots.chat.stop', async (p, port) => port.chatStop(botId(p), typeof p.activationId === 'string' ? p.activationId : undefined)),
     method('bots.work.stop', async (p, port) => {
       try {
         return await port.workStop(botId(p), p.workId as string)

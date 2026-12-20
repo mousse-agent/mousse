@@ -9,7 +9,9 @@ import { useSubagentCardModels } from '../../hooks/useSubagentCards'
 import { AgentChat } from './agent-elements/agent-chat'
 import { watchComposerStackHeight } from './agent-elements/composer-stack-height'
 import { WorkspaceRecoveryBanner } from './WorkspaceRecoveryBanner'
-import { SubagentCardsContext, SubagentInheritedProviderContext } from './agent-elements/tools/subagent-cards-context'
+import { ForkedReviewsContext, SubagentCardsContext, SubagentInheritedProviderContext } from './agent-elements/tools/subagent-cards-context'
+import { useSubagents } from '../../hooks/useSubagents'
+import { directReviewsOf } from '../adapters/directReviews'
 import { useThreadProviderId } from '../../components/SubagentAvatar'
 import type { CustomToolRendererProps } from './agent-elements/types'
 import {
@@ -19,8 +21,9 @@ import {
 import { PermissionRequestContext, type PermissionRequestControls } from './agent-elements/tools/permission-request'
 import { TurnActionsContext, type TurnActions } from './agent-elements/turn-actions'
 import { TurnProgressContext, type TurnProgressState } from './agent-elements/turn-progress'
-import { HeldSteerContext, newestSteerMessageId, type HeldSteerState } from './agent-elements/steer-hold'
+import { SteerWaitContext, type SteerWaitContextValue } from './agent-elements/steer-hold'
 import { QueuedMessages } from '../../components/QueuedMessages'
+import { mousseToUIMessages } from '../adapters/mousseToUI'
 import type { ThreadQueue } from '../../hooks/useThreadQueue'
 import './agent-elements/agent-ui.css'
 
@@ -92,11 +95,10 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
   const stopping = useAppStore(state => Boolean(threadId && state.stopRequests[threadId]))
   const turnStartedAt = useAppStore(state => (threadId ? state.turnStates[threadId]?.startedAt : undefined))
   const turnUpdatedAt = useAppStore(state => (threadId ? state.turnStates[threadId]?.updatedAt : undefined))
-  // A steer waits for the running tool, or (strict release, nothing of the turn running) for the turn's end: the line's
-  // tooltip says when it goes in.
+  // A steer waits for the running tool, or for the turn's end: the line's tooltip says when it goes in.
   const steerHeld = useAppStore((state): boolean | 'turn_end' => {
-    const held = threadId ? state.turnStates[threadId]?.heldSteer : undefined
-    return held?.untilTurnEnd ? 'turn_end' : Boolean(held)
+    const wait = threadId ? state.turnStates[threadId]?.steerWait : undefined
+    return wait?.reason.kind === 'turn_end' ? 'turn_end' : wait?.reason.kind === 'tool'
   })
   const startedAt = turnStartedAt ?? startingSince
   const turnProgress = useMemo<TurnProgressState>(
@@ -106,13 +108,11 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
   return <TurnProgressContext.Provider value={turnProgress}>{children}</TurnProgressContext.Provider>
 }
 
-/** The Steer block's wait line and Send now (`SteerHoldLine`): only what reads it renders when the hold changes. */
-function HeldSteerProvider({ threadId, messages, children }: { threadId?: string | null; messages: UIMessage[]; children: ReactNode }) {
-  const held = useAppStore(state => (threadId ? state.turnStates[threadId]?.heldSteer : undefined))
-  // A held steer with no queue item (a device's limited steer, a run-bound steer) is shown on the newest Steer block.
-  const newestSteerId = useMemo(() => (held && held.itemIds.length === 0 ? newestSteerMessageId(messages) : undefined), [held, messages])
-  const value = useMemo<HeldSteerState>(() => ({ threadId, held, ...(newestSteerId ? { newestSteerId } : {}) }), [threadId, held, newestSteerId])
-  return <HeldSteerContext.Provider value={value}>{children}</HeldSteerContext.Provider>
+/** The Steer block's wait line and Interrupt & send (`SteerWaitLine`): only what reads it renders when the wait changes. */
+function SteerWaitProvider({ threadId, children }: { threadId?: string | null; children: ReactNode }) {
+  const wait = useAppStore(state => (threadId ? state.turnStates[threadId]?.steerWait : undefined))
+  const value = useMemo<SteerWaitContextValue>(() => ({ threadId, ...(wait ? { wait } : {}) }), [threadId, wait])
+  return <SteerWaitContext.Provider value={value}>{children}</SteerWaitContext.Provider>
 }
 
 interface MousseAgentChatShellProps {
@@ -188,8 +188,16 @@ export function MousseAgentChatShell({
     []
   )
   const subagentCards = useSubagentCardModels(threadId, messages)
+  // Reviews a person started have no call in the transcript: the list draws them where their fork ends.
+  const subagents = useSubagents(threadId)
+  const directReviews = useMemo(() => directReviewsOf(subagents), [subagents])
   const threadProvider = useThreadProviderId(threadId)
   const queued = useMemo(() => (queue ? <QueuedMessages queue={queue} /> : null), [queue])
+  // The queued message taken for the turn now starting shows as that turn's prompt, above its Working row.
+  const opening = queue?.opening ?? null
+  const openingPrompt = useMemo(() => (opening
+    ? mousseToUIMessages([{ id: `opening:${opening.id}`, role: 'user', content: opening.content, timestamp: opening.enqueuedAt, ...(opening.images?.length ? { images: opening.images } : {}) }])[0] ?? null
+    : null), [opening])
   // Continue of the stopped turn: sent once (the notice gives way while its run starts), or refused with the reason.
   const [continued, setContinued] = useState<{ turn: string; failed?: string } | null>(null)
   const continuedHere = continued && continued.turn === stoppedTurn ? continued : null
@@ -234,15 +242,17 @@ export function MousseAgentChatShell({
       <PermissionRequestContext.Provider value={permissionRequests ?? NO_PERMISSION_REQUESTS}>
       <SubagentCardsContext.Provider value={subagentCards}>
       <SubagentInheritedProviderContext.Provider value={threadProvider}>
+      <ForkedReviewsContext.Provider value={directReviews}>
       <TurnActionsContext.Provider value={turnActions ?? null}>
       <TurnProgressProvider threadId={threadId} startingSince={startingSince}>
-      <HeldSteerProvider threadId={threadId} messages={messages}>
+      <SteerWaitProvider threadId={threadId}>
         <AgentChat
           className="mousse-chat-shell"
           messages={messages}
           status={status}
           openingTurn={openingTurn}
           startingSince={startingSince}
+          openingPrompt={openingPrompt}
           onSend={stableOnSend}
           onStop={stableOnStop}
           error={error}
@@ -256,9 +266,10 @@ export function MousseAgentChatShell({
           enableFind={enableFind}
           threadId={threadId}
         />
-      </HeldSteerProvider>
+      </SteerWaitProvider>
       </TurnProgressProvider>
       </TurnActionsContext.Provider>
+      </ForkedReviewsContext.Provider>
       </SubagentInheritedProviderContext.Provider>
       </SubagentCardsContext.Provider>
       </PermissionRequestContext.Provider>

@@ -2,7 +2,7 @@ import { memo, type ComponentType, type ComponentProps, type ReactNode } from "r
 import type { UIMessage } from "ai";
 import { ArrowTurnForward } from "../../../lib/icons";
 import { UserMessage } from "./user-message";
-import { heldInBlock, SteerHoldLine, useHeldSteer } from "./steer-hold";
+import { SteerWaitLine, UncertainSteerLine, useSteerWait } from "./steer-hold";
 import "../../../styles/steer-group.css";
 
 interface SteerGroupProps {
@@ -12,21 +12,26 @@ interface SteerGroupProps {
   className?: string;
   enableImagePreview?: boolean;
   /**
-   * A steered message's actions (time, Read aloud, Copy, Repeat this), shown beside its bubble on hover or focus.
+   * A steered message's actions (time, Read aloud, Copy, Repeat this), shown below its bubble on hover or focus.
    * No Edit or Undo: a steer has no checkpoint of its own to rewind to.
    */
   renderActions?: (message: UIMessage) => ReactNode;
 }
 
+function pendingOf(message: UIMessage): "waiting" | "uncertain" | undefined {
+  return (message.metadata as { steerState?: "waiting" | "uncertain" } | undefined)?.steerState;
+}
+
 /**
  * Messages sent into a reply that was already running (Steer), where they entered it: one block under a
- * single "Steer" label, the bubbles stacked tight, so several steers read as one interruption.
+ * single "Steer" label, the bubbles stacked tight, so several steers read as one interruption. A steer the turn has not
+ * read yet shows there too, with why it waits; one whose delivery is uncertain says so, with Resend and Dismiss.
  */
 export const SteerGroup = memo(function SteerGroup({ messages, UserMessageComponent, className, enableImagePreview, renderActions }: SteerGroupProps) {
-  // While the turn holds one of these steers for a running tool, the label row says what it waits for.
-  const hold = useHeldSteer();
-  const itemIds = messages.map((message) => (message.metadata as { steerItemId?: string } | undefined)?.steerItemId);
-  const held = hold?.held && heldInBlock(hold.held, itemIds, { messageIds: messages.map((message) => message.id), newestSteerId: hold.newestSteerId }) ? hold.held : undefined;
+  // While the turn has not read one of these steers, the label row says what it waits for.
+  const steerWait = useSteerWait();
+  const wait = steerWait?.wait;
+  const waiting = wait && messages.some((message) => pendingOf(message) === "waiting" && wait.messageIds.includes(message.id)) ? wait : undefined;
   return (
     <div className="steer-group" role="group" aria-label="Steered messages" data-steer-group={messages[0]?.id}>
       <div className="steer-group-label">
@@ -34,14 +39,15 @@ export const SteerGroup = memo(function SteerGroup({ messages, UserMessageCompon
           <ArrowTurnForward size={12} strokeWidth={1.8} aria-hidden="true" />
           Steer
         </span>
-        {held ? <SteerHoldLine held={held} threadId={hold?.threadId} /> : null}
+        {waiting ? <SteerWaitLine wait={waiting} threadId={steerWait?.threadId} /> : null}
       </div>
       <div className="steer-group-messages">
         {messages.map((message) => (
           // `data-prompt-id`: each steered message has its own tick on the prompt rail, which finds it by that id.
-          <div key={message.id} data-steered-id={message.id} data-prompt-id={message.id} className="steer-group-item group/user-message">
+          <div key={message.id} data-steered-id={message.id} data-prompt-id={message.id} data-steer-pending={pendingOf(message)} className="steer-group-item group/user-message">
             <UserMessageComponent message={message} className={className} enableImagePreview={enableImagePreview} />
             {renderActions?.(message)}
+            {pendingOf(message) === "uncertain" ? <UncertainSteerLine itemId={message.id} threadId={steerWait?.threadId} /> : null}
           </div>
         ))}
       </div>

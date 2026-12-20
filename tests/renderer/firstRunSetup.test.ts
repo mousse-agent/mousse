@@ -677,7 +677,8 @@ describe('Your phone with Mousse ID', () => {
     engine = plusEngine({ linked: true, plan: 'none', linkedAccount: 'ada@example.com' })
     await mount()
     await toPage('Use Mousse on your phone')
-    expect(document.body.textContent).toContain('Linked to ada@example.com')
+    expect(document.body.textContent).toContain('Linked to')
+    expect(document.body.textContent).not.toContain('ada@example.com')
     expect(button('Manage in dashboard')).toBeTruthy()
   })
 
@@ -686,8 +687,7 @@ describe('Your phone with Mousse ID', () => {
     await toPage('Use Mousse on your phone')
     const navigation = await import('../../src/renderer/lib/settingsNavigation')
     await click('Pair phone')
-    expect(navigation.takePendingSettingsSection()).toBe('connections')
-    expect(navigation.takePendingSettingsAnchor()).toBe('let-device-in')
+    expect(navigation.takePendingSettingsRequest()).toEqual({ section: 'connections', anchor: 'let-device-in' })
   })
 
   it('has no phone page while the helper status read failed', async () => {

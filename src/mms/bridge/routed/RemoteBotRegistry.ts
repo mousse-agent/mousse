@@ -254,6 +254,7 @@ export interface RemoteBotRegistryOptions {
    * starting, the roster can't be read): nothing is forgotten on a bad moment.
    */
   computers(): RemoteBotComputers | undefined
+  alternateRoutes?(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId>
   /** Whether a session with the computer is open. */
   online(node: NodeId): boolean
   /**
@@ -353,12 +354,20 @@ export class RemoteBotRegistry {
 
   // ------------------------------------------------------------------ reads
 
-  /** Every bot of the other computers this one lists: each computer's in its feed's order. */
+  /** All qualified references remain usable for explicit sends and outbox delivery. */
   rows(): RemoteBotRow[] {
     this.load()
     const out: RemoteBotRow[] = []
-    for (const c of this.computersByNode.values()) for (const bot of c.bots.values()) out.push(this.rowOf(c, bot))
+    for (const c of this.computersByNode.values()) {
+      for (const bot of c.bots.values()) out.push(this.rowOf(c, bot))
+    }
     return out
+  }
+
+  displayRows(): RemoteBotRow[] {
+    const rows = this.rows()
+    const hidden = this.options.alternateRoutes?.(new Set(this.computersByNode.keys()))
+    return hidden?.size ? rows.filter(row => !hidden.has(row.node)) : rows
   }
 
   /** One bot by its qualified id. */
@@ -394,7 +403,8 @@ export class RemoteBotRegistry {
    */
   computers(): Array<{ node: NodeId; name: string; level?: BotLevel; offline?: true; models?: string }> {
     this.load()
-    return [...this.computersByNode.values()].map((c) => {
+    const hidden = this.options.alternateRoutes?.(new Set(this.computersByNode.keys()))
+    return [...this.computersByNode.values()].filter(c => !hidden?.has(c.node)).map((c) => {
       const level = shownGrant(c.grant).level
       return {
         node: c.node,

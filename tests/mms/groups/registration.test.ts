@@ -1,12 +1,12 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { groupProfileProvisioned } from '../../../src/mms/groups/pipe'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { registerGroupMethods } from '../../../src/mms/groups/registerMethods'
-import { MousseMainService } from '../../../src/mms/MousseMainService'
-import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
+import type { HostedGroups } from '../../../src/mms/groups/hosted/HostedGroups'
 import {
   DomainHandlerRegistry,
   type DomainConnectionContext
@@ -26,16 +26,53 @@ function context(overrides: Partial<DomainConnectionContext> = {}): HandlerConte
 }
 
 describe('Groups local dispatch', () => {
-  it('registers only the five named calls and checks authority before resolution', async () => {
+  it('registers only the named calls and checks authority before resolution', async () => {
     const domains = new DomainHandlerRegistry()
     const resolve = vi.fn(async () => new GroupService('other', '', vi.fn(), () => undefined))
     registerGroupMethods(domains, resolve)
     expect([...domains.methods()].sort()).toEqual([
+      'groups.bots.approve',
+      'groups.bots.list',
+      'groups.bots.look',
+      'groups.bots.mentions',
+      'groups.bots.pending',
+      'groups.bots.prepare',
+      'groups.bots.register',
+      'groups.bots.remove',
+      'groups.bots.reply',
+      'groups.bots.reply.status',
+      'groups.channels.create',
       'groups.channels.info',
+      'groups.channels.mute',
+      'groups.channels.posting',
+      'groups.channels.update',
+      'groups.commands.status',
+      'groups.confirm',
+      'groups.connect',
+      'groups.create',
+      'groups.delete',
+      'groups.devices',
+      'groups.history',
       'groups.info',
+      'groups.invite',
+      'groups.join',
+      'groups.join.cancel',
+      'groups.join.preview',
+      'groups.join.status',
+      'groups.leave',
       'groups.list',
       'groups.open',
-      'groups.send'
+      'groups.pending.decide',
+      'groups.pending.list',
+      'groups.permissions',
+      'groups.protect',
+      'groups.retention',
+      'groups.send',
+      'groups.status',
+      'groups.transfer.accept',
+      'groups.transfer.offer',
+      'groups.transfer.pending',
+      'groups.transfer.status'
     ])
     expect(domains.capabilities()).toEqual([CHAT_CAPABILITY])
     for (const [ctx, code] of [
@@ -86,36 +123,4 @@ describe('Groups local dispatch', () => {
     await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
     expect(start).not.toHaveBeenCalled()
   })
-  it('resolves and disposes the admitted profile independently in MMS', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'groups-mms-'))
-    const auth = vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
-    let main: MousseMainService | undefined
-    try {
-      main = await MousseMainService.create({
-        homeDir: join(root, 'home'),
-        repoRoot: root,
-        requireOwnership: false,
-        headless: true
-      })
-      const host = main.getInstallationHost()!
-      const other = host.manager.create({ displayName: 'Studio', slug: 'studio' })
-      const services = await main.getProfileServices(other.id)
-      const dispose = vi.spyOn(services.groups, 'close')
-      const defaultCall = vi.spyOn(main.groups, 'call')
-      const otherCall = vi.spyOn(services.groups, 'call').mockResolvedValueOnce({ groups: [] })
-      const ctx = context({ binding: { profileId: other.id, epoch: 1 } })
-      await expect(main.domains.dispatch(ctx, 'groups.list', {})).resolves.toEqual({ groups: [] })
-      expect(otherCall).toHaveBeenCalledOnce()
-      expect(defaultCall).not.toHaveBeenCalled()
-      await host.disposeProfile(other.id)
-      expect(dispose).toHaveBeenCalledOnce()
-      await expect(services.groups.call('groups.list', {})).rejects.toMatchObject({
-        code: 'unavailable'
-      })
-    } finally {
-      await main?.stop()
-      auth.mockRestore()
-      rmSync(root, { recursive: true, force: true })
-    }
-  }, 30000)
 })

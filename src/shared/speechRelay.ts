@@ -1,8 +1,8 @@
 import type { LocalModelState } from './localModels'
 import { PROVIDER_STT_MAX_BYTES } from './dictation'
 
-/** Supported read aloud playback speeds, shared by desktop settings and remote configuration. */
-export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const
+/** Supported read aloud playback speeds (25% steps up to 300%), shared by desktop settings and remote configuration. */
+export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] as const
 
 /**
  * Remote speech: a paired phone or another of the user's computers manages speech models and
@@ -30,7 +30,8 @@ export const PHONE_SPEECH_METHODS = {
   configure: 'speech.configure',
   upload: 'speech.upload',
   transcribe: 'speech.transcribe',
-  speak: 'speech.speak'
+  speak: 'speech.speak',
+  warm: 'speech.warm'
 } as const
 export type PhoneSpeechMethod = (typeof PHONE_SPEECH_METHODS)[keyof typeof PHONE_SPEECH_METHODS]
 
@@ -44,6 +45,7 @@ export type SpeechJobOp =
   | 'configure'
   | 'transcribe'
   | 'speak'
+  | 'warm'
 
 /** Methods the window uses to serve remote speech requests (local GUI connection only). */
 export const SPEECH_HOST_METHODS = ['speech.host.wait', 'speech.host.take', 'speech.host.progress', 'speech.host.finish'] as const

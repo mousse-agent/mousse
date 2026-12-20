@@ -2,18 +2,19 @@
  * The snapshot of a computer's private lists stream: its size with a long list of threads, what leaves it
  * above 256 KiB, and that it is a document the display stream can carry.
  */
-import { describe, expect, it } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { describe, expect, it, vi } from 'vitest'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
-import { MmsListsSource } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import { MmsListsSource, type ListsSnapshot } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import { refreshProjectOrigin } from '../../../../src/mms/sourceControl/projectOrigin'
 import { threadRow } from '../../../../src/mms/bridge/routed/listRows'
-import { REMOTE_LISTS_CACHE_MAX_BYTES } from '../../../../src/mms/net/store/remoteLists'
 import {
   canonicalJson,
   MAX_DISPLAY_JSON_NODES,
   parseBoundedJsonDocument
 } from '../../../../src/mms/net/sync/codec'
 import { newId } from '../../../../src/shared/net'
-import type { Thread } from '../../../../src/shared/types'
+import type { Project, Thread } from '../../../../src/shared/types'
 
 const T0 = 1_700_000_000_000
 const iso = (n: number): string => new Date(T0 + n * 1000).toISOString()
@@ -43,16 +44,6 @@ describe('the snapshot an owner sends', () => {
     ...extra
   })
 
-  it('stays within what a computer keeps of another’s lists with 2,000 threads', () => {
-    const threads = Array.from({ length: 2000 }, (_, n) => row(n))
-    const source = new MmsListsSource(services(threads), undefined, { private: true })
-    const bytes = Buffer.byteLength(JSON.stringify(source.snapshot()))
-    expect(source.snapshot().threads).toHaveLength(2000)
-    // About 430 bytes a thread: 2,000 threads are under a megabyte, half of what a computer keeps of another's.
-    expect(bytes).toBeLessThan(1024 * 1024)
-    expect(bytes).toBeLessThan(REMOTE_LISTS_CACHE_MAX_BYTES)
-  })
-
   it('is a document the display stream can carry, though not the wire parser: it has far more than 16,384 nodes', () => {
     const threads = Array.from({ length: 2000 }, (_, n) => row(n))
     const value = new MmsListsSource(services(threads), undefined, { private: true }).snapshot()
@@ -75,74 +66,14 @@ describe('the snapshot an owner sends', () => {
     ).toThrow(expect.objectContaining({ code: 'too_large' }))
   })
 
-  it('leaves out threads archived more than 30 days ago, and the subagents under them, above 256 KiB', () => {
-    const day = 24 * 3600_000
-    const old = new Date(Date.now() - 60 * day).toISOString()
-    const recent = new Date(Date.now() - 2 * day).toISOString()
-    const threads: Thread[] = Array.from({ length: 2000 }, (_, n) =>
-      row(n, n < 1500 ? { archivedAt: old } : n < 1600 ? { archivedAt: recent } : {})
-    )
-    // A subagent under a dropped parent goes with it; one under a kept parent stays.
-    threads.push(
-      row(5000, {
-        lineage: {
-          parentThreadId: threads[0]!.id,
-          rootThreadId: threads[0]!.id,
-          relationship: 'subagent'
-        }
-      }),
-      row(5001, {
-        lineage: {
-          parentThreadId: threads[1700]!.id,
-          rootThreadId: threads[1700]!.id,
-          relationship: 'subagent'
-        }
-      })
-    )
-    const source = new MmsListsSource(services(threads), undefined, { private: true })
-    const snapshot = source.snapshot()
-    const ids = new Set(snapshot.threads.map((thread) => thread.id))
-    expect(ids.has(threads[0]!.id)).toBe(false)
-    expect(ids.has(threads[2000]!.id)).toBe(false)
-    expect(ids.has(threads[1550]!.id)).toBe(true)
-    expect(ids.has(threads[2001]!.id)).toBe(true)
-    expect(snapshot.threads).toHaveLength(500 + 1)
-    // A small list is never cut, however old its archive.
-    const small = new MmsListsSource(services(threads.slice(0, 50)), undefined, { private: true })
-    expect(small.snapshot().threads).toHaveLength(50)
-  })
-
-  it('opens a long thread for a phone: past the wire bound, and cut to its newest 8 MiB with a count of the rest', () => {
-    const shown = row(1)
-    let messages: unknown[] = []
-    const fake = {
-      projects: { listProjects: () => [] },
-      threads: { listAllThreads: () => [shown] },
-      orchestrator: { getTurnSnapshot: () => ({}), getTurnState: () => ({}), getMessages: () => messages, listQueue: () => [], isTurnActive: () => false, isActiveTurnRunning: () => false },
-      threadRuntimes: { getActivitySnapshot: () => ({}) },
-      questions: { listPendingForThread: () => [] },
-      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
-    } as never
-    const backend = new MmsRemoteBackend(fake)
-    // 1,000 messages of about 30 nodes each: the 485-message thread that once failed had 16,384+.
-    messages = Array.from({ length: 1000 }, (_, n) => ({
-      id: `m${n}`,
-      role: 'assistant',
-      content: `reply ${n}`,
-      timestamp: '2026-11-13T00:00:00.000Z',
-      tags: Array.from({ length: 24 }, (_, i) => i)
-    }))
-    const whole = backend.snapshot(shown.id) as { messages: unknown[]; earlier?: unknown }
-    expect(whole.messages).toHaveLength(1000)
-    expect(whole.earlier).toBeUndefined()
-    // 12 MiB of messages: a phone gets the newest 8 MiB, another computer all of it (its bound is 16 MiB).
-    messages = Array.from({ length: 12 }, (_, n) => ({ id: `big${n}`, role: 'assistant', content: 'x'.repeat(1024 * 1024) }))
-    const phone = backend.snapshot(shown.id) as { messages: Array<{ id: string }>; earlier?: { count: number } }
-    expect(phone.messages.length).toBeLessThan(12)
-    expect(phone.messages.at(-1)!.id).toBe('big11')
-    expect(phone.earlier?.count).toBe(12 - phone.messages.length)
-    const computer = backend.snapshot(shown.id, { newestOnly: true }) as { messages: unknown[]; earlier?: unknown }
-    expect(computer.messages).toHaveLength(12)
+  it('names an archived thread\'s archive time settledAt too, which is all a phone release reads, on a phone\'s list and the private one', () => {
+    const at = iso(-1)
+    const threads = [row(1), row(2, { archivedAt: at })]
+    for (const options of [{}, { private: true }]) {
+      const [open, archived] = new MmsListsSource(services(threads), undefined, options).snapshot().threads
+      expect(archived).toMatchObject({ archivedAt: at, settledAt: at })
+      expect(open).not.toHaveProperty('settledAt')
+    }
   })
 
   it('lists no personal bot thread, nor its state, for a phone or another computer, and reads none', async () => {
@@ -216,20 +147,138 @@ describe('the snapshot an owner sends', () => {
     // A phone may not read the mark: its list leaves it out, as a bot's.
     expect(new MmsListsSource(fake, undefined, {}).snapshot().threads.map((thread) => thread.id)).toEqual([shown.id])
   })
+  const watchFixture = (threads: Thread[], projects: Project[] = []) => {
+    const threadEmitter = Object.assign(new EventEmitter(), { list: threads, listAllThreads: () => threadEmitter.list })
+    const projectStore = { list: projects, listProjects: () => projectStore.list }
+    const orchestrator = Object.assign(new EventEmitter(), { getTurnSnapshot: () => ({}) })
+    const runtimes = Object.assign(new EventEmitter(), { getActivitySnapshot: () => ({}) })
+    const events = new EventEmitter()
+    const timeouts = new Map<number, () => void>()
+    const intervals = new Map<number, () => void>()
+    let next = 1
+    const timers = {
+      timeouts,
+      intervals,
+      setTimeout: (run: () => void) => (timeouts.set(next, run), next++),
+      clearTimeout: (handle: unknown) => timeouts.delete(handle as number),
+      setInterval: (run: () => void) => (intervals.set(next, run), next++),
+      clearInterval: (handle: unknown) => intervals.delete(handle as number),
+      flush() {
+        for (const [handle, run] of [...timeouts.entries()]) {
+          timeouts.delete(handle)
+          run()
+        }
+      }
+    }
+    const fake = {
+      projects: projectStore,
+      threads: threadEmitter,
+      orchestrator,
+      threadRuntimes: runtimes,
+      questions: new EventEmitter(),
+      events,
+      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
+    } as never
+    return { fake, threadEmitter, projectStore, events, timers }
+  }
 
-  it('gives the person\'s other computers a title still being named, so its row is dimmed there; a phone does not read it', () => {
-    const naming = row(1, { name: 'Fix the login', titleSource: 'provisional' })
-    const named = row(2, { name: 'Fix the login page', titleSource: 'auto' })
-    const own = new MmsListsSource(services([naming, named]), undefined, { private: true }).snapshot().threads as Array<Record<string, unknown>>
-    expect(threadRow(own[0]!, 0, { node: 'n-far', offline: false })).toMatchObject({ name: 'Fix the login', titleSource: 'provisional' })
-    expect(threadRow(own[1]!, 1, { node: 'n-far', offline: false })).not.toHaveProperty('titleSource')
-    const phone = new MmsListsSource(services([naming]), undefined, {}).snapshot().threads as Array<Record<string, unknown>>
-    expect(phone[0]).not.toHaveProperty('titleSource')
+  it.each([
+    { label: 'under 256 KiB', count: 10 },
+    { label: 'over 256 KiB with no old archives', count: 2000 }
+  ])('reuses the size-check serialization for the watched digest ($label)', ({ count }) => {
+    const f = watchFixture(Array.from({ length: count }, (_, n) => row(n)))
+    const source = new MmsListsSource(f.fake, f.timers, { private: true })
+    const received: ListsSnapshot[] = []
+    const stop = source.watch((snapshot) => received.push(snapshot))
+    const spy = vi.spyOn(JSON, 'stringify')
+    try {
+      // Measure a direct snapshot build vs an idle watched reconcile check: digest reuse adds zero stringify calls.
+      spy.mockClear()
+      source.snapshot()
+      const directCalls = spy.mock.calls.length
+
+      spy.mockClear()
+      ;[...f.timers.intervals.values()][0]!()
+      f.timers.flush()
+      expect(spy.mock.calls.length).toBe(directCalls)
+      expect(received).toHaveLength(0)
+
+      // A real change still invalidates and publishes.
+      f.threadEmitter.list = [row(0, { name: 'Updated title' }), ...f.threadEmitter.list.slice(1)]
+      f.threadEmitter.emit('updated')
+      f.timers.flush()
+      expect(received).toHaveLength(1)
+      expect(received[0]!.threads[0]!.name).toBe('Updated title')
+    } finally {
+      spy.mockRestore()
+      stop()
+    }
   })
 
-  it('gives a phone its whole list past the wire bound: a phone parses it with plain JSON.parse', () => {
-    // A phone's list is its own: no trimming. It used to stop at the wire's 16,384 nodes (about 700 threads).
-    const many = Array.from({ length: 2000 }, (_, n) => row(n))
-    expect(new MmsListsSource(services(many), undefined).snapshot().threads).toHaveLength(2000)
+  it('keeps the exact post-trim digest when old archived threads are dropped above 256 KiB', () => {
+    const day = 24 * 3600_000
+    const old = new Date(Date.now() - 60 * day).toISOString()
+    const threads: Thread[] = Array.from({ length: 2000 }, (_, n) =>
+      row(n, n < 1500 ? { archivedAt: old } : {})
+    )
+    const f = watchFixture(threads)
+    const source = new MmsListsSource(f.fake, f.timers, { private: true })
+    const received: ListsSnapshot[] = []
+    const stop = source.watch((snapshot) => received.push(snapshot))
+    try {
+      // Mutating a dropped old archived thread leaves the trimmed snapshot unchanged, so no update is emitted.
+      f.threadEmitter.list[0] = row(0, { archivedAt: old, name: 'Changed dropped archive' })
+      f.threadEmitter.emit('updated')
+      f.timers.flush()
+      expect(received).toHaveLength(0)
+
+      // Mutating a kept thread changes the post-trim digest and emits once.
+      f.threadEmitter.list[1700] = row(1700, { name: 'Changed kept thread' })
+      f.threadEmitter.emit('updated')
+      f.timers.flush()
+      expect(received).toHaveLength(1)
+      expect(received[0]!.threads.some((thread) => thread.name === 'Changed kept thread')).toBe(true)
+    } finally {
+      stop()
+    }
+  })
+
+  it('skips redundant origin-refresh pokes when origins are unchanged, and pokes when an origin resolves', async () => {
+    const cached: Project = { id: 'p1', name: 'Cached', path: '/tmp/cached', createdAt: iso(0), order: 0 }
+    await refreshProjectOrigin(cached, Promise.resolve(new Map([['origin', 'https://github.com/org/cached.git']])))
+
+    const f1 = watchFixture([row(1)], [cached])
+    const stop1 = new MmsListsSource(f1.fake, f1.timers, { private: true }).watch(() => undefined)
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(f1.timers.timeouts.size).toBe(0)
+    } finally {
+      stop1()
+    }
+
+    // Concurrent in-flight origin resolution still pokes once the origin changes from undefined to its fingerprint.
+    const resolving: Project = { id: 'p2', name: 'Resolving', path: '/tmp/resolving', createdAt: iso(0), order: 1 }
+    let finishRemotes!: (remotes: Map<string, string>) => void
+    const inFlight = refreshProjectOrigin(
+      resolving,
+      new Promise<Map<string, string>>((resolve) => {
+        finishRemotes = resolve
+      })
+    )
+    const f2 = watchFixture([row(1)], [resolving])
+    const received: ListsSnapshot[] = []
+    const stop2 = new MmsListsSource(f2.fake, f2.timers, { private: true }).watch((snapshot) => received.push(snapshot))
+    try {
+      expect(f2.timers.timeouts.size).toBe(0)
+      finishRemotes(new Map([['origin', 'https://github.com/org/resolving.git']]))
+      await inFlight
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(f2.timers.timeouts.size).toBe(1)
+      f2.timers.flush()
+      expect(received).toHaveLength(1)
+      expect(received[0]!.projects[0]!.repositoryOrigin).toMatch(/^origin_/)
+    } finally {
+      stop2()
+    }
   })
 })

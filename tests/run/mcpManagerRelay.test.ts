@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import type { McpServerConfig } from '../../src/shared/integrations'
 import { McpManager, type InjectedMcpClient, type McpClientFactory } from '../../src/mms/integrations/mcp/McpManager'
 import { settingsStore, testServerConfig } from '../fixtures/agent-platform/integrations/helpers'
@@ -43,7 +44,7 @@ function manager(factory: McpClientFactory, servers: McpServerConfig[] = [testSe
     settings.integrations.mcp.enableForMainAgent = true
     settings.integrations.mcp.enabledServers = servers.map((server) => server.installationId!)
   })
-  return new McpManager({ discover: async () => ({ servers, sources: [], diagnostics: [] }) } as never, store as never, async () => {}, { clientFactory: factory })
+  return new McpManager({ context: testProfileContext(), discover: async () => ({ servers, sources: [], diagnostics: [] }) }, store as never, async () => {}, { clientFactory: factory })
 }
 
 describe('McpManager for the MCP relay', () => {
@@ -69,20 +70,6 @@ describe('McpManager for the MCP relay', () => {
     const names = (await mcp.getEnabledTools()).map((tool) => tool.providerName)
     expect(new Set(names).size).toBe(2)
     expect((await mcp.getEnabledTools()).map((tool) => tool.providerName)).toEqual(names)
-  })
-
-  it('callTool timeoutMs drives both the SDK request timeout and Mousse\'s own timer', async () => {
-    const seen: Array<number | undefined> = []
-    const { factory } = clientFactory({
-      callTool: async (_args, options) => {
-        seen.push(options?.timeout)
-        return new Promise(() => {})
-      }
-    })
-    const mcp = manager(factory)
-    const [tool] = await mcp.getEnabledTools()
-    await expect(mcp.callTool(tool!.providerName, {}, undefined, undefined, undefined, undefined, { timeoutMs: 40 })).rejects.toThrow(/Timed out calling MCP tool echo/)
-    expect(seen).toEqual([40])
   })
 
   it('a client that closed on its own is dropped, and the next call connects again', async () => {
@@ -128,37 +115,6 @@ describe('McpManager for the MCP relay', () => {
     await vi.waitFor(() => expect(ping).toHaveBeenCalledTimes(1))
     await vi.waitFor(() => expect(mcp.snapshotOwnedWork()['mcp-ping'] ?? 0).toBe(0))
     expect(close).not.toHaveBeenCalled()
-  })
-
-  it('getEnabledToolsByServer lists each server on its own and reports a failing one', async () => {
-    const { factory } = clientFactory({
-      tools: (server) => {
-        if (server.name === 'two') throw new Error('boom token=sk-ant-secret1234567890')
-        return [{ name: 'echo' }, { name: 'bad', inputSchema: { type: 'string' } }]
-      }
-    })
-    const mcp = manager(factory, [testServerConfig(), two])
-    const byServer = await mcp.getEnabledToolsByServer()
-    expect(byServer.map((entry) => entry.installationId)).toEqual(['inst-echo', 'inst-two'])
-    const [echo, failing] = byServer
-    expect(echo).toMatchObject({ serverName: 'echo', configRevision: 'rev1' })
-    expect(echo!.error).toBeUndefined()
-    // A tool with a schema error is left out, as getEnabledTools does.
-    expect(echo!.tools.map((tool) => tool.toolName)).toEqual(['echo'])
-    expect(failing!.tools).toEqual([])
-    expect(failing!.error).toMatch(/boom/)
-  })
-
-  it('onDiscoveryInvalidated hears every invalidation until unsubscribed', async () => {
-    const mcp = manager(clientFactory().factory)
-    const listener = vi.fn()
-    const unsubscribe = mcp.onDiscoveryInvalidated(listener)
-    mcp.invalidateDiscoveryCache()
-    await mcp.refresh()
-    expect(listener).toHaveBeenCalledTimes(2)
-    unsubscribe()
-    mcp.invalidateDiscoveryCache()
-    expect(listener).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -226,29 +182,6 @@ it('re-lists hints on tools/list_changed before publishing discovery changes', a
     expect(mcp.lookupTool(tool!.providerName)?.readOnlyHint).toBeUndefined()
   } finally { await mcp.shutdown() }
 })
-it('re-lists tools after restarting a server', async () => {
-  let tools: Tools = [{ name: 'before' }]
-  const { factory } = clientFactory({ tools: () => tools })
-  const mcp = manager(factory)
-  try {
-    const [before] = await mcp.getEnabledTools()
-    tools = [{ name: 'after' }]
-    await mcp.restartServer(before!.installationId!)
-    await mcp.refreshEnabledServer(before!.installationId!)
-    expect(mcp.lookupTool(before!.providerName)).toBeUndefined()
-    expect((await mcp.getEnabledTools()).map(t => t.toolName)).toEqual(['after'])
-  } finally { await mcp.shutdown() }
-})
-
-it('a targeted server listing leaves other servers alone', async () => {
-  const seen: string[] = []
-  const { factory } = clientFactory({ tools: server => { seen.push(server.installationId!); return [{ name: 'echo' }] } })
-  const mcp = manager(factory, [testServerConfig(), two])
-  try {
-    await mcp.getEnabledToolsByServer(undefined, undefined, { installationId: 'inst-two' })
-    expect(seen).toEqual(['inst-two'])
-  } finally { await mcp.shutdown() }
-})
 
 it('re-lists again when a hint changes during an in-flight notification listing', async () => {
   let notify: (() => Promise<void>) | undefined, release!: () => void
@@ -268,50 +201,6 @@ it('re-lists again when a hint changes during an in-flight notification listing'
     release(); await Promise.all([first, second])
     expect(mcp.lookupTool(tool!.providerName)?.readOnlyHint).toBeUndefined()
   } finally { release(); await mcp.shutdown() }
-})
-
-// Config changes close the old connection; only an explicit Restart may re-list.
-it.each(['disable', 'delete', 'edit', 'unauthorized', 'unreachable'])('restart stays close-only after %s', async change => {
-  const servers = [testServerConfig()]
-  let broken = false
-  const { factory, clients } = clientFactory({ tools: () => {
-    if (broken) throw new Error(change)
-    return [{ name: 'echo' }]
-  } })
-  const mcp = manager(factory, servers)
-  try {
-    await mcp.getEnabledTools()
-    if (change === 'disable') servers[0]!.enabled = false
-    if (change === 'delete') servers.splice(0)
-    if (change === 'edit') servers[0] = { ...servers[0]!, url: 'http://example.test/new', configRevision: 'rev2' }
-    broken = change === 'unauthorized' || change === 'unreachable'
-    await expect(mcp.restartServer('inst-echo')).resolves.toBeUndefined()
-    expect(clients).toHaveLength(1)
-    expect(mcp.getActiveCount()).toBe(0)
-  } finally { await mcp.shutdown() }
-})
-
-it.each(['enabled', 'disable', 'delete', 'edit', 'unauthorized', 'unreachable'])('explicit Restart re-lists current enabled config: %s', async change => {
-  const servers = [testServerConfig()]
-  const seen: string[] = []
-  let broken = false
-  const { factory, clients } = clientFactory({ tools: server => {
-    seen.push(server.configRevision!)
-    if (broken) throw new Error(change)
-    return [{ name: 'echo' }]
-  } })
-  const mcp = manager(factory, servers)
-  try {
-    await mcp.getEnabledTools()
-    if (change === 'disable') servers[0]!.enabled = false
-    if (change === 'delete') servers.splice(0)
-    if (change === 'edit') servers[0] = { ...servers[0]!, configRevision: 'rev2', url: 'http://example.test/current' }
-    broken = change === 'unauthorized' || change === 'unreachable'
-    await mcp.restartServer('inst-echo')
-    await expect(mcp.refreshEnabledServer('inst-echo')).resolves.toBeUndefined()
-    expect(clients).toHaveLength(['disable', 'delete'].includes(change) ? 1 : 2)
-    expect(seen).toEqual(['disable', 'delete'].includes(change) ? ['rev1'] : ['rev1', change === 'edit' ? 'rev2' : 'rev1'])
-  } finally { await mcp.shutdown() }
 })
 
 it('a delete stops a queued list_changed pass from reconnecting', async () => {

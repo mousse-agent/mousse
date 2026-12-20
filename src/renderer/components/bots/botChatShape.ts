@@ -86,7 +86,7 @@ const noteRow = (note: BotWindowLine): BotChatRow => (note.cut
   : { kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
 
 /** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it), or an agent thread (`threadId`). */
-export interface BotExchangeSender { name: string; botId?: string; threadId?: string }
+export interface BotExchangeSender { name: string; botId?: string; computer?: string; threadId?: string }
 
 /**
  * A run of messages the owner's other bots or agent threads sent this bot, one after another (`botMessageFrom`,
@@ -101,7 +101,7 @@ function exchangeSender(row: BotChatRow): BotExchangeSender | undefined {
   if (row.kind !== 'message') return undefined
   const { message } = row
   const from: BotMessageFrom | undefined = message.author === 'bot' ? botMessageFrom(message) : undefined
-  if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}) }
+  if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}), ...(from.computer ? { computer: from.computer } : {}) }
   // Only a message an agent thread sent the bot (`thread_send` to it): the report of the bot's own work is its reply to
   // the owner, and a question from work waits on them, so neither folds.
   const thread = threadMessageRow(message) ? message.fromThread : undefined
@@ -141,10 +141,10 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   return runs
 }
 
-/** One thread by its id; one bot by its id when both rows keep it, else by the name each holds. */
+/** One thread by its id; one bot by its id when both rows keep it, else by the name (and computer, for offered rows) each holds. */
 const sameSender = (a: BotExchangeSender, b: BotExchangeSender) => (a.threadId || b.threadId
   ? a.threadId === b.threadId
-  : a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
+  : a.botId && b.botId ? a.botId === b.botId : a.name === b.name && a.computer === b.computer)
 
 /** The quiet line an answer the owner tapped leaves in place of their bubble: "You answered “Flat B”". */
 export function tappedAnswerLine(label: string): string {
@@ -487,13 +487,19 @@ export function launchedLook(status: BotLaunchedThread['status']): { tone: Launc
 }
 
 /**
- * The threads the bot started, split for its list: those still going (working first, then waiting on the owner, on hold
- * too), and the rest under "Recent" (idle, then ended, the most recently updated first), in the summary's order (`compareLaunched`).
- * "Recent" keeps only those updated in the six hours before `now` (`launchedRecent`): one drops off by itself while the list is open.
+ * The threads the bot started, split for its list: those that keep it busy (`active`: working first, then waiting on
+ * your answer), counted by "Managing 2 threads" under its name; those on hold until you continue them (`held`), listed
+ * apart since they no longer keep it busy; and the rest under "Recent" (idle, then ended, the most recently updated
+ * first), in the summary's order (`compareLaunched`). "Recent" keeps only those updated in the six hours before `now`
+ * (`launchedRecent`): one drops off by itself while the list is open, still counted by "See all".
  */
-export function launchedGroups(threads: readonly BotLaunchedThread[], now: number): { going: BotLaunchedThread[]; ended: BotLaunchedThread[] } {
+export function launchedGroups(threads: readonly BotLaunchedThread[], now: number): { active: BotLaunchedThread[]; held: BotLaunchedThread[]; ended: BotLaunchedThread[] } {
   const ordered = [...threads].sort(compareLaunched)
-  return { going: ordered.filter(launchedGoing), ended: ordered.filter((thread) => !launchedGoing(thread) && launchedRecent(thread, now)) }
+  return {
+    active: ordered.filter(launchedActive),
+    held: ordered.filter((thread) => launchedGoing(thread) && !launchedActive(thread)),
+    ended: ordered.filter((thread) => !launchedGoing(thread) && launchedRecent(thread, now))
+  }
 }
 
 /** What the sticker on the header's face shows. */

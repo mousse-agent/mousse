@@ -116,8 +116,6 @@ export function runProvenance(kind: string | undefined): BotActivationProvenance
 /** The tools whose cell a chat turn's start decides at the call (`BotAuthority.turnRefusals`), and the cell. */
 const TURN_TOOLS: ReadonlyArray<readonly [string, keyof BotTurnRights]> = [
   ['watch_start', 'watchStart'], ['remind', 'remind'], ['question_answer', 'relayAnswer'], ['question_ask', 'asksOwner'], ['question_withdraw', 'asksOwner'],
-  // Handing its browser to the owner asks them to act, as a question does.
-  ['browser_request_human', 'asksOwner'],
   ['bot_send', 'botSend'], ['work_start', 'workStart'], ['work_wait', 'workWait'], ['subagent_start', 'subagents'],
   // Turning an automation on starts work in the owner's name, as starting a thread does: never from another bot's message.
   ['automation_enable', 'threadsAct']

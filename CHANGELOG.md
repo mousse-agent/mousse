@@ -6,9 +6,164 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Local file links and inline code chips in chat now look quieter so replies are easier to read, and web links show each site's own favicon when available with the monochrome icon as a fallback.
+- Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
+- Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.
+- A bot's browser tabs now show even when the thread right panel is closed.
+- Hosted Mousse Groups now receive new messages live without a manual refresh, and if live updates drop they quietly reconnect and check for new messages in the background.
+- Group chats now use the same message box as personal bot chats, with emoji, dictation, keyboard shortcuts, and the `@` bot picker built in. Attachments stay hidden until Groups support files.
+- Group chats now open a bot picker when you type `@`, send resolved bot mentions when the Group engine supports them, and show a plain notice instead of silently ignoring `@Name` when it does not or when the bot is not in the channel.
+- Read-only reviews and subagents on OpenCode now work in your own folder and can only read, instead of running in a separate copy.
+- Group channel messages now use the same rounded chat bubbles, grouped sender layout, hover actions (read aloud, copy, reply), and expandable bot run details as personal bot chats.
+- Same-network discovery now keeps recent announcements so dropped queries do not lose nearby computers, and stops retrying blocked outbound dials when an inbound direct connection already works.
+- Forking from any finished turn now works even when that turn has no code checkpoint, and applets in forked threads and side chats render, save state, and can be edited.
+- Settings now detects Windows Firewall block rules for mousse-helper.exe and active Public networks, and shows plain steps to allow Mousse.
+- Opening a busy Group channel now keeps the last messages on screen, spaces out retries with jitter, pauses retries while the window is hidden, avoids duplicate opens and reconnect refreshes, and stops pass supply from getting stuck behind a full queue.
+- Ask to close voice chat out loud and it asks you to confirm before ending once its reply finishes speaking.
+- Voice chat and Read Aloud speeds now step by 25% up to 3x, work without blocking on approval prompts in Ask or read-only modes, and carry over when Read Aloud runs on another computer.
+- Offered messages passed from a bot on another computer now fold behind the bot message chip and show that bot's face, colour and clean message text instead of a raw quote header.
+- Background command and system notices no longer show up as queued messages on phones or desktop, consecutive command finishes collapse into one expandable row, and waiting steers keep live thinking in place.
+- Search in the sidebar, Command Palette, and agent tools now covers personal bot chats, matches multi-word queries across messages and titles, and shows matching archived threads while searching.
+- Creating a Mousse Plus Group now retries once after a dropped connection if Plus never received it, and records why setup stalled.
+- You can now join a Group by pasting an invite link or code from the Join button in the Groups sidebar or from the Create a new Group dialog.
+- Bots in a Group now show their own picture in lists, replies and mentions.
+- The subagents list beside a thread on another computer keeps up again: running subagents show, rows no longer stick on Starting, and finished ones stay listed.
+- Groups now show an Invite people button in the header and settings, list pending invites you can copy or revoke in the session, and explain invite and join errors in plain words.
+- You can mute a thread to silence its notifications and badge count, or hide it for a set time, until it replies, or forever, and bring it back from the Hidden filter or search.
+- Short or quiet dictation clips are recognized more reliably with Moonshine speech models instead of coming back empty or cut off.
+- In voice chat you can always talk over a reply to stop it, and the Interrupt by voice setting is gone.
+- Voice chat's "One moment" style updates now start at once and no longer hold up the reply.
+- Read Aloud and voice replies sound calmer: natural pauses at commas, dashes, colons and sentence ends, and no clipped word endings.
+- Kokoro read aloud sounds more natural: English words are pronounced the way the voice was trained, and short replies no longer sound rushed.
+- Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
+- Reading aloud with another computer's voice starts the next sentence sooner and keeps natural pauses.
+- Voice chat replies start sooner: spoken messages think at the lowest level, and a bot's chat keeps its warm Claude process.
+- Selecting text shows only Read aloud and Reply, Review with… in a message footer is now an icon button, and message timestamps and actions always sit below their message.
+- A message you send while Claude starts a turn by itself, after a background task, now goes into that turn instead of waiting until it ends.
+- A device paired with IP now connects right away instead of showing offline until Mousse restarts.
+- A message you send while the agent thinks, writes or only reads files now goes in at once; it waits only for a command or an edit that is running.
+- Type /sidechat in a thread to open a new side chat, and add a question to send it there right away.
+- The phone app lists archived threads under Archived again, not with the open ones.
+- Group settings now show message retention of 0 as Forever instead of 0 days, and let admins set it back to Forever.
+
+- Group settings now lay out your bots with full-width names and descriptions, clear mention summaries, themed Add and Who can mention dialogs, and a confirmation before removing a bot.
+
+- Groups stay listed across refreshes and connection blips, new Groups show up right away, and a channel that cannot open says why and retries.
+- A note Mousse sends the agent while it works, such as your answer to its question or a subagent's result, no longer shows as raw markup in the Steer block.
+- A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
+- Creating a Group no longer warns you to check its status when setup just takes a little longer.
+- Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
+- Computers linked through your Mousse ID now show their real name instead of a generic label like "Linux x64".
+- Opening a remote subagent that runs on this computer now opens it directly instead of showing a pairing error.
+- The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
+- A long message sent into a running reply no longer leaves the chat on blank space when it folds.
+- Typing in a bot chat no longer lags in long chats.
+- Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.
+- Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.
+- The model you ask for a review now sits in your message where you typed it, so Backspace removes it, and you can pick how hard it thinks.
+- Reviews by Antigravity now start read-only instead of failing, and an agent that cannot be kept read-only reviews in a copy of its own.
+- A review shows right in the chat with its answer, and you can send its takeaways to your next message.
+- Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
+- A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
+- A message you send while the agent works no longer also shows a "Steered" banner above the composer; it shows in the reply.
+- Switching back to a thread now opens it where you left off reading, instead of at the bottom.
+- A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.
+- A file a reply on another computer handed you now opens in the Files side panel instead of a popup.
+- A bot's picture saved again under the same name now shows the new version instead of the old one.
+- Opening a thread from a link now keeps the sidebar on the list you picked and scrolls to that thread.
+- Subagents keep the icon and model they ran on after you switch the parent thread's model.
+- The Threads tab's project filter now takes several projects, and "All projects" unticks or ticks them all.
+- The sidebar keeps the list you picked (Projects or Threads) after a project path, a bot's "See all" or a thread link shows another one.
+- Links in a bot chat open in that bot's browser, and Ctrl/Cmd+click opens them in your own browser.
+- You can now stop a bot while it works on a wake-up, a thread's update or another bot's message.
+- Your replies in a bot chat now keep their quote after they are sent, even right under the message they answer.
+- Turns and Git actions start sooner when many threads are open.
+- Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
+- Jumping to a removed message in a bot chat now says it is no longer available.
+- New long bot replies stay expanded while you stay in the chat, and fold when you come back.
+- An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
+- Agents can now see why a subagent or watched thread is still waiting, and whether its last run paused, failed or was stopped.
+- A bot chat no longer jumps while older messages load or replies arrive, and your own scroll stops Go to latest.
+- Reduced disk and CPU work on turns by indexing `effects(run_id)` and masking only the latest reply for sidebar previews.
+- Opening a thread that takes a moment to load now shows a quiet loading indicator instead of a blank screen.
+- Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
+- Mousse uses less graphics power while replies stream and dialogs cover running tasks.
+- You can finish creating a Group on Mousse servers after updating the desktop app.
+- Create a Group from the Groups list with no setup first: it turns on networking for you, never the old Bridge.
+- Antigravity turns no longer stop after 15 minutes while a long command runs, and a command that never ends is named in the error.
+- Uploads from another device report progress sooner and save it in larger batches.
+- Provider launch settings and sign-out state are saved with each provider entry.
+- Antigravity uses agy, and Grok Build is the Grok agent in Providers.
+- Requests to another computer now ask for an update when that computer cannot do what you asked.
+- Thread links wrapped alone in inline code now appear as clickable thread chips.
+- Agent notes fold behind the turn summary and group into one expandable row when shown.
+- Markdown checklists now keep normal text styling, nesting, bullets, hanging alignment, and themed checkboxes.
+- Empty Projects sidebar and new chats now offer direct Open folder and Clone repository actions.
+- Worktree cleanup can now remove large ignored dependency and build folders while preserving other ignored files.
+- Computers can reconnect when their clocks differ by up to 30 seconds.
+- Computers signed in with your Mousse ID connect automatically. Change access in Settings → Devices.
+- Sidebar filter: "All projects" toggles all, Bot picks several bots, and Archived hides unticked projects.
+- In bot chats, a reply quote shows a photo icon and "photo" or "3 photos" instead of the file names.
+- Read Aloud starts playing right away, pauses smoothly, and reads markdown, links, dates, numbers, and nested brackets naturally without speaking punctuation or paths.
+- Cancelling a bot terminal restart or retry no longer opens a shell on a computer from an earlier move.
+- The Working section grows smoothly on hover again instead of stuttering for over a second.
+- After you submit a sign-in code, Mousse shows progress and confirms when you are signed in.
+- Finished background helpers no longer show as working again when a new turn starts.
+- Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.
+- This computer uses one switch for thread access, and bot faces use one style with no Labs toggle.
+- Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.
+- On Linux, the window uses less GPU while a thread works or a reply streams, with the same rounded corners.
+- A bot message that was sent just before the computer stopped can be recovered when the device reconnects.
+- Antigravity 1.6 and later can use less memory when two chats run at the same time.
+- Add one of your bots to a chat Group, and choose who can mention it there.
+- Cancel a Group while it is being created, leave a hosted Group or delete one you own.
+- Transfer Group ownership to another member from Group info.
+- Groups on your own server can now set how long messages are kept, mute a channel for yourself, let only admins post in a channel, and leave or delete a Group. A channel says when older messages were removed.
+- Live messages in an open chat Group now highlight mentioned bots as they arrive.
+- Create a Group on your own server: connect it with its setup link and code, and see your devices in Group info.
+- A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
+- Agents reading a page no longer see any part of a password or its length, even after Show password.
+- Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
+- Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
+- Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
+- Pointing at a thread link underlines it instead of drawing a box around it.
+- Hide all in a provider's model list now hides every model. With a filter typed, it hides only the ones that match.
+- Error reports are sent anonymously through Mousse, no GitHub account needed. File with gh still uses your own.
+- In the side panel browser, agents fill a field by its label and are told about CAPTCHAs, cookie walls and sign-ins.
+- An open chat Group now shows new messages and member changes as they happen.
+- Opening a thread shows its own model in the model picker at once, not the model of the thread you had open before.
+- Sent messages no longer get stuck on "Sending…": a small clock shows until sent, or "Not sent" with Retry.
+- Your message now shows above the agent's Thinking row when a queued message starts its turn.
+- A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
+- Turning Networking back on works again on a computer that joined another computer's network.
+- Agents can search any folder by its full path and run commands like `npm run format`. Whole-disk searches stay refused.
+- Pages with a CAPTCHA, cookie wall, or sign-in or access error now open with a short note instead of failing.
+- Mousse's own browser no longer tells sites it is automated, the same as the browser in the side panel.
+- Browser actions now say when nothing checked their result, instead of always saying it worked.
+- Agents fill forms more reliably: empty fills clear, typing goes at the end, and shortcuts reach the page.
+- A bot's browser screenshots are saved to its files, not sent to you on their own. The bot shows one when it chooses.
+- Every browser view has one take-over button: press it to use the page yourself, and again to hand it back.
+- A subagent can take its parent's browser tab and hand it back. It goes back by itself when the subagent stops.
+- Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
+- Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
+- The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
+- With Asks first on, a bot can use a connected extension's tools again. Only tools that change things ask first.
+- An agent can fall back to a model with no price data, such as a local model, without the costlier-fallback switch.
+- Groups on your own server can now add and edit channels, change who may add channels or invite, and share invite links.
+- A bot's list of running work and threads no longer gets cut off by the pane around it.
+- The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
+- While a connection runs through the Mousse relay, Devices shows what is left this month and when it resets.
+- Devices names relays as your relay or the Mousse relay, not by address, and uses a trusted relay without asking.
+- A Claude Code workflow now shows its phases and agents while it runs: above the message box, in Nest and in the chat.
+- A message to a bot that waits for your permission no longer counts as Not now. The ask stays open until you answer it.
+- The sidebar's Working section now shows two threads at rest and grows only while you point at it.
+- A long thread title in the sidebar no longer pops a tooltip over the list; its side card shows it in full.
+- Appearance settings have separate controls for window transparency and for frosted glass on menus and dialogs.
+- On Linux Wayland desktops, Mousse now runs natively on Wayland. The translucent window has no background blur there.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
 - The account menu now says to sign in again when this computer has no email saved for your Mousse ID.
 - A message you send while an agent runs a tool now waits for it, and is never read as you declining it.
+- A message sent while an approval or question waits no longer answers it. It goes in once you answer the card.
 - An empty message box no longer opens far too tall in the side panel.
 - A phone you blocked on your Mousse ID account now shows Blocked on its row, with Unblock to let it ask again.
 - A thread on another computer you read before opens at once from its copy here. A slow update says "Syncing…".
@@ -94,6 +249,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
+- The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
+- One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

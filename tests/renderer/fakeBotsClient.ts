@@ -17,6 +17,18 @@ import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/
 import type { SecretShareView } from '../../src/shared/secform'
 import type { BotFolderListing } from '../../src/shared/bots/personal/remoteFiles'
 
+const SONNET = { instanceId: 'claude', model: 'sonnet' }
+const MODEL_CHOICES = {
+  providers: [{ id: 'claude', instanceId: 'claude', label: 'Claude', models: [{ id: 'sonnet', label: 'Sonnet' }] }],
+  computer: 'this_computer',
+  computers: [{ id: 'this_computer', name: 'Desk' }]
+}
+
+export const readyBotModelChoices = {
+  ...MODEL_CHOICES,
+  last: { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET }
+}
+
 export const AT = '2026-11-07T09:00:00.000Z'
 
 export function summary(id: string, over: Partial<BotSummary> = {}): BotSummary {
@@ -197,7 +209,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     remoteWebPicture: vi.fn((botId, messageId, src, hash, width) => record('remoteWebPicture', [botId, messageId, src, hash, width], () => ({ path: `/home/me/.mousse/bots/remote-files/web-${(hash ?? 'f'.repeat(16)).slice(0, 16)}.png`, name: `web-${(hash ?? 'f'.repeat(16)).slice(0, 16)}.png`, size: 3 }))),
     // A picture from the web a bot's message shows, as the bot's computer hands it over (`bots.chat.webPicture`): three bytes.
     webPicture: vi.fn((botId, messageId, src, offset) => record('webPicture', [botId, messageId, src, offset], () => ({ mime: 'image/png', size: 3, offset, dataB64: 'AQID' }))),
-    stop: vi.fn((botId) => record('stop', [botId], () => undefined)),
+    stop: vi.fn((botId, activationId?: string) => record('stop', activationId ? [botId, activationId] : [botId], () => undefined)),
     stopWork: vi.fn((botId, workId) => record('stopWork', [botId, workId], () => undefined)),
     markRead: vi.fn((botId, at) => record('markRead', [botId, at], () => undefined)),
     react: vi.fn((botId, messageId, emoji) => record('react', [botId, messageId, emoji], () => {
@@ -240,8 +252,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       return next
     })),
     addSchedule: vi.fn((botId, when, prompt, model) => record('addSchedule', [botId, when, prompt, model], () => detail(botId))),
-    model: vi.fn((botId) => record('model', [botId], () => ({ model: null, models: [{ model: 'sonnet', label: 'Claude · sonnet' }], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }))),
-    setModel: vi.fn((botId, model) => record('setModel', [botId, model], () => detail(botId).summary)),
+    model: vi.fn((botId) => record('model', [botId], () => ({ ...MODEL_CHOICES, slots: { talk: null, light: null, medium: null, hard: null } }))),
     setSlots: vi.fn((botId, change) => record('setSlots', [botId, change], () => detail(botId).summary)),
     setCustomSlot: vi.fn((botId, name, pick, description) => record('setCustomSlot', [botId, name, pick, description], () => detail(botId).summary)),
     clearChat: vi.fn((botId) => record('clearChat', [botId], () => { fake.chats[botId] = [] })),
@@ -257,7 +268,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.memory[botId] = []
       return detail(botId).summary
     })),
-    modelChoices: vi.fn((node?: string) => record('modelChoices', node ? [node] : [], () => ({ models: [{ model: 'sonnet', label: 'Claude · sonnet' }], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }))),
+    modelChoices: vi.fn((node?: string) => record('modelChoices', node ? [node] : [], () => readyBotModelChoices)),
     removeSchedule: vi.fn((botId, scheduleId) => record('removeSchedule', [botId, scheduleId], () => {
       const next = { ...detail(botId), runs: detail(botId).runs.filter((item) => item.id !== scheduleId) }
       fake.details[botId] = next

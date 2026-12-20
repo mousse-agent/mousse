@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { parseArgv, readNotes, recordNotes, repoRoot, stripAnsi, trimText, workingTreeFingerprint } from './work-lib.mjs';
+import { checkDeps } from './ensure-deps.mjs';
 
 const HELP = `Usage: node scripts/verify.mjs [test files...] [--typecheck web|node|all] [options]
 
@@ -164,7 +165,7 @@ function runTool(root, script, args, { timeout }) {
 function runVitest(root, files, maxFailures, known) {
   const vitest = nodeTool(root, ['vitest', 'vitest.mjs']);
   const command = `npx vitest run ${files.join(' ')}`;
-  if (!vitest) return { command, ok: false, summary: 'vitest is not installed here (run npm ci or link node_modules)', failures: [], ms: 0 };
+  if (!vitest) return { command, ok: false, summary: 'vitest is not installed here (run npm ci in this checkout)', failures: [], ms: 0 };
   const dir = mkdtempSync(join(tmpdir(), 'verify-'));
   const outputFile = join(dir, 'report.json');
   try {
@@ -217,6 +218,18 @@ export function main(argv, { cwd = process.cwd() } = {}) {
   let dirty;
   try {
     root = repoRoot(cwd);
+  } catch (error) {
+    console.log(`NOT VERIFIED: ${error.message}`);
+    return 1;
+  }
+  // Fail fast without installing or mutating node_modules when dependencies are absent, linked, or stale.
+  const deps = checkDeps(root);
+  if (!deps.ok) {
+    console.error(`verify: FAIL — ${deps.reason}`);
+    console.error('Setup: run `npm ci` in this checkout (or run a supported dev/build command). verify never installs or links dependencies.');
+    return 1;
+  }
+  try {
     ({ head: sha, tree, dirty } = workingTreeFingerprint(root));
   } catch (error) {
     console.log(`NOT VERIFIED: ${error.message}`);

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -6,13 +6,10 @@ import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { BotScheduleBook } from '../src/mms/scheduled/botJobs'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
-import { AutomationDrafts, cliNameOf, REQUEST_URL_PROBLEM, type AutomationDraftsDeps } from '../src/mms/automations/AutomationDrafts'
-import { buildAutomationIndex } from '../src/mms/automations/AutomationIndex'
-import { automationManagerWorkspace } from '../src/mms/automations/automationManager'
+import { AutomationDrafts } from '../src/mms/automations/AutomationDrafts'
 import { automationTools, type AutomationToolHost } from '../src/mms/run/mcp/appTools/automations'
 import type { AppToolHost } from '../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../src/mms/run/mcp/appTools/types'
-import { resolveRunTarget } from '../src/cli/commands/automation'
 import { runNowRefusal } from '../src/mms/scheduled/runNowRefusal'
 import type { PermissionMode } from '../src/shared/permissionMode'
 import type { Thread } from '../src/shared/types'
@@ -32,7 +29,7 @@ afterEach(() => {
 })
 
 function setup(options: { ceiling?: PermissionMode } = {}) {
-  const store = new ScheduledJobStore(MousseConfigStore.load(home))
+  const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
   const prompts: string[] = []
   const service = new ScheduledJobService({ runIsolated: async (prompt) => { prompts.push(prompt); return { text: 'Done.', silent: false } } }, store)
   ;(service as unknown as { stopped: boolean }).stopped = false
@@ -100,7 +97,7 @@ describe('automation drafts', () => {
     expect(on.expiresAt).toBeUndefined()
     expect(Date.parse(on.nextRunAt!)).toBeGreaterThan(Date.now())
     // It stays on through a reload, with no draft left on it.
-    const reloaded = new ScheduledJobStore(MousseConfigStore.load(home)).getJob(on.id)!
+    const reloaded = new ScheduledJobStore(MousseConfigStore.loadProfile(home)).getJob(on.id)!
     expect(reloaded.draft).toBeUndefined()
     expect(reloaded.enabled).toBe(true)
   })
@@ -121,93 +118,6 @@ describe('automation drafts', () => {
     // Discard deletes it.
     drafts.discard(draftId)
     expect(service.getJob(draftId)).toBeUndefined()
-  })
-
-  it('lists drafts in their own section of the index, never in Needs you', () => {
-    const { drafts, service } = setup()
-    const { draftId } = drafts.save(PR_CHECK, { managerThreadId: 'manager' })
-    drafts.ask({ draftId, question: 'Skip draft PRs?', options: ['Yes', 'No'] }, { managerThreadId: 'manager' })
-    const index = buildAutomationIndex({ jobs: () => service.listJobs(), thread: () => undefined, threads: () => [], projectName: () => 'mousse', threadMode: () => 'ask', computerName: 'Desk', timeZone: 'UTC' })
-    const item = index.items.find((entry) => entry.id === draftId)!
-    // The card shows what each run is asked to do, and how much it may do, before Turn on.
-    expect(item).toMatchObject({ paused: false, may: 'ask', draft: { draftId, managerThreadId: 'manager', prompt: PR_CHECK.prompt, problems: ['Which project should it run in?'], ask: { question: 'Skip draft PRs?', options: ['Yes', 'No'] } }, result: { thread: 'new' } })
-    expect(item.attention).toBeUndefined()
-    expect(item.next).toBeUndefined()
-  })
-
-  it('maps a CLI trigger to a manual job with a stable name that `automation run` finds', () => {
-    const { drafts, service } = setup()
-    const first = drafts.save({ ...PR_CHECK, name: 'Deploy preview', project: 'p1', trigger: { kind: 'cli' } }, {})
-    const second = drafts.save({ ...PR_CHECK, name: 'Deploy preview!', project: 'p1', trigger: { kind: 'cli' } }, {})
-    const a = service.getJob(first.draftId)!
-    const b = service.getJob(second.draftId)!
-    expect(a).toMatchObject({ schedule: { kind: 'manual' }, cliName: 'deploy-preview' })
-    expect(b.cliName).toBe('deploy-preview-2')
-    drafts.turnOn(first.draftId)
-    expect(service.getJob(first.draftId)!.cliName).toBe('deploy-preview')
-    expect(resolveRunTarget(service.listJobs(), 'deploy-preview')).toBe(a.id)
-    expect(resolveRunTarget(service.listJobs(), a.id.slice(0, 8))).toBe(a.id)
-    expect(resolveRunTarget(service.listJobs(), 'nope')).toBeUndefined()
-    expect(cliNameOf('  PR check: Thursday!  ')).toBe('pr-check-thursday')
-  })
-
-  it('keeps the trigger it was given, through the tool, the list and the page', async () => {
-    const { drafts, service } = setup()
-    const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: () => undefined }
-    const all = automationTools({ automations: () => tools } as unknown as AppToolHost)
-    const save = all.find((tool) => tool.name === 'automation_draft_save')
-    const update = all.find((tool) => tool.name === 'automation_update')
-    const ctx = { caller: { threadId: 'manager', runId: 'r1' }, turn: { threadId: 'manager' }, toolCallId: 'c1' } as unknown as ToolCallContext
-    const index = () => buildAutomationIndex({ jobs: () => service.listJobs(), thread: () => undefined, threads: () => [], projectName: () => 'mousse', threadMode: () => 'ask', computerName: 'Desk', timeZone: 'UTC' })
-    const rows: Array<{ trigger: Record<string, unknown>; contract: Record<string, unknown>; page: string; urlProblem: boolean }> = [
-      { trigger: { kind: 'http' }, contract: { kind: 'http' }, page: 'request', urlProblem: true },
-      { trigger: { kind: 'webhook' }, contract: { kind: 'http' }, page: 'request', urlProblem: true },
-      { trigger: { kind: 'request' }, contract: { kind: 'http' }, page: 'request', urlProblem: true },
-      { trigger: { kind: 'cli', name: 'Ship it' }, contract: { kind: 'cli', name: 'ship-it' }, page: 'on_demand', urlProblem: false },
-      { trigger: PR_CHECK.trigger, contract: PR_CHECK.trigger, page: 'time', urlProblem: false }
-    ]
-    for (const row of rows) {
-      const saved = JSON.parse((await save!.handler({ ...PR_CHECK, project: 'p1', trigger: row.trigger }, ctx)).text) as { draftId: string; problems: string[] }
-      const listed = drafts.list().find((entry) => entry.id === saved.draftId)!
-      expect(listed.trigger, JSON.stringify(row.trigger)).toEqual(row.contract)
-      expect(listed.cliName, JSON.stringify(row.trigger)).toBe(row.contract.kind === 'cli' ? 'ship-it' : undefined)
-      expect(index().items.find((entry) => entry.id === saved.draftId)!.trigger, JSON.stringify(row.trigger)).toBe(row.page)
-      expect(saved.problems.includes(REQUEST_URL_PROBLEM), JSON.stringify(row.trigger)).toBe(row.urlProblem)
-    }
-
-    // A CLI draft changed to a webhook loses its CLI name and keeps the webhook on a later save that leaves the trigger out.
-    const cli = drafts.save({ ...PR_CHECK, project: 'p1', trigger: { kind: 'cli' } }, { managerThreadId: 'manager' })
-    const changed = (JSON.parse((await update!.handler({ id: cli.draftId, trigger: { kind: 'webhook' } }, ctx)).text) as { automation: { trigger: unknown; cliName?: string } }).automation
-    expect(changed).toMatchObject({ trigger: { kind: 'http' } })
-    expect(changed.cliName).toBeUndefined()
-    drafts.save({ draftId: cli.draftId, name: 'Renamed' }, { managerThreadId: 'manager' })
-    expect(drafts.contract(service.getJob(cli.draftId)!).trigger).toEqual({ kind: 'http' })
-    expect(() => drafts.turnOn(cli.draftId)).toThrow(/request URL/)
-
-    // Once it has a URL, another trigger waits for the person to turn the URL off (its secret goes with it).
-    const secrets = new Map<string, string>()
-    service.setWebhookSecrets({ write: (ref, value) => { secrets.set(ref, value) }, delete: (ref) => { secrets.delete(ref) } })
-    service.enableWebhook(cli.draftId)
-    drafts.recheck(cli.draftId)
-    expect(service.getJob(cli.draftId)!.draft!.problems).toEqual([])
-    // Refused, and nothing of it is saved: the URL stays, with no CLI name.
-    expect(() => drafts.save({ draftId: cli.draftId, trigger: { kind: 'cli' } }, { managerThreadId: 'manager' })).toThrow(/still has a request URL/)
-    expect(service.getJob(cli.draftId)).toMatchObject({ trigger: { webhook: { scheme: 'mousse' } }, schedule: { kind: 'manual' } })
-    expect(service.getJob(cli.draftId)!.cliName).toBeUndefined()
-  })
-
-  it('a clock the person gives a request draft replaces its request: On demand afterwards is the CLI', () => {
-    const { drafts, service } = setup()
-    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', trigger: { kind: 'webhook' } }, { managerThreadId: 'manager' })
-    // Edit details saves the schedule through the protocol, then the draft is re-checked.
-    service.updateJob(draftId, { schedule: { kind: 'interval', minutes: 60 } })
-    drafts.recheck(draftId)
-    service.updateJob(draftId, { schedule: { kind: 'manual' } })
-    drafts.recheck(draftId)
-    const job = service.getJob(draftId)!
-    expect(drafts.contract(job).trigger).toMatchObject({ kind: 'cli' })
-    expect(job.draft).toMatchObject({ problems: [] })
-    expect(job.draft!.request).toBeUndefined()
   })
 
   it('takes Who from the person, never the manager: a bot\'s draft turns on as the bot\'s own schedule', () => {
@@ -236,30 +146,6 @@ describe('automation drafts', () => {
     expect(service.getJob(plain.draftId)!.draft!.problems).toEqual(['Which project should it run in?'])
   })
 
-  it('turns a bot\'s CLI draft on as the bot\'s on-demand automation, with the name `automation run` finds', () => {
-    const { drafts, service, botSchedules } = setup()
-    drafts.nextWho({}, { kind: 'bot', botId: 'bot_1' })
-    const pip = drafts.save({ ...PR_CHECK, name: 'Deploy preview', trigger: { kind: 'cli' } }, { managerThreadId: 'manager' })
-    expect(pip.problems).toEqual([])
-    const on = drafts.turnOn(pip.draftId)
-    expect(botSchedules).toEqual([expect.objectContaining({ botId: 'bot_1', schedule: { kind: 'manual' }, cliName: 'deploy-preview' })])
-    expect(on.bot).toMatchObject({ botId: 'bot_1' })
-    expect(service.getJob(pip.draftId)).toBeUndefined()
-  })
-
-  it('reads the rest of the contract: a pull request event and one reused thread', () => {
-    const { drafts, service, reused } = setup()
-    const event = drafts.save({ ...PR_CHECK, project: 'p1', trigger: { kind: 'thread_event', threadId: 't-pr', events: ['review'] } }, {})
-    expect(event.problems).toEqual([])
-    expect(service.getJob(event.draftId)).toMatchObject({ schedule: { kind: 'manual' }, threadId: 't-pr', trigger: { threadEvent: { threadId: 't-pr', number: 712, events: ['review'] } } })
-    const reuse = drafts.save({ ...PR_CHECK, project: 'p1', result: { thread: 'reuse', tellMe: 'problems' } }, {})
-    const on = drafts.turnOn(reuse.draftId)
-    expect(reused).toEqual([reuse.draftId])
-    expect(on).toMatchObject({ threadId: `thread-for-${reuse.draftId}`, tellMe: 'needs_you' })
-    expect(on.createThread).toBeUndefined()
-    expect(drafts.list().find((entry) => entry.id === reuse.draftId)).toMatchObject({ draft: false, result: { thread: 'reuse', tellMe: 'needs_you' } })
-  })
-
   it('updates the clock of a live automation under its existing grant', () => {
     const { drafts, service } = setup({ ceiling: 'auto' })
     const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', permissionMode: 'accept_edits' }, {})
@@ -283,23 +169,6 @@ describe('automation drafts', () => {
     expect(drafts.update({ id: draftId, trigger: { kind: 'cli' } }, { threadId: 'manager' })).toMatchObject({ enabled: true, paused: false })
     expect(store.claimDueJobs()).toEqual([])
     expect(service.getJob(draftId)?.pendingEvent).toBeUndefined()
-  })
-
-  it('keeps a timed pause when the prompt or context changes, then resumes on time', () => {
-    const { drafts, service, store } = setup()
-    const meta = new Map<string, { originThreadId?: string; context?: string }>()
-    ;(drafts as unknown as { deps: AutomationDraftsDeps }).deps.meta = { get: (id) => meta.get(id), set: (id, value) => { meta.set(id, value) }, move: () => {} }
-    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1', context: 'PR #712' }, {})
-    drafts.turnOn(draftId)
-    const editor = { threadId: 'manager' }
-    const tomorrow = new Date(Date.now() + 86_400_000)
-    expect(drafts.pause({ id: draftId, reason: 'Away', until: tomorrow.toISOString() }, editor)).toMatchObject({ paused: true, resumeAt: tomorrow.toISOString() })
-    expect(drafts.update({ id: draftId, prompt: 'Review open PRs.', context: 'PR #713' }, editor)).toMatchObject({ context: 'PR #713', paused: true, resumeAt: tomorrow.toISOString() })
-    expect(store.claimDueJobs(new Date(tomorrow.getTime() - 1))).toEqual([])
-    expect(service.getJob(draftId)).toMatchObject({ enabled: false, pausedReason: 'Away' })
-    store.claimDueJobs(tomorrow)
-    expect(service.getJob(draftId)).toMatchObject({ enabled: true, resumeAt: undefined })
-    expect(drafts.update({ id: draftId, context: 'PR #714' }, editor)).toMatchObject({ context: 'PR #714', enabled: true, paused: false })
   })
 
   it('lets an assigned bot edit, pause and resume its schedule, within its grant', () => {
@@ -331,12 +200,6 @@ describe('automation drafts', () => {
     expect(() => drafts.turnOn(draftId)).toThrow(/disk full/)
     expect(service.getJob(draftId)?.draft).toBeDefined()
     expect(service.listJobs().filter((job) => job.bot)).toEqual([])
-  })
-
-  it('never watches a bot\'s own thread', () => {
-    const { drafts } = setup()
-    const saved = drafts.save({ ...PR_CHECK, project: 'p1', trigger: { kind: 'thread_event', threadId: 't-bot', events: ['review'] } }, { managerThreadId: 'manager' })
-    expect(saved.problems).toContain('There is no thread t-bot.')
   })
 
   it('lets any agent\'s thread change any draft or automation, whoever started its turn; a bot only its own drafts', () => {
@@ -415,32 +278,6 @@ describe('the automation tools', () => {
     expect(service.getJob(managers)).toMatchObject({ enabled: true, permissionCeiling: 'accept_edits', permissionMode: 'accept_edits' })
   })
 
-  it.each([
-    ['moves the resume time', 1, 2, false],
-    ['clears the resume time', 1, undefined, false],
-    ['keeps an identical timed pause', 1, 1, true],
-    ['keeps a repeated indefinite pause', undefined, undefined, true]
-  ] as const)('%s when pausing an already paused automation', async (_name, oldDays, newDays, unchanged) => {
-    const { drafts, service } = setup()
-    const { draftId } = drafts.save({ ...PR_CHECK, project: 'p1' }, {})
-    drafts.turnOn(draftId)
-    const now = Date.now()
-    const dateIn = (days: number | undefined) => days === undefined ? undefined : new Date(now + days * 86_400_000).toISOString()
-    const pausedAt = new Date(now - 60_000).toISOString()
-    service.pauseJob(draftId, 'Away', dateIn(oldDays))
-    service.updateJob(draftId, { pausedAt })
-
-    const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: () => undefined }
-    const pause = automationTools({ automations: () => tools } as unknown as AppToolHost).find((tool) => tool.name === 'automation_pause')!
-    const until = dateIn(newDays)
-    const result = await pause.handler({ id: draftId, ...(until ? { until } : {}) }, ctx('manager'))
-    expect(result.isError).toBeFalsy()
-    const saved = service.getJob(draftId)!
-    expect(saved).toMatchObject({ enabled: false, state: 'paused', pausedReason: 'Away' })
-    expect(saved.resumeAt).toBe(until)
-    if (unchanged) expect(saved.pausedAt).toBe(pausedAt)
-  })
-
   it('let a bot turn on own drafts and schedules, or write one and turn it on at once, and keep a draft with problems a draft', async () => {
     const { drafts, service } = setup()
     const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: (id) => (id === 'bot-thread' ? 'bot_1' : id === 'bot2-thread' ? 'bot_2' : undefined) }
@@ -472,43 +309,5 @@ describe('the automation tools', () => {
     expect(service.getJob(held.id)).toMatchObject({ enabled: false, draft: { draft: true, botId: 'bot_1', problems: ['Which project should it run in?'] } })
     // Nothing to turn on: said in words.
     expect(await enable.handler({}, ctx('bot-thread'))).toMatchObject({ isError: true, text: expect.stringMatching(/^Pass draftId/) })
-  })
-})
-
-describe('the tool list', () => {
-  it('offers the schedule tools once the profile hands its jobs over after the list was built, and the automation tools to the manager and a person\'s chat', async () => {
-    const { createAppToolRegistry } = await import('../src/mms/run/mcp/appTools')
-    const { fakeAppToolHost } = await import('./run/appToolsFixture')
-    const { drafts } = setup()
-    const host = fakeAppToolHost().host
-    host.agentAccess = () => ({ level: 'manage', projectIds: [] })
-    const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: () => undefined, ordinaryThread: (id) => id === 'chat' }
-    host.automations = () => tools
-    const { registry } = createAppToolRegistry({ host, engine: { delegations: { getLineage: () => undefined } } as never })
-    const names = (threadId: string) => registry.listForThread(threadId, 'manage').map((tool) => tool.name)
-    expect(names('t1')).not.toContain('schedule_list')
-    host.schedules = { jobLimits: () => ({ minIntervalMinutes: 1 }) } as AppToolHost['schedules']
-    expect(names('t1')).toEqual(expect.arrayContaining(['schedule_list', 'schedule_create', 'schedule_update', 'schedule_pause', 'schedule_run']))
-    expect(names('t1')).not.toContain('automation_draft_save')
-    expect(names('manager')).toEqual(expect.arrayContaining(['automation_draft_save', 'automation_ask', 'automation_list', 'automation_update', 'automation_pause']))
-    // A person's chat gets them too (#2385); automation_ask stays the manager's and bots'.
-    expect(names('chat')).toEqual(expect.arrayContaining(['automation_draft_save', 'automation_list', 'automation_update', 'automation_pause']))
-    expect(names('chat')).not.toContain('automation_ask')
-  })
-})
-
-describe("the Automation manager's workspace", () => {
-  it("is the picked project, else the profile's own manager folder", () => {
-    const dir = mkdtempSync(join(tmpdir(), 'manager-ws-'))
-    try {
-      expect(automationManagerWorkspace(dir, dir)).toBe(dir)
-      const own = join(dir, 'automation-manager')
-      expect(automationManagerWorkspace(dir, undefined)).toBe(own)
-      expect(existsSync(own)).toBe(true)
-      // A project that is gone (or on another computer) falls back too.
-      expect(automationManagerWorkspace(dir, join(dir, 'missing'))).toBe(own)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
   })
 })

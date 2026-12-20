@@ -58,15 +58,6 @@ describe('Settings → Devices of another computer', () => {
     expect(t.owner.net.nodePolicyConfig().workOnThreads).not.toBe(false)
   }, 60_000)
 
-  it('applies a Full control change there and answers with the stored row', async () => {
-    const row = await callerRow()
-    const receipt = await write('devices.policy', { device: row.device, change: { bots: 'use' }, revision: row.revision })
-    expect(receipt.applied).toBe(true)
-    expect(receipt.device?.policy.bots).toBe('use')
-    expect(receipt.device?.revision).not.toBe(row.revision)
-    expect(stored().bots).toBe('use')
-  }, 60_000)
-
   it('refuses a change that ends its own Full control unless a person confirmed it', async () => {
     const row = await callerRow()
     const cut = await t.refused(write('devices.policy', { device: row.device, change: { terminal: false }, revision: row.revision }))

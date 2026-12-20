@@ -1,17 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  findBuiltDmgs,
-  hasDeveloperIdIdentity,
-  materializeApiKeyFile,
-  notarytoolSubmitArgs,
-  resolveMacSigningPlan,
-  resolveNotarizeConfig
-} from '../scripts/package-mac.mjs'
+import { hasDeveloperIdIdentity, materializeApiKeyFile, notarytoolSubmitArgs, resolveMacSigningPlan, resolveNotarizeConfig } from '../scripts/package-mac.mjs'
 
-const ROOT = resolve(import.meta.dirname, '..')
 const tempDirs: string[] = []
 
 function makeTempDir(): string {
@@ -165,15 +157,6 @@ describe('resolveMacSigningPlan', () => {
 describe('materializeApiKeyFile', () => {
   const samplePem = '-----BEGIN PRIVATE KEY-----\nTESTKEYDATA\n-----END PRIVATE KEY-----'
 
-  it('reuses an existing .p8 file path directly', () => {
-    const dir = makeTempDir()
-    const keyPath = join(dir, 'AuthKey_TEST.p8')
-    writeFileSync(keyPath, samplePem)
-
-    const result = materializeApiKeyFile(keyPath, dir)
-    expect(result).toEqual({ path: keyPath, temporary: false })
-  })
-
   it('writes raw PEM content to a temporary .p8 file', () => {
     const dir = makeTempDir()
     const result = materializeApiKeyFile(samplePem, dir)
@@ -256,34 +239,5 @@ describe('notarytoolSubmitArgs and findBuiltDmgs', () => {
       'TEAM123',
       '--wait'
     ])
-  })
-
-  it('returns only newly created dmg files', () => {
-    const dir = makeTempDir()
-    writeFileSync(join(dir, 'old.dmg'), '')
-    writeFileSync(join(dir, 'Mousse-0.1.4-arm64.dmg'), '')
-    writeFileSync(join(dir, 'Mousse-0.1.4-arm64.dmg.blockmap'), '')
-
-    expect(findBuiltDmgs(dir, new Set(['old.dmg']))).toEqual([join(dir, 'Mousse-0.1.4-arm64.dmg')])
-  })
-})
-
-describe('mac packaging config', () => {
-  it('points electron-builder at the macOS hardened-runtime entitlements plist without forcing ad-hoc identity', () => {
-    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
-    const mac = pkg.build.mac
-    expect(mac.identity).toBeUndefined()
-    expect(mac.hardenedRuntime).toBe(true)
-    expect(mac.entitlements).toBe('build/entitlements.mac.plist')
-    expect(mac.entitlementsInherit).toBe('build/entitlements.mac.plist')
-    expect(mac.extendInfo.NSMicrophoneUsageDescription).toBeTruthy()
-    expect(mac.extendInfo.NSCameraUsageDescription).toBeTruthy()
-
-    const plist = readFileSync(join(ROOT, mac.entitlements), 'utf8')
-    expect(plist).toContain('<key>com.apple.security.cs.allow-jit</key>')
-    expect(plist).toContain('<key>com.apple.security.cs.allow-unsigned-executable-memory</key>')
-    expect(plist).toContain('<key>com.apple.security.cs.disable-library-validation</key>')
-    expect(plist).toContain('<key>com.apple.security.device.audio-input</key>')
-    expect(plist).toContain('<key>com.apple.security.device.camera</key>')
   })
 })

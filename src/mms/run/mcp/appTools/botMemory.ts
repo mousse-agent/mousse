@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import {
   BOT_MEMORY_SEARCH_LIMIT,
   MAX_BOT_MEMORY_READ_AROUND,
@@ -27,6 +28,8 @@ export interface BotMemoryToolHost {
   /** `BotToolHost.activationOf`. */
   activationOf: BotToolHost['activationOf']
   memory: BotMemoryStore
+  /** A turn that answers a chat Group mention: it has no memory to read or write (issue #3287, D5). */
+  scopedTurn?: (activationId: string) => boolean
   ownerAsks?: BotToolHost['ownerAsks']
   /**
    * A save or forget returned (`BotActivitySink.onAppResult`, keyed by the caller's run). The
@@ -123,6 +126,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
   const scope = (host: BotMemoryToolHost, ctx: ToolCallContext): { botId: string; activationId: string; lane: BotLane } | string => {
     const activation = host.activationOf(ctx.caller.threadId)
     if (!activation) return 'Only a bot has a memory.'
+    if (host.scopedTurn?.(activation.activationId)) return 'This turn answers a chat Group: it has no memory to read or save.'
     if (ctx.turn.bot && ctx.turn.bot.activationId !== activation.activationId) return 'This turn does not belong to that bot.'
     // A consult (a context thread) has a run's memory rights, even inside a chat: run notes only, no forget.
     return { botId: activation.botId, activationId: activation.activationId, lane: activation.role === 'context' || activation.role === 'subagent' || activation.lane === 'run' ? 'run' : activation.memoryLane ?? 'run' }

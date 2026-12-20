@@ -5,9 +5,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { ClaudeSubscriptionAdapter, type ClaudeSubscriptionClient } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import type { ClaudeSubscriptionChatInput } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const noop = () => {}
-const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop })
+const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
 const turnInput: TurnInput = { runId: 'run-1', attemptId: 'a', threadId: 'thread-1', cwd: '/work', instanceId: 'claude', model: 'm', llmProvider: 'claude', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal }
 
 describe("a Claude turn's secret masker", () => {
@@ -22,9 +23,9 @@ describe("a Claude turn's secret masker", () => {
     let current: ((text: string) => string) | undefined
     const host: AdapterHost = {
       tools: { secretMasker: () => current },
-      context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' }
+      context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' }
     }
-    await new ClaudeSubscriptionAdapter(() => client).startTurn(turnInput, sink(), { drainSteer: () => undefined, heartbeat: noop }, host)
+    await new ClaudeSubscriptionAdapter(() => client).startTurn(turnInput, sink(), { delivery: noDelivery(), heartbeat: noop }, host)
     const handed = inputs[0]!.secretMasker!
     expect(handed()).toBeUndefined()
     current = (text) => text.replace('tok', '[hidden]')

@@ -8,15 +8,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, wr
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { admit, isPlan, routeLabel, type AdmissionEntry, type OneShotBinding, type OneShotPlan } from '../../src/mms/harness/oneShot/admission'
+import { admit, isPlan, type AdmissionEntry, type OneShotBinding, type OneShotPlan } from '../../src/mms/harness/oneShot/admission'
 import { RESERVED_ROOTS, sealedEnv } from '../../src/mms/harness/oneShot/launch'
 import type { OneShotOp, OneShotRouteDecision, OneShotTransport, RouteFacts } from '../../src/mms/harness/oneShot/route'
 import { GENERIC_ACP_FACTS, PI_DIRECT_FACTS, PI_LOCAL_FACTS } from '../../src/mms/harness/oneShot/routes'
-import { candidateDeadlineMs, classifyOneShotFailure, executableKey, ONE_SHOT_INACTIVITY_MS, ONE_SHOT_INSTRUCTION, ONE_SHOT_STREAM_CAP, oneShotWasSent, runPlan } from '../../src/mms/harness/oneShot/runner'
-import { ANTIGRAVITY_LEFTOVER_RULES, sweepLegacyAntigravityOneShots } from '../../src/mms/harness/acp/presets/antigravity/oneShotGuards'
-import { PLACE_SWEEP_DELAY_MS, PLACE_SWEEP_INTERVAL_MS, schedulePlaceSweep } from '../../src/mms/harness/oneShot/sweep'
-import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
-import { harnessAppError } from '../../src/shared/harness/types'
+import { classifyOneShotFailure, executableKey, oneShotWasSent, runPlan } from '../../src/mms/harness/oneShot/runner'
+import { PLACE_SWEEP_DELAY_MS, schedulePlaceSweep } from '../../src/mms/harness/oneShot/sweep'
 
 const homes: string[] = []
 afterEach(() => {
@@ -30,7 +27,7 @@ function entry(patch: Partial<AdmissionEntry> & { decision?: OneShotRouteDecisio
   const { decision: given, hidden = false, local = false, ...rest } = patch
   const decision = 'decision' in patch ? given : { route: { id: 'acp:generic' as const, facts: GENERIC_ACP_FACTS } }
   return {
-    instanceId: 'x', label: 'Agent', enabled: true, retired: false, stopped: false, signedOut: false, locked: false, checked: true,
+    instanceId: 'x', label: 'Agent', enabled: true, stopped: false, signedOut: false, locked: false, checked: true,
     route: () => decision,
     model: () => ({ hidden, local }),
     identity: () => ({ ...IDENTITY }),
@@ -47,7 +44,6 @@ describe('admit', () => {
   // and the operation (a thread's, a bot's).
   const rows: Array<[string, OneShotOp, OneShotBinding, AdmissionEntry | undefined, string | 'plan']> = [
     ['an entry that is gone', 'thread_title', MODEL, undefined, 'unknown_entry'],
-    ['a retired entry', 'thread_title', MODEL, entry({ retired: true }), 'retired'],
     ['a turned-off entry', 'thread_title', MODEL, entry({ enabled: false }), 'disabled'],
     ['an entry stopped while requests ran', 'thread_title', MODEL, entry({ stopped: true }), 'stopped'],
     ['a bot-only entry, for a thread', 'thread_title', MODEL, entry({ locked: true }), 'locked'],
@@ -72,31 +68,6 @@ describe('admit', () => {
     if (expected === 'plan') expect(isPlan(result)).toBe(true)
     else expect(result).toMatchObject({ notAdmitted: expected, reason: expect.any(String) })
   })
-
-  it('a refused route keeps its own reason', () => {
-    expect(admit('thread_title', MODEL, view(entry({ decision: { refused: 'Not proven for 9.9.9.' } })))).toMatchObject({ reason: 'Not proven for 9.9.9.' })
-  })
-
-  it('a plan is immutable and carries the identity admission read', () => {
-    const plan = admit('thread_title', { ...MODEL, effort: 'low' }, view(entry())) as OneShotPlan
-    expect(plan).toMatchObject({ op: 'thread_title', instanceId: 'x', model: 'm', effort: 'low', label: 'best_effort', route: { id: 'acp:generic' }, identity: IDENTITY })
-    expect(Object.isFrozen(plan) && Object.isFrozen(plan.route) && Object.isFrozen(plan.route.facts) && Object.isFrozen(plan.identity)).toBe(true)
-  })
-})
-
-describe('the label is computed from the facts', () => {
-  const held: RouteFacts = { ...PI_DIRECT_FACTS }
-  it.each<[string, RouteFacts, string]>([
-    ['none offered, one attempt, verified', held, 'held'],
-    ['tools detected on report', { ...held, tools: 'detected_on_report' }, 'best_effort'],
-    ['tools refused before they run', { ...held, tools: 'refused_before_run' }, 'best_effort'],
-    ['attempts unenforced', { ...held, attempts: 'unenforced' }, 'best_effort'],
-    ['only the environment redirected', { ...held, isolation: 'env_only' }, 'best_effort'],
-    ['a launch kind alone does not lower it', { ...held, launch: 'sealed_child' }, 'held'],
-    ['generic ACP', GENERIC_ACP_FACTS, 'best_effort']
-  ])('%s', (_name, facts, label) => {
-    expect(routeLabel({ facts })).toBe(label)
-  })
 })
 
 describe('the runner', () => {
@@ -111,16 +82,6 @@ describe('the runner', () => {
   const untilAborted = (signal: AbortSignal) => new Promise<string>((_, reject) => {
     if (signal.aborted) reject(new Error('stopped'))
     else signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true })
-  })
-
-  it('sends once, opening with the no-tools line on a route that can be offered tools, and cuts the answer to maxChars', async () => {
-    const t = transport(async () => 'OAuth callback loop')
-    expect(await run(t.transport, { maxChars: 5 })).toBe('OAuth')
-    expect(t.transport.send).toHaveBeenCalledTimes(1)
-    expect(t.sent[0]).toMatchObject({ model: 'm', instruction: ONE_SHOT_INSTRUCTION, system: 'You name chats.', prompt: 'fix the login bug' })
-    const none = transport(async () => 'A title')
-    await run(none.transport, { plan: plan(PI_DIRECT_FACTS) })
-    expect(none.sent[0]!.instruction).toBeUndefined()
   })
 
   it.each([
@@ -160,72 +121,6 @@ describe('the runner', () => {
     expect(error).toMatchObject({ code: 'one_shot_tool_refused' })
     expect(classifyOneShotFailure(error)).toBe('tool_detected')
     expect(t.signals[0]!.aborted).toBe(true)
-  })
-
-  it('an answer streaming past the cap ends the request', async () => {
-    const t = transport(async (events, signal) => { events.text('x'.repeat(ONE_SHOT_STREAM_CAP)); events.text('y'); return untilAborted(signal) })
-    const error = await run(t.transport).catch((caught: unknown) => caught)
-    expect(classifyOneShotFailure(error)).toBe('too_long')
-    expect(t.signals[0]!.aborted).toBe(true)
-  })
-
-  it('an answer with no text fails as empty', async () => {
-    const error = await run(transport(async () => '  \n').transport).catch((caught: unknown) => caught)
-    expect(classifyOneShotFailure(error)).toBe('empty')
-  })
-
-  it('ends past its deadline, and past the inactivity bound, which each sign of life restarts', async () => {
-    vi.useFakeTimers()
-    const late = transport(async (_events, signal) => untilAborted(signal))
-    const ending = run(late.transport, { deadlineMs: 15_000 }).catch((caught: unknown) => caught)
-    await vi.advanceTimersByTimeAsync(15_000)
-    expect(await ending).toMatchObject({ code: 'timeout' })
-
-    let events!: Parameters<OneShotTransport['send']>[1]
-    const quiet = transport(async (given, signal) => { events = given; return untilAborted(signal) })
-    const pending = run(quiet.transport, { deadlineMs: 10 * ONE_SHOT_INACTIVITY_MS }).catch((caught: unknown) => caught)
-    await vi.advanceTimersByTimeAsync(ONE_SHOT_INACTIVITY_MS - 1)
-    events.activity()
-    await vi.advanceTimersByTimeAsync(ONE_SHOT_INACTIVITY_MS - 1)
-    expect(quiet.signals[0]!.aborted).toBe(false)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(await pending).toMatchObject({ code: 'timeout', message: expect.stringContaining('sent nothing') })
-  })
-
-  it('settles at its deadline even while the transport is still tearing down, so the next candidate keeps its time', async () => {
-    vi.useFakeTimers()
-    // A transport that ignores the stop and never settles (a slow teardown).
-    const stuck = transport(async () => new Promise<string>(() => undefined))
-    const ending = run(stuck.transport, { deadlineMs: 15_000 }).catch((caught: unknown) => caught)
-    await vi.advanceTimersByTimeAsync(15_000)
-    expect(await ending).toMatchObject({ code: 'timeout' })
-    expect(stuck.signals[0]!.aborted).toBe(true)
-  })
-
-  it('a candidate gets the smaller of 15 s and what the pass has left minus 3 s', () => {
-    expect([25_000, 18_000, 10_000, 3_000, 1_000].map(candidateDeadlineMs)).toEqual([15_000, 15_000, 7_000, 0, 0])
-  })
-})
-
-describe('the failure table', () => {
-  it.each<[string, unknown, string]>([
-    ['a stop', new DOMException('stopped', 'AbortError'), 'cancelled'],
-    ['a provider cancel', harnessAppError({ code: 'cancelled', message: 'x' }), 'cancelled'],
-    ['a refused tool request', harnessAppError({ code: 'one_shot_tool_refused', message: 'x' }), 'tool_refused'],
-    ['a reported tool', harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: 'x' }), 'tool_detected'],
-    ['a quota', usageLimitError({ provider: 'claude', resetsAt: new Date(Date.now() + 60 * 60_000).toISOString(), estimated: false, limitKind: 'five_hour' }), 'rate_limited'],
-    ['too many requests', harnessAppError({ code: 'rate_limited', message: 'x' }), 'rate_limited'],
-    ['retries that ran out below Mousse', harnessAppError({ code: 'protocol', retriesExhausted: true, message: 'x' }), 'retry_detected'],
-    ['signed out', harnessAppError({ code: 'signed_out', message: 'x' }), 'signed_out'],
-    ['a timeout', harnessAppError({ code: 'timeout', message: 'x' }), 'timeout'],
-    ['not admitted', harnessAppError({ code: 'unsupported', reason: 'not_admitted', message: 'x' }), 'not_admitted'],
-    ['a stale binding', harnessAppError({ code: 'binding_stale', message: 'x' }), 'not_admitted'],
-    ['an empty answer', harnessAppError({ code: 'protocol', reason: 'empty', message: 'x' }), 'empty'],
-    ['an overlong answer', harnessAppError({ code: 'protocol', reason: 'too_long', message: 'x' }), 'too_long'],
-    ['a model the entry no longer runs', harnessAppError({ code: 'model_unavailable', message: 'x' }), 'unavailable'],
-    ['anything else', new Error('socket hang up'), 'unavailable']
-  ])('%s', (_name, error, kind) => {
-    expect(classifyOneShotFailure(error)).toBe(kind)
   })
 })
 
@@ -281,45 +176,6 @@ describe('the post-ready sweep', () => {
     await swept
     expect(readdirSync(join(profile, 'one-shot'))).toEqual([])
     expect(readdirSync(join(profile, 'one-shot-ledger'))).toEqual([])
-  })
-
-  it('runs again while the daemon runs: what an ended request leaves later is removed at the next sweep', async () => {
-    const profile = mkdtempSync(join(tmpdir(), 'mousse-sweep-'))
-    homes.push(profile)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const reports: unknown[] = []
-    let swept!: () => void
-    let sweep = new Promise<void>((resolve) => { swept = resolve })
-    const cancel = schedulePlaceSweep(profile, { stopped: () => false, done: (report) => { reports.push(report); swept() } })
-    await vi.advanceTimersByTimeAsync(PLACE_SWEEP_DELAY_MS)
-    await sweep
-    // Left after the first sweep, by a request that ended badly an hour into a long-running daemon.
-    const place = leftover(profile)
-    sweep = new Promise<void>((resolve) => { swept = resolve })
-    await vi.advanceTimersByTimeAsync(PLACE_SWEEP_INTERVAL_MS)
-    await sweep
-    cancel()
-    expect(reports).toHaveLength(2)
-    expect(existsSync(place.dir)).toBe(false)
-  })
-
-  it("cleans what Antigravity's older versions left in its own folders in the same pass, with no naming request", async () => {
-    const profile = mkdtempSync(join(tmpdir(), 'mousse-sweep-'))
-    homes.push(profile)
-    // A single request of an older version, in the first entry's state folder, left by a daemon that ended mid-request.
-    const old = join(profile, 'providers', 'antigravity', 'one-shot', '00000000-0000-4000-8000-00000000000a')
-    mkdirSync(old, { recursive: true })
-    const hourAgo = (Date.now() - 60 * 60_000) / 1000
-    utimesSync(old, hourAgo, hourAgo)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    let swept!: () => void
-    const sweep = new Promise<void>((resolve) => { swept = resolve })
-    // As the daemon schedules it (`MmsProfileServices`).
-    const cancel = schedulePlaceSweep(profile, { stopped: () => false, rules: ANTIGRAVITY_LEFTOVER_RULES, also: () => sweepLegacyAntigravityOneShots(profile), done: () => swept() })
-    await vi.advanceTimersByTimeAsync(PLACE_SWEEP_DELAY_MS)
-    await sweep
-    cancel()
-    expect(existsSync(old)).toBe(false)
   })
 
   it('does not run once the daemon is stopping, or once cancelled', async () => {

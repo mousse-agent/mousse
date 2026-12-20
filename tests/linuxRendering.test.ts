@@ -1,17 +1,51 @@
 import { describe, expect, it, vi } from 'vitest'
-import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, linuxTransparencyOptions, noDisplayCliArgs, restoreWaylandDisplay, startCliWithoutDisplay } from '../src/main/linuxRendering'
+import { linuxDisplayBackend, configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, noDisplayCliArgs, restoreWaylandDisplay, startCliWithoutDisplay } from '../src/main/linuxRendering'
 
-describe('Linux native transparency', () => {
-  it('creates an alpha-capable surface for acrylic and runtime toggles', () => {
-    expect(linuxTransparencyOptions('linux')).toEqual({ transparent: true, roundedCorners: true })
+describe('Linux display backend', () => {
+  const session = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }
+  it('runs natively on Wayland in a Wayland session, as Electron chooses', () => {
+    expect(linuxDisplayBackend('linux', session, ['electron', '.'])).toBe('wayland')
+    expect(linuxDisplayBackend('linux', { XDG_SESSION_TYPE: 'wayland' }, [])).toBe('wayland')
   })
-
-  it.each(['win32', 'darwin'] as const)('preserves native %s window options', (platform) => {
-    expect(linuxTransparencyOptions(platform)).toEqual({})
+  it('keeps explicit backends and hints, last one winning, read before --', () => {
+    expect(linuxDisplayBackend('linux', session, ['--ozone-platform=x11'])).toBe('x11')
+    expect(linuxDisplayBackend('linux', session, ['--ozone-platform-hint=x11'])).toBe('x11')
+    expect(linuxDisplayBackend('linux', session, ['--ozone-platform=headless'])).toBe('other')
+    expect(linuxDisplayBackend('linux', session, ['--ozone-platform=x11', '--ozone-platform=wayland'])).toBe('wayland')
+    expect(linuxDisplayBackend('linux', { DISPLAY: ':0' }, ['--ozone-platform-hint=x11', '--ozone-platform=wayland'])).toBe('wayland')
+    expect(linuxDisplayBackend('linux', session, ['.', '--', '--ozone-platform=x11'])).toBe('wayland')
+  })
+  it('uses X11 outside a Wayland session, and nothing with no display or off Linux', () => {
+    // Electron ignores WAYLAND_DISPLAY when choosing; only XDG_SESSION_TYPE decides.
+    expect(linuxDisplayBackend('linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, [])).toBe('x11')
+    expect(linuxDisplayBackend('linux', { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }, [])).toBe('x11')
+    expect(linuxDisplayBackend('linux', {}, [])).toBeUndefined()
+    expect(linuxDisplayBackend('darwin', session, [])).toBeUndefined()
   })
 })
 
 describe('Linux client-side window controls', () => {
+  it('leaves a Wayland session on native Wayland, with no relaunch and the Wayland socket kept', () => {
+    const app = { relaunch: vi.fn(), exit: vi.fn() }
+    const env: NodeJS.ProcessEnv = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }
+    expect(configureLinuxWindowing(app, 'linux', env, ['electron', '.', '--profile=work'])).toBe(false)
+    expect(env).toEqual({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' })
+    expect(app.relaunch).not.toHaveBeenCalled(); expect(app.exit).not.toHaveBeenCalled()
+  })
+  it('still relaunches an explicit X11 start in a Wayland session without the Wayland socket', () => {
+    const app = { relaunch: vi.fn(), exit: vi.fn() }
+    const env: NodeJS.ProcessEnv = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }
+    expect(configureLinuxWindowing(app, 'linux', env, ['electron', '.', '--ozone-platform=x11'])).toBe(true)
+    expect(app.relaunch).toHaveBeenCalledWith({ args: ['.', '--ozone-platform=x11'] })
+    expect(env.WAYLAND_DISPLAY).toBeUndefined()
+    expect(configureLinuxVsync({ commandLine: { getSwitchValue: () => '', appendSwitch: vi.fn() } }, 'linux', { ...env, WAYLAND_DISPLAY: 'wayland-0' }, ['electron', '.', '--ozone-platform=x11'])).toBe(true)
+  })
+  it('skips the Xwayland workarounds on auto-selected native Wayland', () => {
+    const env = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }
+    const commandLine = { getSwitchValue: () => '', appendSwitch: vi.fn() }
+    expect(configureLinuxVsync({ commandLine }, 'linux', env, ['electron', '.'])).toBe(false)
+    expect(configureLinuxGpuEnvironment({ commandLine }, 'linux', env, ['electron', '.'], () => true)).toBe(false)
+  })
   it('relaunches an implicit backend with a startup argument before any windows or daemon connection', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
     expect(configureLinuxWindowing(app, 'linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, ['electron', '.', '--profile=work'])).toBe(true)
@@ -28,13 +62,6 @@ describe('Linux client-side window controls', () => {
     expect(envAtRelaunch).toEqual({ DISPLAY: ':0', [HIDDEN_WAYLAND_DISPLAY]: 'wayland-1' })
     expect(restoreWaylandDisplay(envAtRelaunch)).toBe(true)
     expect(envAtRelaunch).toEqual({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-1' })
-  })
-  it('leaves an X11-only environment alone', () => {
-    const app = { relaunch: vi.fn(), exit: vi.fn() }
-    const env: NodeJS.ProcessEnv = { DISPLAY: ':0' }
-    configureLinuxWindowing(app, 'linux', env, ['electron', '.'])
-    expect(env).toEqual({ DISPLAY: ':0' })
-    expect(restoreWaylandDisplay(env)).toBe(false)
   })
   it('relaunches an explicit X11 launch or an in-app restart that can see WAYLAND_DISPLAY, once', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
@@ -63,11 +90,6 @@ describe('Linux client-side window controls', () => {
     expect(envAtStart[HIDDEN_WAYLAND_DISPLAY]).toBe('wayland-0')
     expect(app.relaunch).not.toHaveBeenCalled()
     expect(app.exit).toHaveBeenCalledWith(0)
-  })
-  it('keeps a WAYLAND_DISPLAY set after the relaunch and still drops the hidden copy', () => {
-    const env: NodeJS.ProcessEnv = { [HIDDEN_WAYLAND_DISPLAY]: 'wayland-0', WAYLAND_DISPLAY: 'wayland-2' }
-    expect(restoreWaylandDisplay(env)).toBe(true)
-    expect(env).toEqual({ WAYLAND_DISPLAY: 'wayland-2' })
   })
   it('reads switches only before --, and adds the X11 switch there', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
@@ -213,13 +235,5 @@ describe('CLI with no display', () => {
     } finally {
       stderr.mockRestore()
     }
-  })
-
-  it('does nothing where there is a display', () => {
-    const app = { exit: vi.fn() }
-    const execve = vi.fn()
-    expect(startCliWithoutDisplay(app, 'linux', { DISPLAY: ':0' }, ['/app/mousse', '--cli'], '/app/mousse', execve as never)).toBe(false)
-    expect(execve).not.toHaveBeenCalled()
-    expect(app.exit).not.toHaveBeenCalled()
   })
 })

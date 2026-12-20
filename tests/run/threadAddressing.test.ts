@@ -57,17 +57,6 @@ describe('thread addresses', () => {
     return { f, parentRun, runs, threads, send, call, result, notes, delegation: fake.delegation, reader: reader.childThreadId, writer: writer.childThreadId, nested: nested.childThreadId }
   }
 
-  it('a bare title that is both a child and a sibling is refused, with both candidates; child: and sibling: single one out', async () => {
-    const { send, result, notes, reader, writer, nested } = await family()
-    const refusal = await denied(send(reader, { thread: 'writer', content: 'hi', intent: 'note' }))
-    expect(refusal).toMatchObject({ code: 'ambiguous_address' })
-    expect((refusal!.details.candidates as Array<{ threadId: string; relation: string }>).map(({ threadId, relation }) => ({ threadId, relation })))
-      .toEqual(expect.arrayContaining([{ threadId: writer, relation: 'sibling' }, { threadId: nested, relation: 'child' }]))
-    expect(notes(writer)).toEqual([])
-    expect(await result(send(reader, { thread: 'sibling:Writer', content: 'hi', intent: 'note' }))).toMatchObject({ threadId: writer })
-    expect(await result(send(reader, { thread: 'child:writer', content: 'hi', intent: 'note' }))).toMatchObject({ threadId: nested })
-  })
-
   it('child: names only the caller\'s own subagents; an unknown name lists what there is; a bare title never leaves the family', async () => {
     const { send, notes, reader, writer } = await family()
     // Writer is the parent's child, not Reader's: child:Writer from Reader names Reader's own subagent; from the parent's
@@ -112,24 +101,6 @@ describe('thread addresses', () => {
     expect(notes(writer)).toEqual([])
   })
 
-  it('an address names the thread its id does: work to a sibling by address reaches it', async () => {
-    const { send, result, reader, writer } = await family()
-    expect(await result(send(reader, { thread: 'sibling:Writer', content: 'do it' }))).toMatchObject({ threadId: writer })
-  })
-
-  it('a retry after a rename reaches the thread its first call recorded, not the new holder of the name', async () => {
-    const { send, result, notes, threads, reader, writer } = await family()
-    expect(await result(send('parent', { thread: 'child:Reader', content: 'use v2', intent: 'note' }, 'mcp:k1'))).toMatchObject({ threadId: reader })
-    threads.set(reader, { ...threads.get(reader)!, name: 'Old reader' })
-    threads.set(writer, { ...threads.get(writer)!, name: 'Reader' })
-    expect(await result(send('parent', { thread: 'child:Reader', content: 'use v2', intent: 'note' }, 'mcp:k1'))).toMatchObject({ threadId: reader })
-    expect(notes(writer)).toEqual([])
-    expect(notes(reader)).toHaveLength(1)
-    // A new key resolves the name again; the old key for another address is refused.
-    expect(await result(send('parent', { thread: 'child:Reader', content: 'use v2', intent: 'note' }, 'mcp:k2'))).toMatchObject({ threadId: writer })
-    expect(await denied(send('parent', { threadId: writer, content: 'use v2', intent: 'note' }, 'mcp:k1'))).toMatchObject({ code: 'conflict', details: { conflict: 'client_request_id_conflict' } })
-  })
-
   it('children sends to each subagent, and a retry never widens the set it recorded', async () => {
     const { f, parentRun, send, result, notes, threads, reader, writer } = await family()
     const first = await result(send('parent', { thread: 'children', content: 'stop and report', intent: 'note' }, 'mcp:all'))
@@ -139,40 +110,6 @@ describe('thread addresses', () => {
     const retry = await result(send('parent', { thread: 'children', content: 'stop and report', intent: 'note' }, 'mcp:all'))
     expect((retry.results as Array<{ threadId: string }>).map((row) => row.threadId)).toEqual([reader, writer])
     expect(notes(late.childThreadId)).toEqual([])
-    expect(notes(reader)).toHaveLength(1)
-  })
-
-  it('a send to children or descendants skips the ones that finished, so it never starts a new turn there', async () => {
-    const { f, runs, call, result, send, notes, delegation, reader, writer, nested } = await family()
-    f.engine.markTerminal(runs[writer], 'completed')
-    const noted = await result(send('parent', { thread: 'children', content: 'report with screenshots', intent: 'note' }))
-    expect((noted.results as Array<Record<string, unknown>>).map((row) => [row.threadId, row.status])).toEqual([[reader, undefined], [writer, 'skipped']])
-    expect(noted.note).toContain('skipped')
-    expect(notes(reader)).toHaveLength(1)
-    expect(notes(writer)).toEqual([])
-    // Work to children reaches only Reader; Writer is still reached by name.
-    await call('thread_send', 'parent', { thread: 'children', content: 'next step' })
-    expect(vi.mocked(delegation.continueSubagent).mock.calls.map(([input]) => input.subagent)).toEqual([reader])
-    expect(await result(send('parent', { thread: 'child:Writer', content: 'one more', intent: 'note' }))).toMatchObject({ threadId: writer })
-    // A subagent whose run is still queued counts as working.
-    const below = await result(send('parent', { thread: 'descendants', content: 'heads up', intent: 'note' }))
-    expect((below.results as Array<Record<string, unknown>>).map((row) => [row.threadId, row.status])).toEqual([[reader, undefined], [writer, 'skipped'], [nested, undefined]])
-  })
-
-  it('a retried send to children skips the same subagents its first call skipped, and replays the ones it reached', async () => {
-    const { f, runs, send, result, notes, reader, writer } = await family()
-    f.engine.markTerminal(runs[writer], 'completed')
-    const rows = (out: Record<string, unknown>) => (out.results as Array<Record<string, unknown>>).map((row) => [row.threadId, row.status])
-    expect(rows(await result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:skip')))).toEqual([[reader, undefined], [writer, 'skipped']])
-    // Writer got new work meanwhile: the retry still skips it, and Reader's note is not sent twice.
-    await f.runningRun(writer)
-    expect(rows(await result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:skip')))).toEqual([[reader, undefined], [writer, 'skipped']])
-    expect(notes(writer)).toEqual([])
-    expect(notes(reader)).toHaveLength(1)
-    // The other way: Reader finishes after a send reached it; the retry replays its note rather than skipping it.
-    f.engine.markTerminal(runs[reader], 'completed')
-    const retried = await result(send('parent', { thread: 'children', content: 'use v2', intent: 'note' }, 'mcp:skip'))
-    expect((retried.results as Array<Record<string, unknown>>)[0]).toMatchObject({ threadId: reader, result: { replayed: true } })
     expect(notes(reader)).toHaveLength(1)
   })
 
@@ -228,21 +165,6 @@ describe('thread addresses', () => {
   })
 
   // Sol's review of #2060: what a refusal may name, what a key may be reused for, and what a fan-out reports.
-
-  it('a thread the caller can\'t read by id is never matched by title, listed as a candidate, or named in a refused row', async () => {
-    const { call, send, result, threads, reader, writer, nested } = await family()
-    // Writer is private; Reader is not, so it can't read Writer by id.
-    threads.set(writer, { ...threads.get(writer)!, localOnly: true })
-    const unknown = await send(reader, { thread: 'Nobody', content: 'hi', intent: 'note' })
-    expect(unknown.text).not.toContain(writer)
-    // "Writer" is now only Reader's own subagent: not ambiguous, and nothing about the private sibling shows.
-    expect(await result(send(reader, { thread: 'Writer', content: 'hi', intent: 'note' }))).toMatchObject({ threadId: nested })
-    const waited = await call('thread_wait', 'parent', { thread: 'children', timeoutMs: 1 })
-    expect(waited.text).not.toContain(writer)
-    const rows = (JSON.parse(waited.text) as { results: Array<Record<string, unknown>> }).results
-    expect(rows.map((row) => row.threadId)).toEqual([reader, undefined])
-    expect(rows[1]).toMatchObject({ refused: { code: 'scope_denied' } })
-  })
 
   it('a key first used with an id is refused for a wider set, and reused in other words for the same thread it replays', async () => {
     const { send, result, notes, reader, writer } = await family()
@@ -319,21 +241,5 @@ describe('thread addresses', () => {
     threads.set(writer, { ...threads.get(writer)!, localOnly: true })
     expect(rows(await result(call('thread_list', reader, { scope: 'family', limit: 2, cursor: first.nextCursor }))).map(([id]) => id)).toEqual([nested])
     expect(rows(await result(call('thread_list', reader, { scope: 'family' }))).map(([id]) => id)).not.toContain(writer)
-    // Called by its old name, the listing is list_subagents' rows, as it always was.
-    expect(JSON.parse((await call('list_subagents', reader, {})).text)).toEqual([{ title: 'Writer', childThreadId: nested, state: 'running', latestDelegationId: 'd-nested' }])
   })
-
-  it('a family row says what it knows and leaves out what it does not know; the row of the caller says it is working', async () => {
-    const { call, result, delegation, reader, nested } = await family()
-    const row = { title: 'Writer', childThreadId: nested, state: 'idle', latestDelegationId: 'd-nested', workspace: 'shared', role: null, provider: null, model: null }
-    vi.mocked(delegation.listSubagents).mockReturnValue([row] as never)
-    const items = (await result(call('thread_list', reader, { scope: 'family' }))).items as Array<Record<string, unknown>>
-    expect(items[0]).toMatchObject({ thread: reader, relation: 'self', state: 'working' })
-    const child = items.find((item) => item.thread === nested)!
-    expect(child).toMatchObject({ state: 'idle', workspace: 'shared' })
-    for (const key of ['role', 'provider', 'model']) expect(child).not.toHaveProperty(key)
-    // Under its old name, list_subagents' rows are as they always were.
-    expect(JSON.parse((await call('list_subagents', reader, {})).text)).toEqual([row])
-  })
-
 })

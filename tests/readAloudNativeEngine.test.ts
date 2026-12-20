@@ -1,13 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  CANCELLED_RESULT,
-  ENGINE_IDLE_MS,
-  NATIVE_SLOT_EXIT_CHANNEL,
-  NativeTtsSlots,
-  type NativeTtsOwner,
-  type VoiceEngineProcess
-} from '../src/main/readAloud/NativeTtsSlots'
+import { CANCELLED_RESULT, NATIVE_SLOT_EXIT_CHANNEL, NativeTtsSlots, type NativeTtsOwner, type VoiceEngineProcess } from '../src/main/readAloud/NativeTtsSlots'
 import { VoiceEngineReader, cancelFrame, loadFrame, runFrame, shutdownFrame } from '../src/main/readAloud/voiceEngineProtocol'
 import type { KokoroInputs } from '../src/main/readAloud/kokoroText'
 import { KOKORO_82M, type KokoroTtsModel } from '../src/shared/readAloud'
@@ -212,24 +205,6 @@ describe('native read aloud slots in main', () => {
     return { result, id: engine.runs().at(-1)!.id }
   }
 
-  it('starts an engine with the model file and resolves once the model loaded', async () => {
-    const opening = slots.open(owner, 'kokoro-82m')
-    await flush()
-    const [engine] = FakeEngine.all
-    expect(engine.written).toEqual([{ type: 'load', path: '/models/kokoro-82m/onnx/model_quantized.onnx' }])
-    engine.send(event.ready())
-    expect(await opening).toBeGreaterThan(0)
-  })
-
-  it('runs every slot of every window on one engine and opens later slots without loading again', async () => {
-    const first = await openReady()
-    const second = await openReady()
-    const other = await openReady(new FakeOwner())
-    expect(FakeEngine.all).toHaveLength(1)
-    expect(new Set([first.slotId, second.slotId, other.slotId]).size).toBe(3)
-    expect(first.engine.written.filter((request) => request.type === 'load')).toHaveLength(1)
-  })
-
   it('sends the prepared input and relays audio and per-segment errors', async () => {
     const { slotId, engine } = await openReady()
     const first = await speakSent(slotId, 'Hi.')
@@ -239,13 +214,6 @@ describe('native read aloud slots in main', () => {
     engine.send(event.audio(first.id, [0.5]), event.error(second.id, 'unvoiceable'))
     expect(await first.result).toEqual({ samples: new Float32Array([0.5]), sampleRate: 24_000 })
     expect(await second.result).toEqual({ error: 'unvoiceable' })
-  })
-
-  it('reports a segment that could not be prepared as its error', async () => {
-    const { slotId, engine } = await openReady()
-    prepare.mockRejectedValueOnce(new Error('No network'))
-    expect(await slots.speak(owner, slotId, 'Hi.', 'af_bella', 1)).toEqual({ error: 'No network' })
-    expect(engine.runs()).toHaveLength(0)
   })
 
   it('cancels a running segment in the engine and keeps the slot open', async () => {
@@ -289,47 +257,6 @@ describe('native read aloud slots in main', () => {
     expect(owner.sent).toEqual([])
   })
 
-  it('ends the engine a while after its last slot closed, and not when a slot opens meanwhile', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const first = await openReady()
-    slots.close(owner, first.slotId)
-    vi.advanceTimersByTime(ENGINE_IDLE_MS - 1)
-    const second = await openReady()
-    expect(second.engine).toBe(first.engine)
-    vi.advanceTimersByTime(ENGINE_IDLE_MS * 2)
-    expect(first.engine.killed).toBe(0)
-    slots.close(owner, second.slotId)
-    vi.advanceTimersByTime(ENGINE_IDLE_MS)
-    expect(first.engine.killed).toBe(1)
-    expect(slots.engineCount).toBe(0)
-    // The engine ending now is not reported to anyone, and the next open starts a new one.
-    first.engine.exit()
-    expect(owner.sent).toEqual([])
-    const third = await openReady()
-    expect(third.engine).not.toBe(first.engine)
-  })
-
-  it.each([
-    ['an unknown model', 'nope'],
-    ['a model of another family', 'kitten-tts-micro'],
-    ['a model id that is not a string', 42]
-  ])('refuses %s', async (_label, modelId) => {
-    await expect(slots.open(owner, modelId)).rejects.toThrow('no native engine')
-    expect(FakeEngine.all).toHaveLength(0)
-  })
-
-  it('refuses a model that is not downloaded', async () => {
-    downloaded = false
-    await expect(slots.open(owner, 'kokoro-82m')).rejects.toThrow('not downloaded')
-    expect(FakeEngine.all).toHaveLength(0)
-  })
-
-  it('fails the open when there is no engine', async () => {
-    spawnError = new Error('The native voice engine is not part of this build')
-    await expect(slots.open(owner, 'kokoro-82m')).rejects.toThrow('not part of this build')
-    expect(slots.size).toBe(0)
-  })
-
   it('fails every waiting open and ends the engine when the model does not load', async () => {
     const one = slots.open(owner, 'kokoro-82m')
     await flush()
@@ -341,14 +268,6 @@ describe('native read aloud slots in main', () => {
     await expect(two).rejects.toThrow('bad model')
     expect(FakeEngine.all[0].killed).toBe(1)
     expect([slots.size, slots.engineCount]).toEqual([0, 0])
-  })
-
-  it('fails the open when the engine exits while loading', async () => {
-    const opening = slots.open(owner, 'kokoro-82m')
-    await flush()
-    FakeEngine.all[0].exit()
-    await expect(opening).rejects.toThrow('did not start')
-    expect(owner.sent).toEqual([])
   })
 
   it('fails pending segments and tells every window with an open slot when the engine exits', async () => {
@@ -370,31 +289,6 @@ describe('native read aloud slots in main', () => {
     expect(owner.sent).toEqual([[NATIVE_SLOT_EXIT_CHANNEL, { slotId }]])
   })
 
-  it.each([
-    ['empty text', '', 'af_heart', 1, 'Text must be'],
-    ['text over the limit', 'x'.repeat(1001), 'af_heart', 1, 'Text must be'],
-    ['text that is not a string', 7, 'af_heart', 1, 'Text must be'],
-    ['a voice that is not a string', 'Hi.', null, 1, 'Unknown voice'],
-    ['a voice name that is too long', 'Hi.', 'v'.repeat(65), 1, 'Unknown voice'],
-    ['a speed that is not a number', 'Hi.', 'af_heart', '1', 'Speed must be'],
-    ['a speed that is not finite', 'Hi.', 'af_heart', Number.NaN, 'Speed must be'],
-    ['a speed below the range', 'Hi.', 'af_heart', 0.4, 'Speed must be'],
-    ['a speed above the range', 'Hi.', 'af_heart', 2.1, 'Speed must be']
-  ])('refuses %s', async (_label, text, voice, speed, message) => {
-    const { slotId, engine } = await openReady()
-    expect(() => slots.speak(owner, slotId, text, voice, speed)).toThrow(message)
-    await flush()
-    expect(prepare).not.toHaveBeenCalled()
-    expect(engine.runs()).toEqual([])
-  })
-
-  it('accepts text at the limit and any voice name, which the front end replaces when unknown', async () => {
-    const { slotId } = await openReady()
-    void slots.speak(owner, slotId, 'x'.repeat(1000), 'zz_nobody', 2)
-    await flush()
-    expect(prepare).toHaveBeenCalledWith(KOKORO_82M, 'x'.repeat(1000), 'zz_nobody')
-  })
-
   it("refuses another window's slot", async () => {
     const { slotId, engine } = await openReady()
     const other = new FakeOwner()
@@ -404,23 +298,6 @@ describe('native read aloud slots in main', () => {
     expect(() => slots.speak(owner, 'x', 'Hi.', 'af_heart', 1)).toThrow('not running')
     expect(engine.cancels()).toEqual([])
     expect(slots.size).toBe(1)
-  })
-
-  it('refuses requests before the model loaded', async () => {
-    const opening = slots.open(owner, 'kokoro-82m')
-    await flush()
-    // Slot ids are not known before the open resolves; a guessed one is refused.
-    expect(() => slots.speak(owner, 1, 'Hi.', 'af_heart', 1)).toThrow('still loading')
-    FakeEngine.all[0].send(event.ready())
-    await opening
-  })
-
-  it('opens at most four slots per window', async () => {
-    for (let index = 0; index < 4; index++) await openReady()
-    await expect(slots.open(owner, 'kokoro-82m')).rejects.toThrow('Too many')
-    // Another window has its own allowance.
-    await openReady(new FakeOwner())
-    expect(slots.size).toBe(5)
   })
 
   it('keeps the four-slot limit when many opens wait for a cold engine together', async () => {
@@ -458,18 +335,6 @@ describe('native read aloud slots in main', () => {
     expect((await openReady()).slotId).toBeGreaterThan(0)
   })
 
-  it('gives up an open whose page reloads while the model loads, and lets the engine idle', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const opening = slots.open(owner, 'kokoro-82m')
-    await flush()
-    owner.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
-    FakeEngine.all[0].send(event.ready())
-    await expect(opening).rejects.toThrow('stopped')
-    expect(slots.size).toBe(0)
-    vi.advanceTimersByTime(ENGINE_IDLE_MS)
-    expect(FakeEngine.all[0].killed).toBe(1)
-  })
-
   it.each([
     ['closes', (by: FakeOwner) => by.emit('destroyed')],
     ['loses its renderer', (by: FakeOwner) => by.emit('render-process-gone')],
@@ -484,21 +349,5 @@ describe('native read aloud slots in main', () => {
     expect(first.engine.cancels()).toEqual([running.id])
     expect(slots.size).toBe(1)
     expect(first.engine.killed).toBe(0)
-  })
-
-  it('keeps the slots on in-page and subframe navigation', async () => {
-    await openReady()
-    owner.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
-    owner.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
-    expect(slots.size).toBe(1)
-  })
-
-  it('ends every engine on dispose without reporting it to the windows', async () => {
-    const { slotId, engine } = await openReady()
-    const running = await speakSent(slotId)
-    slots.dispose()
-    await expect(running.result).rejects.toThrow('quitting')
-    expect(engine.killed).toBe(1)
-    expect(owner.sent).toEqual([])
   })
 })

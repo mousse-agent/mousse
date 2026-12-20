@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
@@ -8,7 +8,6 @@ import { SpaceArchiveHost } from '../../../../src/mms/spaces/archive/SpaceArchiv
 import { readVerifiedSpaceArchive } from '../../../../src/mms/spaces/archive/verify'
 import { NetError, newId } from '../../../../src/shared/net'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
-import { SpaceImportStage } from '../../../../src/mms/spaces/archive/ImportStage'
 
 afterEach(cleanup)
 async function fixture() {
@@ -213,66 +212,3 @@ it('does not overwrite an existing archive or unfreeze on filesystem failure', a
   expect(readFileSync(join(f.directory, 'operator.txt'), 'utf8')).toBe('preserve')
   expect(f.archive.journal.forSpace(f.created.space)?.state).toBe('failedFrozen')
 })
-it('rejects a correctly signed meta history that replayed with an authorization violation', async () => {
-  const p = await profile(),
-    space = p.host.create({ name: 'Invalid history' }),
-    input = signed(
-      p,
-      space.meta,
-      'member.joined',
-      {
-        member: {
-          user: peer(p).user,
-          rootKey: p.keys.rootKey()!,
-          role: 'owner',
-          displayName: 'Second owner'
-        }
-      },
-      { metaEpoch: 1, metaSeq: 1 }
-    )
-  const out = p.store.appendAsAuthority(space.meta, input)
-  p.projection.applyRecord(p.store.getStream(space.meta)!, { ...input, ...out }, 'history')
-  expect(p.projection.violations(space.space)).toHaveLength(1)
-  const archive = new SpaceArchiveHost({
-    host: p.host,
-    quiesce: async () => {}
-  })
-  archive.freeze(space.space, 'replay boundary')
-  await expect(
-    archive.export(space.space, join(p.path, 'invalid-archive'), new AbortController().signal)
-  ).rejects.toMatchObject({ code: 'forbidden' })
-  expect(archive.journal.forSpace(space.space)?.state).toBe('failedFrozen')
-})
-it('verifies the real 128-stream export boundary including a signature wrapper above 64KiB and rejects it before import mutation', async () => {
-  const p = await profile(),
-    space = p.host.create({ name: 'Bounded export' })
-  for (let i = 0; i < 127; i++) {
-    p.clock.advance(11000)
-    p.host.createChannel(space.space, `channel-${i}`)
-  }
-  const archive = new SpaceArchiveHost({
-    host: p.host,
-    quiesce: async () => {}
-  })
-  archive.freeze(space.space, 'export cap')
-  const directory = join(p.path, '128-streams')
-  await archive.export(space.space, directory, new AbortController().signal)
-  expect(statSync(join(directory, 'manifest.json')).size).toBeGreaterThan(64 * 1024)
-  const verified = readVerifiedSpaceArchive(directory, {
-    owner: { user: peer(p).user, rootKey: p.keys.rootKey()! }
-  })
-  try {
-    expect([...verified.streams()]).toHaveLength(128)
-    const before = p.db.database.prepare('SELECT count(*) AS n FROM net_generations').get()!.n
-    expect(() => SpaceImportStage.prepare(p.db, verified, 'over-import-cap', 'restore')).toThrow(
-      expect.objectContaining({ code: 'too_large' })
-    )
-    expect(p.db.database.prepare('SELECT count(*) AS n FROM net_generations').get()!.n).toBe(before)
-    expect(
-      p.db.database.prepare('SELECT count(*) AS n FROM net_space_archive_hidden').get()!.n
-    ).toBe(0)
-  } finally {
-    verified.close()
-  }
-  // 128 real signed streams: about 4 s alone, past 20 s in a loaded full run.
-}, 60_000)

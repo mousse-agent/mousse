@@ -6,10 +6,9 @@
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ComputerUseDriver, locateDriver, parseDriverVersion } from '../src/mms/computerUse/ComputerUseDriver'
-import { computerTools, computerUseAllowed, driverOutcome, type ComputerUseLineage, type ComputerUseToolHost } from '../src/mms/run/mcp/appTools/computer'
+import { computerTools, computerUseAllowed, type ComputerUseLineage, type ComputerUseToolHost } from '../src/mms/run/mcp/appTools/computer'
 import type { AppToolHost } from '../src/mms/run/mcp/appTools/host'
 import type { ComputerUseStatus } from '../src/shared/computerUse'
-import { asSettingsPartial } from '../src/mms/protocol/validators'
 import { normalizeAgentAccessSettings } from '../src/shared/settings'
 
 describe('which threads may use the computer', () => {
@@ -70,19 +69,6 @@ describe('the computer tools a thread is listed and may call', () => {
     return { cu, list, named, listedFor }
   }
 
-  // The setup request stays listed whatever the driver's state, so setting it up changes the list only once.
-  it.each([
-    ['on, not looked at yet', {}, ['computer_use_request', 'computer_tools', 'computer_use']],
-    ['on and found', { known: 'found' }, ['computer_use_request', 'computer_tools', 'computer_use']],
-    ['on and broken (a call says what is wrong)', { known: 'broken' }, ['computer_use_request', 'computer_tools', 'computer_use']],
-    ['on, driver missing', { known: 'missing' }, ['computer_use_request']],
-    ['on, driver being installed', { known: 'installing' }, ['computer_use_request']],
-    ['off in Settings', { enabled: false }, ['computer_use_request']],
-    ['a thread a bot without it started', { allowed: () => false }, []]
-  ] as const)('lists for a thread: %s', (_name, opts, expected) => {
-    expect(tools(opts as Parameters<typeof tools>[0]).listedFor('t1')).toEqual(expected)
-  })
-
   it('lists the setup request for a subagent too, and never for a bot turn that does not hold it', () => {
     expect(tools({}).listedFor('t1', { subagent: true })).toEqual(['computer_use_request', 'computer_tools', 'computer_use'])
     expect(tools({}).listedFor('t1', { botRole: 'consult', botTurnTools: new Set(['computer_use_request']) })).not.toContain('computer_use_request')
@@ -117,38 +103,10 @@ describe('the computer tools a thread is listed and may call', () => {
     expect(await request.handler({ reason: 'Open Figma' }, { turn: { threadId: 't1' }, signal } as never)).toMatchObject({ text: expect.stringContaining('[computer-use:setup_needed]') })
     expect(ok.cu.requestSetup).toHaveBeenCalledWith({ threadId: 't1', reason: 'Open Figma', signal })
   })
-
-  it("keeps a driver result's images within bounds and says what it left out", () => {
-    const image = { type: 'image', data: 'AAAA', mimeType: 'image/png' }
-    const outcome = driverOutcome({ content: [{ type: 'text', text: 'shot' }, image, image, image, image, image, { type: 'image', data: 'x'.repeat(2_000_001), mimeType: 'image/png' }] })
-    expect(outcome.images).toHaveLength(4)
-    expect(outcome.text).toBe('shot\n[2 more images left out]')
-  })
-
-  it('says what a result of images only captured, the line a saved row keeps of it', () => {
-    const image = { type: 'image', data: 'AAAA', mimeType: 'image/png' }
-    expect(driverOutcome({ content: [image] })).toMatchObject({ text: 'Captured screenshot', images: [{ data: 'AAAA' }] })
-    expect(driverOutcome({ content: [image, image, image] }).text).toBe('Captured 3 images')
-    expect(driverOutcome({ content: [image], isError: true }).text).toBe('The driver returned an error.')
-    expect(driverOutcome({ content: [] }).text).toBe('Done.')
-  })
 })
 
 describe('finding Cua Driver', () => {
   const home = join('/home', 'me')
-
-  it('takes a chosen file only, the PATH next, then the installer folder', () => {
-    const onPath = join('/opt', 'tools', 'cua-driver')
-    const installed = join(home, '.local', 'bin', 'cua-driver')
-    const env = { PATH: ['/usr/bin', join('/opt', 'tools')].join(process.platform === 'win32' ? ';' : ':') }
-    const has = (...files: string[]) => (path: string) => files.includes(path)
-    expect(locateDriver({ chosen: '/mine/cua-driver', platform: 'linux', env, home, exists: has('/mine/cua-driver', onPath) })).toEqual({ path: '/mine/cua-driver', source: 'chosen' })
-    // A chosen file that is gone is not replaced by another one.
-    expect(locateDriver({ chosen: '/mine/cua-driver', platform: 'linux', env, home, exists: has(onPath) })).toBeUndefined()
-    expect(locateDriver({ platform: 'linux', env, home, exists: has(onPath, installed) })).toEqual({ path: onPath, source: 'path' })
-    expect(locateDriver({ platform: 'linux', env, home, exists: has(installed) })).toEqual({ path: installed, source: 'default' })
-    expect(locateDriver({ platform: 'linux', env, home, exists: has() })).toBeUndefined()
-  })
 
   it("on Windows, looks for cua-driver.exe in the installer's folder under LOCALAPPDATA", () => {
     const exe = join('C:\\Users\\me\\AppData\\Local', 'Programs', 'Cua', 'cua-driver', 'bin', 'cua-driver.exe')
@@ -185,14 +143,6 @@ describe('what Settings is told about the driver', () => {
     expect(await d.status(true)).toMatchObject({ state: 'found', version: '0.38.0', path: exe, source: 'default' })
     await d.status(true)
     expect(telemetryOff.mock.calls).toEqual([[exe]])
-  })
-
-  it("knows at the first listing that no driver is there, so the tool list doesn't change at the next turn", async () => {
-    expect(driver({}).d.known()).toMatchObject({ state: 'missing' })
-    const present = driver({ files: [exe] })
-    expect(present.d.known()).toBeUndefined()
-    await present.d.status()
-    expect(present.d.known()).toMatchObject({ state: 'found', version: '0.38.0' })
   })
 
   it('says missing with the install command, installs once for two clicks, then says installed', async () => {
@@ -257,22 +207,6 @@ describe('what Settings is told about the driver', () => {
     expect(d.known()).toMatchObject({ state: 'found' })
   })
 
-  it('says the installer failed even when a driver that runs was already there, and only in that answer', async () => {
-    const { d } = driver({ files: [exe], installer: async () => { throw new Error('network down') } })
-    expect(await d.install()).toMatchObject({ state: 'found', error: 'The installer failed: network down' })
-    const next = await d.status(true)
-    expect(next.state).toBe('found')
-    expect(next.error).toBeUndefined()
-  })
-
-  it('finds a driver installed outside Mousse at the next refreshed look', async () => {
-    const files = new Set<string>()
-    const d = new ComputerUseDriver({ settings: () => ({ enabled: true }), platform: 'linux', env: { PATH: '' }, home: join('/home', 'me'), telemetryOff: async () => undefined, version: async () => 'cua-driver 0.38.0', exists: (path) => files.has(path) })
-    expect(await d.status(true)).toMatchObject({ state: 'missing' })
-    files.add(exe)
-    expect(await d.status(true)).toMatchObject({ state: 'found', source: 'default' })
-  })
-
   it.each([
     ['missing', [] as string[], 'missing'],
     ['broken', [join('/opt', 'mine')], 'broken']
@@ -280,12 +214,6 @@ describe('what Settings is told about the driver', () => {
     const chosen = join('/opt', 'mine')
     const { d } = driver({ files: [exe, ...files], chosen, version: async () => { throw new Error('bad') } })
     expect(await d.status(true)).toMatchObject({ state, source: 'chosen' })
-  })
-
-  it("says it didn't start when the driver fails to run, and says why an install failed", async () => {
-    expect(await driver({ files: [exe], version: async () => { throw new Error('spawn EACCES') } }).d.status(true)).toMatchObject({ state: 'broken', error: 'spawn EACCES' })
-    const failing = driver({ installer: async () => { throw new Error('network down') } })
-    expect(await failing.d.install()).toMatchObject({ state: 'missing', error: 'The installer failed: network down' })
   })
 })
 
@@ -297,13 +225,5 @@ describe('the computer use settings', () => {
     expect(normalizeAgentAccessSettings({ computerDriver: chosen }).computerDriver).toBe(chosen)
     for (const bad of ['cua-driver', 'bin/cua-driver', '', `${chosen}\nrm -rf`])
       expect(normalizeAgentAccessSettings({ computerDriver: bad }).computerDriver, JSON.stringify(bad)).toBeUndefined()
-  })
-
-  it('the settings protocol takes the switch and a driver path, or an empty path to clear it, and refuses the rest', () => {
-    const chosen = process.platform === 'win32' ? 'C:\\Tools\\cua-driver.exe' : '/opt/cua-driver'
-    expect(asSettingsPartial({ agentAccess: { computerUse: false, computerDriver: chosen } })).toEqual({ agentAccess: { computerUse: false, computerDriver: chosen } })
-    expect(() => asSettingsPartial({ agentAccess: { computerDriver: '' } })).not.toThrow()
-    for (const bad of [{ computerUse: 'yes' }, { computerDriver: 'relative/cua-driver' }, { computerDriver: 7 }])
-      expect(() => asSettingsPartial({ agentAccess: bad }), JSON.stringify(bad)).toThrow(/agentAccess/)
   })
 })

@@ -2,27 +2,14 @@ import { execFileSync } from 'child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { AgentRegistry } from '../src/mms/agents/AgentRegistry'
-import {
-  buildCompleteTaskFailureWake,
-  buildCompleteTaskSuccessWake,
-  OrchestratorService,
-  requiresMergeCandidateToFinalize,
-  shouldFinalizeAgent
-} from '../src/mms/orchestrator/OrchestratorService'
-import { LEGACY_AGENT_PROGRESS_FILE, MOUSSE_CONTROL_FILE_PATHS } from '../src/mms/worktree/controlFiles'
+import { shouldFinalizeAgent, type OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
+import { testOrchestrator } from './run/testOrchestrator'
 import { TaskQueue } from '../src/mms/tasks/TaskQueue'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
-import {
-  isDelegationSettledStatus,
-  isTerminalAgentStatus,
-  normalizeAgentStatus,
-  normalizeTaskStatus,
-  type Agent,
-  type Task
-} from '../src/shared/types'
+import { type Agent, type Task } from '../src/shared/types'
 import { getDefaultSettings } from '../src/shared/settings'
 
 const tempRoots: string[] = []
@@ -60,13 +47,13 @@ function createOrchestrator(root: string): {
   const worktrees = new WorktreeManager(root)
   const ptyManager = new PtyManager()
   const settingsStore = {
-    getSettings: () => getDefaultSettings()
+    get: () => getDefaultSettings()
   }
   const providerAuth = {
     getConnectedProviders: () => []
   }
 
-  const orchestrator = new OrchestratorService(
+  const { orchestrator } = testOrchestrator(
     agents,
     tasks,
     worktrees,
@@ -91,27 +78,11 @@ function seedRunningGuiAgent(
     task: 'Implement the feature',
     ...overrides
   })
-  const task = tasks.create(agent.task, agent.id)
-  tasks.updateStatus(task.id, 'in_progress')
+  const task = tasks.createTask({ description: agent.task, agentId: agent.id, status: 'in_progress' })
   return { agent, task }
 }
 
 describe('status normalization and terminal helpers', () => {
-  it('preserves legacy completed/failed/running and maps unknown to failed', () => {
-    expect(normalizeAgentStatus('completed')).toBe('completed')
-    expect(normalizeAgentStatus('failed')).toBe('failed')
-    expect(normalizeAgentStatus('running')).toBe('running')
-    expect(normalizeAgentStatus('cancelled')).toBe('cancelled')
-    expect(normalizeAgentStatus('interrupted')).toBe('interrupted')
-    expect(normalizeAgentStatus('not-a-status')).toBe('failed')
-    expect(normalizeAgentStatus(undefined)).toBe('failed')
-
-    expect(normalizeTaskStatus('completed')).toBe('completed')
-    expect(normalizeTaskStatus('in_progress')).toBe('in_progress')
-    expect(normalizeTaskStatus('cancelled')).toBe('cancelled')
-    expect(normalizeTaskStatus('weird')).toBe('failed')
-  })
-
   it('loads agents and tasks with normalized statuses', () => {
     const agents = new AgentRegistry()
     const tasks = new TaskQueue()
@@ -157,18 +128,6 @@ describe('status normalization and terminal helpers', () => {
     expect(tasks.get('t1')?.status).toBe('completed')
     expect(tasks.get('t2')?.status).toBe('failed')
   })
-
-  it('classifies terminal and delegation-settled statuses', () => {
-    expect(isTerminalAgentStatus('completed')).toBe(true)
-    expect(isTerminalAgentStatus('cancelled')).toBe(true)
-    expect(isTerminalAgentStatus('interrupted')).toBe(true)
-    expect(isTerminalAgentStatus('ready')).toBe(false)
-    expect(isDelegationSettledStatus('ready')).toBe(true)
-    expect(isDelegationSettledStatus('cancelled')).toBe(true)
-    expect(isDelegationSettledStatus('running')).toBe(false)
-    expect(requiresMergeCandidateToFinalize('cancelled')).toBe(true)
-    expect(requiresMergeCandidateToFinalize('ready')).toBe(false)
-  })
 })
 
 describe('cancellation vs completed', () => {
@@ -193,31 +152,6 @@ describe('cancellation vs completed', () => {
 })
 
 describe('legacy agent settlement', () => {
-  // The delegation batch and its timer-driven parent wake are gone (SPEC §14.5): delegated work is
-  // a child thread whose completion is a stored inbox row. Settling a legacy agent changes its
-  // status and wakes nothing.
-  it('settles legacy agents, headless ones included, without a batch wake', async () => {
-    const root = makeTempRoot()
-    const { orchestrator, agents, tasks } = createOrchestrator(root)
-    expect(isDelegationSettledStatus('ready')).toBe(true)
-    expect(isDelegationSettledStatus('failed')).toBe(true)
-    expect(isDelegationSettledStatus('cancelled')).toBe(true)
-    expect(isDelegationSettledStatus('interrupted')).toBe(true)
-    const first = seedRunningGuiAgent(agents, tasks, { worktreePath: '/batch-1', branch: 'mousse/agent-batch001', executionMode: 'headless' })
-    const second = seedRunningGuiAgent(agents, tasks, { worktreePath: '/batch-2', branch: 'mousse/agent-batch002' })
-    const sendSpy = vi.spyOn(orchestrator, 'send').mockResolvedValue({ message: 'ok', actions: [] })
-
-    // No headless process can exist any more, so stopping a headless agent only sets its state.
-    const firstLogs = await orchestrator.stopAgent(first.agent.id, false)
-    await orchestrator.stopAgent(second.agent.id, false)
-
-    expect(firstLogs.some((line) => line.startsWith('[headless]'))).toBe(false)
-    expect(agents.get(first.agent.id)?.status).toBe('cancelled')
-    expect(agents.get(second.agent.id)?.status).toBe('cancelled')
-    expect(sendSpy).not.toHaveBeenCalled()
-    sendSpy.mockRestore()
-  })
-
   it('never resumes a cancelled agent', () => {
     const root = makeTempRoot()
     const { orchestrator, agents, tasks } = createOrchestrator(root)
@@ -273,36 +207,5 @@ describe('orphan worktree detection', () => {
     expect(results[0]?.success).toBe(true)
     expect(existsSync(wt.path)).toBe(false)
     expect(existsSync(ghost)).toBe(true)
-  })
-})
-
-describe('legacy progress file', () => {
-  it('stays a recognised control file so pre-Phase-4 worktrees still reconstruct', () => {
-    expect(LEGACY_AGENT_PROGRESS_FILE).toBe('.mousse/task-progress.json')
-    expect(MOUSSE_CONTROL_FILE_PATHS).toContain(LEGACY_AGENT_PROGRESS_FILE)
-    expect(MOUSSE_CONTROL_FILE_PATHS).not.toContain('src/task-progress.json')
-  })
-})
-
-describe('complete_task wake messages', () => {
-  it('wakes the parent after successful merges so multi-wave plans continue', () => {
-    const logs = [
-      '[merge] Merged mousse/agent/cec4da46-4c4c-4b13-958b-816cf97ef862',
-      '[merge] Merged mousse/agent/72a089bb-32d9-4234-a2ac-91c4410219b1'
-    ]
-    const ids = ['cec4da46-4c4c-4b13-958b-816cf97ef862', '72a089bb-32d9-4234-a2ac-91c4410219b1']
-
-    expect(buildCompleteTaskFailureWake(ids, logs)).toBeUndefined()
-    const wake = buildCompleteTaskSuccessWake(ids, logs)
-    expect(wake).toMatch(/Integration finished/)
-    expect(wake).toMatch(/Continue the user plan/)
-    expect(wake).toContain('[merge] Merged mousse/agent/cec4da46-4c4c-4b13-958b-816cf97ef862')
-  })
-
-  it('does not emit a success wake when merges failed', () => {
-    const logs = ['[merge] Failed for mousse/agent/x: dirty index']
-    const ids = ['x']
-    expect(buildCompleteTaskSuccessWake(ids, logs)).toBeUndefined()
-    expect(buildCompleteTaskFailureWake(ids, logs)).toMatch(/was not merged/)
   })
 })

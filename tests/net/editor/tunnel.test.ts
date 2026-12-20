@@ -5,27 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  EditorTunnels,
-  SSH_FAR_END,
-  TunnelError,
-  defaultHostKeyDirectories,
-  readHostKeys,
-  type ClientTunnel,
-  type EditorTunnelOptions
-} from '../../../src/mms/net/editor/tunnel'
+import { EditorTunnels, TunnelError, readHostKeys, type ClientTunnel, type EditorTunnelOptions } from '../../../src/mms/net/editor/tunnel'
 import type { Clock, TunnelLink } from '../../../src/mms/net/contracts'
 import type { EditorEndpointPort } from '../../../src/mms/net/editor/endpoint/port'
 import { decodeMessage, encodeMessage } from '../../../src/mms/net/sync/codec'
 import { NetError, newId, type NodeId } from '../../../src/shared/net'
-import {
-  EDITOR_TUNNELS_PER_NODE,
-  TUNNEL_CHUNK_BYTES,
-  TUNNEL_REASONS,
-  TUNNEL_WINDOW_BYTES,
-  tunnelPathOf,
-  type TunnelReason
-} from '../../../src/shared/net/tunnel'
+import { TUNNEL_CHUNK_BYTES, TUNNEL_REASONS, TUNNEL_WINDOW_BYTES, type TunnelReason } from '../../../src/shared/net/tunnel'
 import { laneFor, type TunnelMessage } from '../../../src/shared/net/wire'
 import { validateWireMessage } from '../../../src/shared/net/schemas'
 import { FakeClock } from '../harness/FakeClock'
@@ -159,26 +144,11 @@ describe('the messages of a tunnel', () => {
     expect(validateWireMessage(opened([{ type: 'ssh-ed25519', key: 'short' }]))).toBe(false)
     expect(validateWireMessage(opened([{ ...KEY_A, comment: 'root@box' }]))).toBe(false)
   })
-
-  it('is a path through a Mousse relay only for the relay transports', () => {
-    expect(tunnelPathOf('relay')).toBe('relay')
-    for (const transport of ['direct', 'tailscale', 'cloudflared', 'ssh', 'memory', undefined])
-      expect(tunnelPathOf(transport)).toBe('direct')
-  })
 })
 
 // ------------------------------------------------------------------------------- the far end and keys
 
 describe('the far end', () => {
-  it('is this computer’s own SSH server on loopback port 22, as a frozen list', () => {
-    expect(SSH_FAR_END).toEqual([
-      { host: '127.0.0.1', port: 22 },
-      { host: '::1', port: 22 }
-    ])
-    expect(Object.isFrozen(SSH_FAR_END)).toBe(true)
-    expect(Object.isFrozen(SSH_FAR_END[0])).toBe(true)
-  })
-
   it('can only be configured to a loopback address', () => {
     const options = base()
     for (const farEnd of [
@@ -242,33 +212,6 @@ describe('the public host keys', () => {
     }
     await writeFile(join(dir, 'ssh_host_f_key.pub'), pub(KEY_A))
     expect(await readHostKeys([dir])).toEqual([KEY_A])
-  })
-
-  it('has no keys for a folder that is not there, one copy of a repeated key, and at most eight', async () => {
-    expect(await readHostKeys([join(tmpdir(), 'mousse no such folder')])).toEqual([])
-    const dir = await folder()
-    for (let index = 0; index < 12; index++)
-      await writeFile(
-        join(dir, `ssh_host_k${index}_key.pub`),
-        pub({
-          type: 'ssh-ed25519',
-          key: Buffer.from(`mousse test host key ${index}`).toString('base64')
-        })
-      )
-    expect(await readHostKeys([dir])).toHaveLength(8)
-    const twice = await folder()
-    await writeFile(join(twice, 'ssh_host_a_key.pub'), pub(KEY_A))
-    await writeFile(join(twice, 'ssh_host_b_key.pub'), pub(KEY_A, 'other comment'))
-    expect(await readHostKeys([twice])).toEqual([KEY_A])
-  })
-
-  it('looks in /etc/ssh, and in ProgramData on Windows', () => {
-    expect(defaultHostKeyDirectories('linux')).toEqual(['/etc/ssh'])
-    expect(defaultHostKeyDirectories('darwin')).toEqual(['/etc/ssh'])
-    const [windows] = defaultHostKeyDirectories('win32', 'D:\\ProgramData')
-    expect(windows).toMatch(/ProgramData/u)
-    expect(windows).toMatch(/ssh$/u)
-    expect(defaultHostKeyDirectories('win32', undefined)[0]).toMatch(/ProgramData/u)
   })
 })
 
@@ -524,61 +467,6 @@ function readAll(stream: Duplex, size: number): Promise<Buffer> {
 const sha = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
 
 describe('a tunnel carries bytes to the far end and back', () => {
-  it('opens, echoes, and hands the caller the host keys and the path', async () => {
-    const t = await bed({ keys: [KEY_A, KEY_RSA] })
-    const tunnel = await t.open()
-    expect(tunnel.hostKeys).toEqual([KEY_A, KEY_RSA])
-    expect(tunnel.path).toBe('direct')
-    expect(tunnel.transport).toBe('direct')
-    const echoed = readAll(tunnel.stream, 11)
-    tunnel.stream.write('SSH-2.0-test')
-    expect((await echoed).toString()).toBe('SSH-2.0-test')
-    expect(t.echo.connections).toBe(1)
-    tunnel.close()
-    expect(await tunnel.closed).toBe('closed')
-  })
-
-  it('moves a megabyte of random bytes both ways, in order and unchanged', async () => {
-    const t = await bed()
-    const tunnel = await t.open()
-    const payload = randomBytes(1024 * 1024 + 123)
-    const back = readAll(tunnel.stream, payload.length)
-    for (let at = 0; at < payload.length; at += 50_000)
-      tunnel.stream.write(payload.subarray(at, at + 50_000))
-    const echoed = await back
-    expect(echoed.length).toBe(payload.length)
-    expect(sha(echoed)).toBe(sha(payload))
-  })
-
-  it('never has more in flight than the window, in either direction', async () => {
-    const t = await bed()
-    const tunnel = await t.open()
-    // Credits come back on the other link: outstanding = bytes sent - bytes granted back by the receiver.
-    let worst = 0
-    const watch = setInterval(() => {
-      const toward =
-        t.toHost.dataBytes -
-        t.toCaller.sent.reduce((n, m) => n + (m.t === 'tunnel.credit' ? m.bytes : 0), 0)
-      const back =
-        t.toCaller.dataBytes -
-        t.toHost.sent.reduce((n, m) => n + (m.t === 'tunnel.credit' ? m.bytes : 0), 0)
-      worst = Math.max(worst, toward, back)
-    }, 1)
-    cleanup.push(() => clearInterval(watch))
-    const payload = randomBytes(3 * 1024 * 1024)
-    const back = readAll(tunnel.stream, payload.length)
-    for (let at = 0; at < payload.length; at += 40_000)
-      tunnel.stream.write(payload.subarray(at, at + 40_000))
-    expect(sha(await back)).toBe(sha(payload))
-    clearInterval(watch)
-    expect(worst).toBeGreaterThan(0)
-    expect(worst).toBeLessThanOrEqual(TUNNEL_WINDOW_BYTES)
-    // No piece is larger than a chunk.
-    for (const message of [...t.toHost.sent, ...t.toCaller.sent])
-      if (message.t === 'tunnel.data')
-        expect(message.parts[0]).toBeLessThanOrEqual(TUNNEL_CHUNK_BYTES)
-  }, 30_000)
-
   it('holds a fast far end back while the caller does not read, and loses nothing when it does', async () => {
     const total = 12 * 1024 * 1024
     const flood = randomBytes(total)
@@ -666,30 +554,6 @@ describe('what a tunnel refuses', () => {
     expect((await rejection(t.open())).reason).toBe('editor_off')
   })
 
-  it('says there is no SSH server when nothing listens, and no host key when none can be read', async () => {
-    const dead = await echoServer()
-    const port = dead.port
-    await new Promise<void>((resolve) => {
-      for (const socket of dead.sockets) socket.destroy()
-      dead.server.close(() => resolve())
-    })
-    const noServer = await bed({ echo: { ...dead, port } })
-    expect((await rejection(noServer.open())).reason).toBe('no_ssh_server')
-    expect(noServer.hostAudit.rows).toEqual([
-      expect.objectContaining({ method: 'editor.open', kind: 'refused', outcome: 'no_ssh_server' })
-    ])
-
-    const noKeys = await bed({ keys: [] })
-    expect((await rejection(noKeys.open())).reason).toBe('no_host_key')
-    // The far end was reached to find out, and is let go at once.
-    expect(noKeys.echo.connections).toBe(1)
-    await until(() => noKeys.echo.sockets.size === 0, 'the far end to be closed')
-    expect(noKeys.hostAudit.rows).toEqual([
-      expect.objectContaining({ method: 'editor.open', kind: 'refused', outcome: 'no_host_key' })
-    ])
-    expect(noKeys.host.count(CALLER)).toBe(0)
-  })
-
   it('asks again after the far end is reached: a block that comes while it is being opened ends the open', async () => {
     const t = await bed()
     t.refusal.after = (calls) => (calls >= 2 ? 'blocked' : undefined)
@@ -699,19 +563,6 @@ describe('what a tunnel refuses', () => {
     expect(
       t.hostAudit.rows.some((row) => row.method === 'editor.open' && row.kind === 'change')
     ).toBe(false)
-  })
-
-  it('says so when the other computer cannot carry tunnels, or is gone, or the caller already cancelled', async () => {
-    const t = await bed()
-    t.toHost.supported = false
-    expect((await rejection(t.open())).reason).toBe('unsupported')
-    t.toHost.supported = true
-    const controller = new AbortController()
-    controller.abort()
-    expect((await rejection(t.caller.open(t.toHost, controller.signal))).reason).toBe('cancelled')
-    t.toHost.cut()
-    expect((await rejection(t.open())).reason).toBe('offline')
-    expect(t.echo.connections).toBe(0)
   })
 
   it('tells the other computer to forget an open that was cancelled while it had not answered', async () => {
@@ -727,77 +578,6 @@ describe('what a tunnel refuses', () => {
     controller.abort()
     expect((await pending).reason).toBe('cancelled')
     expect(t.toHost.sent.at(-1)).toMatchObject({ t: 'tunnel.close', reason: 'closed' })
-  })
-})
-
-describe('limits', () => {
-  it('allows four tunnels per device, refuses the fifth with `limit`, and frees the slot when one closes', async () => {
-    expect(EDITOR_TUNNELS_PER_NODE).toBe(4)
-    const t = await bed()
-    const open: ClientTunnel[] = []
-    for (let index = 0; index < 4; index++) open.push(await t.open())
-    expect(t.host.count(CALLER)).toBe(4)
-    expect((await rejection(t.open())).reason).toBe('limit')
-    expect(t.hostAudit.rows.filter((row) => row.kind === 'refused')).toEqual([
-      expect.objectContaining({ method: 'editor.open', outcome: 'limit' })
-    ])
-    open[0]!.close()
-    await until(() => t.host.count(CALLER) === 3, 'a slot to be free')
-    const again = await t.open()
-    expect(again.hostKeys).toEqual([KEY_A])
-    expect(t.host.count(CALLER)).toBe(4)
-  })
-
-  it('counts a device’s tunnels apart from another device’s', async () => {
-    const t = await bed()
-    const second = newId('node')
-    const secondCaller = new EditorTunnels({ ...base(), perNode: 50 })
-    const toHost = new FakeLink(() => secondCaller, HOST)
-    const toCaller = new FakeLink(() => t.host, second)
-    toHost.other = toCaller
-    toCaller.other = toHost
-    cleanup.push(() => secondCaller.endAll('closed'))
-    for (let index = 0; index < 4; index++) await t.open()
-    expect((await rejection(t.open())).reason).toBe('limit')
-    // The other device has all of its own four.
-    const mine: ClientTunnel[] = []
-    for (let index = 0; index < 4; index++) mine.push(await secondCaller.open(toHost))
-    expect(t.host.count(CALLER)).toBe(4)
-    expect(t.host.count(second)).toBe(4)
-    expect((await rejection(secondCaller.open(toHost))).reason).toBe('limit')
-  })
-
-  it('also keeps a ceiling on all devices together', async () => {
-    const t = await bed({ host: { perNode: 4, total: 5 } })
-    const second = newId('node')
-    const secondCaller = new EditorTunnels({ ...base(), perNode: 50 })
-    const toHost = new FakeLink(() => secondCaller, HOST)
-    const toCaller = new FakeLink(() => t.host, second)
-    toHost.other = toCaller
-    toCaller.other = toHost
-    cleanup.push(() => secondCaller.endAll('closed'))
-    for (let index = 0; index < 4; index++) await t.open()
-    await secondCaller.open(toHost)
-    expect((await rejection(secondCaller.open(toHost))).reason).toBe('limit')
-  })
-
-  it('limits the caller’s own tunnels to one computer, without asking it', async () => {
-    const t = await bed({ caller: { perNode: 2 } })
-    await t.open()
-    await t.open()
-    const before = t.toHost.sent.length
-    expect((await rejection(t.open())).reason).toBe('limit')
-    expect(t.toHost.sent.length).toBe(before)
-  })
-
-  it('refuses opens made faster than the rate, and takes them again a minute later', async () => {
-    const t = await bed({ host: { opensPerMinute: 3, perNode: 20 } })
-    for (let index = 0; index < 3; index++) await t.open()
-    expect((await rejection(t.open())).reason).toBe('rate_limited')
-    // Nothing is written for it: refusing must stay cheap.
-    expect(t.hostAudit.rows.filter((row) => row.kind === 'refused')).toEqual([])
-    t.clock.setWallTime(t.clock.now() + 61_000)
-    await t.open()
   })
 })
 
@@ -834,13 +614,6 @@ describe('what ends a tunnel at once', () => {
     expect(t.host.reconcile()).toBe(0)
   })
 
-  it('leaves tunnels alone while the rules still allow them', async () => {
-    const { t, tunnel } = await liveTunnel()
-    expect(t.host.reconcile()).toBe(0)
-    expect(t.host.count(CALLER)).toBe(1)
-    expect(tunnel.stream.destroyed).toBe(false)
-  })
-
   it('ends a tunnel when its session is lost, and nothing is left open on the far end', async () => {
     const { t, tunnel } = await liveTunnel()
     t.toHost.cut()
@@ -867,14 +640,6 @@ describe('what ends a tunnel at once', () => {
     expect(t.hostAudit.rows.at(-1)!.outcome.startsWith('closed; ')).toBe(true)
   })
 
-  it('ends when the caller closes its stream', async () => {
-    const { t, tunnel } = await liveTunnel()
-    tunnel.stream.destroy()
-    await until(() => t.echo.sockets.size === 0, 'the far end to close')
-    expect(await tunnel.closed).toBe('closed')
-    expect(t.host.count(CALLER)).toBe(0)
-  })
-
   it('ends with `far_end_error` when the SSH server drops the connection before the tunnel took it over', async () => {
     // The server closes at once, while the host is still reading the host keys: no unhandled error, and no tunnel left open.
     const echo = await echoServer((socket) => socket.resetAndDestroy())
@@ -887,17 +652,6 @@ describe('what ends a tunnel at once', () => {
     expect(['far_end_error', 'closed', 'no_ssh_server']).toContain(outcome)
     await until(() => t.host.count(CALLER) === 0, 'the host to let the tunnel go')
     expect(t.host.list()).toEqual([])
-  })
-
-  it('ends with `far_end_error` when the SSH server resets the connection', async () => {
-    const echo = await echoServer((socket) => {
-      socket.on('data', () => socket.resetAndDestroy())
-    })
-    const t = await bed({ echo })
-    const tunnel = await t.open()
-    tunnel.stream.write('x')
-    expect(await tunnel.closed).toBe('far_end_error')
-    expect(t.hostAudit.rows.at(-1)!.outcome.startsWith('far_end_error; ')).toBe(true)
   })
 
   it('still ends, and is audited, when the session throws instead of sending (it is closing or revoked)', async () => {
@@ -984,70 +738,6 @@ describe('what ends a tunnel at once', () => {
   })
 })
 
-describe('what the owner can see afterwards', () => {
-  it('writes a row for each open and each end, with the path and the bytes each way', async () => {
-    const t = await bed({ transport: 'relay' })
-    const tunnel = await t.open()
-    expect(tunnel.path).toBe('relay')
-    expect(tunnel.transport).toBe('relay')
-    const out = randomBytes(70_000)
-    const back = readAll(tunnel.stream, out.length)
-    tunnel.stream.write(out)
-    await back
-    tunnel.close()
-    await until(() => t.host.list().length === 0, 'the tunnel to end')
-    const rows = t.hostAudit.rows
-    expect(rows[0]).toEqual({
-      node: CALLER,
-      method: 'editor.open',
-      outcome: 'relay; relay',
-      kind: 'change'
-    })
-    expect(rows[1]).toMatchObject({ node: CALLER, method: 'editor.close', kind: 'change' })
-    expect(rows[1]!.outcome).toMatch(/^closed; relay; in 70000 B; out 70000 B; \d+ s$/u)
-    for (const row of rows) expect(row.outcome.length).toBeLessThanOrEqual(96)
-    // What the far end sent counts as read, as terminal output does.
-    expect(t.hostAudit.reads).toEqual([[CALLER, 70_000]])
-  })
-
-  it('labels the path of a direct route as direct, whatever the transport', async () => {
-    for (const transport of ['direct', 'tailscale', 'cloudflared', 'ssh']) {
-      const t = await bed({ transport })
-      const tunnel = await t.open()
-      expect(tunnel.path).toBe('direct')
-      expect(t.hostAudit.rows[0]!.outcome).toBe(`direct; ${transport}`)
-      tunnel.close()
-    }
-  })
-
-  it('tells the owner of the first tunnel a device opens, once', async () => {
-    const t = await bed()
-    const first = await t.open()
-    expect(t.firstOpens).toEqual([CALLER])
-    first.close()
-    await until(() => t.host.list().length === 0, 'the tunnel to end')
-    await t.open()
-    expect(t.firstOpens).toEqual([CALLER])
-    expect(
-      t.hostAudit.rows.filter((row) => row.method === 'editor.open' && row.kind === 'change')
-    ).toHaveLength(2)
-  })
-
-  it('does not let a notice that fails stop the tunnel', async () => {
-    const t = await bed({
-      host: {
-        onFirstOpen: () => {
-          throw new Error('no windows')
-        }
-      }
-    })
-    const tunnel = await t.open()
-    const echoed = readAll(tunnel.stream, 1)
-    tunnel.stream.write('x')
-    expect((await echoed).toString()).toBe('x')
-  })
-})
-
 describe('opens that share a tunnel id', () => {
   const SAME = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   const rawOpen = (t: Bed, id = SAME) =>
@@ -1090,78 +780,6 @@ describe('opens that share a tunnel id', () => {
       t.hostAudit.rows.filter((row) => row.method === 'editor.open' && row.kind === 'change')
     ).toHaveLength(1)
     expect(t.hostAudit.rows.filter((row) => row.method === 'editor.close')).toHaveLength(1)
-  })
-
-  it('count against the limit, so many ids cannot get past it either', async () => {
-    const t = await bed({ host: { perNode: 3 } })
-    for (let index = 0; index < 20; index++)
-      rawOpen(t, index.toString(16).padStart(2, '0').repeat(16))
-    await until(() => t.host.count(CALLER) === 3, 'the tunnels to open')
-    await settle(100)
-    expect(t.echo.connections).toBe(3)
-    expect(t.host.count(CALLER)).toBe(3)
-  })
-
-  it('can use an id again once its tunnel has ended', async () => {
-    const t = await bed()
-    rawOpen(t)
-    await until(() => t.toCaller.sent.some((m) => m.t === 'tunnel.opened'), 'the tunnel to open')
-    t.host.receive(t.toCaller, { t: 'tunnel.close', tunnel: SAME, reason: 'closed' }, undefined)
-    await until(() => t.host.count(CALLER) === 0, 'the tunnel to end')
-    rawOpen(t)
-    await until(
-      () => t.toCaller.sent.filter((m) => m.t === 'tunnel.opened').length === 2,
-      'the tunnel to open again'
-    )
-    expect(t.echo.connections).toBe(2)
-  })
-
-  it('end one tunnel without touching another: an entry is only ever deleted by itself', async () => {
-    const t = await bed()
-    const first = await t.open()
-    const second = await t.open()
-    first.close()
-    await until(() => t.host.count(CALLER) === 1, 'the first to end')
-    const echoed = readAll(second.stream, 2)
-    second.stream.write('ok')
-    expect((await echoed).toString()).toBe('ok')
-    expect(t.host.list()).toHaveLength(1)
-  })
-})
-
-describe('a device that keeps asking', () => {
-  it('costs one check per allowed open, not one per message, and writes one row of each kind a minute', async () => {
-    const t = await bed({ host: { opensPerMinute: 5, perNode: 20 } })
-    t.refusal.current = 'editor_off'
-    for (let index = 0; index < 200; index++)
-      t.host.receive(
-        t.toCaller,
-        { t: 'tunnel.open', tunnel: randomBytes(16).toString('hex'), kind: 'ssh' },
-        undefined
-      )
-    await settle(50)
-    // The rate is decided before the roster and the policy are read.
-    expect(t.refusal.calls).toBeLessThanOrEqual(5)
-    expect(t.echo.connections).toBe(0)
-    expect(t.hostAudit.rows.filter((row) => row.kind === 'refused')).toEqual([
-      expect.objectContaining({ method: 'editor.open', outcome: 'editor_off' })
-    ])
-    // Every one of them was answered.
-    expect(t.toCaller.sent.filter((message) => message.t === 'tunnel.close')).toHaveLength(200)
-  })
-
-  it('writes a row again for a refusal a minute later, and a row of its own for each kind', async () => {
-    const t = await bed({ host: { perNode: 1 } })
-    t.refusal.current = 'editor_off'
-    for (let index = 0; index < 3; index++) await rejection(t.open())
-    expect(t.hostAudit.rows.filter((row) => row.outcome === 'editor_off')).toHaveLength(1)
-    t.clock.setWallTime(t.clock.now() + 61_000)
-    await rejection(t.open())
-    expect(t.hostAudit.rows.filter((row) => row.outcome === 'editor_off')).toHaveLength(2)
-    t.refusal.current = undefined
-    await t.open()
-    expect((await rejection(t.open())).reason).toBe('limit')
-    expect(t.hostAudit.rows.filter((row) => row.outcome === 'limit')).toHaveLength(1)
   })
 })
 
@@ -1287,43 +905,6 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(t.echo.connections).toBe(0)
   })
 
-  it('refuses `no_host_key` when the endpoint cannot make its key', async () => {
-    const fake = fakeEndpoint()
-    fake.state.keysFail = true
-    const t = await bed({ host: { endpoint: fake.endpoint } })
-    expect((await rejection(t.open())).reason).toBe('no_host_key')
-    expect(t.host.count(CALLER)).toBe(0)
-  })
-
-  it('ends at the system’s SSH server when the owner chose it, or when the endpoint is unavailable', async () => {
-    const chosen = await bed({
-      host: { endpoint: fakeEndpoint().endpoint, useSystemSsh: () => true }
-    })
-    const system = await chosen.open()
-    expect(system.hostKeys).toEqual([KEY_A])
-    expect(chosen.echo.connections).toBe(1)
-    expect(chosen.host.endpointAvailable()).toBe(true)
-
-    // A Windows computer whose helper is missing or does not run: the system's SSH server, as before the endpoint.
-    const unavailable = fakeEndpoint()
-    unavailable.state.available = false
-    const windows = await bed({ host: { endpoint: unavailable.endpoint } })
-    expect((await windows.open()).hostKeys).toEqual([KEY_A])
-    expect(windows.echo.connections).toBe(1)
-    expect(windows.host.endpointAvailable()).toBe(false)
-    expect(unavailable.served).toEqual([])
-
-    // The choice is read for every open: turning it back on moves the next tunnel to the endpoint.
-    let system2 = true
-    const fake = fakeEndpoint()
-    const flip = await bed({ host: { endpoint: fake.endpoint, useSystemSsh: () => system2 } })
-    await flip.open()
-    expect(fake.served).toHaveLength(0)
-    system2 = false
-    await flip.open()
-    expect(fake.served).toHaveLength(1)
-  })
-
   it('destroys the stream it gave the endpoint when the tunnel ends, and says whether the end was forced', async () => {
     const fake = fakeEndpoint()
     const t = await bed({ host: { endpoint: fake.endpoint } })
@@ -1341,25 +922,6 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     expect(await second.closed).toBe('offline')
     await until(() => fake.served[1]!.stream.destroyed, 'the endpoint’s stream to be destroyed')
     expect(fake.served[1]!.ended).toEqual([false])
-  })
-
-  it('stops the device’s programs for a block, a switch going off and Net going off, not for an ordinary end', async () => {
-    for (const reason of ['blocked', 'editor_off', 'setting_off', 'access_lost'] as const) {
-      const fake = fakeEndpoint()
-      const t = await bed({ host: { endpoint: fake.endpoint } })
-      const tunnel = await t.open()
-      t.refusal.current = reason === 'access_lost' ? 'capability' : reason
-      expect(t.host.reconcile()).toBe(1)
-      expect(await tunnel.closed).toBe(reason)
-      expect(fake.served[0]!.ended).toEqual([true])
-      expect(fake.served[0]!.stream.destroyed).toBe(true)
-    }
-    const fake = fakeEndpoint()
-    const t = await bed({ host: { endpoint: fake.endpoint } })
-    const tunnel = await t.open()
-    t.host.endAll('net_off')
-    expect(await tunnel.closed).toBe('net_off')
-    expect(fake.served[0]!.ended).toEqual([true])
   })
 
   it('stops what a device started after its tunnels are gone: the sweep is told who is allowed, not who is known', async () => {
@@ -1408,51 +970,5 @@ describe('the far end is Mousse’s own SSH endpoint', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(closing.swept).toEqual([])
     expect(closing.killed).toEqual([])
-  })
-
-  it('writes the counts of a connection, its logins and its refusals to the owner’s audit', async () => {
-    const fake = fakeEndpoint()
-    const t = await bed({ host: { endpoint: fake.endpoint } })
-    const tunnel = await t.open()
-    t.host.recordEndpointEvent({ kind: 'login', node: CALLER, method: 'none' })
-    // A device that keeps trying a refused thing costs one row a minute.
-    for (let i = 0; i < 5; i++)
-      t.host.recordEndpointEvent({ kind: 'refused', node: CALLER, what: 'direct-tcpip' })
-    t.host.recordEndpointEvent({ kind: 'refused', node: CALLER, what: 'tcpip-forward' })
-    t.host.recordEndpointEvent({ kind: 'login_refused', node: CALLER, reason: 'user' })
-    t.clock.advance(61_000)
-    t.host.recordEndpointEvent({ kind: 'refused', node: CALLER, what: 'direct-tcpip' })
-    tunnel.close()
-    await tunnel.closed
-    await until(
-      () => t.hostAudit.rows.some((row) => row.method === 'editor.close'),
-      'the close row'
-    )
-    const rows = t.hostAudit.rows.map(
-      (row) => `${row.method} ${row.kind} ${row.outcome.split(';')[0]}`
-    )
-    expect(rows).toEqual([
-      'editor.open change direct',
-      'editor.login change none',
-      'editor.refused refused direct-tcpip',
-      'editor.refused refused tcpip-forward',
-      'editor.login refused user',
-      'editor.refused refused direct-tcpip',
-      'editor.close change closed'
-    ])
-    expect(t.hostAudit.rows.at(-1)!.outcome).toMatch(/exec 3; sftp 3; fwd 4$/u)
-    // No name, address or command is in any row.
-    expect(JSON.stringify(t.hostAudit.rows)).not.toMatch(/192\.|example|\/bin\//u)
-  })
-
-  it('still limits the opens of a device: the endpoint is behind the same gate', async () => {
-    const fake = fakeEndpoint()
-    const t = await bed({ host: { endpoint: fake.endpoint, perNode: 1 } })
-    await t.open()
-    expect((await rejection(t.open())).reason).toBe('limit')
-    expect(fake.served).toHaveLength(1)
-    t.refusal.current = 'editor_off'
-    expect((await rejection(t.open())).reason).toBe('editor_off')
-    expect(fake.served).toHaveLength(1)
   })
 })

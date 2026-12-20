@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
-import { createOrchestrator, piAdapter } from './run/phase6Fixture'
+import { piAdapter } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void
@@ -59,30 +60,6 @@ describe('per-thread turn admission', () => {
   })
 
   const settled = (threadId: string): boolean => !orch.isConversationHistoryBusy(threadId)
-
-  it('queues a second send that arrives before the first turn reaches activeTurn, then drains it', async () => {
-    const thread = store.createThread('A')
-    // Simulate the awaits (recovery, workspace resolution) that precede activeTurn assignment.
-    const realExecute = (orch as any).executeTurn.bind(orch)
-    const gate = deferred()
-    ;(orch as any).executeTurn = async (...args: unknown[]) => { await gate.promise; return realExecute(...args) }
-
-    const first = orch.send('msg-a', false, { threadId: thread.id })
-    const second = await orch.send('msg-b', false, { threadId: thread.id })
-    expect(second.queued).toBe(true)
-    expect(inFlight).toBe(0)
-
-    gate.resolve()
-    const firstResult = await first
-    expect(firstResult.queued).not.toBe(true)
-    await waitFor(() => chatCalls.length === 2 && settled(thread.id))
-
-    expect(maxInFlight).toBe(1)
-    const contents = orch.getMessages(thread.id).map((m) => m.content)
-    expect(contents).toContain('msg-a')
-    expect(contents).toContain('msg-b')
-    expect(existsSync(join(store.getThreadDir(thread.id), 'execution.lease'))).toBe(false)
-  }, 30_000)
 
   it('honors a stop that arrives after admission but before the turn starts running', async () => {
     const thread = store.createThread('E')

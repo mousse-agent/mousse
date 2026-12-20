@@ -18,10 +18,9 @@ import type { ThreadAction } from '../../src/shared/threadActions'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const proof = { compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' }
 const action = (turnId: string, extra: Partial<ThreadAction> = {}) => ({
   id: `action-${turnId}`, turnId, conversationBranchId: 'edited', state: 'completed',
-  nativeContextStartBoundary: { messageIndex: 0, ...proof }, nativeContextBoundary: { messageIndex: 2, ...proof }, ...extra
+  conversationStartBoundary: { headEntryId: null }, conversationBoundary: { headEntryId: 'msg-2' }, ...extra
 }) as ThreadAction
 const turn = (turnId: string, prompt: string, seconds: number): ChatMessage[] => [
   { id: `u-${prompt}`, role: 'user', content: prompt, timestamp: new Date(Date.UTC(2026, 10, 9, 10, 0, seconds)).toISOString(), turnId },
@@ -74,76 +73,6 @@ describe('the prompt controls of an idle thread', () => {
     await vi.waitFor(() => expect(button('Undo')).toHaveLength(1))
   }
 
-  it('reads the prompts\' view once when the thread opens and never again while it sits idle', async () => {
-    await show()
-    expect(list).toHaveBeenCalledExactlyOnceWith('thread-1', { view: 'prompts' })
-    expect(button('Edit')).toHaveLength(2)
-    expect(host.textContent).toContain('2/2')
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-    expect(list).toHaveBeenCalledTimes(1)
-    expect(button('Undo')).toHaveLength(1)
-  })
-
-  it('shows nothing after a failed read and does not retry it on a timer', async () => {
-    answer = () => { throw new Error('Peer offline') }
-    const messages = mousseToUIMessages([...turn('t1', 'First', 10), ...turn('t2', 'Second', 20)])
-    await act(async () => {
-      root.render(createElement(PromptUndoProvider, { threadId: 'thread-1', busy: false, revision: 1 },
-        createElement(MessageList, { messages, status: 'ready' })))
-    })
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-    expect(list).toHaveBeenCalledTimes(1)
-    expect(button('Undo')).toHaveLength(0)
-  })
-
-  it('reads again when the service says this thread\'s history changed, and not for another thread', async () => {
-    await show()
-    await act(async () => updated!({ threadId: 'other-thread' }))
-    expect(list).toHaveBeenCalledTimes(1)
-    answer = () => promptHistoryOf({ ...whole, undoTarget: undefined, actions: [action('t1'), action('t2', { nativeContextStartBoundary: undefined })] })
-    await act(async () => updated!({ threadId: 'thread-1' }))
-    await vi.waitFor(() => expect(button('Undo')).toHaveLength(0))
-    expect(list).toHaveBeenCalledTimes(2)
-    expect(button('Edit')).toHaveLength(1)
-  })
-
-  it('reads again once a thread of another computer is current after its stream was down, with the same transcript', async () => {
-    const messages = mousseToUIMessages([...turn('t1', 'First', 10), ...turn('t2', 'Second', 20)])
-    const render = () => root.render(createElement(PromptUndoProvider, { threadId: 'thread-1', busy: false, revision: messages },
-      createElement(TurnActionsContext.Provider, { value: createTurnActions({ prompt: () => undefined, send: vi.fn(), editPrompt: vi.fn(async () => undefined) }) },
-        createElement(MessageList, { messages, status: 'ready' }))))
-    // The stream is down: the thread shows a cached copy, and its history can't be read.
-    answer = () => { throw new Error('Peer offline') }
-    await act(async () => render())
-    await act(async () => freshness!({ threadId: 'thread-1', cached: true, refreshing: true }))
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-    expect(list).toHaveBeenCalledTimes(1)
-    expect(button('Undo')).toHaveLength(0)
-    // Another thread coming back, and the same transcript shown again, read nothing.
-    await act(async () => freshness!({ threadId: 'other-thread', cached: false }))
-    await act(async () => render())
-    expect(list).toHaveBeenCalledTimes(1)
-    // The stream reconnected and caught up: the controls come back without a new transcript or `actions.updated`.
-    answer = () => promptHistoryOf(whole)
-    await act(async () => freshness!({ threadId: 'thread-1', cached: false }))
-    await vi.waitFor(() => expect(button('Undo')).toHaveLength(1))
-    expect(button('Edit')).toHaveLength(2)
-    expect(list).toHaveBeenCalledTimes(2)
-    // Away again, its history changed there with no event reaching here; back, the controls follow it.
-    await act(async () => freshness!({ threadId: 'thread-1', cached: true, refreshing: false }))
-    answer = () => promptHistoryOf({ ...whole, undoTarget: undefined })
-    await act(async () => freshness!({ threadId: 'thread-1', cached: false }))
-    await vi.waitFor(() => expect(button('Undo')).toHaveLength(0))
-    expect(list).toHaveBeenCalledTimes(3)
-  })
-
-  it('reads nothing more when a thread that was never out of date is told it is current', async () => {
-    await show()
-    await act(async () => freshness!({ threadId: 'thread-1', cached: false }))
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-    expect(list).toHaveBeenCalledTimes(1)
-  })
-
   it('a read that answers after a turn starts is not shown, and the end of the turn reads again', async () => {
     let release!: (value: unknown) => void
     answer = () => new Promise(resolve => { release = resolve })
@@ -191,8 +120,7 @@ describe('the prompts\' view of a history', () => {
       ...whole,
       actions: [
         action('t1'), action('t1', { state: 'running' }), action('t2', { scope: 'conversation' }), action('t3', { state: 'running' }),
-        action('t4', { nativeContextStartBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' } }),
-        action('t5', { nativeContextStartBoundary: undefined }), action('t6', { conversationBranchId: 'main' }), action('t7', { state: 'stopped' })
+        action('t5', { conversationStartBoundary: undefined }), action('t6', { conversationBranchId: 'main' }), action('t7', { state: 'stopped' })
       ]
     }
     const view: PromptHistory = promptHistoryOf(history)

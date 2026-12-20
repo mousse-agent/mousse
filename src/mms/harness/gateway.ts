@@ -32,25 +32,24 @@ import type { McpRelayRuntime, SkillsRegistrySnapshot } from '../../shared/integ
 import type { AgentAccessLevel, LlmProviderOption, TitleListing, TitleListingEntry, TitleListingSaved, TitleModelListing } from '../../shared/settings'
 import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import { findListedModel, modelChoiceOf } from '../../shared/modelChoice'
-import { parseThinkingSuffixFromModelId } from '../../shared/modelVariants'
-import { agentModelId, upgradeSelection, type ModelPick } from '../../shared/modelSelection'
+import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
+import { parseThinkingSuffixFromModelId, spokenReasoningLevel } from '../../shared/modelVariants'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderInstanceService } from './instanceMap'
 import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnSink } from './adapter'
 import { mcpAttachable, type ChildPreflight, type ChildPreflightContext, type SubagentRefusal } from '../run/policy/featureGates'
 import type { McpAttachmentProvider } from '../run/mcp/MousseMcpServer'
 import type { TurnSettlement } from '../run/mcp/McpCredentials'
-import type { ProviderRef } from '../run/types'
+import type { ProviderCheckpoint, ProviderRef } from '../run/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type RollbackOffer, type UpdateAffordance } from '../../shared/harness/status'
 import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../shared/harness/move'
-import { harnessAppError, onRetiredBareRoute, type HarnessErrorCode, type ModelPrefs, type SignInPrompt } from '../../shared/harness/types'
+import { harnessAppError, type HarnessErrorCode, type ModelPrefs, type SignInPrompt } from '../../shared/harness/types'
 import type { ProviderLoginEvent, ProviderUsage, UseLimitResetResponse, UsageProxyKeyResult } from '../../shared/providerAuth'
 import {
-  currentDefaultName,
   legacyProviderForInstance,
   nextEntryName,
   piProviderIdOf,
@@ -61,7 +60,7 @@ import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import { LoginSession as LoginSessionImpl } from '../providers/LoginSession'
 import { fail } from '../run/db/RunStoreError'
 import { hidesModel, modelsWithPrefs, ModelNamesService, ModelPrefsService, visibleProviderOption, type ModelNamesStore, type ModelPrefsStore } from './catalog'
-import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type RetiredPrompt, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
+import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
 import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, windowsCliFolders, type InstanceEnv } from './env'
 import { SettingsFileError } from './settingsFileIo'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
@@ -97,18 +96,6 @@ import { fingerprintOf, PROBE_TIMEOUTS, probeInstance, rollbackOffer, sameBinary
 import { WorkedVersions } from './workedVersions'
 import { interruptWithDeadline } from './supervise'
 import { telemetryEnforced, telemetrySwitch, telemetryView } from './telemetry'
-import {
-  changedFields,
-  fieldLabels,
-  instanceTuple,
-  MIRROR_MARKER_KEY,
-  mirrorHash,
-  reconcileRow,
-  storedMarker,
-  tupleConfig,
-  unsetFields,
-  type MirrorTuple
-} from './vendorMirror'
 import type { StoredCliConfig } from './cliConfig'
 
 
@@ -118,7 +105,6 @@ export type {
   AdapterHost,
   ChildTurnPolicy,
   ProviderMetrics,
-  RecoveredContext,
   ToolHost,
   TurnBridge,
   TurnControl,
@@ -172,7 +158,7 @@ export interface HarnessGateway {
    * off and signed out ones included, each model admitted (held or best-effort) or unavailable with its reason, and
    * the saved choice with its own reason.
    */
-  titleListing?(saved?: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>): TitleListing
+  titleListing?(saved?: ProviderSelection): TitleListing
   /** The driver's runtime masks secret values in its tool results before keeping them (`HarnessDriver.masksToolResults`). */
   masksToolResults(driver: HarnessDriverKind | undefined): boolean
   /**
@@ -199,7 +185,7 @@ export interface HarnessGateway {
    * selection (no instance, no provider) fails with `no_model_selected`: callers pass the profile's
    * default when nothing is chosen, so blank means there is no default either.
    */
-  resolveStored(selection: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>, options: ResolveStoredOptions): ResolvedTurnSelection
+  resolveStored(selection: ProviderSelection, options: ResolveStoredOptions): ResolvedTurnSelection
   /**
    * The immutable binding of one attempt, from a resolved selection and the current counters. A
    * runtime with native sessions has its account read first (bounded; concurrent reads share one),
@@ -247,12 +233,6 @@ export interface HarnessGateway {
    */
   canHoldBot(instanceId: string, policy: RunPolicy, model?: string): Enforceability
   /**
-   * Removes the "Claude for bots" entry an earlier build of Bot Phase 1 added at a bot's creation
-   * (`claude:bots`, locked, under that name): bots run on the owner's own entries now. An entry the
-   * owner renamed is left alone. True when one was removed.
-   */
-  removeRetiredBotRunner(): Promise<boolean>
-  /**
    * Reads again, now, what the instance's bot checks depend on beyond its config
    * (`HarnessDriver.readPolicyFacts`: a locked Claude entry's organisation policy). The bot engine
    * awaits it before approval and dispatch; a failure leaves the entry claiming nothing.
@@ -265,7 +245,7 @@ export interface HarnessGateway {
    */
   check(resolved: ResolvedTurnSelection, policy: RunPolicy): Enforceability
   /** The selection a binding runs: a retry or recovery of a run executes its binding, never the current selection. */
-  selectionOf(binding: ExecutionBinding): Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>
+  selectionOf(binding: ExecutionBinding): ModelOverride
   /** The model's name as Mousse shows it: the instance's listing (an instance id, or a provider name), else a name it listed before, else one made from the id. */
   modelName(instanceId: string, model: string): string
   /**
@@ -273,6 +253,11 @@ export interface HarnessGateway {
    * model offers it or lists no levels, else the default its agent reports. Undefined when neither is known.
    */
   reasoningLevel(instanceId: string, model: string, effort?: string): string | undefined
+  /**
+   * The level a spoken turn on a model runs at instead (`spokenReasoningLevel`): the lowest the model offers, never above
+   * `reasoningLevel`. Undefined when the turn keeps its level.
+   */
+  spokenReasoningLevel(instanceId: string, model: string, effort?: string): string | undefined
   /** The name of the agent a model runs on, as Mousse shows it (an instance id, or a provider name): Claude Code, Codex, a Pi provider's name. */
   providerName(instanceId: string): string
   /**
@@ -315,11 +300,14 @@ export interface HarnessGateway {
   hasLiveProcess?(threadId: string): boolean
   /** Closes the process a bot's chat keeps warm on the thread, on whichever instance holds it (`ProviderAdapter.releaseBotProcess`). */
   releaseBotProcess?(threadId: string): boolean
+  /** Whether `instanceId`'s runtime implements native manual compaction (`DriverRuntime.compactConversation`). */
+  canCompactConversation(instanceId: string): boolean
   /**
    * `/compact` on the instance a thread runs on: its own compaction of the thread's native session.
-   * False when it has none or compacted nothing (`DriverRuntime.compactConversation`).
+   * Returns the resulting `ProviderCheckpoint` for durable publication, or `null` when it has none
+   * or compacted nothing (`DriverRuntime.compactConversation`).
    */
-  compactConversation(request: NativeCompactRequest): Promise<boolean>
+  compactConversation(request: NativeCompactRequest): Promise<ProviderCheckpoint | null>
   /**
    * Drops the thread's native session on `instanceId`, so its next turn starts a new one with the full history
    * (a runtime compaction whose result Mousse did not take).
@@ -338,7 +326,7 @@ export interface HarnessGateway {
   /** Drops the turns of its own a thread's live process holds (only `id`, when given). */
   discardContinuations(threadId: string, id?: string): void
   /** `llmProvider` names of enabled vendor instances that are signed in (default-model fallback). */
-  configuredProviderIds(): string[]
+  isConfigured(instanceId: string): boolean
   /**
    * The model pickers' listing (`settings.getOptions().llmProviders`): one entry per enabled,
    * non-removed instance that lists models, with its model prefs applied. The first read after
@@ -429,7 +417,7 @@ export type ResolvePurpose =
 /** `HarnessGateway.oneShot`. */
 export interface OneShotRequest {
   /** A stored selection (the title setting), with its reasoning level. */
-  selection: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>
+  selection: ProviderSelection
   scope?: ProviderScope
   purpose: 'title'
   system: string
@@ -708,8 +696,6 @@ export interface TurnHandle {
 /** Probes refresh at most this often, and only when a client asks (page open, recheck, turn). */
 export const PROBE_TTL_MS = 10 * 60_000
 
-/** The bot runner entry earlier builds of Bot Phase 1 added (`removeRetiredBotRunner`). */
-const RETIRED_BOT_RUNNER = { id: 'claude:bots', name: 'Claude for bots' } as const
 /** How long a probe waits for the login-shell PATH before searching the inherited PATH only. */
 const SHELL_PATH_WAIT_MS = 3_000
 /** A forced check on Windows reads the stored PATH again when the last reading is older than this. */
@@ -805,11 +791,6 @@ export interface HarnessGatewayOptions {
    * changed, for the Move dialog. Project defaults are the gateway's own.
    */
   defaults?: { rewrite(from: string, to: { instanceId: string; llmProvider: string; model(pick: ModelPick): ModelPick }): string[] }
-  /**
-   * Whether another profile of this device still has an unmoved entry `instanceId` (or cannot be
-   * read), so a sign-in the profiles share is kept when this profile moves. Absent: none does.
-   */
-  otherProfilesUse?: (instanceId: string) => boolean
   /** Test seam: the agent a model API moves to (`FOLDED_INTO_AGENT`). */
   foldedInto?: (providerId: string | undefined) => HarnessDriverKind | undefined
   /** The ACP agent registry; without it the search finds nothing. */
@@ -962,20 +943,6 @@ function harnessFail(code: HarnessErrorCode, message: string, instanceId?: strin
   throw harnessAppError({ code, message, ...(instanceId ? { instanceId } : {}) })
 }
 
-/** The Move prompt of an instance a Mousse update retired, while it has not moved. */
-function retiredPrompt(driver: HarnessDriver, instanceId: string, config: InstanceConfig): RetiredPrompt | undefined {
-  return config.movedTo ? undefined : driver.retired?.(instanceId)
-}
-
-/** The refusal of a turn on a retired entry: where to go, for callers with no Move button. */
-function retiredError(name: string, prompt: RetiredPrompt, instanceId: string) {
-  return harnessAppError({
-    code: 'provider_retired',
-    message: `${name} was retired by a Mousse update. Move it to ${prompt.target} in Settings → Providers to keep chatting. Your chats stay.`,
-    instanceId
-  })
-}
-
 /** The provider-instance error codes the run engine reports, as harness codes for `resolve()`. */
 function asHarnessError(error: unknown, instanceId: string): unknown {
   const code = (error as { code?: unknown } | undefined)?.code
@@ -1044,7 +1011,6 @@ export class Harness implements HarnessGateway {
   /** The executables an owner's update is replacing now (`pathKey`). */
   private readonly replacing = new Set<string>()
   /** What this start's reconcile found about a vendor file an older Mousse changed, per instance. */
-  private readonly settingsNotices = new Map<string, NonNullable<InstanceSnapshot['settingsNotice']>>()
   private readonly listeners = new Set<(event: HarnessGatewayEvent) => void>()
   private readonly scopes: HarnessScopeStore
   private readonly counters: InstanceCounterStore
@@ -1077,7 +1043,6 @@ export class Harness implements HarnessGateway {
       if (driver.addOptions && !driver.instanceIdFor) throw new Error(`The ${driver.kind} driver offers Add options but no fixed instance ids (instanceIdFor).`)
       this.drivers.set(driver.kind, driver)
     }
-    this.upgradeDrivers()
     this.scopes = new HarnessScopeStore(options.profileHome)
     this.counters = new InstanceCounterStore(options.profileHome)
     this.facts = new RuntimeFactsStore(options.profileHome)
@@ -1162,10 +1127,6 @@ export class Harness implements HarnessGateway {
         // A runtime that cannot run a model by id does not offer adding one.
         if (patch.custom?.length && !record.driver.customModels)
           harnessFail('unsupported', `${record.driver.label} runs only the models it lists; custom models cannot be added.`, instanceId)
-        // A retired entry takes no new custom model (the ones it has stay stored).
-        const retired = retiredPrompt(record.driver, instanceId, record.config)
-        const stored = new Set(this.prefs.get(instanceId).custom.map((model) => model.id))
-        if (retired && patch.custom?.some((model) => !stored.has(model.id))) throw retiredError(this.displayName(record), retired, instanceId)
         this.prefs.set(instanceId, patch)
         this.changed(instanceId)
         return this.snapshot(instanceId, { kind: 'device' })
@@ -1179,8 +1140,7 @@ export class Harness implements HarnessGateway {
     this.catalog = {
       models: (instanceId) => {
         const record = this.record(instanceId, { allowDisabled: true })
-        // A retired or replaced entry offers no model to choose, custom ones included (its prefs are kept).
-        return retiredPrompt(record.driver, instanceId, record.config) || record.driver.replacedBy ? [] : modelsWithPrefs(record.runtime.models(), this.prefs.get(instanceId))
+        return modelsWithPrefs(record.runtime.models(), this.prefs.get(instanceId))
       },
       customModel: (instanceId, modelId) => {
         const prefs = this.prefs.get(instanceId)
@@ -1189,8 +1149,7 @@ export class Harness implements HarnessGateway {
       toolImages: (instanceId, modelId) => {
         const record = this.recordOrUndefined(instanceId)
         if (!record) return false
-        const baseId = parseThinkingSuffixFromModelId(modelId).baseId
-        const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
+        const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId)
         if (custom) return custom.capabilities.images
         if (record.driver.kind === 'pi') return findListedModel(record.runtime.models(), modelId)?.images === true
         if (record.driver.mcpImageResults === true) return true
@@ -1200,8 +1159,6 @@ export class Harness implements HarnessGateway {
       promptImages: (instanceId, modelId, mimeType) => this.supportsPromptImages(instanceId, modelId, mimeType),
       addOptions: () => this.addOptions()
     }
-    // Before the first probe: launch settings and sign-outs an older Mousse left in vendor files.
-    this.reconcileVendorMirrors()
   }
 
   // -- Resolution -------------------------------------------------------------------------------
@@ -1209,26 +1166,17 @@ export class Harness implements HarnessGateway {
   resolve(selection: ProviderSelection, scope: ProviderScope, purpose: ResolvePurpose): ResolvedSelection {
     let resolved: ResolvedTurnSelection
     try {
-      resolved = this.resolveStored({ instanceId: selection.instanceId, llmProvider: '', model: selection.model, ...(selection.effort ? { effort: selection.effort } : {}) }, { purpose, scope })
+      resolved = this.resolveStored(selection, { purpose, scope })
     } catch (error) {
       throw asHarnessError(error, selection.instanceId)
     }
     return { selection: { ...selection, instanceId: resolved.instanceId }, driver: resolved.driver, caps: resolved.caps }
   }
 
-  resolveStored(stored: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>, options: ResolveStoredOptions): ResolvedTurnSelection {
-    // A selection stored before #490 carries its reasoning level in the model.
-    const selection = upgradeSelection(stored)
-    const blank = !selection.instanceId?.trim() && !selection.llmProvider?.trim()
-    if (blank || onRetiredBareRoute(selection.instanceId)) harnessFail('no_model_selected', 'No model is selected. Choose a model.', '')
-    const named = this.instanceMap.instanceIdOf(selection)
+  resolveStored(selection: ProviderSelection, options: ResolveStoredOptions): ResolvedTurnSelection {
+    const named = selection.instanceId?.trim()
+    if (!named) harnessFail('no_model_selected', 'No model is selected. Choose a model.', '')
     const target = this.movedTarget(named)
-    // A retired entry is refused for every purpose, before it reads as turned off: turning it on
-    // would not help. Reading or stopping work (`allowDisabled`) is not refused.
-    if (!options.allowDisabled) {
-      this.refuseRetiredId(target ?? named)
-      this.refuseReplacedId(target ?? named)
-    }
     const resolved = this.instanceMap.resolve(target ?? named, { allowDisabled: options.allowDisabled })
     const driver = this.drivers.get(resolved.entry.driver)
     if (!driver) fail('bad_request', `No provider adapter for driver ${resolved.entry.driver} (instance ${resolved.instanceId}).`)
@@ -1241,6 +1189,9 @@ export class Harness implements HarnessGateway {
     if (!options.allowDisabled) {
       if (selection.model && hidesModel(this.prefs.get(resolved.instanceId), selection.model))
         harnessFail('model_hidden', `${this.modelName(resolved.instanceId, selection.model)} is hidden. Show it in Settings → Providers or choose another model.`, resolved.instanceId)
+      if (parseThinkingSuffixFromModelId(selection.model).effort &&
+          !this.catalog.models(resolved.instanceId, options.scope ?? { kind: 'device' }).some((entry) => entry.id === selection.model))
+        fail('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
     }
     const caps = driver.caps(config, version, this.currentFacts(resolved.instanceId), resolved.instanceId)
     // An instance that approves tools itself runs only turns a person drives; reading or stopping
@@ -1362,7 +1313,7 @@ export class Harness implements HarnessGateway {
   check(resolved: ResolvedTurnSelection, policy: RunPolicy): Enforceability {
     const record = this.recordOrUndefined(resolved.instanceId)
     const caps = record ? this.recordCaps(record) : resolved.caps
-    const spendModel = hasSpendLimit(policy) ? record?.runtime.spendModel?.(agentModelId(resolved.model, resolved.effort)) : undefined
+    const spendModel = hasSpendLimit(policy) ? record?.runtime.spendModel?.(modelIdWithEffort(resolved)) : undefined
     const verdict = checkPolicy(caps, policy, resolved.instanceId, spendModel, record ? this.policyOptions(record) : undefined)
     // An agent definition names the provider that cannot hold it, for the editor and the run's error.
     if (!verdict.ok && verdict.error.missing?.includes('toolControl') && (policy.origin === 'definition' || policy.origin === 'workflow')) {
@@ -1487,14 +1438,6 @@ export class Harness implements HarnessGateway {
     return this.checkPolicy(instanceId, policy, model)
   }
 
-  async removeRetiredBotRunner(): Promise<boolean> {
-    const entry = this.instanceMap.list()[RETIRED_BOT_RUNNER.id]
-    const config = entry?.config as Record<string, unknown> | undefined
-    if (!entry || entry.driver !== 'claude' || config?.profile !== 'locked' || config.displayName !== RETIRED_BOT_RUNNER.name) return false
-    await this.remove(RETIRED_BOT_RUNNER.id)
-    return true
-  }
-
   private policyOptions(record: InstanceRecord): CheckPolicyOptions {
     return {
       hostApprovals: (record.runtime.botAuthority?.() ?? record.driver.botAuthority?.(record.config, record.instanceId)) === true,
@@ -1503,10 +1446,9 @@ export class Harness implements HarnessGateway {
     }
   }
 
-  selectionOf(binding: ExecutionBinding): Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'> {
+  selectionOf(binding: ExecutionBinding): ModelOverride {
     const entry = this.instanceMap.list()[binding.instanceId]
-    // A binding recorded before #490 carries its reasoning level in the model.
-    const { model, effort } = upgradeSelection({ model: binding.model, ...(binding.effort ? { effort: binding.effort } : {}) })
+    const { model, effort } = binding
     return { instanceId: binding.instanceId, llmProvider: (entry && legacyProviderForInstance(binding.instanceId, entry)) || '', model, ...(effort ? { effort } : {}) }
   }
 
@@ -1580,19 +1522,13 @@ export class Harness implements HarnessGateway {
     return state
   }
 
-  configuredProviderIds(): string[] {
-    const ids: string[] = []
-    for (const [instanceId, entry] of Object.entries(this.instanceMap.list())) {
-      if (entry.driver === 'pi' || !entry.enabled) continue
-      try {
-        const record = this.record(instanceId)
-        const llmProvider = legacyProviderForInstance(instanceId, entry)
-        if (llmProvider && !this.isSignedOut(record) && record.runtime.configured() && !ids.includes(llmProvider)) ids.push(llmProvider)
-      } catch {
-        // An instance whose driver is missing offers nothing.
-      }
+  isConfigured(instanceId: string): boolean {
+    const record = this.listedRecord(instanceId)
+    try {
+      return record?.entry.enabled === true && record.runtime.configured()
+    } catch {
+      return false
     }
-    return ids
   }
 
   // -- Turns ------------------------------------------------------------------------------------
@@ -1602,7 +1538,7 @@ export class Harness implements HarnessGateway {
   }
 
   startTurn(spec: TurnSpec): TurnHandle {
-    const record = this.turnRecord(spec.binding)
+    const record = this.record(spec.binding.instanceId, { allowDisabled: true })
     let ref: ProviderRef | undefined
     let ended = false
     // One entry per attempt (the attempt id is unique; a duplicate never replaces a live entry).
@@ -1665,7 +1601,7 @@ export class Harness implements HarnessGateway {
         const wallMs = spec.binding.policy.budget?.maxWallMs
         if (wallMs !== undefined) signal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, wallMs))])
         // The agent is given the model with its reasoning level attached (`modelSelection.ts`).
-        let priorImageCount = countPriorTranscriptImages(spec.input.messages)
+        let priorImageCount = spec.input.priorImageCount ?? countPriorTranscriptImages(spec.input.messages)
         const deliveryTarget = { driver: record.driver.kind, instanceId: record.instanceId, model: spec.binding.model }
         const preparedImages = spec.input.images?.length
           ? await prepareImagesForDelivery(
@@ -1681,7 +1617,7 @@ export class Harness implements HarnessGateway {
         const input: TurnInput = {
           ...spec.input,
           ...(preparedImages ? { images: preparedImages } : {}),
-          model: agentModelId(spec.binding.model, spec.binding.effort),
+          model: modelIdWithEffort(spec.binding),
           signal,
           ...(spec.session ? { session: spec.session } : {}),
           ...(spec.instructions ? { instructions: { ...spec.instructions } } : {})
@@ -1803,7 +1739,6 @@ export class Harness implements HarnessGateway {
       instanceId,
       label,
       enabled: entry.enabled,
-      retired: Boolean(driver.retired?.(instanceId)),
       stopped: Boolean(record?.stopped),
       // Signed out in Mousse, or as the provider last reported it.
       signedOut: config.signedOutInMousse === true || probe?.lastGood?.auth.state === 'signed_out' || probe?.lastGood?.auth.state === 'expired',
@@ -1877,7 +1812,7 @@ export class Harness implements HarnessGateway {
     return { state: admitted.label, route: admitted.route.id, ...(facts.length ? { facts } : {}), ...(admitted.runsAs ? { runsAs: admitted.runsAs } : {}) }
   }
 
-  titleListing(saved?: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>): TitleListing {
+  titleListing(saved?: ProviderSelection): TitleListing {
     const entries: TitleListingEntry[] = []
     for (const [instanceId, entry] of Object.entries(this.instanceMap.list())) {
       const driver = this.drivers.get(entry.driver)
@@ -1899,9 +1834,9 @@ export class Harness implements HarnessGateway {
   }
 
   /** The saved title choice as a row of its own, with its exact reason, whatever the live listing has. */
-  private savedTitleChoice(saved: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>): TitleListingSaved | undefined {
-    if (!saved.model?.trim() || (!saved.instanceId?.trim() && !saved.llmProvider?.trim())) return undefined
-    let instanceId = saved.instanceId?.trim() || saved.llmProvider
+  private savedTitleChoice(saved: ProviderSelection): TitleListingSaved | undefined {
+    if (!saved.model?.trim() || !saved.instanceId?.trim()) return undefined
+    let instanceId = saved.instanceId.trim()
     let model = saved.model
     try {
       const resolved = this.resolveStored(saved, { purpose: 'title' })
@@ -1933,7 +1868,7 @@ export class Harness implements HarnessGateway {
     const runtime = record.runtime
     const customModel = this.catalog.customModel(record.instanceId, plan.model)
     const spec = {
-      model: agentModelId(plan.model, plan.effort),
+      model: modelIdWithEffort(plan),
       ...(customModel ? { customModel } : {}),
       ...(request.sessionKey ? { sessionKey: request.sessionKey } : {}),
       ...(request.task ? { task: request.task } : {}),
@@ -1948,8 +1883,7 @@ export class Harness implements HarnessGateway {
     if (!record) return false
     // ACP transports (`acp`, `antigravity`) forward BMP/JPEG/PNG/WebP and drop GIF (`acpImageBlock`).
     if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && mimeType?.toLowerCase() === 'image/gif') return false
-    const baseId = parseThinkingSuffixFromModelId(modelId).baseId
-    const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
+    const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId)
     if (custom) return custom.capabilities.images
     if (record.driver.kind === 'pi' || record.driver.kind === 'codex' || record.driver.kind === 'opencode') {
       return findListedModel(record.runtime.models(), modelId)?.images === true
@@ -1978,17 +1912,7 @@ export class Harness implements HarnessGateway {
       throw asHarnessError(error, request.selection.instanceId ?? '')
     }
     const op = request.op ?? opOfTask(request.task)
-    // An id the entry lists exactly (a local server's `phi3:medium`) is that model, never the model at a level.
-    const exact = resolved.effort ? agentModelId(resolved.model, resolved.effort) : undefined
-    const listsExact = exact !== undefined && (() => {
-      try {
-        return this.catalog.models(resolved.instanceId, { kind: 'device' }).some((model) => model.id === exact)
-      } catch {
-        return false
-      }
-    })()
-    const model = listsExact ? exact! : resolved.model
-    const effort = listsExact ? undefined : resolved.effort
+    const { model, effort } = resolved
     const binding: OneShotBinding = request.localThread
       ? { kind: 'local_thread', instanceId: resolved.instanceId, model, resident: request.localThread.resident }
       : { kind: 'model', instanceId: resolved.instanceId, model, ...(effort ? { effort } : {}) }
@@ -2051,7 +1975,6 @@ export class Harness implements HarnessGateway {
     if (!runtime.generateImage || !(runtime.imageModels?.() ?? []).some((model) => model.id === request.model))
       harnessFail('model_unavailable', `${this.displayName(record)} does not offer ${request.model} for pictures.`, record.instanceId)
     if (record.stopped) throw this.stopError(record, record.stopped.reason)
-    this.refuseRetired(record)
     this.admissionGate(record)
     return runtime.generateImage({ model: request.model, prompt: request.prompt, ...(request.shape ? { shape: request.shape } : {}) }, request.signal ?? new AbortController().signal)
   }
@@ -2071,10 +1994,6 @@ export class Harness implements HarnessGateway {
     const draining = this.stopBarriers.get(record.instanceId)
     if (draining?.size) await Promise.all([...draining])
     this.refuseStopped(record, entry)
-    // Every attempt (first, retry, recovery, continuation) of a retired instance, one signed out in
-    // Mousse, or one on a version with a known problem, is refused; retired first, since signing in
-    // again would not help.
-    this.refuseRetired(record)
     this.admissionGate(record)
     if (input.instanceId !== binding.instanceId || input.model !== binding.model)
       harnessFail('protocol', `The turn names ${input.instanceId ?? 'no instance'}/${input.model} but its binding is ${binding.instanceId}/${binding.model}.`, binding.instanceId)
@@ -2085,7 +2004,7 @@ export class Harness implements HarnessGateway {
     // in-process Pi loop, which no longer runs anything: the live ones).
     const caps = binding.caps && !loopCaps(binding.caps) ? binding.caps : this.recordCaps(record)
     // Token and spend limits also need the model's own facts (an output cap, a price).
-    const spendModel = hasSpendLimit(binding.policy) ? record.runtime.spendModel?.(agentModelId(binding.model, binding.effort)) : undefined
+    const spendModel = hasSpendLimit(binding.policy) ? record.runtime.spendModel?.(modelIdWithEffort(binding)) : undefined
     const enforceable = checkPolicy(caps, binding.policy, binding.instanceId, spendModel, this.policyOptions(record))
     if (!enforceable.ok) throw harnessAppError(enforceable.error)
     // The runtime takes its permission mode from the input: it must be the binding's.
@@ -2120,8 +2039,7 @@ export class Harness implements HarnessGateway {
     // when the account read now is the binding's: an account that cannot be read now may be another
     // one. Sessions from before bindings existed resume only in the user's own home.
     const verified = binding.accountId === undefined || accountId === binding.accountId
-    // Only a session of the same kind of agent resumes: an id that once named another kind (a Grok CLI entry's) never
-    // hands that session to this one.
+    // Only a session of the same kind of agent resumes.
     const resumable = previous !== undefined && previous.instanceId === binding.instanceId && previous.driver === binding.driver &&
       previous.homeId === binding.homeId && previous.configRevision === binding.configRevision &&
       previous.accountGeneration === binding.accountGeneration &&
@@ -2466,10 +2384,14 @@ export class Harness implements HarnessGateway {
     return adapter.stopNativeHelper(hostThreadId, agentId)
   }
 
-  async compactConversation(request: NativeCompactRequest): Promise<boolean> {
+  canCompactConversation(instanceId: string): boolean {
+    return Boolean(this.recordOrUndefined(instanceId)?.runtime.compactConversation)
+  }
+
+  async compactConversation(request: NativeCompactRequest): Promise<ProviderCheckpoint | null> {
     const record = this.recordOrUndefined(request.instanceId)
     const runtime = record?.runtime
-    return runtime?.compactConversation ? runtime.compactConversation(request) : false
+    return runtime?.compactConversation ? runtime.compactConversation(request) : null
   }
 
   forgetConversation(request: { threadId: string; instanceId: string }): void {
@@ -2594,21 +2516,10 @@ export class Harness implements HarnessGateway {
     for (const record of this.records.values()) record.runtime.discardContinuations?.(threadId, id)
   }
 
-  /** The runtime of a turn's binding. A binding made on the retired bare route runs nowhere. */
-  private turnRecord(binding: ExecutionBinding): InstanceRecord {
-    if (onRetiredBareRoute(binding.instanceId))
-      harnessFail('binding_stale', 'This run started on a route Mousse no longer has, so it cannot continue. Send the message again.', binding.instanceId)
-    return this.record(binding.instanceId, { allowDisabled: true })
-  }
-
-  /**
-   * The runtime a provider ref belongs to; undefined for a ref made on the retired bare route, or
-   * one naming no instance and no provider: nothing of it can still be running.
-   */
+  /** The runtime that owns the provider session. */
   private refRecord(ref: ProviderRef): InstanceRecord | undefined {
-    if (onRetiredBareRoute(ref.instanceId) || (!ref.instanceId?.trim() && !ref.provider?.trim())) return undefined
-    const resolved = this.resolveStored({ instanceId: ref.instanceId, llmProvider: ref.provider, model: ref.model ?? '' }, { purpose: 'turn', allowDisabled: true })
-    return this.record(resolved.instanceId, { allowDisabled: true })
+    if (!ref.instanceId?.trim()) return undefined
+    return this.recordOrUndefined(ref.instanceId)
   }
 
   // -- Records ----------------------------------------------------------------------------------
@@ -2645,39 +2556,33 @@ export class Harness implements HarnessGateway {
    * included), else the one a custom model was given, else the last name a listing gave it, else
    * a name made from its id. Never the stored string with its level.
    */
-  modelName(named: string, model: string): string {
-    const instanceId = this.namedInstance(named)
+  modelName(instanceId: string, model: string): string {
     const listed = findListedModel(this.recordOrUndefined(instanceId)?.runtime.models() ?? [], model)
     const { modelId } = modelChoiceOf({ provider: instanceId, model })
     const label = listed?.label?.trim() || findListedModel(this.prefs.get(instanceId).custom, model)?.label || this.names.get(instanceId)[modelId]
     return modelChoiceOf({ provider: instanceId, model }, label).name
   }
 
-  reasoningLevel(named: string, model: string, effort?: string): string | undefined {
-    const listed = findListedModel(this.recordOrUndefined(this.namedInstance(named))?.runtime.models() ?? [], model)
+  reasoningLevel(instanceId: string, model: string, effort?: string): string | undefined {
+    const listed = findListedModel(this.recordOrUndefined(instanceId)?.runtime.models() ?? [], model)
     const levels = listed?.efforts ?? []
     if (effort && (effort === 'off' || !levels.length || levels.includes(effort))) return effort
     return listed?.defaultEffort && levels.includes(listed.defaultEffort) ? listed.defaultEffort : undefined
   }
 
-  providerName(named: string): string {
-    const record = this.recordOrUndefined(this.namedInstance(named))
-    if (!record) return named
+  spokenReasoningLevel(instanceId: string, model: string, effort?: string): string | undefined {
+    const listed = findListedModel(this.recordOrUndefined(instanceId)?.runtime.models() ?? [], model)
+    return spokenReasoningLevel(listed?.efforts ?? [], this.reasoningLevel(instanceId, model, effort))
+  }
+
+  providerName(instanceId: string): string {
+    const record = this.recordOrUndefined(instanceId)
+    if (!record) return instanceId
     if (record.entry.driver === 'pi') {
       const providerId = piProviderIdOf(record.instanceId) ?? record.instanceId
       return this.options.piDisplayName?.(providerId) ?? providerId
     }
-    return record.driver.label
-  }
-
-  /** The instance an instance id or a provider name means: callers holding only a provider name (older selections, a default set by provider) get its instance. */
-  private namedInstance(named: string): string {
-    try {
-      if (!this.instanceMap.get(named)) return this.instanceMap.instanceIdOf({ llmProvider: named }) || named
-    } catch {
-      // Unknown either way: the name is used as it is.
-    }
-    return named
+    return record.builtIn ? record.driver.label : this.displayName(record)
   }
 
   /** The names listings gave models the instance does not list now, for a selection that still names one. */
@@ -3006,9 +2911,6 @@ export class Harness implements HarnessGateway {
     if (state.probing) return state.probing
     // Its executable is being replaced: the check after the update reads the new one.
     if (this.beingReplaced(instanceId)) return Promise.resolve()
-    // A kind Mousse no longer runs has nothing to check.
-    const stored = this.instanceMap.get(instanceId)
-    if (stored && this.drivers.get(stored.driver)?.replacedBy) return Promise.resolve()
     let upgraded = false
     let detectedSignIn = false
     let listedModels = false
@@ -3118,7 +3020,6 @@ export class Harness implements HarnessGateway {
     const auth = this.isSignedOut(record) ? this.signedOutReading(record) : shown?.auth ?? { state: 'unknown' as const }
     const update = this.updateFor(record)
     const rollback = this.rollbackFor(record)
-    const settingsNotice = this.settingsNotices.get(instanceId)
     const settingsFile = this.settingsFileView(record)
     const sameAccount = auth.state === 'signed_in' ? this.sameAccountNote(record) : undefined
     const dropped = this.droppedEnvNote(record)
@@ -3130,16 +3031,10 @@ export class Harness implements HarnessGateway {
     // Recomputed on every snapshot: the user may edit their Claude settings at any time.
     const limits = this.permissionLimitsOf(record)
     const cacheHour = this.promptCacheHourOf(record)
-    const signInStep: NextStep | undefined = auth.state === 'signed_out' || auth.state === 'expired'
+    const nextStep: NextStep | undefined = auth.state === 'signed_out' || auth.state === 'expired'
       ? { action: 'sign_in', label: auth.state === 'expired' ? 'Sign in again' : 'Sign in', ...(auth.signInCommand ? { command: auth.signInCommand } : {}) }
       : undefined
-    // A retired entry runs nothing and keeps asking to move (it offers no sign-in) until it moved.
-    const retired = retiredPrompt(driver, instanceId, record.config)
-    // A kind Mousse no longer runs offers nothing to do: it stays off, and a chat on it picks another provider.
-    const replaced = driver.replacedBy
-    const nextStep: NextStep | undefined = retired ? { action: 'move', label: 'Move', title: retired.title, detail: retired.detail } : replaced ? undefined : signInStep
-    // A retired or replaced entry offers no model to choose, custom ones included (its prefs are kept).
-    const entries = retired || replaced ? [] : modelsWithPrefs(listed, prefs)
+    const entries = modelsWithPrefs(listed, prefs)
     this.names.remember(instanceId, entries)
     const names = this.unlistedNames(instanceId, entries)
     return {
@@ -3158,11 +3053,7 @@ export class Harness implements HarnessGateway {
         ...(managed?.checksum ? { checksum: managed.checksum } : {}),
         ...(managed?.advisory ? { advisory: managed.advisory } : {})
       },
-      runs: retired
-        ? { state: 'no', message: `${retired.title}. ${retired.detail}` }
-        : replaced
-          ? { state: 'no', failure: 'replaced', message: `${driver.replacedBy} replaced it. Choose ${driver.replacedBy} or another model to keep chatting. Your chats stay.` }
-          : shown?.runs ?? { state: 'unknown' },
+      runs: shown?.runs ?? { state: 'unknown' },
       auth: {
         state: auth.state,
         // Keyed by its salted hash: the vendor's account id never leaves the gateway.
@@ -3189,7 +3080,7 @@ export class Harness implements HarnessGateway {
         entries,
         ...(names ? { names } : {}),
         source: listed.length ? (models?.live || (runtime.modelsRefreshedAt && refreshedAt) ? 'live' : 'cached') : prefs.custom.length ? 'manifest' : 'none',
-        canAddCustom: driver.customModels && !retired && !replaced,
+        canAddCustom: driver.customModels,
         ...(refreshedAt ? { refreshedAt } : {}),
         ...(models?.error ? { error: models.error } : {})
       },
@@ -3197,10 +3088,9 @@ export class Harness implements HarnessGateway {
       stale,
       ...(state?.lastGood ? { lastGoodAt: state.lastGood.checkedAt } : {}),
       ...(nextStep ? { nextStep } : {}),
-      ...(settingsNotice ? { settingsNotice } : {}),
       ...(settingsFile ? { settingsFile } : {}),
       ...(runtime.modelRoute ? { canRouteModels: true as const } : {}),
-      telemetry: runtime.supportsTelemetry?.() === false ? { setting: 'none' } : telemetryView(driver, config, record.env.home)
+      telemetry: telemetryView(driver, config, record.env.home)
     }
   }
 
@@ -3330,28 +3220,6 @@ export class Harness implements HarnessGateway {
     }
   }
 
-  /** Each driver's own migration of its stored instances (`HarnessDriver.upgrade`), once at start. */
-  private upgradeDrivers(): void {
-    let entries: Array<[string, { driver: string; config?: Record<string, unknown> }]> = []
-    try {
-      entries = Object.entries(this.instanceMap.list()) as typeof entries
-    } catch (error) {
-      console.warn('[harness] could not read the instances to upgrade', errorText(error))
-      return
-    }
-    for (const driver of this.drivers.values()) {
-      if (!driver.upgrade) continue
-      try {
-        driver.upgrade({
-          profileHome: this.options.profileHome,
-          instances: entries.filter(([, entry]) => entry.driver === driver.kind).map(([instanceId, entry]) => ({ instanceId, config: entry.config }))
-        })
-      } catch (error) {
-        console.warn('[harness] driver upgrade failed', { driver: driver.kind, error: errorText(error) })
-      }
-    }
-  }
-
   /**
    * The CLI's own settings file an entry reads (`HarnessDriver.settingsFile`), found from the
    * environment its processes start with (its own home, else the user's). Shared when the entry runs
@@ -3466,7 +3334,7 @@ export class Harness implements HarnessGateway {
   private configView(record: InstanceRecord): InstanceConfigView {
     const source = record.config
     return {
-      ...(record.config.displayName ? { displayName: currentDefaultName(record.entry.driver, record.config.displayName) } : {}),
+      ...(record.config.displayName ? { displayName: record.config.displayName } : {}),
       home: record.env.home ? 'private' : 'default',
       ...(record.env.home ? { homePath: record.env.home } : {}),
       ...(source.binaryPath ? { binaryPath: source.binaryPath } : {}),
@@ -3508,7 +3376,7 @@ export class Harness implements HarnessGateway {
   /** The name an entry shows (`displayName`), read from its stored config without building its runtime. */
   private storedName(instanceId: string, entry: ProviderInstanceConfig): string {
     const name = entry.config?.displayName
-    if (typeof name === 'string' && name.trim()) return currentDefaultName(entry.driver, name.trim())
+    if (typeof name === 'string' && name.trim()) return name.trim()
     const driver = this.drivers.get(entry.driver)
     if (!driver || entry.driver === 'pi') return instanceId
     if (isBuiltInInstance(instanceId, entry.driver)) return driver.label
@@ -3516,7 +3384,7 @@ export class Harness implements HarnessGateway {
   }
 
   private displayName(record: InstanceRecord): string {
-    if (record.config.displayName) return currentDefaultName(record.entry.driver, record.config.displayName)
+    if (record.config.displayName) return record.config.displayName
     if (record.entry.driver === 'pi') {
       const providerId = piProviderIdOf(record.instanceId) ?? record.instanceId
       return this.options.piDisplayName?.(providerId) ?? providerId
@@ -3625,7 +3493,6 @@ export class Harness implements HarnessGateway {
   private async add(input: AddInstanceInput, internal: Pick<InstanceConfig, 'profile'> = {}): Promise<{ snapshot: InstanceSnapshot; existed: boolean }> {
     const driver = this.drivers.get(input.driver)
     if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
-    if (driver.replacedBy) return harnessFail('unsupported', `${driver.label} no longer runs in Mousse. Add ${driver.replacedBy} instead.`)
     const patch = input.config ?? {}
     if (input.signIn === 'ambient') {
       // Cloud credentials are checked before anything is written: a failed check adds no entry.
@@ -3644,39 +3511,10 @@ export class Harness implements HarnessGateway {
     const { instanceId, config } = this.planAdd(driver, patch, input.slug, internal)
     await this.removing.get(instanceId)
     const entry: ProviderInstanceConfig = { driver: driver.kind, enabled: true, config }
-    // An instance with a vendor mirror starts signed in, takes the launch settings its vendor file
-    // still holds (a re-added built-in keeps them, as the seed does) unless the add set them, and
-    // records the vendor tuple it found in the same write (the marker). When the file cannot be read
-    // now, no marker is written, and the first start that reads it copies the same values.
-    const record = driver.mirrorsVendorFile ? this.build(instanceId, entry) : undefined
-    const mirror = record?.runtime.vendorMirror
-    const vendor = mirror?.read()
-    if (mirror) {
-      if (vendor && vendor !== 'unreadable') {
-        const copied = tupleConfig(vendor, mirror.fields)
-        for (const field of unsetFields(config, mirror.fields)) if (field !== 'signedOut') config[field] = copied[field]
-        config[MIRROR_MARKER_KEY] = mirrorHash(vendor)
-      }
-      config.signedOutInMousse = false
-    }
-    try {
-      this.instanceMap.setEntry(instanceId, entry, { revive: true })
-    } catch (error) {
-      if (record) {
-        this.records.delete(instanceId)
-        void this.stopRuntime(record)
-      }
-      throw error
-    }
-    if (record) this.noteStored(record, config)
+    this.instanceMap.setEntry(instanceId, entry, { revive: true })
     // A removal of this id still waiting to delete its state folder (the own-setup ids are fixed:
     // `claude`, `codex`, ...) is called off: the new entry uses that folder.
     this.removals.delete(instanceId)
-    // The vendor file holds other values than the new entry's (its sign-out, or launch settings the add set): mirror them.
-    if (record && mirror && vendor && vendor !== 'unreadable' && mirrorHash(instanceTuple(config, mirror.fields)) !== mirrorHash(vendor)) {
-      const failure = this.mirrorWrite(record, config)
-      if (failure) console.warn('[harness] could not mirror a new instance to its settings file', { instanceId, error: errorText(failure) })
-    }
     mkdirSync(instanceStateDir(this.options.profileHome, instanceId), { recursive: true, mode: 0o700 })
     this.changed(instanceId)
     void this.probe(instanceId, true, { handshake: true, refreshModels: true })
@@ -3718,7 +3556,6 @@ export class Harness implements HarnessGateway {
    */
   private async setSecret(instanceId: string, value: string): Promise<InstanceSnapshot> {
     const record = this.record(instanceId, { allowDisabled: true })
-    this.refuseRetired(record)
     if (!record.runtime.setSecret) return harnessFail('unsupported', `${this.displayName(record)} takes no API key.`, instanceId)
     await record.runtime.setSecret(value)
     await this.credentialsChanged(instanceId)
@@ -3840,7 +3677,6 @@ export class Harness implements HarnessGateway {
       harnessFail('unsupported', `${this.displayName(record)} cannot use a separate home.`, instanceId)
     if (patch.home === 'default' && homeRule === 'required')
       harnessFail('unsupported', `${this.displayName(record)} always runs in a home of its own.`, instanceId)
-    if (patch.useOlderSettings) return this.useOlderSettings(record)
     if (patch.provider !== undefined)
       harnessFail('unsupported', `${this.displayName(record)} keeps the provider it was added with. Add another entry for another one.`, instanceId)
     if (patch.promptCacheHour !== undefined && !record.runtime.promptCacheHour)
@@ -3858,18 +3694,9 @@ export class Harness implements HarnessGateway {
         harnessFail('override_not_found', errorText(error), instanceId)
       }
     }
-    if (patch.telemetry !== undefined && (!telemetrySwitch(record.driver, record.config) || record.runtime.supportsTelemetry?.(patch.binaryPath) === false))
+    if (patch.telemetry !== undefined && !telemetrySwitch(record.driver, record.config))
       harnessFail('unsupported', `${record.driver.label} has no telemetry switch Mousse could set.`, instanceId)
-    // The three-step write: the instance first, then its vendor mirror, then the marker. A write
-    // that stops between them is finished at the next start (`reconcileRow`).
-    const config = this.applyConfigPatch(record.entry.config ?? {}, patch, record.driver)
-    // A change that leaves the mirrored values as they were, on an instance in step with its vendor
-    // file (a new name, a sign-in method), has nothing to mirror, whatever state that file is in.
-    const fields = record.runtime.vendorMirror?.fields ?? []
-    const mirrored = mirrorHash(instanceTuple(config, fields))
-    const unchanged = mirrored === mirrorHash(instanceTuple(record.entry.config, fields)) && storedMarker(config) === mirrored
-    this.storeConfig(record, config)
-    this.settingsNotices.delete(instanceId)
+    this.storeConfig(record, this.applyConfigPatch(record.entry.config ?? {}, patch, record.driver))
     // A new name changes nothing a turn runs with: the runtime and its sessions stay.
     const runChanged = Object.keys(patch).some((key) => key !== 'displayName')
     if (runChanged) {
@@ -3877,45 +3704,12 @@ export class Harness implements HarnessGateway {
       // A process started with the old launch settings or telemetry switch is replaced.
       if (Object.keys(launch).length || patch.telemetry !== undefined) record.runtime.launchChanged?.()
     }
-    const failure = unchanged ? undefined : this.mirrorWrite(record, config)
     if (runChanged) void this.probe(instanceId, true)
     this.changed(instanceId)
-    if (failure)
-      harnessFail('protocol', `Saved, but ${this.displayName(record)}'s own settings file was not updated: ${errorText(failure)} Older Mousse versions keep the previous settings until it is.`, instanceId)
     return this.snapshot(instanceId, { kind: 'device' })
   }
 
-  /**
-   * "Use the older settings": the vendor file's values (an older Mousse changed them) replace the
-   * instance's, and the marker records them. The vendor file is not written.
-   */
-  private useOlderSettings(record: InstanceRecord): InstanceSnapshot {
-    const { instanceId } = record
-    const mirror = record.runtime.vendorMirror
-    if (!mirror) return harnessFail('unsupported', `${this.displayName(record)} has no older settings to use.`, instanceId)
-    const vendor = mirror.read()
-    if (vendor === 'unreadable') return harnessFail('protocol', `${this.displayName(record)}'s own settings file cannot be read.`, instanceId)
-    const stored = record.entry.config ?? {}
-    const before = instanceTuple(stored, mirror.fields)
-    this.storeConfig(record, { ...stored, ...tupleConfig(vendor, mirror.fields), [MIRROR_MARKER_KEY]: mirrorHash(vendor) })
-    this.settingsNotices.delete(instanceId)
-    this.appliedVendorTuple(record, before, vendor)
-    void this.probe(instanceId, true)
-    this.changed(instanceId)
-    return this.snapshot(instanceId, { kind: 'device' })
-  }
-
-  /** The instance took the vendor file's tuple: what runs and, when the sign-out moved, the account move on. */
-  private appliedVendorTuple(record: InstanceRecord, before: MirrorTuple, vendor: MirrorTuple): void {
-    const fields = record.runtime.vendorMirror?.fields ?? []
-    const changed = changedFields(before, vendor, fields)
-    if (!changed.length) return
-    this.counters.bumpConfig(record.instanceId)
-    if (changed.some((field) => field !== 'signedOut')) record.runtime.launchChanged?.()
-    if (changed.includes('signedOut')) this.counters.bumpAccount(record.instanceId)
-  }
-
-  // -- Instance config and its vendor mirror ------------------------------------------------------
+  // -- Instance config ------------------------------------------------------
 
   /**
    * Whether the instance is signed out in Mousse (its config's flag). An instance that is not an
@@ -4009,37 +3803,6 @@ export class Harness implements HarnessGateway {
     if (!this.stopped) queueMicrotask(() => void this.probe(instanceId, true).catch(() => undefined))
   }
 
-  /** An entry a Mousse update retired runs nothing until it moved (a binding from before included). */
-  private refuseRetired(record: InstanceRecord): void {
-    const prompt = retiredPrompt(record.driver, record.instanceId, record.config)
-    if (prompt) throw retiredError(this.displayName(record), prompt, record.instanceId)
-  }
-
-  /**
-   * An entry of a kind Mousse no longer runs (`HarnessDriver.replacedBy`) is refused with where to go, before it reads
-   * as turned off: turning it on would not help. An unknown id is left to the caller.
-   */
-  private refuseReplacedId(instanceId: string): void {
-    const entry = this.instanceMap.get(instanceId)
-    const driver = entry && this.drivers.get(entry.driver)
-    if (!entry || !driver?.replacedBy) return
-    const name = this.storedName(instanceId, entry)
-    throw harnessAppError({
-      code: 'provider_retired',
-      message: `${name} no longer runs in Mousse: ${driver.replacedBy} replaced it. Choose ${driver.replacedBy} or another model to keep chatting. Your chats stay.`,
-      instanceId
-    })
-  }
-
-  /** `refuseRetired` for an instance id, turned off or not (an unknown id is left to the caller). */
-  private refuseRetiredId(instanceId: string): void {
-    const entry = this.instanceMap.get(instanceId)
-    const driver = entry && this.drivers.get(entry.driver)
-    if (!driver?.retired?.(instanceId)) return
-    const record = this.recordOrUndefined(instanceId)
-    if (record) this.refuseRetired(record)
-  }
-
   /** Stores the instance's config (one write) and keeps the record's copy in step with it. */
   private storeConfig(record: InstanceRecord, config: Record<string, unknown>): void {
     const entry = { ...(this.instanceMap.list()[record.instanceId] ?? record.entry), config }
@@ -4063,146 +3826,11 @@ export class Harness implements HarnessGateway {
     return { ...(this.instanceMap.list()[record.instanceId]?.config ?? record.entry.config ?? {}) }
   }
 
-  /**
-   * Steps 2 and 3 of a change: the vendor mirror gets the instance's tuple, then the marker records
-   * it. Returns the failure of step 2 (the vendor file cannot be saved): the marker then stays, and
-   * the next start finishes the write. Nothing to do for an instance without a mirror, or when both
-   * sides already hold the tuple.
-   */
-  private mirrorWrite(record: InstanceRecord, config: Record<string, unknown>): unknown {
-    const mirror = record.runtime.vendorMirror
-    if (!mirror) return undefined
-    const tuple = instanceTuple(config, mirror.fields)
-    const hash = mirrorHash(tuple)
-    const vendor = mirror.read()
-    if (storedMarker(config) === hash && vendor !== 'unreadable' && mirrorHash(vendor) === hash) return undefined
-    try {
-      mirror.write(tuple)
-    } catch (error) {
-      return error
-    }
-    try {
-      this.storeConfig(record, { ...config, [MIRROR_MARKER_KEY]: hash })
-    } catch (error) {
-      // Both sides hold the tuple; the next start records the marker (in sync).
-      console.warn('[harness] could not record a mirrored write', { instanceId: record.instanceId, error: errorText(error) })
-    }
-    return undefined
-  }
-
-  /**
-   * Steps 2 and 3 for a sign-out or reconnect. While a conflict with an older version's settings
-   * is open, only the flag goes to the vendor file and the marker stays: the older values survive
-   * for "Use the older settings", and the next start still reports the conflict.
-   */
-  private mirrorSignOut(record: InstanceRecord, config: Record<string, unknown>): unknown {
-    const mirror = record.runtime.vendorMirror
-    if (!mirror || this.settingsNotices.get(record.instanceId)?.kind !== 'older_conflict') return this.mirrorWrite(record, config)
-    if (!mirror.fields.includes('signedOut')) return undefined
-    const vendor = mirror.read()
-    if (vendor === 'unreadable') return new Error("The provider's own settings file cannot be read.")
-    const { signedOut: _previous, ...launch } = vendor
-    try {
-      mirror.write({ ...launch, ...(config.signedOutInMousse === true ? { signedOut: true as const } : {}) })
-    } catch (error) {
-      return error
-    }
-    return undefined
-  }
-
-  /** Sets or clears the instance's sign-out flag with the three-step write. */
-  private setSignedOut(record: InstanceRecord, signedOut: boolean): unknown {
-    const config = { ...this.storedConfig(record), signedOutInMousse: signedOut }
-    this.storeConfig(record, config)
-    return this.mirrorSignOut(record, config)
-  }
-
-  /**
-   * Signs an instance signed out in Mousse in again: the flag clears (and its mirror), and its
-   * account moves on so nothing bound before the sign-out resumes.
-   */
+  /** Clears the sign-out and invalidates sessions bound to the previous account. */
   private async reconnect(record: InstanceRecord): Promise<void> {
-    const failure = this.setSignedOut(record, false)
+    this.storeConfig(record, { ...this.storedConfig(record), signedOutInMousse: false })
     this.counters.bumpAccount(record.instanceId)
-    if (failure) console.warn('[harness] could not mirror a sign-in to the settings file', { instanceId: record.instanceId, error: errorText(failure) })
     this.emitSnapshots({ kind: 'device' })
-  }
-
-  /**
-   * At start, before any probe: every instance with a vendor mirror is brought in step with it
-   * (`reconcileRow`). An unreadable vendor file is left alone (its card shows the error); an
-   * unreadable instance map skips everything until the next start.
-   */
-  private reconcileVendorMirrors(): void {
-    let entries: Record<string, ProviderInstanceConfig>
-    try {
-      entries = this.instanceMap.list()
-    } catch {
-      return
-    }
-    if (this.instanceMap.storeError()) return
-    for (const [instanceId, entry] of Object.entries(entries)) {
-      if (!this.drivers.get(entry.driver)?.mirrorsVendorFile) continue
-      try {
-        this.reconcile(this.record(instanceId, { allowDisabled: true }))
-      } catch (error) {
-        console.warn('[harness] could not reconcile an instance with its settings file', { instanceId, error: errorText(error) })
-      }
-    }
-  }
-
-  private reconcile(record: InstanceRecord): void {
-    const mirror = record.runtime.vendorMirror
-    if (!mirror) return
-    const vendor = mirror.read()
-    if (vendor === 'unreadable') return
-    const { fields } = mirror
-    const vendorHash = mirrorHash(vendor)
-    let stored = { ...(record.entry.config ?? {}) }
-    const marker = storedMarker(stored)
-    let instance = instanceTuple(stored, fields)
-    let row = reconcileRow(mirrorHash(instance), vendorHash, marker)
-    // A vendor file deleted since the last write (the settings error says "fix or remove the file")
-    // is no older version's change: the instance's values are written back, with no notice.
-    if (marker !== undefined && mirror.exists?.() === false) row = mirrorHash(instance) === vendorHash ? 'in_sync' : 'finish_write'
-    if (row === 'first_copy') {
-      // Only what the instance never set comes over; the vendor file is not changed by the copy.
-      const copied = tupleConfig(vendor, fields)
-      for (const field of unsetFields(stored, fields)) {
-        const key = field === 'signedOut' ? 'signedOutInMousse' : field
-        stored[key] = copied[key]
-      }
-      stored = { ...stored, [MIRROR_MARKER_KEY]: vendorHash }
-      this.storeConfig(record, stored)
-      instance = instanceTuple(stored, fields)
-      row = mirrorHash(instance) === vendorHash ? 'in_sync' : 'finish_write'
-    }
-    switch (row) {
-      case 'in_sync':
-        if (storedMarker(stored) !== vendorHash) this.storeConfig(record, { ...stored, [MIRROR_MARKER_KEY]: vendorHash })
-        return
-      case 'finish_write': {
-        const failure = this.mirrorWrite(record, stored)
-        if (failure) console.warn('[harness] could not finish writing a settings file', { instanceId: record.instanceId, error: errorText(failure) })
-        return
-      }
-      case 'older_changed': {
-        const changed = changedFields(instance, vendor, fields)
-        this.storeConfig(record, { ...stored, ...tupleConfig(vendor, fields), [MIRROR_MARKER_KEY]: vendorHash })
-        this.appliedVendorTuple(record, instance, vendor)
-        this.settingsNotices.set(record.instanceId, {
-          kind: 'older_applied',
-          message: `Settings changed in an older Mousse version were applied: ${fieldLabels(changed)}.`
-        })
-        return
-      }
-      case 'conflict':
-        this.settingsNotices.set(record.instanceId, {
-          kind: 'older_conflict',
-          message: "An older Mousse version changed this provider's settings. Mousse is using this version's."
-        })
-        return
-    }
   }
 
   /** The stored `config` of an added instance after a patch (unknown fields kept). */
@@ -4211,8 +3839,6 @@ export class Harness implements HarnessGateway {
     if (patch.displayName !== undefined) setOrDelete(config, 'displayName', patch.displayName?.trim() || undefined)
     if (patch.home !== undefined) config.home = patch.home
     if (patch.setup !== undefined) config.setup = patch.setup
-    // A cleared launch setting is stored as `null` ("set to the default"), never deleted, so it is
-    // told apart from one never set (`harness/vendorMirror`).
     if (patch.binaryPath !== undefined) config.binaryPath = patch.binaryPath?.trim() || null
     if (patch.args !== undefined) config.args = patch.args.length ? [...patch.args] : null
     if (patch.env !== undefined) config.env = Object.keys(patch.env).length ? { ...patch.env } : null
@@ -4277,21 +3903,10 @@ export class Harness implements HarnessGateway {
   private async moveEntry(from: InstanceRecord, to: InstanceRecord, options: { copyKey?: boolean }): Promise<MoveResult> {
     const fromId = from.instanceId
     const toId = to.instanceId
-    // A retired entry moves only onto a route that works now (signed in on its own, or with the
-    // entry's API key copied over), and its old sign-in goes last, after the move is saved.
-    const retiring = retiredPrompt(from.driver, fromId, from.config) !== undefined
     // A sign-out of the target started during the move (another window) is never undone by it.
     const signOutsBefore = this.signOutsStarted.get(toId) ?? 0
     const signedOutMeanwhile = () => (this.signOutsStarted.get(toId) ?? 0) !== signOutsBefore
     const signedOutMessage = () => `${this.displayName(to)} was signed out during the move. Nothing moved${options.copyKey ? `, and ${this.displayName(from)} keeps its key` : ''}.`
-    if (retiring && !to.entry.enabled) harnessFail('unsupported', `Turn on ${this.displayName(to)} first, then move ${this.displayName(from)} to it. Nothing moved.`, toId)
-    if (retiring && options.copyKey) {
-      // The key goes only to a target that is installed: a copy cannot make anything else run.
-      await this.probe(toId, true)
-      const install = this.probes.get(toId)?.result?.install
-      if (install === 'not_installed' || install === 'broken')
-        harnessFail('signed_out', `Install ${this.displayName(to)} first, then move ${this.displayName(from)} to it. Nothing moved.`, toId)
-    }
     // The key goes over first: when it cannot, nothing has moved yet.
     if (options.copyKey) {
       const key = await from.runtime.exportApiKey?.()
@@ -4305,21 +3920,7 @@ export class Harness implements HarnessGateway {
       const current = this.recordOrUndefined(toId) ?? to
       if (this.isSignedOut(current)) await this.reconnect(current)
       else this.counters.bumpAccount(toId)
-      if (!retiring) void this.probe(toId, true)
-    }
-    if (retiring) {
-      await this.probe(toId, true)
-      // Installed, signed in, and not signed out in Mousse: a chat on it can run now. Otherwise
-      // nothing moves, and the old entry keeps its sign-in (a copied key stays on the target too).
-      const target = this.record(toId, { allowDisabled: true })
-      if (!target.runtime.configured() || this.isSignedOut(target))
-        harnessFail(
-          'signed_out',
-          options.copyKey
-            ? `The API key was saved to ${this.displayName(target)}, but it cannot run yet. Install and sign in to it, then move ${this.displayName(from)} again. Nothing moved, and ${this.displayName(from)} keeps its key.`
-            : `Install and sign in to ${this.displayName(target)} first, then move ${this.displayName(from)} to it. Nothing moved.`,
-          toId
-        )
+      void this.probe(toId, true)
     }
     if (signedOutMeanwhile()) harnessFail('signed_out', signedOutMessage(), toId)
     // Turned off, never deleted: an older build can still turn it back on. A save that fails throws
@@ -4332,37 +3933,14 @@ export class Harness implements HarnessGateway {
       ...this.scopes.moveDefaults(fromId, toId, model).map(({ projectId, from: before, to: after }) =>
         `Project default (${projectId})${before !== after ? `: ${this.modelName(toId, after)} instead of ${this.modelName(fromId, before)}` : ''}`)
     ]
-    const oldSignIn = retiring ? await this.dropOldSignIn(from) : undefined
     this.changed(fromId)
-    return { from: fromId, to: toId, rewritten, ...(oldSignIn ? { oldSignIn } : {}) }
-  }
-
-  /**
-   * Deletes the old sign-in of a moved entry, after the move is saved. The sign-in belongs to the
-   * whole device, so it stays while another profile still has an unmoved entry using it. A deletion
-   * that fails leaves the move standing and a stale credential nobody uses.
-   */
-  private async dropOldSignIn(from: InstanceRecord): Promise<NonNullable<MoveResult['oldSignIn']>> {
-    if (this.options.otherProfilesUse?.(from.instanceId)) return 'kept_shared'
-    try {
-      if (!from.runtime.signOut) return 'remains'
-      await from.runtime.signOut()
-      this.counters.bumpAccount(from.instanceId)
-      this.emitSnapshots({ kind: 'device' })
-      return 'removed'
-    } catch (error) {
-      console.warn('[harness] the old sign-in of a moved entry could not be deleted', { instanceId: from.instanceId, message: errorText(error) })
-      return 'remains'
-    }
+    return { from: fromId, to: toId, rewritten }
   }
 
   private async setEnabled(instanceId: string, enabled: boolean): Promise<InstanceSnapshot> {
     const record = this.record(instanceId, { allowDisabled: true })
-    if (enabled && record.driver.replacedBy)
-      harnessFail('unsupported', `${this.displayName(record)} no longer runs in Mousse, so it stays off. Use ${record.driver.replacedBy} instead.`, instanceId)
     const wasEnabled = record.entry.enabled
-    // The switch is what was asked: a replaced entry turned off on purpose stays off for an older build too.
-    this.instanceMap.setEntry(instanceId, { ...record.entry, enabled }, { switchSet: true })
+    this.instanceMap.setEntry(instanceId, { ...record.entry, enabled })
     if (enabled) {
       // Attempts a turn off cancelled stay cancelled; new ones wait for its stops to drain (`admitTurn`).
       delete record.stopped
@@ -4381,19 +3959,13 @@ export class Harness implements HarnessGateway {
     // 1. The flag first: from here on nothing is admitted on the instance (fail closed).
     const config = { ...this.storedConfig(record), signedOutInMousse: true }
     this.storeConfig(record, config)
-    // 2. The runtime's own sign-out (stop turns, drop sessions, revoke what Mousse holds), then the
-    // vendor mirror, even when the runtime's sign-out failed: the flag stays and is mirrored.
+    // 2. Stop turns, drop sessions, and revoke credentials held by the runtime.
     let failure: unknown
     try {
       await record.runtime.signOut()
     } catch (error) {
       failure = error
     }
-    // Read again: a change saved while the runtime signed out (a configure, an install dropping a
-    // manual path) is kept, and goes to the runtime that serves the instance now.
-    const current = this.recordOrUndefined(instanceId)
-    const mirrorFailure = current ? this.mirrorSignOut(current, { ...this.storedConfig(current), signedOutInMousse: true }) : undefined
-    if (mirrorFailure) console.warn('[harness] could not mirror a sign-out to the settings file', { instanceId, error: errorText(mirrorFailure) })
     // 3. Nothing bound before the sign-out resumes, and the card reads signed out.
     this.counters.bumpAccount(instanceId)
     await this.probe(instanceId, true)
@@ -4419,8 +3991,6 @@ export class Harness implements HarnessGateway {
       const result = (outcome: ModelRefreshResult['outcome'], message?: string): ModelRefreshResult =>
         ({ instanceId, outcome, ...(message ? { message } : {}), snapshot: this.snapshot(instanceId, { kind: 'device' }) })
       try {
-        const retired = this.retiredSkip(instanceId)
-        if (retired) return result('skipped', retired)
         if (entry.driver === 'pi') {
           pi ??= this.refreshModelsOf(instanceId)
           await pi
@@ -4448,8 +4018,6 @@ export class Harness implements HarnessGateway {
     if (!entry?.enabled) return 'Turned off'
     const record = this.recordOrUndefined(instanceId)
     if (!record || record.stopped) return 'Turned off'
-    const retired = this.retiredSkip(instanceId)
-    if (retired) return retired
     const auth = this.probes.get(instanceId)?.lastGood?.auth.state
     if (this.isSignedOut(record) || (auth !== 'signed_in' && auth !== 'not_required')) return 'Not signed in'
     if (record.active > 0) return 'A chat is running'
@@ -4457,13 +4025,6 @@ export class Harness implements HarnessGateway {
     if (operation?.started.kind === 'sign_in') return 'Signing in'
     if (operation || record.runtime.installState?.().installing === true) return 'Being installed'
     return undefined
-  }
-
-  /** Why a retired or replaced entry's models are left alone, or undefined for any other. */
-  private retiredSkip(instanceId: string): string | undefined {
-    const record = this.recordOrUndefined(instanceId)
-    if (record?.driver.replacedBy) return `Replaced by ${record.driver.replacedBy}`
-    return record && retiredPrompt(record.driver, instanceId, record.config) ? 'Retired by this update' : undefined
   }
 
   /**
@@ -4477,8 +4038,7 @@ export class Harness implements HarnessGateway {
     const job = this.withModelSlot(async () => {
       if (this.stopped) return
       const record = this.recordOrUndefined(instanceId)
-      // A retired entry's models are never fetched: nothing reads its sign-in.
-      if (!record || this.retiredSkip(instanceId)) return
+      if (!record) return
       if (when) {
         if (when.reason === 'setup' && !record.runtime.refreshModels) return
         if (!this.probes.get(instanceId)?.result) await this.probe(instanceId, false, { quiet: true })
@@ -4810,8 +4370,6 @@ export class Harness implements HarnessGateway {
   private async signIn(instanceId: string, method?: string, options: { remote?: boolean } = {}): Promise<ProviderOperationStarted> {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
-    // A retired entry offers no sign-in: its one step is Move.
-    this.refuseRetired(record)
     // Signed out in Mousse on the user's own sign-in (their CLI's home): reconnecting only clears the
     // flag. No sign-in runs; when the agent itself is signed out, the card shows its command.
     const reconnecting = this.isSignedOut(record) && !this.ownsSignIn(record)
@@ -4855,13 +4413,8 @@ export class Harness implements HarnessGateway {
           if (session.abort.signal.aborted) this.emit({ type: 'operation', data: { ...started, phase: 'cancelled' } })
           else if (result.success) {
             // A sign-in Mousse owns clears a sign-out only once it succeeded.
-            // Through the record serving the instance now: a config change during the sign-in (a
-            // new home, an executable path) built another runtime, whose mirror is the live one.
             const current = this.recordOrUndefined(instanceId) ?? record
-            if (this.isSignedOut(current)) {
-              const failure = this.setSignedOut(current, false)
-              if (failure) console.warn('[harness] could not mirror a sign-in to the settings file', { instanceId, error: errorText(failure) })
-            }
+            if (this.isSignedOut(current)) this.storeConfig(current, { ...this.storedConfig(current), signedOutInMousse: false })
             // A completed sign-in may be another account: sessions made before it are not resumed.
             this.counters.bumpAccount(instanceId)
             // Its verification (a `session/new`) may have listed the account's models and modes.
@@ -5084,7 +4637,7 @@ function recordKey(driver: HarnessDriver, revision: number, config: InstanceConf
  */
 export function loopCaps(caps: HarnessCaps): boolean {
   const stored = caps as unknown as Record<string, unknown>
-  return stored.definitionLimits === 'in_loop' || stored.contextUsage === 'measured' || stored.historyInjection === 'native'
+  return stored.definitionLimits === 'in_loop' || stored.contextUsage === 'measured'
 }
 
 function setOrDelete(target: Record<string, unknown>, key: string, value: unknown): void {

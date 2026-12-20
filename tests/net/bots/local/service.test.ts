@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { afterEach, expect, it } from 'vitest'
 import { BotLocalService } from '../../../../src/mms/bots/space/BotLocalService'
 import { BotProfileService } from '../../../../src/mms/bots/space/BotProfileService'
@@ -9,31 +9,15 @@ import { ThreadDataStore } from '../../../../src/mms/data/ThreadDataStore'
 import { canonicalJson, decodeEnvelope } from '../../../../src/mms/net/sync/codec'
 import { cleanup, disposers, peer } from '../../spaces/host/helpers'
 import { setup } from '../admission/helpers'
-import { NetError, newId } from '../../../../src/shared/net'
+import { NetError } from '../../../../src/shared/net'
 
 afterEach(cleanup)
-function configuration(row: import('../../../../src/mms/bots/space/registry').LocalBot) {
-  return {
-    space: row.space,
-    bot: row.bot,
-    adapter: row.adapter,
-    profile: row.profile,
-    definitionRevision: row.definitionRevision,
-    profileDigest: row.profileDigest,
-    dailyBudgetUnits: row.dailyBudgetUnits,
-    runCeilingUnits: row.runCeilingUnits,
-    maxConcurrent: row.maxConcurrent,
-    runsPerMemberHour: row.runsPerMemberHour,
-    ...(row.projectId ? { projectId: row.projectId } : {})
-  }
-}
 async function fixture() {
   const f = await setup(),
     self = peer(f.p),
     projects = new ProjectManager(f.p.path),
     threads = new ThreadDataStore(projects, f.p.path, {
       profileId: 'profile-a',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   const privateKeys = new SqlPrivateStreamKeys({
@@ -109,60 +93,6 @@ async function fixture() {
     }
   }
 }
-it('pages real owner configurations and independently denies production qualification and foreign project IDs', async () => {
-  const f = await fixture(),
-    second = f.p.host.create({ name: 'Second registered placement' }),
-    root = f.p.keys.rootKey()!,
-    roster = f.p.identity.verifySigned<import('../../../../src/shared/net').Roster>(
-      f.p.identity.roster()!,
-      root
-    )
-  f.p.host.postMeta(second.space, 'bot.added', {
-    record: {
-      bot: f.bot,
-      owner: f.self.user,
-      delegation: roster.bots[0],
-      displayName: 'Fixture',
-      profile: 'chat',
-      policy: { steer: { kind: 'everyone' }, visibility: 'public' }
-    }
-  })
-  const original = configuration(f.registry.get(f.space.space, f.bot)!)
-  await f.local.request('bots.configure', { ...original, space: second.space, adapter: 'mousse' })
-  const first = await f.local.request('bots.list', { limit: 1 }),
-    next = await f.local.request('bots.list', { limit: 1, after: first.nextAfter })
-  expect(first.bots).toHaveLength(1)
-  expect(next.bots).toHaveLength(1)
-  expect(new Set([...first.bots, ...next.bots].map((row) => row.space))).toEqual(
-    new Set([f.space.space, second.space])
-  )
-  expect(next.nextAfter).toBeUndefined()
-  await expect(
-    f.local.request('bots.qualify', {
-      space: second.space,
-      bot: f.bot,
-      definitionRevision: original.definitionRevision,
-      profileDigest: original.profileDigest
-    })
-  ).rejects.toMatchObject({ code: 'profile_unsupported' })
-  expect(f.bots.registry.get(second.space, f.bot)?.qualified).toBe(false)
-  await expect(
-    f.local.request('bots.configure', { ...original, profile: 'reader', projectId: randomUUID() })
-  ).rejects.toMatchObject({ code: 'forbidden' })
-  await expect(
-    f.local.request('bots.stop', { space: second.space, bot: newId('bot') })
-  ).rejects.toMatchObject({ code: 'forbidden' })
-  await f.local.request('bots.stop', { space: second.space, bot: f.bot })
-  expect(f.bots.registry.get(second.space, f.bot)?.stopped).toBe(true)
-  await f.local.request('bots.resume', { space: second.space, bot: f.bot })
-  expect(f.bots.registry.get(second.space, f.bot)).toMatchObject({
-    stopped: false,
-    qualified: false
-  })
-  await expect(
-    f.local.request('bots.presence', { space: second.space, bot: f.bot, stream: f.parent })
-  ).rejects.toMatchObject({ code: 'forbidden' })
-})
 it('returns an original unknown private decision and later its genuine stored ACK without signing a replacement', async () => {
   const f = await fixture(),
     input = f.message()

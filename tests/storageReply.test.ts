@@ -43,11 +43,6 @@ describe('usage reply validation', () => {
     expect(parseUsageSnapshot(usage()).names.threads.t1).toBe('Fix storage')
   })
 
-  it('keeps a condensed marker and rejects any other value for it', () => {
-    expect(parseUsageSnapshot({ ...usage(), condensed: true }).condensed).toBe(true)
-    expect(() => parseUsageSnapshot({ ...usage(), condensed: 'yes' })).toThrow(StorageReplyError)
-  })
-
   it.each([
     ['not an object', 'text'],
     ['null', null],
@@ -146,7 +141,7 @@ describe('what a damaged or newer reply cannot make the page show', () => {
   })
 
   it('refuses a policy or trash policy from a newer version instead of showing it as version 1', () => {
-    const policy = { schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: false }, browser: { captureDays: null } }
+    const policy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: false }, browser: { captureDays: null } }
     expect(() => parseStoragePolicy({ ...policy, schemaVersion: 2 })).toThrow(/version/)
     expect(() => parseStoragePolicy({ ...policy, schemaVersion: undefined })).toThrow(/version/)
     const reply = { trash: { schemaVersion: 1, graceDays: 30, automaticPurge: false }, trashSweepStatus: { suspended: false }, policy, clockSuspended: false }
@@ -158,7 +153,7 @@ describe('what a damaged or newer reply cannot make the page show', () => {
 })
 
 describe('policy reply validation', () => {
-  const policy = { schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: false }, browser: { captureDays: null } }
+  const policy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: false }, browser: { captureDays: null } }
 
   it('accepts stored policies and the clock flags', () => {
     expect(parseStoragePolicy(policy)).toEqual(policy)
@@ -175,9 +170,5 @@ describe('policy reply validation', () => {
     ['no worktree rules', { ...policy, worktrees: undefined }]
   ])('rejects a policy with %s', (_label, value) => {
     expect(() => parseStoragePolicy(value)).toThrow(StorageReplyError)
-  })
-
-  it('rejects a reply without a trash policy', () => {
-    expect(() => parseStoragePolicyReply({ trashSweepStatus: { suspended: false }, policy, clockSuspended: false })).toThrow(StorageReplyError)
   })
 })

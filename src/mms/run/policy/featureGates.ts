@@ -30,16 +30,6 @@ export function restoreMode(caps: ProviderCapabilities): RestoreMode {
   return caps.containment === 'strong' ? 'auto' : 'workspace_only'
 }
 
-/**
- * Phase 6 handoff between providers. `native_history`: prior turns go in as the provider's own
- * message history; `prompt_preamble`: they are serialised into the first prompt.
- */
-export type HandoffDelivery = 'native_history' | 'prompt_preamble'
-
-export function handoffDelivery(caps: ProviderCapabilities): HandoffDelivery {
-  return caps.historyInjection === 'native' ? 'native_history' : 'prompt_preamble'
-}
-
 /** Phase 5: the Mousse MCP server can be attached to the provider's runtime. */
 export function mcpAttachable(caps: ProviderCapabilities): boolean {
   return caps.mcp

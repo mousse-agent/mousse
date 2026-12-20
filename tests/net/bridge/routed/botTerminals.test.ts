@@ -7,9 +7,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
-import { botTerminalOwner } from '../../../../src/shared/bots/personal/terminal'
 import { cleanup, resources } from '../hub/fixture'
 import { fakeShells, type Spawned } from './terminalFixture'
 import { routedOwner } from './routedFixture'
@@ -44,54 +42,6 @@ describe('on the computer the terminal runs on', () => {
     expect(realpathSync(spawned[0]!.options.cwd)).toBe(realpathSync(folder))
     expect(resolve(created.folder)).toBe(resolve(folder))
     await o.ok('pty.bot.kill', { botId: 'pip', ptyId: created.ptyId })
-  }, 180_000)
-
-  it('is no thread’s: a thread’s calls and lists never reach it, and a bot’s calls reach only that bot’s', async () => {
-    const o = await routedOwner()
-    fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    const thread = o.thread('A thread')
-    const bots = (await o.ok('pty.bot.create', { botId: 'pip', agentId })).ptyId as string
-    const threads = (await o.ok('pty.create', { threadId: thread.id, agentId: `${PROJECT_SHELL_AGENT_ID}:tab-1` })).ptyId as string
-    const refusal = async (method: string, params: Record<string, unknown>) => {
-      const reply = await o.call(method, params)
-      return reply.ok ? 'ok' : reply.error.code
-    }
-    // A thread's list, or the owner's own window listing every terminal, never shows the bot's.
-    expect(((await o.ok('pty.list', { threadId: thread.id })).ptys as Array<{ ptyId: string }>).map((entry) => entry.ptyId)).toEqual([threads])
-    const window = await dispatchMethod(
-      { mms: o.f.mms, globalSequence: () => 0, connection: { id: 'owner-window', clientType: 'gui', capabilities: new Set(), binding: { profileId: o.f.mms.getProfileId(), epoch: 1 } } },
-      'pty.list',
-      {}
-    ) as { ptys: Array<{ ptyId: string }> }
-    expect(window.ptys.map((entry) => entry.ptyId)).toEqual([threads])
-    // Named through a thread, or through another bot, the bot's terminal is not found; nor is a thread's through a bot.
-    expect(await refusal('pty.kill', { threadId: thread.id, ptyId: bots })).toBe('pty_not_found')
-    expect(await refusal('pty.isAlive', { threadId: thread.id, ptyId: bots })).toBe('pty_not_found')
-    expect(await refusal('pty.bot.kill', { botId: 'other', ptyId: bots })).toBe('pty_not_found')
-    expect(await refusal('pty.bot.kill', { botId: 'pip', ptyId: threads })).toBe('pty_not_found')
-    expect(await refusal('pty.bot.write', { botId: 'pip', ptyId: threads, seq: 1, data: 'x' })).toBe('pty_not_found')
-    expect((await o.ok('pty.bot.isAlive', { botId: 'pip', ptyId: bots })).alive).toBe(true)
-    await o.ok('pty.bot.kill', { botId: 'pip', ptyId: bots })
-    await o.ok('pty.kill', { threadId: thread.id, ptyId: threads })
-  }, 180_000)
-
-  it('is the computer’s that opened it: one a person here opened for a bot of the same id is not found from there', async () => {
-    const o = await routedOwner()
-    fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    const here = o.f.mms.ptyManager.create(agentId, o.f.mms.botFilesFolder('pip'), undefined, { threadId: botTerminalOwner('pip') })
-    for (const [method, params] of [
-      ['pty.bot.isAlive', {}],
-      ['pty.bot.outputSince', { afterSequence: 0 }],
-      ['pty.bot.write', { seq: 1, data: 'x' }],
-      ['pty.bot.kill', {}]
-    ] as const) {
-      const reply = await o.call(method, { botId: 'pip', ptyId: here, ...params })
-      expect(reply.ok ? 'ok' : reply.error.code, method).toBe('pty_not_found')
-    }
-    expect(o.f.mms.ptyManager.isAlive(here)).toBe(true)
-    o.f.mms.ptyManager.kill(here)
   }, 180_000)
 })
 

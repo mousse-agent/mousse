@@ -248,10 +248,6 @@ export function bridgeProtocolEvent(
       // optional — UI may refresh list
       return true
     }
-    case 'ui.quick-action-created': {
-      broadcast('quickActions:created', event.data)
-      return true
-    }
     // The profile's quick actions for every project changed: every window reads them again.
     case 'quickActions.updated': {
       broadcast('quickActions:updated', event.data)
@@ -351,6 +347,10 @@ export function bridgeProtocolEvent(
     }
     case 'meetings.activeChanged': {
       broadcast('meetings:activeChanged', undefined)
+      return true
+    }
+    case 'voice.end': {
+      broadcast('speech:voiceEnd', event.data)
       return true
     }
     case 'settings.changed': {
@@ -468,17 +468,8 @@ export function bridgeProtocolEvent(
       console.error(`[title] generation failed for ${threadId}: ${err}`)
       return true
     }
-    case 'steer.now': {
-      const data = event.data as { requestId?: unknown; outcome?: unknown } | undefined
-      if (typeof data?.requestId === 'string' && (data.outcome === 'applied' || data.outcome === 'stale'))
-        broadcast('orchestrator:steer-now', { threadId, requestId: data.requestId, outcome: data.outcome })
-      return true
-    }
-    case 'turn.steered': {
-      const text = (event.data as { text?: string })?.text ?? ''
-      broadcast('orchestrator:turn-steered', { threadId, text })
-      return true
-    }
+    // A steer shows in the transcript from the queue (`withPendingSteers`); the event is for protocol clients.
+    case 'turn.steered':
     case 'turn-steered':
     case 'server.shutdown':
       return true

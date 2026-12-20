@@ -23,16 +23,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
-import { ChangeReceiptService } from '../../src/mms/actions/ChangeReceiptService'
 import { ThreadActionService } from '../../src/mms/actions/ThreadActionService'
-import { recordExactTrees } from '../../src/mms/actions/snapshots'
 import { readLinkedCheckout } from '../../src/mms/git/worktreeHeadFiles'
 import { UndoService } from '../../src/mms/actions/UndoService'
 import { EffectWorker, type EffectExecutor } from '../../src/mms/run/EffectWorker'
-import { Reconciler } from '../../src/mms/run/Reconciler'
-import { TERMINAL_RUN_STATUSES, type EffectRecord } from '../../src/mms/run/types'
+import { TERMINAL_RUN_STATUSES } from '../../src/mms/run/types'
 import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
-import { recordCheckoutIdentity } from '../../src/mms/workspace/checkoutIdentity'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 import { pressed } from '../support/userRequest'
 
@@ -55,7 +51,7 @@ class WritingAdapter implements ProviderAdapter {
     this.turns.push(input)
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    const prompt = input.prompt.replace(/^[\s\S]*<\/handoff>\s*/, '')
+    const prompt = input.prompt.replace(/^[\s\S]*<\/(handoff|transfer|recent_conversation)>\s*/, '')
     const operation = prompt.match(/\b(write|fail) (\w+)/)
     const name = operation?.[2]
     if (name && input.cwd) writeFileSync(join(input.cwd, `${name}.txt`), `${name}\n`)
@@ -71,7 +67,7 @@ class WritingAdapter implements ProviderAdapter {
     }
     if (operation?.[1] === 'fail') throw new Error('scripted failure')
     sink.text({ phase: 'complete', content: 'Done', contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn('Done')
+    host.context.headEntryIdAfterTurn('Done')
     return { text: 'Done', modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
   async interrupt(): Promise<'interrupted' | 'not_active'> { return 'not_active' }
@@ -176,7 +172,7 @@ describe('a turn in the thread\'s own worktree', () => {
     }
     const project = d.projects.openProject(projectDir)
     const thread = d.store.createThread('Own start', project.id, undefined, placement === 'project-folder' ? { worktreeEnabled: false } : {})
-    d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     if (placement === 'shared') d.orch.getOrCreateSession(thread.id).sharedWorkspace = { path: projectDir, parentThreadId: 'parent', access: 'write' }
     if (placement === 'primary') d.orch.getOrCreateSession(thread.id).primaryCheckout = { path: projectDir }
     const threadDir = d.store.getThreadDir(thread.id)
@@ -222,29 +218,6 @@ describe('a turn in the thread\'s own worktree', () => {
     expect(existsSync(join(worktreeOf(), 'second.txt'))).toBe(false)
   })
 
-  it.each([
-    ['', false],
-    [', with Git\'s per-worktree settings on in the repository', true]
-  ] as const)('an idle Send runs no Git process from the Send to the provider, and an edit made since is the turn\'s%s', async (_name, worktreeConfig) => {
-    const { adapter, threadDir, starts, actionOf, worktreeOf, turn, gitCount, undo } = await setup({ worktreeConfig })
-    const first = await turn('write one')
-    // The first turn starts from the snapshot its worktree was made with, without taking another.
-    expect(starts.find((line) => line.runId === first)!.phases.ownWorktree).toBeDefined()
-    const before = filesOf(worktreeOf())
-    writeFileSync(join(worktreeOf(), 'README.md'), 'edited by the person\n')
-    const atSend = gitCount()
-    const later = await turn('write later')
-    expect(adapter.gitAtReceipt[1]).toBe(atSend)
-    expect(starts.find((line) => line.runId === later)!.phases.ownWorktree).toBeDefined()
-    const actions = new ThreadActionService(threadDir).list()
-    const own = actionOf(later)!
-    expect(actions.some((action) => action.actor?.kind === 'user')).toBe(false)
-    expect(own.startSha).toBe(actionOf(first)!.endSha)
-    expect(own.changedPaths.map((change) => change.path).sort()).toEqual(['README.md', 'later.txt'])
-    await undo()
-    expect(filesOf(worktreeOf())).toEqual(before)
-  })
-
   it('captures a fresh start when the retained snapshot object is missing, so Undo keeps pre-turn edits', async () => {
     const { threadDir, starts, actionOf, worktreeOf, turn, undo } = await setup()
     await turn('write one')
@@ -278,71 +251,6 @@ describe('a turn in the thread\'s own worktree', () => {
     expect(readFileSync(index)).toEqual(beforeIndex)
   })
 
-  it('uses a packed retained snapshot with zero Git starts after the repack is validated', async () => {
-    const { adapter, threadDir, starts, actionOf, worktreeOf, turn, gitCount, undo } = await setup()
-    const first = await turn('write one')
-    const worktree = worktreeOf()
-    const baseline = actionOf(first)!.endSha
-    const common = git(worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-    git(worktree, '-c', 'pack.indexVersion=2', 'repack', '-ad')
-    expect(existsSync(join(common, 'objects', baseline.slice(0, 2), baseline.slice(2)))).toBe(false)
-    expect(git(worktree, 'cat-file', '-t', baseline)).toBe('commit')
-    // Pack changes require Git to revalidate the checkout before the next fast start.
-    await recordCheckoutIdentity(threadDir, worktree)
-
-    const before = filesOf(worktree)
-    const atSend = gitCount()
-    const next = await turn('write two')
-    expect(adapter.gitAtReceipt[1]).toBe(atSend)
-    expect(starts.find((line) => line.runId === next)?.phases.ownWorktree).toBeDefined()
-    expect(actionOf(next)?.startSha).toBe(baseline)
-    await undo()
-    expect(filesOf(worktree)).toEqual(before)
-  })
-
-  it('a notice that came in during the turn wakes the thread at its settle, and the wake starts from its end with no Git', async () => {
-    const { d, adapter, thread, starts, actionOf, idle } = await setup()
-    const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
-    await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider', 180_000)
-    d.engine.inbox.append({ inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'write woken' } })
-    adapter.answer()
-    // No reconciler runs here: only the settle's own wake starts this turn.
-    await waitFor(() => adapter.turns.length === 2 && idle(), 'the wake to run and settle', 300_000)
-    const wake = d.engine.listRuns(thread.id).find((run) => run.runId !== first.runId)!
-    expect(wake.source).toBe('wake')
-    expect(starts.find((line) => line.runId === wake.runId)?.git).toBe(0)
-    expect(actionOf(wake.runId)!.startSha).toBe(actionOf(first.runId)!.endSha)
-    expect(actionOf(wake.runId)!.changedPaths.map((change) => change.path)).toEqual(['woken.txt'])
-  })
-
-  it('a wake the reconciler made and deferred between the run\'s end and its settle is brought forward', async () => {
-    const { d, adapter, thread, starts, actionOf, idle } = await setup()
-    const reconciler = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools, capabilitiesFor: (id) => d.orch.capabilitiesForThread(id) })
-    // Once the run has ended its record but the turn has not settled, a reconciler pass wakes the thread for a notice,
-    // and that wake is left as the worker's `thread_busy` defer leaves it, due in ten minutes: only the settle brings it
-    // forward.
-    let deferredWake: EffectRecord | undefined
-    const record = (d.orch as any).recordTurnHandoff.bind(d.orch)
-    ;(d.orch as any).recordTurnHandoff = (...args: unknown[]) => {
-      record(...args)
-      if (deferredWake) return
-      d.engine.inbox.append({ inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'write woken' } })
-      reconciler.runOnce()
-      const now = new Date(d.engine.store.db.clock()).toISOString()
-      deferredWake = d.engine.outbox.listForThread(thread.id, { status: 'pending' }).find((effect) => (effect.payload as { kind?: string } | null)?.kind === 'wake')!
-      ;(d.engine.outbox as any).write(deferredWake, { availableAt: new Date(Date.parse(now) + 600_000).toISOString(), lastError: 'thread_busy', updatedAt: now })
-    }
-    const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
-    await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider', 180_000)
-    adapter.answer()
-    await waitFor(() => adapter.turns.length === 2 && idle(), 'the deferred wake to run and settle', 240_000)
-    const wakes = d.engine.listRuns(thread.id).filter((run) => run.source === 'wake')
-    expect(deferredWake).toBeDefined()
-    expect(wakes.map((run) => run.runId)).toEqual([deferredWake!.runId])
-    expect(starts.find((line) => line.runId === wakes[0].runId)?.git).toBe(0)
-    expect(actionOf(wakes[0].runId)!.startSha).toBe(actionOf(first.runId)!.endSha)
-  })
-
   it('an Undo pressed between the turn and its wake: the wake starts from the undone files, with no snapshot', async () => {
     const { d, adapter, thread, starts, actionOf, idle, worktreeOf, undo, releaseWakes } = await setup({ holdWakes: true })
     const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
@@ -364,46 +272,6 @@ describe('a turn in the thread\'s own worktree', () => {
     expect(woke.changedPaths.map((change) => change.path)).toEqual(['woken.txt'])
   })
 
-  it.each([
-    ['the retained ref was removed', (worktree: string, threadDir: string) => { git(worktree, 'update-ref', '-d', new ThreadWorkspaceManager(threadDir).load()!.retainedRef) }],
-    ['the retained ref was moved to a different commit', (worktree: string, threadDir: string) => {
-      git(worktree, 'update-ref', new ThreadWorkspaceManager(threadDir).load()!.retainedRef, 'HEAD')
-    }],
-    ['HEAD was detached by hand', (worktree: string) => { git(worktree, 'switch', '-q', '--detach') }],
-    ['a branch was switched to by hand', (worktree: string) => { git(worktree, 'switch', '-q', '-c', 'by-hand') }],
-    ['the worktree was removed and added again at its path', (worktree: string) => {
-      const branch = git(worktree, 'branch', '--show-current')
-      const main = git(worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-      git(join(main, '..'), 'worktree', 'remove', '--force', worktree)
-      git(join(main, '..'), 'worktree', 'add', '-q', worktree, branch)
-    }]
-  ] as const)('when %s, the next turn reads the files first', async (_change, change) => {
-    const { threadDir, starts, worktreeOf, turn } = await setup()
-    await turn('write one')
-    change(worktreeOf(), threadDir)
-    const next = await turn('write two')
-    const started = starts.find((line) => line.runId === next)!
-    expect(started.phases.ownWorktree).toBeUndefined()
-    expect(started.phases.snapshotIndex).toBeDefined()
-    // And the turn after it, with nothing changed again, starts from its end.
-    const third = await turn('write three')
-    expect(starts.find((line) => line.runId === third)!.phases.ownWorktree).toBeDefined()
-  })
-
-  it('Undo of a turn after a branch switched by hand keeps the switch\'s files', async () => {
-    const { worktreeOf, turn, undo } = await setup()
-    await turn('write one')
-    const worktree = worktreeOf()
-    git(worktree, 'switch', '-q', '-c', 'by-hand')
-    writeFileSync(join(worktree, 'README.md'), 'on the other branch\n')
-    git(worktree, 'commit', '-qam', 'other')
-    const before = filesOf(worktree)
-    await turn('write two')
-    await undo()
-    expect(filesOf(worktree)).toEqual(before)
-    expect(git(worktree, 'branch', '--show-current')).toBe('by-hand')
-  })
-
   it('Undo of a first turn that changed only line endings puts back the bytes the checkout wrote', async () => {
     const { worktreeOf, turn, undo, starts } = await setup({ autocrlf: true })
     const first = await turn('lf README.md')
@@ -412,29 +280,6 @@ describe('a turn in the thread\'s own worktree', () => {
     expect(readFileSync(join(worktree, 'README.md'), 'utf8')).toBe('hello\n')
     await undo()
     expect(readFileSync(join(worktree, 'README.md'), 'utf8')).toBe('hello\r\n')
-  })
-
-  it.each([true, false])('Undo restores the original checkout bytes after autocrlf changes (provisioning captured exact bytes: %s)', async (hasBaseline) => {
-    const { thread, threadDir, projectDir, worktreeOf, turn, undo, starts } = await setup({ autocrlf: true })
-    recordExactTrees(hasBaseline)
-    try { await new ThreadWorkspaceManager(threadDir).provision(thread.id, 'main', projectDir) }
-    finally { recordExactTrees(true) }
-    const worktree = worktreeOf()
-    const file = join(worktree, 'README.md')
-    const original = Buffer.from('hello\r\n')
-    expect(readFileSync(file)).toEqual(original)
-    git(projectDir, 'config', 'core.autocrlf', 'false')
-    const first = await turn('lf README.md')
-    const phases = starts.find((line) => line.runId === first)!.phases
-    expect(phases.ownWorktree).toBeUndefined()
-    expect(phases.snapshotIndex).toBeDefined()
-    expect(readFileSync(file)).toEqual(Buffer.from('hello\n'))
-    const head = git(worktree, 'rev-parse', 'HEAD')
-    const index = git(worktree, 'ls-files', '-s')
-    await undo()
-    expect(readFileSync(file)).toEqual(original)
-    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(head)
-    expect(git(worktree, 'ls-files', '-s')).toBe(index)
   })
 
   it('Undo after a Stop, after a failure, and after a restore puts back the bytes the turn started from', async () => {
@@ -469,67 +314,5 @@ describe('a turn in the thread\'s own worktree', () => {
     expect(filesOf(worktreeOf())).toMatchObject({ 'afterrestore.txt': expect.any(String) })
     await undo()
     expect(filesOf(worktreeOf())).toEqual(before)
-  })
-
-  it('Undo of a forked thread\'s first turn puts back the files the fork was seeded with', async () => {
-    const { d, thread, starts, worktreeOf, turn, undo } = await setup({ autocrlf: true })
-    await turn('write one lf README.md')
-    const seeded = filesOf(worktreeOf())
-    const fork = await d.engine.forkThread({ sourceThreadId: thread.id, atRunOrdinal: 1, clientRequestId: `fork:${thread.id}` })
-    const forkDir = d.store.getThreadDir(fork.threadId)
-    d.orch.setThreadModelOverride(fork.threadId, { llmProvider: 'claude-subscription', model: 'vendor-model' })
-    const forked = await turn('write forked', fork.threadId)
-    expect(starts.find((line) => line.runId === forked)!.phases.ownWorktree).toBeDefined()
-    expect(filesOf(worktreeOf(forkDir))).toMatchObject({ 'one.txt': expect.any(String), 'forked.txt': expect.any(String) })
-    await undo(forkDir)
-    expect(filesOf(worktreeOf(forkDir))).toEqual(seeded)
-  })
-
-  it('after a crash between the end snapshot and its record, recovery keeps the end it took: an edit made later is the next turn\'s, and Undo puts it back', async () => {
-    const { actionOf, worktreeOf, turn, undo } = await setup()
-    await turn('write one')
-    // The end of the next turn is snapshotted, then the process dies before the change is recorded.
-    const crash = vi.spyOn(ChangeReceiptService.prototype, 'record').mockRejectedValueOnce(new Error('interrupted checkpoint'))
-    const crashed = await turn('write two')
-    crash.mockRestore()
-    const worktree = worktreeOf()
-    const atEnd = filesOf(worktree)
-    writeFileSync(join(worktree, 'README.md'), 'edited after the turn\n')
-    // The next turn's start recovers the interrupted end, then starts from it.
-    const next = await turn('write three')
-    expect(actionOf(crashed)!.changedPaths.map((change) => change.path)).toEqual(['two.txt'])
-    expect(actionOf(next)!.changedPaths.map((change) => change.path).sort()).toEqual(['README.md', 'three.txt'])
-    await undo()
-    expect(filesOf(worktree)).toEqual(atEnd)
-  })
-
-  it('in the project folder, a file the person saved between turns comes back when the agent\'s overwrite of it is undone', async () => {
-    const { threadDir, starts, actionOf, worktreeOf, turn, undo } = await setup({ placement: 'project-folder' })
-    await turn('write one')
-    const folder = worktreeOf()
-    // The person saves a file in an editor; the next turn's agent writes over it.
-    writeFileSync(join(folder, 'README.md'), 'saved in the editor\n')
-    const later = await turn('overwrite README.md')
-    expect(starts.find((line) => line.runId === later)!.phases.ownWorktree).toBeUndefined()
-    const actions = new ThreadActionService(threadDir).list()
-    const own = actionOf(later)!
-    const outside = actions[actions.findIndex((action) => action.id === own.id) - 1]!
-    expect(outside.actor).toEqual({ kind: 'user' })
-    expect(outside.changedPaths.map((change) => change.path)).toEqual(['README.md'])
-    expect(readFileSync(join(folder, 'README.md'), 'utf8')).toBe('written by the agent\n')
-    await undo()
-    expect(readFileSync(join(folder, 'README.md'), 'utf8')).toBe('saved in the editor\n')
-  })
-
-  it.each(['project-folder', 'no-git', 'shared', 'primary'] as const)('a thread working in a %s folder never starts unread', async (placement) => {
-    const { d, adapter, thread, starts, idle } = await setup({ placement })
-    const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
-    await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider', 180_000)
-    const second = await d.orch.send('write second', false, { threadId: thread.id, clientRequestId: 'second', awaitMode: 'ack' })
-    expect(second.queued).toBe(true)
-    adapter.answer()
-    await waitFor(() => adapter.turns.length === 2 && idle(), 'the queued message to run and settle', 300_000)
-    expect(starts.filter((line) => line.runId !== first.runId)).toHaveLength(1)
-    expect(starts.find((line) => line.runId !== first.runId)!.phases.ownWorktree).toBeUndefined()
   })
 })

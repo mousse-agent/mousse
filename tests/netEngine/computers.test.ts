@@ -6,6 +6,7 @@ import { computerIdOf } from '../../src/mms/identity/computer'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
+import { verifiedRoutes } from '../../src/shared/netEngine/verifiedRoutes'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import type { NodeId } from '../../src/shared/net'
 
@@ -94,40 +95,13 @@ describe('computers.ts', () => {
     expect(computers.pairingOf(computer(1))).toBe(b.localId)
   })
 
-  it('records the row’s local id and endpoint as aliases at its first proof, and they outlive the row', () => {
-    const dir = profile()
-    const peers = new EnginePeerStore(database(dir))
-    const computers = new EngineComputers(peers)
-    const a = peers.add(row('a'.repeat(64)))
-    computers.pin(a.localId, computer(1))
-    peers.prune(a.localId)
-    peers.sweep()
-    expect(peers.get(a.localId)).toBeUndefined()
-    const reopened = new EngineComputers(new EnginePeerStore(database(dir)))
-    expect(reopened.aliasOf(a.localId)).toBe(computer(1))
-    expect(reopened.aliasOf('a'.repeat(64))).toBe(computer(1))
-  })
-
-  it('keeps the first answer for an old id', () => {
-    const peers = new EnginePeerStore(database(profile()))
-    const computers = new EngineComputers(peers)
-    const a = peers.add(row('a'.repeat(64)))
-    computers.pin(a.localId, computer(1))
-    peers.prune(a.localId)
-    // A new pairing from the same endpoint, proven by another computer, does not rewrite the endpoint's alias.
-    const b = peers.add(row('a'.repeat(64)))
-    expect(computers.pin(b.localId, computer(2))).toBe('pinned')
-    expect(computers.aliasOf('a'.repeat(64))).toBe(computer(1))
-    expect(computers.aliasOf(b.localId)).toBe(computer(2))
-  })
-
   it('does not pin a row that is no longer serving', () => {
     const peers = new EnginePeerStore(database(profile()))
     const computers = new EngineComputers(peers)
     const a = peers.add(row('a'.repeat(64)))
     peers.prune(a.localId)
     expect(computers.pin(a.localId as NodeId, computer(1))).toBe('not_serving')
-    expect(computers.aliasOf(a.localId)).toBeUndefined()
+    expect(computers.computerOf(a.localId)).toBeUndefined()
   })
 })
 
@@ -191,6 +165,27 @@ describe('replace in one write', () => {
     expect(port.proven(fresh.localId, computer(1))).toBeUndefined()
     expect(retired).toEqual([holder.localId])
     expect(computers.pairingOf(computer(1))).toBe(fresh.localId)
+  })
+
+  it('projects saved account and direct grants for a proven endpoint together without retiring either', () => {
+    const peers = new EnginePeerStore(database(profile()))
+    const computers = new EngineComputers(peers)
+    const endpoint = 'a'.repeat(64)
+    const direct = peers.add(row(endpoint))
+    const account = peers.add({ ...row(endpoint), source: 'account', computerBinding: 'c'.repeat(64), grant: 'account' })
+    const port = helloProofPort({ identity: {} as never, peers, endpoint: () => undefined })
+    expect(port.proven(direct.localId, computer(1))).toBeUndefined()
+    expect(port.proven(account.localId, computer(1))).toBeUndefined()
+    expect(peers.connectionPeer(endpoint, account.grant)?.localId).toBe(account.localId)
+    expect(peers.connectionPeer(endpoint, direct.grant)?.localId).toBe(direct.localId)
+    expect(peers.connectionPeer(endpoint, 'missing')).toBeUndefined()
+    expect(peers.connectionPeer(endpoint)?.localId).toBe(direct.localId)
+    const rows = peers.all().map(r => ({ node: r.localId, deviceId: peers.deviceKey(r.localId) }))
+    const groups = verifiedRoutes(rows, computers.conflicts(), r => r.node === direct.localId)
+    expect(groups.size).toBe(1)
+    expect(groups.get(direct.localId)?.map(r => r.node)).toEqual([direct.localId, account.localId])
+    expect(peers.serving(account.localId)?.grant).toBe('account')
+    expect(peers.serving(direct.localId)?.grant).toBe(direct.grant)
   })
 
   it('a connected holder keeps the computer: the newer hello is refused and nothing is fenced', () => {

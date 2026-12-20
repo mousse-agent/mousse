@@ -137,96 +137,7 @@ it('result uses original-id read-only lookup and attach subscribes before the re
   expect(calls.slice(1)).toEqual(['subscribed', 'bridge.hub.attach', 'bridge.hub.detach'])
   expect(seen).toHaveLength(1)
 })
-it('validates every Hub local method using exact typed DTOs, including malformed options and aliases', () => {
-  const target = newId('node'),
-    ref = { nodeId: target, entityId: 'thread' },
-    run = newId('rpc')
-  const valid: Record<string, unknown> = {
-    'bridge.hub.projects': { target },
-    'bridge.hub.threads': { target },
-    'bridge.hub.get': { ref },
-    'bridge.hub.search': { target, query: 'needle' },
-    'bridge.hub.create': { target, name: 'Thread' },
-    'bridge.hub.send': { ref, content: 'Prompt' },
-    'bridge.hub.steer': { ref, run, text: 'Continue' },
-    'bridge.hub.abort': { ref, run },
-    'bridge.hub.attach': { ref },
-    'bridge.hub.detach': { ref },
-    'bridge.hub.result': { id: run },
-    'bridge.hub.cancel': { id: run },
-    'bridge.hub.requests': {},
-    'bridge.hub.storage': { target }
-  }
-  for (const [method, value] of Object.entries(valid)) {
-    expect(validateBridgeHubLocal(method as any, value)).toEqual(value)
-    expect(() =>
-      validateBridgeHubLocal(method as any, { ...(value as object), secret: 'no' })
-    ).toThrow()
-  }
-  expect(() =>
-    validateBridgeHubLocal('bridge.hub.send', {
-      ref,
-      content: 'x',
-      options: { id: run, deadlineMs: Infinity }
-    })
-  ).toThrow()
-  expect(() =>
-    validateBridgeHubLocal('bridge.hub.get', { ref: { ...ref, path: '/tmp' } })
-  ).toThrow()
-})
 
-it('watches only connection display events, validates chunks before output and releases close listeners', async () => {
-  const { bridgeDisplayParts } = await import('../../../../src/mms/bridge/hub/displayEvents')
-  const { BRIDGE_HUB_THREAD_EVENT } = await import('../../../../src/shared/bridge')
-  const ref = { nodeId: newId('node'), entityId: 'thread' },
-    stream = newId('stream'),
-    abort = new AbortController(),
-    seen: unknown[] = []
-  let handler:
-      | ((event: { type: string; profileId: string; profileEpoch: number; data: unknown }) => void)
-      | undefined,
-    closed: ((error: Error) => void) | undefined
-  const connection: BridgeHubDisplayConnection = {
-    connected: true,
-    onConnectionEvent(fn) {
-      handler = fn
-      return () => {
-        handler = undefined
-      }
-    },
-    onConnectionClosed(fn) {
-      closed = fn
-      return () => {
-        closed = undefined
-      }
-    }
-  }
-  const watch = watchBridgeHubDisplay(
-    connection,
-    ref,
-    async () => {
-      expect(handler).toBeTypeOf('function')
-      expect(closed).toBeTypeOf('function')
-      for await (const data of bridgeDisplayParts({
-        ref,
-        stream,
-        epoch: 1,
-        seq: 1,
-        update: { kind: 'snapshot', value: { message: 'x'.repeat(100000) } }
-      }))
-        handler!({ type: BRIDGE_HUB_THREAD_EVENT, profileId: 'work', profileEpoch: 1, data })
-    },
-    (value) => {
-      seen.push(value)
-      abort.abort()
-    },
-    abort.signal
-  )
-  await watch
-  expect(seen).toEqual([{ kind: 'snapshot', value: { message: 'x'.repeat(100000) } }])
-  expect(handler).toBeUndefined()
-  expect(closed).toBeUndefined()
-})
 it('fails and resets an incomplete display generation when the daemon closes or its profile binding changes', async () => {
   const { bridgeDisplayParts } = await import('../../../../src/mms/bridge/hub/displayEvents')
   const { BRIDGE_HUB_THREAD_EVENT } = await import('../../../../src/shared/bridge')
@@ -328,25 +239,4 @@ it('cancels an attach watch even while its local request has not replied', async
   )
   await watching
   expect(off).toBe(2)
-})
-
-it('preserves the display failure when detach also fails after a disconnected daemon', async () => {
-  const target = newId('node'),
-    request = prepareBridgeHubCommand(parseArgs(['bridge', 'attach', target, 'thread']))
-  await expect(
-    executeBridgeHubCommand(
-      request,
-      {
-        request: async () => {
-          throw new Error('Not connected')
-        }
-      },
-      {
-        emit() {},
-        watch: async () => {
-          throw Object.assign(new Error('Daemon closed'), { code: 'peer_offline' })
-        }
-      }
-    )
-  ).rejects.toMatchObject({ code: 'peer_offline' })
 })

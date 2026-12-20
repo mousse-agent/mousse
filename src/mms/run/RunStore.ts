@@ -372,7 +372,7 @@ export class RunStore {
   /** Ids of every run that is working now (`starting|running|finalizing`), in every thread of the profile. */
   activeRunIds(): string[] {
     return this.db
-      .statement(`SELECT run_id FROM runs WHERE status IN ('starting','running','finalizing')`)
+      .statement(`SELECT run_id FROM runs WHERE status NOT IN (${TERMINAL_SQL}) AND status IN ('starting','running','finalizing')`)
       .all()
       .map((row) => String(row.run_id))
   }
@@ -555,7 +555,7 @@ export class RunStore {
       `UPDATE receipts SET result = json_set(result, '$.steerDeliveredRunId', ?)
        WHERE client_request_id = ? AND thread_id = ? AND command_kind = 'send' AND status = 'accepted'
          AND json_extract(result, '$.steerRunId') = ?
-         AND (json_extract(result, '$.steerItemId') = ? OR json_extract(result, '$.steerItemId') IS NULL)
+         AND (json_extract(result, '$.steerMessageId') = ? OR json_extract(result, '$.steerMessageId') IS NULL)
          AND json_extract(result, '$.steerDeliveredRunId') IS NULL`
     ).run(runId, requestId, threadId, runId, itemId)
   }

@@ -1,7 +1,10 @@
-import type { KeyboardEvent } from 'react'
-import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus } from '../../lib/icons'
+import { useEffect, type KeyboardEvent } from 'react'
+import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User } from '../../lib/icons'
+import { foldText } from '../../commands/paletteRank'
+import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
-import { canCreate, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
+import { canApprove, canCreate, offers, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
+import { GroupDeparture } from './GroupDeparture'
 import '../../styles/groups.css'
 
 function navigate(event: KeyboardEvent<HTMLElement>) {
@@ -36,22 +39,63 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
   event.stopPropagation()
 }
 
-export function GroupsTree({ active }: { active: boolean }) {
-  const { groups, expanded, toggle, target, error, online, refresh, chat } = useGroupsStore()
+export function GroupsTree({ active, searchQuery = '' }: { active: boolean; searchQuery?: string }) {
+  const {
+    groups,
+    expanded,
+    toggle,
+    target,
+    error,
+    listError,
+    online,
+    refresh,
+    edits,
+    requests,
+    approvals,
+    loadRequests
+  } = useGroupsStore()
+  const listAlert = listError ?? (error && !target ? error : null)
+  // Read each Group's join requests once per connection, so a waiting one shows a count here without asking again.
+  useEffect(() => {
+    if (!approvals || !online) return
+    for (const group of groups)
+      if (canApprove(group) && !useGroupsStore.getState().requests.has(group.groupId))
+        void loadRequests(group.groupId)
+  }, [approvals, online, groups, loadRequests])
   const open = useChatsStore((s) => s.openGroup)
+  const words = queryWords(searchQuery)
+  const filtering = words.length > 0
+  const filteredGroups = filtering
+    ? groups.flatMap((group) => {
+        const groupName = foldText(group.name)
+        const groupMatches = words.every((w) => groupName.includes(w))
+        const matchingChannels = group.channels.filter((c) => {
+          const hay = foldText(`${group.name} ${c.name}`)
+          return words.every((w) => hay.includes(w))
+        })
+        if (!groupMatches && !matchingChannels.length) return []
+        return [{ group, channels: groupMatches ? orderedChannels(group) : orderedChannels({ ...group, channels: matchingChannels }) }]
+      })
+    : groups.map((group) => ({ group, channels: orderedChannels(group) }))
   return (
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
-      {groups.map((group) => {
+      <GroupDeparture />
+      {filteredGroups.map(({ group, channels }) => {
         const { groupId, name } = group
-        const unfolded = expanded.has(groupId)
+        const unfolded = filtering || expanded.has(groupId)
         const Toggle = unfolded ? ChevronDown : ChevronRight
         const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
+        const waiting = canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
           <section key={groupId} aria-label={name}>
             <div className="group-line">
               <button
                 className="group-link"
-                aria-label={'Group info for ' + name}
+                aria-label={
+                  'Group info for ' +
+                  name +
+                  (waiting > 0 ? ', ' + waiting + (waiting === 1 ? ' join request' : ' join requests') : '')
+                }
                 onClick={() => void open(groupId, undefined, 'group')}
               >
                 <span className="group-symbol">
@@ -59,6 +103,16 @@ export function GroupsTree({ active }: { active: boolean }) {
                 </span>
                 <span className="chat-list-name">{name}</span>
                 {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
+                {waiting > 0 && (
+                  <small
+                    className="group-requests-count"
+                    title="Join requests"
+                    aria-label={waiting + (waiting === 1 ? ' join request' : ' join requests')}
+                  >
+                    <User size={12} />
+                    {waiting}
+                  </small>
+                )}
               </button>
               <button
                 className="settings-icon-btn"
@@ -72,7 +126,7 @@ export function GroupsTree({ active }: { active: boolean }) {
             </div>
             {unfolded && (
               <div className="group-branches">
-                {orderedChannels(group).map((c) => {
+                {channels.map((c) => {
                   const selected =
                     active && target?.groupId === groupId && target.channelId === c.channelId
                   const Icon = c.isGeneral ? Hash : Lock
@@ -106,7 +160,7 @@ export function GroupsTree({ active }: { active: boolean }) {
                     </div>
                   )
                 })}
-                {!chat && canCreate(group) && (
+                {offers({ edits, groups }, 'groups.channels.create', groupId) && canCreate(group) && (
                   <button
                     className="group-link"
                     disabled={!online}
@@ -121,9 +175,9 @@ export function GroupsTree({ active }: { active: boolean }) {
           </section>
         )
       })}
-      {error && !target && (
-        <p role="alert">
-          {error}{' '}
+      {listAlert && (
+        <p role={groups.length ? 'status' : 'alert'}>
+          {listAlert}{' '}
           <button className="settings-btn" onClick={() => void refresh()}>
             Retry
           </button>

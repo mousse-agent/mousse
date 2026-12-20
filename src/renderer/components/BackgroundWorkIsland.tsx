@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
-import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Pause, Repeat, Stop, Terminal, X } from '../lib/icons'
+import { Activity, Bell, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Pause, Repeat, Stop, Terminal, Workflow, X } from '../lib/icons'
 import { ProviderIcon } from '../lib/providerIcons'
 import { scaleMotionMs, useMotionScale } from '../lib/motion'
 import { Turning } from '../lib/turning'
@@ -17,7 +17,7 @@ export const ISLAND_TURN_MS = 4000
  * What a line's ring is coloured by: a subagent (or one that needs you), a command, a monitor or hold, a wake-up, a
  * scheduled job.
  */
-export type RingTone = 'agent' | 'attention' | 'command' | 'monitor' | 'wake' | 'schedule'
+export type RingTone = 'agent' | 'attention' | 'command' | 'monitor' | 'wake' | 'schedule' | 'workflow'
 
 /**
  * How a line's ring draws: an arc going round while it works, the share of a timed wake-up's wait still to go, or a
@@ -32,6 +32,8 @@ export function lineRing(line: BackgroundLine, now: number): { tone: RingTone; s
     return { tone: 'wake', spin: false, left: Math.min(1, Math.max(0, left)) }
   }
   if (mark.kind === 'schedule') return { tone: 'schedule', spin: false }
+  // A workflow never says how many agents it will run: its ring turns while it runs, with no share to fill.
+  if (mark.kind === 'workflow') return { tone: 'workflow', spin: !line.finished }
   // Nothing of it runs any more: a still, full ring.
   if (line.finished) return { tone: mark.kind === 'command' ? 'command' : 'monitor', spin: false }
   return { tone: mark.kind === 'command' ? 'command' : 'monitor', spin: true }
@@ -58,7 +60,7 @@ export function lineTime(line: BackgroundLine, now: number | undefined): string 
  * finished, else its kind.
  */
 export function islandNote(line: BackgroundLine): string {
-  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake' || line.mark.kind === 'schedule' || line.finished) && line.note ? line.note : line.kind
+  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake' || line.mark.kind === 'schedule' || line.mark.kind === 'workflow' || line.finished) && line.note ? line.note : line.kind
 }
 
 /**
@@ -125,7 +127,33 @@ const KIND_ICONS: Record<BackgroundMarkKind, ComponentType<{ size?: number; 'ari
   monitor: Activity,
   waiting: Clock,
   wake: Bell,
-  schedule: Repeat
+  schedule: Repeat,
+  workflow: Workflow
+}
+
+/**
+ * A runtime workflow's phases under its line in the open list: a ring per phase (a check once it is done, empty while
+ * it waits) and what it has done. The journal never says how many agents a phase will run, so no share is drawn.
+ */
+function WorkflowPhases({ phases }: { phases: NonNullable<BackgroundLine['phases']> }) {
+  return (
+    <ul className="bgi-phases" aria-label="Phases">
+      {phases.map((phase) => {
+        const words = phase.state === 'waiting'
+          ? 'Waiting'
+          : [phase.running ? `${phase.running} running` : '', `${phase.done} done`, phase.failed ? `${phase.failed} failed` : '', phase.stopped ? `${phase.stopped} stopped` : ''].filter(Boolean).join(' · ')
+        return (
+          <li key={phase.name} className="bgi-phase" data-state={phase.state}>
+            <span className="bgi-phase-mark" aria-hidden="true">
+              {phase.state === 'done' ? <Check size={11} strokeWidth={2.4} /> : null}
+            </span>
+            <span className="bgi-phase-title">{phase.name}</span>
+            <span className="bgi-phase-note">{words}</span>
+          </li>
+        )
+      })}
+    </ul>
+  )
 }
 
 /**
@@ -276,6 +304,7 @@ function IslandLine({ line, now, expanded, onExpand }: { line: BackgroundLine; n
           </span>
         )}
       </div>
+      {line.phases && line.phases.length > 0 && <WorkflowPhases phases={line.phases} />}
       {/* Kept in place while folded, so it grows open and folds shut rather than appearing at once. */}
       {expands && (
         <div className="bgi-line-full" id={commandId} data-open={expanded || undefined}>

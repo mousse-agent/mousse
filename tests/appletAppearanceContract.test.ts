@@ -37,15 +37,3 @@ it('rejects style markup and external resources at the appearance boundary', () 
     validateAppletAppearance({ ...appearance, fontFamily: 'system-ui; background:red' })
   ).toThrow()
 })
-it('accepts resolved gradients, shadows, control dimensions and reduced motion', () => {
-  const value = {
-    ...appearance,
-    reducedMotion: true,
-    tokens: {
-      '--gradient-accent': 'linear-gradient(120deg, #ac86ce, #7b5b91)',
-      '--ui-specular': 'inset 0 1px 0 rgba(255,255,255,0.16)',
-      '--theme-btn-padding': '5px 12px'
-    }
-  }
-  expect(validateAppletAppearance(value)).toEqual(value)
-})

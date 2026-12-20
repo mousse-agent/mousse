@@ -1,6 +1,6 @@
 import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL, catalogueLine, type CatalogueGroup } from '../../../../shared/bots/personal/catalogue'
 import { APPLET_GENERATION_GUIDANCE } from '../../../../shared/appletGuidance'
-import { BROWSER_AUTOMATION_TOOLS } from '../../../../shared/browser/automation'
+import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
 import { PROFILER_TOOL_NAMES } from '../../../../shared/diagnostics/profiler'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../../../shared/computerUse'
 import { DEV_GUI_TOOL_NAMES } from '../../../devgui/DevGuiTools'
@@ -31,6 +31,7 @@ import {
   TURN_USE_BULLET,
   WAKE_UPS_BULLET
 } from '../instructions'
+import { SUBAGENT_OMITTED_UI_TOOLS } from './authority'
 import type { JsonSchema, ToolClass } from './types'
 
 /**
@@ -129,7 +130,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   {
     id: 'browser',
     line: 'a browser to open pages, click, type and read them, when web_fetch is not enough',
-    tools: BROWSER_AUTOMATION_TOOLS,
+    tools: BOT_BROWSER_TOOLS,
     guidance: bullet(BROWSER_BULLET)
   },
   {
@@ -146,8 +147,8 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   },
   {
     id: 'voice',
-    line: 'voice chat settings (speaking speed, filler cues), only in voice chat and when the person asks',
-    tools: ['voice_settings_read', 'voice_settings_set'],
+    line: 'voice chat settings (speaking speed, filler cues) and ending voice chat, only in voice chat and when the person asks',
+    tools: ['voice_settings_read', 'voice_settings_set', 'voice_chat_end'],
     guidance: bullet(VOICE_SETTINGS_BULLET)
   },
   {
@@ -191,8 +192,35 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
 const GROUPS: ReadonlyMap<string, CatalogueGroup> = new Map(THREAD_CATALOGUE.map((group) => [group.id, group]))
 const GROUP_OF: ReadonlyMap<string, string> = new Map(THREAD_CATALOGUE.flatMap((group) => group.tools.map((tool) => [tool, group.id] as const)))
 
-export function threadCatalogueGroup(id: string): CatalogueGroup | undefined {
-  return GROUPS.get(id)
+/** Groups visible for the thread's role, filtered against `SUBAGENT_OMITTED_UI_TOOLS`. */
+export function threadCatalogueGroups(options?: { subagent?: boolean }): readonly CatalogueGroup[] {
+  if (!options?.subagent) return THREAD_CATALOGUE
+  const out: CatalogueGroup[] = []
+  for (const group of THREAD_CATALOGUE) {
+    if (group.id === THREAD_MCP_GROUP) {
+      out.push(group)
+      continue
+    }
+    const keptTools = group.tools.filter((tool) => !SUBAGENT_OMITTED_UI_TOOLS.has(tool))
+    if (keptTools.length === 0) continue
+    if (keptTools.length === group.tools.length) {
+      out.push(group)
+      continue
+    }
+    // Group partially trimmed for subagents (e.g. `showing` keeps `files_attach` without applet guidance).
+    out.push({
+      ...group,
+      line: group.id === 'showing' ? 'handing the user a file' : group.line,
+      tools: keptTools,
+      guidance: group.id === 'showing' ? '' : group.guidance
+    })
+  }
+  return out
+}
+
+export function threadCatalogueGroup(id: string, options?: { subagent?: boolean }): CatalogueGroup | undefined {
+  if (!options?.subagent) return GROUPS.get(id)
+  return threadCatalogueGroups(options).find((group) => group.id === id)
 }
 
 /** The group a catalogued tool sits in, if any. */
@@ -244,17 +272,16 @@ export function piDescription(text: string): string {
 /** The catalogue's rule in the base text: when to read a group, and how to call its tools. */
 export const THREAD_CATALOGUE_RULE = `- Beyond the tools you see, more come in the groups below. When a request fits a group, read it with ${THREAD_CATALOGUE_TOOL} {"group": "<id>"} the first time in a conversation, then call its tools with ${THREAD_USE_TOOL} {"tool": "<name>", "arguments": {...}}; its entry counts as these instructions. Never answer in chat or use the shell instead, and never say a tool is missing before you look.`
 
-/** The index of the base text: one line per group. */
-export function threadCatalogueIndex(): string {
-  return ['Tool groups:', ...THREAD_CATALOGUE.map(catalogueLine)].join('\n')
+/** The index of the base text: one line per group for the thread's role. */
+export function threadCatalogueIndex(options?: { subagent?: boolean }): string {
+  return ['Tool groups:', ...threadCatalogueGroups(options).map(catalogueLine)].join('\n')
 }
 
 /**
  * The session text of a catalogue turn, in place of the orchestration text and the applet guide: the introduction, the
- * catalogue's rule, the task and question rules, the safety and message rules, and the group index. The same for every
- * thread: a subagent's line about `message_parent` is in it for every kind.
+ * catalogue's rule, the task and question rules, the safety and message rules, and the group index.
  */
-export function threadCatalogueInstructions(): string {
+export function threadCatalogueInstructions(options?: { subagent?: boolean }): string {
   return [
     ORCHESTRATION_INTRO,
     '',
@@ -268,7 +295,7 @@ export function threadCatalogueInstructions(): string {
     TURN_USE_BULLET,
     `- ${SECRETS_SENTENCES.never}`,
     '',
-    threadCatalogueIndex()
+    threadCatalogueIndex(options)
   ].join('\n')
 }
 
@@ -276,9 +303,9 @@ export function threadCatalogueInstructions(): string {
  * The turn line of a catalogue turn (`turnPreamble`): the core tools usable now and the groups with at least one usable
  * tool, from the turn's "usable now" names. The person's MCP servers are added by the Pi engine from its own listing.
  */
-export function threadCatalogueUsable(usable: readonly string[]): { tools: string[]; groups: string[] } {
+export function threadCatalogueUsable(usable: readonly string[], options?: { subagent?: boolean }): { tools: string[]; groups: string[] } {
   const tools = usable.filter(threadCoreTool)
-  const groups = THREAD_CATALOGUE.filter((group) => group.tools.some((tool) => usable.includes(tool))).map((group) => group.id)
+  const groups = threadCatalogueGroups(options).filter((group) => group.tools.some((tool) => usable.includes(tool))).map((group) => group.id)
   return { tools, groups }
 }
 
@@ -377,11 +404,11 @@ export function renderThreadEntry(group: CatalogueGroup, tools: readonly EntryTo
 }
 
 /** The catalogue's answer to a name no group holds: the index and the closest names. */
-export function unknownToolAnswer(name: string, known: readonly string[]): string {
+export function unknownToolAnswer(name: string, known: readonly string[], options?: { subagent?: boolean }): string {
   const closest = closestNames(name, known)
   return [
     `There is no tool named ${name} here.${closest.length ? ` The closest: ${closest.join(', ')}.` : ''} Read a group with ${THREAD_CATALOGUE_TOOL} {"group": "<id>"} to see its tools.`,
-    threadCatalogueIndex()
+    threadCatalogueIndex(options)
   ].join('\n')
 }
 

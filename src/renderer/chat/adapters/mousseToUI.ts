@@ -18,6 +18,7 @@ import { subagentToolOfRecord } from '../../../shared/subagentTools'
 import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
 import { splitExitCode } from '../components/agent-elements/utils/bash-output'
 import { getToolStatus } from '../components/agent-elements/utils/format-tool'
+import { steerStateOf } from '../../lib/pendingSteers'
 
 // Provider (ChatMessage.toolCall) -> standardize (UIMessage parts) -> 21st Agent Elements.
 
@@ -190,6 +191,13 @@ function activityPart(msg: ChatMessage, activity: AgentActivityItem, nativeProvi
           : withInterruption(activity, compact({ totalDurationMs: activity.durationMs, summary: activity.summary, startedAt: activity.startedAt, endedAt: activity.endedAt })),
       }
     }
+    case 'agent_workflow':
+      // The card reads the run from both halves (`agentWorkflowRunOf`): what the call named, and what the daemon read.
+      return {
+        type: 'tool-Workflow',
+        input: compact({ name: activity.name, description: activity.description, phases: activity.phases, nativeId: activity.nativeId, dir: activity.dir }),
+        output: compact({ progress: activity.progress, status: activity.status, summary: activity.summary, startedAt: activity.startedAt, endedAt: activity.endedAt }),
+      }
     default:
       // `generic`, and a kind a newer app wrote that this one does not know.
       return undefined
@@ -682,8 +690,9 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     }
     // A message that delivers subagent results carries them structured; the transcript renders
     // those, never the text, which stays what the model reads.
-    // A steer that is the copy of a queued message keeps its item: the Steer block shows the wait line of its hold.
-    if (msg.role === 'user' && msg.steered) base.metadata = { ...(base.metadata as object | undefined), steered: true, ...(msg.steerItemId ? { steerItemId: msg.steerItemId } : {}) }
+    // A steer the turn has not read yet (or one whose delivery is uncertain) says so: the Steer block shows why it waits.
+    const steerState = msg.role === 'user' && msg.steered ? steerStateOf(msg) : undefined
+    if (msg.role === 'user' && msg.steered) base.metadata = { ...(base.metadata as object | undefined), steered: true, ...(steerState ? { steerState } : {}) }
     // The turn a person on another of the user's computers sent says so (the sender is kept on the run, not on the message).
     const sender = msg.role === 'user' && msg.turnId && !msg.steered ? senders?.[msg.turnId] : undefined
     if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: { name: sender.name } }

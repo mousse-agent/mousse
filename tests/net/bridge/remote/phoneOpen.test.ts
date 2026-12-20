@@ -19,21 +19,14 @@ import { NetDatabase } from '../../../../src/mms/net/store/database'
 import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
 import { systemClock } from '../../../../src/mms/net/clock'
-import {
-  MmsRemoteBackend,
-  ThreadDisplayProjection,
-  ThreadStreamAdapter,
-  type ThreadSourceEvent
-} from '../../../../src/mms/bridge/remote'
+import { ThreadDisplayProjection } from '../../../../src/mms/bridge/remote/ThreadDisplayProjection'
+import { ThreadStreamAdapter, type ThreadSourceEvent } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 import { newId, type StreamId } from '../../../../src/shared/net'
-import type { ChatMessage } from '../../../../src/shared/types'
-import { cleanup, fixture } from '../hub/fixture'
 
 const cleanups: Array<() => void> = []
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks()
   for (const dispose of cleanups.splice(0).reverse()) dispose()
-  await cleanup()
 })
 
 const KIB = 1024,
@@ -187,92 +180,5 @@ describe('a large snapshot', () => {
     expect(records).toBeGreaterThanOrEqual(98)
     expect(outer).toBeLessThan(records / 5)
     expect(f.read(descriptor.id).snapshot.content).toBe('1:'.padEnd(3 * MIB, 'x'))
-  }, 60_000)
-})
-
-describe('a phone opening a thread kept in thread.db', () => {
-  const message = (index: number, size: number): ChatMessage =>
-    ({
-      id: `m-${index}`,
-      role: index % 2 ? 'assistant' : 'user',
-      content: `${index}:`.padEnd(size, 'x'),
-      timestamp: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString()
-    }) as ChatMessage
-
-  async function opened(messages: ChatMessage[], { loaded = false } = {}) {
-    const f = await fixture()
-    f.mms.threads.setSqliteStoreEnabled(true)
-    const thread = f.mms.threads.createThread('Long', undefined, undefined, { started: true })
-    f.mms.threads.mutateThreadData(thread.id, () => ({ messages }))
-    expect(f.mms.threads.usesThreadDb(thread.id)).toBe(true)
-    if (loaded) f.mms.orchestrator.getOrCreateSession(thread.id)
-    const adapter = f.makeAdapter()
-    await f.connect(adapter.store)
-    const builds = vi.spyOn(MmsRemoteBackend.prototype, 'snapshot'),
-      wholeReads = vi.spyOn(f.mms.orchestrator, 'getMessages'),
-      sessionLoads = vi.spyOn(f.mms.orchestrator, 'getOrCreateSession')
-    const updates: any[] = [],
-      errors: string[] = []
-    // The hub opens the stream (`bridge.thread.open`), subscribes, and reads its snapshot, as a phone does.
-    await f.hub().attach(
-      { nodeId: f.targetNode, entityId: thread.id },
-      (value) => updates.push(value),
-      (code) => errors.push(code)
-    )
-    await vi.waitFor(() => expect(updates.some((value) => value.kind === 'snapshot')).toBe(true), { timeout: 30_000 })
-    expect(errors).toEqual([])
-    return {
-      f,
-      thread,
-      snapshot: updates.find((value) => value.kind === 'snapshot').value,
-      builds: builds.mock.calls.length,
-      wholeReads: wholeReads.mock.calls.length,
-      sessionLoads: sessionLoads.mock.calls.length
-    }
-  }
-
-  it('reads its newest 8 MiB without loading the thread, and builds the snapshot once', async () => {
-    const all = Array.from({ length: 40 }, (_, index) => message(index, 512 * KIB))
-    const open = await opened(all)
-    expect(open.builds).toBe(1)
-    expect(open.wholeReads).toBe(0)
-    expect(open.sessionLoads).toBe(0)
-    expect(open.f.mms.orchestrator.hasSession(open.thread.id)).toBe(false)
-    const newest = open.snapshot.messages as Array<{ id: string }>
-    expect(newest.at(-1)!.id).toBe('m-39')
-    expect(Buffer.byteLength(JSON.stringify(newest))).toBeLessThanOrEqual(8 * MIB)
-    expect(open.snapshot.earlier).toEqual({ before: newest[0].id, count: 40 - newest.length })
-  }, 120_000)
-
-  it('builds the snapshot once from a thread that is loaded already', async () => {
-    const open = await opened([message(0, 100), message(1, 100)], { loaded: true })
-    expect(open.builds).toBe(1)
-    expect(open.snapshot.messages.map((row: { id: string }) => row.id)).toEqual(['m-0', 'm-1'])
-  }, 120_000)
-
-  it('loads the thread when its newest page shows work still running, which loading settles', async () => {
-    const running = { ...message(1, 100), kind: 'context_compaction', streaming: true } as ChatMessage
-    const open = await opened([message(0, 100), running])
-    expect(open.builds).toBe(1)
-    expect(open.f.mms.orchestrator.hasSession(open.thread.id)).toBe(true)
-    expect(open.snapshot.messages.find((row: { id: string }) => row.id === 'm-1').streaming).not.toBe(true)
-  }, 120_000)
-})
-
-describe('the newest page read ahead of a snapshot', () => {
-  it('is not used once the thread changed after it was read', async () => {
-    const f = await fixture()
-    f.mms.threads.setSqliteStoreEnabled(true)
-    const thread = f.mms.threads.createThread('Changing', undefined, undefined, { started: true })
-    f.mms.threads.mutateThreadData(thread.id, () => ({
-      messages: [{ id: 'm-0', role: 'user', content: 'first', timestamp: new Date().toISOString() } as ChatMessage]
-    }))
-    const backend = new MmsRemoteBackend(f.mms)
-    await backend.warm(thread.id)
-    f.mms.threads.mutateThreadData(thread.id, (current) => ({
-      messages: [...current.messages, { id: 'm-1', role: 'assistant', content: 'second', timestamp: new Date().toISOString() } as ChatMessage]
-    }))
-    const snapshot = backend.snapshot(thread.id) as { messages: Array<{ id: string }> }
-    expect(snapshot.messages.map((row) => row.id)).toEqual(['m-0', 'm-1'])
   }, 60_000)
 })

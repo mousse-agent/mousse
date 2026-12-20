@@ -236,8 +236,7 @@ export interface SkillModelSettings {
   llmProvider: LlmProviderId
   model: string
   effort?: string
-  /** Provider instance of the skill's model; absent on records from before instances (legacy mapping). */
-  instanceId?: string
+  instanceId: string
 }
 
 export interface MousseToolsSettings {
@@ -262,7 +261,7 @@ export const MOUSSE_BUILTIN_TOOL_GROUPS: MousseBuiltInToolGroupInfo[] = [
   { id: 'actions', label: 'Quick actions', description: 'Saved actions you run from the thread side card.' },
   { id: 'skills', label: 'Skill helpers', description: 'List and load agent skills.' },
   { id: 'web', label: 'Web', description: 'Search and fetch public web content.' },
-  { id: 'browser', label: 'Browser', description: 'Host-selected in-app tab or managed browser tools.' },
+  { id: 'browser', label: 'Browser', description: 'Tabs in the app\'s own browser that an agent opens, looks at and uses.' },
   { id: 'devgui', label: 'Dev GUI', description: 'Development-only self-inspection of the Electron window.' },
   { id: 'appearance', label: 'Appearance', description: 'Read and change how Mousse looks.' }
 ]
@@ -294,15 +293,11 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'skill_load', label: 'skill_load', description: 'Load a skill’s instructions by name or id.', group: 'skills' },
   { id: 'web_search', label: 'web_search', description: 'Search the public web with Exa or Parallel.', group: 'web' },
   { id: 'web_fetch', label: 'web_fetch', description: 'Fetch bounded readable content from an HTTP(S) URL.', group: 'web' },
-  { id: 'browser_open', label: 'browser_open', description: 'Open a host-selected in-app tab or managed browser session.', group: 'browser' },
-  { id: 'browser_tabs', label: 'browser_tabs', description: 'List or mutate tabs in the current browser session.', group: 'browser' },
-  { id: 'browser_observe', label: 'browser_observe', description: 'Collect a bounded semantic browser observation.', group: 'browser' },
-  { id: 'browser_screenshot', label: 'browser_screenshot', description: 'Capture a browser tab image when visual inspection is needed (image-capable models only).', group: 'browser' },
-  { id: 'browser_find', label: 'browser_find', description: 'Find observed elements by text or role.', group: 'browser' },
-  { id: 'browser_act', label: 'browser_act', description: 'Perform one validated browser action against a fresh observation.', group: 'browser' },
-  { id: 'browser_wait', label: 'browser_wait', description: 'Wait for an explicit bounded browser condition.', group: 'browser' },
-  { id: 'browser_extract', label: 'browser_extract', description: 'Extract bounded untrusted text from an observed region.', group: 'browser' },
-  { id: 'browser_request_human', label: 'browser_request_human', description: 'Create a durable human-control handoff for a browser session.', group: 'browser' },
+  { id: 'browser_open', label: 'browser_open', description: 'Open a new tab for the thread, at a web address if given.', group: 'browser' },
+  { id: 'browser_tabs', label: 'browser_tabs', description: 'List the thread\'s tabs and who holds each, and pick the current one.', group: 'browser' },
+  { id: 'browser_observe', label: 'browser_observe', description: 'Take a fresh picture of a tab, with its address and title.', group: 'browser' },
+  { id: 'browser_act', label: 'browser_act', description: 'Click, scroll, type or press a key in a tab, at the latest picture\'s pixels.', group: 'browser' },
+  { id: 'browser_request_human', label: 'browser_request_human', description: 'Ask a person to handle a step in a tab (such as a captcha or 2FA) and wait until they hand it back.', group: 'browser' },
   { id: 'mousse_gui_screenshot', label: 'mousse_gui_screenshot', description: 'Dev only: capture the live Electron window.', group: 'devgui' },
   { id: 'mousse_gui_console', label: 'mousse_gui_console', description: 'Dev only: read the renderer console buffer.', group: 'devgui' },
   { id: 'mousse_gui_reload', label: 'mousse_gui_reload', description: 'Dev only: reload the renderer (Ctrl+R).', group: 'devgui' },
@@ -312,7 +307,8 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'theme_read', label: 'theme_read', description: 'Read the themes and a short styling guide.', group: 'appearance' },
   { id: 'theme_set', label: 'theme_set', description: 'Create or update a theme and switch to it, or switch themes.', group: 'appearance' },
   { id: 'voice_settings_read', label: 'voice_settings_read', description: 'Read voice chat settings, such as speaking speed. Voice chat only.', group: 'appearance' },
-  { id: 'voice_settings_set', label: 'voice_settings_set', description: 'Change speaking speed and voice chat settings when asked. Voice chat only.', group: 'appearance' }
+  { id: 'voice_settings_set', label: 'voice_settings_set', description: 'Change speaking speed and voice chat settings when asked. Voice chat only.', group: 'appearance' },
+  { id: 'voice_chat_end', label: 'voice_chat_end', description: 'End voice chat after asking the user to confirm. Voice chat only.', group: 'appearance' }
 ]
 
 export const MOUSSE_BUILTIN_TOOL_IDS: string[] = MOUSSE_BUILTIN_TOOLS.map((tool) => tool.id)
@@ -347,7 +343,6 @@ export function relayEnabledFor(
   settings: Pick<MousseIntegrationsSettings['mcp'], 'enabled' | 'relay'>,
   runtime: ProviderDriverKind
 ): boolean {
-  // A kind Mousse no longer runs (`grok`) attaches nothing.
-  if (runtime === 'pi' || runtime === 'grok') return false
+  if (runtime === 'pi') return false
   return settings.enabled && settings.relay?.runtimes?.[runtime] !== false
 }

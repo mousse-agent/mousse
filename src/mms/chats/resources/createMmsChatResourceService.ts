@@ -1,11 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import type { ChatResourceParticipant, ChatSharedFileWriteResult, ChatSharedTerminal } from '../../../shared/chatResources'
-import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../../../shared/browser/automation'
-import type { BrowserViewerSnapshot } from '../../../shared/browser/viewer'
-import { ChatBrowserSnapshots } from './ChatBrowserSnapshots'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { ExecutionPolicyService } from '../../execution/ExecutionPolicyService'
 import { assertEpisodePath } from '../../agents/WorkspaceAccessPolicy'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
 import { ThreadActionService, type RunThreadActionOptions } from '../../actions/ThreadActionService'
@@ -25,12 +21,6 @@ export interface ChatGroupResourceBinding {
 /** Uses the group's trusted shared root and the existing backing thread writer lease. */
 export function createMmsChatResourceService(services: MmsProfileServices, resolveGroup: (groupId: string) => ChatGroupResourceBinding | Promise<ChatGroupResourceBinding>): ChatResourceService {
   const profileId = services.profileId
-  const policy = new ExecutionPolicyService().snapshot(profileId, {
-    allowedTools: [...BROWSER_AUTOMATION_TOOLS],
-    allowedCapabilities: ['browser.session', 'browser.observe', 'browser.action', 'browser.extract', 'browser.task'],
-    allowedEffects: ['read', 'write', 'external'], approvalEffects: [], maxToolCalls: 100,
-    maxElapsedMs: 30 * 60_000, maxArtifactBytes: 10 * 1024 * 1024
-  })
   const dimensions = new Map<string, { columns: number; rows: number }>()
   const assertBinding = async (binding: TrustedChatResourceBinding): Promise<void> => {
     const fresh = await resolveGroup(binding.groupId)
@@ -38,28 +28,6 @@ export function createMmsChatResourceService(services: MmsProfileServices, resol
     const manager = new ThreadWorkspaceManager(services.threads.getThreadDir(binding.threadId))
     const metadata = manager.load()
     if (metadata && (metadata.lifecycle !== 'ready' || await realpath(manager.workingFolder('', metadata)) !== binding.workspaceRoot)) throw new ChatResourceError('resource_owner_mismatch', 'Group workspace differs from the owned task workspace')
-  }
-  const browserContext = (binding: TrustedChatResourceBinding, sessionId?: string): BrowserToolContext => {
-    const scope = sessionId ? services.platform.browser.sessions.trustedSessionScope({ profileId, threadId: binding.threadId, sessionId }) : undefined
-    if (scope?.record.backend === 'electron-attached') throw new ChatResourceError('resource_owner_mismatch', 'Shared groups use a managed browser; attached tabs retain their GUI owner')
-    const nonce = randomUUID()
-    return {
-      execution: { profileId, threadId: binding.threadId, ...(scope?.runId ? { runId: scope.runId } : {}),
-        turnId: `chat-resource:${nonce}`, actor: { kind: 'main' }, policySnapshotId: policy.id,
-        source: 'gui', cancellationId: `chat-resource:${nonce}` },
-      policy, signal: new AbortController().signal, vision: true, target: { backend: 'managed-chromium' }
-    }
-  }
-  const viewer = (binding: TrustedChatResourceBinding, sessionId: string): ChatBrowserSnapshots => new ChatBrowserSnapshots({
-    sessions: services.platform.browser.sessions, context: browserContext(binding, sessionId),
-    artifactResolver: (artifactId, context, id) => services.platform.browser.artifacts.describe({
-      profileId, threadId: binding.threadId, ...(context.execution.runId ? { runId: context.execution.runId } : {}), sessionId: id
-    }, artifactId)
-  })
-  const stripLease = (snapshot: BrowserViewerSnapshot): BrowserViewerSnapshot => {
-    if (!snapshot.session) return snapshot
-    const { controlLeaseId: _lease, ...session } = snapshot.session
-    return { ...snapshot, session }
   }
   const terminal = (binding: TrustedChatResourceBinding, terminalId: string): ChatSharedTerminal => {
     const item = services.ptyManager.lookup(terminalId)
@@ -82,28 +50,6 @@ export function createMmsChatResourceService(services: MmsProfileServices, resol
       const binding = { profileId, groupId: group.chatId, threadId: group.threadId, workspaceRoot: group.workspaceRoot, participant }
       await assertBinding(binding)
       return binding
-    },
-    browser: {
-      async list(binding) {
-        await assertBinding(binding)
-        const records = services.platform.browser.listPublicSessions(binding.threadId).filter((session) => session.backend === 'managed-chromium')
-        return Promise.all(records.map(async (session) => stripLease(await viewer(binding, session.id).snapshot({ sessionId: session.id }))))
-      },
-      async open(binding, url) {
-        await assertBinding(binding)
-        const context = browserContext(binding)
-        const result = await services.platform.browser.sessions.open(context, { url, persistent: false })
-        if (!result.session) throw new ChatResourceError('resource_unavailable', 'Browser did not open')
-        return stripLease(await viewer(binding, result.session.id).observe({ sessionId: result.session.id }))
-      },
-      async observe(binding, sessionId, tabId) { await assertBinding(binding); return stripLease(await viewer(binding, sessionId).observe({ sessionId, tabId })) },
-      async control(binding, sessionId, owner) {
-        await assertBinding(binding)
-        const current = viewer(binding, sessionId)
-        return stripLease(await (owner === 'human' ? current.takeControl({ sessionId }) : current.resumeAgent({ sessionId })))
-      },
-      async action(binding, action) { await assertBinding(binding); return stripLease(await viewer(binding, action.sessionId).humanAction(action)) },
-      async close(binding, sessionId) { await assertBinding(binding); await viewer(binding, sessionId).close({ sessionId }) }
     },
     terminal: {
       async list(binding) {
@@ -128,7 +74,7 @@ export function createMmsChatResourceService(services: MmsProfileServices, resol
             actionOptions = { threadId: binding.threadId, turnId: `chat-terminal:${randomUUID()}`, actor: { kind: 'user' },
               conversationBranchId: metadata.conversationBranchId, workspacePath: binding.workspaceRoot, heldThreadLease: lease,
               presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              nativeContextBoundary: latest?.nativeContextBoundary ?? { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' },
+              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null },
               externalEffects: [{ kind: 'unknown', reversible: false, description: 'Shared terminal commands may affect external services or ignored files.' }] }
             // Edits made outside the terminal are recorded as their own action first; the terminal's action covers only what it changes.
             startSha = (await actions.recordOutsideChanges(actionOptions)).startSha
@@ -189,7 +135,7 @@ export function createMmsChatResourceService(services: MmsProfileServices, resol
             await actions.runCheckpointedAction({ threadId: binding.threadId, turnId: randomUUID(), actor: { kind: 'user' },
               conversationBranchId: metadata.conversationBranchId, workspacePath: binding.workspaceRoot, heldThreadLease: lease,
               presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              nativeContextBoundary: latest?.nativeContextBoundary ?? { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' }
+              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null }
             }, mutate)
           } else mutate()
           return { status: 'saved', file: { path, content, revision: chatFileRevision(content) } }

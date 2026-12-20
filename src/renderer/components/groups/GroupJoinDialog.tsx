@@ -76,6 +76,7 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
         type="password"
         autoComplete="off"
         spellCheck={false}
+        placeholder={step === 'paste' ? 'mousse://spaces/join#msj2_… or msj2_…' : undefined}
         readOnly={busy}
         onKeyDown={(e) => enter(e, send)}
         onPaste={(e) => {
@@ -127,15 +128,22 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
           {step === 'name' && action('Join', () => flow.join(name), disabled || !valid)}
           {step === 'status' && (
             <>
-              <button
-                className="settings-btn"
-                disabled={disabled || cancelWait}
-                onClick={flow.cancel}
-              >
-                Cancel request
-              </button>
+              {/* The client cannot find an uncertain request, so it cannot withdraw it yet. */}
+              {!pending?.uncertain && (
+                <button
+                  className="settings-btn"
+                  disabled={disabled || cancelWait}
+                  onClick={flow.cancel}
+                >
+                  Cancel request
+                </button>
+              )}
               {action(
-                pending?.retry && !expired ? 'Try joining again' : 'Check status',
+                pending?.uncertain
+                  ? 'Check again'
+                  : pending?.retry && !expired
+                    ? 'Apply again'
+                    : 'Check status',
                 flow.check,
                 disabled || wait
               )}
@@ -216,7 +224,9 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
             </p>
           ) : (
             <p ref={message} tabIndex={-1} role="status">
-              {expired
+              {pending.uncertain
+                ? 'Your request may be waiting for approval. It cannot be withdrawn yet. Check again later.'
+                : expired
                 ? 'The invitation has expired. Check whether your request was approved.'
                 : pending.comparison
                   ? 'Waiting for approval'

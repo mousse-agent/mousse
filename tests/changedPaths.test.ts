@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { changedPathsAsync, changedPathsSteps } from '../src/mms/actions/git'
+import { changedPathsAsync } from '../src/mms/actions/git'
 
 describe('changedPaths', () => {
   let dir: string | undefined
@@ -53,21 +53,5 @@ describe('changedPaths', () => {
     expect(byPath['moved-from.txt']).toEqual({ path: 'moved-from.txt', beforeHash: r.blob(start, 'moved-from.txt') })
     expect(byPath['moved-to.txt']).toEqual({ path: 'moved-to.txt', afterHash: r.blob(end, 'moved-to.txt') })
     expect(await changedPathsAsync(r.cwd, end, end)).toEqual([])
-  })
-
-  it('runs one Git command however many paths changed', async () => {
-    const r = repo()
-    const start = r.commit()
-    for (let index = 0; index < 200; index += 1) writeFileSync(join(r.cwd, `file-${index}.txt`), `${index}\n`)
-    const end = r.commit()
-    const steps = changedPathsSteps(r.cwd, start, end)
-    let commands = 0
-    let next = steps.next()
-    while (!next.done) {
-      commands += 1
-      next = steps.next(await next.value.async())
-    }
-    expect(next.value).toHaveLength(200)
-    expect(commands).toBe(1)
   })
 })

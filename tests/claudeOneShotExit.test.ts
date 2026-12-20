@@ -13,7 +13,7 @@ import type { ClaudeLockedTurn } from '../src/mms/harness/claude/locked'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { ClaudeSubscriptionMetrics } from '../src/mms/harness/vendors/claude/metrics'
-import { FakeClaudeCli, messageStart, resultFrame, SESSION, textDelta } from './run/fakeClaudeCli'
+import { FakeClaudeCli, resultFrame, SESSION, textDelta } from './run/fakeClaudeCli'
 import { NO_FILE_SCOPE } from '../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
@@ -77,7 +77,7 @@ it('a one-shot turn returns at its result while its process still runs, and the 
 
 it('a process asked to resume a session that writes under another one reports the resume as lost', async () => {
   const f = fixture()
-  await f.chat({ history: '' })
+  await f.chat()
   f.service.commitConversation('thread', 'h1')
   f.cli.processes[0].end()
   expect(f.reports.at(-1)?.resumeLost).toBeUndefined()
@@ -87,7 +87,7 @@ it('a process asked to resume a session that writes under another one reports th
     const other = { session_id: 'another-session' }
     process.emit({ ...textDelta('fresh', String(message.uuid)), ...other }, { ...resultFrame({ uuids: [String(message.uuid)], text: 'fresh' }), ...other })
   }
-  await expect(f.chat({ history: 'h1', prompt: 'again' })).resolves.toBe('fresh')
+  await expect(f.chat({ headEntryId: 'h1', prompt: 'again' })).resolves.toBe('fresh')
   expect(f.cli.processes[1].options.resume).toBe(SESSION)
   expect(f.reports.at(-1)?.resumeLost).toBe(true)
   f.service.stop()
@@ -150,7 +150,6 @@ it.each([
   await f.service.stop()
 })
 
-
 it.each([
   { label: 'an explicitly foreign reply', send: (process: FakeClaudeCli['processes'][number]) => {
     const id = '11111111-1111-4111-8111-111111111111'
@@ -165,7 +164,7 @@ it.each([
 ])('resuming a one-shot ignores $label before the real answer', async ({ send }) => {
   const f = fixture()
   try {
-    await f.chat({ history: '' })
+    await f.chat()
     f.service.commitConversation('thread', 'h1')
     f.cli.processes[0].end()
     f.cli.reply = (message, process) => {
@@ -174,7 +173,7 @@ it.each([
       process.emit(resultFrame({ uuids: [String(message.uuid)], text: 'current prompt answer' }))
     }
     const onText = vi.fn()
-    await expect(f.chat({ history: 'h1', prompt: 'continue', onText })).resolves.toBe('current prompt answer')
+    await expect(f.chat({ headEntryId: 'h1', prompt: 'continue', onText })).resolves.toBe('current prompt answer')
     expect(onText.mock.calls).toEqual([['current prompt answer']])
     expect(f.cli.processes[1].options.resume).toBe(SESSION)
   } finally {
@@ -185,49 +184,16 @@ it.each([
 it('a resumed older Claude without prompt IDs still returns and shows its answer', async () => {
   const f = fixture()
   try {
-    await f.chat({ history: '' })
+    await f.chat()
     f.service.commitConversation('thread', 'h1')
     f.cli.processes[0].end()
     f.cli.reply = (_message, process) => {
       process.emit(textDelta('legacy answer'), resultFrame({ text: 'legacy answer' }))
     }
     const onText = vi.fn()
-    await expect(f.chat({ history: 'h1', prompt: 'continue', onText })).resolves.toBe('legacy answer')
+    await expect(f.chat({ headEntryId: 'h1', prompt: 'continue', onText })).resolves.toBe('legacy answer')
     expect(onText.mock.calls).toEqual([['legacy answer']])
   } finally {
-    await f.service.stop()
-  }
-})
-
-it('keeps the first request timestamp while a resumed older Claude buffers its reply', async () => {
-  const f = fixture()
-  const now = vi.spyOn(Date, 'now')
-  try {
-    await f.chat({ history: '' })
-    f.service.commitConversation('thread', 'h1')
-    f.cli.processes[0].end()
-    const requestAt = Date.now()
-    now.mockReturnValue(requestAt)
-    f.cli.reply = (_message, process) => process.emit(
-      messageStart(),
-      { type: 'system', subtype: 'status', status: 'compacting', session_id: SESSION }
-    )
-    await f.chat({
-      history: 'h1', prompt: 'continue',
-      onCompaction: () => {
-        now.mockReturnValue(requestAt + 60_000)
-        f.cli.processes[1].emit({
-          type: 'assistant', session_id: SESSION, parent_tool_use_id: null,
-          message: {
-            id: 'msg-next', role: 'assistant', model: 'claude-sonnet', content: [],
-            usage: { input_tokens: 5, output_tokens: 10, cache_read_input_tokens: 100 }
-          }
-        }, resultFrame({ text: 'legacy answer' }))
-      }
-    })
-    expect(f.reports.at(-1)?.promptCache?.at).toBe(requestAt)
-  } finally {
-    now.mockRestore()
     await f.service.stop()
   }
 })

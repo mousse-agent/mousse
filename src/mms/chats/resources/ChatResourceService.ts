@@ -3,9 +3,8 @@ import { OwnedWorkBarrier, type OwnedWorkEntry } from '../../execution/OwnedWork
 import type {
   ChatResourceContext, ChatResourceControl, ChatResourceCursor, ChatResourceEvent,
   ChatResourceParticipant, ChatResourcePresence, ChatResourceSnapshot, ChatResourceTarget,
-  ChatSharedBrowserAction, ChatSharedFile, ChatSharedFileWriteResult, ChatSharedTerminal, ChatTerminalOutput
+  ChatSharedFile, ChatSharedFileWriteResult, ChatSharedTerminal, ChatTerminalOutput
 } from '../../../shared/chatResources'
-import type { BrowserViewerSnapshot } from '../../../shared/browser/viewer'
 
 export interface TrustedChatResourceBinding {
   profileId: string
@@ -15,17 +14,9 @@ export interface TrustedChatResourceBinding {
   participant: ChatResourceParticipant
 }
 
-/** Root-owned adapters must enforce thread/GUI browser authority and workspace leases. */
+/** Root-owned adapters must enforce workspace leases. */
 export interface ChatResourceHost {
   admit(context: ChatResourceContext): Promise<TrustedChatResourceBinding> | TrustedChatResourceBinding
-  browser: {
-    list(binding: TrustedChatResourceBinding): Promise<BrowserViewerSnapshot[]>
-    open(binding: TrustedChatResourceBinding, url: string): Promise<BrowserViewerSnapshot>
-    observe(binding: TrustedChatResourceBinding, sessionId: string, tabId?: string): Promise<BrowserViewerSnapshot>
-    control(binding: TrustedChatResourceBinding, sessionId: string, owner: 'human' | 'agent'): Promise<BrowserViewerSnapshot>
-    action(binding: TrustedChatResourceBinding, action: ChatSharedBrowserAction): Promise<BrowserViewerSnapshot>
-    close(binding: TrustedChatResourceBinding, sessionId: string): Promise<void>
-  }
   terminal: {
     list(binding: TrustedChatResourceBinding): Promise<ChatSharedTerminal[]>
     create(binding: TrustedChatResourceBinding, columns: number, rows: number): Promise<ChatSharedTerminal>
@@ -46,13 +37,9 @@ interface GroupResources {
   groupId: string
   threadId: string
   workspaceRoot: string
-  browsers: Map<string, BrowserViewerSnapshot>
   terminals: Map<string, ChatSharedTerminal>
   files: Map<string, ChatSharedFile>
   presence: Map<string, ChatResourcePresence>
-  browserControls: Map<string, ChatResourceControl>
-  /** The admitted binding of each browser control holder, used to hand the browser back to the agent when the lease ends. Never in snapshots. */
-  browserControlBindings: Map<string, TrustedChatResourceBinding>
   terminalControls: Map<string, ChatResourceControl>
   sequence: number
 }
@@ -111,26 +98,6 @@ export class ChatResourceService {
     return this.lifecycle.run('chat-resource:presenceLeave', () => this.presenceLeaveOwned(context))
   }
 
-  async browserOpen(context: ChatResourceContext, url: string): Promise<BrowserViewerSnapshot> {
-    return this.lifecycle.run('chat-resource:browserOpen', () => this.browserOpenOwned(context, url))
-  }
-
-  async browserObserve(context: ChatResourceContext, sessionId: string, tabId?: string): Promise<BrowserViewerSnapshot> {
-    return this.lifecycle.run('chat-resource:browserObserve', () => this.browserObserveOwned(context, sessionId, tabId))
-  }
-
-  async browserControl(context: ChatResourceContext, sessionId: string, acquire: boolean): Promise<BrowserViewerSnapshot> {
-    return this.lifecycle.run('chat-resource:browserControl', () => this.browserControlOwned(context, sessionId, acquire))
-  }
-
-  async browserAction(context: ChatResourceContext, action: ChatSharedBrowserAction): Promise<BrowserViewerSnapshot> {
-    return this.lifecycle.run('chat-resource:browserAction', () => this.browserActionOwned(context, action))
-  }
-
-  async browserClose(context: ChatResourceContext, sessionId: string): Promise<void> {
-    return this.lifecycle.run('chat-resource:browserClose', () => this.browserCloseOwned(context, sessionId))
-  }
-
   async terminalCreate(context: ChatResourceContext, columns = 100, rows = 30): Promise<ChatSharedTerminal> {
     return this.lifecycle.run('chat-resource:terminalCreate', () => this.terminalCreateOwned(context, columns, rows))
   }
@@ -168,8 +135,6 @@ export class ChatResourceService {
     await this.refresh(group, binding)
     this.pruneGroup(group)
     return { profileId: this.profileId, groupId: group.groupId, threadId: binding.threadId, viewerClientId: context.clientId,
-      browsers: structuredClone([...group.browsers.values()]),
-      browserControls: structuredClone(Object.fromEntries(group.browserControls)),
       terminals: [...group.terminals.values()].map((item) => ({ ...item, control: group.terminalControls.get(item.id) })),
       files: structuredClone([...group.files.values()]), presence: structuredClone([...group.presence.values()]), sequence: group.sequence }
   }
@@ -184,7 +149,7 @@ export class ChatResourceService {
     const now = this.now()
     group.presence.set(key, { clientId: context.clientId, participant: structuredClone(binding.participant),
       target: { ...target }, ...(cursor ? { cursor: { ...cursor } } : {}), updatedAt: now, expiresAt: now + this.presenceTtlMs })
-    const controls = target.kind === 'browser' ? group.browserControls : target.kind === 'terminal' ? group.terminalControls : undefined
+    const controls = target.kind === 'terminal' ? group.terminalControls : undefined
     const control = controls?.get(target.id)
     if (control?.clientId === context.clientId && control.participantId === context.participantId) control.expiresAt = now + this.controlTtlMs
     this.emit(group, 'presence', target.id)
@@ -198,71 +163,6 @@ export class ChatResourceService {
 
   disconnect(clientId: string): void {
     for (const group of this.groups.values()) this.leaveClient(group, clientId)
-  }
-
-  private async browserOpenOwned(context: ChatResourceContext, url: string): Promise<BrowserViewerSnapshot> {
-    return this.withLock(`${context.groupId}:browser`, async () => {
-      const { binding, group } = await this.admit(context)
-      await this.refreshBrowsers(group, binding)
-      if (group.browsers.size >= 16) throw new ChatResourceError('resource_limit', 'Group browser limit reached')
-      if (typeof url !== 'string' || url.length > 4096 || !/^https?:\/\//i.test(url)) throw new ChatResourceError('invalid_params', 'Choose an HTTP or HTTPS browser URL')
-      const snapshot = await this.host.browser.open(binding, url)
-      this.storeBrowser(group, snapshot)
-      this.emit(group, 'browser', snapshot.session!.id)
-      return snapshot
-    })
-  }
-
-  private async browserObserveOwned(context: ChatResourceContext, sessionId: string, tabId?: string): Promise<BrowserViewerSnapshot> {
-    const { binding, group } = await this.admit(context)
-    await this.requireResource(group, binding, { kind: 'browser', id: sessionId })
-    const result = await this.host.browser.observe(binding, sessionId, tabId)
-    this.storeBrowser(group, result)
-    this.emit(group, 'browser', sessionId)
-    return result
-  }
-
-  private async browserControlOwned(context: ChatResourceContext, sessionId: string, acquire: boolean): Promise<BrowserViewerSnapshot> {
-    return this.withLock(`${context.groupId}:browser:${sessionId}`, async () => {
-      const { binding, group } = await this.admit(context)
-      await this.requireResource(group, binding, { kind: 'browser', id: sessionId })
-      this.pruneGroup(group)
-      this.assertControl(group.browserControls, sessionId, context, !acquire)
-      const snapshot = await this.host.browser.control(binding, sessionId, acquire ? 'human' : 'agent')
-      this.storeBrowser(group, snapshot)
-      if (acquire) { group.browserControls.set(sessionId, this.control(context)); group.browserControlBindings.set(sessionId, binding) }
-      else { group.browserControls.delete(sessionId); group.browserControlBindings.delete(sessionId) }
-      this.emit(group, 'browser', sessionId)
-      return snapshot
-    })
-  }
-
-  private async browserActionOwned(context: ChatResourceContext, action: ChatSharedBrowserAction): Promise<BrowserViewerSnapshot> {
-    return this.withLock(`${context.groupId}:browser:${action.sessionId}`, async () => {
-      const { binding, group } = await this.admit(context)
-      await this.requireResource(group, binding, { kind: 'browser', id: action.sessionId })
-      this.pruneGroup(group)
-      this.assertControl(group.browserControls, action.sessionId, context, true)
-      const snapshot = await this.host.browser.action(binding, action)
-      this.storeBrowser(group, snapshot)
-      group.browserControls.set(action.sessionId, this.control(context))
-      group.browserControlBindings.set(action.sessionId, binding)
-      this.emit(group, 'browser', action.sessionId)
-      return snapshot
-    })
-  }
-
-  private async browserCloseOwned(context: ChatResourceContext, sessionId: string): Promise<void> {
-    return this.withLock(`${context.groupId}:browser:${sessionId}`, async () => {
-      const { binding, group } = await this.admit(context)
-      await this.requireResource(group, binding, { kind: 'browser', id: sessionId })
-      this.pruneGroup(group)
-      this.assertControl(group.browserControls, sessionId, context, false)
-      await this.host.browser.close(binding, sessionId)
-      group.browsers.delete(sessionId); group.browserControls.delete(sessionId); group.browserControlBindings.delete(sessionId)
-      this.removeResourcePresence(group, 'browser', sessionId)
-      this.emit(group, 'browser', sessionId)
-    })
   }
 
   private async terminalCreateOwned(context: ChatResourceContext, columns = 100, rows = 30): Promise<ChatSharedTerminal> {
@@ -379,14 +279,14 @@ export class ChatResourceService {
     if (!group) {
       if (this.groups.size >= 256) throw new ChatResourceError('resource_limit', 'Shared group limit reached')
       group = { profileId: this.profileId, groupId: context.groupId, threadId: binding.threadId, workspaceRoot: binding.workspaceRoot,
-        browsers: new Map(), terminals: new Map(), files: new Map(), presence: new Map(), browserControls: new Map(), browserControlBindings: new Map(), terminalControls: new Map(), sequence: 0 }
+        terminals: new Map(), files: new Map(), presence: new Map(), terminalControls: new Map(), sequence: 0 }
       this.groups.set(context.groupId, group)
     }
     return { binding, group }
   }
 
   private async refresh(group: GroupResources, binding: TrustedChatResourceBinding): Promise<void> {
-    await Promise.all([this.refreshBrowsers(group, binding), this.refreshTerminals(group, binding), this.refreshFiles(group, binding)])
+    await Promise.all([this.refreshTerminals(group, binding), this.refreshFiles(group, binding)])
   }
 
   private async refreshFiles(group: GroupResources, binding: TrustedChatResourceBinding): Promise<void> {
@@ -409,14 +309,6 @@ export class ChatResourceService {
     })))
   }
 
-  private async refreshBrowsers(group: GroupResources, binding: TrustedChatResourceBinding): Promise<void> {
-    const snapshots = await this.host.browser.list(binding)
-    if (snapshots.length > 16) throw new ChatResourceError('resource_limit', 'Group browser limit exceeded')
-    const next = new Map<string, BrowserViewerSnapshot>()
-    for (const snapshot of snapshots) { this.assertBrowser(group, snapshot); if (snapshot.session?.lifecycle !== 'closed') next.set(snapshot.session!.id, snapshot) }
-    group.browsers = next
-  }
-
   private async refreshTerminals(group: GroupResources, binding: TrustedChatResourceBinding): Promise<void> {
     const terminals = await this.host.terminal.list(binding)
     if (terminals.length > 16) throw new ChatResourceError('resource_limit', 'Group terminal limit exceeded')
@@ -426,18 +318,12 @@ export class ChatResourceService {
   }
 
   private async requireResource(group: GroupResources, binding: TrustedChatResourceBinding, target: ChatResourceTarget): Promise<void> {
-    if (!target || !['browser', 'terminal', 'file'].includes(target.kind) || typeof target.id !== 'string' || !target.id) throw new ChatResourceError('invalid_params', 'Invalid shared resource')
-    if (target.kind === 'browser') { await this.refreshBrowsers(group, binding); if (group.browsers.has(target.id)) return }
+    if (!target || !['terminal', 'file'].includes(target.kind) || typeof target.id !== 'string' || !target.id) throw new ChatResourceError('invalid_params', 'Invalid shared resource')
     if (target.kind === 'terminal') { await this.refreshTerminals(group, binding); if (group.terminals.has(target.id)) return }
     if (target.kind === 'file') { normalizeChatResourcePath(target.id); if (group.files.has(target.id)) return }
     throw new ChatResourceError('resource_not_found', 'Resource does not belong to this group')
   }
 
-  private assertBrowser(group: GroupResources, snapshot: BrowserViewerSnapshot): void {
-    if (!snapshot.session || snapshot.session.profileId !== group.profileId || snapshot.session.threadId !== group.threadId || snapshot.session.backend !== 'managed-chromium') throw new ChatResourceError('resource_owner_mismatch', 'Browser does not belong to the group managed workspace')
-  }
-
-  private storeBrowser(group: GroupResources, snapshot: BrowserViewerSnapshot): void { this.assertBrowser(group, snapshot); group.browsers.set(snapshot.session!.id, structuredClone(snapshot)) }
   private assertTerminal(group: GroupResources, terminal: ChatSharedTerminal): void {
     if (!terminal.id || terminal.threadId !== group.threadId) throw new ChatResourceError('resource_owner_mismatch', 'Terminal does not belong to this group')
   }
@@ -446,10 +332,7 @@ export class ChatResourceService {
   private validateCursor(group: GroupResources, target: ChatResourceTarget, cursor?: ChatResourceCursor): void {
     if (!cursor) return
     if (cursor.kind !== target.kind) throw new ChatResourceError('invalid_params', 'Cursor does not match the resource')
-    if (cursor.kind === 'browser') {
-      const observation = group.browsers.get(target.id)?.observation
-      if (!observation || cursor.generation !== observation.generation || cursor.tabId !== observation.tabId || !Number.isFinite(cursor.x) || !Number.isFinite(cursor.y) || cursor.x < 0 || cursor.y < 0 || cursor.x > observation.viewport.cssWidth || cursor.y > observation.viewport.cssHeight) throw new ChatResourceError('stale_cursor', 'Browser cursor belongs to an obsolete viewport')
-    } else if (cursor.kind === 'terminal') {
+    if (cursor.kind === 'terminal') {
       const terminal = group.terminals.get(target.id)!
       if (!Number.isInteger(cursor.column) || !Number.isInteger(cursor.row) || cursor.column < 0 || cursor.row < 0 || cursor.column >= terminal.columns || cursor.row >= terminal.rows) throw new ChatResourceError('invalid_params', 'Terminal cursor is outside its viewport')
     } else {
@@ -489,9 +372,8 @@ export class ChatResourceService {
   private leaveClient(group: GroupResources, clientId: string): void {
     let changed = false
     for (const [key, presence] of group.presence) if (presence.clientId === clientId) { group.presence.delete(key); changed = true }
-    for (const controls of [group.browserControls, group.terminalControls]) for (const [id, control] of controls) if (control.clientId === clientId) {
-      controls.delete(id); changed = true
-      if (controls === group.browserControls) this.returnBrowserToAgent(group, id)
+    for (const [id, control] of group.terminalControls) if (control.clientId === clientId) {
+      group.terminalControls.delete(id); changed = true
     }
     if (changed) this.emit(group, 'presence')
   }
@@ -499,37 +381,17 @@ export class ChatResourceService {
     const now = this.now(); let changed = false
     for (const [key, presence] of group.presence) {
       const target = presence.target
-      const exists = target.kind === 'browser' ? group.browsers.has(target.id) : target.kind === 'terminal' ? group.terminals.has(target.id) : group.files.has(target.id)
+      const exists = target.kind === 'terminal' ? group.terminals.has(target.id) : group.files.has(target.id)
       if (presence.expiresAt <= now || !exists) { group.presence.delete(key); changed = true; continue }
       const cursor = presence.cursor
-      if (cursor?.kind === 'file' && cursor.revision !== group.files.get(target.id)?.revision
-        || cursor?.kind === 'browser' && (cursor.generation !== group.browsers.get(target.id)?.observation?.generation || cursor.tabId !== group.browsers.get(target.id)?.observation?.tabId)) {
+      if (cursor?.kind === 'file' && cursor.revision !== group.files.get(target.id)?.revision) {
         delete presence.cursor; changed = true
       }
     }
-    for (const [controls, resources] of [[group.browserControls, group.browsers], [group.terminalControls, group.terminals]] as const) for (const [id, control] of controls) if (control.expiresAt <= now || !resources.has(id)) {
-      controls.delete(id); changed = true
-      if (controls === group.browserControls) this.returnBrowserToAgent(group, id)
+    for (const [id, control] of group.terminalControls) if (control.expiresAt <= now || !group.terminals.has(id)) {
+      group.terminalControls.delete(id); changed = true
     }
     if (changed) this.emit(group, 'presence')
-  }
-  /**
-   * A person's browser control ended without a release (the lease expired or the client left): the browser
-   * goes back to the agent, so its actions are not fenced by a lease nobody holds. Runs after whatever holds
-   * the session's lock, and leaves the browser alone if someone took control meanwhile. Best effort.
-   */
-  private returnBrowserToAgent(group: GroupResources, sessionId: string): void {
-    const binding = group.browserControlBindings.get(sessionId)
-    group.browserControlBindings.delete(sessionId)
-    if (!binding || this.stopped || !group.browsers.has(sessionId)) return
-    try {
-      void this.lifecycle.run('chat-resource:browserReturn', () => this.withLock(`${group.groupId}:browser:${sessionId}`, async () => {
-        if (this.stopped || this.groups.get(group.groupId) !== group || group.browserControls.has(sessionId) || !group.browsers.has(sessionId)) return
-        const snapshot = await this.host.browser.control(binding, sessionId, 'agent')
-        this.storeBrowser(group, snapshot)
-        this.emit(group, 'browser', sessionId)
-      })).catch(() => { /* The session closed or the binding changed; the next control request or close settles it. */ })
-    } catch { /* The profile is shutting down. */ }
   }
   private emit(group: GroupResources, kind: ChatResourceEvent['kind'], resourceId?: string): void {
     const event: ChatResourceEvent = { profileId: this.profileId, groupId: group.groupId, sequence: ++group.sequence, kind, ...(resourceId ? { resourceId } : {}) }

@@ -1,4 +1,4 @@
-import { BOT_TELLING_CAPABILITY } from '../src/shared/bots/personal/telling'
+import { BOT_TELLING_CAPABILITY, type BotTelling } from '../src/shared/bots/personal/telling'
 import { createConnection, type Socket } from 'net'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
@@ -18,7 +18,7 @@ import { qualifyId } from '../src/shared/threadRef'
 
 /** Turns run on a scripted pi adapter that answers with `chatImpl` (or a short default reply). */
 function mockLlm(mms: MousseMainService, chatImpl?: () => Promise<string>): void {
-  mms.settings.set({ provider: { llmProvider: 'openai', model: 'test' } })
+  mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'test' } })
   scriptTurns(mms, async () => {
     if (chatImpl) return chatImpl()
     await new Promise((r) => setTimeout(r, 20))
@@ -282,6 +282,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
         reject(new Error('timeout'))
       }, 10_000)
       let helloDone = false
+      let replayed = false
       socket.on('connect', () => {
         socket.write(
           encodeFrame({
@@ -313,8 +314,10 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
               ok: env.ok,
               code: env.error?.code
             })
-            if (out.length === 1) {
-              // Replay same id after completion — completed-response cache, no re-execute.
+            if (env.ok && !replayed) {
+              // Replay same id after completion — completed-response cache, no re-execute. The in-flight duplicate's
+              // answer may come before or after the first send's, which ends once its turn's saves are on disk.
+              replayed = true
               socket.write(
                 encodeFrame({
                   kind: 'req',
@@ -324,7 +327,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
                 })
               )
             }
-            if (out.length >= 2) {
+            // The first send, its in-flight duplicate and the replay are each answered once.
+            if (out.length >= 3) {
               clearTimeout(timer)
               socket.destroy()
               resolve(out)
@@ -1079,7 +1083,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     await client.close()
   })
 
-  it('negotiates bot tellings per window without duplicating the legacy path or replaying banners', async () => {
+  it('sends bot tellings to opted-in windows and chat rows to all subscribers', async () => {
     const clients = [
       new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui', requestedCapabilities: [BOT_TELLING_CAPABILITY] }),
       new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' }),
@@ -1106,6 +1110,24 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       await clients[0]!.subscribe(0)
       expect(received[0]).not.toContain('bots.tell')
     } finally { await Promise.all(clients.map(c => c.close())) }
+  })
+
+  it('delivers voice.end live to subscribed windows and never replays it on subscribe', async () => {
+    const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    const received: string[] = []
+    try {
+      await gui.connect()
+      gui.onEvent((event) => received.push(event.type))
+      await gui.subscribe(0)
+      const services = await mms.getProfileServices(mms.profileId)
+      services.events.emit({ channel: 'protocol:event', data: { type: 'voice.end', data: { threadId: 't-voice' } } })
+      await gui.request('capabilities')
+      expect(received).toContain('voice.end')
+
+      received.length = 0
+      await gui.subscribe(0)
+      expect(received).not.toContain('voice.end')
+    } finally { await gui.close() }
   })
 
   it('delivers an attributed local bot reply before the window has received a bot summary', async () => {
@@ -1149,36 +1171,52 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     }
   })
 
-  it('keeps legacy-only rows pending and consumes their receipts silently when a new window joins', async () => {
+  it('tells an unread row once when a notification window joins and replays its chat on reconnect', async () => {
     const { botFixture, createBot } = await import('./bots/botFixture')
     const fixture = botFixture()
-    const old = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
-    const modern = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui', requestedCapabilities: [BOT_TELLING_CAPABILITY] })
+    const chatOnly = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    const withTellings = () => new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui', requestedCapabilities: [BOT_TELLING_CAPABILITY] })
+    const first = withTellings()
+    const reconnected = withTellings()
     try {
       const { botId } = await createBot(fixture)
       const services = await mms.getProfileServices(mms.profileId)
       const bots = services.personalBots!
       bots.createBot(fixture.bots.definitionOf(botId))
-      const attached = vi.spyOn(bots, 'setTellingWindows')
-      await old.connect(); await old.subscribe(0)
-      expect(attached).toHaveBeenLastCalledWith(0)
-      const legacy = bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Legacy announcement' })
-      await old.request('capabilities')
+      const chatRows: unknown[] = []
+      chatOnly.onEvent(event => { if (event.type === 'bots.message') chatRows.push(event.data) })
+      await chatOnly.connect()
+      await chatOnly.subscribe(0)
+      const message = bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Your report is ready' })
+      const chatRow = expect.objectContaining({ botId, message: expect.objectContaining({ id: message.id }) })
+      await chatOnly.request('capabilities')
+      expect(chatRows).toContainEqual(chatRow)
       await bots.deliverDueReminders()
       expect(bots.nextDueAt(botId)).toBeUndefined()
-      const pending = (await bots.service.chatList(botId)).messages.find(m => m.id === legacy.id)
-      expect(pending).toBeDefined()
-      const events: any[] = []; modern.onEvent(e => { if (e.type === 'bots.tell') events.push(e.data) })
-      await modern.connect(); await modern.subscribe(0)
+
+      const tellings: BotTelling[] = []
+      for (const client of [first, reconnected]) {
+        client.onEvent(event => { if (event.type === 'bots.tell') tellings.push(event.data as BotTelling) })
+      }
+      await first.connect()
+      await first.subscribe(0)
       await bots.deliverDueReminders()
-      await modern.request('capabilities')
-      expect(events).toHaveLength(0)
-      // Both attached: the legacy message push and the modern telling are accepted separate paths.
-      bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Both paths' })
-      await bots.deliverDueReminders(); await modern.request('capabilities')
-      expect(events.at(-1)?.body).toBe('Both paths')
-      attached.mockRestore()
-    } finally { await old.close(); await modern.close(); fixture.close() }
+      await first.request('capabilities')
+      expect(tellings).toEqual([expect.objectContaining({
+        body: message.text, sound: false, rows: [expect.objectContaining({ botId, messageId: message.id })]
+      })])
+      await first.close()
+
+      await reconnected.connect()
+      const { replay } = await reconnected.subscribe(0)
+      await bots.deliverDueReminders()
+      await reconnected.request('capabilities')
+      expect(replay).toContainEqual(expect.objectContaining({ type: 'bots.message', data: chatRow }))
+      expect(tellings).toHaveLength(1)
+    } finally {
+      await Promise.all([chatOnly.close(), first.close(), reconnected.close()])
+      fixture.close()
+    }
   })
 
   it("grants a window's first-send binding only when a window asks for it, and holds each window to what it said", async () => {
@@ -1283,7 +1321,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     expect(sendResult.queued || sendResult.message).toBeTruthy()
 
     const session = mms.orchestrator.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     await client.request('orchestrator.send', {
       threadId: thread.id,
       content: 'queued-msg',
@@ -1319,7 +1357,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     await client.connect()
     mockLlm(mms)
     const thread = mms.threads.createThread('Edit')
-    mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController() }
     const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
     const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { source: 'gui' })
     const list = () => client.request<{ items: { id: string; content: string }[]; claimed: unknown[]; revision: string; open: boolean }>('queue.list', { threadId: thread.id })

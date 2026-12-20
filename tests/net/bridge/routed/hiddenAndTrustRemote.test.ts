@@ -5,7 +5,7 @@
  * repository's filters. An owner from before these rows says to update it.
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -44,26 +44,6 @@ const ownerProject = () => {
   return t.owner.projects.openProject(repo)
 }
 
-describe('Show in sidebar on a thread of another computer', () => {
-  it('shows and hides it there, answered with the thread under its id here', async () => {
-    const thread = agentThread()
-    const id = t.qualified(thread.id)
-    const shown = await t.dispatch('threads.setHidden', { threadId: id, hidden: false })
-    expect(shown.thread).toMatchObject({ id })
-    expect(shown.thread.hidden).toBeFalsy()
-    expect(t.owner.threads.getThread(thread.id)?.hidden).toBeFalsy()
-    await t.dispatch('threads.setHidden', { threadId: id, hidden: true })
-    expect(t.owner.threads.getThread(thread.id)?.hidden).toBe(true)
-  }, 60_000)
-
-  it('keeps the owner\'s rule: a thread a person started is never hidden', async () => {
-    const thread = t.thread('Mine')
-    const refusal = await t.refused(t.dispatch('threads.setHidden', { threadId: t.qualified(thread.id), hidden: true }))
-    expect(refusal.code).toBe('invalid_params')
-    expect(t.owner.threads.getThread(thread.id)?.hidden).toBeFalsy()
-  }, 60_000)
-})
-
 describe("Trust this repository's Git settings on a project of another computer", () => {
   it('trusts them there only while that computer lets this one use its terminal', async () => {
     const project = ownerProject()
@@ -78,17 +58,6 @@ describe("Trust this repository's Git settings on a project of another computer"
     expect(trusted).toHaveBeenCalledWith(project.id)
     // This computer's own projects are untouched.
     expect(t.caller.projects.listProjects().map((entry) => entry.id)).not.toContain(project.id)
-  }, 60_000)
-
-  it('says why when that project is not in a Git repository, as a refusal and not "may have happened"', async () => {
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
-    const plain = join(folder, `plain-${Math.random().toString(36).slice(2, 8)}`)
-    mkdirSync(plain)
-    const project = t.owner.projects.openProject(plain)
-    const failed = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const refusal = await t.refused(t.dispatch('projects.trustGitSettings', { projectId: t.qualified(project.id) }))
-    expect(refusal).toMatchObject({ code: 'not_a_repository', message: 'This project is not in a Git repository.' })
-    expect(failed).not.toHaveBeenCalledWith('Routed request failed', expect.anything())
   }, 60_000)
 })
 
@@ -132,7 +101,6 @@ describe('an owner from before these rows', () => {
       signal: new AbortController().signal,
       // A wait for the computer listens to the router's own directory, as the router's client does.
       changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
-      stager: (real as unknown as { deps: { stager?: never } }).deps.stager
     })
     const inside = t.router.attached as unknown as { options: { client: RoutedClient } }
     ;(t.router as unknown as { client: RoutedClient }).client = older

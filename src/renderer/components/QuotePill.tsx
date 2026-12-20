@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react'
 import { Reply } from '../lib/icons'
-import { splitSentMessage } from '../lib/composerQuotes'
+import { splitSentQuotes } from '../lib/composerQuotes'
 
 /**
  * A quote a sent message replied to (#364): the reply icon and the quoted words, at its place in the message. With
@@ -28,7 +28,7 @@ export function SentQuotePill({ text, onShow }: { text: string; onShow?: (text: 
  * the message its words came from.
  */
 export function WithSentQuotes({ text, render, onShowQuote }: { text: string; render: (text: string) => ReactNode; onShowQuote?: (text: string) => void }) {
-  const segments = splitSentMessage(text)
+  const segments = splitSentQuotes(text)
   if (segments.length === 1 && segments[0]!.kind === 'text') return <>{render(text)}</>
   return (
     <>

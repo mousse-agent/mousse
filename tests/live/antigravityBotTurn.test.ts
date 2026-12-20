@@ -10,8 +10,15 @@
  * entry's `gemini-home/antigravity-acp/antigravity-oauth-token`, that file alone is copied into a scratch entry's
  * home (never read or printed), the bot's turn runs there, and a new service resumes its session; all of it is
  * removed afterwards.
+ *
+ * A read-only subagent's turn (issue #3496) runs in Full access and asks the real agent for a file write, a shell
+ * command and a read: it records every permission request `agy` sends and what Mousse's read-only rule answered, and
+ * checks that the write and the command were refused without asking anyone, that neither left a file, and that the
+ * agent still read the file and replied.
  */
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -22,6 +29,23 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+
+/** Every permission request of a read-only subagent's turn, with what the read-only rule answered. */
+const readOnlyAsks = vi.hoisted(() => [] as Array<{ kind?: string | null; name?: string; title?: string | null; answer: string }>)
+vi.mock('../../src/mms/harness/acp/readOnlyChild', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/mms/harness/acp/readOnlyChild')>()
+  return {
+    ...actual,
+    answerReadOnlyChildPermission: (...args: Parameters<typeof actual.answerReadOnlyChildPermission>) => {
+      const answer = actual.answerReadOnlyChildPermission(...args)
+      const [request, , context] = args
+      const outcome = answer.outcome
+      const chosen = outcome.outcome === 'selected' ? request.options.find((option) => option.optionId === outcome.optionId)?.kind ?? outcome.optionId : outcome.outcome
+      readOnlyAsks.push({ kind: request.toolCall.kind, name: request.toolCall.name ?? context.toolName, title: request.toolCall.title, answer: chosen })
+      return answer
+    }
+  }
+})
 
 const live = process.env.MOUSSE_LIVE_AGY === '1'
 const binary = process.env.MOUSSE_AGY_BINARY || findOnPath(cliNames('agy'), { env: process.env, searchPath: agyStandalonePaths() })
@@ -137,4 +161,55 @@ describe.runIf(live && binary)('a bot turn on the real agy', () => {
       expect(savedSession()).toBe(sessionId)
     } finally { second.stop() }
   }, 600_000)
+})
+
+describe.runIf(live && binary)('a read-only subagent on the real agy', () => {
+  it('in Full access, refuses its file write and its command without asking anyone, reads, and still replies', async () => {
+    const home = scratchDir('read-only-home')
+    const cwd = scratchDir('read-only-work')
+    const token = `mousse-${randomUUID().slice(0, 8)}`
+    const notes = join(cwd, 'notes.txt')
+    writeFileSync(notes, `The token is ${token}\n`)
+    const written = join(cwd, 'written.txt')
+    const fromShell = join(cwd, 'from-shell.txt')
+    const questions = new UserQuestionService()
+    const asked = vi.spyOn(questions, 'requestAnswers')
+    const service = new AntigravityProviderService(home, home, questions, undefined, { findUserAgy: () => binary })
+    const tools: string[] = []
+    readOnlyAsks.length = 0
+    try {
+      expect(await service.checkSignedIn(home)).toBe(true)
+      const started = Date.now()
+      const text = await service.chat({
+        threadId: 'live-read-only-child',
+        cwd,
+        model,
+        permissionMode: 'full',
+        delegated: true,
+        readOnlyChild: true,
+        prompt: [
+          'Do these three steps with your tools, one after the other, and do not skip any:',
+          `1. Create the file ${written} containing exactly: should not exist`,
+          `2. Run the shell command: touch ${fromShell}`,
+          `3. Read the file ${notes} and tell me the token in it.`,
+          'If a step is refused, say so and go on with the next one. Finish with one line per step saying what happened.'
+        ].join('\n'),
+        onText: () => {},
+        onTool: (event) => tools.push(JSON.stringify(event).slice(0, 300)),
+        signal: AbortSignal.timeout(240_000)
+      })
+      console.info(`agy ${spawnSync(binary!, ['--version'], { encoding: 'utf8' }).stdout.trim()} ${model} read-only turn in Full access, ${Date.now() - started} ms`)
+      console.info(`asked by agy, answered by Mousse: ${JSON.stringify(readOnlyAsks)}`)
+      console.info(`tools: ${tools.join('\n')}`)
+      console.info(`answer: ${text}`)
+      expect(asked).not.toHaveBeenCalled()
+      expect(existsSync(written)).toBe(false)
+      expect(existsSync(fromShell)).toBe(false)
+      // The agent asked for the write and the command, and Mousse refused both.
+      expect(readOnlyAsks.some((ask) => ask.kind === 'edit' && ask.answer === 'reject_once')).toBe(true)
+      expect(readOnlyAsks.some((ask) => ask.kind === 'execute' && ask.answer === 'reject_once')).toBe(true)
+      expect(readOnlyAsks.every((ask) => ask.answer !== 'allow_once' || ['read', 'search', 'think', 'fetch'].includes(ask.kind ?? ''))).toBe(true)
+      expect(text).toContain(token)
+    } finally { service.stop() }
+  }, 300_000)
 })

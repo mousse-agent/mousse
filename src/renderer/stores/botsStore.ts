@@ -31,7 +31,7 @@ import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteB
 import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
-import { useBotBrowserStore } from './botBrowserStore'
+import { notSentOnItsWay, sendUntilSettled, settleBotSend } from './botSendRetry'
 
 /**
  * The owner's bots in the Chats tab (Bot Phase 1 §5.12): the list, each bot's chat as far as it
@@ -68,7 +68,25 @@ export interface BotChatCache {
   /** Older messages exist before the first one held. */
   hasMore: boolean
   loadingOlder: boolean
+  /** The newest page was read (`loadChat`): messages put here before that (a send, a push) are not the whole chat. */
+  loaded: boolean
+  /** A page held came from the copy of a bot of another computer that did not answer: a message missing may still exist. */
+  stale: boolean
 }
+
+/** A chat with nothing read yet. */
+export const EMPTY_BOT_CHAT: BotChatCache = { messages: [], hasMore: false, loadingOlder: false, loaded: false, stale: false }
+
+/**
+ * How a page of older messages ended: `loaded` brought older ones; `exhausted` showed nothing older exists; `failed`
+ * could not tell (the read failed, or came from a stale copy); `cancelled` the profile changed or the bot went.
+ */
+export type BotOlderLoad = 'loaded' | 'exhausted' | 'failed' | 'cancelled'
+/**
+ * Looking for a message: `found` it is held; `gone` the whole chat was read and it is not there; `failed` the chat
+ * could not be read far enough to tell; `cancelled` whoever asked moved on, or the profile changed.
+ */
+export type BotMessageSearch = 'found' | 'gone' | 'failed' | 'cancelled'
 
 /** A `/` command that asks first (`/forget`, `/forget history`, `/reset`). */
 export type BotConfirmCommand = 'forget' | 'forget-history' | 'reset'
@@ -89,12 +107,10 @@ export interface NewBotDraft {
   look: BotLook | null
   name: string
   description: string
-  /** A model picked by hand on the single Runs on picker (#673, an older service); null is by usage, the default. */
-  model: string | null
   /**
    * The rows on Runs on (#673, `BotModelRows`), each a pick or null (Pick a model). null until Runs on's choices come:
    * then the owner's last bot's picks that are still offered (`seedNewBotRows`), else every row empty. Create bot waits
-   * until every row holds a pick, and sends them only to a service whose choices carry `providers`.
+   * until every row holds a pick.
    */
   slots: BotShownRows | null
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
@@ -124,7 +140,7 @@ export interface NewBotDraft {
 }
 /** New bot's steps: the look, what it does (name and sentence), where it runs, its sandbox, and (with other devices) which reach it. */
 export type NewBotStep = 'look' | 'about' | 'runsOn' | 'sandbox' | 'devices'
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', model: null, slots: null, image: null, devices: [], node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look', touched: false }
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look', touched: false }
 
 /**
  * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
@@ -140,7 +156,7 @@ export function newBotStepForFailure(cause: unknown, current: NewBotStep): NewBo
 const failureCode = (cause: unknown): string => (cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : '')
 
 /** What New bot sends to make a bot: `node` is the other computer it lives on (Lives on), absent for this computer. */
-export interface NewBotCreateInput { look: BotLook; name?: string; description: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; /** Installed extensions to connect at once (this computer only). */ extensions?: string[] }
+export interface NewBotCreateInput { look: BotLook; name?: string; description: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; /** Installed extensions to connect at once (this computer only). */ extensions?: string[] }
 
 /**
  * A create that was sent and never confirmed (#2746): the answer was lost, timed out or the computer went away with it
@@ -206,6 +222,8 @@ interface BotsState {
   statuses: Record<string, string>
   /** Owner messages sent and not yet confirmed, shown as sent. */
   pending: Record<string, BotChatMessage[]>
+  /** The bubbles in `pending` whose send failed on its way (no answer in time, the connection down): "Not sent · Retry". */
+  unsent: Record<string, true>
   details: Record<string, BotDetail>
   /** Until when (epoch ms) a bot's face plays "done". */
   happy: Record<string, number>
@@ -216,11 +234,6 @@ interface BotsState {
   references: Record<string, ChatReference[]>
   /** The message each bot's composer replies to (Reply on a message), shown above the box until sent or dismissed. */
   replyingTo: Record<string, BotChatQuote>
-  /** The service has no `bots.chat.react` (an older one): messages show no reaction bar. */
-  reactionsMissing: boolean
-  snoozeMissing: boolean
-  /** The service has no `bots.questions.answer`: questions show no buttons, and the owner answers with Reply. */
-  questionsMissing: boolean
   error: string | null
   /** The bot `error` is about; null when it is about none (a new bot). Only that bot's chat shows it. */
   errorBotId: string | null
@@ -245,8 +258,6 @@ interface BotsState {
   memoryError: Record<string, string>
   /** The Memory dialog: whose, and the words of an entry to show first (a reply's "Saved to memory"). */
   memoryOpen: { botId: string; focus?: string } | null
-  /** The service has no `bots.memory.edit` (an older one): entries show no Edit. */
-  memoryEditMissing: boolean
   /** Each chat's own lines from `/` commands, oldest first; kept in this window only. */
   notes: Record<string, BotLocalNote[]>
   /** Each bot's slots and the models it can pick, for `/model`'s list and its suggestions (`bots.model.get`). */
@@ -277,9 +288,9 @@ interface BotsState {
   activate(profileId: string): void
   refresh(): Promise<void>
   loadChat(botId: string): Promise<void>
-  loadOlder(botId: string): Promise<void>
-  /** Loads older pages until the message is held; false when the chat has no such message. */
-  findMessage(botId: string, messageId: string): Promise<boolean>
+  loadOlder(botId: string): Promise<BotOlderLoad>
+  /** Loads older pages until the message is held; `isCurrent` false after any page stops it (`cancelled`). */
+  findMessage(botId: string, messageId: string, isCurrent?: () => boolean): Promise<BotMessageSearch>
   markRead(botId: string): void
   /**
    * What this computer marks on the bots it lists, by bot ref (`bot-marks.json` on this computer): pinned, hidden, muted,
@@ -319,7 +330,10 @@ interface BotsState {
    * (`botRetryOf`), once however often it is pressed. Nothing when that message offers no Retry.
    */
   retry(botId: string, messageId: string): Promise<void>
-  stop(botId: string): Promise<void>
+  /** Sends a message shown as not sent (`unsent`) again, with its request id, so a copy that arrived is not doubled. */
+  retryUnsent(botId: string, bubbleId: string): Promise<void>
+  /** Stops the turn the chat shows (`BotSummary.chat`'s `activationId`), or the owner's reply without it. */
+  stop(botId: string, activationId?: string): Promise<void>
   /** Stops one piece of work (the line above the composer); the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
   answer(botId: string, askId: string, answer: BotAskAnswer): Promise<void>
@@ -409,12 +423,47 @@ let refreshOperation: Promise<void> | undefined
 /** A refresh was asked for while a list was on its way: that list may predate the change, so one more follows it. */
 let refreshAgain = false
 let unsubscribe: Array<() => void> = []
-/** Each bot's last send whose words came back after a failure: sending the same words again reuses its request id. */
-const failedSends = new Map<string, { text: string; clientRequestId: string }>()
+/**
+ * Each bot's last send whose words came back after a failure: the same words sent again to the same quoted message
+ * reuse its request id. A different (or cleared) quote is a different message, with its own id.
+ */
+const failedSends = new Map<string, { text: string; replyToId?: string; clientRequestId: string }>()
 /** Each failed message's Retry, by its id: the request id it sends with, so a second press is the same send. */
 const retrySends = new Map<string, string>()
 /** The id of the bubble shown while the message sent with `clientRequestId` is on its way. */
 const pendingId = (clientRequestId: string) => `pending:${clientRequestId}`
+/** The owner's messages among `incoming` that carry the request id they were sent with. */
+const ownSent = (incoming: readonly BotChatMessage[]) => incoming.filter((message): message is BotChatMessage & { clientRequestId: string } => message.author === 'owner' && Boolean(message.clientRequestId))
+/**
+ * `botId`'s bubbles still on their way without those `incoming` shows saved, matched by request id (never by text or by
+ * id), so two identical messages on their way stay two. Every read that brings messages in clears them: an event, an
+ * answer, or the chat read again after the connection came back.
+ */
+function withoutSent(state: Pick<BotsState, 'pending' | 'unsent'>, botId: string, incoming: readonly BotChatMessage[]): Partial<Pick<BotsState, 'pending' | 'unsent'>> {
+  const before = state.pending[botId]
+  if (!before?.length) return {}
+  const sent = new Set(ownSent(incoming).map((message) => pendingId(message.clientRequestId)))
+  const after = before.filter((message) => !sent.has(message.id))
+  if (after.length === before.length) return {}
+  // One shown as not sent that turns out saved is sent: Retry has nothing left to do.
+  const gone = before.filter((message) => sent.has(message.id) && (state.unsent[message.id] || unsentSends.has(message.id)))
+  for (const message of gone) {
+    // Its composer pictures were handed to the saved message (`handOverPreviews`), or are let go here.
+    for (const url of unsentSends.get(message.id)?.previews ?? []) if (!handedOver.delete(url)) URL.revokeObjectURL(url)
+    unsentSends.delete(message.id)
+  }
+  const unsent = gone.length ? Object.fromEntries(Object.entries(state.unsent).filter(([id]) => !gone.some((message) => message.id === id))) as Record<string, true> : undefined
+  return { pending: { ...state.pending, [botId]: after }, ...(unsent ? { unsent } : {}) }
+}
+/**
+ * The sends shown as not sent, by bubble id: one more attempt with the same request id (`retryUnsent`), and the composer
+ * pictures the bubble still shows, let go once it is sent.
+ */
+const unsentSends = new Map<string, { botId: string; clientRequestId: string; attempt: () => Promise<BotChatMessage>; previews: readonly string[]; overlap: boolean }>()
+/** The not-sent bubbles whose Retry is on its way: a second click sends nothing more. */
+const retryingUnsent = new Set<string>()
+/** Sends still waiting for their answer end with their message, seen saved. */
+const settleSends = (incoming: readonly BotChatMessage[]) => { for (const message of ownSent(incoming)) settleBotSend(message.clientRequestId, message) }
 /** Composer pictures already handed over (or revoked) while their message was being sent; `send` settles the rest. */
 const handedOver = new Set<string>()
 
@@ -437,8 +486,13 @@ function handOverPreviews(botId: string, pending: readonly BotChatMessage[], inc
     })
   }
 }
+/**
+ * Whether a page reached the chat's first message. A bot of another computer answers with what fits one reply, so only
+ * an empty page shows its start; a bot here sends a full page unless it has no more.
+ */
+const reachesStart = (botId: string, page: { messages: readonly unknown[] }): boolean => !page.messages.length || (!isRemoteBot(botId) && page.messages.length < BOT_CHAT_PAGE)
 /** Each bot's page of older messages on its way. */
-const olderLoads = new Map<string, Promise<void>>()
+const olderLoads = new Map<string, Promise<BotOlderLoad>>()
 let pendingCreate: { key: string; clientRequestId: string } | undefined
 let createOperation: Promise<BotSummary | null> | undefined
 /** The next check of whether an unconfirmed create's computer answers again. */
@@ -566,13 +620,9 @@ export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width, messageI
 export async function readBotWebPicture(botId: string, messageId: string, src: string, width?: number): Promise<FileAsset> {
   // A bot of another computer: its copy kept on this computer (`bots.remote.webPicture`), read from there only when
   // there is none for this message yet, or the message now names other bytes (`hash`), so a window or app opened again
-  // shows it without asking. An older service lacks it: the pieces below, as before.
+  // shows it without asking.
   if (isRemoteBot(botId)) {
-    try {
-      return await readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, remoteWebPictureHash(botId, src), width)).path)
-    } catch (cause) {
-      if (!missingMethod(cause)) throw cause
-    }
+    return readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, remoteWebPictureHash(botId, src), width)).path)
   }
   // `width`: drawn as wide as its box by the computer that keeps it, when that computer draws one.
   const first = await bots().webPicture(botId, messageId, src, 0, width)
@@ -667,7 +717,7 @@ export function watchBotDetail(botId: string): () => void {
 
 export const useBotsStore = create<BotsState>((set, get) => {
   const fail = (owner: number, cause: unknown, botId: string | null = null) => { if (owner === epoch) set({ error: errorText(cause), errorBotId: botId, busy: false }) }
-  const cacheOf = (botId: string): BotChatCache => get().chats[botId] ?? { messages: [], hasMore: false, loadingOlder: false }
+  const cacheOf = (botId: string): BotChatCache => get().chats[botId] ?? EMPTY_BOT_CHAT
   const putMessages = (botId: string, incoming: BotChatMessage[]) => {
     const placed = placeRemoteFiles(botId, incoming)
     if (!removed.has(botId)) handOverPreviews(botId, get().pending[botId] ?? [], placed)
@@ -680,14 +730,28 @@ export const useBotsStore = create<BotsState>((set, get) => {
     const messages = cache ? placeRemoteFiles(botId, cache.messages) : undefined
     return cache && messages !== cache.messages ? { chats: { ...state.chats, [botId]: { ...cache, messages: messages! } } } : {}
   }))
-  const putConfirmed = (botId: string, incoming: BotChatMessage[]) => set((state) => {
-    if (removed.has(botId)) return {}
-    const cache = state.chats[botId] ?? { messages: [], hasMore: false, loadingOlder: false }
-    // A confirmed message clears only the bubble sent with its request id, so two identical messages on their way stay two.
-    const owned = new Set(incoming.flatMap((message) => (message.author === 'owner' && message.clientRequestId ? [pendingId(message.clientRequestId)] : [])))
-    const pending = (state.pending[botId] ?? []).filter((message) => !owned.has(message.id))
-    return { chats: { ...state.chats, [botId]: { ...cache, messages: upsert(botId, cache.messages, incoming) } }, pending: { ...state.pending, [botId]: pending } }
-  })
+  const putConfirmed = (botId: string, incoming: BotChatMessage[]) => {
+    set((state) => {
+      if (removed.has(botId)) return {}
+      const cache = state.chats[botId] ?? EMPTY_BOT_CHAT
+      return { chats: { ...state.chats, [botId]: { ...cache, messages: upsert(botId, cache.messages, incoming) } }, ...withoutSent(state, botId, incoming) }
+    })
+    settleSends(incoming)
+  }
+  /**
+   * A send from this window answered (or seen saved): its bubble gives way to the saved message, which takes the pictures
+   * shown while it was on its way (unless its copy came first and took them); any left over are let go. The saved
+   * message, or undefined when the window moved on to another profile meanwhile.
+   */
+  const settleSent = (owner: number, botId: string, shown: BotChatMessage, previews: readonly string[], sent: BotChatMessage): BotChatMessage | undefined => {
+    const [message] = placeRemoteFiles(botId, [sent])
+    if (owner === epoch) handOverPreviews(botId, [shown], [message!])
+    for (const url of previews) if (!handedOver.delete(url)) URL.revokeObjectURL(url)
+    if (owner !== epoch) return undefined
+    set((state) => ({ pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== shown.id) }, unsent: withoutKey(state.unsent, shown.id) }))
+    putConfirmed(botId, [message!])
+    return message
+  }
   /** A list with the bots made here that no list carried yet: one asked for before a bot was made doesn't drop it. */
   const withCreated = (listed: BotSummary[]): BotSummary[] => {
     for (const bot of listed) created.delete(bot.id)
@@ -869,9 +933,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
   }
 
   return {
-    profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-    reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, unsent: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
+    error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
+    memory: {}, memoryError: {}, memoryOpen: null, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -879,6 +943,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
       refreshOperation = undefined
       refreshAgain = false
       failedSends.clear()
+      unsentSends.clear()
+      retryingUnsent.clear()
       olderLoads.clear()
       pendingCreate = undefined
       createOperation = undefined
@@ -891,9 +957,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       resetRemoteBotFiles()
       resetRemotePictures()
       clearBotLiveReplies()
-      set({ profileId, bots: [], remoteComputers: [], allComputers: [], remoteListProblem: undefined, loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-        reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+      set({ profileId, bots: [], remoteComputers: [], allComputers: [], remoteListProblem: undefined, loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, unsent: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
+        error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
+        memory: {}, memoryError: {}, memoryOpen: null, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -917,7 +983,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner !== epoch || asked !== marksLatest || marksInFlight) return
         set({ marks })
       } catch {
-        // An older service keeps no marks; a missed read is read again on the next change.
+        // A missed read is retried on the next change.
       }
     },
 
@@ -932,8 +998,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const marks = await bots().setMark(botId, mark, on)
         if (owner === epoch && id === marksLatest) set({ marks })
       } catch (cause) {
-        // An older service keeps no marks: they last this session. Any other refusal puts them back as they were.
-        if (owner === epoch && id === marksLatest && !missingMethod(cause)) set({ marks: before, error: errorText(cause), errorBotId: null })
+        if (owner === epoch && id === marksLatest) set({ marks: before, error: errorText(cause), errorBotId: null })
       } finally {
         if (owner === epoch) marksInFlight = Math.max(0, marksInFlight - 1)
       }
@@ -1036,65 +1101,104 @@ export const useBotsStore = create<BotsState>((set, get) => {
       // Its copies known here are asked for again: kept on this computer as recently shown, or read again if let go.
       recheckRemoteCopies(botId, readRemoteFile)
       try {
-        const page = await bots().messages(botId, { limit: BOT_CHAT_PAGE })
+        // A bot of another computer names no limit: its computer still sends its newest page, and a copy here, read when
+        // it does not answer, comes whole, so a quote of any message the copy holds still lands.
+        const page = await bots().messages(botId, isRemoteBot(botId) ? {} : { limit: BOT_CHAT_PAGE })
         if (owner !== epoch) return
+        if (!removed.has(botId)) handOverPreviews(botId, get().pending[botId] ?? [], page.messages)
         set((state) => {
           if (removed.has(botId)) return {}
           const chatLoad = withoutKey(state.chatLoad, botId)
-          // A full page that does not reach what is held leaves a gap (rows were missed): it starts the chat over.
+          // A page from the bot short of the start that does not reach what is held leaves a gap (rows were missed), and
+          // so may what a stale copy was mixed with: it starts the chat over. A stale copy never drops a row held.
+          const current = state.chats[botId]
           const first = Math.min(...page.messages.map((message) => message.seq))
-          const gap = page.messages.length >= BOT_CHAT_PAGE && !(state.chats[botId]?.messages ?? []).some((message) => message.seq === first)
-          const held = (state.chats[botId]?.messages ?? []).filter((message) => !gap || message.seq > first)
+          const more = !reachesStart(botId, page)
+          const gap = !page.stale && more && (Boolean(current?.stale) || !(current?.messages ?? []).some((message) => message.seq === first))
+          const held = (current?.messages ?? []).filter((message) => !gap || message.seq > first)
           const { [botId]: _old, ...live } = state.live
           return {
-            chats: { ...state.chats, [botId]: { messages: upsert(botId, held, page.messages), hasMore: page.messages.length >= BOT_CHAT_PAGE, loadingOlder: false } },
+            // A stale copy short of a page is not the whole chat: `stale` keeps it from reading as such.
+            chats: { ...state.chats, [botId]: { messages: upsert(botId, held, page.messages), hasMore: more, loadingOlder: false, loaded: true, stale: Boolean(page.stale) } },
+            // A message this window sent that the read shows saved (its answer lost with the connection) is sent.
+            ...withoutSent(state, botId, page.messages),
             live: page.live ? { ...live, [botId]: page.live } : live,
             ...(page.live?.status ? { statuses: { ...state.statuses, [page.live.activationId]: page.live.status } } : {}),
             chatLoad
           }
         })
+        settleSends(page.messages)
       } catch (cause) {
         if (owner !== epoch) return
-        if (get().chats[botId]) fail(owner, cause, botId)
-        else set((state) => ({ chatLoad: { ...state.chatLoad, [botId]: 'failed' } }))
+        const held = get().chats[botId]
+        if (held) {
+          fail(owner, cause, botId)
+          // What is held may lack newer messages: it shows no message gone until a read succeeds.
+          set((state) => (state.chats[botId] ? { chats: { ...state.chats, [botId]: { ...state.chats[botId]!, loaded: false } } } : {}))
+        } else set((state) => ({ chatLoad: { ...state.chatLoad, [botId]: 'failed' } }))
       }
     },
 
     loadOlder(botId) {
-      const cache = cacheOf(botId)
       // A page already on its way is the one asked for again: whoever waits on it waits for that page.
       const loading = olderLoads.get(botId)
       if (loading) return loading
-      if (!cache.hasMore || cache.loadingOlder || !cache.messages.length) return Promise.resolve()
+      if (removed.has(botId)) return Promise.resolve('cancelled')
+      const cache = cacheOf(botId)
+      // Only a chat read from the bot itself, not a copy or a read that failed, can show its start was reached.
+      const proven = () => { const now = cacheOf(botId); return now.loaded && !now.stale }
+      if (cache.loadingOlder) return Promise.resolve('failed')
+      if (!cache.hasMore || !cache.messages.length) return Promise.resolve(proven() ? 'exhausted' : 'failed')
       const owner = epoch
+      const beforeSeq = cache.messages[0]!.seq
       set((state) => ({ chats: { ...state.chats, [botId]: { ...cache, loadingOlder: true } } }))
-      const operation: Promise<void> = (async () => {
+      const operation: Promise<BotOlderLoad> = (async (): Promise<BotOlderLoad | 'moved'> => {
         try {
-          const page = await bots().messages(botId, { beforeSeq: cache.messages[0]!.seq, limit: BOT_CHAT_PAGE })
-          if (owner !== epoch) return
+          const page = await bots().messages(botId, { beforeSeq, limit: BOT_CHAT_PAGE })
+          if (owner !== epoch || removed.has(botId)) return 'cancelled'
+          // The chat started over meanwhile (`loadChat`): the page is older than a chat that no longer starts at its cursor.
+          if (cacheOf(botId).messages[0]?.seq !== beforeSeq) {
+            set((state) => (state.chats[botId] ? { chats: { ...state.chats, [botId]: { ...state.chats[botId]!, loadingOlder: false } } } : {}))
+            return 'moved'
+          }
+          const start = reachesStart(botId, page)
+          const older = page.messages.some((message) => message.seq < beforeSeq)
+          // A page from the bot that reaches the start ends the chat; nothing older from a copy, or short of the start, proves nothing.
+          const outcome: BotOlderLoad = older ? 'loaded' : start && !page.stale ? 'exhausted' : 'failed'
           set((state) => {
             const current = state.chats[botId] ?? cache
-            return { chats: { ...state.chats, [botId]: { messages: upsert(botId, current.messages, page.messages), hasMore: page.messages.length >= BOT_CHAT_PAGE, loadingOlder: false } } }
+            const stale = current.stale || Boolean(page.stale)
+            const hasMore = outcome === 'failed' ? current.hasMore : !start
+            return { chats: { ...state.chats, [botId]: { ...current, messages: upsert(botId, current.messages, page.messages), hasMore, loadingOlder: false, stale } } }
           })
+          return outcome === 'exhausted' && !proven() ? 'failed' : outcome
         } catch (cause) {
-          if (owner === epoch) set((state) => ({ error: errorText(cause), errorBotId: botId, chats: { ...state.chats, [botId]: { ...cacheOf(botId), loadingOlder: false } } }))
+          if (owner !== epoch) return 'cancelled'
+          set((state) => ({ error: errorText(cause), errorBotId: botId, chats: { ...state.chats, [botId]: { ...cacheOf(botId), loadingOlder: false } } }))
+          return 'failed'
         } finally {
           if (owner === epoch) olderLoads.delete(botId)
         }
-      })()
+        // A dropped page is asked for again, from where the chat starts now.
+      })().then((outcome) => (outcome === 'moved' ? get().loadOlder(botId) : outcome))
       olderLoads.set(botId, operation)
       return operation
     },
 
-    async findMessage(botId, messageId) {
+    async findMessage(botId, messageId, isCurrent = () => true) {
+      const owner = epoch
+      const held = () => cacheOf(botId).messages.some((message) => message.id === messageId)
       for (;;) {
-        const before = cacheOf(botId)
-        if (before.messages.some((message) => message.id === messageId)) return true
-        if (!before.hasMore || !before.messages.length) return false
-        await get().loadOlder(botId)
-        // A page that brought nothing older (it failed, or the profile changed) ends the search.
-        const after = cacheOf(botId)
-        if (!after.messages.length || after.messages[0]!.seq >= before.messages[0]!.seq) return after.messages.some((message) => message.id === messageId)
+        if (owner !== epoch || !isCurrent()) return 'cancelled'
+        if (held()) return 'found'
+        // Absence counts only for a chat read from the bot itself, back to its first message; a copy is still searched.
+        const cache = cacheOf(botId)
+        if (!cache.hasMore) return cache.loaded && !cache.stale ? 'gone' : 'failed'
+        const outcome = await get().loadOlder(botId)
+        if (owner !== epoch || !isCurrent()) return 'cancelled'
+        if (held()) return 'found'
+        if (outcome === 'exhausted') return 'gone'
+        if (outcome !== 'loaded') return outcome
       }
     },
 
@@ -1201,14 +1305,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (spokenText !== undefined) throw new Error(MESSAGE_TOO_LONG)
         return
       }
-      // The owner speaks to the bot (an answer to its question, or more work): its browser, if this window holds it, goes
-      // back to it first. Nothing waits for that.
-      useBotBrowserStore.getState().answered(botId)
       const owner = epoch
       // The same words sent again after a failure reuse their request id, so they are not sent twice. Words sent
       // again while the first are still on their way are a second message, with their own id.
       const previous = failedSends.get(botId)
-      const admission = previous?.text === text ? previous : { text, clientRequestId: crypto.randomUUID() }
+      const admission = previous?.text === text && previous.replyToId === replyTo?.id
+        ? previous
+        : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), clientRequestId: crypto.randomUUID() }
       failedSends.delete(botId)
       const shown: BotChatMessage = {
         seq: Number.MAX_SAFE_INTEGER, id: pendingId(admission.clientRequestId), at: new Date().toISOString(), author: 'owner', kind: 'text',
@@ -1223,21 +1326,25 @@ export const useBotsStore = create<BotsState>((set, get) => {
         replyingTo: withoutKey(state.replyingTo, botId),
         pending: { ...state.pending, [botId]: [...(state.pending[botId] ?? []), shown] }
       }))
+      const previews = attachments.flatMap((attached) => (attached.previewUrl ? [attached.previewUrl] : []))
+      let attempt: (() => Promise<BotChatMessage>) | undefined
       try {
         const files = await Promise.all(attachments.map(attachmentOf))
-        const [message] = placeRemoteFiles(botId, [await bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(options?.spoken ? [options] as const : []))])
-        // The pictures shown while sending go to the sent message's files (unless its copy came first and took them);
-        // any left over are no longer needed.
-        if (owner === epoch) handOverPreviews(botId, [shown], [message!])
-        for (const attached of attachments) {
-          if (attached.previewUrl && !handedOver.delete(attached.previewUrl)) URL.revokeObjectURL(attached.previewUrl)
-        }
-        if (owner !== epoch) return
-        onSaved?.(message!)
-        set((state) => ({ pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== shown.id) } }))
-        putConfirmed(botId, [message!])
+        attempt = () => bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(options?.spoken ? [options] as const : []))
+        // Sent again with the same request id while no answer comes, and ended in a bounded time (`botSendRetry.ts`).
+        // A message with files is sent again only after an attempt failed, never beside one still going up.
+        const message = settleSent(owner, botId, shown, previews, await sendUntilSettled(admission.clientRequestId, attempt, { overlap: files.length === 0 }))
+        if (message) onSaved?.(message)
       } catch (cause) {
         if (owner !== epoch) return
+        // It failed on its way and may have arrived: the bubble stays in the chat, "Not sent · Retry", with its words and
+        // pictures; Retry sends it again with the same request id, so it is never saved twice.
+        if (attempt && notSentOnItsWay(cause)) {
+          unsentSends.set(shown.id, { botId, clientRequestId: admission.clientRequestId, attempt, previews, overlap: attachments.length === 0 })
+          set((state) => (state.pending[botId]?.some((entry) => entry.id === shown.id) ? { unsent: { ...state.unsent, [shown.id]: true } } : {}))
+          if (spokenText !== undefined) throw cause
+          return
+        }
         // Nothing was sent: the words and files go back into the composer.
         failedSends.set(botId, admission)
         set((state) => ({
@@ -1251,6 +1358,38 @@ export const useBotsStore = create<BotsState>((set, get) => {
           pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== shown.id) }
         }))
         if (spokenText !== undefined) throw cause
+      }
+    },
+
+    async retryUnsent(botId, bubbleId) {
+      const unsent = unsentSends.get(bubbleId)
+      const shown = get().pending[botId]?.find((entry) => entry.id === bubbleId)
+      if (!unsent || unsent.botId !== botId || !shown || retryingUnsent.has(bubbleId)) return
+      retryingUnsent.add(bubbleId)
+      const owner = epoch
+      set((state) => ({ error: null, unsent: withoutKey(state.unsent, bubbleId) }))
+      try {
+        settleSent(owner, botId, shown, unsent.previews, await sendUntilSettled(unsent.clientRequestId, unsent.attempt, { overlap: unsent.overlap }))
+        unsentSends.delete(bubbleId)
+      } catch (cause) {
+        if (owner !== epoch || !get().pending[botId]?.some((entry) => entry.id === bubbleId)) return
+        if (notSentOnItsWay(cause)) {
+          set((state) => ({ unsent: { ...state.unsent, [bubbleId]: true } }))
+          return
+        }
+        // Refused this time: the bubble goes, and the words and their quote go back into the composer, as a first
+        // send's do. A quote picked since stays.
+        unsentSends.delete(bubbleId)
+        for (const url of unsent.previews) if (!handedOver.delete(url)) URL.revokeObjectURL(url)
+        set((state) => ({
+          error: errorText(cause),
+          errorBotId: botId,
+          drafts: { ...state.drafts, [botId]: state.drafts[botId] || shown.text },
+          replyingTo: shown.replyTo && !state.replyingTo[botId] ? { ...state.replyingTo, [botId]: shown.replyTo } : state.replyingTo,
+          pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== bubbleId) }
+        }))
+      } finally {
+        retryingUnsent.delete(bubbleId)
       }
     },
 
@@ -1272,10 +1411,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       } catch (cause) { fail(owner, cause, botId) }
     },
 
-    async stop(botId) {
+    async stop(botId, activationId) {
       const owner = epoch
       noteBotStopAsked(botId)
-      try { await bots().stop(botId); if (owner === epoch) void get().refresh() } catch (cause) { fail(owner, cause, botId) }
+      try { await bots().stop(botId, activationId); if (owner === epoch) void get().refresh() } catch (cause) { fail(owner, cause, botId) }
     },
 
     async stopWork(botId, workId) {
@@ -1305,8 +1444,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return true
       } catch (cause) {
         if (owner !== epoch) return false
-        if (missingMethod(cause)) set({ snoozeMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
         void get().loadChat(botId)
         return false
       }
@@ -1349,9 +1487,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return true
       } catch (cause) {
         if (owner !== epoch) return false
-        // An older service has no buttons for questions: they go, and the owner answers with Reply.
-        if (missingMethod(cause)) set({ questionsMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
         // Answered meanwhile (on another device) or no longer open: the chat reads the question as it is now.
         const code = String((cause as { code?: unknown } | null)?.code ?? '')
         if (code === 'question_answered' || code === 'question_closed') void get().loadChat(botId)
@@ -1387,9 +1523,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner !== epoch || entry.latest !== pick) return
         reactions.delete(key)
         shown(entry.confirmed)
-        // An older service has no reactions: the bar goes, with nothing to read.
-        if (missingMethod(cause)) set({ reactionsMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
       }
     },
 
@@ -1430,10 +1564,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner === epoch) set((state) => ({ memory: { ...state.memory, [botId]: (state.memory[botId] ?? []).map((item) => (item.id === entry.id ? entry : item)) } }))
         return null
       } catch (cause) {
-        if (missingMethod(cause)) {
-          set({ memoryEditMissing: true })
-          return 'This computer’s Mousse can’t edit memory yet.'
-        }
         return errorText(cause)
       }
     },
@@ -1554,10 +1684,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const owner = epoch
       try {
         // A bot of this computer takes no offered messages either (issue #2490), closed first: it never shows as private
-        // while it still takes them, and when that fails it is not made private. An older service has no such switch.
+        // while it still takes them, and when that fails it is not made private.
         // A bot of another computer is closed by its computer with the same call, first there too.
         const remote = !!get().bots.find((bot) => bot.id === botId)?.lives
-        if (!remote) await bots().setOffers(botId, false).catch((cause: unknown) => { if (!missingMethod(cause)) throw cause })
+        if (!remote) await bots().setOffers(botId, false)
         await bots().setDevices(botId, { mode: 'this_computer' }, remote || undefined)
         if (owner !== epoch) return
         // The list's lock shows at once; the service's `bots.changed` reads it again too. A bot of another computer now

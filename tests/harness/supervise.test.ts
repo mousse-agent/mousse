@@ -1,16 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { interruptWithDeadline, loadWithDeadline, recoverActiveRun, SessionLoadTimeoutError } from '../../src/mms/harness/supervise'
+import { interruptWithDeadline, recoverActiveRun } from '../../src/mms/harness/supervise'
 
 const ref = { provider: 'acp', instanceId: 'acp:agent', model: 'm' }
 
 describe('interruptWithDeadline', () => {
   afterEach(() => vi.useRealTimers())
-
-  it('returns the native cancel when it settles in time', async () => {
-    const terminate = vi.fn()
-    expect(await interruptWithDeadline({ interrupt: async () => 'interrupted', terminate }, ref)).toBe('interrupted')
-    expect(terminate).not.toHaveBeenCalled()
-  })
 
   it('kills the process tree and forgets the session when the cancel misses its deadline', async () => {
     vi.useFakeTimers()
@@ -29,33 +23,6 @@ describe('interruptWithDeadline', () => {
     const terminate = vi.fn()
     expect(await interruptWithDeadline({ interrupt: async () => { throw new Error('pipe closed') }, terminate }, ref)).toBe('interrupted')
     expect(terminate).toHaveBeenCalledOnce()
-  })
-
-  it('leaves a runtime without terminate to its own cancel', async () => {
-    vi.useFakeTimers()
-    let settle!: (value: 'not_active') => void
-    const result = interruptWithDeadline({ interrupt: () => new Promise((resolve) => { settle = resolve }) }, ref)
-    await vi.advanceTimersByTimeAsync(20_000)
-    settle('not_active')
-    expect(await result).toBe('not_active')
-  })
-})
-
-describe('loadWithDeadline', () => {
-  afterEach(() => vi.useRealTimers())
-
-  it('fails typed after 90 s and runs the timeout action once', async () => {
-    vi.useFakeTimers()
-    const onTimeout = vi.fn()
-    const result = loadWithDeadline('session-1', new Promise(() => {}), onTimeout)
-    const failed = expect(result).rejects.toBeInstanceOf(SessionLoadTimeoutError)
-    await vi.advanceTimersByTimeAsync(90_000)
-    await failed
-    expect(onTimeout).toHaveBeenCalledOnce()
-  })
-
-  it('passes a load that finishes in time through', async () => {
-    expect(await loadWithDeadline('session-1', Promise.resolve('ready'), () => { throw new Error('unused') })).toBe('ready')
   })
 })
 

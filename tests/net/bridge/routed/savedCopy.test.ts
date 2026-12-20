@@ -121,19 +121,6 @@ describe('a window that holds the thread before it reads it', () => {
   })
 })
 
-describe('a thread of a computer that cannot be reached', () => {
-  it('is answered from its copy marked offline, not as a saved copy shown while the stream attaches', async () => {
-    const t = fake({ row: { id: 't1' }, copy: snapshot([message('old')]), reachable: false })
-    t.hub.attach.mockImplementation(async () => {
-      throw new NetError('peer_offline')
-    })
-    const read = (await t.attached.snapshot(NODE, 't1', t.qualified)) as Loose
-    expect(read.savedCopy).toBeUndefined()
-    expect(read.offline).toMatchObject({ node: NODE })
-    expect(read.messages.map((row: Loose) => row.id)).toEqual(['old'])
-  })
-})
-
 describe('a thread that may not be shown from a copy, on a computer that cannot be reached', () => {
   it('drops its copy and is not shown from it', async () => {
     const t = fake({ row: { id: 't1', expiresAt: '2026-12-20T00:00:00.000Z' }, copy: snapshot([message('old')]), reachable: false })

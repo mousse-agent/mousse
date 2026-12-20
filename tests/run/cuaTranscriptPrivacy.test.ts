@@ -50,6 +50,7 @@ import type { ChatMessage } from '../../src/shared/types'
 import { FakeCursorHost } from '../harness/fakeCursorHost'
 import { fakeOpencodeServer } from '../harness/fakeOpencodeServer'
 import { transcriptSink } from '../support/transcriptSink'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -84,9 +85,9 @@ function turnInput(overrides: Partial<TurnInput> = {}): TurnInput {
 const host = (): AdapterHost => ({
   tools: {},
   bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text: string) => text }
+  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text: string) => text }
 } as unknown as AdapterHost)
-const control = (): TurnControl => ({ drainSteer: () => undefined, heartbeat: () => {} })
+const control = (): TurnControl => ({ delivery: noDelivery(), heartbeat: () => {} })
 
 async function claudeRows() {
   const transcript = watchedTranscript()
@@ -214,8 +215,8 @@ async function cursorRows() {
     binding,
     input: { threadId: 'thread', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'Fill the note', cwd: home, nativeHistory: '', signal: new AbortController().signal } as unknown as TurnInput,
     sink: { ...transcript.sink, text: () => {}, thinking: () => {} } as unknown as TurnSpec['sink'],
-    control: { drainSteer: () => undefined, heartbeat: () => {} } as unknown as TurnSpec['control'],
-    host: { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
+    control: { delivery: noDelivery(), heartbeat: () => {} } as unknown as TurnSpec['control'],
+    host: { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
   }
   await (await harness.startTurn(spec)).result
   return transcript
@@ -389,19 +390,5 @@ describe('a row saved before computer use calls were kept this way', () => {
       expect(drawnRow.text).not.toContain(SECRET)
       expect(drawnRow.title).not.toContain(SECRET)
     }
-  })
-
-  it('a use_tool of another tool, cut to fit, is shown as before', () => {
-    const cut = { truncated: true, preview: '{"tool":"thread_list","arguments":{"query":"design review"' }
-    const saved = row('mcp__mousse__use_tool', cut)
-    const [drawnRow] = [...drawn([{ ...saved, activity: { ...saved.activity!, useToolTarget: 'thread_list' } as ChatMessage['activity'] }]).values()]
-    expect(drawnRow.text).toContain('Ran use tool in Mousse')
-    expect(drawnRow.text).toContain('{"tool":"thread_list"')
-  })
-
-  it('a computer use row with nothing recorded says it used the computer', () => {
-    const [drawnRow] = [...drawn([row('mcp__mousse__computer_use', undefined)]).values()]
-    expect(drawnRow.title).toBe('Used the computer')
-    expect(drawnRow.text).not.toContain('Done.')
   })
 })

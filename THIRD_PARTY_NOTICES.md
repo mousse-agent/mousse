@@ -173,9 +173,17 @@ The exact source archives `bwrap` and `socat` were built from ship beside them, 
 
 Adapted from `kokoro-js` 1.2.1 (Apache-2.0; hexgrad and Xenova), `dist/kokoro.js`:
 
-- `src/main/readAloud/kokoroText.ts`: the text normalisation before phonemes, the punctuation kept around the espeak-ng phonemes, the fixes to those phonemes, and the choice of a voice's style by input length.
+- `src/main/readAloud/kokoroText.ts`: the text normalisation before phonemes, the tokenizer, and the choice of a voice's style by input length.
 
 The full Apache License 2.0 text is in `node_modules/kokoro-js/LICENSE`.
+
+## Misaki (read aloud's English phonemes for Kokoro)
+
+Adapted from `misaki` 0.9.4 (Apache-2.0; hexgrad), `misaki/en.py` and `misaki/espeak.py`:
+
+- `src/main/readAloud/misakiEn.ts`: the gold lexicon's lookup, its rules for `-s`, `-ed` and `-ing`, stress and context, the splitting of words into parts, and the mapping from espeak-ng's phonemes to Misaki's.
+
+Shipped unchanged from `misaki` 0.9.4: `misaki/data/us_gold.json` and `misaki/data/gb_gold.json`, as `resources/misaki/`, with the full Apache License 2.0 text in `resources/misaki/LICENSE`.
 
 ## ONNX Runtime and the ort crate (read aloud's voice engine)
 

@@ -66,22 +66,6 @@ describe('Pi launcher: command and arguments', () => {
     expect(Object.keys(node.env).filter((key) => key.startsWith('ELECTRON_'))).toEqual([])
     expect(Object.keys(electron.env).filter((key) => key.startsWith('ELECTRON_'))).toEqual(['ELECTRON_RUN_AS_NODE'])
   })
-
-  it('does not run on a Node older than Pi\'s engines (22.19)', () => {
-    const result = piLaunch({ env: piEnv({}), runtime, stateDir, provider: 'openrouter', model: 'm', thinking: 'off', host: { execPath: 'node', versions: { node: '22.18.9' } } })
-    expect(result).toMatchObject({ runs: 'no' })
-    expect(piLaunch({ env: piEnv({}), runtime, stateDir, provider: 'openrouter', model: 'm', thinking: 'off', host: { execPath: 'node', versions: { node: '22.19.0' } } })).toMatchObject({ runs: 'yes' })
-  })
-
-  it('finds the packaged runtime in the unpacked copy beside the asar', () => {
-    const app = resolve(tmpdir(), 'Mousse', 'resources', 'app.asar')
-    expect(piRuntimePaths(app)).toEqual({
-      root: join(`${app}.unpacked`, 'out', 'pi-runtime', 'pi-coding-agent'),
-      entry: join(`${app}.unpacked`, 'out', 'pi-runtime', 'pi-coding-agent', 'dist', 'bundle', 'rpc-entry.js'),
-      extension: join(`${app}.unpacked`, 'out', 'pi-runtime', 'mousse-extension.js')
-    })
-    expect(() => piRuntimePaths('relative/app')).toThrow()
-  })
 })
 
 describe('Pi launcher: environment', () => {
@@ -183,7 +167,11 @@ describe('Pi launcher: credentials', () => {
     for (const match of body.matchAll(/provider==="([\w-]+)"\)return\[([^\]]*)\]/g))
       table[match[1]] = match[2].split(',').map((item) => item.startsWith('"') ? JSON.parse(item) : constant(item)!)
     const map = /\{([^{}]*)\}\[provider\]/.exec(body)![1]
-    for (const match of map.matchAll(/(?:"([\w-]+)"|([\w]+)):"([A-Z0-9_]+)"/g)) table[match[1] ?? match[2]] = [match[3]]
+    for (const match of map.matchAll(/(?:"([\w-]+)"|([\w]+)):(?:"([A-Z0-9_]+)"|\[([^\]]+)\])/g)) {
+      table[match[1] ?? match[2]] = match[3]
+        ? [match[3]]
+        : match[4].split(',').map((item) => JSON.parse(item.trim()) as string)
+    }
     expect(Object.keys(table).length).toBeGreaterThan(30)
     expect(table).toEqual(PI_PROVIDER_ENV_KEYS)
     // Anthropic's federation identity is read beside the table (`getAnthropicFederation`).

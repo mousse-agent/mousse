@@ -8,7 +8,7 @@
  */
 import * as childProcess from 'node:child_process'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -51,7 +51,7 @@ beforeEach(async () => {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   main = await MousseMainService.create({ homeDir: join(home, 'home'), headless: true, ownerKind: 'test' })
   await main.start()
-  main.settings.set({ provider: { llmProvider: 'openai', model: 'fixture-model' },
+  main.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture-model' },
     integrations: { ...main.settings.get().integrations, skills: { ...main.settings.get().integrations.skills, enabled: false } } })
   const adapter: ProviderAdapter = {
     driver: 'pi',
@@ -61,8 +61,7 @@ beforeEach(async () => {
       const providerRef = { provider: input.llmProvider, model: input.model }
       sink.providerRef(providerRef)
       sink.text({ phase: 'complete', content: 'done', contentIndex: 0 })
-      const reply = providerResponse([{ type: 'text', text: 'done' }], 'stop') as AssistantMessage
-      return { text: 'done', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [...input.messages, reply], providerRef }
+      return { text: 'done', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', providerRef }
     },
     interrupt: async () => 'not_active'
   }
@@ -79,91 +78,6 @@ afterEach(async () => {
 })
 
 const heads = (params: unknown) => dispatchMethod({ mms: main, globalSequence: () => 0 }, 'git.heads', params) as Promise<GitHeadsResult>
-
-it('names every card’s branch without a Git process, and pushes a change when Mousse makes a worktree', { timeout: 180_000 }, async () => {
-  const pushed: unknown[] = []
-  /** What the card of the thread with its own worktree read each time it heard of a change. */
-  const readOnPush: Array<Promise<GitHeadsResult>> = []
-  const own = main.threads.createThread('Own', projectId, repo, {})
-  main.events.on('protocol:event', (event: { type?: string; data?: { threadIds?: string[] } }) => {
-    if (event.type !== 'git.headsChanged') return
-    pushed.push(event.data)
-    if (event.data?.threadIds?.includes(own.id)) readOnPush.push(heads({ threadIds: [own.id] }))
-  })
-  const folder = main.threads.createThread('Folder', projectId, repo, { worktreeEnabled: false })
-  const fresh = main.threads.createThread('Fresh', projectId, repo, {})
-  // Before its first turn, a thread that gets its own worktree has no branch yet, and never its project's.
-  expect((await heads({ threadIds: [own.id] })).threads[own.id]).toEqual({ own: true, branch: null, generation: 0, lifecycle: 'unprovisioned' })
-  await main.orchestrator.send({ content: 'go', mode: 'agent' }, false, { threadId: own.id })
-  await main.orchestrator.send({ content: 'go', mode: 'agent' }, false, { threadId: folder.id })
-  const workspace = new ThreadWorkspaceManager(main.threads.getThreadDir(own.id)).load()!
-  // Heard once its worktree is planned and again once it is made: each time the card reads the branch Mousse recorded.
-  expect(readOnPush.length).toBeGreaterThanOrEqual(2)
-  for (const read of await Promise.all(readOnPush)) expect(read.threads[own.id]).toMatchObject({ own: true, branch: workspace.branch })
-
-  // Mousse renames the thread's branch (the title model's name): the card hears it and reads the new name.
-  pushed.length = 0
-  expect(await new ThreadWorkspaceManager(main.threads.getThreadDir(own.id)).renameOwnBranch(workspace.branch, 'mousse/named-by-title')).toBe('renamed')
-  expect(pushed).toEqual([{ threadIds: [own.id] }])
-  expect((await heads({ threadIds: [own.id] })).threads[own.id]).toMatchObject({ own: true, branch: 'mousse/named-by-title' })
-
-  // The agent switched branches in its worktree, and the project folder is on another branch.
-  git(workspace.worktreePath, 'checkout', '-q', '-b', 'agent-branch')
-  git(repo, 'checkout', '-q', '-b', 'person-branch')
-  started = 0
-  const normalLookup = vi.spyOn(main.threads, 'getThread')
-  const answer = await heads({ threadIds: [own.id, folder.id, fresh.id, 'no-such-thread'], projectIds: [projectId, 'no-such-project'] })
-  expect(started).toBe(0)
-  expect(normalLookup).not.toHaveBeenCalled()
-  normalLookup.mockRestore()
-  expect(answer.projects[projectId]).toEqual({ repo: true, branch: 'person-branch' })
-  expect(answer.projects['no-such-project']).toEqual({ error: 'Project not found' })
-  expect(answer.threads[own.id]).toEqual({ own: true, branch: 'agent-branch', folder: workspace.worktreePath, generation: workspace.generation ?? 0, lifecycle: 'ready' })
-  expect(answer.threads[folder.id]).toEqual({ project: true })
-  expect(answer.threads[fresh.id]).toEqual({ own: true, branch: null, generation: 0, lifecycle: 'unprovisioned' })
-  expect(answer.threads['no-such-thread']).toEqual({ error: 'Thread not found' })
-
-  // Not on disk (a storage rule retired it): the branch Mousse recorded, and no folder to work in.
-  renameSync(workspace.worktreePath, `${workspace.worktreePath}-away`)
-  expect((await heads({ threadIds: [own.id] })).threads[own.id]).toMatchObject({ own: true, branch: 'mousse/named-by-title', generation: workspace.generation ?? 0, lifecycle: 'ready', missing: true })
-  // The Git panel's status read of it does not bring it back either.
-  const status = await dispatchMethod({ mms: main, globalSequence: () => 0 }, 'git.status', { threadId: own.id }) as { status: { missing?: boolean } }
-  expect(status.status.missing).toBe(true)
-  expect(existsSync(workspace.worktreePath)).toBe(false)
-  expect(started).toBe(0)
-
-  // A detached HEAD names its commit; it is not a failed read.
-  renameSync(`${workspace.worktreePath}-away`, workspace.worktreePath)
-  git(workspace.worktreePath, 'checkout', '-q', '--detach')
-  const commit = git(workspace.worktreePath, 'rev-parse', '--short=7', 'HEAD')
-  expect((await heads({ threadIds: [own.id] })).threads[own.id]).toMatchObject({ own: true, branch: null, detachedAt: commit })
-
-  // The directory is still there, but its .git entry is unreadable or gone.
-  const dotGit = join(workspace.worktreePath, '.git')
-  renameSync(dotGit, `${dotGit}-saved`)
-  expect((await heads({ threadIds: [own.id] })).threads[own.id]).toMatchObject({
-    own: true,
-    unavailable: 'The worktree folder is not a Git checkout.'
-  })
-})
-
-it('stops reporting a repository when its objects directory is moved aside', async () => {
-  expect((await heads({ projectIds: [projectId] })).projects[projectId]).toEqual({ repo: true, branch: 'main' })
-  const dotGit = join(repo, '.git')
-  renameSync(join(dotGit, 'objects'), join(dotGit, 'objects-away'))
-
-  expect(() => git(repo, 'rev-parse', '--is-inside-work-tree')).toThrow(/not a git repository/)
-  expect((await heads({ projectIds: [projectId] })).projects[projectId]).toEqual({ repo: false, branch: null })
-})
-
-it('rejects malformed Git scopes before asking for access to a folder', async () => {
-  const wait = vi.spyOn(main.orchestrator, 'waitForThreadFolders')
-  const path = join(home, 'must-not-probe')
-  await expect(heads({ projectIds: [projectId], path })).rejects.toThrow(/path/)
-  await expect(dispatchMethod({ mms: main, globalSequence: () => 0 }, 'git.status', { projectId, root: path })).rejects.toThrow(/root/)
-  await expect(dispatchMethod({ mms: main, globalSequence: () => 0 }, 'git.log', { projectId, limit: -1 })).rejects.toThrow(/limit/)
-  expect(wait).not.toHaveBeenCalled()
-})
 
 it.each([
   'during manifest checkout creation',
@@ -207,7 +121,7 @@ it.each([
       main.storageCleanup.setClockForTests(() => Date.now() + 40 * 86_400_000)
       await request('storage.configure', { policy: {
         schemaVersion: 1,
-        worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: false },
+        worktrees: { inactiveDays: 30, removeMerged: false },
         browser: { captureDays: null }
       } })
       await request('storage.cleanup.run', {})

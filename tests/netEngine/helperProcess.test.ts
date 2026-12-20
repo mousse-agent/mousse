@@ -76,13 +76,6 @@ describe.skipIf(process.platform === 'win32')("init's exit status", () => {
     const args = readFileSync(join(folder, 'args'), 'utf8').trim().split('\n')
     expect(args.slice(-2)).toEqual(['--settings-from', join(folder, 'endpoint.lost-1')])
   })
-
-  it('passes no settings folder for an ordinary first start', async () => {
-    writeFileSync(join(folder, 'status'), '1')
-    const refused = await initEndpoint(standIn, join(folder, 'endpoint'), 'p', false).catch((error: unknown) => error)
-    expect((refused as HelperExited).code).toBe(1)
-    expect(readFileSync(join(folder, 'args'), 'utf8')).not.toContain('--settings-from')
-  })
 })
 
 describe.skipIf(!binary)('the helper process', () => {

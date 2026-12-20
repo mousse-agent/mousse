@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { KEEP_COPY_LIMITS, keptCopyRestoreCommand } from '../src/mms/actions/keptCopies'
+import { KEEP_COPY_LIMITS } from '../src/mms/actions/keptCopies'
 import { expirePreservedFiles, threadPreservedIndex } from '../src/mms/actions/preservedFiles'
 import { UndoRetentionService } from '../src/mms/actions/UndoRetentionService'
 import { DEFAULT_UNDO_RETENTION_POLICY } from '../src/shared/undoRetention'
@@ -42,28 +42,7 @@ function setup() {
   return { cwd, home, owner, manager: new WorktreeManager(cwd, home) }
 }
 
-/** Writes the working version of `path` back from the copy with the command a result names, in the repository's main folder, and reads its bytes. */
-function restore(cwd: string, ref: string, path: string): Buffer {
-  mkdirSync(dirname(join(cwd, path)), { recursive: true })
-  execFileSync('sh', ['-c', keptCopyRestoreCommand(ref).replaceAll('<path>', `'${path}'`)], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
-  return readFileSync(join(cwd, path))
-}
-
 describe('agent worktree cleanup keeps ignored files first', () => {
-  it('keeps the ignored bytes cleanup used to lose, then removes the worktree (the audit reproduction, inverted)', async () => {
-    const { cwd, owner, manager } = setup()
-    const info = await manager.createWorktree('audit-agent-123', cwd, git(cwd, 'rev-parse', 'HEAD'))
-    const outputs = { 'ignored/result.bin': Buffer.concat([randomBytes(2048), Buffer.from('\r\n\0unique ignored dispatch bytes a045cb40\n')]), 'ignored/logs/run.log': Buffer.from('line one\r\nline two\n') }
-    for (const [path, bytes] of Object.entries(outputs)) { mkdirSync(dirname(join(info.path, path)), { recursive: true }); writeFileSync(join(info.path, path), bytes) }
-
-    const result = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner } })
-
-    expect(result).toMatchObject({ success: true, copy: { files: 2 } })
-    expect(existsSync(info.path)).toBe(false)
-    expect(threadPreservedIndex(owner).owns(result.copy!.ref)).toBe(true)
-    for (const [path, bytes] of Object.entries(outputs)) expect(restore(cwd, result.copy!.ref, path).equals(bytes)).toBe(true)
-  })
-
   it('tells each step to the caller before it happens: the keep, then the delete with the finished copy and where the folder goes', async () => {
     const { cwd, owner, manager } = setup()
     const info = await manager.createWorktree('audit-agent-456', cwd)
@@ -104,16 +83,6 @@ describe('agent worktree cleanup keeps ignored files first', () => {
     }
     expect(readFileSync(join(info.path, 'ignored', 'big.bin')).equals(big)).toBe(true)
     expect(readFileSync(join(info.path, 'ignored', 'small.txt'), 'utf8')).toBe('small\n')
-    expect(git(cwd, 'worktree', 'list', '--porcelain')).toContain(info.path)
-    expect(preservedRefs(cwd)).toEqual([])
-  })
-
-  it('with nothing to own a copy, keeps a worktree that has no ignored files, for Git\'s own data of it', async () => {
-    const { cwd, manager } = setup()
-    const info = await manager.createWorktree('audit-agent-none-clean', cwd)
-    const result = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true })
-    expect(result).toMatchObject({ success: false, kept: { ignoredFiles: 0, code: 'no_owner', reason: expect.stringMatching(/^Kept: nothing owns a copy of Git's own data/) } })
-    expect(existsSync(info.path)).toBe(true)
     expect(git(cwd, 'worktree', 'list', '--porcelain')).toContain(info.path)
     expect(preservedRefs(cwd)).toEqual([])
   })

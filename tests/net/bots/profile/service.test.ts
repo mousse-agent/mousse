@@ -2,17 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { BotRuntimeAdapter } from '../../../../src/mms/net/contracts'
 import { ScriptedBotRuntime } from '../scriptedRuntime'
 import { join } from 'node:path'
-import { existsSync } from 'node:fs'
 import { SpaceCurrentIdentity } from '../../../../src/mms/spaces/SpaceCurrentIdentity'
 import { BotProfileService } from '../../../../src/mms/bots/space/BotProfileService'
-import {
-  NativeBotRuntime,
-  ReaderToolPort,
-  effectiveBotPolicyDigest,
-  nativeSdkVersion,
-  modelDigest,
-  type NativeBotDefinition
-} from '../../../../src/mms/bots/space/runtime'
+import { NativeBotRuntime, effectiveBotPolicyDigest, nativeSdkVersion, modelDigest, type NativeBotDefinition } from '../../../../src/mms/bots/space/runtime'
 import { ProviderAuthService } from '../../../../src/mms/providers/ProviderAuthService'
 import { SettingsStore } from '../../../../src/mms/settings/SettingsStore'
 import { MousseConfigStore } from '../../../../src/mms/config/MousseConfigStore'
@@ -84,7 +76,6 @@ async function fixture(
     projects = new ProjectManager(p.path),
     threads = new ThreadDataStore(projects, p.path, {
       profileId: 'profile-a',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   let bots!: BotProfileService
@@ -196,7 +187,7 @@ async function fixture(
       flush
     },
     native = {
-      settings: new SettingsStore(MousseConfigStore.load(p.path)),
+      settings: new SettingsStore(MousseConfigStore.loadProfile(p.path)),
       providerAuth: auth,
       sdkVersion: nativeSdkVersion(),
       definition,
@@ -306,38 +297,6 @@ it('keeps actual native production qualification inactive and rejects snapshots 
   await expect(delivery).rejects.toMatchObject({ code: 'profile_unsupported' })
   expect(f.contexts).toHaveLength(0)
   expect(f.p.db.database.prepare('SELECT count(*) AS n FROM net_executions').get()!.n).toBe(0)
-})
-it('runs the actual native model only after real TLS acceptance, with isolated actual MMS workspace and durable spend', async () => {
-  const f = await fixture({ qualification: true }),
-    input = f.message(),
-    id = await f.bots.receiveStored(input.record, f.p.store.getStream(input.stream)!)[0]
-  await f.bots.drain()
-  const record = f.executions.get(id!)!,
-    accepted = f.outbox
-      .list(record.binding!.stream)
-      .find((entry) => decodeEnvelope(entry.envelope).envelope.type === 'bot.run.accepted')!
-  expect(record.state).toBe('completed')
-  expect(accepted.state).toBe('sent')
-  expect(f.authority.executionBinding(f.space.space, id!)?.trigger).toBe(input.record.id)
-  expect(f.contexts).toHaveLength(1)
-  expect(f.contexts[0].profile).toBe('chat')
-  expect(f.contexts[0].prompt).toBe('Public mention')
-  expect(f.budgets.remaining(f.bot, f.space.space, f.p.clock.now())).toBe(990)
-  expect(
-    existsSync(
-      join(
-        f.threads.getThreadDir(record.binding!.backingThreadId),
-        'bot-workspaces',
-        record.binding!.workspaceId,
-        '.net-bot-workspace.json'
-      )
-    )
-  ).toBe(true)
-  expect(
-    f.bots.compartments.history(record.binding!.compartment, 10).map((turn) => turn.text)
-  ).toEqual(['Public mention', 'Exact profile answer'])
-  await f.bots.receiveStored(input.record, f.p.store.getStream(input.stream)!)[0]
-  expect(f.contexts).toHaveLength(1)
 })
 it('retains unknown acceptance without model calls and denies real private progress until authority commits acceptance', async () => {
   const f = await fixture({ qualification: true, blocked: true, private: true })
@@ -455,7 +414,6 @@ it('adopts client bindings only from genuine bot history plus the indexed owner 
     projects = new ProjectManager(reader.path),
     threads = new ThreadDataStore(projects, reader.path, {
       profileId: 'reader',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   const bots = new BotProfileService({
@@ -722,18 +680,6 @@ it('never starts presence heartbeats for the actual unqualified production adapt
   expect(f.presenceSent).toEqual([])
   expect(f.contexts).toEqual([])
 })
-it('keeps trusted activation idempotent without duplicate watches or model effects', async () => {
-  const f = await fixture({ qualification: true, presence: true }),
-    watch = vi.spyOn(f.bots.presence, 'watch')
-  f.bots.onActivated()
-  f.bots.onActivated()
-  expect(watch).not.toHaveBeenCalled()
-  f.p.clock.advance(20000)
-  await vi.waitFor(() => expect(f.presenceSent).toHaveLength(1))
-  await new Promise<void>((resolve) => setImmediate(resolve))
-  expect(f.presenceSent[0].counter).toBe(1)
-  expect(f.contexts).toEqual([])
-})
 it.each(['stopped', 'unqualified', 'frozen', 'archive-fenced', 'closed'] as const)(
   'does not reactivate signed heartbeat watches for a %s bot',
   async (state) => {
@@ -755,116 +701,3 @@ it.each(['stopped', 'unqualified', 'frozen', 'archive-fenced', 'closed'] as cons
     expect(f.contexts).toEqual([])
   }
 )
-
-it('fences accepted work paused before start even after a second mention refreshes the same scoped proof', async () => {
-  const f = await fixture({ qualification: true, scopedAdmission: true }),
-    first = f.message(),
-    refresh = f.bots.refresh.bind(f.bots)
-  let resume!: () => void,
-    paused = false
-  const barrier = new Promise<void>((resolve) => {
-    resume = resolve
-  })
-  vi.spyOn(f.bots, 'refresh').mockImplementation(async (space) => {
-    if (
-      !paused &&
-      f.executions.find({ scope: space, target: f.bot, trigger: first.record.id })?.state ===
-        'accepted'
-    ) {
-      paused = true
-      await barrier
-    }
-    await refresh(space)
-  })
-  const model = vi.spyOn(f.runtime, 'run'),
-    tool = vi.spyOn(ReaderToolPort.prototype, 'execute')
-  const delivery = f.bots.receiveStored(first.record, f.p.store.getStream(first.stream)!)[0]
-  await vi.waitFor(() => expect(paused).toBe(true))
-  const record = f.executions.find({
-    scope: f.space.space,
-    target: f.bot,
-    trigger: first.record.id
-  })!
-  expect(record.state).toBe('accepted')
-  expect(
-    f.outbox
-      .list(record.binding!.stream)
-      .find((entry) => decodeEnvelope(entry.envelope).envelope.type === 'bot.run.accepted')?.state
-  ).toBe('sent')
-  f.p.host.postMeta(f.space.space, 'settings.changed', { settings: { minProtoMinor: 1 } })
-  f.bots.onMetaChanged(f.space.space)
-  const second = f.message(),
-    prepare = vi.spyOn(f.current, 'prepareAdmission'),
-    another = f.bots.receiveStored(second.record, f.p.store.getStream(second.stream)!)[0]
-  // Attach before resuming: the second pending mention must refresh the very same member proof.
-  const secondResult = another.catch((error) => error)
-  await vi.waitFor(() => expect(prepare).toHaveBeenCalled())
-  await secondResult
-  expect(() =>
-    f.current.verifyMentionAuthor(
-      first,
-      f.p.store.getStream(first.stream)!,
-      decodeEnvelope(first.record.envelope).envelope
-    )
-  ).not.toThrow()
-  resume()
-  await delivery
-  await f.bots.drain()
-  expect(f.contexts).toHaveLength(0)
-  expect(model).not.toHaveBeenCalled()
-  expect(tool).not.toHaveBeenCalled()
-  tool.mockRestore()
-  expect(f.p.db.database.prepare('SELECT count(*) AS n FROM net_budget_calls').get()!.n).toBe(0)
-  expect(f.executions.get(record.id)).toMatchObject({
-    state: 'failed',
-    error: { code: 'upgrade_required' }
-  })
-  expect(
-    f.p.db.database
-      .prepare('SELECT code FROM net_bot_terminal_pending WHERE execution=?')
-      .get(record.id)?.code
-  ).toBe('upgrade_required')
-  expect(f.budgets.remaining(f.bot, f.space.space, f.p.clock.now())).toBe(1000)
-  expect(
-    f.p.db.database
-      .prepare('SELECT active FROM net_bot_admission_slots WHERE execution=?')
-      .get(record.id)?.active
-  ).toBe(0)
-  expect(f.bots.execution.flushTerminalPending()).toBe(0)
-})
-
-it('aborts an active provider and keeps a pending terminal receipt when the protocol minimum rises', async () => {
-  const f = await fixture({ qualification: true, paused: true }),
-    input = f.message(),
-    delivery = f.bots.receiveStored(input.record, f.p.store.getStream(input.stream)!)[0]
-  await vi.waitFor(() => expect(f.contexts).toHaveLength(1))
-  const record = f.executions.find({
-    scope: f.space.space,
-    target: f.bot,
-    trigger: input.record.id
-  })!
-  f.p.host.postMeta(f.space.space, 'settings.changed', { settings: { minProtoMinor: 1 } })
-  expect(() => f.bots.admission.assertExecutionCurrent(record.id)).toThrow(
-    expect.objectContaining({ code: 'upgrade_required' })
-  )
-  f.bots.onMetaChanged(f.space.space)
-  await delivery
-  await f.bots.drain()
-  expect(f.signals[0].aborted).toBe(true)
-  expect(f.contexts).toHaveLength(1)
-  expect(f.executions.get(record.id)?.state).toBe('cancelled')
-  expect(
-    f.p.db.database.prepare('SELECT spent FROM net_budget_calls WHERE execution=?').get(record.id)
-      ?.spent
-  ).toBe(10)
-  expect(
-    f.p.db.database
-      .prepare('SELECT execution FROM net_bot_terminal_pending WHERE execution=?')
-      .get(record.id)?.execution
-  ).toBe(record.id)
-  expect(
-    f.outbox
-      .list(record.binding!.stream)
-      .map((entry) => decodeEnvelope(entry.envelope).envelope.type)
-  ).toEqual(['bot.run.accepted'])
-})

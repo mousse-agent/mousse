@@ -714,7 +714,6 @@ export class AttachedThreads {
       case 'workspace.updated':
       case 'git.selectionChanged':
       case 'thread.title-generation-failed':
-      case 'steer.now':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
       // The whole picture, with the thread's id qualified; one too large to send says only that it changed
       // (`omitted`), and the window reads it again.
@@ -785,6 +784,12 @@ export class AttachedThreads {
         type: 'turn.state',
         data: qualifyRoutedEvent('turn.state', state.turnState, context)
       })
+    // The subagent list travels only as notes, which are never replayed: any sent while the stream was away are lost,
+    // so windows read the list again.
+    this.push(attachment, {
+      type: 'subagents.updated',
+      data: qualifyRoutedEvent('subagents.updated', { parentThreadId: owner }, context)
+    })
   }
 
   // ------------------------------------------------------------------ snapshots

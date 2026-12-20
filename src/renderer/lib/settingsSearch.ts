@@ -36,8 +36,10 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Custom CSS', section: 'appearance', anchor: 'appearance-custom-css', keywords: ['theme', 'css', 'stylesheet', 'custom theme'] },
   { title: 'Accent color', section: 'appearance', anchor: 'appearance-accent', keywords: ['colour', 'appearance'] },
   { title: 'Thread path in title bar', section: 'appearance', anchor: 'appearance-thread-path', keywords: ['breadcrumb', 'back', 'forward', 'history', 'navigation', 'subagent', 'parent'] },
-  { title: 'Acrylic glass', section: 'appearance', anchor: 'appearance-acrylic', keywords: ['translucent', 'transparent', 'blur', 'window'] },
-  { title: 'Glass intensity', section: 'appearance', anchor: 'appearance-glass-intensity', keywords: ['acrylic', 'blur', 'opacity'] },
+  { title: 'Window transparency', section: 'appearance', anchor: 'appearance-acrylic', keywords: ['acrylic', 'translucent', 'transparent', 'blur', 'window', 'desktop'] },
+  { title: 'Transparency amount', section: 'appearance', anchor: 'appearance-glass-intensity', keywords: ['acrylic', 'glass intensity', 'opacity', 'window'] },
+  { title: 'In-app glass', section: 'appearance', anchor: 'appearance-app-glass', keywords: ['glass', 'frosted', 'blur', 'menus', 'dialogs', 'translucent'] },
+  { title: 'Glass amount', section: 'appearance', anchor: 'appearance-app-glass-intensity', keywords: ['glass', 'frosted', 'blur', 'opacity', 'menus'] },
   { title: 'Animation speed', section: 'appearance', anchor: 'appearance-animation-speed', keywords: ['motion', 'reduce motion', 'transitions', 'fast', 'slow'] },
   { title: 'Interface font', section: 'appearance', anchor: 'appearance-interface-font', keywords: ['typeface', 'text', 'google fonts'] },
   { title: 'Code font', section: 'appearance', anchor: 'appearance-code-font', keywords: ['monospace', 'typeface', 'terminal', 'editor'] },
@@ -61,7 +63,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Needs you', section: 'general', anchor: 'general-notify-needs-you', keywords: ['notifications', 'when a thread needs you', 'question', 'approval', 'toast', 'sound'] },
   { title: 'Stopped', section: 'general', anchor: 'general-notify-stopped', keywords: ['notifications', 'when a thread stops', 'interrupted', 'failed', 'usage limit', 'toast', 'sound'] },
   { title: 'Keep computer awake', section: 'general', anchor: 'general-keep-awake', keywords: ['sleep', 'awake', 'power', 'caffeinate', 'suspend', 'idle', 'battery'] },
-  { title: 'Pick a project for new threads', section: 'general', anchor: 'general-new-thread-picker', keywords: ['new thread', 'project picker', 'picker', 'grid', 'choose project', 'one click'] },
   { title: 'Archive private threads after', section: 'general', anchor: 'general-private-expiry', keywords: ['private', 'expire', 'expiry', 'auto archive', 'auto delete', 'timer', 'incognito', 'chats'] },
   { title: 'All threads on my other devices', section: 'general', anchor: 'general-remote-notifications', keywords: ['notifications', 'remote', 'computers'] },
   { title: 'Notify for bot threads', section: 'general', anchor: 'general-bot-thread-notifications', keywords: ['notifications', 'bots', 'hidden', 'sidebar'] },
@@ -95,9 +96,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Thread titles', section: 'agents', anchor: 'agents-title-model', keywords: ['title model', 'naming', 'chat titles'] },
   { title: 'Title prompt', section: 'agents', anchor: 'agents-title-prompt', keywords: ['title instructions', 'naming prompt', 'thread titles'] },
   { title: 'Bot model', section: 'agents', anchor: 'agents-bot-model', keywords: ['bot model', 'bots', 'personal bots'] },
-  { title: 'Context', section: 'agents', anchor: 'agents-context', keywords: ['compaction', 'prompt cache'] },
-  { title: 'Compact context', section: 'agents', anchor: 'agents-context-compaction', keywords: ['compaction', 'tokens', 'summarize'] },
-  { title: 'When the cache expires', section: 'agents', anchor: 'agents-idle-compaction', keywords: ['cache', 'idle', 'compact', 'suggest'] },
   { title: 'Subagents', section: 'agents', anchor: 'agents-subagents', keywords: ['subagent'] },
   { title: 'Worktree per subagent', section: 'agents', anchor: 'agents-subagent-worktrees', keywords: ['experimental', 'branch', 'give each subagent its own worktree'] },
   { title: 'GitHub', section: 'source-control', anchor: 'source-control-github', keywords: ['gh', 'github cli', 'sign in', 'sign out', 'login', 'account', 'connect', 'clone'] },
@@ -149,7 +147,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Opacity at rest', section: 'pill', anchor: 'pill-rest-opacity', keywords: ['pill', 'see-through', 'transparent', 'fade'] },
   { title: 'Desktop shortcuts', section: 'pill', anchor: 'pill-shortcuts', keywords: ['global shortcuts', 'pill', 'quick chat', 'voice chat', 'dictate', 'show or hide the pill', 'meeting notes', 'wayland', 'keyboard'] },
   { title: 'Pause before sending', section: 'pill', anchor: 'pill-voice-pause', keywords: ['voice chat', 'end of turn', 'silence', 'quiet', 'pill'] },
-  { title: 'Interrupt by voice', section: 'pill', anchor: 'pill-voice-interrupt', keywords: ['voice chat', 'barge in', 'stop reply', 'pill'] },
   { title: 'Say when a reply is slow', section: 'pill', anchor: 'pill-voice-processing-cues', keywords: ['voice chat', 'filler', 'thinking', 'still working', 'pill'] },
   { title: 'Record computer audio', section: 'pill', anchor: 'pill-meeting-computer-audio', keywords: ['meeting notes', 'system audio', 'call', 'sources', 'pill'] },
 
@@ -158,7 +155,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
   { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
   { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-plus', keywords: ['mousse plus', 'plus', 'free', 'plan', 'relay', 'sign in', 'login', 'account', 'email', 'google', 'hosts'] },
-  { title: 'Phones on your account', section: 'connections', anchor: 'devices-account-phones', keywords: ['phone', 'phones', 'mobile', 'account', 'mousse id', 'signed in'], needs: { anchor: 'account-mousse-plus', reason: 'Appears only while signed in to Mousse ID with account access on.' } },
   { title: 'Your own relay', section: 'this-computer', anchor: 'devices-own-relay', keywords: ['self-hosted relay', 'relay', 'mousse-relay'] },
   { title: 'Reach this computer', section: 'this-computer', anchor: 'devices-engine-reach', keywords: ['same network', 'wi-fi', 'lan', 'tailscale', 'port forward', 'tunnel', 'relay', 'internet'] },
   { title: 'Let my editor reach my other devices', section: 'connections', anchor: 'devices-editors', keywords: ['editors', 'ssh', 'computers'] },
@@ -174,7 +170,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: STORAGE_RULE_COPY.merged.title, section: 'storage', anchor: 'storage-merged', keywords: ['cleanup'] },
   { title: STORAGE_RULE_COPY.captures.title, section: 'storage', anchor: 'storage-captures', keywords: ['browser data', 'screenshots'] },
 
-  { title: 'Performance', section: 'labs', anchor: 'labs-hybrid-bot-faces', keywords: ['bots', 'bot faces', 'gpu', '2d', 'hybrid', 'rendering', 'experimental'] },
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },
   { title: 'Shimmer animations', section: 'labs', anchor: 'labs-shimmer-animations', keywords: ['performance', 'gpu', 'motion', 'loading', 'activity'] },
@@ -217,43 +212,8 @@ export function searchIndex(): readonly SettingsSearchEntry[] {
   return [...SETTINGS_SEARCH_INDEX, ...SHORTCUT_SEARCH_INDEX]
 }
 
-/**
- * Anchors of settings that moved, mapped to where they are now, so a link or landing that still names
- * the old anchor reaches the setting. Add the old anchor here whenever a setting's anchor changes.
- */
-export const SETTINGS_ANCHOR_ALIASES: Readonly<Record<string, string>> = {
-  // Moved from Appearance to the Chat page.
-  'appearance-chat': 'chat-conversation',
-  'appearance-chat-width': 'chat-width',
-  'appearance-render-math': 'chat-render-math',
-  'appearance-reply-pacing': 'chat-reply-pacing',
-  'appearance-turn-changed-files': 'chat-turn-changed-files',
-  'appearance-composer': 'chat-composer',
-  'appearance-context-ring': 'chat-context-ring',
-  'appearance-frosted-composer': 'chat-frosted-composer',
-  // Moved from General and Agents to the Guardrails page.
-  'general-goal-turns': 'guardrails-goal-turns',
-  'agents-automations': 'guardrails-automations',
-  'agents-automations-interval': 'guardrails-automations-interval'
-}
-
-/** The anchor a setting has now: `anchor` itself, or where it moved to. */
-export function currentSettingsAnchor(anchor: string, aliases: Readonly<Record<string, string>> = SETTINGS_ANCHOR_ALIASES): string {
-  return Object.hasOwn(aliases, anchor) ? aliases[anchor] : anchor
-}
-
-/**
- * The page to open for `section` with `anchor`: the page the setting is on now, when the search knows the anchor (a
- * setting that moved, asked for by its old page and anchor), otherwise `section`.
- */
-export function settingsSectionFor(section: SettingsSectionId, anchor: string | undefined): SettingsSectionId {
-  return (anchor && settingsSearchEntry(anchor)?.section) || section
-}
-
-/** The index entry for an anchor (old anchors included), if the search knows it. */
-export function settingsSearchEntry(anchor: string): SettingsSearchEntry | undefined {
-  const current = currentSettingsAnchor(anchor)
-  return SETTINGS_SEARCH_INDEX.find((entry) => entry.anchor === current) ?? SHORTCUT_SEARCH_INDEX.find((entry) => entry.anchor === current)
+function settingsSearchEntry(anchor: string): SettingsSearchEntry | undefined {
+  return SETTINGS_SEARCH_INDEX.find((entry) => entry.anchor === anchor) ?? SHORTCUT_SEARCH_INDEX.find((entry) => entry.anchor === anchor)
 }
 
 /** A page as the search sees it: its name and the words it is found by. */
@@ -401,7 +361,6 @@ export function landOnSettingsAnchor(
   landing: SettingsAnchorLanding,
   { quietMs = ANCHOR_QUIET_MS, waitMs = ANCHOR_WAIT_MS }: { quietMs?: number; waitMs?: number } = {}
 ): () => void {
-  anchor = currentSettingsAnchor(anchor)
   if (revealSettingsAnchor(root, anchor)) {
     landing.onDone()
     return () => {}

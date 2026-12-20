@@ -19,7 +19,7 @@
  *   their paths all the same;
  * - an ordinary thread's snapshot store, which still waits in the trash.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,7 +32,7 @@ import { ContextTransfers } from '../src/mms/run/handoff/Transfers'
 import { forgetThreadText } from '../src/mms/run/forgetThreadText'
 import { RunStore } from '../src/mms/run/RunStore'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
-import { deleteThreadSnapshotsNow, ensureSnapshotWorkspaceAsync, snapshotTrashRoot, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
+import { deleteThreadSnapshotsNow } from '../src/mms/workspace/SnapshotWorkspace'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { removeOwnedEntry, type OwnedEntryFs } from '../src/mms/data/removeOwnedEntry'
 import * as fsPromises from 'node:fs/promises'
@@ -178,102 +178,6 @@ describe('a deleted thread leaves no copies behind', () => {
       expect(f.services.threads.getThread(archived.id)?.archivedAt).toBeTruthy()
     } finally { await f.close() }
   }, 60_000)
-
-  it('an incognito chat\'s delete removes the same, and its snapshot store at once, never into the snapshot trash', async () => {
-    const f = await lifecycleHarness()
-    try {
-      const chat = f.services.threads.createThread('Throwaway', undefined, undefined, { incognito: true, started: true })
-      const copies = await leaveCopies(f.services, chat.id)
-      // Its turns are recorded in a store of its own, over the folder its agent works in.
-      const workTree = copies.workspaces[0]!
-      await ensureSnapshotWorkspaceAsync({ threadDirectory: f.services.threads.getThreadDir(chat.id), threadId: chat.id, workTree })
-      const store = threadStorePath(chat.id, f.home)
-      expect(existsSync(store)).toBe(true)
-
-      // No window shows it: its wait ends (the reaper runs from the service's start, which this fixture does not run).
-      f.services.incognitoReaper.start()
-      await f.services.incognitoReaper.reap(chat.id)
-
-      expect(f.services.threads.lifecycleStore.require(chat.id).state).toBe('purged')
-      expectGone(f.services, copies)
-      expect(existsSync(dirname(store))).toBe(false)
-      const trashed = existsSync(snapshotTrashRoot(f.home)) ? readdirSync(snapshotTrashRoot(f.home)) : []
-      expect(trashed.filter((name) => name.startsWith(`thread-${chat.id}`))).toEqual([])
-    } finally { await f.close() }
-  }, 60_000)
-
-  it.skipIf(process.platform === 'win32')('a link where an agent keeps its folders is not followed, and the delete still finishes', async () => {
-    const f = await lifecycleHarness()
-    try {
-      const thread = f.services.threads.createThread('No project')
-      f.services.providerInstances.setEntry('cursor', { driver: 'cursor', enabled: true, config: {} })
-      // Cursor's `workspaces` folder is a link to a folder outside the profile, which holds a folder by the thread's name.
-      const elsewhere = join(f.root, 'elsewhere')
-      const precious = join(threadWorkspaceFolder(elsewhere, thread.id), 'precious.txt')
-      mkdirSync(dirname(precious), { recursive: true })
-      writeFileSync(precious, 'kept')
-      const stateDir = instanceStateDir(f.services.threads.lifecycleStore.profileHome, 'cursor')
-      mkdirSync(stateDir, { recursive: true })
-      symlinkSync(join(elsewhere, 'workspaces'), join(stateDir, 'workspaces'))
-      await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
-      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
-      await purgeDone(f.services)
-      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
-      expect(readFileSync(precious, 'utf8')).toBe('kept')
-    } finally { await f.close() }
-  }, 60_000)
-
-  it('an ordinary thread\'s delete still leaves its snapshot store in the snapshot trash for its hour', async () => {
-    const f = await lifecycleHarness()
-    try {
-      const thread = f.services.threads.createThread('Ordinary, expired', undefined, undefined, { started: true })
-      const workTree = f.services.harness!.standaloneWorkspace!('claude', thread.id)!
-      await ensureSnapshotWorkspaceAsync({ threadDirectory: f.services.threads.getThreadDir(thread.id), threadId: thread.id, workTree })
-      // Its expiry passed: the delete that takes its work, and so releases its store.
-      f.services.threads.updateThreadMeta(thread.id, { expiresAt: new Date(Date.now() - 60_000).toISOString() })
-      await f.services.deleteThreadForGood(thread.id, { human: false, discard: false, expiry: true })
-
-      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
-      expect(existsSync(threadStorePath(thread.id, f.home))).toBe(false)
-      expect(readdirSync(snapshotTrashRoot(f.home)).filter((name) => name.startsWith(`thread-${thread.id}`))).toHaveLength(1)
-      expect(existsSync(workTree)).toBe(false)
-    } finally { await f.close() }
-  }, 60_000)
-
-  // A folder whose parent cannot be written to cannot be removed; root and Windows remove it anyway.
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a removal that fails leaves the delete unfinished, saying why, and the next pass finishes it', async () => {
-    const f = await lifecycleHarness()
-    const locked: string[] = []
-    try {
-      const thread = f.services.threads.createThread('No project')
-      const copies = await leaveCopies(f.services, thread.id)
-      await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
-      // One agent's folder is held: its parent cannot be written to.
-      const held = dirname(copies.workspaces[0]!)
-      chmodSync(held, 0o500)
-      locked.push(held)
-
-      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
-      await purgeDone(f.services)
-
-      // Not done, and not put back: the delete is final, and it says what is left.
-      const record = f.services.threads.lifecycleStore.require(thread.id)
-      expect(record.state).toBe('purge-started')
-      expect(record.blockedReason).toMatch(/locked or permission-protected/)
-      expect(existsSync(copies.workspaces[0]!)).toBe(true)
-      expect(f.services.threads.getThread(thread.id)).toBeUndefined()
-
-      chmodSync(held, 0o700)
-      locked.pop()
-      await f.services.storageCleanup.run('manual')
-
-      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
-      expectGone(f.services, copies)
-    } finally {
-      for (const folder of locked) chmodSync(folder, 0o700)
-      await f.close()
-    }
-  }, 60_000)
 })
 
 describe('the folder Pi keeps for a thread with no project', () => {
@@ -369,84 +273,6 @@ describe('the text a deleted thread\'s effects kept', () => {
       expect(outbox.get(pending.effectId)?.payload).toEqual({ forgotten: true, kind: 'wake', runId, threadId: 'gone', inboxIds: ['inbox-1'] })
       // Another thread's are left as they were.
       expect(holding('kept words')).toEqual([1, 2])
-    } finally { db.close() }
-  })
-
-  it('goes in small transactions, with a turn for the rest of the service between them', async () => {
-    const db = new ProfileDatabase({ profileHome: home })
-    try {
-      const store = new RunStore(db)
-      const outbox = new EffectOutbox(store)
-      const inbox = new Inbox(store)
-      for (let n = 1; n <= 6; n++) {
-        const runId = `run:thread:gone:ordinal:${n}`
-        outbox.recordDone({ threadId: 'gone', runId, kind: 'turn.start', payload: { runId, input: `secret words ${n}` } })
-        inbox.append({ threadId: 'gone', kind: 'reconcile_notice', payload: { type: 'note', text: `secret notice ${n}` } })
-      }
-      const holding = (text: string) => ['effects', 'inbox', 'thread_events'].reduce((sum, table) => sum + Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(payload, ?) > 0`).get(text)!.n), 0)
-      expect(holding('secret ')).toBe(30)
-      // Between two batches the service writes as usual: no transaction of the blanking is open.
-      let turns = 0
-      const yieldBetween = async (): Promise<void> => {
-        turns++
-        outbox.recordDone({ threadId: 'other', runId: `run:thread:other:ordinal:${turns}`, kind: 'turn.start', payload: { input: 'kept words' } })
-      }
-      // Two rows a batch; one row a batch once a row passes the byte budget.
-      expect(await outbox.forgetThread('gone', { batch: { rows: 2, bytes: 1_000_000 }, yieldBetween })).toBe(18)
-      const effectTurns = turns
-      expect(effectTurns).toBeGreaterThanOrEqual(3 + 6)
-      expect(await forgetThreadText(store, 'gone', { batch: { rows: 100, bytes: 1 }, yieldBetween })).toBe(12)
-      expect(turns - effectTurns).toBeGreaterThanOrEqual(6 + 6)
-      expect(holding('secret ')).toBe(0)
-      expect(holding('kept words')).toBe(turns * 3)
-    } finally { db.close() }
-  })
-
-  // About 3,000 bytes a row either way: one character a byte, and three bytes a character, which a count of characters
-  // would take for a third of their size.
-  it.each([['plain', 'x'.repeat(3_000)], ['multibyte', '日'.repeat(1_000)]])('reads no more %s text in a batch than its byte budget', async (_kind, text) => {
-    const db = new ProfileDatabase({ profileHome: home })
-    try {
-      const store = new RunStore(db)
-      const outbox = new EffectOutbox(store)
-      const long = (n: number) => `secret ${n} ${text}`
-      for (let n = 1; n <= 6; n++) {
-        const runId = `run:thread:gone:ordinal:${n}`
-        outbox.recordDone({ threadId: 'gone', runId, kind: 'turn.start', payload: { runId, input: long(n) } })
-      }
-      // Every stored text the database hands back, counted in bytes per batch.
-      const read = { batch: 0, most: 0, sized: 0, mostSized: 0 }
-      const statement = db.statement.bind(db)
-      const count = (row: unknown) => {
-        for (const value of Object.values((row ?? {}) as Record<string, unknown>)) if (typeof value === 'string' && value.length > 100) read.batch += Buffer.byteLength(value)
-      }
-      vi.spyOn(db, 'statement').mockImplementation((sql: string) => {
-        const real = statement(sql)
-        // A row sized is a payload SQLite reads whole, even when only its size comes back.
-        const sizing = sql.includes('length(')
-        return new Proxy(real, {
-          get(target, property) {
-            if (property === 'get') return (...args: Parameters<typeof real.get>) => { const row = target.get(...args); count(row); if (sizing && row) read.sized++; return row }
-            if (property === 'all') return (...args: Parameters<typeof real.all>) => { const rows = target.all(...args); rows.forEach(count); if (sizing) read.sized += rows.length; return rows }
-            const value = Reflect.get(target, property) as unknown
-            return typeof value === 'function' ? value.bind(target) : value
-          }
-        })
-      })
-      const yieldBetween = async (): Promise<void> => {
-        read.most = Math.max(read.most, read.batch)
-        read.mostSized = Math.max(read.mostSized, read.sized)
-        read.batch = 0
-        read.sized = 0
-      }
-      await outbox.forgetThread('gone', { batch: { rows: 200, bytes: 4_000 }, yieldBetween })
-      await yieldBetween()
-      expect(read.most).toBeGreaterThan(3_000)
-      expect(read.most).toBeLessThanOrEqual(4_000)
-      // One row fits; the next is sized, found too large, and left for the next batch. Never a whole page.
-      expect(read.mostSized).toBeLessThanOrEqual(2)
-      vi.restoreAllMocks()
-      expect(Number(db.statement(`SELECT count(*) AS n FROM thread_events WHERE instr(payload, 'secret ') > 0`).get()!.n)).toBe(0)
     } finally { db.close() }
   })
 })

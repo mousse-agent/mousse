@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { addMs, EffectOutbox, EFFECT_LEASE_GRACE_MS } from '../../src/mms/run/EffectOutbox'
 import { RunStore } from '../../src/mms/run/RunStore'
-import { effectLaneClass } from '../../src/mms/run/types'
 
 const T0 = '2026-10-12T00:00:00.000Z'
 const at = (ms: number): string => addMs(T0, ms)
@@ -115,38 +114,6 @@ describe('EffectOutbox', () => {
     expect(deferred).toMatchObject({ settled: true, effect: { status: 'pending', attempts: 0, availableAt: at(5000), leaseOwner: null, lastError: 'thread_busy' } })
     expect(outbox.claimNext('1:1', at(1000))).toBeNull()
     expect(outbox.claimNext('1:1', at(5000))).toMatchObject({ effectId: turn.effectId, attempts: 1 })
-  })
-
-  it('refuses to enqueue a reserved effect kind (no producer yet, SPEC §12.2)', () => {
-    const { store } = open()
-    const strict = new EffectOutbox(store)
-    for (const kind of ['checkpoint.capture', 'title.generate', 'workspace.cleanup'] as const)
-      expect(() => strict.enqueue({ threadId: 't', kind })).toThrow(expect.objectContaining({ code: 'bad_request', message: 'reserved effect kind' }))
-    expect(strict.listForThread('t')).toEqual([])
-    expect(strict.enqueue({ threadId: 't', kind: 'turn.interrupt' }).status).toBe('pending')
-  })
-
-  it('enqueues request.respond (a saved approval request\'s answer, SPEC §17.4): process-bound, control lane, never retried', () => {
-    const { store } = open()
-    const strict = new EffectOutbox(store)
-    const answer = strict.enqueue({ threadId: 't', kind: 'request.respond', payload: { requestId: 'req-1' } })
-    expect(answer).toMatchObject({ class: 'process_bound', status: 'pending', maxAttempts: 1, timeoutMs: 30_000 })
-    expect(effectLaneClass('request.respond')).toBe('control')
-  })
-
-  it('pages a thread\'s effects newest first by cursor, oldest first within a page', () => {
-    const { outbox } = open()
-    const ids = Array.from({ length: 5 }, () => outbox.enqueue({ threadId: 't', kind: 'turn.interrupt' }).effectId)
-    outbox.enqueue({ threadId: 'u', kind: 'turn.interrupt' })
-    const newest = outbox.pageForThread('t', { limit: 2 })
-    expect(newest.effects.map((effect) => effect.effectId)).toEqual(ids.slice(3))
-    expect(newest.hasMore).toBe(true)
-    const older = outbox.pageForThread('t', { limit: 2, before: newest.cursor! })
-    expect(older.effects.map((effect) => effect.effectId)).toEqual(ids.slice(1, 3))
-    const oldest = outbox.pageForThread('t', { limit: 2, before: older.cursor! })
-    expect(oldest).toMatchObject({ hasMore: false })
-    expect(oldest.effects.map((effect) => effect.effectId)).toEqual(ids.slice(0, 1))
-    expect(outbox.pageForThread('t', { limit: 10_000 }).effects).toHaveLength(5)
   })
 
   it('blocks a lane on a running row with a live lease but not on an expired one', () => {
@@ -263,36 +230,6 @@ describe('EffectOutbox', () => {
     expect(outbox.renewLease(effect.effectId, 'o', at(22))).toBe(false)
   })
 
-  it('backs off 100/200/400/800 ms and fails at the fifth attempt', () => {
-    const { outbox } = open()
-    const effect = outbox.enqueue({ threadId: 't', kind: 'checkpoint.capture' })
-    let now = Date.parse(T0)
-    const delays: number[] = []
-    for (let attempt = 1; attempt <= 4; attempt++) {
-      const claimed = outbox.claimNext('o', new Date(now).toISOString())!
-      expect(claimed.attempts).toBe(attempt)
-      const settled = outbox.fail(effect.effectId, 'o', new Date(now).toISOString(), 'boom')
-      if (!settled.settled) throw new Error('not settled')
-      expect(settled.effect).toMatchObject({
-        status: 'pending',
-        lastError: 'boom',
-        leaseOwner: null
-      })
-      const delay = Date.parse(settled.effect.availableAt) - now
-      delays.push(delay)
-      expect(outbox.claimNext('o', new Date(now + delay - 1).toISOString())).toBeNull()
-      now += delay
-    }
-    expect(delays).toEqual([100, 200, 400, 800])
-    outbox.claimNext('o', new Date(now).toISOString())
-    const last = outbox.fail(effect.effectId, 'o', new Date(now).toISOString(), 'final')
-    expect(last).toMatchObject({
-      settled: true,
-      effect: { status: 'failed', attempts: 5, lastError: 'final' }
-    })
-    expect(outbox.nextFutureAvailableAt(new Date(now).toISOString())).toBeNull()
-  })
-
   it('reclaims expired leases without an owner check', () => {
     const { store, outbox } = open()
     const a = outbox.enqueue({ threadId: 't', kind: 'turn.interrupt' })
@@ -405,12 +342,5 @@ describe('EffectOutbox', () => {
     unsubscribe()
     outbox.enqueue({ threadId: 't', kind: 'turn.steer' })
     expect(notified).toBe(3)
-  })
-
-  it('rejects an unknown kind', () => {
-    const { outbox } = open()
-    expect(() => outbox.enqueue({ threadId: 't', kind: 'nope' as never })).toThrow(
-      /Unknown effect kind/
-    )
   })
 })

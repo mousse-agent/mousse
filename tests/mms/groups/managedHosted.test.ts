@@ -1,0 +1,1089 @@
+import { createECDH, createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough, Writable } from 'node:stream'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { GroupBotBridge, memoryBridgeStore } from '../../../src/mms/groups/bots/GroupBotBridge'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
+import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
+import { provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
+import { childOrigin, ManagedHosted, readIssuers } from '../../../src/mms/groups/hosted/ManagedHosted'
+import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
+
+const OP = '1'.repeat(32)
+const SPACE = '2'.repeat(32)
+const DEVICE = '04' + '3'.repeat(128)
+const SERVER = '04' + '5'.repeat(128)
+const PASS = 'ab'.repeat(40)
+/** A real P-256 point, as Plus's issuer keys are. */
+const ISSUER = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+const GROUP = '8'.repeat(32)
+const CHANNEL = '6'.repeat(32)
+const CAPS = [
+  'groups.list',
+  'groups.info',
+  'groups.channels.info',
+  'groups.open',
+  'groups.send',
+  'groups.join',
+  'groups.create',
+  'groups.create.status',
+  'groups.pass.supply',
+  'groups.issuers.set',
+  'groups.bots.register',
+  'groups.bots.remove',
+  'groups.bots.list',
+  'groups.bots.pending',
+  'groups.bots.mentions',
+  'groups.bots.reply',
+  'groups.bots.reply.status'
+]
+
+type Req = { id: number; op: string; input: Record<string, unknown> }
+type Frame = Record<string, unknown>
+
+/** A child that answers each request from a script: events first, then the reply. */
+class Child extends EventEmitter {
+  requests: Req[] = []
+  constructor(private readonly answer: (req: Req) => { events?: Frame[]; result?: unknown; error?: string }) {
+    super()
+  }
+  stdin = new Writable({
+    write: (bytes: Buffer, _encoding, done) => {
+      const req = JSON.parse(bytes.subarray(5).toString()) as Req
+      this.requests.push(req)
+      done()
+      queueMicrotask(() => {
+        if (req.op === 'hello') return this.out({ re: req.id, result: { version: req.input.version, capabilities: CAPS } })
+        const { events = [], result, error } = this.answer(req)
+        for (const event of events) this.out(event)
+        this.out(error ? { re: req.id, error } : { re: req.id, result })
+      })
+    }
+  })
+  stdout = new PassThrough()
+  kill = vi.fn(() => this.emit('close'))
+  private out(value: unknown) {
+    this.stdout.emit('data', Buffer.from(jsonFrame(value)))
+  }
+  ops = () => this.requests.map((r) => r.op)
+}
+
+type Posted = { route: SpacesRoute; body: CborMap }
+function helper(
+  options: {
+    features?: string[]
+    reserve?: () => never | void
+    status?: () => 'missing' | 'proxy' | 'active' | void
+    resolve?: (purpose: CborValue | undefined) => number
+  } = {}
+) {
+  const posted: Posted[] = []
+  const reply = (status: number, value: CborValue) => ({ status, body: encodeCbor(value) })
+  return {
+    posted,
+    transport: {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acct',
+      features: () => options.features ?? ['plus-spaces-resolve', 'plus-spaces-issuers'],
+      async post(route: SpacesRoute, body: Uint8Array) {
+        posted.push({ route, body: decodeCbor(body) as CborMap })
+        if (route === 'reserve') {
+          options.reserve?.()
+          return reply(200, new Map<number, CborValue>([[1, Buffer.from(SPACE, 'hex')], [2, 'reserved'], [3, 1], [4, 15000]]))
+        }
+        if (route === 'status') {
+          const said = options.status?.()
+          if (said === 'missing') return reply(404, new Map([[1, 'not_found']]))
+          // A 404 from something in front of Plus, not Plus's own answer.
+          if (said === 'proxy') return { status: 404, body: new TextEncoder().encode('<html>Not Found</html>') }
+          const state = said === 'active' ? 'active' : 'reserved'
+          return reply(200, new Map<number, CborValue>([[1, Buffer.from(SPACE, 'hex')], [2, state], [3, 1]]))
+        }
+        if (route === 'resolve') {
+          const status = options.resolve?.(decodeCbor(body) instanceof Map ? (decodeCbor(body) as CborMap).get(4) : undefined) ?? 200
+          if (status !== 200) return reply(status, new Map([[1, 'conflict']]))
+          return reply(
+            200,
+            new Map<number, CborValue>([
+              [1, 'wss://node.example:8443'],
+              [2, Buffer.from(SERVER, 'hex')],
+              [3, 1],
+              [4, Buffer.from(PASS, 'hex')],
+              [5, 1_900_000_000_000]
+            ])
+          )
+        }
+        return reply(404, new Map([[1, 'not_found']]))
+      }
+    }
+  }
+}
+
+const dirs: string[] = []
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+function pinned(home: string, plusIssuers?: string[]) {
+  mkdirSync(join(home, 'groups'), { recursive: true })
+  const profile = { version: 1, profileId: '9'.repeat(32), ...(plusIssuers ? { plusIssuers } : {}) }
+  writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify(profile))
+}
+function setup(answer: ConstructorParameters<typeof Child>[0], options?: Parameters<typeof helper>[0]) {
+  const dir = mkdtempSync(join(tmpdir(), 'managed-'))
+  dirs.push(dir)
+  const child = new Child(answer)
+  const plus = helper(options)
+  const groups = new GroupService('p', dir, () => undefined, () => child, () => true, () => true)
+  // A chat profile that pins Plus's issuer keys: hosted Groups are ready.
+  pinned(dir, [SERVER])
+  const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir)
+  return { dir, child, plus, groups, managed }
+}
+
+/** A child that needs an initialize pass for the second create, and an open pass for its Group. */
+function creationChild() {
+  let initialized = false
+  let open = false
+  let seen = 0
+  return (req: Req) => {
+    if (req.op === 'groups.pass.supply') {
+      if (req.input.purpose === 'initialize') initialized = true
+      else open = true
+      return { result: {} }
+    }
+    if (req.op === 'groups.create') {
+      if (!initialized)
+        return {
+          events: [{ ev: 'pass.needed', purpose: 'initialize', creationOpId: OP }],
+          result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE },
+          seen: seen++
+        }
+      return { result: { opId: OP, state: 'created', groupId: GROUP, spaceId: SPACE, memberId: '7'.repeat(32), channelId: CHANNEL } }
+    }
+    if (req.op === 'groups.open') {
+      if (!open) return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
+      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+    }
+    return { error: 'unsupported' }
+  }
+}
+
+describe('hosted Groups through the chat Group client (D3)', () => {
+  it('reports account quota independently of the membership limit', async () => {
+    const { managed, plus } = setup(creationChild())
+    vi.spyOn(plus.transport, 'post').mockResolvedValueOnce({status:200, body:encodeCbor(new Map([[1,2],[2,60]]))})
+    expect(await managed.usage()).toEqual({used:2,limit:60})
+  })
+
+  it('keeps the same reservation while staging and waits for confirmed cancellation', async () => {
+    const { managed, plus } = setup(creationChild(), {resolve: () => 409})
+    const request = {target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'} as const
+    vi.useFakeTimers()
+    try {
+      const started = managed.create(request)
+      await vi.runAllTimersAsync()
+      expect(await started).toEqual({state:'pending'})
+    } finally { vi.useRealTimers() }
+    const reply = (state:string) => ({status:200,body:encodeCbor(new Map<number,CborValue>([[1,Buffer.from(SPACE,'hex')],[2,state]]))})
+    const post = vi.spyOn(plus.transport,'post').mockResolvedValueOnce(reply('cancelling')).mockResolvedValueOnce(reply('cancelled'))
+    expect(await managed.cancel(OP)).toEqual({state:'cancelling'})
+    expect(await managed.create(request)).toEqual({state:'failed',errorCode:'cancelled'})
+    expect(post.mock.calls.map(([,body]) => (decodeCbor(body) as CborMap).get(2))).toEqual(['cancel','cancel'])
+  })
+
+  it('replays only cancellation after both reserve and cancel lose their replies', async () => {
+    const { managed, plus, groups, dir } = setup(creationChild(), {
+      reserve: () => { throw new Error('offline') }, status: () => 'proxy'
+    })
+    const request = {target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'} as const
+    expect(await managed.create(request)).toEqual({state:'pending'})
+    expect(await managed.cancel(OP)).toEqual({state:'cancelling'})
+    const reopened = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir)
+    const post = vi.spyOn(plus.transport, 'post').mockResolvedValueOnce({status:404,body:encodeCbor(new Map([[1,'not_found']]))})
+    expect(await reopened.create(request)).toEqual({state:'failed',errorCode:'cancelled'})
+    expect((decodeCbor(post.mock.calls[0][1]) as CborMap).get(2)).toBe('cancel')
+  })
+
+  it('continues past an inaccessible Group', async () => {
+    const { groups } = setup(() => ({ events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }))
+    await expect(groups.call('groups.list', {})).resolves.toEqual({groups: [], next: GROUP})
+  })
+
+  it('retries initialization when the node has not loaded its assignment', async () => {
+    const child = creationChild()
+    let attempts = 0
+    const { managed } = setup(req => req.op === 'groups.create' && ++attempts === 2
+      ? {error:'pass_required'} : child(req))
+    const result = await managed.create({target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'})
+    expect(result.state).toBe('created')
+  })
+
+  it('maps the Plus wss origin to the https origin the child takes', () => {
+    expect(childOrigin('wss://node.example:8443')).toBe('https://node.example:8443')
+    expect(childOrigin('wss://node.example')).toBe('https://node.example')
+    expect(childOrigin('https://node.example')).toBeUndefined()
+    expect(childOrigin('wss://u@node.example/x')).toBeUndefined()
+    // The child names hosted nodes; an IP literal is refused here too.
+    expect(childOrigin('wss://192.0.2.1:8443')).toBeUndefined()
+    expect(childOrigin('wss://[2001:db8::1]')).toBeUndefined()
+  })
+
+  it('creates: child create, reserve with its device key, initialize pass, child create', async () => {
+    const { child, plus, managed } = setup(creationChild())
+    const result = await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)
+    expect(result).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
+    // The real child: `reserving` with an initialize event, then `created` once the pass is supplied.
+    expect(child.ops()).toEqual(['hello', 'groups.create', 'groups.pass.supply', 'groups.create'])
+    const [reserve, resolve] = plus.posted.filter((p) => p.route !== 'status')
+    expect(reserve.route).toBe('reserve')
+    expect(Buffer.from(reserve.body.get(1) as Uint8Array).toString('hex')).toBe(OP)
+    expect(Buffer.from(reserve.body.get(2) as Uint8Array).toString('hex')).toBe(DEVICE)
+    expect(resolve.route).toBe('resolve')
+    expect(Buffer.from(resolve.body.get(2) as Uint8Array).toString('hex')).toBe(SPACE)
+    expect(Buffer.from(resolve.body.get(3) as Uint8Array).toString('hex')).toBe(DEVICE)
+    expect(resolve.body.get(4)).toBe('initialize')
+    expect(Buffer.from(resolve.body.get(5) as Uint8Array).toString('hex')).toBe(OP)
+    const supply = child.requests.find((r) => r.op === 'groups.pass.supply')!
+    expect(supply.input).toEqual({
+      spaceId: SPACE,
+      purpose: 'initialize',
+      origin: 'https://node.example:8443',
+      serverKey: SERVER,
+      pass: PASS,
+      expires: 1_900_000_000_000,
+      creationOpId: OP
+    })
+    // Rule 3: nothing a window receives carries a key or a pass.
+    expect(JSON.stringify(result)).not.toMatch(new RegExp(`${PASS}|${DEVICE}|${SERVER}`))
+  })
+
+  it('settles a lost reserve reply through Plus status, never a second reserve', async () => {
+    let lost = true
+    const { plus, managed } = setup(creationChild(), {
+      reserve: () => {
+        if (lost) {
+          lost = false
+          throw new SpacesTransportError('unavailable')
+        }
+      }
+    })
+    const result = await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)
+    expect(result).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
+    expect(plus.posted.map((p) => p.route)).toEqual(['reserve', 'status', 'resolve'])
+  })
+
+  it('a lost create reply is read back with groups.create.status', async () => {
+    let first = true
+    const { child, managed } = setup((req) =>
+      req.op === 'groups.create' && first
+        ? (first = false, { result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE } })
+        : req.op === 'groups.pass.supply' ? { result: { state: 'ready' } }
+        : req.op === 'groups.create.status'
+        ? { result: { opId: OP, state: 'created', groupId: GROUP, spaceId: SPACE, memberId: '7'.repeat(32), channelId: CHANNEL } }
+        : { error: 'unavailable' }
+    )
+    expect(await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({ state: 'pending' })
+    expect(await managed.status(OP)).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
+    expect(child.ops().filter((op) => op === 'groups.create')).toHaveLength(2)
+  })
+
+  it('supplies an open pass on pass_required and retries the request once', async () => {
+    const { child, plus, groups, managed } = setup(creationChild())
+    await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)
+    const page = await groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })
+    expect(page).toMatchObject({ groupId: GROUP, head: '0' })
+    expect(child.ops().slice(-3)).toEqual(['groups.open', 'groups.pass.supply', 'groups.open'])
+    expect(plus.posted.at(-1)!.body.get(4)).toBe('open')
+    expect(plus.posted.at(-1)!.body.has(5)).toBe(false)
+    expect(JSON.stringify(page)).not.toMatch(new RegExp(`${PASS}|${SERVER}`))
+  })
+
+  it('renews early: an open event beside a result is supplied after it', async () => {
+    let n = 0
+    const { child, groups } = setup((req) => {
+      if (req.op === 'groups.pass.supply') return { result: {} }
+      return {
+        events: n++ === 0 ? [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }] : [],
+        result: { groups: [] }
+      }
+    })
+    // Seed the journal so the broker knows the device for this Space.
+    const dir = (groups as unknown as { home: string }).home
+    const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
+    atomicWriteFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'A', displayName: 'M', devicePublicKey: DEVICE, spaceId: SPACE, state: 'created', groupId: GROUP, channelId: CHANNEL } } }))
+    expect(await groups.call('groups.list', {})).toEqual({ groups: [] })
+    await vi.waitFor(() => expect(child.ops()).toContain('groups.pass.supply'))
+  })
+
+  it('joins a hosted Group: a join pass bound to the child key and invitation, supplied under the join operation', async () => {
+    const JOIN = 'e'.repeat(32)
+    const INVITE = 'f'.repeat(32)
+    const APPLICANT = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup((req) => {
+      if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+      if (req.op !== 'groups.join') return { error: 'unsupported' }
+      if (!supplied)
+        return {
+          events: [{ ev: 'pass.needed', purpose: 'join', joinOpId: JOIN, spaceId: SPACE, devicePublicKey: APPLICANT, inviteId: INVITE }],
+          error: 'pass_required'
+        }
+      return { result: { operationId: JOIN, state: 'pending', comparison: 'ab12', expires: 42 } }
+    })
+    const result = await groups.call('groups.join', { operationId: JOIN, locator: 'mousse://join', displayName: 'Mina' })
+    expect(result).toEqual({ operationId: JOIN, state: 'pending', comparison: 'ab12', expires: 42 })
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!.body
+    expect(resolve.get(4)).toBe('join')
+    expect(Buffer.from(resolve.get(3) as Uint8Array).toString('hex')).toBe(APPLICANT)
+    expect(Buffer.from(resolve.get(7) as Uint8Array).toString('hex')).toBe(INVITE)
+    expect(resolve.has(5)).toBe(false)
+    const supply = child.requests.find((r) => r.op === 'groups.pass.supply')!.input
+    expect(supply).toMatchObject({ spaceId: SPACE, purpose: 'join', joinOpId: JOIN, pass: PASS })
+    expect(supply).not.toHaveProperty('creationOpId')
+  })
+
+  it('recovers an approved hosted join with an open pass when Plus answers conflict to the join pass', async () => {
+    const JOIN = 'e'.repeat(32)
+    const INVITE = 'f'.repeat(32)
+    const APPLICANT = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup(
+      (req) => {
+        if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+        if (req.op !== 'groups.join') return { error: 'unsupported' }
+        if (!supplied)
+          return {
+            events: [{ ev: 'pass.needed', purpose: 'join', joinOpId: JOIN, spaceId: SPACE, devicePublicKey: APPLICANT, inviteId: INVITE }],
+            error: 'pass_required'
+          }
+        return { result: { operationId: JOIN, state: 'joined', groupId: GROUP, memberId: '7'.repeat(32), channelId: CHANNEL } }
+      },
+      { resolve: (purpose) => (purpose === 'join' ? 409 : 200) }
+    )
+    const result = await groups.call('groups.join', { operationId: JOIN, locator: 'mousse://join', displayName: 'Mina' })
+    expect(result).toEqual({ operationId: JOIN, state: 'joined', groupId: GROUP, memberId: '7'.repeat(32), channelId: CHANNEL })
+    const resolves = plus.posted.filter((p) => p.route === 'resolve')
+    expect(resolves.map((p) => p.body.get(4))).toEqual(['join', 'open'])
+    expect(resolves[1].body.has(7)).toBe(false)
+    expect(Buffer.from(resolves[1].body.get(3) as Uint8Array).toString('hex')).toBe(APPLICANT)
+    expect(child.requests.find((r) => r.op === 'groups.pass.supply')!.input).toMatchObject({
+      spaceId: SPACE,
+      purpose: 'open',
+      joinOpId: JOIN,
+      pass: PASS
+    })
+  })
+
+  it('opens a joined Group with an open pass for the key the child names, with no creation in the journal', async () => {
+    const MEMBER = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup((req) => {
+      if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+      if (!supplied)
+        return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: MEMBER }], error: 'pass_required' }
+      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+    })
+    await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).resolves.toMatchObject({ head: '0' })
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!.body
+    expect(resolve.get(4)).toBe('open')
+    expect(Buffer.from(resolve.get(3) as Uint8Array).toString('hex')).toBe(MEMBER)
+    expect(resolve.has(7)).toBe(false)
+    expect(child.requests.find((r) => r.op === 'groups.pass.supply')!.input).not.toHaveProperty('joinOpId')
+  })
+
+  it.each([
+    ['a join without its invitation', { purpose: 'join', joinOpId: 'e'.repeat(32), spaceId: SPACE, devicePublicKey: DEVICE }],
+    ['a join without its key', { purpose: 'join', joinOpId: 'e'.repeat(32), spaceId: SPACE, inviteId: 'f'.repeat(32) }],
+    ['a join open without its key', { purpose: 'open', joinOpId: 'e'.repeat(32), spaceId: SPACE }],
+    ['an open with an invitation', { purpose: 'open', spaceId: SPACE, devicePublicKey: DEVICE, inviteId: 'f'.repeat(32) }],
+    ['a creation open with a member key', { purpose: 'open', creationOpId: OP, spaceId: SPACE, devicePublicKey: DEVICE }]
+  ])('asks Plus for nothing on %s', async (_name, event) => {
+    const { plus, groups } = setup(() => ({ events: [{ ev: 'pass.needed', ...event }], error: 'pass_required' }))
+    await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).rejects.toMatchObject({ code: 'pass_required' })
+    expect(plus.posted.filter((p) => p.route === 'resolve')).toEqual([])
+  })
+
+  it('a pass_required with no pass to give fails with that code and no event details', async () => {
+    const { groups } = setup(() => ({ events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }))
+    await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).rejects.toMatchObject({ code: 'pass_required' })
+  })
+
+  it('an older helper without plus-spaces-issuers fails the create at once: no HTTPS fallback', async () => {
+    const { dir, child, plus, groups } = setup(creationChild(), { features: ['plus-spaces-resolve'] })
+    const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups)
+    expect(await managed.on()).toBe(false)
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
+    expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
+      state: 'failed',
+      errorCode: 'hosted_unsupported'
+    })
+    expect(plus.posted).toEqual([])
+    expect(child.ops()).not.toContain('groups.create')
+  })
+
+  it('with both features and the managed ops, a new hosted create goes to the child', async () => {
+    const { dir, child, plus, managed } = setup(creationChild())
+    expect(await managed.on()).toBe(true)
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
+    expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
+      state: 'created',
+      groupId: GROUP,
+      channelId: CHANNEL
+    })
+    expect(child.ops()).toContain('groups.create')
+  })
+
+  it('writes a hosted-only chat profile once, with only the issuer keys', () => {
+    const home = mkdtempSync(join(tmpdir(), 'home-'))
+    dirs.push(home)
+    expect(provisionHostedProfile(home, ['bad'])).toBe(false)
+    expect(provisionHostedProfile(home, [SERVER])).toBe(true)
+    const profile = JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8'))
+    expect(Object.keys(profile).sort()).toEqual(['plusIssuers', 'profileId', 'version'])
+    expect(profile).toMatchObject({ version: 1, plusIssuers: [SERVER] })
+    expect(profile.profileId).toMatch(/^[0-9a-f]{32}$/u)
+    expect(provisionHostedProfile(home, [DEVICE])).toBe(false)
+  })
+
+  it('refreshes the issuer keys once when the child refuses a pass as invalid', async () => {
+    let pinned = false
+    const { dir, child, plus, groups } = setup((req) => {
+      if (req.op === 'groups.issuers.set') {
+        pinned = true
+        return { result: { generation: req.input.generation } }
+      }
+      if (req.op === 'groups.pass.supply') return pinned ? { result: {} } : { error: 'pass_invalid' }
+      if (!pinned) return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
+      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+    })
+    const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
+    atomicWriteFileSync(join(dir, 'm2.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'A', displayName: 'M', devicePublicKey: DEVICE, spaceId: SPACE, state: 'created', groupId: GROUP, channelId: CHANNEL } } }))
+    new ManagedHosted(join(dir, 'm2.json'), plus.transport, groups, dir, async () => ({ generation: 4, issuers: [SERVER] }))
+    await groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })
+    expect(child.ops().slice(1)).toEqual(['groups.open', 'groups.pass.supply', 'groups.issuers.set', 'groups.pass.supply', 'groups.open'])
+    expect(child.requests.find((r) => r.op === 'groups.issuers.set')!.input).toEqual({ issuers: [SERVER], generation: 4 })
+    expect(JSON.parse(readFileSync(join(dir, 'm2.json'), 'utf8')).issuerGeneration).toBe(4)
+  })
+
+  it('reads the issuer keys from the helper route issuers', async () => {
+    const posted: SpacesRoute[] = []
+    const keyId = Buffer.alloc(8, 9)
+    const transport = {
+      ...helper().transport,
+      async post(route: SpacesRoute) {
+        posted.push(route)
+        return {
+          status: 200,
+          body: encodeCbor(
+            new Map<number, CborValue>([
+              [1, 7],
+              [2, [new Map<number, CborValue>([[1, keyId], [2, Buffer.from(ISSUER, 'hex')]])]],
+              [3, 1_900_000_000_000]
+            ])
+          )
+        }
+      }
+    }
+    expect(await readIssuers(transport)).toEqual({ generation: 7, issuers: [ISSUER], expires: 1_900_000_000_000 })
+    expect(posted).toEqual(['issuers'])
+  })
+
+  it('refuses a malformed issuers reply', async () => {
+    const transport = {
+      ...helper().transport,
+      post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, 1], [2, [Buffer.alloc(65)]]])) })
+    }
+    await expect(readIssuers(transport)).rejects.toBeTruthy()
+  })
+
+  it('provisions a hosted-only profile atomically and pushes the keys under the Plus generation', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'home-'))
+    dirs.push(home)
+    const child = new Child((req) =>
+      req.op === 'groups.issuers.set' ? { result: { generation: req.input.generation } } : { error: 'unsupported' }
+    )
+    const plus = helper()
+    const groups = new GroupService('p', home, () => undefined, () => child, () => true, () => true, () => 2)
+    const managed = new ManagedHosted(join(home, 'groups', 'managed.json'), plus.transport, groups, home, async () => ({
+      generation: 3,
+      issuers: [SERVER]
+    }))
+    expect(await managed.on()).toBe(true)
+    const profile = JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8'))
+    expect(profile).toMatchObject({ version: 1, plusIssuers: [SERVER] })
+    expect(child.requests.find((r) => r.op === 'groups.issuers.set')!.input).toEqual({ issuers: [SERVER], generation: 3 })
+    // The same generation is not pushed again.
+    await managed.on()
+    expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(1)
+  })
+
+  it('treats stale_generation as done and logs id_conflict without key bytes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let answer = 'stale_generation'
+    const { dir, plus, groups } = setup((req) => (req.op === 'groups.issuers.set' ? { error: answer } : { error: 'unsupported' }))
+    let generation = 2
+    const managed = new ManagedHosted(join(dir, 'm.json'), plus.transport, groups, dir, async () => ({ generation: generation++, issuers: [SERVER] }))
+    expect(await managed.on()).toBe(true)
+    expect(warn).not.toHaveBeenCalled()
+    answer = 'id_conflict'
+    await managed.on()
+    expect(warn).toHaveBeenCalledOnce()
+    expect(String(warn.mock.calls[0])).not.toContain(SERVER.slice(2, 20))
+    warn.mockRestore()
+  })
+
+  it('refreshes the keys before the Plus expiry passes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000_000)
+    const { dir, child, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set' ? { result: { generation: req.input.generation } } : { error: 'unsupported' }
+    )
+    let generation = 1
+    const managed = new ManagedHosted(join(dir, 'm.json'), plus.transport, groups, dir, async () => ({
+      generation: generation++,
+      issuers: [SERVER],
+      expires: Date.now() + 600_000
+    }))
+    await managed.on()
+    expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(2)
+    managed.dispose()
+    vi.useRealTimers()
+  })
+
+  it('a passed-through helper hello keeps both Spaces features (real feature filter)', async () => {
+    const { EngineHelper } = await import('../../../src/mms/netEngine/helper/connections')
+    const { engineSpacesTransport } = await import('../../../src/mms/groups/hosted/engineTransport')
+    const channel = { onEvent: () => undefined, onClose: () => undefined } as never
+    const real = new EngineHelper(channel, { peers: {} as never, attach: async () => undefined, name: () => 'x' })
+    real.info = { proto: [1, 2], features: ['account-access', 'plus-spaces-resolve', 'plus-spaces-issuers', 'unknown-x'] }
+    const transport = engineSpacesTransport({ currentHelper: () => real as never, plus: { linked: () => true, view: () => ({}) } })
+    expect(transport.features?.()).toEqual(expect.arrayContaining(['plus-spaces-resolve', 'plus-spaces-issuers']))
+    expect(transport.features?.()).not.toContain('unknown-x')
+  })
+
+  it('uses reservation status to choose the pass when recovering a lost initialize', async () => {
+    const supplied: unknown[] = []
+    const { dir, plus, groups } = setup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        supplied.push(req.input.purpose)
+        return { result: {} }
+      }
+      if (supplied.length)
+        return { result: { opId: OP, state: 'created', groupId: GROUP, spaceId: SPACE, memberId: '7'.repeat(32), channelId: CHANNEL } }
+      return { events: [{ ev: 'pass.needed', purpose: 'open', creationOpId: OP, spaceId: SPACE }], error: 'pass_required' }
+    }, { resolve: (purpose) => (purpose === 'open' ? 409 : 200) })
+    const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
+    atomicWriteFileSync(join(dir, 'r.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, state: 'reserved' } } }))
+    const managed = new ManagedHosted(join(dir, 'r.json'), plus.transport, groups)
+    // The child's `open` event for the creation arrives on a status read after a restart.
+    expect(await managed.status(OP)).toMatchObject({ state: 'created' })
+    expect(supplied).toEqual(['initialize'])
+    expect(plus.posted.filter((p) => p.route === 'resolve').map((p) => p.body.get(4))).toEqual(['initialize'])
+  })
+
+  it('a repeated create after a lost reserve and a lost status asks status before resending reserve', async () => {
+    let reserveLost = true
+    let statusLost = true
+    const { plus, managed } = setup(creationChild(), {
+      reserve: () => {
+        if (reserveLost) {
+          reserveLost = false
+          throw new SpacesTransportError('unavailable')
+        }
+      },
+      status: () => {
+        if (statusLost) {
+          statusLost = false
+          throw new SpacesTransportError('unavailable')
+        }
+      }
+    })
+    const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
+    expect(await managed.create(request)).toEqual({ state: 'pending' })
+    expect(await managed.create(request)).toMatchObject({ state: 'created' })
+    const routes = plus.posted.map((p) => p.route)
+    expect(routes.slice(0, 3)).toEqual(['reserve', 'status', 'status'])
+    expect(routes.filter((r) => r === 'reserve')).toHaveLength(1)
+  })
+
+  it('a resent reserve carries the same bytes, and only after status said Plus never saw it', async () => {
+    let first = true
+    let statusCalls = 0
+    const { plus, managed } = setup(creationChild(), {
+      reserve: () => {
+        if (first) {
+          first = false
+          throw new SpacesTransportError('unavailable')
+        }
+      },
+      status: () => {
+        if (statusCalls++ === 0) throw new SpacesTransportError('unavailable')
+        return 'missing'
+      }
+    })
+    const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
+    expect(await managed.create(request)).toEqual({ state: 'pending' })
+    expect(await managed.create(request)).toMatchObject({ state: 'created' })
+    expect(plus.posted.map((p) => p.route).slice(0, 4)).toEqual(['reserve', 'status', 'status', 'reserve'])
+    const [a, b] = plus.posted.filter((p) => p.route === 'reserve').map((p) => Buffer.from(encodeCbor(p.body)).toString('hex'))
+    expect(b).toBe(a)
+  })
+
+  it('keeps no pass, bearer or private key in the journal or the log', async () => {
+    const warn = vi.spyOn(console, 'warn')
+    const log = vi.spyOn(console, 'log')
+    const { dir, managed, groups } = setup(creationChild())
+    await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)
+    await groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })
+    const journal = readFileSync(join(dir, 'managed.json'), 'utf8')
+    expect(journal).not.toContain(PASS)
+    expect(journal).not.toMatch(/bearer|token|private|secret|pass"/iu)
+    for (const call of [...warn.mock.calls, ...log.mock.calls]) expect(String(call)).not.toContain(PASS)
+    warn.mockRestore()
+    log.mockRestore()
+  })
+
+  it('initialize committed but the child lost its receipt: Plus says active, so an open pass finishes the create', async () => {
+    const purposes: unknown[] = []
+    let opened = false
+    const { dir, plus, groups } = setup(
+      (req) => {
+        if (req.op === 'groups.pass.supply') {
+          purposes.push(req.input.purpose)
+          if (req.input.purpose === 'open') opened = true
+          return { result: {} }
+        }
+        // The pinned child: status and create answer `reserving` with no event until it can open the Space.
+        if (!opened) return { result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE } }
+        return { result: { opId: OP, state: 'created', groupId: GROUP, spaceId: SPACE, memberId: '7'.repeat(32), channelId: CHANNEL } }
+      },
+      { status: () => 'active', resolve: (purpose) => (purpose === 'initialize' ? 409 : 200) }
+    )
+    const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
+    atomicWriteFileSync(join(dir, 'a.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, state: 'reserved' } } }))
+    const managed = new ManagedHosted(join(dir, 'a.json'), plus.transport, groups)
+    expect(await managed.status(OP)).toEqual({ state: 'retry' })
+    expect(await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
+      state: 'created',
+      groupId: GROUP,
+      channelId: CHANNEL
+    })
+    expect(purposes).toEqual(['open'])
+    expect(plus.posted.filter((p) => p.route === 'resolve').map((p) => p.body.get(4))).toEqual(['open'])
+  })
+
+  it('a 404 that is not Plus\'s own not_found leaves a lost reserve uncertain: no resend', async () => {
+    let first = true
+    const { plus, managed } = setup(creationChild(), {
+      reserve: () => {
+        if (first) {
+          first = false
+          throw new SpacesTransportError('unavailable')
+        }
+      },
+      status: () => 'proxy'
+    })
+    const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
+    expect(await managed.create(request)).toEqual({ state: 'pending' })
+    expect(await managed.create(request)).toEqual({ state: 'pending' })
+    expect(plus.posted.filter((p) => p.route === 'reserve')).toHaveLength(1)
+  })
+
+  it('a private profile with no Plus issuer pins fails a new hosted create as not ready, before claiming the opId', async () => {
+    const { dir, child, plus, managed } = setup(creationChild())
+    pinned(dir) // a private-server profile: no plusIssuers
+    expect(await managed.on()).toBe(false)
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
+    expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
+      state: 'failed',
+      errorCode: 'hosted_not_ready'
+    })
+    expect(plus.posted).toEqual([])
+    expect(child.ops()).not.toContain('groups.create')
+    expect(managed.owns(OP)).toBe(false)
+  })
+
+  it('an opId the child path already holds stays there even when the pins go away (Rule 4)', async () => {
+    const { dir, plus, managed } = setup(creationChild())
+    const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
+    expect(await legacy.create(request)).toMatchObject({ state: 'created' })
+    pinned(dir)
+    expect(await legacy.create(request)).toMatchObject({ state: 'created' })
+  })
+
+  const issuersReply = (entries: CborValue[], generation: CborValue = 2) => ({
+    ...helper().transport,
+    post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, generation], [2, entries]])) })
+  })
+  const entry = (keyId: Uint8Array, key: string, extra?: [number, CborValue]) =>
+    new Map<number, CborValue>([[1, keyId], [2, Buffer.from(key, 'hex')], ...(extra ? [extra] : [])])
+
+  it('refuses issuer keys that are not P-256 points, odd key ids, extra keys or an unsafe generation', async () => {
+    const id = Buffer.alloc(8, 1)
+    await expect(readIssuers(issuersReply([entry(id, SERVER)]))).rejects.toBeTruthy() // 0x04 prefix, not on the curve
+    await expect(readIssuers(issuersReply([entry(Buffer.alloc(7), ISSUER)]))).rejects.toBeTruthy()
+    await expect(readIssuers(issuersReply([entry(id, ISSUER, [3, 'x'])]))).rejects.toBeTruthy()
+    await expect(readIssuers(issuersReply([entry(id, ISSUER)], 2 ** 53))).rejects.toBeTruthy()
+    await expect(readIssuers(issuersReply([entry(id, ISSUER)], 1.5))).rejects.toBeTruthy()
+    const extra = {
+      ...helper().transport,
+      post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, 2], [2, [entry(id, ISSUER)]], [9, 1]])) })
+    }
+    await expect(readIssuers(extra)).rejects.toBeTruthy()
+    expect(await readIssuers(issuersReply([entry(id, ISSUER)]))).toEqual({ generation: 2, issuers: [ISSUER] })
+  })
+
+  it('records a generation only when the child acknowledges exactly it', async () => {
+    let ack: unknown = {}
+    const { dir, plus, groups, child } = setup((req) =>
+      req.op === 'groups.issuers.set' ? { result: ack } : { error: 'unsupported' }
+    )
+    const managed = new ManagedHosted(join(dir, 'k.json'), plus.transport, groups, dir, async () => ({ generation: 5, issuers: [ISSUER] }))
+    await managed.on()
+    const journal = () => {
+      try {
+        return JSON.parse(readFileSync(join(dir, 'k.json'), 'utf8')).issuerGeneration
+      } catch {
+        return undefined
+      }
+    }
+    expect(journal()).toBeUndefined()
+    ack = { generation: 4 }
+    await managed.on()
+    expect(journal()).toBeUndefined()
+    ack = { generation: 5 }
+    await managed.on()
+    expect(journal()).toBe(5)
+    expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(3)
+    managed.dispose()
+  })
+
+  it('never replaces a profile that appears before the publish', () => {
+    const home = mkdtempSync(join(tmpdir(), 'pub-'))
+    dirs.push(home)
+    const target = join(home, 'profile.json')
+    require('node:fs').writeFileSync(target, 'private')
+    expect(publishExclusive(target, 'hosted')).toBe(false)
+    expect(readFileSync(target, 'utf8')).toBe('private')
+    expect(require('node:fs').readdirSync(home)).toEqual(['profile.json'])
+    expect(publishExclusive(join(home, 'other.json'), 'hosted')).toBe(true)
+    expect(readFileSync(join(home, 'other.json'), 'utf8')).toBe('hosted')
+  })
+
+  it('a failed scheduled fetch re-arms with backoff, and dispose stops it even mid-fetch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000_000)
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set' ? { result: { generation: req.input.generation } } : { error: 'unsupported' }
+    )
+    let calls = 0
+    let failing = false
+    let hold: (() => void) | undefined
+    const managed = new ManagedHosted(join(dir, 'b.json'), plus.transport, groups, dir, async () => {
+      calls++
+      if (hold) await new Promise<void>((resolve) => (hold = resolve))
+      if (failing) throw new SpacesTransportError('unavailable')
+      return { generation: calls, issuers: [ISSUER], expires: Date.now() + 120_000 }
+    })
+    await managed.on()
+    failing = true
+    await vi.advanceTimersByTimeAsync(60_000) // the refresh a minute before expiry fails
+    expect(calls).toBe(2)
+    await vi.advanceTimersByTimeAsync(30_000) // backoff floor
+    expect(calls).toBe(3)
+    await vi.advanceTimersByTimeAsync(60_000) // doubled
+    expect(calls).toBe(4)
+    // A fetch in flight when dispose runs never re-arms.
+    hold = () => undefined
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(calls).toBe(5)
+    managed.dispose()
+    failing = false
+    hold?.()
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(calls).toBe(5)
+    vi.useRealTimers()
+  })
+
+  it('a short write is completed byte by byte, and a write that stops is cleaned up, never a truncated profile', () => {
+    const fs = require('node:fs') as typeof import('node:fs')
+    const home = mkdtempSync(join(tmpdir(), 'short-'))
+    dirs.push(home)
+    const text = JSON.stringify({ version: 1, plusIssuers: [ISSUER] })
+    // At most 7 bytes per call, as a kernel may do.
+    const trickle = (fd: number, buffer: Uint8Array, offset: number, length: number) =>
+      fs.writeSync(fd, buffer, offset, Math.min(length, 7))
+    expect(publishExclusive(join(home, 'a.json'), text, trickle)).toBe(true)
+    expect(readFileSync(join(home, 'a.json'), 'utf8')).toBe(text)
+    // A write that makes no progress fails and leaves nothing behind.
+    let calls = 0
+    const stall = (fd: number, buffer: Uint8Array, offset: number, length: number) =>
+      calls++ === 0 ? fs.writeSync(fd, buffer, offset, Math.min(length, 5)) : 0
+    expect(() => publishExclusive(join(home, 'b.json'), text, stall)).toThrow()
+    expect(fs.readdirSync(home).sort()).toEqual(['a.json'])
+  })
+
+  it('a private profile becomes ready for hosted creates only once the child acknowledges issuer keys', async () => {
+    let fail = true
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set' ? (fail ? { error: 'unavailable' } : { result: { generation: req.input.generation } }) : { error: 'unsupported' }
+    )
+    pinned(dir) // private-server profile, no plusIssuers: never provisioned over
+    const managed = new ManagedHosted(join(dir, 'r.json'), plus.transport, groups, dir, async () => ({ generation: 2, issuers: [ISSUER] }))
+    expect(await managed.on()).toBe(false) // the push failed
+    fail = false
+    expect(await managed.on()).toBe(true)
+    managed.dispose()
+  })
+
+  it('a failed issuer fetch leaves a private profile not ready', async () => {
+    const { dir, plus, groups } = setup(() => ({ error: 'unsupported' }))
+    pinned(dir)
+    const managed = new ManagedHosted(join(dir, 'f.json'), plus.transport, groups, dir, async () => {
+      throw new SpacesTransportError('unavailable')
+    })
+    expect(await managed.on()).toBe(false)
+    managed.dispose()
+  })
+
+  it('a rotation Plus reported but the child has not acknowledged keeps new creates on HTTPS', async () => {
+    let failSet = false
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set'
+        ? failSet
+          ? { error: 'unavailable' }
+          : { result: { generation: req.input.generation } }
+        : { error: 'unsupported' }
+    )
+    let generation = 4
+    const managed = new ManagedHosted(join(dir, 'rot.json'), plus.transport, groups, dir, async () => ({ generation, issuers: [ISSUER] }))
+    expect(await managed.on()).toBe(true) // generation 4 acknowledged
+    generation = 5
+    failSet = true
+    expect(await managed.on()).toBe(false) // 5 reported, push failed: the profile's pins do not count
+    failSet = false
+    expect(await managed.on()).toBe(true)
+    managed.dispose()
+  })
+
+  it('a reported but unacknowledged rotation stays not ready after a restart, even when the fetch then fails', async () => {
+    let failSet = false
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set'
+        ? failSet
+          ? { error: 'unavailable' }
+          : { result: { generation: req.input.generation } }
+        : { error: 'unsupported' }
+    )
+    const journal = join(dir, 'restart.json')
+    let generation = 4
+    const first = new ManagedHosted(journal, plus.transport, groups, dir, async () => ({ generation, issuers: [ISSUER] }))
+    expect(await first.on()).toBe(true) // 4 acknowledged
+    generation = 5
+    failSet = true
+    expect(await first.on()).toBe(false) // 5 reported, push failed
+    first.dispose()
+    // A new broker after a restart; Plus cannot be reached.
+    const second = new ManagedHosted(journal, plus.transport, groups, dir, async () => {
+      throw new SpacesTransportError('unavailable')
+    })
+    expect(await second.on()).toBe(false)
+    expect(JSON.parse(readFileSync(journal, 'utf8'))).toMatchObject({ issuerGeneration: 4, reportedGeneration: 5 })
+    second.dispose()
+  })
+
+  it('resolves and supplies a bot pass with the bot public key, and runs GroupBotBridge on a hosted Group', async () => {
+    const botId = 'b'.repeat(32)
+    const memberId = 'e'.repeat(32)
+    const messageId = 'd'.repeat(32)
+    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+    const botHash = createHash('sha256').update(Buffer.from(botPub, 'hex')).digest('hex')
+    let botPasses = 0
+    let replied: Record<string, unknown> | undefined
+    const { child, plus, groups, managed } = setup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        if (req.input.purpose === 'bot') botPasses++
+        return { result: {} }
+      }
+      if (req.op === 'groups.bots.mentions') {
+        if (botPasses === 0) {
+          return {
+            events: [
+              {
+                ev: 'pass.needed',
+                purpose: 'bot',
+                groupId: GROUP,
+                spaceId: SPACE,
+                botKeyHash: botHash,
+                botPublicKey: botPub
+              }
+            ],
+            error: 'pass_required'
+          }
+        }
+        return {
+          // Simulate early renewal alongside the first successful mentions read.
+          events:
+            botPasses === 1
+              ? [
+                  {
+                    ev: 'pass.needed',
+                    purpose: 'bot',
+                    groupId: GROUP,
+                    spaceId: SPACE,
+                    botKeyHash: botHash,
+                    botPublicKey: botPub
+                  }
+                ]
+              : [],
+          result: {
+            groupId: GROUP,
+            botId,
+            start: '0',
+            head: '1',
+            mentions: [
+              {
+                cursor: '1',
+                channelId: CHANNEL,
+                messageId,
+                memberId,
+                sequence: '1',
+                text: 'hello hosted bot'
+              }
+            ]
+          }
+        }
+      }
+      if (req.op === 'groups.bots.reply') {
+        replied = req.input
+        return { result: { messageId: 'f'.repeat(32), sequence: '2' } }
+      }
+      return { error: 'unsupported' }
+    })
+
+    const turns = { mention: vi.fn(async () => ({ reply: 'hosted reply' })) }
+    const bridge = new GroupBotBridge(groups, turns, memoryBridgeStore())
+    const outcome = await bridge.poll({ groupId: GROUP, botId, mousseBotId: 'local-bot', allowed: [memberId] })
+    expect(outcome).toBe('ok')
+    expect(turns.mention).toHaveBeenCalledWith({
+      mousseBotId: 'local-bot',
+      groupBotId: botId,
+      groupId: GROUP,
+      channelId: CHANNEL,
+      messageId,
+      memberId,
+      text: 'hello hosted bot'
+    })
+    expect(replied).toEqual({
+      groupId: GROUP,
+      botId,
+      opId: `group-reply-${messageId}`,
+      channelId: CHANNEL,
+      text: 'hosted reply'
+    })
+
+    // Plus /v1/spaces/resolve received the bot's public key in key 3 and purpose "bot" in key 4.
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!
+    expect(Buffer.from(resolve.body.get(2) as Uint8Array).toString('hex')).toBe(SPACE)
+    expect(Buffer.from(resolve.body.get(3) as Uint8Array).toString('hex')).toBe(botPub)
+    expect(resolve.body.get(4)).toBe('bot')
+    expect(resolve.body.has(5)).toBe(false)
+
+    // Child received groups.pass.supply with purpose "bot" and botKeyHash (no key leaked to reply).
+    const supply = child.requests.find((r) => r.op === 'groups.pass.supply')!
+    expect(supply.input).toEqual({
+      spaceId: SPACE,
+      purpose: 'bot',
+      botKeyHash: botHash,
+      origin: 'https://node.example:8443',
+      serverKey: SERVER,
+      pass: PASS,
+      expires: 1_900_000_000_000
+    })
+
+    // Early renewal beside the mentions result supplies a second bot pass in the background.
+    await vi.waitFor(() => expect(botPasses).toBe(2))
+    managed.dispose()
+  })
+
+  it('refuses a bot pass.needed whose botPublicKey hash does not match botKeyHash', async () => {
+    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+    const wrongHash = '0'.repeat(64)
+    const { plus, groups, managed } = setup(() => ({
+      events: [
+        {
+          ev: 'pass.needed',
+          purpose: 'bot',
+          groupId: GROUP,
+          spaceId: SPACE,
+          botKeyHash: wrongHash,
+          botPublicKey: botPub
+        }
+      ],
+      error: 'pass_required'
+    }))
+    await expect(groups.call('groups.bots.mentions', { groupId: GROUP, botId: 'b'.repeat(32) })).rejects.toMatchObject({
+      code: 'pass_required'
+    })
+    expect(plus.posted).toHaveLength(0)
+    managed.dispose()
+  })
+
+  it('retries reserve once with the same bytes when a lost reserve is confirmed missing by status, logs safe failure info, and maps unlinked', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      let first = true
+      const { plus, managed } = setup(creationChild(), {
+        reserve: () => {
+          if (first) {
+            first = false
+            throw new SpacesTransportError('unavailable')
+          }
+        },
+        status: () => 'missing'
+      })
+      const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as const
+      expect(await managed.create(request)).toEqual({
+        state: 'created',
+        groupId: GROUP,
+        channelId: CHANNEL
+      })
+      expect(plus.posted.map((p) => p.route).slice(0, 3)).toEqual(['reserve', 'status', 'reserve'])
+      const [a, b] = plus.posted
+        .filter((p) => p.route === 'reserve')
+        .map((p) => Buffer.from(encodeCbor(p.body)).toString('hex'))
+      expect(b).toBe(a)
+      expect(warn).toHaveBeenCalled()
+      for (const call of warn.mock.calls) {
+        const text = JSON.stringify(call)
+        expect(text).not.toContain(OP)
+        expect(text).not.toContain(DEVICE)
+        expect(text).not.toContain(PASS)
+        expect(text).not.toContain('Atlas')
+      }
+
+      // A 401 `unlinked` answer finishes with `unauthorized` instead of stalling at `pending`.
+      const secondOp = '9'.repeat(32)
+      const second = setup(creationChild())
+      vi.spyOn(second.plus.transport, 'post').mockResolvedValueOnce({
+        status: 401,
+        body: encodeCbor(new Map([[1, 'unlinked']]))
+      })
+      expect(
+        await second.managed.create({ target: 'hosted', opId: secondOp, name: 'Beta', displayName: 'Mina' })
+      ).toEqual({ state: 'failed', errorCode: 'unauthorized' })
+      managed.dispose()
+      second.managed.dispose()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})

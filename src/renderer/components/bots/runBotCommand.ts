@@ -2,7 +2,7 @@ import type { BotChatMessage, BotDetail, BotSummary, BotWorkItem, BotLaunchedThr
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import type { LlmProviderOption } from '../../../shared/settings'
-import { botsClient, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
+import { botsClient, EMPTY_BOT_CHAT, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
 import { noteBotStopAsked } from '../../stores/botLiveReplies'
 import { errorText } from '../../services/personalBotsClient'
 import { baseSlotOf, isSetupCommand, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
@@ -123,7 +123,7 @@ function emptyChat(botId: string) {
   useBotsStore.setState((state) => {
     const replyingTo = { ...state.replyingTo }
     delete replyingTo[botId]
-    return { chats: { ...state.chats, [botId]: { messages: [], hasMore: false, loadingOlder: false } }, pending: { ...state.pending, [botId]: [] }, replyingTo }
+    return { chats: { ...state.chats, [botId]: EMPTY_BOT_CHAT }, pending: { ...state.pending, [botId]: [] }, replyingTo }
   })
   void store().loadChat(botId)
 }
@@ -205,9 +205,9 @@ export function slotModels(info: ModelInfo | undefined): Record<string, string> 
   if (!info) return {}
   const shown: Record<string, string> = {}
   const rows = info.slots
-  const label = (key: 'talk' | 'light' | 'medium' | 'hard') => pickLabel(rows?.[key], info.providers) ?? info.named?.[key] ?? (rows ? 'Same as another row' : info.model ?? 'Mousse chooses')
+  const label = (key: 'talk' | 'light' | 'medium' | 'hard') => pickLabel(rows[key], info.providers) ?? info.named?.[key] ?? 'Same as another row'
   for (const key of ['talk', 'light', 'medium', 'hard'] as const) shown[key] = label(key)
-  if (rows && sameModel(rows.light, rows.medium) && sameModel(rows.medium, rows.hard)) shown.work = shown.medium!
+  if (sameModel(rows.light, rows.medium) && sameModel(rows.medium, rows.hard)) shown.work = shown.medium!
   if (info.image !== undefined) shown.images = pickLabel(info.image, info.imageProviders) ?? 'None'
   for (const slot of info.custom ?? []) shown[slot.name] = pickLabel(slot.pick, info.providers) ?? slot.pick.model
   return shown

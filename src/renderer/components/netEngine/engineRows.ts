@@ -1,6 +1,6 @@
-import type { NetEngineDevice, NetEngineDirectMiss, NetEngineTransport } from '../../../shared/netEngine/local'
+import type { NetEngineDevice, NetEngineDirectMiss, NetEngineRelayKind, NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
-import { parseRelayDestination, parseRoute, relayText, routeClass, routeText } from '../../../shared/netEngine/routes'
+import { parseRelayDestination, parseRoute, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
 
 /**
@@ -62,9 +62,26 @@ export const relayLimitLine = (callersMax?: number): string =>
 export const relayLimitDetail = (callersMax?: number): string =>
   `Your relays list the first ${callersMax ?? 'few hundred'} paired devices. LAN and other addresses still work.`
 
-/** The one line a device's row shows for a relay route waiting for the owner's Allow (§B.11). */
-export const relayOfferLine = (name: string, destination: string): string =>
-  `${name} can be reached through relay ${relayText(destination)}. Allow?`
+/**
+ * The one line a device's row shows for a relay route waiting for the owner's Allow (§B.11), naming the relay by
+ * whose it is (`kind`); its address goes in the tooltip. A relay known as neither this computer's nor Mousse's is
+ * one the owner has never trusted here, and the line says what allowing it means.
+ */
+export const relayOfferLine = (name: string, kind?: NetEngineRelayKind): string =>
+  kind
+    ? `${name} can also be reached through ${relayName(kind)}. Allow?`
+    : `${name} can also be reached through a relay you haven't used before. Mousse traffic stays encrypted end to end. Allow?`
+
+/** The menu item that takes an allowed relay back, by whose it is; the address goes in its tooltip. */
+export const stopRelayLabel = (kind?: NetEngineRelayKind): string =>
+  kind ? `Stop using ${relayName(kind)}` : 'Stop using this relay'
+
+/**
+ * A relay's address for a tooltip: "Relay 203.0.113.9:8443". None for a Mousse relay: its address is never shown,
+ * not even in details.
+ */
+export const relayTooltip = (destination: string, kind?: NetEngineRelayKind): string | undefined =>
+  kind === 'mousse' ? undefined : `Relay ${relayText(destination)}`
 
 /**
  * What to do when one direction to a device does not come up, by the route it uses: the one its connection runs
@@ -332,10 +349,11 @@ function sideActions(view: EngineRowView, side: EngineSide): EngineRowView {
 
 /**
  * How a device is connected, in plain words: the class of the route it is connected on (1b §7 `conn.up.route`),
- * "through relay host:port" on a relay (Phase 3), else "same network". The addresses go in the tooltip.
+ * "through your relay" (or "the Mousse relay", "a relay") on a relay (Phase 3), else "same network". The addresses go
+ * in the tooltip.
  */
 export function engineWhere(device: NetEngineDevice): string {
-  if (device.route === 'relay') return device.via ? `through relay ${device.via}` : 'through a relay'
+  if (device.route === 'relay') return `through ${relayName(device.viaKind)}`
   if (device.route === 'quic') return 'over Direct QUIC'
   return device.route ? HOW[device.route] : HOW.lan
 }
@@ -359,7 +377,7 @@ export function engineLink(device: NetEngineDevice): string | undefined {
   return device.rttMs === undefined ? words : `${words} · ${msText(device.rttMs)}`
 }
 
-/** How a device is connected with the transport in use: "through relay 203.0.113.9:8443 · TCP/WebSocket via relay". */
+/** How a device is connected with the transport in use: "through your relay · TCP/WebSocket via relay". */
 export function engineWhereWithLink(device: NetEngineDevice): string {
   const link = engineLink(device)
   return link ? `${engineWhere(device)} · ${link}` : engineWhere(device)
@@ -419,7 +437,7 @@ function pinnedRoute(routes: DeviceRoute[], device: NetEngineDevice, miss: NetEn
   return (
     rowOfAddress(routes, device, address) ??
     // A same-network address it found itself is the automatic row; a slower one never is (that one takes over).
-    (miss.routeClass === 'lan' && miss.why !== 'slower' ? routes.find((route) => route.key === 'local') : undefined)
+    (miss.routeClass === 'lan' ? routes.find((route) => route.key === 'local') : undefined)
   )
 }
 
@@ -442,14 +460,10 @@ export function deviceDirectNote(device: NetEngineDevice): { why: string; reason
 
 /** Why a relayed connection did not move to a direct path, in plain words. */
 export function directMissWords(miss: NetEngineDirectMiss, name: string): string {
-  if (miss.why === 'silent')
-    return miss.kind === 'quic' ? "Direct QUIC connected but didn't answer pings" : "Connected, but it didn't answer pings"
   if (miss.why === 'busy') return `${name} was busy; trying again later`
   switch (miss.why) {
-    case 'slower':
-      return miss.directMs !== undefined && miss.relayMs !== undefined
-        ? `Reachable, but slower than the relay (${msText(miss.directMs)} vs ${msText(miss.relayMs)})`
-        : 'Reachable, but slower than the relay'
+    case 'needs_relay':
+      return miss.reason ?? 'Direct QUIC needs a relay route'
     case 'off':
       return 'Direct QUIC is off on this computer'
     case 'host_off':
@@ -469,7 +483,7 @@ export function directMissWords(miss: NetEngineDirectMiss, name: string): string
  */
 export function engineWay(device: NetEngineDevice): string {
   const route = device.route ?? 'lan'
-  if (route === 'relay') return device.via ? `relay ${device.via}` : WAY_LABEL.relay
+  if (route === 'relay') return relayName(device.viaKind)
   if (route === 'quic') return ROUTE_KIND.quic
   return route === 'ssh' ? ROUTE_WORDS.ssh : WAY_LABEL[route]
 }
@@ -566,7 +580,7 @@ export const ROUTE_KIND: Readonly<Record<RouteClass | 'relay' | 'quic', string>>
 /** One route a device has, as its expanded row lists it. */
 export interface DeviceRoute {
   key: string
-  /** `quic` only for the Direct QUIC path in use: it is punched from a relayed session, never added or kept. */
+  /** `quic`: Direct QUIC, added by the owner (or a Plus computer's), punched through a relayed session. */
   cls: RouteClass | 'relay' | 'quic'
   /** The address, shortened when long. */
   address?: string
@@ -586,7 +600,11 @@ export interface DeviceRoute {
   /** On the route in use: how it carries its bytes and its round trip ("QUIC · 4 ms"). */
   link?: string
   /** How to remove it, where the owner added it. */
-  remove?: { method: 'netEngine.address.remove' | 'netEngine.relay.disallow'; params: Record<string, string> }
+  remove?: {
+    method: 'netEngine.route.remove' | 'netEngine.routes.removeTunnel' |
+      'netEngine.cloudflare.stop' | 'netEngine.relay.remove'
+    params: Record<string, string>
+  }
 }
 
 /** Addresses longer than this are shortened, with the whole one in the tooltip. */
@@ -609,19 +627,33 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
   )
   if (device.direction !== 'in' && !lanListed)
     routes.push({ key: 'local', cls: 'lan', address: 'Looked for automatically', state: 'available' })
-  for (const address of device.addresses ?? []) {
-    routes.push({
-      key: address,
-      cls: classOf(address) ?? 'public',
-      ...shown(routeText(address)),
-      state: 'available',
-      remove: { method: 'netEngine.address.remove', params: { node: device.node, address } }
-    })
+  const remove = (destination: string) => ({
+    method: 'netEngine.route.remove' as const,
+    params: { node: device.node, destination }
+  })
+  for (const address of storedRoutes(device.addresses ?? [])) {
+    routes.push(
+      address === QUIC_ROUTE
+        ? { key: 'quic', cls: 'quic', state: 'available', remove: remove(QUIC_ROUTE) }
+        : {
+            key: address,
+            cls: classOf(address) ?? 'public',
+            ...shown(routeText(address)),
+            state: 'available',
+            remove: remove(address)
+          }
+    )
   }
-  // The pairing ticket's hints approved at Connect: dialled after the same network, not removable here.
+  // The route a pairing completed over (approved at Connect): the owner's, removable like any added route.
   for (const address of device.approvedAddresses ?? [])
     if (!routes.some((route) => route.key === address))
-      routes.push({ key: address, cls: classOf(address) ?? 'public', ...shown(routeText(address)), state: 'available' })
+      routes.push({
+        key: address,
+        cls: classOf(address) ?? 'public',
+        ...shown(routeText(address)),
+        state: 'available',
+        remove: remove(address)
+      })
   // One SSH row: an SSH address already listed as the same route is that row.
   const sshListed =
     !!device.ssh && routes.some((route) => route.cls === 'ssh' && routeIdentity(route.key) === routeIdentity(`ssh://${device.ssh}`))
@@ -631,9 +663,10 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     routes.push({
       key: destination,
       cls: 'relay',
-      ...shown(relayText(destination)),
+      address: relayLabel(device.relay?.kinds?.[destination]),
+      full: relayTooltip(destination, device.relay?.kinds?.[destination]),
       state: 'available',
-      remove: { method: 'netEngine.relay.disallow', params: { node: device.node, destination } }
+      remove: remove(destination)
     })
 
   // The route in use. The other computer's own dial (an inbound connection, or this computer's client riding it)
@@ -662,17 +695,29 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     else if (device.route === 'lan') used = routes.find((route) => route.key === 'local')
     else if (device.route === 'ssh' && !routes.some((route) => route.cls === 'ssh' && route.key !== 'ssh'))
       used = routes.find((route) => route.key === 'ssh')
-    if (used)
+    if (used) {
       Object.assign(used, {
         state: 'in use',
         ...(used.key === 'local' && address ? shown(routeText(address)) : {}),
         ...(note ? { link: note } : {})
       })
+      // A relay in use is named by the connection, whose relay key the helper checked: it may know more than the address.
+      if (used.cls === 'relay' && device.viaKind) {
+        used.address = relayLabel(device.viaKind)
+        const tip = device.viaDestination ? relayTooltip(device.viaDestination, device.viaKind) : undefined
+        if (tip) used.full = tip
+        else delete used.full
+      }
+    }
     else
       routes.unshift({
         key: `in-use-${device.route}`,
         cls: device.route,
-        ...(device.via ? shown(device.via) : address ? shown(routeText(address)) : {}),
+        ...(device.route === 'relay'
+          ? { address: relayLabel(device.viaKind), ...(device.via ? { full: `Relay ${device.via}` } : {}) }
+          : address
+            ? shown(routeText(address))
+            : {}),
         state: 'in use',
         ...(note ? { link: note } : {})
       })
@@ -694,10 +739,13 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     for (const miss of device.directMisses ?? []) {
       const why = directMissWords(miss, device.name)
       // Busy is not an answer either way: the next try comes later.
-      const state = miss.why === 'slower' ? 'available' : miss.why === 'busy' ? 'not confirmed' : 'failed'
+      const state = miss.why === 'busy' ? 'not confirmed' : 'failed'
       const reason = miss.reason ? { reason: miss.reason } : {}
       if (miss.kind === 'quic') {
-        if (!routes.some((route) => route.key === 'quic')) routes.push({ key: 'quic', cls: 'quic', state, why, ...reason })
+        // An owner-added Direct QUIC row takes the attempt's result and keeps its Remove.
+        const quic = routes.find((route) => route.key === 'quic')
+        if (!quic) routes.push({ key: 'quic', cls: 'quic', state, why, ...reason })
+        else if (quic.state !== 'in use') Object.assign(quic, { state, why, ...reason })
         continue
       }
       if (triedNothing(miss)) continue
@@ -705,7 +753,7 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       if (route && route.state !== 'in use') Object.assign(route, { state, why, ...reason })
       // A search that was made and came up with nothing: which address failed is unknown, so none is called failed,
       // and none is called available either.
-      if (!route && miss.why !== 'slower' && miss.why !== 'busy')
+      if (!route && miss.why !== 'busy')
         for (const other of routes)
           if (other.state === 'available' && other.cls !== 'relay' && other.cls !== 'quic')
             other.state = 'not confirmed'
@@ -724,6 +772,33 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     if (device.sshParked && route.cls === 'ssh') Object.assign(route, { state: 'failed', reason })
     else if (unreachable) Object.assign(route, { state: 'failed', reason })
   }
-  const order = { 'in use': 0, available: 1, 'not confirmed': 2, failed: 3 }
-  return routes.sort((a, b) => order[a.state] - order[b.state])
+  // The cost order the route selector uses: the cheapest healthy route is the one in use.
+  for (const check of device.routeChoice?.checks ?? []) {
+    const row = routes.find(route => route.key === check.key)
+    if (check.standby || !row || row.state === 'in use' || unreachable || (device.sshParked && row.cls === 'ssh')) continue
+    row.state = check.failed ? 'failed' : check.ms === undefined ? 'not confirmed' : 'available'
+    row.why = check.busy
+      ? 'Check delayed'
+      : check.notFound
+        ? 'Not found on this network yet'
+        : check.failed
+          ? 'Couldn’t connect from here'
+          : check.ms === undefined
+            ? 'Checking…'
+            : undefined
+    row.link = check.ms === undefined ? undefined : `${check.ms} ms`
+    delete row.reason
+  }
+  return routes.sort((a, b) => ROUTE_COST[a.cls] - ROUTE_COST[b.cls])
 }
+
+/** Each kind's cost in the route selector's ranked list (mousse-net `route_select`), in tenths. */
+export const ROUTE_COST: Readonly<Record<DeviceRoute['cls'], number>> = Object.freeze({
+  lan: 10,
+  tailnet: 15,
+  public: 20,
+  quic: 20,
+  tunnel: 25,
+  ssh: 25,
+  relay: 30
+})

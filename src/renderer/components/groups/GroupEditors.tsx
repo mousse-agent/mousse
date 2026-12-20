@@ -1,18 +1,25 @@
 import { useState } from 'react'
-import { Bot, Search, X } from '../../lib/icons'
+import type { BotLook } from '../../../shared/bots/personal/look'
+import { Search, X } from '../../lib/icons'
 import {
   canRemove,
   canRemoveBot,
   type Removal,
   normalizeName,
+  offers,
   useGroupsStore,
   validName,
   type GroupView
 } from '../../stores/groupsStore'
+import { BotFace } from '../bots/face/BotFace'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
+import { parseWireBotLook } from './groupBotLooks'
 
-export function RosterAvatar({ name, bot = false }: { name: string; bot?: boolean }) {
+export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: boolean; look?: BotLook }) {
+  if (bot && look) {
+    return <BotFace look={look} state="idle" size={28} view="head" still />
+  }
   const hue = [...name].reduce((value, letter) => (value * 31 + letter.codePointAt(0)!) % 360, 0)
   return (
     <span
@@ -21,12 +28,12 @@ export function RosterAvatar({ name, bot = false }: { name: string; bot?: boolea
         backgroundColor: 'color-mix(in srgb, hsl(' + hue + ' 72% 60%) 35%, var(--surface-base))'
       }}
     >
-      {bot ? <Bot size={17} /> : [...name][0]}
+      {[...name][0]}
     </span>
   )
 }
 
-type Choice = { id: string; name: string; detail: string }
+type Choice = { id: string; name: string; detail: string; look?: BotLook }
 
 function Picker({
   title,
@@ -76,11 +83,11 @@ function Picker({
           )}
         </div>
       )}
-      {filtered.map(({ id, name, detail }) => (
+      {filtered.map(({ id, name, detail, look }) => (
         <SettingsRow
           key={id}
           title={name + (id === locked ? ' (you)' : '')}
-          leading={<RosterAvatar name={name} bot={title === 'Bots'} />}
+          leading={<RosterAvatar name={name} bot={title === 'Bots'} look={look} />}
           description={detail}
           control={
             <Switch
@@ -99,7 +106,15 @@ function Picker({
   )
 }
 
-export function ChannelEditor({ view, creating }: { view: GroupView; creating: boolean }) {
+export function ChannelEditor({
+  view,
+  creating,
+  botLooks
+}: {
+  view: GroupView
+  creating: boolean
+  botLooks?: ReadonlyMap<string, BotLook>
+}) {
   const { group, channel } = view
   const { save, show, busy, online, error } = useGroupsStore()
   const [name, setName] = useState(creating ? '' : channel.name)
@@ -110,7 +125,8 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
   const agents = group.bots.map((b) => ({
     id: b.botId,
     name: b.name,
-    detail: b.online ? 'Online' : 'Offline'
+    detail: b.online ? 'Online' : 'Offline',
+    look: botLooks?.get(b.botId) ?? parseWireBotLook(b.look)
   }))
   const removed = creating
     ? []
@@ -212,9 +228,21 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
   )
 }
 
-export function ManageGroup({ view }: { view: GroupView }) {
+export function ManageGroup({
+  view,
+  botLooks
+}: {
+  view: GroupView
+  botLooks?: ReadonlyMap<string, BotLook>
+}) {
   const { group } = view
-  const { busy, online, show, save, error } = useGroupsStore()
+  const state = useGroupsStore()
+  const { busy, online, show, save, error } = state
+  // Each section only where the connection offers its write (Rule 7).
+  const canRename = offers(state, 'groups.rename', group.groupId)
+  const canRetain = offers(state, 'groups.policy.set', group.groupId)
+  const canModerate = offers(state, 'groups.moderate', group.groupId)
+  const canRemoveBots = offers(state, 'groups.bots', group.groupId)
   const [name, setName] = useState(group.name)
   const [days, setDays] = useState(String(group.retentionDays))
   const [confirm, setConfirm] = useState(false)
@@ -227,7 +255,10 @@ export function ManageGroup({ view }: { view: GroupView }) {
     removal?.kind === 'bot.remove' ? group.bots.find((b) => b.botId === removal.botId) : undefined
   const affected = group.bots.filter((b) => b.ownerMemberId === person?.memberId)
   const rename = normalizeName(name) !== group.name
-  const policy = Number(days) !== group.retentionDays
+  const trimmedDays = days.trim()
+  const parsedDays = /^\d+$/.test(trimmedDays) ? Number(trimmedDays) : NaN
+  const retentionValid = Number.isSafeInteger(parsedDays) && parsedDays >= 0 && parsedDays <= 36500
+  const policy = !retentionValid || parsedDays !== group.retentionDays
   const disabled = busy || !online
   const admin = group.role !== 'member'
   const changesPending = rename || policy || disabled
@@ -262,7 +293,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
   const submit = () => {
     if (rename) void save(view, { kind: 'rename', name })
     else if (!confirm) setConfirm(true)
-    else void save(view, { kind: 'retention', retentionDays: Number(days) })
+    else void save(view, { kind: 'retention', retentionDays: parsedDays })
   }
   return (
     <Modal
@@ -278,12 +309,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
         (rename || policy) && (
           <button
             className="settings-btn"
-            disabled={
-              disabled ||
-              (!rename && !policy) ||
-              !validName(name, false) ||
-              (policy && (!Number.isSafeInteger(Number(days)) || Number(days) < 1))
-            }
+            disabled={disabled || (!rename && !policy) || !validName(name, false) || (policy && !retentionValid)}
             onClick={submit}
           >
             {rename ? 'Rename Group' : confirm ? 'Confirm retention' : 'Change retention'}
@@ -291,23 +317,26 @@ export function ManageGroup({ view }: { view: GroupView }) {
         )
       }
     >
-      {admin && (
+      {admin && canRename && (
+        <label>
+          Group name
+          <input
+            aria-label="Group name"
+            disabled={disabled || policy}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+      )}
+      {admin && canRetain && (
         <>
-          <label>
-            Group name
-            <input
-              aria-label="Group name"
-              disabled={disabled || policy}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
           <label>
             Keep messages for (days)
             <input
               aria-label="Retention days"
               type="number"
-              min="1"
+              min="0"
+              max="36500"
               disabled={disabled || rename}
               value={days}
               onChange={(e) => {
@@ -316,11 +345,12 @@ export function ManageGroup({ view }: { view: GroupView }) {
               }}
             />
           </label>
+          <p>0 keeps messages forever.</p>
         </>
       )}
       {!rename && !policy && (
         <>
-          {admin && (
+          {admin && canModerate && (
             <section className="group-picker">
               <h4>People · {group.members.length}</h4>
               {group.members.map((m) => (
@@ -341,31 +371,34 @@ export function ManageGroup({ view }: { view: GroupView }) {
               ))}
             </section>
           )}
-          <section className="group-picker">
-            <h4>Bots · {group.bots.length}</h4>
-            {group.bots.map((b) => (
-              <SettingsRow
-                key={b.botId}
-                title={b.name}
-                leading={<RosterAvatar name={b.name} bot />}
-                description={b.online ? 'Online' : 'Offline'}
-                control={
-                  <Switch
-                    label={b.name}
-                    checked
-                    disabled={changesPending || !canRemoveBot(group, b)}
-                    onChange={() => setRemoval({ kind: 'bot.remove', botId: b.botId })}
-                  />
-                }
-              />
-            ))}
-          </section>
+          {canRemoveBots && (
+            <section className="group-picker">
+              <h4>Bots · {group.bots.length}</h4>
+              {group.bots.map((b) => (
+                <SettingsRow
+                  key={b.botId}
+                  title={b.name}
+                  leading={<RosterAvatar name={b.name} bot look={botLooks?.get(b.botId) ?? parseWireBotLook(b.look)} />}
+                  description={b.online ? 'Online' : 'Offline'}
+                  control={
+                    <Switch
+                      label={b.name}
+                      checked
+                      disabled={changesPending || !canRemoveBot(group, b)}
+                      onChange={() => setRemoval({ kind: 'bot.remove', botId: b.botId })}
+                    />
+                  }
+                />
+              ))}
+            </section>
+          )}
         </>
       )}
       {confirm && (
         <p role="alert">
-          This changes every channel in {group.name}. Messages older than {days} days may be
-          deleted.
+          {parsedDays === 0
+            ? `This changes every channel in ${group.name}. Messages will be kept forever.`
+            : `This changes every channel in ${group.name}. Messages older than ${parsedDays} ${parsedDays === 1 ? 'day' : 'days'} may be deleted.`}
         </p>
       )}
       {error && <p role="alert">{error}</p>}

@@ -47,7 +47,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'workspace.updated': ROUTED_EVENT_REFS['workspace.updated'],
   'git.selectionChanged': ROUTED_EVENT_REFS['git.selectionChanged'],
   'thread.title-generation-failed': ROUTED_EVENT_REFS['thread.title-generation-failed'],
-  'steer.now': ROUTED_EVENT_REFS['steer.now'],
   'thread.backgroundWork': ROUTED_EVENT_REFS['thread.backgroundWork'],
   'secrets.requests.changed': ROUTED_EVENT_REFS['secrets.requests.changed'],
   // ---------------------------------------------------------------- lists
@@ -94,12 +93,12 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'settings.changed': KEYS,
   'stats.lineEdits.updated': KEYS,
   'meetings.activeChanged': KEYS,
+  'voice.end': { threads: ['threadId'], bots: ['botId'] },
   'providers.install-event': KEYS,
   'providers.snapshots': KEYS,
   'providers.operation': KEYS,
   'providers.usage': KEYS,
   'quickActions.updated': KEYS,
-  'ui.quick-action-created': KEYS,
   'ui.open-path': KEYS,
   'ui.notify': KEYS,
   'diagnostics.memory.collect': KEYS,
@@ -118,9 +117,9 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'bridge.hub.thread': KEYS,
   'mcp.auth-url': 'none',
   'git.operation': KEYS,
-  'bots.browser.frame': BOT_RULE,
-  'browser.view.frame': KEYS,
   'speech.remote.progress': KEYS,
   'extension.panelCommand': KEYS,
-  'extension.panelEvent': KEYS
+  'extension.panelEvent': KEYS,
+  'groups.watch': 'none',
+  'browser.host.message': KEYS
 } satisfies Record<ProtocolEventType | ProtocolConnectionEventType, EventRefs>)

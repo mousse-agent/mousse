@@ -1,5 +1,5 @@
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
-import { botNotificationContent } from '../../../shared/bots/personal/notification'
+import { botNotificationBody } from '../../../shared/bots/personal/notification'
 import type { BotTelling } from '../../../shared/bots/personal/telling'
 
 /**
@@ -49,7 +49,7 @@ export function tellingOf(id: string, items: TellingItem[], sound: boolean, clos
   const first = rows[0]!
   const heading = first.heading()
   const names = [...new Set(rows.map(r => r.name))]
-  const { body } = botNotificationContent(first.name, heading.message)
+  const body = botNotificationBody(heading.message)
   const summary = names.map(name => {
     const group = rows.filter(r => r.name === name)
     return group.some(r => r.needsYou) ? `${name} needs you` : `${name} ${group.length} ${group.length === 1 ? 'message' : 'messages'}`

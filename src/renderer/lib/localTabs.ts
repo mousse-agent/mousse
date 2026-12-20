@@ -1,6 +1,6 @@
 import { projectGroupIds, type GroupableProject } from '../../shared/projectGroups'
 import { isQualifiedId } from '../../shared/threadRef'
-import type { BrowserTabState, Project, ProjectTerminalTab } from '../../shared/types'
+import type { Project, ProjectTerminalTab } from '../../shared/types'
 
 /**
  * The thread a terminal tab's calls name (`pty.write`, `pty.kill`, ...): its own thread, or none for a shell on this
@@ -13,15 +13,6 @@ export function terminalRoute(tab: Pick<ProjectTerminalTab, 'ownerThreadId' | 'l
 /** Whether a terminal tab's shell runs on another computer: its thread's, unless it was opened as this computer's. */
 export function terminalRunsElsewhere(tab: Pick<ProjectTerminalTab, 'ownerThreadId' | 'local'>): boolean {
   return !tab.local && Boolean(tab.ownerThreadId && isQualifiedId(tab.ownerThreadId))
-}
-
-/**
- * A browser tab that no agent is offered (`AttachedBrowserHost.registerTab` is never called for it): one opened as this
- * computer's in a thread of another computer, and any older tab of such a thread, which always browsed here. Leaving it
- * unregistered is what keeps it private: a tab registered with no thread would be free for any agent here to take.
- */
-export function isPrivateBrowserTab(tab: Pick<BrowserTabState, 'ownerThreadId' | 'local'>): boolean {
-  return tab.local === true || Boolean(tab.ownerThreadId && isQualifiedId(tab.ownerThreadId))
 }
 
 /**

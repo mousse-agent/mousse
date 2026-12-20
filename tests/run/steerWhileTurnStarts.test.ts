@@ -10,19 +10,16 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MmsRemoteBackend } from '../../src/mms/bridge/remote/MmsBackend'
-import type { MmsProfileServices } from '../../src/mms/MmsProfileServices'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { NodeId } from '../../src/shared/net/ids'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 const PHONE = 'phone-1' as NodeId
 
 /** A provider whose held turns read steers while they run, until released. */
@@ -47,18 +44,16 @@ class SteeringAdapter implements ProviderAdapter {
     this.prompts.push(input.prompt)
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    const take = (): void => {
-      const entry = ctl.drainSteerEntry?.()
-      if (!entry) return
-      this.steers.push(entry.text)
-      ctl.steerTaken?.(entry.token)
-      sink.steerAccepted(entry.text, entry.token)
-    }
+    // Each batch offered is read at once.
+    const unregister = ctl.delivery.register({
+      offer: (batch) => {
+        this.steers.push(batch.text)
+        ctl.delivery.consumed(batch.token)
+      }
+    })
     if (this.held.has(input.prompt)) {
       await new Promise<void>((resolve) => {
-        const timer = setInterval(take, 5)
         const done = (): void => {
-          clearInterval(timer)
           this.releases.delete(input.prompt)
           resolve()
         }
@@ -66,10 +61,10 @@ class SteeringAdapter implements ProviderAdapter {
         input.signal.addEventListener('abort', done, { once: true })
       })
     }
-    take()
+    unregister()
     const text = `reply to ${input.prompt}`
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return { text, aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
 
@@ -192,84 +187,6 @@ describe('a message sent now from another device while the reply starts', () => 
       // It joined the turn it was sent into: once, and never as a turn of its own.
       expect(w.adapter.steers).toEqual(['S'])
       expect(w.adapter.prompts).toEqual(['first'])
-    })
-  })
-
-  it('a Send now and a later Steer from the device join the turn in the order they were sent', async () => {
-    const w = world()
-    const { first, release } = await startingTurn(w, 'unbound')
-
-    await expect(paths['phone: queue, then Send now'](w)).resolves.toMatchObject({ ok: true })
-    await expect(w.device('orchestrator.steer', { text: 'T' })).resolves.toMatchObject({ ok: true })
-
-    release()
-    await waitFor(() => w.adapter.steers.join('\n').includes('T'), 'both joined the turn')
-    w.adapter.release('first')
-    await first
-    expect(w.adapter.steers.join('\n')).toBe('S\nT')
-    expect(w.adapter.prompts).toEqual(['first'])
-  })
-
-  it('a message the starting turn cannot take (it runs looser than the device may) stays first and runs next, once', async () => {
-    const w = world('full', 'ask')
-    const { first, runId, release } = await startingTurn(w, 'unbound')
-
-    await expect(paths['phone: queue, then Send now'](w)).resolves.toMatchObject({ ok: true })
-    expect(w.pending()).toEqual(['S'])
-    expect(readDurableQueue(w.d.store, w.thread.id).find((item) => item.content === 'S')?.steerOnStart).toEqual({ runId })
-
-    release()
-    w.adapter.release('first')
-    await first
-    await waitFor(() => w.adapter.prompts.includes('S'), 'the message ran as its own turn')
-    expect(w.adapter.steers).toEqual([])
-    expect(w.adapter.prompts).toEqual(['first', 'S'])
-  })
-
-  describe('a Send now that cannot join the reply says why in plain words, with its code', () => {
-    /** A bound, held turn `first` with a device's message queued behind it. */
-    const running = async (w: World) => {
-      w.adapter.held.add('first')
-      const first = w.d.orch.send('first', false, { threadId: w.thread.id, clientRequestId: 'first' })
-      await waitFor(() => w.adapter.prompts.includes('first'), 'first turn running')
-      const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-      const queued = await w.device('queue.enqueue', { content: 'S' })
-      return { first, runId, itemId: (queued.item as { id: string }).id }
-    }
-
-    it.each([
-      // The reply runs with more access than the device may give a message.
-      { why: 'ceiling_exceeded', mode: 'full' as const, limit: 'ask' as const, named: () => undefined },
-      // The device named a reply that has ended (another runs now).
-      { why: 'run_not_active', mode: 'accept_edits' as const, limit: 'accept_edits' as const, named: () => 'run:thread:x:ordinal:1' }
-    ])('$why', async ({ why, mode, limit, named }) => {
-      const w = world(mode, limit)
-      const { first, runId, itemId } = await running(w)
-      const expectedRunId = named()
-
-      const refused = await w.device('queue.promoteToSteer', { itemId, ...(expectedRunId ? { expectedRunId } : {}) }).then(() => undefined, (error: unknown) => error as { code?: string; message?: string })
-      expect(refused?.code).toBe(why)
-      expect(refused?.message).not.toContain(runId)
-      expect(refused?.message).not.toMatch(/run:|Run /)
-      // Nothing changed: the message waits in the queue.
-      expect(w.pending()).toEqual(['S'])
-
-      w.adapter.release('first')
-      await first
-    })
-
-    it('over the older phone link too: { ok: false } with the code and the plain words', async () => {
-      const w = world('full', 'ask')
-      const { first, runId, itemId } = await running(w)
-      const backend = new MmsRemoteBackend({ orchestrator: w.d.orch, threads: w.d.store, projects: w.d.projects } as unknown as MmsProfileServices)
-
-      const answer = (await backend.execute('queue.promoteToSteer', { threadId: w.thread.id, itemId }, { node: PHONE })) as { ok: boolean; code?: string; error?: string }
-      expect(answer).toMatchObject({ ok: false, code: 'ceiling_exceeded' })
-      expect(answer.error).not.toContain(runId)
-      expect(w.pending()).toEqual(['S'])
-
-      w.adapter.release('first')
-      await first
     })
   })
 })

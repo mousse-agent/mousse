@@ -5,9 +5,7 @@
  * computer starts again and the pairing finishes both ways from its journal, and meanwhile nothing removes the half
  * that is done.
  *
- * Its control (`MOUSSE_NET_ENGINE_CONTROL=no-consent-journal`) writes nothing before `join`, so a crash after the
- * host said yes loses the joiner's half: it fails with `one_way_stuck`. `scripts/net-engine-check.mjs
- * phase1a.pair-both-ways` runs it and prints the marker.
+ * `scripts/net-engine-check.mjs phase1a.pair-both-ways` runs it and prints the marker.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import type { PairingStep } from '../../../src/mms/netEngine/pairing'
@@ -16,6 +14,7 @@ import {
   connectedBothWays,
   connectedWhole,
   deviceState,
+  eventually,
   Fabric,
   CHECK_ROUTE,
   ONE_WAY,
@@ -93,11 +92,19 @@ describe('phase1a.pair-both-ways', () => {
       caller = await fabric.computer('caller-again')
     const first = await fabric.pair(owner, caller)
     await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
-    // The caller keeps its row of the first pairing; joining again replays its grant and its pairback on it.
+    // Joining again is a real ceremony on both sides (`replace`, docs/plans/computer-ids.md rule 7): the caller's row of
+    // the first pairing gives way to a fresh row, and stops serving.
     const again = await step('one_way_stuck', () => fabric.pair(owner, caller))
     expect(again.callerOnOwner).not.toBe(first.callerOnOwner)
-    // Over Add over SSH the new add's row takes the place of the one the owner removed.
-    if (!ONE_WAY) expect(again.ownerOnCaller).toBe(first.ownerOnCaller)
+    expect(again.ownerOnCaller).not.toBe(first.ownerOnCaller)
+    expect(rowFor(caller, owner)?.localId).toBe(again.ownerOnCaller)
+    // (Over Add over SSH the new add's own row takes the place of the one the owner removed.)
+    if (!ONE_WAY)
+      await eventually(() =>
+        expect(['replaced', 'removed', undefined]).toContain(
+          caller.mms.netEngine.peerRows().find((row) => row.localId === first.ownerOnCaller)?.state
+        )
+      )
     await bothGrants(owner, caller)
   }, 180_000)
 

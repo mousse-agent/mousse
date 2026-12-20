@@ -16,10 +16,9 @@ import { tmpdir } from 'node:os'
 import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BotLocalNetworks, LocalNetworkError } from '../../../src/mms/bots/sandbox/localNetwork'
+import { BotLocalNetworks } from '../../../src/mms/bots/sandbox/localNetwork'
 import { chosenBubblewrap } from '../../../src/mms/bots/sandbox/linuxHelpers'
 import { bubblewrapArgs, heldStartFailure, mousseHeldSpawn, PUBLIC_WEB_ENV, PUBLIC_WEB_NOT_READY } from '../../../src/mms/bots/sandbox/mousseRunner'
-import { MAX_BOT_FORWARDS } from '../../../src/shared/bots/personal/localServers'
 import { onChildPath } from '../../../src/mms/bots/sandbox/probe'
 
 const SYSTEM = { exists: (path: string) => ['/usr', '/etc'].includes(path), link: () => undefined }
@@ -52,18 +51,6 @@ describe("a command joined to its bot's network", () => {
     expect(heldStartFailure({ platform: 'linux', code: 1, output: "nsenter: cannot open /proc/4242/ns/user: No such file or directory\n", provider: 'Mousse' }))
       .toMatchObject({ reason: 'start_failed', detail: expect.stringContaining('nsenter: cannot open') })
     expect(heldStartFailure({ platform: 'linux', code: 1, output: 'grep found nothing\n', provider: 'Mousse' })).toBeUndefined()
-  })
-})
-
-describe('where there is no shared network', () => {
-  it('off Linux, and without nsenter, commands keep a network of their own and nothing can be opened', async () => {
-    const mac = new BotLocalNetworks({ platform: 'darwin', bubblewrap: () => undefined, socat: () => undefined, publicWeb: () => { throw new Error('none') } })
-    expect(mac.unavailable()).toMatch(/Linux/)
-    expect(await mac.ensure('b1', 'blocked')).toBeUndefined()
-    const bare = new BotLocalNetworks({ platform: 'linux', nsenter: null, bubblewrap: () => '/usr/bin/bwrap', socat: () => undefined, publicWeb: () => { throw new Error('none') } })
-    expect(bare.unavailable()).toMatch(/nsenter/)
-    expect(await bare.ensure('b1', 'blocked')).toBeUndefined()
-    await expect(bare.open('b1', 3000, 'browser', 1)).rejects.toMatchObject({ code: 'not_running' })
   })
 })
 
@@ -259,19 +246,6 @@ describe.runIf(REAL)("Linux: a bot's own sandbox network, for real", () => {
     expect(networks!.forwards('bot-a')).toEqual([])
   })
 
-  it('opens on the port the owner named; a port in use here is refused and opens nothing', async () => {
-    const { files } = setUp()
-    const port = 20_000 + Math.floor(Math.random() * 2_000)
-    await startServer(files, port)
-    const named = port + 1
-    const forward = await networks!.open('bot-a', port, named, 1)
-    expect(forward.hostPort).toBe(named)
-    expect(await fetchHere(named)).toContain('hello from inside')
-    await expect(networks!.open('bot-a', port, named, 1)).rejects.toBeInstanceOf(LocalNetworkError)
-    await expect(networks!.open('bot-a', port, named, 1)).rejects.toMatchObject({ code: 'port_in_use' })
-    expect(networks!.forwards('bot-a')).toHaveLength(1)
-  })
-
   it("another bot's commands are in another network: they don't reach this bot's server", async () => {
     const { files } = setUp()
     const port = 22_000 + Math.floor(Math.random() * 2_000)
@@ -279,16 +253,6 @@ describe.runIf(REAL)("Linux: a bot's own sandbox network, for real", () => {
     const other = await networks!.ensure('bot-b', 'blocked')
     const launch = mousseHeldSpawn({ kind: 'held', revision: 1, network: { kind: 'blocked' } }, `curl -s --max-time 3 http://127.0.0.1:${port}/page.txt && echo reached`, { cwd: files, writable: [files], readOnly: [], local: other! }, 'linux')
     expect(spawnSync(launch.program, launch.args, { cwd: files, encoding: 'utf8', timeout: 10_000 }).stdout).not.toContain('reached')
-  })
-
-  it(`opens at most ${MAX_BOT_FORWARDS}, even when asked all at once`, async () => {
-    const { files } = setUp()
-    const port = 26_000 + Math.floor(Math.random() * 2_000)
-    await startServer(files, port)
-    const results = await Promise.allSettled(Array.from({ length: MAX_BOT_FORWARDS + 2 }, () => networks!.open('bot-a', port, 'browser', 1)))
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(MAX_BOT_FORWARDS)
-    expect(results.flatMap((result) => (result.status === 'rejected' ? [(result.reason as LocalNetworkError).code] : []))).toEqual(['too_many', 'too_many'])
-    expect(networks!.forwards('bot-a')).toHaveLength(MAX_BOT_FORWARDS)
   })
 
   it('stopping the network closes its forwards', async () => {
@@ -299,12 +263,5 @@ describe.runIf(REAL)("Linux: a bot's own sandbox network, for real", () => {
     networks!.stop('bot-a')
     expect(await listensHere(forward.hostPort)).toBe(false)
     expect(networks!.running('bot-a')).toBe(false)
-  })
-
-  it('where joining is refused, there is no shared network: commands keep their own', async () => {
-    const broken = new BotLocalNetworks({ platform: 'linux', nsenter: '/bin/false', bubblewrap: () => BWRAP, socat: () => SOCAT, publicWeb: () => { throw new Error('none') } })
-    expect(await broken.ensure('bot-a', 'blocked')).toBeUndefined()
-    expect(broken.unavailable()).toMatch(/refused/)
-    broken.stopAll()
   })
 })

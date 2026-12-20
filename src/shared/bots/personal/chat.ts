@@ -268,7 +268,11 @@ export interface BotSummary {
   homeThreadId?: string
   /** Messages to other bots or wakes past the limit between bots, waiting for the owner's Continue or Stop (issue #1443). */
   chainHold?: BotChainHoldView
-  /** The turn shown in the chat. `fromBot` runs on the notices thread, named once it starts. */
+  /**
+   * The turn shown in the chat, which Stop stops (`bots.chat.stop`'s `activationId`). `fromBot`: a turn no person started
+   * (a wake-up, a thread's notice or message, another bot's message), on the notices thread. `threadId` names that thread
+   * once another bot's message's turn starts, the only one whose reply streams.
+   */
   chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string }
   /** A bot-message turn running beside the owner's reply. Its text stays ready until the chat can show it. */
   botMessageChat?: { activationId: string; threadId: string }
@@ -314,7 +318,7 @@ export interface BotSummary {
 
 /**
  * A bot's open browser tab as its list entry carries it (`BotSummary.browser`): the page's title and its host alone
- * (`''` for a page with none, such as about:blank), never its address. `asks` is not sent yet.
+ * (`''` for a page with none, such as about:blank), never its address. `asks` is set while the bot asked a person to act in that tab.
  */
 export interface BotBrowserTabSummary {
   title: string

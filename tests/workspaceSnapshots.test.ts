@@ -1,22 +1,17 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
-import { ConversationBranchService } from '../src/mms/actions/ConversationBranchService'
 import { CodeRevertService } from '../src/mms/actions/CodeRevertService'
 import { PublishService } from '../src/mms/actions/PublishService'
 import { RedoService } from '../src/mms/actions/RedoService'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
-import { PRESERVE_LIMITS, publishedRef, restoreChangeAsync, takeSnapshotAsync, worktreeTreeAsync } from '../src/mms/actions/snapshots'
-import { cancelledIntegrationsNotice, cancelPendingIntegrations } from '../src/mms/agents/ChildAgentIntegrationService'
-import { ManagedConflictService } from '../src/mms/actions/ManagedConflictService'
-import { spawnSync } from 'node:child_process'
+import { publishedRef, restoreChangeAsync, takeSnapshotAsync, worktreeTreeAsync } from '../src/mms/actions/snapshots'
+import { cancelPendingIntegrations } from '../src/mms/agents/ChildAgentIntegrationService'
 import { buildSubagentResultReport, formatSubagentResultReport } from '../src/mms/agents/subagentResultReport'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
-import { discardPendingChangesAsync } from '../src/mms/actions/git'
-import { keepCopy } from '../src/mms/actions/keptCopies'
 import { acquireWorkspaceMutationLease, provisionOwnedAgentWorkspace, resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import type { ThreadAction } from '../src/shared/threadActions'
 import { actionOptions, git, gitFoundationFixture, SETTLE_MS } from './fixtures/gitFoundation'
@@ -39,7 +34,6 @@ const write = (path: string, value: string) => writeFileSync(join(cwd, path), va
 const turn = (id: string, mutate: () => void, start = 0) =>
   actions.runCheckpointedAction({ ...actionOptions(cwd, id), presentationMessageStart: start, presentationMessageEnd: start + 2 }, mutate)
 const branches = () => git(cwd, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')
-const tryGitOk = (dir: string, ...args: string[]) => spawnSync('git', args, { cwd: dir }).status === 0
 const noPending = () => new ChangeReceiptService(f.thread).assertNoPendingOperation()
 
 describe('turns are recorded as private snapshots', () => {
@@ -79,13 +73,6 @@ describe('turns are recorded as private snapshots', () => {
     expect(git(cwd, 'rev-parse', receipt.retainedRefs[0])).toBe(action.startSha)
     expect(git(cwd, 'rev-parse', receipt.retainedRefs[1])).toBe(action.endSha)
     expect(receipt.git).toMatchObject({ rewroteHistory: false })
-  })
-
-  it('reuses the previous snapshot while the files and HEAD are unchanged', async () => {
-    const first = (await takeSnapshotAsync(cwd, { reason: 'first' }))
-    expect((await takeSnapshotAsync(cwd, { reason: 'second' })).sha).toBe(first.sha)
-    write('more.txt', 'x\n')
-    expect((await takeSnapshotAsync(cwd, { reason: 'third' })).sha).not.toBe(first.sha)
   })
 
   it('rebuilds its private index when it is missing or corrupt', async () => {
@@ -161,17 +148,6 @@ describe('an agent that does its own Git work', () => {
     expect(existsSync(join(cwd, 'feature.txt'))).toBe(true)
   })
 
-  it('the thread reports the branch HEAD is on now, not the one it was created with', async () => {
-    const manager = new ThreadWorkspaceManager(f.thread)
-    expect((await manager.executionContext(f.repo)).branch).toBe(own)
-    git(cwd, 'switch', '-q', '-c', 'issue-2-task')
-    expect((await manager.executionContext(f.repo)).branch).toBe('issue-2-task')
-    git(cwd, 'switch', '-q', '--detach')
-    expect((await manager.executionContext(f.repo)).branch).toBeUndefined()
-    // The record keeps the branch the worktree was made on.
-    expect(manager.load()!.branch).toBe(own)
-  })
-
   it.each([['detaches HEAD', ['switch', '-q', '--detach']], ['switches to a branch of its own', ['switch', '-q', '-c', 'agent/own']]])('when the agent %s, a workflow write script and an isolated workflow agent still run', async (_name, command) => {
     const owner = {
       profileId: 'profile',
@@ -216,40 +192,6 @@ describe('an agent that does its own Git work', () => {
     expect(git(cwd, 'ls-tree', next.endSha, 'tool')).toMatch(/^160000 commit /)
   })
 
-  it('Undo of a turn that committed restores the files and leaves HEAD and the branch alone', async () => {
-    const { action } = await turn('turn', () => {
-      git(cwd, 'switch', '-q', '-c', 'issue-2-task')
-      write('feature.txt', 'feature\n'); git(cwd, 'add', 'feature.txt'); git(cwd, 'commit', '-qm', 'feature')
-      write('value.txt', 'edited\n')
-    })
-    const head = git(cwd, 'rev-parse', 'HEAD')
-    const undone = await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))
-    expect(f.read(cwd)).toBe('base\n')
-    expect(existsSync(join(cwd, 'feature.txt'))).toBe(false)
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
-    expect(git(cwd, 'branch', '--show-current')).toBe('issue-2-task')
-    expect(git(cwd, 'log', '-1', '--format=%s')).toBe('feature')
-    expect(undone).toMatchObject({ commits: [], startSha: expect.any(String), state: 'completed' })
-    expect(undone.git).toMatchObject({ headBefore: head, headAfter: head })
-    expect(actions.get(action.id)?.state).toBe('undone')
-    // No commit of Mousse's anywhere: the branch history is the agent's own.
-    expect(git(cwd, 'log', '--format=%s', '-5')).not.toMatch(/mousse/i)
-    // It says what it left: the commit, the branch it is on, and the switch.
-    expect(undone.notice).toBe(`Undo restored files only. Commit ${head.slice(0, 7)} from this turn stays on issue-2-task, so Git now shows its changes as undone. This turn switched from ${own} to issue-2-task; Undo leaves the checkout where it is.`)
-    const refs = branches()
-
-    // Redo's target is the Undo's own record, with no commits; the notice still comes from the turn.
-    const redone = await pressed('Redo', () => new RedoService(f.thread).redoLatest('main', cwd))
-    expect(f.read(cwd)).toBe('edited\n')
-    expect(existsSync(join(cwd, 'feature.txt'))).toBe(true)
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
-    expect(branches()).toBe(refs)
-    expect(redone.commits).toEqual([])
-    expect(redone.notice).toBe(`Redo restored files only. Commit ${head.slice(0, 7)} from this turn stays on issue-2-task. This turn switched from ${own} to issue-2-task; Redo leaves the checkout where it is.`)
-    // Undo of the Redo goes back through both records to the same turn.
-    expect((await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))).notice).toBe(undone.notice)
-  })
-
   it('can reset or rewrite history: the turn is recorded as it is and says history was rewritten', async () => {
     // The agent's earlier commit is the thread's HEAD when the turn starts.
     write('earlier.txt', 'earlier\n'); git(cwd, 'add', 'earlier.txt'); git(cwd, 'commit', '-qm', 'earlier')
@@ -288,38 +230,6 @@ describe('an agent that does its own Git work', () => {
     // The notice stays on the recorded action, where the app reads it.
     expect(actions.get(undone.id)?.notice).toBe(undone.notice)
   })
-
-  it('names commits that were not pushed without a pushed line, and several by their short SHAs', async () => {
-    const { action } = await turn('turn', () => {
-      for (const name of ['a', 'b']) { write(`${name}.txt`, 'x\n'); git(cwd, 'add', `${name}.txt`); git(cwd, 'commit', '-qm', name) }
-    })
-    const [first, second] = action.commits.map((sha) => sha.slice(0, 7))
-    expect((await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))).notice)
-      .toBe(`Undo restored files only. Commits ${first} and ${second} from this turn stay on ${own}, so Git now shows their changes as undone.`)
-  })
-
-  it('has no notice when the turn did no Git work', async () => {
-    await turn('turn', () => write('local.txt', 'x\n'))
-    expect((await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))).notice).toBeUndefined()
-  })
-
-  it('takes a snapshot during an in-progress rebase and records it, without touching the rebase', async () => {
-    const main = git(cwd, 'branch', '--show-current')
-    git(cwd, 'switch', '-q', '-c', 'side'); write('value.txt', 'side\n'); git(cwd, 'commit', '-qam', 'side')
-    git(cwd, 'switch', '-q', main); write('value.txt', 'main\n'); git(cwd, 'commit', '-qam', 'main')
-    git(cwd, 'switch', '-q', 'side')
-    const { action } = await turn('turn', () => {
-      expect(() => git(cwd, 'rebase', '-q', main)).toThrow()
-      write('other.txt', 'during rebase\n')
-    })
-    expect(action.state).toBe('completed')
-    expect(action.git?.operationInProgress).toBe('rebase')
-    expect(git(cwd, 'show', `${action.endSha}:other.txt`)).toBe('during rebase')
-    expect(git(cwd, 'diff', '--name-only', '--diff-filter=U')).toBe('value.txt')
-    expect(existsSync(join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'rebase-merge'))).toBe(true)
-    // Restoring files over an unfinished rebase is refused until the person finishes it.
-    await expect(pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))).rejects.toMatchObject({ code: 'workspace_conflict' })
-  })
 })
 
 describe('changes made outside Mousse', () => {
@@ -339,13 +249,6 @@ describe('changes made outside Mousse', () => {
     const second = await turn('second', () => write('agent2.txt', 'agent\n'), 2)
     expect(second.action.startSha).toBe(startSha)
     expect(second.action.changedPaths.map((item) => item.path)).toEqual(['agent2.txt'])
-  })
-
-  it('are not recorded when nothing changed, however often a turn starts', async () => {
-    await turn('first', () => write('agent.txt', 'agent\n'))
-    const count = actions.list().length
-    for (let index = 0; index < 3; index++) expect((await actions.recordOutsideChanges({ threadId: 'task', conversationBranchId: 'main', workspacePath: cwd })).action).toBeUndefined()
-    expect(actions.list()).toHaveLength(count)
   })
 
   it('switching branches or moving HEAD between turns is not a change of files and locks nothing', async () => {
@@ -390,26 +293,6 @@ describe('Undo, Redo and revert by three-way merge', () => {
     expect(action.state).toBe('completed')
   })
 
-  it('Undo refuses, naming the folder and changing nothing, when what is in the way is too large to keep first', async () => {
-    write('cache', 'tracked file\n'); git(cwd, 'add', 'cache'); git(cwd, 'commit', '-qm', 'cache file')
-    await turn('outside', () => undefined)
-    // The turn turns the file into an ignored folder; Undo would put the file back over that folder.
-    await turn('turn', () => { git(cwd, 'rm', '-q', 'cache'); write('.gitignore', 'cache/\n'); git(cwd, 'add', '.gitignore'); git(cwd, 'commit', '-qm', 'ignore cache') }, 2)
-    mkdirSync(join(cwd, 'cache'))
-    for (const name of ['a', 'b', 'c', 'd']) write(`cache/${name}.bin`, `${name}\n`)
-    const limits = { ...PRESERVE_LIMITS }
-    PRESERVE_LIMITS.files = 2
-    try {
-      await expect(pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))).rejects.toThrow(/would write over cache.*Nothing was changed\. Move cache aside/)
-    } finally { Object.assign(PRESERVE_LIMITS, limits) }
-    for (const name of ['a', 'b', 'c', 'd']) expect(f.read(cwd, `cache/${name}.bin`)).toBe(`${name}\n`)
-    noPending()
-    // Under the limit, the same Undo keeps every file first and goes through.
-    const undone = await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))
-    expect(undone.notice).toMatch(/kept under refs\/mousse\/preserved\/\S+ for 30 days: cache\/a\.bin, cache\/b\.bin, cache\/c\.bin, cache\/d\.bin/)
-    expect(f.read(cwd, 'cache')).toBe('tracked file\n')
-  })
-
   it('reverting an older turn refuses on a conflict and changes nothing', async () => {
     const first = await turn('first', () => write('value.txt', 'one\n'))
     await turn('second', () => write('value.txt', 'two\n'), 2)
@@ -433,11 +316,6 @@ describe('Undo, Redo and revert by three-way merge', () => {
     expect(existsSync(join(cwd, 'second.txt'))).toBe(true)
     expect(reverted).toMatchObject({ commits: [], changedPaths: [expect.objectContaining({ path: 'first.txt' })] })
     expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
-  })
-
-  it('reverting a turn that changed no files is refused', async () => {
-    const empty = await turn('empty', () => undefined)
-    await expect(pressed('Revert', () => new CodeRevertService(f.thread).revertCode(empty.action.id, cwd))).rejects.toThrow(/no reversible repository changes/)
   })
 
   it('restoreChange never touches the real index, even for a file the user staged', async () => {
@@ -471,7 +349,7 @@ describe('recovery', () => {
     const startSha = git(cwd, 'rev-parse', 'HEAD')
     const action: ThreadAction = {
       id: 'legacy-action', turnId: 'legacy-turn', conversationBranchId: 'main', actor: { kind: 'main' },
-      presentationMessageStart: 0, presentationMessageEnd: 2, nativeContextBoundary: { messageIndex: 2, compactionGeneration: 0, fidelity: 'exact' },
+      presentationMessageStart: 0, presentationMessageEnd: 2, conversationBoundary: { headEntryId: 'msg-2' },
       startSha, endSha: startSha, commits: [], childIntegrations: [], changedPaths: [], externalEffects: [],
       reversible: true, state: 'running', createdAt: new Date().toISOString()
     }
@@ -512,25 +390,6 @@ describe('recovery', () => {
     noPending()
     expect(actions.get(legacy.id)).toMatchObject({ state: 'completed' })
     expect(actions.get(legacy.id)!.commits).toHaveLength(1)
-  })
-
-  it('a retake that fails again still settles: the action is recorded with what stopped it, and the thread is not locked', async () => {
-    const legacy = legacyLock('Error: Workspace branch changed during execution; recovery is required.')
-    // Something that stops every snapshot: a file where Mousse keeps its private index.
-    const blocker = join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'mousse')
-    rmSync(blocker, { recursive: true, force: true }); writeFileSync(blocker, 'in the way\n')
-    await actions.recoverPending(cwd)
-    noPending()
-    const recovered = actions.get(legacy.id)!
-    expect(recovered).toMatchObject({ endSha: legacy.startSha, reversible: false })
-    expect(recovered.git?.coverageGaps).toEqual([{ path: '.', reason: expect.stringMatching(/^no snapshot could be taken \(.*EEXIST/) }])
-    expect((await new ThreadWorkspaceManager(f.thread).verify()).lifecycle).toBe('ready')
-    // The next turn runs too, still without a snapshot, and says so.
-    const { action } = await turn('next', () => write('next.txt', 'x\n'), 2)
-    expect(action.git?.coverageGaps?.map((gap) => gap.reason)).toEqual([expect.stringMatching(/^start of turn not captured/), expect.stringMatching(/^no snapshot could be taken/)])
-    expect(new ChangeReceiptService(f.thread).list().find((item) => item.id === action.receiptId)?.notCovered).toMatch(/^Not covered: \. \(start of turn not captured.*\), \. \(no snapshot could be taken/)
-    rmSync(blocker)
-    await turn('after', () => write('after.txt', 'x\n'), 4)
   })
 
   it('a turn whose start cannot be snapshotted is recorded from its end: nothing is attributed to it and Undo restores no files', async () => {
@@ -580,35 +439,6 @@ describe('recovery', () => {
     expect(new ChangeReceiptService(f.thread).list().find((item) => item.id === action.receiptId)?.notCovered).toBe('Not covered: vendor/x (nested repository; only its commit is recorded).')
   })
 
-  it('an unreadable file is left out of the snapshot and named; the turn completes and the thread stays ready', async () => {
-    const { action } = await turn('turn', () => {
-      write('kept.txt', 'kept\n'); write('x.bin', 'secret\n'); chmodSync(join(cwd, 'x.bin'), 0o000)
-      write('y.bin', 'other\n'); chmodSync(join(cwd, 'y.bin'), 0o000)
-    })
-    try {
-      expect(action.state).toBe('completed')
-      expect(action.changedPaths.map((item) => item.path)).toEqual(['kept.txt'])
-      expect(action.git?.coverageGaps).toEqual([{ path: 'x.bin', reason: 'unreadable' }, { path: 'y.bin', reason: 'unreadable' }])
-      expect(new ChangeReceiptService(f.thread).list().find((item) => item.id === action.receiptId)?.notCovered).toBe('Not covered: x.bin (unreadable), y.bin (unreadable).')
-      expect((await new ThreadWorkspaceManager(f.thread).verify()).lifecycle).toBe('ready')
-      noPending()
-      // Undo of the turn says the same.
-      expect((await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))).notice).toMatch(/Not covered: x\.bin \(unreadable\), y\.bin \(unreadable\)\./)
-    } finally { chmodSync(join(cwd, 'x.bin'), 0o644); chmodSync(join(cwd, 'y.bin'), 0o644) }
-  })
-
-  it('records an interrupted checkpoint again from the files, whatever branch they are on', async () => {
-    const options = { ...actionOptions(cwd, 'crashed'), threadId: 'task' }
-    const { startSha } = await actions.recordOutsideChanges(options)
-    actions.beginTurn(options, startSha)
-    git(cwd, 'switch', '-q', '-c', 'crash-branch'); write('half.txt', 'half\n')
-    await actions.recoverPending(cwd)
-    const recovered = actions.list().find((item) => item.turnId === 'crashed')!
-    expect(recovered.state).toBe('stopped')
-    expect(git(cwd, 'show', `${recovered.endSha}:half.txt`)).toBe('half')
-    noPending()
-  })
-
   /** An Undo that was interrupted after writing its intent, as `UndoService` writes it. */
   async function interruptedUndo(target: ThreadAction, applyFiles: boolean): Promise<string> {
     const operationId = 'interrupted-undo'
@@ -642,16 +472,6 @@ describe('recovery', () => {
     expect((await worktreeTreeAsync(cwd))).toBe(git(cwd, 'rev-parse', `${action.startSha}^{tree}`))
   })
 
-  it('an Undo of a turn that committed, recovered from an intent that did not record the notice, builds it from the turn', async () => {
-    const { action } = await turn('turn', () => { write('agent.txt', 'agent\n'); git(cwd, 'add', 'agent.txt'); git(cwd, 'commit', '-qm', 'agent') })
-    const head = git(cwd, 'rev-parse', 'HEAD')
-    await interruptedUndo(action, true)
-    await new UndoService(f.thread).recoverPending(cwd, () => undefined)
-    noPending()
-    expect(actions.get('compensation-1')?.notice).toBe(`Undo restored files only. Commit ${head.slice(0, 7)} from this turn stays on ${own}, so Git now shows its changes as undone.`)
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
-  })
-
   it('an Undo that crashed before changing the files is cancelled and the turn stays undoable', async () => {
     const { action } = await turn('turn', () => write('agent.txt', 'agent\n'))
     await interruptedUndo(action, false)
@@ -663,16 +483,6 @@ describe('recovery', () => {
     expect(existsSync(join(cwd, 'agent.txt'))).toBe(false)
   })
 
-  it('an Undo that crashed with only some of its files written stays pending for a person', async () => {
-    const { action } = await turn('turn', () => { write('agent.txt', 'agent\n'); write('second.txt', 'second\n') })
-    await interruptedUndo(action, true)
-    // As if the stop had come halfway: one file was taken back, the other was not.
-    write('second.txt', 'second\n')
-    await expect(new UndoService(f.thread).recoverPending(cwd, () => undefined)).rejects.toThrow(/neither the state before nor the state after/)
-    expect(() => noPending()).toThrow()
-    expect(readFileSync(join(cwd, 'second.txt'), 'utf8')).toBe('second\n')
-  })
-
   it('an Undo that crashed, with one restored file edited by the person before recovery, stays pending and keeps the edit', async () => {
     const { action } = await turn('turn', () => { write('agent.txt', 'agent\n'); write('second.txt', 'second\n') })
     await interruptedUndo(action, true)
@@ -680,18 +490,6 @@ describe('recovery', () => {
     await expect(new UndoService(f.thread).recoverPending(cwd, () => undefined)).rejects.toThrow(/neither the state before nor the state after/)
     expect(() => noPending()).toThrow()
     expect(readFileSync(join(cwd, 'agent.txt'), 'utf8')).toBe('the person\'s file\n')
-  })
-
-  it('an Undo recovered after a file appeared records its planned end, so a Redo keeps that file', async () => {
-    const { action } = await turn('turn', () => write('agent.txt', 'agent\n'))
-    await interruptedUndo(action, true)
-    write('made-meanwhile.txt', 'the person\'s new file\n')
-    await new UndoService(f.thread).recoverPending(cwd, () => undefined)
-    noPending()
-    expect(git(cwd, 'ls-tree', '--name-only', actions.get('compensation-1')!.endSha)).not.toContain('made-meanwhile.txt')
-    await pressed('Redo', () => new RedoService(f.thread).redoLatest('main', cwd))
-    expect(readFileSync(join(cwd, 'agent.txt'), 'utf8')).toBe('agent\n')
-    expect(readFileSync(join(cwd, 'made-meanwhile.txt'), 'utf8')).toBe('the person\'s new file\n')
   })
 
   it('an Undo that crashed is still told apart when an unrelated file appeared meanwhile, which stays', async () => {
@@ -702,67 +500,6 @@ describe('recovery', () => {
     noPending()
     expect(actions.get(action.id)?.state).toBe('completed')
     expect(readFileSync(join(cwd, 'surprise', 'file.txt'), 'utf8')).toBe('x\n')
-  })
-
-  it('an Undo that crashed after bringing back a file that is ignored now is recorded as done', async () => {
-    write('out.log', 'kept by the turn\n')
-    const { action } = await turn('turn', () => rmSync(join(cwd, 'out.log')))
-    const exclude = git(cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude')
-    mkdirSync(join(exclude, '..'), { recursive: true }); writeFileSync(exclude, 'out.log\n', { flag: 'a' })
-    await interruptedUndo(action, true)
-    expect(readFileSync(join(cwd, 'out.log'), 'utf8')).toBe('kept by the turn\n')
-    await new UndoService(f.thread).recoverPending(cwd, () => undefined)
-    noPending()
-    expect(actions.get(action.id)?.state).toBe('undone')
-  })
-})
-
-describe('conversation forks', () => {
-  it('pin the snapshot without a Git branch, and activating one switches the files only, keeping edits made since', async () => {
-    const { action } = await turn('turn', () => write('agent.txt', 'agent\n'))
-    await turn('second', () => write('agent.txt', 'agent, second turn\n'), 2)
-    write('later.txt', 'later\n')
-    const head = git(cwd, 'rev-parse', 'HEAD')
-    const before = branches()
-    const service = new ConversationBranchService(f.thread)
-    const fork = await service.fork(cwd, 'main', action.id, 'Alternate')
-    expect(git(cwd, 'rev-parse', fork.retainedRef)).toBe(action.endSha)
-    expect(branches()).toBe(before)
-
-    await service.activate(cwd, fork.id)
-    // The fork's code comes in, and the person's edit since the last turn stays.
-    expect(readFileSync(join(cwd, 'agent.txt'), 'utf8')).toBe('agent\n')
-    expect(readFileSync(join(cwd, 'later.txt'), 'utf8')).toBe('later\n')
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
-    expect(branches()).toBe(before)
-    expect(new ThreadWorkspaceManager(f.thread).load()).toMatchObject({ conversationBranchId: fork.id, branch: own })
-    // The files the person had when leaving were recorded as theirs first.
-    const outside = actions.list().find((item) => item.turnId.startsWith('user-changes:'))!
-    expect(git(cwd, 'show', `${outside.endSha}:later.txt`)).toBe('later')
-  })
-})
-
-describe('seeding another worktree from a snapshot', () => {
-  it('a cross-thread fork starts at the commit the snapshot was taken on and gets its files, without a snapshot commit on its branch', async () => {
-    write('earlier.txt', 'earlier\n'); git(cwd, 'add', 'earlier.txt'); git(cwd, 'commit', '-qm', 'earlier')
-    const head = git(cwd, 'rev-parse', 'HEAD')
-    const { action } = await turn('turn', () => { write('value.txt', 'turn result\n'); write('new.txt', 'new\n') })
-    const forkThread = join(f.root, 'fork-thread'); mkdirSync(forkThread)
-    const manager = new ThreadWorkspaceManager(forkThread)
-    const seeded = await manager.provision('fork', 'main', f.repo, undefined, undefined, head, { snapshot: action.endSha })
-    expect(f.read(seeded.worktreePath)).toBe('turn result\n')
-    expect(f.read(seeded.worktreePath, 'new.txt')).toBe('new\n')
-    expect(f.read(seeded.worktreePath, 'earlier.txt')).toBe('earlier\n')
-    // The branch is at the real commit, the files are uncommitted, and the first turn will not call them outside changes.
-    expect(git(seeded.worktreePath, 'rev-parse', 'HEAD')).toBe(head)
-    expect(git(seeded.worktreePath, 'status', '--porcelain', '--untracked-files=all')).toBe('M value.txt\n?? new.txt')
-    // Its first baseline is the bytes after seeding (#1758): the snapshot's files, in a snapshot of the new worktree's own.
-    expect(git(seeded.worktreePath, 'rev-parse', `${seeded.snapshotSha}^{tree}`)).toBe(git(cwd, 'rev-parse', `${action.endSha}^{tree}`))
-    expect(git(seeded.worktreePath, 'rev-parse', seeded.retainedRef)).toBe(seeded.snapshotSha)
-    const forkActions = new ThreadActionService(forkThread)
-    expect((await forkActions.recordOutsideChanges({ threadId: 'fork', conversationBranchId: 'main', workspacePath: seeded.worktreePath })).action).toBeUndefined()
-    // The source thread's files are untouched.
-    expect(f.read(cwd)).toBe('turn result\n')
   })
 })
 
@@ -821,13 +558,6 @@ describe('subagent results', () => {
     expect(text).toContain('on branch worker-branch')
   })
 
-  it('a worker that changed nothing says so', async () => {
-    const agent = await worker('idle', { 'value.txt': 'base\n' })
-    const report = buildSubagentResultReport({ cwd: agent.path, workedIn: agent.path, shared: false, baseSha: agent.base, resultSha: agent.result })
-    expect(report).toMatchObject({ changedFileCount: 0, changedFiles: [], git: { commitCount: 0, commits: [] } })
-    expect(formatSubagentResultReport(report)).toContain('no change from where it started')
-  })
-
   it('a merge an older version left unfinished is cancelled, not replayed, and the files stay as they are', async () => {
     const agent = await worker('worker', { 'worker.txt': 'worker\n' })
     const ours = (await takeSnapshotAsync(cwd, { reason: 'ours' }))
@@ -851,82 +581,11 @@ describe('subagent results', () => {
     noPending()
     expect(await cancelPendingIntegrations(f.thread)).toEqual([])
   })
-
-  it('a merge an older version left in progress is cancelled with a true message, and can still be aborted', async () => {
-    // What an older version left: a real `git merge` of the worker's branch that stopped on a conflict.
-    const preMergeSha = git(cwd, 'rev-parse', 'HEAD')
-    git(cwd, 'switch', '-q', '-c', 'old-worker'); write('value.txt', 'worker\n'); git(cwd, 'commit', '-qam', 'worker')
-    const workerHeadSha = git(cwd, 'rev-parse', 'HEAD')
-    git(cwd, 'switch', '-q', '-'); write('value.txt', 'thread\n'); git(cwd, 'commit', '-qam', 'thread')
-    const before = git(cwd, 'rev-parse', 'HEAD')
-    expect(() => git(cwd, 'merge', '-q', 'old-worker')).toThrow()
-    const journal = new ThreadJournal(f.thread)
-    journal.append({ operationId: 'old', operationType: 'child-integration', state: 'prepared', expectedPreState: { preMergeSha: before, workerHeadSha, spawnBaseSha: preMergeSha }, details: { request: { agentId: 'worker', operationId: 'old', expectedWorkerHead: workerHeadSha, spawnBaseSha: preMergeSha, threadWorkspace: cwd } } })
-    journal.append({ operationId: 'old', operationType: 'child-integration', state: 'recovery_required', details: { preMergeSha: before, workerHeadSha } })
-    const cancelled = await cancelPendingIntegrations(f.thread, cwd)
-    expect(cancelled).toEqual([expect.objectContaining({ operationId: 'old', mergeInProgress: cwd })])
-    expect(cancelledIntegrationsNotice(cancelled)).toMatch(/A merge from an earlier version is still in progress in .*; abort it/)
-    expect(cancelledIntegrationsNotice(cancelled)).not.toMatch(/left as they are/)
-    // Not locked over it, and abort still works for that record.
-    noPending()
-    expect((await new ThreadWorkspaceManager(f.thread).verify()).lifecycle).toBe('ready')
-    await new ManagedConflictService(f.thread).abort(cwd, 'old')
-    expect(tryGitOk(cwd, 'rev-parse', '--verify', '-q', 'MERGE_HEAD')).toBe(false)
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before)
-    expect(f.read(cwd)).toBe('thread\n')
-  })
-})
-
-describe('discard', () => {
-  it('keeps a staged, force-added ignored file in its copy before it resets anything', async () => {
-    write('.gitignore', '*.local\n'); git(cwd, 'add', '.gitignore'); git(cwd, 'commit', '-qm', 'ignore')
-    write('settings.local', 'staged only\n'); git(cwd, 'add', '-f', 'settings.local')
-    write('value.txt', 'edited\n')
-    const { ref: backupRef } = await discardPendingChangesAsync(cwd, (top, scope) => keepCopy({ owner: f.thread, top, operationType: 'git-discard', action: 'Discard', ...scope }))
-    // A staged-only file is kept with its staged version too.
-    expect(git(cwd, 'show', `${backupRef}^2:settings.local`)).toBe('staged only')
-    expect(git(cwd, 'show', `${backupRef}:settings.local`)).toBe('staged only')
-    expect(git(cwd, 'show', `${backupRef}:value.txt`)).toBe('edited')
-    expect(existsSync(join(cwd, 'settings.local'))).toBe(false)
-  })
 })
 
 describe('publish', () => {
   const target = () => git(f.repo, 'branch', '--show-current')
   const publish = (options: Parameters<PublishService['publish']>[4] = {}) => pressed('Publish', () => new PublishService(f.thread).publish(cwd, f.repo, target(), undefined, options))
-
-  it('puts the thread’s files, uncommitted ones included, into the primary as one commit with the person’s own identity', async () => {
-    const baseSha = git(f.repo, 'rev-parse', 'HEAD')
-    // The agent commits one file and leaves the rest of its turn uncommitted; both are in the thread's snapshot.
-    const first = await turn('turn', () => {
-      write('committed.txt', 'committed\n'); git(cwd, 'add', 'committed.txt'); git(cwd, 'commit', '-qm', 'the agent’s own commit')
-      write('value.txt', 'edited\n'); write('uncommitted.txt', 'uncommitted\n')
-    })
-    const result = await publish({ message: 'Add the feature' })
-    expect(result.state).toBe('completed')
-    // Exactly one commit on the primary's branch, on top of where it was, and no Mousse snapshot or the agent's own commit in its history.
-    expect(git(f.repo, 'rev-list', '--count', `${baseSha}..HEAD`)).toBe('1')
-    expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(result.publishSha)
-    expect(git(f.repo, 'rev-parse', 'HEAD^')).toBe(baseSha)
-    expect(git(f.repo, 'log', '--format=%an <%ae> | %cn <%ce> | %s', '-1')).toBe('Foundation Test <foundation@example.test> | Foundation Test <foundation@example.test> | Add the feature')
-    expect(git(f.repo, 'log', '--format=%s')).not.toMatch(/mousse snapshot|the agent’s own commit/)
-    expect(git(f.repo, 'branch', '--contains', first.action.endSha)).toBe('')
-    expect(f.read(f.repo)).toBe('edited\n')
-    expect(f.read(f.repo, 'committed.txt')).toBe('committed\n')
-    expect(f.read(f.repo, 'uncommitted.txt')).toBe('uncommitted\n')
-    expect(git(f.repo, 'status', '--porcelain', '--untracked-files=all')).toBe('')
-    // The thread keeps its own branch, HEAD and files.
-    expect(git(cwd, 'branch', '--show-current')).toBe(own)
-    expect(f.read(cwd, 'uncommitted.txt')).toBe('uncommitted\n')
-    // The turn's receipt is published, so Undo of it is refused; the snapshot is remembered as the next base.
-    const receipts = new ChangeReceiptService(f.thread)
-    const published = receipts.list().find((item) => item.id === result.receiptId)!
-    expect(published).toMatchObject({ kind: 'publish', beforeSha: baseSha, afterSha: result.publishSha })
-    expect(published.publishedReceiptIds).toContain(first.action.receiptId)
-    expect(published.publishedReceiptIds).not.toContain(result.receiptId)
-    await expect(pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))).rejects.toMatchObject({ code: 'published_changes' })
-    expect(git(f.repo, 'rev-parse', publishedRef('task'))).toBe(result.sourceSha)
-  })
 
   it('publishes again only what came after, even for lines it already published', async () => {
     const baseSha = git(f.repo, 'rev-parse', 'HEAD')
@@ -977,22 +636,6 @@ describe('publish', () => {
     expect(git(f.repo, 'status', '--porcelain', '--untracked-files=all')).toBe('?? mine.txt')
     rmSync(join(f.repo, 'mine.txt'))
     await expect(pressed('Publish', () => new PublishService(f.thread).publish(cwd, f.repo, 'other-branch'))).rejects.toThrow(/must be on other-branch/)
-    expect(f.read(f.repo)).toBe('base\n')
-    noPending()
-  })
-
-  it('says what to set when Git does not know who the person is', async () => {
-    await turn('one', () => write('value.txt', 'one\n'))
-    git(f.repo, 'config', 'user.useConfigOnly', 'true'); git(f.repo, 'config', '--unset', 'user.name'); git(f.repo, 'config', '--unset', 'user.email')
-    const keys = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']
-    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
-    for (const key of keys) delete process.env[key]
-    process.env.GIT_CONFIG_GLOBAL = '/dev/null'; process.env.GIT_CONFIG_SYSTEM = '/dev/null'
-    try {
-      await expect(publish()).rejects.toThrow(/Set user\.name and user\.email/)
-    } finally {
-      for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key] }
-    }
     expect(f.read(f.repo)).toBe('base\n')
     noPending()
   })

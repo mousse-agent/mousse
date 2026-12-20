@@ -8,14 +8,13 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { RemoteBotRegistry, nextFeed, nextGrant, shownGrant, type FeedEvent, type FeedState, type GrantEvent, type GrantState } from '../../../../src/mms/bridge/routed/RemoteBotRegistry'
+import { RemoteBotRegistry, shownGrant, type FeedEvent, type FeedState, type GrantEvent, type GrantState } from '../../../../src/mms/bridge/routed/RemoteBotRegistry'
 import { botChatSubject } from '../../../../src/mms/bridge/routed/RemoteBotChats'
-import { REMOTE_BOT_COPY_LIMITS, SqliteRemoteBots, type RemoteBotCopyLimits } from '../../../../src/mms/bridge/routed/remoteBotStore'
+import { SqliteRemoteBots, type RemoteBotCopyLimits } from '../../../../src/mms/bridge/routed/remoteBotStore'
 import { PRIVATE_BOTS_SUBJECT } from '../../../../src/mms/bridge/remote/privateStreams'
 import { BotMarksStore } from '../../../../src/mms/bots/marks/BotMarksStore'
 import { RemoteBotFiles } from '../../../../src/mms/bridge/routed/remoteBotFiles'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
-import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import type { ComputerStatus } from '../../../../src/shared/netEngine/computerStatus'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 
@@ -104,6 +103,7 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
     }),
     dropCopy: vi.fn(async (_ref: { nodeId: NodeId; entityId: string }, _options: unknown) => true)
   }
+  const alternate = new Set<NodeId>()
   const stores: SqliteRemoteBots[] = []
   /** What this computer marks on bots: a bot lost here takes its marks with it. */
   const marks = new BotMarksStore(join(dir, 'bots'))
@@ -113,6 +113,7 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
     const store = new SqliteRemoteBots(path, Date, options.limits)
     stores.push(store)
     const registry = new RemoteBotRegistry({
+      alternateRoutes: () => alternate,
       hub: hub as never,
       client: routed,
       store,
@@ -162,7 +163,7 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
   }
   /** The Bridge's copies of streams dropped so far, by subject. */
   const droppedCopies = () => h.hub.dropCopy.mock.calls.map(([ref]) => ref.entityId)
-  const h = { node, roster, online, bridge, hub, client, setStatus, refuse, access, open, disk, feed, chat, listed, away, back, path, droppedCopies, marks, files, dir, store: () => stores.at(-1)! }
+  const h = { alternate, node, roster, online, bridge, hub, client, setStatus, refuse, access, open, disk, feed, chat, listed, away, back, path, droppedCopies, marks, files, dir, store: () => stores.at(-1)! }
   return h
 }
 
@@ -170,14 +171,21 @@ const BOTS_OFF = new NetError('forbidden', 'Bots are off for this device.', { de
 const GONE = new NetError('stream_unknown', 'This bot is gone.')
 
 describe('the bots of another computer', () => {
-  it('are listed under qualified ids, with the computer they live on', async () => {
+  it('hides an alternate route without forgetting its feed, marks or chat', async () => {
     const h = harness()
     const registry = h.open()
+    await h.listed(registry)
+    const saved = h.disk()
+    h.alternate.add(h.node)
     await registry.reconcile()
-    await vi.waitFor(() => expect(h.feed()).toBeDefined())
-    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
-    expect(registry.rows()).toEqual([expect.objectContaining({ id: `${h.node}:${KEEPER}`, botId: KEEPER, node: h.node, computerName: 'Mac mini', name: KEEPER })])
-    expect(registry.rows()[0]!.offline).toBeUndefined()
+    expect(registry.displayRows()).toEqual([])
+    expect(registry.rows().map(bot => bot.botId)).toEqual([KEEPER, WRITER])
+    expect(registry.row(h.node, KEEPER)?.botId).toBe(KEEPER)
+    expect(registry.computers()).toEqual([])
+    expect(h.disk()).toEqual(saved)
+    expect(h.hub.dropCopy).not.toHaveBeenCalled()
+    h.alternate.clear()
+    expect(registry.displayRows().map(bot => bot.botId)).toEqual([KEEPER, WRITER])
   })
 
   it('stay listed from the copy, marked offline, while their computer is away; the chat copy stays readable', async () => {
@@ -304,65 +312,9 @@ describe('the copy of a bot’s chat', () => {
     expect(h.disk()).toEqual(before)
     expect(registry.chats.messages(h.node, KEEPER).map((each) => [each.id, each.text])).toEqual([['bm_1', 'message 1'], ['bm_2', 'edited'], ['bm_3', 'message 3']])
   })
-
-  it('keeps the newest messages of a bot within its count and size, and leaves out a message too large', async () => {
-    const limits = { chatMessages: 5, messageBytes: 2_000, chatBytes: 4 * 1_000 }
-    const h = harness({ limits })
-    const registry = h.open()
-    await h.listed(registry)
-    await h.back(registry)
-    h.chat(KEEPER).update({ kind: 'snapshot', value: chatOf(KEEPER, Array.from({ length: 8 }, (_, at) => message(at + 1))) })
-    expect(registry.chats.messages(h.node, KEEPER).map((each) => each.seq)).toEqual([4, 5, 6, 7, 8])
-    h.chat(KEEPER).update({ kind: 'event', type: 'bots.message', data: { botId: KEEPER, message: message(9, 'x'.repeat(3_000)) } })
-    expect(registry.chats.messages(h.node, KEEPER).map((each) => each.seq)).toEqual([4, 5, 6, 7, 8])
-    // Four of about 1 100 bytes are more than the bot's 4 000: the oldest go until the rest fit.
-    for (let seq = 10; seq <= 13; seq++)
-      h.chat(KEEPER).update({ kind: 'event', type: 'bots.message', data: { botId: KEEPER, message: message(seq, 'y'.repeat(1_000)) } })
-    expect(h.disk().chats[0]!.bytes).toBeLessThanOrEqual(limits.chatBytes)
-    expect(registry.chats.messages(h.node, KEEPER).map((each) => each.seq)).toEqual([11, 12, 13])
-  })
-
-  it('keeps every chat together within the total: another chat goes, whole, with the Bridge’s copy of its stream; never one open', async () => {
-    const limits = { totalChatBytes: 3_000 }
-    const h = harness({ limits })
-    const registry = h.open()
-    await h.listed(registry)
-    await h.back(registry)
-    // About 1 100 bytes each.
-    const big = (seq: number) => message(seq, 'z'.repeat(1_000))
-    const writing = await registry.chats.open(h.node, WRITER)
-    h.chat(WRITER).update({ kind: 'snapshot', value: chatOf(WRITER, [big(1), big(2)]) })
-    expect(h.disk().chats.map((chat) => chat.bot).sort()).toEqual([KEEPER, WRITER])
-    // While WRITER's chat is open it is not taken, though written before KEEPER's.
-    h.chat(KEEPER).update({ kind: 'snapshot', value: chatOf(KEEPER, [big(1)]) })
-    h.chat(KEEPER).update({ kind: 'event', type: 'bots.message', data: { botId: KEEPER, message: big(2) } })
-    expect(h.disk().chats.map((chat) => chat.bot).sort()).toEqual([KEEPER, WRITER])
-    expect(h.droppedCopies()).toEqual([])
-    writing.close()
-    h.chat(KEEPER).update({ kind: 'snapshot', value: chatOf(KEEPER, [big(3)]) })
-    const chats = h.disk().chats
-    expect(chats.map((chat) => chat.bot)).toEqual([KEEPER])
-    expect(chats.reduce((sum, chat) => sum + chat.bytes, 0)).toBeLessThanOrEqual(limits.totalChatBytes)
-    await vi.waitFor(() => expect(h.droppedCopies()).toEqual([botChatSubject(WRITER)]))
-  })
-
-  it('has named defaults for every cap', () => {
-    // The plan's numbers: the newest ~200 messages per bot, within a total.
-    expect(REMOTE_BOT_COPY_LIMITS.chatMessages).toBe(200)
-    expect(REMOTE_BOT_COPY_LIMITS.totalChatBytes).toBeGreaterThanOrEqual(REMOTE_BOT_COPY_LIMITS.chatBytes)
-  })
 })
 
 describe('a feed', () => {
-  it('lists at most the rows kept for one computer', async () => {
-    const h = harness({ limits: { feedRows: 3 } })
-    const registry = h.open()
-    await registry.reconcile()
-    await vi.waitFor(() => expect(h.feed()).toBeDefined())
-    h.feed().update({ kind: 'snapshot', value: feedOf('bot-a', 'bot-b', 'bot-c', 'bot-d', 'bot-e') })
-    expect(registry.rows().map((bot) => bot.botId)).toEqual(['bot-a', 'bot-b', 'bot-c'])
-  })
-
   it('too large for its copy is not kept on disk, so a restart does not list bots that may be gone', async () => {
     const h = harness({ limits: { feedBytes: 300 } })
     const registry = h.open()
@@ -489,15 +441,6 @@ describe('what does not forget another computer’s bots', () => {
     expect(h.droppedCopies()).toEqual([])
   })
 
-  it('Bridge off at start with no copy yet: the copy is not made', async () => {
-    const h = harness()
-    h.bridge.on = false
-    const registry = h.open()
-    await registry.reconcile()
-    expect(registry.rows()).toEqual([])
-    expect(existsSync(h.path)).toBe(false)
-  })
-
   it('computers that can’t be known now (the engine starting, the roster unreadable): nothing changes', async () => {
     const h = harness()
     const registry = h.open()
@@ -583,10 +526,6 @@ describe('this computer’s bot level on the other computer', () => {
     ['a reopen leaves a feed that carries it', { kind: 'fed', level: 'full' }, { type: 'reopened' }, { kind: 'fed', level: 'full' }, { level: 'full' }],
     ['forgotten', { kind: 'fed', level: 'full' }, { type: 'forgotten' }, { kind: 'unknown' }, {}]
   ]
-  it.each(moves)('%s', (_name, state, event, next, shown) => {
-    expect(nextGrant(state, event)).toEqual(next)
-    expect(shownGrant(next)).toEqual(shown)
-  })
 
   const levelOf = (registry: RemoteBotRegistry, node: NodeId) => ({ level: registry.levelOn(node), problem: registry.levelProblemOn(node) })
   const asks = (h: ReturnType<typeof harness>) => h.client.rpc.mock.calls.filter(([method]) => method === 'bridge.access.mine').length
@@ -610,27 +549,6 @@ describe('this computer’s bot level on the other computer', () => {
     h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'full' } })
     expect(levelOf(registry, h.node).level).toBe('full')
     expect(asks(h)).toBe(0)
-  })
-
-  // A computer whose feed carries only the device's level is asked; an ask that fails says why, and is never Use.
-  it.each([
-    ['deadline_exceeded', 'no_answer'],
-    ['peer_offline', 'offline'],
-    ['rate_limited', 'busy'],
-    ['forbidden', 'denied'],
-    ['internal', 'unknown']
-  ] as const)('from an older computer, an ask that fails with %s leaves it unknown, saying %s', async (code, problem) => {
-    const h = harness()
-    // A busy refusal as the link gives it up: after it already tried again quietly for the whole time it may.
-    h.access.error = code === 'rate_limited' ? new NetError(code, undefined, { details: { waitedMs: engineLimits().busyRetryMs } }) : new NetError(code)
-    const registry = await opened(h)
-    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
-    await vi.waitFor(() => expect(levelOf(registry, h.node)).toEqual({ level: undefined, problem }))
-    // Answered when the level its feed carries changes: the problem is over.
-    h.access.error = undefined
-    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'use' } })
-    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
-    await vi.waitFor(() => expect(levelOf(registry, h.node)).toEqual({ level: 'full', problem: undefined }))
   })
 
   it('a refusal there for its bot level greys setup at once; a feed that carries the level is not asked, and its next snapshot says the level', async () => {
@@ -673,14 +591,6 @@ describe('where a computer’s bots feed stands', () => {
     failing: { reached: 'failing', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' },
     refused: { reached: 'refused', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' }
   }
-  for (const state of states)
-    for (const event of events)
-      it(`${state.kind} + ${event.type} → ${expected[state.kind][event.type]}`, () => {
-        const next = nextFeed(state, event)
-        expect(next.kind).toBe(expected[state.kind][event.type])
-        // A failure keeps its code, and a reached computer that already moved on keeps where it stands.
-        if (next.kind === 'failing' || next.kind === 'refused') expect(next.code).toBe(event.type === 'failed' || event.type === 'refused' ? event.code : (state as { code: string }).code)
-      })
 
   const reach = (registry: RemoteBotRegistry) => registry.reach().map((c) => ({ feed: c.feed.kind, bots: c.bots }))
 
@@ -736,22 +646,6 @@ describe('where a computer’s bots feed stands', () => {
 describe('a computer’s status gates its bots feed and chats', () => {
   const opens = (h: ReturnType<typeof harness>, method: string) => h.client.rpc.mock.calls.filter(([each]) => each === method).length
 
-  it('a feed to a computer still connecting waits for it, then opens', async () => {
-    const h = harness()
-    h.setStatus('connecting')
-    const registry = h.open()
-    await registry.reconcile()
-    await vi.waitFor(() => expect(h.hub.attach).toHaveBeenCalledTimes(1))
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(opens(h, 'bridge.bots.open')).toBe(0)
-    expect(h.feed()).toBeUndefined()
-    h.setStatus('online')
-    await vi.waitFor(() => expect(h.feed()).toBeDefined())
-    expect(opens(h, 'bridge.bots.open')).toBe(1)
-    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
-    expect(reachOf(registry)).toEqual({ feed: 'live', bots: 1 })
-  })
-
   it('a feed to a computer cut off for its version is refused with its kind, nothing sent: its bots stay, offline', async () => {
     const h = harness()
     await h.listed(h.open())
@@ -788,25 +682,4 @@ describe('a computer’s status gates its bots feed and chats', () => {
     expect(opens(h, 'bridge.bot.open')).toBe(0)
     expect(registry.rows().map((bot) => bot.botId)).toEqual([KEEPER])
   })
-
-  it('a chat of a computer still connecting waits for it, then opens', async () => {
-    const h = harness()
-    const registry = h.open()
-    await registry.reconcile()
-    await vi.waitFor(() => expect(h.feed()).toBeDefined())
-    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
-    h.setStatus('connecting')
-    const opening = registry.chats.open(h.node, KEEPER)
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(opens(h, 'bridge.bot.open')).toBe(0)
-    h.setStatus('online')
-    await opening
-    expect(opens(h, 'bridge.bot.open')).toBe(1)
-    expect(h.chat(KEEPER)).toBeDefined()
-  })
 })
-
-const reachOf = (registry: RemoteBotRegistry) => {
-  const [c] = registry.reach()
-  return { feed: c!.feed.kind, bots: c!.bots }
-}

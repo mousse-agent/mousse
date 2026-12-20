@@ -36,7 +36,7 @@ vi.mock('electron', () => ({
   Notification: class {
     static isSupported() { return true }
     private click = () => undefined
-    on(_event: string, click: () => undefined) { this.click = click }
+    on(event: string, click: () => undefined) { if (event === 'click') this.click = click }
     show() { electron.banners.push(this.click) }
   },
   app: { getPath: () => '', getVersion: () => 'test', on() {} },
@@ -603,14 +603,23 @@ describe('a voice chat speaks its replies instead of alerting', () => {
     expect(electron.banners).toHaveLength(2)
   })
 
-  it('keeps a bot chat’s spoken replies quiet, and other bots’ replies not', async () => {
-    const reply = (botId: string, id: string) => deliver([main], 'bots.message', {
-      botId, botName: 'Helper', message: { seq: 1, id, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Done.', chips: [] }
-    })
+  it('shows a daemon telling once and keeps the bot in voice chat quiet', async () => {
+    const reply = (botId: string, id: string) => {
+      const message = { seq: 1, id, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Done.', chips: [] }
+      deliver([main], 'bots.message', { botId, message })
+      expect(main.webContents.send).toHaveBeenCalledWith('bots:message', { botId, message })
+      expect(electron.banners).toHaveLength(0)
+      return {
+        id: `tell-${id}`, rows: [{ botId, messageId: id, seq: 1, tell: 'now' }],
+        title: 'Helper', body: 'Done.', kind: 'completed', sound: false
+      }
+    }
     await voiceChat(main, { botId: 'b1' })
-    reply('b1', 'm1')
+    deliver([main], 'bots.tell', reply('b1', 'm1'))
     expect(electron.banners).toHaveLength(0)
-    reply('b2', 'm2')
+    deliver([main, main], 'bots.tell', reply('b2', 'm2'))
     expect(electron.banners).toHaveLength(1)
+    electron.banners[0]!()
+    expect(main.webContents.send).toHaveBeenCalledWith('notifications:openBot', 'b2')
   })
 })

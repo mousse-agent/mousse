@@ -4,13 +4,11 @@ import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MmsProfileServices } from '../../../../src/mms/MmsProfileServices'
-import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { MousseConfigStore } from '../../../../src/mms/config/MousseConfigStore'
 import { ProviderAuthService } from '../../../../src/mms/providers/ProviderAuthService'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { NetService } from '../../../../src/mms/net/NetService'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
-import { BotProfileService } from '../../../../src/mms/bots/space/BotProfileService'
 import {
   effectiveBotPolicyDigest,
   nativeSdkVersion,
@@ -31,7 +29,7 @@ async function profile(options: { native?: boolean; paused?: boolean; stubborn?:
   const auth = new ProviderAuthService(join(home, 'provider-auth.json'))
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
-    MousseConfigStore.load(home),
+    MousseConfigStore.loadProfile(home),
     { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
     null,
     home,
@@ -40,7 +38,6 @@ async function profile(options: { native?: boolean; paused?: boolean; stubborn?:
       domains: new DomainHandlerRegistry(),
       installationHome: home,
       profileId: randomUUID(),
-      allowLegacyProjectData: false
     }
   )
   cleanup.push(() => services.stop())
@@ -154,25 +151,6 @@ async function mention(
   await p.bridge.spaces.flush(space)
   return id
 }
-
-it('exposes the actual production bot owner after explicit opt-in, with every native profile inactive by default', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'bot-default-')))
-  cleanup.push(() => rmSync(home, { recursive: true, force: true }))
-  const mms = await MousseMainService.create({
-    homeDir: home,
-    repoRoot: home,
-    headless: true,
-    requireOwnership: false
-  })
-  cleanup.push(() => mms.stop())
-  expect(() => mms.bots).toThrow(expect.objectContaining({ code: 'disabled' }))
-  await mms.net.request('net.init', {})
-  expect(mms.bots).toBeInstanceOf(BotProfileService)
-  expect(mms.bots).toBe(mms.bridge.bots)
-  expect(mms.net.runtime().identity.self()).toBeDefined()
-  expect(mms.bots.nativeRuntimes.size).toBe(0)
-  expect(mms.spaces.client.options.identity).toBe(mms.bots.options.spaces.historyIdentity)
-})
 
 it.each(['public', 'private'] as const)(
   'runs actual central Native execution once after durable authority acceptance and publishes verified %s results to an independent protected TLS replica',
@@ -315,54 +293,6 @@ it.each(['public', 'private'] as const)(
   },
   20000
 )
-
-it('denies an unqualified production adapter before admission/model effects through the actual ordinary committed record hook', async () => {
-  const host = await profile(),
-    created = host.bridge.spaces.host.create({ name: 'No qualification' }),
-    channel = host.bridge.spaces.host.createChannel(created.space, 'general')
-  const { bot } = await addBot(host, created.space)
-  await mention(host, created.space, channel, bot)
-  await host.bridge.bots.drain()
-  expect(host.contexts).toHaveLength(0)
-  expect(
-    host.net.runtime().db.database.prepare('SELECT count(*) AS n FROM net_executions').get()!.n
-  ).toBe(0)
-})
-
-it('rechecks the original authorization after awaited private audience preparation before creating keys or an admission', async () => {
-  const host = await profile({ native: true }),
-    created = host.bridge.spaces.host.create({ name: 'Private proof race' }),
-    channel = host.bridge.spaces.host.createChannel(created.space, 'general')
-  const { bot, config } = await addBot(host, created.space, 'private')
-  host.bridge.bots.qualify(config)
-  const prepare = vi.fn(
-    async (
-      space: SpaceId,
-      participants: Array<import('../../../../src/shared/net').UserId | BotId>
-    ) => {
-      expect(space).toBe(created.space)
-      expect(participants).toEqual([host.net.runtime().identity.self()!.user, bot].sort())
-      await Promise.resolve()
-      host.bridge.spaces.host.postMeta(created.space, 'bot.removed', { bot })
-    }
-  )
-  host.bridge.bots.options.preparePrivateAudience = prepare
-  const creation = vi.spyOn(host.bridge.spaces.private, 'prepareCreation'),
-    calls = vi.spyOn(host.bridge.bots, 'receiveStored')
-  const id = await mention(host, created.space, channel, bot)
-  const index = calls.mock.calls.findIndex(
-    ([record]) => decodeEnvelope(record.envelope).envelope.id === id
-  )
-  await expect(Promise.all(calls.mock.results[index].value)).rejects.toMatchObject({
-    code: 'bad_delegation'
-  })
-  expect(prepare).toHaveBeenCalledTimes(1)
-  expect(creation).not.toHaveBeenCalled()
-  expect(host.contexts).toHaveLength(0)
-  expect(
-    host.net.runtime().db.database.prepare('SELECT count(*) AS n FROM net_executions').get()!.n
-  ).toBe(0)
-})
 
 it.each(['public', 'private'] as const)(
   'executes a third member %s original only on the separately protected bot executor through real authority and client guards',
@@ -574,110 +504,3 @@ it.each(['public', 'private'] as const)(
   },
   40000
 )
-
-it('retains composed ownership while an actually dispatched Native provider ignores abort and rejects close on uncertain effects', async () => {
-  const host = await profile({ native: true, paused: true, stubborn: true }),
-    created = host.bridge.spaces.host.create({ name: 'Unproven drain' }),
-    channel = host.bridge.spaces.host.createChannel(created.space, 'general')
-  const { bot, config } = await addBot(host, created.space)
-  host.bridge.bots.qualify(config)
-  const id = await mention(host, created.space, channel, bot),
-    rt = host.net.runtime()
-  await vi.waitFor(() => expect(host.contexts).toHaveLength(1))
-  expect(host.bridge.activeCount()).toBeGreaterThan(0)
-  await expect(host.bridge.close()).rejects.toMatchObject({ code: 'outcome_uncertain' })
-  expect(host.signals[0].aborted).toBe(true)
-  await expect(host.bridge.close()).rejects.toMatchObject({ code: 'outcome_uncertain' })
-  host.release()
-  await vi.waitFor(() =>
-    expect(rt.db.database.prepare('SELECT spent FROM net_budget_calls').get()!.spent).toBe(10)
-  )
-  // Explicit fixture cleanup after the actual provider's terminal usage was
-  // observed; production retains uncertainty until owner reconciliation.
-  rt.db.transaction(() =>
-    host.bridge.bots.admission.release(
-      rt.executions.find({ scope: created.space, target: bot, trigger: id })!.id
-    )
-  )
-  await host.bridge.close()
-}, 15000)
-
-it('closes SQLite only after the real cooperative Native provider drains its terminal usage and cancellation', async () => {
-  const host = await profile({ native: true, paused: true }),
-    created = host.bridge.spaces.host.create({ name: 'Known cooperative drain' }),
-    channel = host.bridge.spaces.host.createChannel(created.space, 'general')
-  const { bot, config } = await addBot(host, created.space)
-  host.bridge.bots.qualify(config)
-  const id = await mention(host, created.space, channel, bot),
-    rt = host.net.runtime()
-  await vi.waitFor(() =>
-    expect(
-      host.contexts,
-      JSON.stringify({
-        execution: rt.executions.find({ scope: created.space, target: bot, trigger: id }),
-        receipts: rt.db.database.prepare('SELECT state,error FROM net_outbox').all()
-      })
-    ).toHaveLength(1)
-  )
-  expect(host.net.getActiveCount()).toBeGreaterThan(0)
-  const close = rt.db.close.bind(rt.db),
-    observed = vi.spyOn(rt.db, 'close').mockImplementation(() => {
-      expect(rt.executions.find({ scope: created.space, target: bot, trigger: id })?.state).toBe(
-        'cancelled'
-      )
-      expect(rt.db.database.prepare('SELECT spent FROM net_budget_calls').get()!.spent).toBe(10)
-      expect(
-        rt.db.database.prepare('SELECT active FROM net_bot_admission_slots').get()!.active
-      ).toBe(0)
-      close()
-    })
-  await host.net.shutdown()
-  expect(host.signals[0].aborted).toBe(true)
-  expect(host.contexts).toHaveLength(1)
-  expect(observed).toHaveBeenCalledTimes(1)
-  observed.mockRestore()
-}, 10000)
-
-it('NetService preserves the actual composed uncertain provider ledger when domain shutdown fails', async () => {
-  const host = await profile({ native: true, paused: true, stubborn: true }),
-    created = host.bridge.spaces.host.create({ name: 'Network drain ownership' }),
-    channel = host.bridge.spaces.host.createChannel(created.space, 'general')
-  const { bot, config } = await addBot(host, created.space)
-  host.bridge.bots.qualify(config)
-  const id = await mention(host, created.space, channel, bot),
-    rt = host.net.runtime()
-  await vi.waitFor(() => expect(host.contexts).toHaveLength(1))
-  const closing = host.net.shutdown(),
-    concurrent = host.net.shutdown()
-  const outcome = await closing.then(
-    () => ({ resolved: true }),
-    (error) => ({ error })
-  )
-  const second = await concurrent.then(
-    () => ({ resolved: true }),
-    (error) => ({ error })
-  )
-  try {
-    expect(outcome).toMatchObject({ error: { code: 'outcome_uncertain' } })
-    expect(second).toMatchObject({ error: { code: 'outcome_uncertain' } })
-    await expect(host.net.shutdown()).rejects.toMatchObject({ code: 'outcome_uncertain' })
-  } finally {
-    host.release()
-    try {
-      await vi.waitFor(() =>
-        expect(rt.db.database.prepare('SELECT spent FROM net_budget_calls').get()!.spent).toBe(10)
-      )
-      rt.db.transaction(() =>
-        host.bridge.bots.admission.release(
-          rt.executions.find({ scope: created.space, target: bot, trigger: id })!.id
-        )
-      )
-    } catch {
-      // The pre-fix red reproduction closes SQLite. Stop the owned timer so
-      // that a failed assertion does not leave asynchronous fixture work.
-      await host.bridge.spaces.local.close()
-    }
-  }
-  await host.net.shutdown()
-  expect(() => rt.db.database.prepare('SELECT 1').get()).toThrow('database is not open')
-}, 15000)

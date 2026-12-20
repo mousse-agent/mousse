@@ -33,11 +33,19 @@ export function GroupCreationDialog({
   close: () => void
 }) {
   const flow = useGroupCreation(session, close)
-  const { step, busy, server, candidate, input, error } = flow
+  const { step, busy, server, candidate, input, codeInput, error } = flow
   const { agents, devices } = useChatsStore((s) => s.snapshot)
   const projects = useLocalProjects()
   const pending = useGroupsStore((s) => s.pendingCreation)
   const online = useGroupsStore((s) => s.online)
+  const join = useGroupsStore((s) => s.join)
+  const [usage, setUsage] = useState<{used: number; limit: number}>()
+  useEffect(() => {
+    if (step !== 'draft' || server || !online) return
+    let current = true
+    void session.port.usage?.().then(value => { if (current) setUsage(value) }).catch(() => {})
+    return () => { current = false }
+  }, [session, step, server, online])
   const [name, setName] = useState('')
   const [projectId, setProject] = useState('')
   const [selected, setSelected] = useState<string[]>([])
@@ -52,10 +60,12 @@ export function GroupCreationDialog({
     [input]
   )
   const valid = validName(name, false)
-  const localAgents = agents.filter((a) => devices.some((d) => d.id === a.deviceId && d.isLocal))
+  // Adding agents is not offered on your own server yet: its client has no consent step for them.
+  const localAgents = server ? [] : agents.filter((a) => devices.some((d) => d.id === a.deviceId && d.isLocal))
   const available = (id: string) => localAgents.some((a) => a.id === id && a.available)
   const choicesValid =
-    (!projectId || projects.some((p) => p.id === projectId)) && selected.every(available)
+    // Agents are not offered on your own server, so a choice made before picking it does not count there.
+    (!projectId || projects.some((p) => p.id === projectId)) && (!!server || selected.every(available))
   const disabled = busy || !online
   const canBack = step === 'link' || step === 'review' || step === 'signIn'
 
@@ -80,7 +90,7 @@ export function GroupCreationDialog({
     void flow.create({
       name: normalizeName(name),
       ...(projectId ? { projectId } : {}),
-      ...(selected.length ? { agentIds: selected } : {})
+      ...(selected.length && !server ? { agentIds: selected } : {})
     })
   }
   const action = (label: string, click: () => void, blocked = disabled) => (
@@ -126,7 +136,7 @@ export function GroupCreationDialog({
         <>
           {step === 'draft' && (
             <>
-              {!server && (
+              {!server && session.port.servers && (
                 <button className="group-selfhost" disabled={busy} onClick={flow.chooseServer}>
                   selfhost your spaces
                 </button>
@@ -152,6 +162,9 @@ export function GroupCreationDialog({
               {action('Continue in browser', () => flow.signIn(false))}
             </>
           )}
+          {step === 'check' && pending?.request.target === 'hosted' && (
+            <button className="settings-btn" disabled={disabled} onClick={flow.cancelCreation}>Cancel creation</button>
+          )}
           {step === 'check' && action('Check status', flow.check)}
           {step === 'consent' && (
             <>
@@ -171,6 +184,7 @@ export function GroupCreationDialog({
     >
       {step === 'draft' && (
         <>
+          {!server && usage && <p>{usage.used} of {usage.limit} hosted Groups used</p>}
           <label>
             Group name
             <input
@@ -255,21 +269,46 @@ export function GroupCreationDialog({
             Messages are stored on {server ? server.host : 'Mousse servers'}. Operators can read
             them.
           </p>
+          {!server && join && (
+            <div className="group-join-option">
+              <span>Have an invite link?</span>
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={busy}
+                onClick={() => {
+                  flow.dismiss()
+                  useGroupsStore.getState().openJoin()
+                }}
+              >
+                Join a Group
+              </button>
+            </div>
+          )}
         </>
       )}
       {step === 'link' && (
         <>
-          <p>
-            Paste the server link from your administrator. You’ll review the server before
-            connecting.
-          </p>
-          {secret('Server link', flow.discover)}
+          <p>Paste the setup link and code from your server.</p>
+          {secret('Setup link', flow.discover)}
+          <label>
+            Setup code
+            <input
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="Setup code"
+              disabled={busy}
+              ref={codeInput}
+              onKeyDown={(e) => onEnter(e, flow.discover)}
+            />
+          </label>
         </>
       )}
       {step === 'review' && candidate && (
         <>
           <strong>{candidate.host}</strong>
-          <p>Verified key</p>
+          <p>Check that this key matches the one your server shows.</p>
           <code>{candidate.fingerprint}</code>
           <p>You can create Groups here. Server operators can read messages.</p>
         </>

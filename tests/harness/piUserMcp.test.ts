@@ -163,22 +163,8 @@ describe("the user's MCP servers on Pi's agent (real pinned Pi child)", () => {
     expect(calls).toEqual([])
   }, 120_000)
 
-  it('a definition granted the tool is offered it and runs it', async () => {
-    const { result, offered, answered, calls } = await run({ definition: (project) => definition(project, true) })
-    expect(result.text).toBe('done')
-    expect(offered).toContain(SEARCH.providerName)
-    expect(calls).toHaveLength(1)
-    expect(answered).toContain('found 3 issues')
-  }, 120_000)
-
   it('a definition not granted the tool is not offered it, and a call the model makes anyway never runs', async () => {
     const { offered, calls } = await run({ definition: (project) => definition(project, false) })
-    expect(offered).not.toContain(SEARCH.providerName)
-    expect(calls).toEqual([])
-  }, 120_000)
-
-  it('a runtime that attaches the user’s servers itself (`native`) is sent none through Mousse', async () => {
-    const { offered, calls } = await run({ userMcp: 'native' })
     expect(offered).not.toContain(SEARCH.providerName)
     expect(calls).toEqual([])
   }, 120_000)

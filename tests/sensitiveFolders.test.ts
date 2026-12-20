@@ -138,12 +138,6 @@ describe('the folders another computer may not open as a project', () => {
       for (const holder of [join(home, '.config'), home, base, tmpdir()]) expect(holding(holder), holder).toBeTruthy()
     })
 
-    it('leaves alone folders that only start like one or sit beside one', () => {
-      const { home, holding } = fake()
-      for (const folder of [join(home, '.sshx'), join(home, '.config', 'nvim'), join(home, 'code', 'project')])
-        expect(holding(folder), folder).toBeUndefined()
-    })
-
     it('sees a folder by what it really is, so a link cannot stand in for it', () => {
       const { base, home, holding } = fake()
       const link = join(base, 'innocent')

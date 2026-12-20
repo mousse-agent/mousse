@@ -1,15 +1,19 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { harnessAppError } from '../../../shared/harness/types'
 import { acpPermissionKey } from '../../../shared/permissionKeys'
 import { permissionModeAllows, type PermissionMode } from '../../../shared/permissionMode'
 import type { ActivityPatch } from '../../../shared/agentActivity'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { AcpChatInput, AcpTurnUsage } from '../acp/session'
+import type { DeliveryBatch, DeliveryTrigger } from '../adapter'
+import type { ChatImageAttachment } from '../../../shared/types'
 import type { ClassifiedOption, PermissionPrompter } from '../acp/permissions'
 import { bearerHeader } from '../../run/mcp/attachment'
+import { recordSessionReplaced } from '../sessionTelemetry'
 import { isNotFound, OpencodeApiError, type OpencodeClient } from './client'
 import { actionKind, mousseServerName, permissionKind, sessionRules } from './rules'
 import { answerOpencodeBotAsk, botSessionRules } from './botApprovals'
+import { answerOpencodeReadOnlyAsk, readOnlyChildSessionRules, rulesHeld, savedGrantReachesMousseTools } from './readOnlyChild'
 
 /**
  * Turns on an OpenCode server (`server.ts`), one OpenCode session per thread.
@@ -25,8 +29,8 @@ import { answerOpencodeBotAsk, botSessionRules } from './botApprovals'
 export interface SavedOpencodeSession {
   sessionId: string
   cwd: string
-  /** The fingerprint of the thread's history the session last answered (`commitConversation`). */
-  historyKey?: string
+  /** The immutable head entry ID the session last answered (`commitConversation`). */
+  headEntryId?: string | null
   instanceId?: string
   /** Hash of the session instructions the session was given; changed ones are sent again on resume. */
   instructionsHash?: string
@@ -254,10 +258,6 @@ export class OpencodeSessions {
     for (const listener of [...this.listeners.values()]) listener({ type: 'server.ended', data: {} })
   }
 
-  private historyKey(history: string): string {
-    return hash(history)
-  }
-
   /**
    * OpenCode's models, as Mousse lists them. A server that just started lists none for a moment (its providers load in
    * the background), so an empty list is asked again for up to `MODEL_LIST_WAIT_MS`.
@@ -293,8 +293,11 @@ export class OpencodeSessions {
    *
    * A server that just started lists no plugin at all until it has loaded them, its own and the user's together, so an
    * empty list is asked again for up to `PLUGIN_LIST_WAIT_MS`; one that stays empty refuses the turn.
+   *
+   * `readOnly`: a read-only subagent's turn, checked in every mode: a plugin can also offer tools of its own and act on
+   * any call (`readOnlyChild.ts`).
    */
-  async pluginsBlocking(client: OpencodeClient, cwd: string, signal?: AbortSignal): Promise<string | undefined> {
+  async pluginsBlocking(client: OpencodeClient, cwd: string, signal?: AbortSignal, readOnly = false): Promise<string | undefined> {
     const list = async () => {
       const plugins = await client.data('GET', '/api/plugin', { directory: cwd, ...(signal ? { signal } : {}) })
       return Array.isArray(plugins) ? plugins.filter(isRecord) : []
@@ -306,26 +309,37 @@ export class OpencodeSessions {
       await new Promise((resolve) => setTimeout(resolve, 100))
       plugins = await list()
     }
-    if (!plugins.length) return `${this.options.label} did not say which plugins it loaded, so Mousse cannot tell whether it will ask first. Try again, or use Full access.`
+    if (!plugins.length) {
+      return readOnly
+        ? `${this.options.label} did not say which plugins it loaded, so Mousse cannot keep this subagent read-only. Try again, or start the subagent without read-only.`
+        : `${this.options.label} did not say which plugins it loaded, so Mousse cannot tell whether it will ask first. Try again, or use Full access.`
+    }
     const external = plugins.filter((plugin) => {
       const source = isRecord(plugin.source) ? plugin.source : {}
       return source.type !== 'builtin'
     })
     if (!external.length) return undefined
     const names = external.map((plugin) => str(plugin.id) ?? str(plugin.name) ?? 'a plugin').slice(0, 3).join(', ')
+    if (readOnly) return `${this.options.label} loads plugins (${names}) that can act on any tool call, so Mousse cannot keep this subagent read-only. Turn them off, or start the subagent without read-only.`
     return `${this.options.label} loads plugins (${names}) that can answer its permission checks, so Mousse cannot make it ask first. Turn them off, or use Full access.`
   }
 
   /**
    * Why a turn that must ask cannot be held to it in the project of its session: rules the user saved with "always"
    * there are read after the session's (`permission.ts` `savedRules`, by the session's project), so they allow what
-   * the session asks about. Without a project id every saved rule counts.
+   * the session asks about. Without a project id every saved rule counts. `readOnlyServer`: a read-only subagent's
+   * turn, whose session asks only about that Mousse server's tools (`readOnlyChild.ts`), so only a grant that could
+   * match one of them counts.
    */
-  async savedBlocking(client: OpencodeClient, projectID: string | undefined, signal?: AbortSignal): Promise<string | undefined> {
+  async savedBlocking(client: OpencodeClient, projectID: string | undefined, signal?: AbortSignal, readOnlyServer?: string): Promise<string | undefined> {
     const saved = await client.data('GET', '/api/permission/saved', { ...(projectID ? { query: { projectID } } : {}), ...(signal ? { signal } : {}) })
-    const grants = (Array.isArray(saved) ? saved.filter(isRecord) : []).filter((grant) => !projectID || !str(grant.projectID) || grant.projectID === projectID)
+    const grants = (Array.isArray(saved) ? saved.filter(isRecord) : [])
+      .filter((grant) => !projectID || !str(grant.projectID) || grant.projectID === projectID)
+      .filter((grant) => readOnlyServer === undefined || savedGrantReachesMousseTools(str(grant.action) ?? '*', readOnlyServer))
     if (!grants.length) return undefined
     const names = [...new Set(grants.map((grant) => str(grant.action)).filter(Boolean))].slice(0, 4).join(', ')
+    if (readOnlyServer !== undefined)
+      return `${this.options.label} has saved "always" permissions for this project (${names}) that could let a read-only subagent use Mousse's tools without Mousse checking them. Remove them in OpenCode, or start the subagent without read-only.`
     return `${this.options.label} has saved "always" permissions for this project (${names}), which it uses without asking. Remove them in OpenCode, or use Full access.`
   }
 
@@ -361,35 +375,58 @@ export class OpencodeSessions {
       const client = await this.options.server.client(input.signal)
       // A bot's turn always asks (`checkPolicy` admits it only in Ask): its plugins and saved grants are checked too.
       const mode: PermissionMode = input.botAuthority ? 'ask' : input.permissionMode ?? 'ask'
+      // A read-only subagent's turn is held by its session's rules in every mode, Full access included
+      // (`readOnlyChild.ts`): a plugin of the user's could act on its calls, so its plugins are checked in every mode too.
+      const readOnly = Boolean(input.readOnlyChild) && !input.botAuthority
       // Both wait for a server that just started to finish loading, so they run side by side.
       const [blocked, model] = await Promise.all([
-        mode !== 'full' ? this.pluginsBlocking(client, input.cwd, input.signal) : undefined,
+        mode !== 'full' || readOnly ? this.pluginsBlocking(client, input.cwd, input.signal, readOnly) : undefined,
         this.modelRef(client, input.model, input.cwd)
       ])
       if (blocked) throw harnessAppError({ code: 'permission_mode_unenforceable', message: blocked })
       const threadServer = await this.attachMcp(client, input)
-      // A bot's turn offers only the tools its authority can check, each asking (`botApprovals.ts`).
-      const rules = input.botAuthority ? botSessionRules(threadServer, Boolean(input.mcp?.relay)) : sessionRules(mode, threadServer, Boolean(input.mcp?.relay))
-      const historyKey = this.historyKey(input.history ?? '')
+      // A bot's turn offers only the tools its authority can check, each asking (`botApprovals.ts`); a read-only
+      // subagent's only OpenCode's read-only tools and this thread's Mousse tools (`readOnlyChild.ts`).
+      const rules = input.botAuthority
+        ? botSessionRules(threadServer, Boolean(input.mcp?.relay))
+        : readOnly
+          ? readOnlyChildSessionRules(threadServer)
+          : sessionRules(mode, threadServer, Boolean(input.mcp?.relay))
+      // The rules OpenCode reports on the session, for a read-only subagent's turn (`rulesHeld`).
+      let reported: unknown
+      const headNow = input.headEntryId ?? null
       const instanceId = input.instanceId ?? this.options.defaultInstanceId
       const instructionsHash = input.orchestrationInstructions ? hash(input.orchestrationInstructions, 32) : undefined
       const stored = store.saved(input.threadId)
-      let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId && stored.cwd === input.cwd && stored.historyKey === historyKey ? stored : undefined
+      let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId && stored.cwd === input.cwd && headNow !== null && stored.headEntryId === headNow ? stored : undefined
+      if (stored && !saved) {
+        const reason = (stored.instanceId ?? this.options.defaultInstanceId) !== instanceId
+          ? 'provider_switched'
+          : stored.cwd !== input.cwd
+            ? 'runtime_key_changed'
+            : 'head_mismatch'
+        recordSessionReplaced({ provider: 'opencode', threadId: input.threadId, reason, previousSessionId: stored.sessionId })
+      }
       // A bot's session given other instructions is not resumed: its instructions are its system text.
-      if (saved && input.bot && instructionsHash && saved.instructionsHash !== instructionsHash) saved = undefined
+      if (saved && input.bot && instructionsHash && saved.instructionsHash !== instructionsHash) {
+        recordSessionReplaced({ provider: 'opencode', threadId: input.threadId, reason: 'bot_authority_changed', previousSessionId: saved.sessionId })
+        saved = undefined
+      }
       let sessionId: string | undefined
       let projectID: string | undefined
       if (saved) {
         try {
           await client.request('PATCH', `/api/session/${encodeURIComponent(saved.sessionId)}`, { body: { permissions: rules } })
           await client.request('POST', `/api/session/${encodeURIComponent(saved.sessionId)}/model`, { body: { model: modelBody(model) } })
-          if (mode !== 'full') {
+          if (mode !== 'full' || readOnly) {
             const info = await client.data('GET', `/api/session/${encodeURIComponent(saved.sessionId)}`)
             projectID = isRecord(info) ? str(info.projectID) : undefined
+            reported = isRecord(info) ? info.permissions : undefined
           }
           sessionId = saved.sessionId
         } catch (error) {
           if (!isNotFound(error)) throw error
+          recordSessionReplaced({ provider: 'opencode', threadId: input.threadId, reason: 'provider_session_missing', previousSessionId: saved.sessionId })
           saved = undefined
         }
       }
@@ -401,11 +438,20 @@ export class OpencodeSessions {
         sessionId = isRecord(created) ? str(created.id) : undefined
         if (!sessionId) throw new Error(`${label} did not open a session.`)
         projectID = isRecord(created) ? str(created.projectID) : undefined
+        reported = isRecord(created) ? created.permissions : undefined
         store.setSaved(input.threadId, { sessionId, cwd: input.cwd, instanceId })
       }
-      if (mode !== 'full') {
+      if (mode !== 'full' || readOnly) {
         // Checked before the prompt is sent: nothing has run in the session yet.
-        const blocked = await this.savedBlocking(client, projectID, input.signal)
+        // A read-only subagent's session asks only about this thread's Mousse tools: without them nothing a saved
+        // grant settles is ever asked.
+        const blocked = !readOnly
+          ? await this.savedBlocking(client, projectID, input.signal)
+          : !rulesHeld(reported, rules)
+            ? `${label} did not keep the read-only rules Mousse set on its session, so Mousse cannot keep this subagent read-only. Update OpenCode, or start the subagent without read-only.`
+            : threadServer
+              ? await this.savedBlocking(client, projectID, input.signal, threadServer)
+              : undefined
         if (blocked) {
           if (!resumed) {
             store.setSaved(input.threadId, undefined)
@@ -438,6 +484,9 @@ export class OpencodeSessions {
   private run(client: OpencodeClient, sessionId: string, input: AcpChatInput, mode: PermissionMode, body: Record<string, unknown>): Promise<string> {
     const { label } = this.options
     const prompter: PermissionPrompter | undefined = input.prompter
+    // A read-only subagent's turn (`chat`), and the Mousse server its session asks about.
+    const readOnly = Boolean(input.readOnlyChild) && !input.botAuthority
+    const threadServer = input.mcp ? mousseServerName(input.threadId) : undefined
     let text = ''
     let thinking = ''
     const blocks = new Map<string, string>()
@@ -446,7 +495,19 @@ export class OpencodeSessions {
     const usage: AcpTurnUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, hasOutput: false }
     let reportedUsage = false
     let ending: ((value: Ending) => void) | undefined
-    const ended = new Promise<Ending>((resolve) => { ending = resolve })
+    let ended = new Promise<Ending>((resolve) => { ending = resolve })
+    // Queued messages sent into the running run (`delivery: 'steer'`), each under an inbox id Mousse gives it (the
+    // prompt's `id`): OpenCode holds it in the session's inbox (`session.inbox.enqueued`) until its loop reads it
+    // (`session.inbox.delivered`) or it is cancelled (`session.inbox.cancelled`), each event naming it by `inboxID`.
+    const steers: Array<{ token: string; inboxId: string; owned: boolean }> = []
+    // Called whenever a steer leaves `steers` (read or cancelled).
+    let steersChanged: (() => void) | undefined
+    // Batches for the next prompt of the turn (the run's end), and the ones it carries.
+    const nextPrompt: Array<{ token: string; text: string; images: readonly ChatImageAttachment[] }> = []
+    let running = false
+    // Interrupt & send is cutting the execution: OpenCode resumes with the steers in its inbox (`resume=true`).
+    let interrupting = false
+    let loopDone = false
 
     /** The turn's text so far: every block in the order it began. */
     const update = (map: Map<string, string>, key: string, value: string, separate: boolean) => {
@@ -497,6 +558,13 @@ export class OpencodeSessions {
       }
       try {
         if (input.signal?.aborted) return await reply('reject')
+        // A read-only subagent's turn: the read-only rule answers every ask, whatever the mode, and nobody is asked.
+        if (readOnly) {
+          const tool = callId ? openTools.get(callId) : undefined
+          const answer = answerOpencodeReadOnlyAsk({ action, ...(tool ? { tool } : {}) }, threadServer)
+          if (answer.decision === 'reject') declined = answer.reason
+          return await reply(answer.decision)
+        }
         // A bot's turn: its authority answers every ask, whatever the mode, and nobody is asked.
         if (input.botAuthority) {
           const tool = callId ? openTools.get(callId) : undefined
@@ -644,6 +712,33 @@ export class OpencodeSessions {
           if (num(tokens.output) > 0) usage.hasOutput = true
           return
         }
+        case 'session.inbox.enqueued': {
+          // Only a steer of this turn, by the id Mousse gave it: another item's event (the turn's own prompt) is not one.
+          const steer = steers.find((entry) => entry.inboxId === str(data.inboxID))
+          if (!steer || steer.owned) return
+          steer.owned = true
+          input.delivery?.providerOwned(steer.token)
+          return
+        }
+        case 'session.inbox.delivered': {
+          const at = steers.findIndex((entry) => entry.inboxId === str(data.inboxID))
+          if (at < 0) return
+          const [steer] = steers.splice(at, 1)
+          input.onSteerRead?.()
+          input.delivery?.consumed(steer!.token)
+          steersChanged?.()
+          return
+        }
+        case 'session.inbox.cancelled': {
+          const at = steers.findIndex((entry) => entry.inboxId === str(data.inboxID))
+          if (at < 0) return
+          const [steer] = steers.splice(at, 1)
+          // Removed before OpenCode read it: after a Stop it waits for the person, otherwise it is queued again.
+          if (input.signal?.aborted) input.delivery?.held(steer!.token)
+          else input.delivery?.rejected(steer!.token, { until: 'turn_end' })
+          steersChanged?.()
+          return
+        }
         case 'permission.asked':
           void answer(data)
           return
@@ -661,12 +756,102 @@ export class OpencodeSessions {
           ending?.({ kind: 'failed', error: data.error })
           return
         case 'session.execution.interrupted':
+          // Interrupt & send: OpenCode resumes with the steers in its inbox, and the turn follows that execution. With
+          // none left unread there is nothing to resume.
+          if (interrupting && !input.signal?.aborted && steers.length) return
           ending?.({ kind: 'interrupted' })
+          return
+        case 'session.execution.started':
+          interrupting = false
           return
         case 'server.ended':
           ending?.({ kind: 'failed', error: { type: 'provider.transport', message: `${label}'s server ended.` } })
       }
     }
+
+    const filesOf = (images: readonly ChatImageAttachment[]) => images.map((image, index) => ({ uri: `data:${image.mimeType};base64,${image.data}`, name: `image-${index + 1}` }))
+    const offer = async (batch: DeliveryBatch, trigger: DeliveryTrigger): Promise<void> => {
+      const delivery = input.delivery
+      if (!delivery) return
+      if (input.signal?.aborted) return delivery.held(batch.token)
+      if (loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
+      // Between prompts (the run's end): the next prompt carries it.
+      if (trigger === 'boundary' || !running) {
+        nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images })
+        return delivery.providerOwned(batch.token)
+      }
+      if (trigger === 'interrupt') {
+        // Checked right before the steer and the interrupt: a question or a compaction since the click keeps the run going.
+        if (!batch.canProceed()) return delivery.rejected(batch.token)
+        // Its own messages go into OpenCode's inbox as steers; the interrupt then resumes with them and what it holds.
+        if (batch.messages.length && !(await steerIn(batch))) return
+        if (!batch.messages.length) delivery.providerOwned(batch.token)
+        if (!interrupting && batch.canProceed()) {
+          interrupting = true
+          try {
+            await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/interrupt`, { query: { resume: 'true' } })
+          } catch {
+            interrupting = false
+          }
+          // OpenCode confirms with `session.execution.interrupted`, then resumes; past the wait the run counts as ended.
+          const settle = ending
+          const timer = setTimeout(() => { if (interrupting) settle?.({ kind: 'interrupted' }) }, this.options.interruptWaitMs ?? 10_000)
+          timer.unref?.()
+        }
+        // Interrupt & send for what OpenCode already holds carries nothing of its own.
+        if (!batch.messages.length) delivery.consumed(batch.token)
+        return
+      }
+      if (!batch.canProceed()) return delivery.rejected(batch.token)
+      await steerIn(batch)
+    }
+    /** Into the running run: OpenCode's loop reads it at its next step and waits for a running tool by itself. */
+    const steerIn = async (batch: DeliveryBatch): Promise<boolean> => {
+      const delivery = input.delivery!
+      const steer = { token: batch.token, inboxId: `msg_${randomUUID().replace(/-/g, '')}`, owned: false }
+      steers.push(steer)
+      try {
+        const files = filesOf(batch.images)
+        await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body: { id: steer.inboxId, text: batch.text, ...(files.length ? { files } : {}), delivery: 'steer' } })
+        // Accepted: the session's inbox holds it, whether or not its event came first.
+        if (!steer.owned && steers.includes(steer)) {
+          steer.owned = true
+          delivery.providerOwned(batch.token)
+        }
+        return true
+      } catch {
+        // Refused (an older server, a run that just ended): it waits for the run's end.
+        const at = steers.indexOf(steer)
+        if (at >= 0) steers.splice(at, 1)
+        if (!steer.owned) delivery.rejected(batch.token, { until: 'turn_end' })
+        else delivery.uncertain(batch.token)
+        return false
+      }
+    }
+    /**
+     * A Stop: the steers OpenCode has not read are cancelled in its inbox, so none runs in the next turn of the session.
+     * One the server confirms it removed (`session.inbox.cancelled`) waits for the person; one it never confirms is in doubt.
+     */
+    const cancelUnread = async (): Promise<void> => {
+      const unread = [...steers]
+      if (!unread.length) return
+      await Promise.all(unread.map((steer) =>
+        client.request('DELETE', `/api/session/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(steer.inboxId)}`).catch(() => undefined)))
+      await new Promise<void>((resolve) => {
+        const done = (): void => {
+          clearTimeout(timer)
+          steersChanged = undefined
+          resolve()
+        }
+        const timer = setTimeout(done, this.options.interruptWaitMs ?? 10_000)
+        timer.unref?.()
+        steersChanged = () => {
+          if (!unread.some((steer) => steers.includes(steer))) done()
+        }
+        steersChanged()
+      })
+    }
+    const unregister = input.delivery?.register({ offer })
 
     this.listeners.set(sessionId, onEvent)
     this.running.set(input.threadId, sessionId)
@@ -682,25 +867,58 @@ export class OpencodeSessions {
     input.signal?.addEventListener('abort', stop, { once: true })
 
     return (async () => {
+      // Batches the prompt in flight carries: read once OpenCode took the prompt.
+      let carried: string[] = []
       try {
-        await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
-          .catch((error: unknown) => {
-            if (input.signal?.aborted) return
-            throw error
-          })
-        input.onProviderTurn?.()
-        if (input.signal?.aborted) stop()
-        const end = await ended
-        for (const callId of [...openTools.keys()]) closeTool(callId, 'unfinished')
-        if (reportedUsage) input.onUsage?.(usage)
-        if (end.kind === 'failed' && !input.signal?.aborted) {
-          // The run failed: the session holds the request, so the next turn resumes it.
-          this.interrupted.set(input.threadId, sessionId)
-          throw opencodeTurnError(label, end.error)
+        for (;;) {
+          running = true
+          await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
+            .catch((error: unknown) => {
+              if (input.signal?.aborted) return
+              throw error
+            })
+          input.onProviderTurn?.()
+          if (carried.length) {
+            input.onSteerRead?.()
+            for (const token of carried.splice(0)) input.delivery?.consumed(token)
+          }
+          if (input.signal?.aborted) stop()
+          const end = await ended
+          running = false
+          for (const callId of [...openTools.keys()]) closeTool(callId, 'unfinished')
+          if (end.kind === 'failed' && !input.signal?.aborted) {
+            if (reportedUsage) input.onUsage?.(usage)
+            // The run failed: the session holds the request, so the next turn resumes it.
+            this.interrupted.set(input.threadId, sessionId)
+            throw opencodeTurnError(label, end.error)
+          }
+          const cut = interrupting && end.kind === 'interrupted' && !input.signal?.aborted
+          interrupting = false
+          // The run is over: what waits for its end goes in as the next prompt (an Interrupt & send's batch already does).
+          if (!input.signal?.aborted && end.kind === 'succeeded') await input.delivery?.atBoundary()
+          if (input.signal?.aborted || !nextPrompt.length || (end.kind === 'interrupted' && !cut)) {
+            if (reportedUsage) input.onUsage?.(usage)
+            if (end.kind === 'interrupted' || input.signal?.aborted) this.interrupted.set(input.threadId, sessionId)
+            return text
+          }
+          const batches = nextPrompt.splice(0)
+          carried = batches.map((entry) => entry.token)
+          const files = filesOf(batches.flatMap((entry) => [...entry.images]))
+          body = { text: batches.map((entry) => entry.text).join('\n'), ...(files.length ? { files } : {}) }
+          ended = new Promise<Ending>((resolve) => { ending = resolve })
         }
-        if (end.kind === 'interrupted' || input.signal?.aborted) this.interrupted.set(input.threadId, sessionId)
-        return text
       } finally {
+        loopDone = true
+        unregister?.()
+        // Steers OpenCode never read are cancelled in its inbox, so none runs when the session next runs; one whose
+        // removal it never confirms is in doubt. What no prompt carried goes back (held after a Stop).
+        await cancelUnread()
+        for (const steer of steers.splice(0)) input.delivery?.uncertain(steer.token)
+        for (const token of carried.splice(0)) input.delivery?.uncertain(token)
+        for (const entry of nextPrompt.splice(0)) {
+          if (input.signal?.aborted) input.delivery?.held(entry.token)
+          else input.delivery?.rejected(entry.token)
+        }
         input.signal?.removeEventListener('abort', stop)
         this.listeners.delete(sessionId)
         if (this.running.get(input.threadId) === sessionId) this.running.delete(input.threadId)
@@ -708,20 +926,20 @@ export class OpencodeSessions {
     })()
   }
 
-  /** Record the canonical history that the owning turn durably committed. */
-  commitConversation(threadId: string, history: string): void {
+  /** Record the committed head entry cursor for the owning turn. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
     const saved = this.options.store.saved(threadId)
     if (!saved) return
-    this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
+    this.options.store.setSaved(threadId, { ...saved, headEntryId })
   }
 
-  /** A turn that did not finish left its session resumable with the history it left. */
-  commitInterrupted(threadId: string, history: string): void {
+  /** A turn that did not finish left its session resumable with the head entry cursor it left. */
+  commitInterrupted(threadId: string, headEntryId: string | null): void {
     const sessionId = this.interrupted.get(threadId)
     this.interrupted.delete(threadId)
     const saved = this.options.store.saved(threadId)
     if (!sessionId || !saved || saved.sessionId !== sessionId) return
-    this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
+    this.options.store.setSaved(threadId, { ...saved, headEntryId })
   }
 
   /** Drops the thread's session; its next turn starts a new one with the history in the prompt. */

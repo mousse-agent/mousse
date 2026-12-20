@@ -3,7 +3,6 @@ import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, writeFileSync 
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative } from 'node:path'
-import { Transform } from 'node:stream'
 import { harnessAppError } from '../../../../shared/harness/types'
 import type { ProviderCapabilities } from '../../adapter'
 import { ACP_BASE_CAPABILITIES } from '../capabilities'
@@ -12,8 +11,7 @@ import type { AcpQuirks } from '../quirks'
 
 /**
  * Google's Antigravity agent as an ACP preset: its launch environment (an isolated `GEMINI_HOME`,
- * a `BROWSER` helper that hands the sign-in link to Mousse), the sign-in line it prints on ACP
- * stdout, the owned loopback callback, eager `oauth-personal` sign-in and resuming saved sessions.
+ * a `BROWSER` helper that hands the sign-in link to Mousse), the owned loopback callback, eager `oauth-personal` sign-in and resuming saved sessions.
  */
 
 export const ANTIGRAVITY_LABEL = 'Antigravity'
@@ -26,11 +24,17 @@ export const ANTIGRAVITY_LABEL = 'Antigravity'
 export const ANTIGRAVITY_NATIVE_STEER_FROM = '1.5.0'
 
 /**
- * The agent publishes no usage: the base ACP capabilities. `steer` stays `interrupt_restart`
- * although a 1.5 `agy` takes a steer into the running prompt (`ANTIGRAVITY_QUIRKS.nativeSteerFrom`): `native` would let
- * the engine push a subagent's notice into a running turn as a prompt of its own (SPEC §14.3). A person's steer waits for a running tool either way, and Send now cuts it in; how is the session's choice.
+ * The agent publishes no usage: the base ACP capabilities, with a person's steer taken mid-turn (`native`): a 1.5
+ * `agy` folds a prompt sent during a running one into that work without cancelling its tools
+ * (`ANTIGRAVITY_QUIRKS.nativeSteerFrom`). An older agent, or one that refused such a prompt, takes it at the prompt's
+ * end instead (the session refuses the offer until then). An agent's note or a notice waits for a tool boundary, so a
+ * subagent's prompt is never pushed into a running tool. A read-only child is held read-only (`enforced`): `agy` asks
+ * Mousse before it changes anything and sends its file writes through Mousse, and a read-only subagent's turn answers
+ * those itself (`acp/readOnlyChild.ts`), whatever the thread's permission mode. Seen on agy 1.6.1 in Full access
+ * (`tests/live/antigravityBotTurn.test.ts`): `write_file` asked as `edit` and `run_command` as `execute`, both refused,
+ * and `read_file` read without asking.
  */
-export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = ACP_BASE_CAPABILITIES
+export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = Object.freeze({ ...ACP_BASE_CAPABILITIES, humanSteerMode: 'native', childPolicy: 'enforced' })
 
 /**
  * Client fs with the workspace check, `session/resume` for saved sessions, its exact protocol
@@ -42,7 +46,6 @@ export const ANTIGRAVITY_QUIRKS: AcpQuirks = Object.freeze({ clientFs: true, pre
 /** The method `authenticate` signs in with, eagerly, before the first `session/new`. */
 export const ANTIGRAVITY_AUTH_METHOD = 'oauth-personal'
 
-const AUTH_PREFIX = 'Open the following link to authenticate the ACP server: '
 const BROWSER_MARKER = '__MOUSSE_ANTIGRAVITY_AUTH_URL__'
 const ISOLATED_KEYS = [
   'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT',
@@ -61,9 +64,8 @@ const ISOLATED_KEYS = [
 export const AGY_FILE_TOKEN_ENV = 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'
 
 /** The sign-in of an entry with a home of its own stays in that home (`AGY_FILE_TOKEN_ENV`); set last, over the user's variables. */
-export function privateSignInEnv(env: NodeJS.ProcessEnv, kind: 'legacy' | 'native'): NodeJS.ProcessEnv {
-  if (kind === 'native') env[AGY_FILE_TOKEN_ENV] = '1'
-  else env.AGY_ACP_FORCE_FILE_STORAGE = '1'
+export function privateSignInEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  env[AGY_FILE_TOKEN_ENV] = '1'
   return env
 }
 
@@ -98,34 +100,6 @@ export async function forwardAntigravityCallback(authUrl: string, pastedUrl: str
   if (!response.ok) throw new Error(`Google sign-in callback was rejected (${response.status})`)
 }
 
-/** Google's 1.1.1 agent emits a human-readable auth line on ACP stdout. */
-export function antigravityStdout(onAuthUrl: (url: string) => void): Transform {
-  let pending = Buffer.alloc(0)
-  return new Transform({
-    transform(chunk: Buffer, _encoding, done) {
-      pending = Buffer.concat([pending, chunk])
-      let end: number
-      while ((end = pending.indexOf(10)) !== -1) {
-        if (end > 16 * 1024 * 1024) { done(new Error('Antigravity ACP line is too large')); return }
-        const line = pending.subarray(0, end + 1)
-        pending = pending.subarray(end + 1)
-        const value = line.toString('utf8').trimEnd()
-        if (value.startsWith(AUTH_PREFIX)) {
-          const url = value.slice(AUTH_PREFIX.length)
-          if (!callbackTarget(url)) { done(new Error('Antigravity emitted an invalid Google sign-in URL')); return }
-          onAuthUrl(url)
-        } else this.push(line)
-      }
-      if (pending.length > 16 * 1024 * 1024) { done(new Error('Antigravity ACP line is too large')); return }
-      done()
-    },
-    flush(done) {
-      if (pending.length) this.push(pending)
-      done()
-    }
-  })
-}
-
 /**
  * `agy` downloads Google's newest release and writes it over its own executable as it starts, keeping the
  * old one as `<executable>.<n>.old`. Mousse's own install is the release it verified (`verified.json`
@@ -149,26 +123,15 @@ export function scrubbedAntigravityEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessE
   return withoutAgySelfUpdate(env)
 }
 
-/**
- * Which agent runs: Google's `agy` CLI (`native`, served as `agy acp`) or the 1.1.1 ACP server
- * (`legacy`, beside its local harness), and where it came from: a manual path in Settings, the
- * user's own `agy` on this computer, or Mousse's own install.
- */
-export interface AntigravityRuntimeChoice { kind: 'legacy' | 'native'; binary: string; source: 'manual' | 'user' | 'managed' }
+export interface AntigravityRuntimeChoice { binary: string; source: 'manual' | 'user' | 'managed' }
 
 /** The first https link in a line the agent printed, when there is one. */
 function linkIn(line: string): string | undefined {
   return /https:\/\/\S+/.exec(line)?.[0]
 }
 
-/** `agy acp` keeps its app data in `<gemini-dir>/<app-data-dir>`: the same folder the 1.1.1 server used. */
+/** `agy acp` keeps its app data in `<gemini-dir>/<app-data-dir>`: where it stores account files and settings. */
 export const ANTIGRAVITY_APP_DATA_DIR = 'antigravity-acp'
-
-/** The launch arguments of a runtime, before the user's own. */
-export function antigravityRuntimeArgs(kind: AntigravityRuntimeChoice['kind'], geminiHome: string, platform: NodeJS.Platform = process.platform): string[] {
-  if (kind === 'native') return ['acp', '--gemini-dir', geminiHome, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR]
-  return platform === 'linux' ? ['--uid='] : []
-}
 
 export interface AntigravityLaunchOptions {
   /** `<profileHome>/providers/antigravity`, or an added entry's state folder: the browser helper lives here. */
@@ -193,15 +156,13 @@ export interface AntigravityLaunchOptions {
 }
 
 /**
- * Starts the agent with its isolated Google home. A sign-in link the agent prints (on ACP stdout,
- * on stderr or through the `BROWSER` helper) goes to `onAuthUrl` once it proves to be a Google
+ * Starts the agent with its isolated Google home. An auth URL printed on stderr or by the `BROWSER` helper goes to `onAuthUrl` once it proves to be a Google
  * sign-in with a loopback callback this process owns.
  *
  * A single request (`request.purpose === 'one_shot'`) runs in its place (`options.spawnOneShot`): the place's `work`
- * folder as working folder, its `tmp` as temporary folder. On `agy` it gets a launch of its own
+ * folder as working folder, its `tmp` as temporary folder. It gets a launch of its own
  * (`antigravityOneShotArgs`): the place's empty `home` as gemini dir ({@link antigravityOneShotHome}),
- * {@link oneShotAntigravityEnv}, settings of its own, none of the user's arguments, variables or skill links. On the
- * 1.1.1 server it keeps the ordinary launch, which is not checked.
+ * {@link oneShotAntigravityEnv}, settings of its own, none of the user's arguments, variables or skill links.
  */
 export function antigravityConnectionFactory(options: AntigravityLaunchOptions): AcpConnectionFactory {
   return (request) => {
@@ -218,12 +179,8 @@ export function antigravityConnectionFactory(options: AntigravityLaunchOptions):
       if (callbackTarget(url)) request.onAuthUrl?.(url)
     }
     const connection = connectAcpProcess(child, request.handlers, {
-      stdout: antigravityStdout(acceptAuthUrl),
       stderrLine: (line) => {
-        // The 1.1.1 server's line, the browser helper's, or agy's own ("Open this link in a browser…");
-        // only a Google sign-in with a loopback callback this process owns is taken (`callbackTarget`).
-        const url = line.startsWith(AUTH_PREFIX) ? line.slice(AUTH_PREFIX.length)
-          : line.startsWith(BROWSER_MARKER) ? line.slice(BROWSER_MARKER.length) : linkIn(line)
+        const url = line.startsWith(BROWSER_MARKER) ? line.slice(BROWSER_MARKER.length) : linkIn(line)
         if (url) acceptAuthUrl(url)
       },
       onExit: () => {
@@ -241,7 +198,6 @@ export function antigravityConnectionFactory(options: AntigravityLaunchOptions):
 /** What a launch of the agent runs: the executable, its arguments and environment, and its temporary folder. */
 interface PreparedAntigravityLaunch {
   binary: string
-  kind: AntigravityRuntimeChoice['kind']
   args: string[]
   env: NodeJS.ProcessEnv
   tempDir: string
@@ -251,18 +207,17 @@ interface PreparedAntigravityLaunch {
 
 function prepareAntigravityLaunch(options: AntigravityLaunchOptions, request: Pick<AcpLaunchRequest, 'purpose' | 'bot' | 'cwd'>): PreparedAntigravityLaunch {
   const runtime = options.runtime()
-  if (!runtime) throw new Error('Install Google Antigravity or select its official ACP binary first')
-  const { binary, kind } = runtime
-  if (request.bot && kind !== 'native') throw new Error('Bot turns require the agy CLI.')
+  if (!runtime) throw new Error('Install Google Antigravity or select its agy executable first')
+  const { binary } = runtime
   // A single request's place: `<place>/work` is its folder (`AntigravityProviderService.oneShotTransport`).
   const place = request.purpose === 'one_shot' ? oneShotPlaceOf(request.cwd) : undefined
   if (request.purpose === 'one_shot' && (!place || !options.spawnOneShot)) throw new Error('An Antigravity single request runs only in a place of its own.')
-  const oneShot = place !== undefined && kind === 'native'
+  const oneShot = place !== undefined
   const env = oneShot ? oneShotAntigravityEnv(process.env) : scrubbedAntigravityEnv(process.env)
   const root = options.privateHome ?? options.profileDir
   // An added entry's sign-in is a file in its own app data (`privateSignInEnv`): its bot reads that app data, with
   // settings of its own (`antigravityPrivateBotArgs`). The first entry's bot signs in from the keyring in a home of its own.
-  const entryBot = request.bot === true && options.privateHome !== undefined && kind === 'native' && !oneShot
+  const entryBot = request.bot === true && options.privateHome !== undefined && !oneShot
   const geminiHome = antigravityGeminiHome(root, request.bot)
   mkdirSync(geminiHome, { recursive: true, mode: 0o700 })
   const acpDir = join(entryBot ? antigravityGeminiHome(root) : geminiHome, ANTIGRAVITY_APP_DATA_DIR)
@@ -288,10 +243,6 @@ function prepareAntigravityLaunch(options: AntigravityLaunchOptions, request: Pi
   const oneShotHome = oneShot ? antigravityOneShotHome(place!.dir) : undefined
   if (oneShotHome) mkdirSync(oneShotHome, { recursive: true, mode: 0o700 })
   env.GEMINI_HOME = oneShotHome ?? geminiHome
-  if (kind === 'legacy') {
-    env.AGY_ACP_FORCE_FILE_STORAGE = '1'
-    env.ANTIGRAVITY_HARNESS_PATH = join(dirname(binary), process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external')
-  }
   if (process.platform !== 'win32') {
     const probe = spawnSync(browserHelper, ['https://example.invalid/mousse-browser-probe'], { encoding: 'utf8', timeout: 5_000 })
     if (probe.status !== 0 || probe.stdout || probe.stderr !== `${BROWSER_MARKER}https://example.invalid/mousse-browser-probe\n`) {
@@ -309,13 +260,13 @@ function prepareAntigravityLaunch(options: AntigravityLaunchOptions, request: Pi
   // Bot turns must use ACP approvals and the MCP servers Mousse supplies for their grant; a one-shot runs nothing.
   const args = oneShotHome ? antigravityOneShotArgs(binary, oneShotHome, acpDir, place!.id)
     : entryBot ? antigravityPrivateBotArgs(binary, geminiHome, acpDir)
-    : [...antigravityRuntimeArgs(kind, geminiHome), ...(request.bot ? ['--include-default-customizations=false'] : options.args())]
+    : ['acp', '--gemini-dir', geminiHome, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR, ...(request.bot ? ['--include-default-customizations=false'] : options.args())]
   // The flag belongs to `agy acp`, and applies to bot and one-shot launches as well.
-  if (kind === 'native') args.push(...(options.telemetryArgs?.() ?? []))
+  args.push(...(options.telemetryArgs?.() ?? []))
   // After the user's saved variables, which may not switch it back on.
   const launchEnv = withoutAgySelfUpdate(request.bot || oneShot ? env : options.env(env))
-  if (options.privateHome) privateSignInEnv(launchEnv, kind)
-  return { binary, kind, args, env: launchEnv, tempDir, ...(place ? { place } : {}) }
+  if (options.privateHome) privateSignInEnv(launchEnv)
+  return { binary, args, env: launchEnv, tempDir, ...(place ? { place } : {}) }
 }
 
 /**
@@ -381,8 +332,7 @@ export type AntigravityLoginLauncher = (handlers: { line(text: string): void; ex
 
 export function antigravityLoginLauncher(options: AntigravityLaunchOptions): AntigravityLoginLauncher {
   return (handlers) => {
-    const { binary, kind, args, env, tempDir } = prepareAntigravityLaunch(options, { purpose: 'sign_in' })
-    if (kind !== 'native') throw new Error('Only the agy CLI signs in from a terminal.')
+    const { binary, args, env, tempDir } = prepareAntigravityLaunch(options, { purpose: 'sign_in' })
     // `agy` would open the link on this computer as well (`xdg-open` on Linux, `open` on macOS, `rundll32` on Windows,
     // looked up on the PATH), but skips that inside an SSH session: in agy 1.5.20 the terminal sign-in checks
     // `SSH_CONNECTION` (and `SSH_CLIENT`, `SSH_TTY`) before it starts its browser opener. Seen running on Linux and

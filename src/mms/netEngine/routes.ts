@@ -5,7 +5,7 @@ import {
   routeClass,
   ticketDestinations
 } from '../../shared/netEngine/routes'
-import { engineControl, packagedBuild } from './limits'
+import { packagedBuild } from './limits'
 
 /** 1a's limit on the routes a pairback carries, and on each one's length (1b §1.3 keeps it). */
 export const PAIRBACK_MAX_ROUTES = 8
@@ -64,20 +64,9 @@ export function automatic(route: string): boolean {
  * What Connect approves (§1.3): every dialable hint of the ticket outside the private ranges, as the join's
  * `approved`. Loopback hints of an unpackaged build count too, whatever class the checks map them to; approving an
  * automatic hint changes nothing. A relay hint is approved as its destination, `relay://host:port` (Phase 3
- * §B.11, source `ticket`). Under the `lan-only-candidates` control, none.
+ * §B.11, source `ticket`).
  */
-/**
- * A pairing's addresses as the app hands them to the helper (`peer.addresses.set`): all of them, or under the
- * `lan-only-candidates` control its LAN addresses only (no other address and no SSH route), as the join's
- * `approved` is then empty.
- */
-export function handedRoutes<T>(routes: readonly T[]): T[] {
-  if (!engineControl('lan-only-candidates')) return [...routes]
-  return routes.filter((route) => typeof route === 'string' && privateRoute(route))
-}
-
 export function approvedHints(hints: readonly string[]): string[] {
-  if (engineControl('lan-only-candidates')) return []
   return ticketDestinations(hints, !packagedBuild())
     .filter((hint) => !privateRoute(hint.route))
     .map((hint) => hint.destination ?? hint.route)
@@ -85,14 +74,9 @@ export function approvedHints(hints: readonly string[]): string[] {
 
 /**
  * The routes a joiner's pairback carries (§1.3): its advertised routes under the automatic rule, then those the
- * owner ticked under "Also share", within 1a's limits. Under the `route-leak` control, `leaked` (a second address of its
- * listener, outside the checks' class map) or else its loopback listener, first.
+ * owner ticked under "Also share", within the route count and size limits.
  */
-export function pairbackRoutes(
-  info: Record<string, unknown>,
-  share: readonly string[],
-  leaked?: string
-): string[] {
+export function pairbackRoutes(info: Record<string, unknown>, share: readonly string[]): string[] {
   const advertised = Array.isArray(info.routes)
     ? info.routes.filter((route): route is string => typeof route === 'string')
     : []
@@ -100,8 +84,6 @@ export function pairbackRoutes(
   const push = (route: string) => {
     if (!out.includes(route) && route.length <= PAIRBACK_MAX_ROUTE_BYTES) out.push(route)
   }
-  if (engineControl('route-leak') && (leaked || typeof info.port === 'number'))
-    push(leaked ?? `tcp://127.0.0.1:${info.port}`)
   for (const route of advertised) if (automatic(route)) push(route)
   for (const route of share) {
     const parsed = parseRoute(route)

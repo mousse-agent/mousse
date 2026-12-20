@@ -102,7 +102,7 @@ interface StoredIdentity {
   privateKey: string
 }
 
-type Loaded = { kind: 'ok'; publicKey: Buffer; privateKey: KeyObject } | { kind: 'absent' } | { kind: 'unreadable' }
+type Loaded = { kind: 'ok'; publicKey: Buffer; privateKey: KeyObject } | { kind: 'absent' } | { kind: 'unreadable' } | { kind: 'failed'; error: unknown }
 
 export class ComputerIdentity {
   private readonly directory: string
@@ -136,6 +136,7 @@ export class ComputerIdentity {
     if (this.current) return this.current
     const recorded = this.record.read()
     this.settleStaged(recorded)
+    // Startup owns the profile exclusively. Read each key once and leave a recorded mismatch for an explicit reset.
     let loaded = this.read(this.file)
     if (loaded.kind === 'absent') {
       if (recorded) return (this.current = { state: 'missing', recorded, reason: 'absent' })
@@ -145,7 +146,7 @@ export class ComputerIdentity {
       loaded = this.read(this.file)
       if (loaded.kind === 'absent') loaded = { kind: 'unreadable' }
     }
-    if (loaded.kind === 'unreadable')
+    if (loaded.kind === 'unreadable' || loaded.kind === 'failed')
       return (this.current = { state: 'missing', recorded, reason: 'unreadable' })
     const computer = computerIdOf(loaded.publicKey)
     if (recorded && recorded !== computer)
@@ -182,6 +183,7 @@ export class ComputerIdentity {
   reset(): ComputerIdentityState & { state: 'ready' } {
     // A reset cut short after its record committed is finished, not replaced: retrying never makes a third key.
     const pending = this.read(this.staged)
+    if (pending.kind === 'failed') throw new Error('Could not read the staged computer identity.', { cause: pending.error })
     let raw: Buffer, privateKey: KeyObject
     if (pending.kind === 'ok' && this.record.read() === computerIdOf(pending.publicKey)) {
       raw = pending.publicKey
@@ -236,6 +238,7 @@ export class ComputerIdentity {
   private settleStaged(recorded: ComputerId | null): void {
     const staged = this.read(this.staged)
     if (staged.kind === 'absent') return
+    if (staged.kind === 'failed') throw new Error('Could not read the staged computer identity.', { cause: staged.error })
     if (staged.kind === 'ok' && recorded === computerIdOf(staged.publicKey)) {
       renameSync(this.staged, this.file)
       fsyncDirectorySync(this.directory)
@@ -266,7 +269,7 @@ export class ComputerIdentity {
       text = readFileSync(file, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent' }
-      return { kind: 'unreadable' }
+      return { kind: 'failed', error }
     }
     try {
       const stored = JSON.parse(text) as Partial<StoredIdentity>

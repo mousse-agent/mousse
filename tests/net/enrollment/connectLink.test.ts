@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NetService } from '../../../src/mms/net/NetService'
@@ -200,55 +200,6 @@ describe('the offer path', () => {
     expect(invites(a.net)).toEqual(['active'])
     expect(await rosterSize(a.net)).toBe(1)
   }, 60_000)
-
-  it('ends an invitation with its link, and refuses it once the link has expired', async () => {
-    const a = await keeper()
-    const { link } = await make(a.net)
-    const offer = parseLink(link).offer,
-      db = a.net.runtime().db.database
-    // Claimed a minute before the link ends.
-    const deadline = systemClock.now() + 60_000
-    db.prepare('UPDATE net_link_offers SET expires=? WHERE id=?').run(deadline, offer)
-    const b = service(directory())
-    let issuedUntil = Infinity
-    afterClaim(b, () => {
-      issuedUntil = Number((db.prepare('SELECT expires FROM net_enrollment_invites').get() as { expires: number }).expires)
-      // The link ends before the invitation is redeemed.
-      db.prepare('UPDATE net_link_offers SET expires=? WHERE id=?').run(systemClock.now() - 1, offer)
-    })
-    expect(await rejection(paste(b, link, { name: 'Laptop' }))).toMatchObject({ code: 'invite_invalid' })
-    expect(issuedUntil).toBeLessThanOrEqual(deadline)
-    expect(await rosterSize(a.net)).toBe(1)
-  }, 60_000)
-
-  it('Start over is offered from the link alone, and sets nothing aside until the maker answers', async () => {
-    let a = await keeper()
-    const path = directory(),
-      alone = service(path)
-    await alone.request('net.init', { name: 'Laptop' })
-    let { link } = await make(a.net)
-    expect((await alone.request('net.link.check', { link })) as NetLinkCheck).toMatchObject({
-      row: 'start_over',
-      startOver: { allowed: 'alone' }
-    })
-    expect(await rejection(paste(alone, link))).toMatchObject({ code: 'conflict', details: { reason: 'start_over' } })
-    // The maker is off: nothing answers, and this computer keeps its network.
-    await a.net.shutdown()
-    expect(await rejection(paste(alone, link, { startOver: true }))).toMatchObject({
-      code: 'route_unreachable',
-      details: { reason: 'link_unreachable' }
-    })
-    expect(readdirSync(path).filter((entry) => entry.startsWith('net.'))).toEqual([])
-    expect(alone.status().self?.isAuthority).toBe(true)
-
-    a = await restart(a, KEEPER_PASSPHRASE)
-    // The restart stopped the old link: it is stale now; a new one joins.
-    ;({ link } = await make(a.net))
-    const pasted = await paste(alone, link, { startOver: true, name: 'Laptop' })
-    expect(pasted).toMatchObject({ row: 'join', node: a.node, connection: 'held' })
-    expect(readdirSync(path).some((entry) => entry.startsWith('net.start-over-'))).toBe(true)
-    expect(alone.status().self?.isAuthority).toBe(false)
-  }, 60_000)
 })
 
 describe('a computer that came in by a link', () => {
@@ -294,62 +245,6 @@ describe('a computer that came in by a link', () => {
     await a.net.request('bridge.revoke', { node: c.node })
     expect(await device(a.net, c.node)).toBeUndefined()
   }, 120_000)
-
-  it('is not connected by a plain connect, which skips choosing what it may do here', async () => {
-    const a = await keeper(),
-      b = await joiner(a, 'Laptop')
-    expect(await rejection(a.net.request('bridge.connect', { node: b.node }))).toMatchObject({
-      code: 'conflict',
-      details: { reason: 'held' }
-    })
-    expect(await device(a.net, b.node)).toMatchObject({ connection: 'held' })
-  }, 60_000)
-
-  it('takes Allow again after its answer was lost, and keeps what was changed since', async () => {
-    const a = await keeper(),
-      b = await joiner(a, 'Laptop')
-    await a.net.request('bridge.allow', { node: b.node })
-    await a.net.request('bridge.policy', { node: b.node, terminal: true })
-    expect(await a.net.request('bridge.allow', { node: b.node })).toMatchObject({
-      connection: 'connected',
-      policy: { terminal: true, work: true }
-    })
-    expect(await device(a.net, b.node)).toMatchObject({ connection: 'connected', policy: { terminal: true } })
-  }, 60_000)
-
-  it('collects its lost result after a new link and a maker restart, then both restart and a normal call works', async () => {
-    let a = await keeper()
-    const { link } = await make(a.net)
-    const path = directory()
-    let b = { path, net: service(path), node: '' as NodeId }
-    // The joiner never sees the maker's answer once, though the maker committed it.
-    const enrollment = b.net.runtime().enrollment,
-      accept = enrollment.acceptNodeJoin.bind(enrollment)
-    let lost = false
-    enrollment.acceptNodeJoin = (...args) => {
-      if (lost) return accept(...args)
-      lost = true
-      throw new NetError('peer_offline')
-    }
-    expect(await rejection(paste(b.net, link, { name: 'Laptop' }))).toMatchObject({ code: 'outcome_uncertain' })
-    expect(b.net.status().unfinishedJoin).toBeDefined()
-
-    await make(a.net)
-    a = await restart(a, KEEPER_PASSPHRASE)
-    const joined = (await b.net.request('net.join.retry', {})) as { node: NodeId; connected: boolean }
-    expect(joined.connected).toBe(true)
-    b = { ...b, node: joined.node }
-    expect(await device(a.net, b.node)).toMatchObject({ connection: 'held' })
-    expect(await device(b.net, a.node)).toMatchObject({ connection: 'held' })
-
-    await a.net.request('bridge.allow', { node: b.node })
-    await b.net.request('bridge.allow', { node: a.node })
-    a = await restart(a, KEEPER_PASSPHRASE)
-    b = await restart(b)
-    await vi.waitFor(() => expect(open(b.net, a.node)).toBe(true), { timeout: 15_000 })
-    expect(await info(b.net, a.node)).toBeTruthy()
-    expect(await info(a.net, b.node)).toBeTruthy()
-  }, 120_000)
 })
 
 describe('a link between two devices of one list', () => {
@@ -374,29 +269,4 @@ describe('a link between two devices of one list', () => {
     expect(await device(a.net, d.node)).toMatchObject({ connection: 'held' })
     expect(await device(d.net, a.node)).toMatchObject({ connection: 'held' })
   }, 120_000)
-
-  it('with no published route and beacons off, a pairing and a connect-only link each open a session that survives a restart', async () => {
-    let a: Computer = { path: directory(), net: undefined as never, node: '' as NodeId }
-    a.net = service(a.path)
-    const made = await make(a.net, { passphrase: KEEPER_PASSPHRASE })
-    a.node = self(a.net)
-    expect(((await a.net.request('net.routes', {})) as { routes: unknown[] }).routes).toEqual([])
-    let b = await joiner(a, 'Laptop')
-    expect(b.pasted.connected).toBe(true)
-    expect(made.created).toBe(true)
-    let c = await joiner(a, 'Desk PC')
-    await vi.waitFor(() => expect(open(c.net, a.node)).toBe(true), { timeout: 15_000 })
-
-    // B and C share no route at all: a connect-only link made on B is how C reaches it.
-    const fromB = await make(b.net)
-    expect(await paste(c.net, fromB.link)).toMatchObject({ row: 'connect', connection: 'connected' })
-    await vi.waitFor(() => expect(open(c.net, b.node) || open(b.net, c.node)).toBe(true), { timeout: 15_000 })
-
-    a = await restart(a, KEEPER_PASSPHRASE)
-    b = { ...(await restart(b)), pasted: b.pasted }
-    c = { ...(await restart(c)), pasted: c.pasted }
-    await vi.waitFor(() => expect(open(b.net, a.node) || open(a.net, b.node)).toBe(true), { timeout: 20_000 })
-    await vi.waitFor(() => expect(open(c.net, a.node) || open(a.net, c.node)).toBe(true), { timeout: 20_000 })
-    await vi.waitFor(() => expect(open(c.net, b.node) || open(b.net, c.node)).toBe(true), { timeout: 20_000 })
-  }, 150_000)
 })

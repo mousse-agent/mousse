@@ -18,6 +18,7 @@ import { NativeSubagentCard, SubagentFollowUpTool, SubagentTool } from "./Subage
 import { subagentFollowUpTask } from "../../../adapters/subagentCards";
 import { useSubagentCard } from "./subagent-cards-context";
 import { ToolRowContext } from "./tool-icon";
+import { WorkflowTool } from "./workflow-tool";
 import type { CustomToolRendererProps } from "../types";
 
 export type ToolRendererProps = {
@@ -125,6 +126,8 @@ function ToolRendererBody({
       return <AgentTool part={part} nestedTools={nestedTools} chatStatus={chatStatus} />;
     case "tool-Thinking":
       return <ThinkingTool part={part} />;
+    case "tool-Workflow":
+      return <WorkflowTool part={part} />;
   }
 
   // Custom renderers: user-defined tools, and the host's own cards for its app tools (keyed by the bare tool name,

@@ -25,18 +25,20 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.join.code': ['invitation', 'code'],
   'netEngine.plus.code': ['code'],
   'netEngine.retry': ['node'],
+  'netEngine.route.choose': ['node', 'key'],
   'netEngine.remove': ['node'],
   'netEngine.address.add': ['node', 'address'],
   'netEngine.removeEverywhere.plan': ['node'],
   'netEngine.removeEverywhere': ['node'],
   'netEngine.removeEverywhere.answer': ['identity', 'host'],
-  'netEngine.address.remove': ['node', 'address'],
+  'netEngine.route.remove': ['node', 'destination'],
   'netEngine.address.use': ['node'],
   'netEngine.join.preview': ['ticket'],
   'netEngine.join.check': ['ticket'],
   'netEngine.join.probe': ['ticket'],
   'netEngine.join.probe.cancel': ['ticket'],
   'netEngine.routes.test': ['route'],
+  'netEngine.routes.removeTunnel': ['route'],
   'netEngine.ssh.resolve': ['target'],
   'netEngine.ssh.probe': ['routeId'],
   'netEngine.ssh.trust': ['routeId', 'sha256'],
@@ -56,7 +58,6 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.accountPhoneNotice.claim': ['id'],
   'netEngine.account.answer': ['request', 'choice'],
   'netEngine.account.reopen': ['request'],
-  'netEngine.account.setLevel': ['id'],
   'netEngine.account.unblock': ['id'],
   'netEngine.invite.code': ['invitation'],
   'netEngine.join.direct': ['address', 'code'],
@@ -69,6 +70,10 @@ const text = (value: unknown): string | undefined =>
 
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length <= 64 && value.every((item) => typeof item === 'string')
+
+/** Up to 63 memberships (hex), as an account approval names its computers (account trust §16). */
+const hexList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length <= 63 && value.every((item) => typeof item === 'string' && /^[0-9a-f]{32}$/i.test(item))
 
 /** Allow's access level: every field a preset sets, each of its type, and nothing else. */
 function accessFields(value: unknown): value is AccessPresetFields {
@@ -129,6 +134,8 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
       )
     if (!ok) throw new DomainRpcError('bad_request', `${method} needs hosts [{host, grant}]`)
   }
+  if (method === 'netEngine.enable' && fields.leaveBridge !== undefined && typeof fields.leaveBridge !== 'boolean')
+    throw new DomainRpcError('bad_request', `${method} takes leaveBridge as true or false`)
   if (method === 'netEngine.loginStart' && typeof fields.start !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs start`)
   if (method === 'netEngine.plusAddress' && (typeof fields.address !== 'string' || fields.address.length > 2048))
@@ -158,10 +165,15 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   // An account phone is let in at the level the owner saw: Allow always names it.
   if (method === 'netEngine.account.answer' && fields.choice === 'allow' && !accessFields(fields.access))
     throw new DomainRpcError('bad_request', `${method} needs access as a preset's fields with allow`)
-  if (method === 'netEngine.account.setLevel' && !accessFields(fields.access))
-    throw new DomainRpcError('bad_request', `${method} needs access as a preset's fields`)
-  if (method === 'netEngine.account.autoAllow' && fields.access !== null && !accessFields(fields.access))
-    throw new DomainRpcError('bad_request', `${method} takes access as a preset's fields, or null`)
+  // "Also allow on": the other computers' memberships (hex), only with allow, at most the 63 an approval names.
+  if (
+    method === 'netEngine.account.answer' &&
+    fields.computers !== undefined &&
+    (fields.choice !== 'allow' || !hexList(fields.computers))
+  )
+    throw new DomainRpcError('bad_request', `${method} takes computers, a list of memberships, with allow`)
+  if ((method === 'netEngine.account.acceptShared' || method === 'netEngine.account.automaticComputers') && typeof fields.on !== 'boolean')
+    throw new DomainRpcError('bad_request', `${method} needs on`)
   if (method === 'netEngine.access.answer' && typeof fields.yes !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs yes`)
   // Letting a computer in always names its level: nothing is let in under a default the owner did not see.
@@ -237,7 +249,8 @@ export function registerNetEngineMethods(
             case 'netEngine.status':
               return engine.status()
             case 'netEngine.enable':
-              await engine.switchOn()
+              // `leaveBridge`: turned on to create a Group, which needs only the engine: the old Bridge stays as it is.
+              await engine.switchOn({ leaveBridge: p.leaveBridge === true })
               return engine.status()
             case 'netEngine.disable':
               await engine.disable()
@@ -247,7 +260,6 @@ export function registerNetEngineMethods(
               // An invitation stays open after the window that made it closes, until it is used, expires or is
               // revoked: Active invites lists it (without its link or code) and offers Copy and Revoke.
               if (p.kind === 'direct') return await engine.pairing().inviteDirect(p.way)
-              await engine.leakBeforeInvite()
               return await engine
                 .pairing()
                 .invite(engine.ownName(), p.kind === 'link' ? 'link' : undefined, p.way, p.access)
@@ -305,6 +317,9 @@ export function registerNetEngineMethods(
             case 'netEngine.join.direct.dismiss':
               engine.pairing().dismissDirect(p.join)
               return engine.status()
+            case 'netEngine.route.choose':
+              await engine.chooseRoute(p.node, p.key)
+              return engine.status()
             case 'netEngine.retry':
               await engine.retry(p.node)
               return engine.status()
@@ -351,8 +366,8 @@ export function registerNetEngineMethods(
             case 'netEngine.plusAddress':
               await engine.setPlusAddress(p.address)
               return engine.status()
-            case 'netEngine.address.remove':
-              await engine.removeAddress(p.node, p.address)
+            case 'netEngine.route.remove':
+              await engine.removeRoute(p.node, p.destination)
               return engine.status()
             case 'netEngine.address.use':
               await engine.useOffered(p.node)
@@ -363,6 +378,9 @@ export function registerNetEngineMethods(
               const { restarted } = await engine.setReach(p)
               return { restarted, status: engine.status() }
             }
+            case 'netEngine.routes.removeTunnel':
+              await engine.removeHostTunnel(p.route)
+              return engine.status()
             case 'netEngine.routes.test':
               return engine.testRoute(p.route)
             case 'netEngine.cloudflare.connect':
@@ -428,19 +446,24 @@ export function registerNetEngineMethods(
               engine.dismissKeyNotice()
               return engine.status()
             case 'netEngine.account.answer':
-              await engine.plus.account.answer(p.request, p.choice, p.choice === 'allow' ? p.access : undefined)
+              await engine.plus.account.answer(
+                p.request,
+                p.choice,
+                p.choice === 'allow' ? p.access : undefined,
+                p.choice === 'allow' ? p.computers : undefined
+              )
               return engine.status()
             case 'netEngine.account.unblock':
               await engine.plus.account.unblock(p.id)
               return engine.status()
-            case 'netEngine.account.setLevel':
-              await engine.setAccountLevel(p.id, p.access)
-              return engine.status()
             case 'netEngine.account.reopen':
               engine.plus.account.reopen(p.request)
               return engine.status()
-            case 'netEngine.account.autoAllow':
-              await engine.plus.account.setAutoAllow(p.access ?? null)
+            case 'netEngine.account.automaticComputers':
+              await engine.setAutomaticComputers(p.on)
+              return engine.status()
+            case 'netEngine.account.acceptShared':
+              await engine.plus.account.setAcceptShared(p.on)
               return engine.status()
             case 'netEngine.accountPhoneNotice.claim':
               return engine.plus.account.claimNotice(p.id)
@@ -492,47 +515,6 @@ export function registerNetEngineSshServe(
       const service = remote()
       if (!service) return { error: 'remote_not_running' }
       return service.serve((params as { request: unknown }).request)
-    }
-  })
-}
-
-/** The daemon method the app's main process calls for the browser session of another computer's tabs. */
-export const BROWSER_PROXY_METHOD = 'netEngine.browserProxy'
-
-/**
- * `netEngine.browserProxy {node}`: the port and credentials of the proxy that carries the loopback connections of
- * browser tabs showing a thread of `node` (`NetEngineService.browserProxy`). Local only, and never a routed call; it is
- * not one of the renderer's methods (`NET_ENGINE_LOCAL_METHODS`), so only the main process, which answers Chromium's
- * proxy sign-in, holds the credentials. Only a `gui` connection may call it.
- */
-export function registerNetEngineBrowserProxy(
-  registry: DomainHandlerRegistry,
-  forProfile: (id: string) => NetEngineService | Promise<NetEngineService>
-): void {
-  registry.register({
-    method: BROWSER_PROXY_METHOD, refs: KEYS,
-    scope: 'profile',
-    capability: NET_LOCAL_CAPABILITY,
-    requiredCapabilities: [NET_LOCAL_CAPABILITY],
-    validate: (params) => {
-      const value = (params ?? {}) as { node?: unknown; profileId?: unknown }
-      if (typeof value !== 'object' || !isId('node', value.node))
-        throw new DomainRpcError('bad_request', 'netEngine.browserProxy needs node')
-      return { node: value.node }
-    },
-    async handle(context, params, binding) {
-      const connection = context.connection
-      // A Mousse window's main process only: never another computer, and never the command line, which holds the
-      // local capability too.
-      if (!connection || connection.bridgeCaller || connection.clientType !== 'gui')
-        throw new DomainRpcError('forbidden', 'Only a Mousse window may ask for a browser proxy.')
-      const engine = await forProfile(binding!.profileId)
-      try {
-        return await engine.browserProxy((params as { node: NodeId }).node)
-      } catch (error) {
-        if (error instanceof NetError) throw new DomainRpcError(error.code, error.message)
-        throw error
-      }
     }
   })
 }

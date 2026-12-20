@@ -189,8 +189,8 @@ describe('P3 real MMS remote Bridge', () => {
     expect(exposed.filter((method) => /permission/i.test(method))).toEqual([])
   })
 
-  it('never exposes Send now: a phone steers only its own runs, which never hold a steer', () => {
-    expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain('orchestrator.steerNow')
+  it('never exposes Interrupt & send: a phone steers only its own runs', () => {
+    expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain('queue.interrupt')
   })
 
   it('never exposes a thread\'s "Always for this thread" rules: a remote client can answer a request, not list or revoke the rules', () => {
@@ -269,6 +269,20 @@ describe('P3 real MMS remote Bridge', () => {
       thread: expect.objectContaining({ id: expect.any(String), name: 'New Thread' })
     })
     expect(p.mms.threads.listAllThreads()).toHaveLength(141)
+  })
+  it('tells a phone an archived thread is archived under both names, since phone releases read only settledAt', async () => {
+    const p = await setup()
+    const open = p.mms.threads.createThread('Still open')
+    const archived = p.mms.threads.createThread('Archived by an agent')
+    p.mms.threads.setThreadArchived(archived.id, true)
+    const archivedAt = p.mms.threads.getThread(archived.id)!.archivedAt!
+    const { b } = await p.connect()
+    const listed = (await b.rpc('threads.list', {}, { id: newId('rpc'), deadlineMs: 2000 })) as { threads: Array<Record<string, unknown>> }
+    expect(listed.threads.find((thread) => thread.id === archived.id)).toMatchObject({ archivedAt, settledAt: archivedAt })
+    expect(listed.threads.find((thread) => thread.id === open.id)).not.toHaveProperty('settledAt')
+    expect(await b.rpc('threads.get', { threadId: archived.id }, { id: newId('rpc'), deadlineMs: 2000 })).toMatchObject({
+      thread: { id: archived.id, archivedAt, settledAt: archivedAt }
+    })
   })
   it('enforces current read-only capability and closes an actual active TLS session on revoke', async () => {
     const p = await setup(['read']),
@@ -414,7 +428,7 @@ describe('P3 real MMS remote Bridge', () => {
     }
     p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
     // The turn runs on the profile's default model, a pi instance over a scripted adapter.
-    p.mms.settings.set({ provider: { llmProvider: 'openai', model: 'fixture' } })
+    p.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
     const deltas: unknown[] = [],
       adapter = new ThreadStreamAdapter({
         db: p.aDb,
@@ -476,7 +490,7 @@ describe('P3 real MMS remote Bridge', () => {
       return 'partial fixture output'
     })
     p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
-    p.mms.settings.set({ provider: { llmProvider: 'openai', model: 'fixture' } })
+    p.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
     p.mms.orchestrator.enqueueAndDrain(thread.id, { content: 'Desktop prompt', mode: 'agent' }, 'gui')
     await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5000 })
     expect(p.mms.runEngine.listRuns(thread.id)[0]).toMatchObject({ source: 'gui' })

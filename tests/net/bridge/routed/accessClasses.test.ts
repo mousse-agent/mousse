@@ -32,7 +32,7 @@ describe('the access table', () => {
   it('classes every method another device can call here, in every family, and names none that is not there', () => {
     const registered = t.owner.net.runtime().rpc.methods()
     // Each family is there: Net's own, routed rows and transport, the phone API, lists, the hub, bots and speech.
-    for (const name of ['net.info', 'authority.transfer.import', 'routed.orchestrator.send', 'routed.stream.open', 'routed.stage', 'thread.snapshot', 'bridge.lists.open', 'bridge.dispatch', 'bots.create', 'speech.transcribe'])
+    for (const name of ['net.info', 'authority.transfer.import', 'routed.orchestrator.send', 'routed.stream.open', 'routed.stage.open', 'thread.snapshot', 'bridge.lists.open', 'bridge.dispatch', 'bots.create', 'speech.transcribe'])
       expect(registered, name).toContain(name)
     expect(registered.filter((name) => !Object.hasOwn(METHOD_ACCESS, name))).toEqual([])
     expect(Object.keys(METHOD_ACCESS).filter((name) => !registered.includes(name))).toEqual([])
@@ -161,13 +161,12 @@ describe('a device that may view threads only, at bot level Use', () => {
         ['routed.orchestrator.abort', { threadId: thread.id }],
         ['routed.orchestrator.abort', { threadId: thread.id, agent: mark() }],
         ['routed.files.read', { threadId: thread.id, path: 'a.txt' }],
-        // Taking the agent's browser there and using it is work too; watching it is not (its view stream is held to
+        // Taking the thread's browser there and using it is work too; watching it is not (its view stream is held to
         // `routed.browser.view.get`).
         ['routed.browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }],
-        ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
-        ['routed.browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }],
         ['routed.browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' }],
-        ['routed.browser.view.files', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'a.txt', data: 'aGk=' }] }],
+        ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
+        ['routed.browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab_1' } }],
         ['threads.create', { name: 'From a phone' }],
         ['orchestrator.send', { threadId: thread.id, content: 'From a phone' }]
       ]

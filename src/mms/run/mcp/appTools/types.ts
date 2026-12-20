@@ -7,8 +7,6 @@ import type { ChatMode } from '../../../../shared/types'
 import type { AgentToolAccess } from '../../../agents/WorkspaceAccessPolicy'
 import type { DefinitionAuthority } from '../../../agentDefinitions/definitionGate'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
-import type { BrowserExecutionBinding } from '../../../orchestrator/browser'
-import type { BrowserRuntimePort } from '../../../../shared/browser/runtime'
 import type { LlmToolEvent, StreamingLlmToolEvent } from '../../../harness/turnEvents'
 import type { DelegationToolHost } from './delegation'
 import type { ToolAccessPolicy } from './authority'
@@ -115,6 +113,8 @@ export interface AppToolTurn {
   runId: string
   /** Fences calls a runtime made for an earlier turn (`per_call` turn binding). */
   turnToken: string
+  /** Monotonic turn count for this thread, kept across continuations of the same turn. */
+  turnSeq?: number
   /** The attempt a `per_call` runtime that tags calls by attempt runs (the Pi RPC engine). */
   attemptToken?: string
   mode: ChatMode
@@ -134,13 +134,6 @@ export interface AppToolTurn {
   subagent: boolean
   projectPath?: string
   actor: IntegrationActor
-  /** The turn's trusted browser binding, with `vision` from the selected model. */
-  browser?: BrowserExecutionBinding
-  /**
-   * The browser runtime the turn's browser tools run on, when its host supplies its own (an agent
-   * chat's shared browser); absent: the profile's (`AppToolHost.browserRuntime`).
-   */
-  browserRuntime?: BrowserRuntimePort
   /** Stages an applet for the response (a subagent's too, in its own thread); absent when applets are off. */
   onPublishApplet?: (source: unknown) => unknown
   /** Reads a published applet's stored source in pages (`read_applet`); absent when applets are off. */
@@ -352,11 +345,6 @@ export interface MousseTool {
    * that starts an independent thread (a read-only child lacks it).
    */
   capabilities?: readonly ToolCapability[]
-  /**
-   * The browser right a call needs (docs/plans/tool-api.md §2.6 "Rights"): `browser.read` to observe, `browser.act` to
-   * open, act or change tabs, read from the arguments. A read-only child, and a mode that denies edits, do not hold `browser.act`.
-   */
-  browserRight?(args: Record<string, unknown>): 'browser.read' | 'browser.act'
   /**
    * `in_process`: never callable over MCP (an older name kept for replayed transcripts). Whether it is listed is
    * `listed`'s to say.

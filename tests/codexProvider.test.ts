@@ -37,6 +37,7 @@ import { CODEX_ONE_SHOT_FEATURES_OFF, codexOneShotRunsOn } from '../src/mms/harn
 import type { OneShotSpec } from '../src/mms/harness/driver'
 import { CHATGPT_CODEX_BASE_URL, type CodexDirectStream, type CodexResponsesStream } from '../src/mms/harness/vendors/codex/directOneShot'
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream } from '@earendil-works/pi-ai'
+import { fakeDelivery } from './support/deliveryControl'
 
 type Message = { id?: number | string; method?: string; params?: unknown }
 type Reply = { result?: unknown; error?: { code: number; message: string } }
@@ -494,18 +495,18 @@ describe('CodexProviderService', () => {
 
   it('disconnects in Mousse only: never sends account/logout and keeps reporting disconnected', async () => {
     const server = scriptedServer(() => chatgpt)
-    const service = create(server, { threads: { t: { codexThreadId: 'thr', cwd: home, historyKey: 'k' } } })
+    const service = create(server, { threads: { t: { codexThreadId: 'thr', cwd: home, headEntryId: 'k' } } })
     await service.status()
-    // The gateway sets the flag, then the service stops its work; the mirror records the flag.
+    // The gateway sets the flag, then the service stops its work.
     signedOut = true
     await service.logout()
-    service.vendorMirror(['signedOut']).write({ signedOut: true })
     expect(server.methods()).not.toContain('account/logout')
     expect(server.processes[0].signalCode).toBe('SIGTERM')
     expect(service.configured()).toBe(false)
     expect(await service.status()).toMatchObject({ state: 'disconnected' })
     const saved = JSON.parse(readFileSync(join(home, 'providers', 'codex', 'settings.json'), 'utf8')) as Record<string, unknown>
-    expect(saved).toMatchObject({ disconnected: true, threads: {} })
+    expect(saved.threads).toEqual({})
+    expect(saved).not.toHaveProperty('disconnected')
     // No new process was started to log out.
     expect(server.launches).toHaveLength(1)
   })
@@ -707,7 +708,11 @@ describe('CodexProviderService options (managed Codex)', () => {
   }
 
   const chat = (service: CodexProviderService, patch: Record<string, unknown> = {}) =>
-    service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {}, ...patch })
+    service.chat({
+      threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {},
+      ...(typeof patch.history === 'string' && patch.headEntryId === undefined ? { headEntryId: patch.history || null } : {}),
+      ...patch
+    })
 
   /** Start, then fork (another MCP token on the loaded thread), then resume (a new process). */
   async function allRoutes(service: CodexProviderService, server: ReturnType<typeof turnServer>): Promise<void> {
@@ -1001,20 +1006,12 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(result.resumeLost).toBe(lost)
   })
 
-  it('opens the thread with the compaction threshold, and reopens it when the threshold changes', async () => {
+  it('leaves auto-compaction to Codex without overriding model_auto_compact_token_limit', async () => {
     const server = turnServer()
     const service = create(server)
-    await chat(service, { autoCompactTokens: 256000 })
-    service.commitConversation('t', 'h')
-    await chat(service, { history: 'h', autoCompactTokens: 256000 })
-    service.commitConversation('t', 'h2')
-    await chat(service, { history: 'h2', autoCompactTokens: 128000 })
-    service.commitConversation('t', 'h3')
-    await chat(service, { history: 'h3' })
-    const limit = (message: { params?: unknown }) => (message.params as { config: Record<string, unknown> }).config.model_auto_compact_token_limit
-    expect(server.requests('thread/start').map(limit)).toEqual([256000])
-    // The same threshold continues the loaded thread; a changed one, or none, forks it with the new config.
-    expect(server.requests('thread/fork').map(limit)).toEqual([128000, undefined])
+    await chat(service)
+    const config = (server.requests('thread/start')[0]?.params as { config?: Record<string, unknown> } | undefined)?.config ?? {}
+    expect(config).not.toHaveProperty('model_auto_compact_token_limit')
   })
 
   it('sends the level Codex lists for the model, and none for a level the model does not list', async () => {
@@ -1036,7 +1033,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       const service = create(server)
       await chat(service)
       service.commitConversation('t', 'h')
-      expect(await compact(service, 'h')).toBe(true)
+      expect(await compact(service, 'h')).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h' })
       expect(server.requests('thread/compact/start').map((message) => message.params)).toEqual([{ threadId: 'thr-1' }])
       await chat(service, { history: 'h' })
       expect(server.requests('thread/start')).toHaveLength(1)
@@ -1048,20 +1045,20 @@ describe('CodexProviderService options (managed Codex)', () => {
       await chat(service)
       service.commitConversation('t', 'h')
       await service.stopAll('test')
-      expect(await compact(service, 'h')).toBe(true)
+      expect(await compact(service, 'h')).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h' })
       const threadCalls = ['thread/start', 'thread/resume', 'thread/compact/start', 'thread/unsubscribe']
       expect(server.methods().filter((method) => threadCalls.includes(method ?? ''))).toEqual(threadCalls)
     })
 
-    it('leaves it to Mousse when no saved thread holds the history or Codex has no compaction', async () => {
+    it('returns null when no saved thread holds the head entry or Codex has no compaction', async () => {
       const server = turnServer({ compact: () => 'unknown' })
       const service = create(server)
-      expect(await compact(service, 'h')).toBe(false)
+      expect(await compact(service, 'h')).toBeNull()
       await chat(service)
       service.commitConversation('t', 'h')
-      expect(await compact(service, 'other')).toBe(false)
+      expect(await compact(service, 'other')).toBeNull()
       expect(server.requests('thread/compact/start')).toHaveLength(0)
-      expect(await compact(service, 'h')).toBe(false)
+      expect(await compact(service, 'h')).toBeNull()
       expect(server.requests('thread/compact/start')).toHaveLength(1)
     })
 
@@ -1178,7 +1175,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       await expect(chat(service, { history: 'h' })).rejects.toThrow('A Codex turn is already running for this thread')
       release()
-      expect(await compaction).toBe(true)
+      expect(await compaction).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h' })
       expect(server.requests('turn/start')).toHaveLength(1)
       vi.restoreAllMocks()
     })
@@ -1227,7 +1224,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       expect(await stopped).toBeInstanceOf(Error)
       service.commitInterrupted('t', 'h2')
       // At once: the stopped turn is still being interrupted.
-      expect(await compact(service, 'h2')).toBe(true)
+      expect(await compact(service, 'h2')).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h2' })
       const order = server.messages.map((message) => message.method)
       expect(order.indexOf('thread/compact/start')).toBeGreaterThan(order.indexOf('turn/interrupt'))
     })
@@ -2186,10 +2183,12 @@ describe('CodexProviderService options (managed Codex)', () => {
       const service = managed(server)
       let boundary!: () => void
       const started = new Promise<void>((resolve) => { boundary = resolve })
-      const running = chat(service, { onProviderTurn: boundary, drainSteer: () => 'queued text' })
+      const delivery = fakeDelivery()
+      const running = chat(service, { onProviderTurn: boundary, delivery: delivery.port })
       void running.catch(() => undefined)
       await started
       update(server, 'chatgpt')
+      delivery.offer('queued text', 'mid_turn')
       await expect(running).rejects.toThrow()
       expect(server.requests('turn/steer')).toHaveLength(0)
       expect(server.requests('turn/start')).toHaveLength(1)
@@ -2198,16 +2197,16 @@ describe('CodexProviderService options (managed Codex)', () => {
     it('does not send queued text as a follow-up when the account changes at the turn boundary', async () => {
       const server = turnServer({ provider: () => MANAGED })
       const service = managed(server)
-      let queued: string | undefined
+      const delivery = fakeDelivery()
       const run = chat(service, {
-        onBoundary: () => {
-          queued = 'held follow-up'
-          update(server, 'chatgpt')
-        },
-        drainSteer: () => {
-          const text = queued
-          queued = undefined
-          return text
+        delivery: {
+          ...delivery.port,
+          // At the turn's end a follow-up is offered, just after the account changed.
+          atBoundary: async () => {
+            update(server, 'chatgpt')
+            delivery.offer('held follow-up', 'boundary')
+            return true
+          }
         }
       })
       await expect(run).rejects.toThrow()
@@ -2476,7 +2475,7 @@ describe('a usage limit on a Codex turn', () => {
     return server
   }
   const chat = (service: CodexProviderService, history = '') =>
-    service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', history, onText: () => {} })
+    service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', headEntryId: history || null, history, onText: () => {} })
 
   it('a usageLimitExceeded failure takes its reset and window from account/rateLimits/read', async () => {
     const reset = inHours(2)

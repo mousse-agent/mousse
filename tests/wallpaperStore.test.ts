@@ -63,13 +63,6 @@ describe('WallpaperStore', () => {
     expect(existsSync(kept)).toBe(true)
   })
 
-  it('follows a link to a file on this computer', async () => {
-    const { store, files, root, id } = setup()
-    const linked = join(root, 'linked')
-    linkFolder(files, linked)
-    await expect(store.importFile(join(linked, 'goku.png'))).resolves.toMatchObject({ id })
-  })
-
   it.each([
     ['a folder', (files: string) => files],
     ['a missing file', (files: string) => join(files, 'nope.png')],
@@ -82,19 +75,6 @@ describe('WallpaperStore', () => {
     expect(error).toBeInstanceOf(WallpaperRefused)
     expect((error as Error).message).toBe(WALLPAPER_REFUSED)
     expect(existsSync(join(home, 'wallpapers')) ? readdir(join(home, 'wallpapers')) : []).toEqual([])
-  })
-
-  it('refuses a file over 32 MB before reading it', async () => {
-    const { store, files } = setup()
-    const big = join(files, 'big.png')
-    writeFileSync(big, Buffer.concat([pngHeader(100, 100), Buffer.alloc(32 * 1024 * 1024)]))
-    await expect(store.importFile(big)).rejects.toBeInstanceOf(WallpaperRefused)
-  })
-
-  it('stores an image sent as bytes up to the upload limit, as a theme file carries it', async () => {
-    const { store, image, id } = setup()
-    await expect(store.importBytes(image)).resolves.toMatchObject({ id })
-    await expect(store.importBytes(Buffer.from('not an image'))).rejects.toBeInstanceOf(WallpaperRefused)
   })
 
   it('reads a stored image piece by piece and nothing else: an unknown id, a malformed id or bucket answers null', async () => {

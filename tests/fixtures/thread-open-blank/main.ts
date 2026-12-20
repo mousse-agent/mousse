@@ -34,12 +34,24 @@ async function main() {
     // Switching between running threads, each a new transcript, as the app mounts one per thread.
     const opens: Record<string, unknown> = {}
     for (const name of ['first', 'second', 'third']) opens[name] = await execute(`qa.open(${JSON.stringify(name)}, 120, 40)`)
+    // Left at its end, a thread opens at its end again.
+    opens.firstAgain = await execute('qa.open("first", 120, 40)')
+    // Read up in its history, a thread reopens with the same turn at the same place: long (windowed) or short, when
+    // its transcript is still loading as it opens, and under Strict Mode's second run of each effect.
+    const reopened = {
+      windowed: await execute('qa.reopenReading("reader", 120)'),
+      short: await execute('qa.reopenReading("short-reader", 24)'),
+      loading: await execute('qa.reopenReading("loading-reader", 120, true)'),
+      strict: await execute('qa.reopenReading("strict-reader", 120, false, true)'),
+      strictShort: await execute('qa.reopenReading("strict-short-reader", 24, false, true)'),
+    }
     const newestPart = await execute('qa.openNewestPart("newest", 120, 40)')
     const newestPartOpening = await execute('qa.openNewestPart("newest-opening", 120, 40, true)')
     const subagent = await execute('qa.openSubagent()')
+    const shortEarlier = await execute('qa.openShortFirstPageWithEarlier()')
     if (process.env.MOUSSE_THREAD_OPEN_BLANK_CAPTURE) writeFileSync(process.env.MOUSSE_THREAD_OPEN_BLANK_CAPTURE, (await window.webContents.capturePage()).toPNG())
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opens, newestPart, newestPartOpening, subagent, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opens, reopened, newestPart, newestPartOpening, subagent, shortEarlier, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()

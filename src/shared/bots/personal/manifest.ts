@@ -1,4 +1,3 @@
-import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool } from '../../browser/automation'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../computerUse'
 import { PROFILER_TOOL_NAMES, type ProfilerToolName } from '../../diagnostics/profiler'
 import { isNeutralTool, NEUTRAL_TOOLS, type NeutralTool } from '../../harness/tools'
@@ -8,7 +7,7 @@ import { BOT_OFFER_TOOL } from './offers'
 import { BOT_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from './catalogue'
-import { canonicalGrantName, canonicalToolCall, canonicalToolName, isBotVariant, isRunningVariant, toolVariants } from '../../toolAliases'
+import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant } from '../../toolAliases'
 
 /**
  * A bot manifest's canonical form, the subset rule of approval, and the plain words the approval
@@ -177,18 +176,13 @@ export const BOT_DEFAULT_APP_TOOLS: readonly string[] = ['web_search', 'web_fetc
 
 /**
  * "Use the browser": one permission for every browser tool, asked for once and remembered. The
- * grant names it alone; `compileBotThread` turns it into the browser tools, which drive the bot's
- * own browser (`src/mms/bots/browser/`), never the owner's tabs or another thread's.
+ * grant names it alone; `compileBotThread` turns it into the browser tools, which drive the tabs of
+ * the bot's own threads in the bot's session (`src/mms/browser/AgentBrowser.ts`), never the owner's tabs or another thread's.
  */
 export const BOT_BROWSER_PERMISSION = 'browser'
 
-/**
- * The browser tools a bot with the browser gets: all of them. `browser_request_human` hands only a session of the
- * bot's own run to its owner (`BotTabs`), never the owner's tabs or a thread's; the bot also says so in its reply. Only
- * a main turn that may ask its owner gets it (`compileBotThread`, `turnRefusals`): never a subagent, a consult or a run
- * started by hand.
- */
-export const BOT_BROWSER_TOOLS: readonly BrowserAutomationTool[] = [...BROWSER_AUTOMATION_TOOLS]
+/** The browser tools a bot with the browser gets: all of them (`src/mms/run/mcp/appTools/browser.ts`). */
+export const BOT_BROWSER_TOOLS: readonly string[] = ['browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human']
 
 /**
  * "Use the computer": see and operate apps on this computer through Cua Driver (`src/shared/computerUse.ts`), one
@@ -282,8 +276,8 @@ export const BOT_THEMES_PERMISSION = 'themes'
 /** The theme tools every bot's main turn gets. */
 export const BOT_THEME_TOOLS: readonly string[] = ['theme_read', 'theme_set']
 
-/** The voice settings tools every bot's main turn gets with the theme tools (their group); offered only on a spoken turn. */
-export const BOT_VOICE_TOOLS: readonly string[] = ['voice_settings_read', 'voice_settings_set']
+/** The voice chat tools every bot's main turn gets with the theme tools (their group); offered only on a spoken turn. */
+export const BOT_VOICE_TOOLS: readonly string[] = ['voice_settings_read', 'voice_settings_set', 'voice_chat_end']
 
 const THEME_TOOL_SET: ReadonlySet<string> = new Set([...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS])
 
@@ -437,7 +431,7 @@ export function botMayBeOffered(name: string): boolean {
 }
 
 const OWN_APP_TOOLS: ReadonlySet<string> = new Set(BOT_OWN_APP_TOOLS)
-const BROWSER_TOOLS: ReadonlySet<string> = new Set(BROWSER_AUTOMATION_TOOLS)
+const BROWSER_TOOLS: ReadonlySet<string> = new Set(BOT_BROWSER_TOOLS)
 
 /** Each tool of a group other than the browser, threads, the profiler and themes, by its group's name. */
 const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
@@ -471,20 +465,13 @@ export function botGrantTool(name: string): string {
   // so does one whose call a bot's turn runs as its own tool instead (`delegate_task` is `thread_create` kind "subagent",
   // which a bot runs as `subagent_start`): "use your threads" would not give it.
   const variant = canonicalGrantName(name)
-  const tool = isRunningVariant(name) || runsAsBotsOwn(name) || BOT_APP_TOOLS.has(variant) || isBotTurnHeldTool(variant) || BROWSER_TOOLS.has(variant) ? variant : canonicalToolName(name)
+  const tool = isRunningVariant(name) || hasBotVariant(name) || BOT_APP_TOOLS.has(variant) || isBotTurnHeldTool(variant) || BROWSER_TOOLS.has(variant) ? variant : canonicalToolName(name)
   if (BROWSER_TOOLS.has(tool)) return BOT_BROWSER_PERMISSION
   if (PROFILER_TOOL_SET.has(tool)) return BOT_PROFILER_PERMISSION
   if (THEME_TOOL_SET.has(tool)) return BOT_THEMES_PERMISSION
   const grouped = GROUPED_TOOLS.get(tool)
   if (grouped) return grouped
   return THREAD_TOOL_NAMES.has(tool) ? BOT_THREADS_PERMISSION : tool
-}
-
-/** Whether an old thread tool's call is, on a bot's turn, one of the bot's own tools (`toolVariants`) instead. */
-function runsAsBotsOwn(name: string): boolean {
-  if (name === canonicalToolName(name) || isBotVariant(name)) return false
-  const call = canonicalToolCall(name, {})
-  return toolVariants(call.name, call.args, 'bot').length > 0
 }
 
 /** Whether `tool` is one of the bot's own tools: not a permission, never listed in About. */

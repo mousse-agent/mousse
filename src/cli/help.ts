@@ -5,17 +5,15 @@ export const ROOT_HELP = `${CLI_NAME} — headless Mousse orchestrator CLI
 Usage:
   mousse-cli [options] [message...]          Interactive orchestrator chat (TTY) or one-shot
   mousse-cli chat "/<workflow> --arg value"   Invoke a published workflow from chat
-  mousse-cli automation <subcommand>         Manage automations (alias: schedule)
+  mousse-cli automation <subcommand>         Manage automations
   mousse-cli approvals [answer <id> <option>|rules <thread>|reset <thread>] List or answer approval requests, list or revoke a thread's "always" rules
   mousse-cli workflow <subcommand>          Run and inspect durable workflows
-  mousse-cli browser <status|install|cancel> Manage browser automation setup
   mousse-cli agents <subcommand>             Spawn/list/stop background CLI agents
   mousse-cli threads get <thread>            Read a thread by its reference, link or id
   mousse-cli engine fsck                     Check Run Engine state for inconsistencies
   mousse-cli config <subcommand>             Read/write ~/.mousse/mousse.conf
   mousse-cli service <subcommand>            MMS daemon control and startup install
   mousse-cli update <subcommand>             Update this Mousse without its desktop app (Linux)
-  mousse-cli storage export-json             Write threads back as JSON before a downgrade
   mousse-cli diagnostics memory [report]     The service's memory log, and a prefilled issue
   mousse-cli relay serve                    Run a self-hosted relay in the foreground
   mousse-cli net <subcommand>               Network identity, transports and recovery
@@ -23,9 +21,6 @@ Usage:
   mousse-cli bridge <subcommand>            Link and control my devices
   mousse-cli spaces <subcommand>            Shared channels, membership and durable posts
   mousse-cli bots <subcommand>              Owner-local bot configuration and controls
-  mousse-cli control <subcommand>            Retired Control Protocol 2.0 command
-  mousse-cli connections <subcommand>        Retired mobile pairing command
-  mousse-cli login                           Retired Control Protocol 2.0 login
   mousse-cli workspace --session <id>        Show authoritative thread workspace status
   mousse-cli publish --session <id> --target <branch>
   mousse-cli undo|redo --session <id>         Compensate the latest thread action
@@ -38,7 +33,7 @@ Global options:
   -p, --print                 Print response and exit (non-interactive / automation)
   --mode <text|json>          Output format (default: text)
   --json                     JSON output (workflow progress uses one event per line)
-  --provider <id>             Override orchestrator LLM provider
+  --provider <id>             Select a provider entry, such as claude or pi:openai
   --model <id>                Override orchestrator model
   --api-key <key>             With --provider: replace the saved key of that added model provider
                               (shared by every profile on this device). Add one with config providers
@@ -93,7 +88,7 @@ Examples:
   mousse-cli service run
 `
 
-export const AUTOMATION_HELP = `Usage ("schedule" is an alias of "automation"):
+export const AUTOMATION_HELP = `Usage:
   mousse-cli automation list
   mousse-cli automation add --name <name> --prompt <text> --every <minutes>
   mousse-cli automation add --name <name> --prompt <text> --cron <expr>
@@ -151,7 +146,7 @@ Run waits by default. --no-wait returns after durable admission. The daemon pins
 the published revision atomically; --revision selects an exact published version.
 Draft execution requires the exact saved draft hash. Inputs are JSON, never shell code.
 Keep the printed request ID and identical arguments when retrying a lost acknowledgement.
-The workflows command is an alias of workflow. Provider overrides are not accepted.
+Provider overrides are unavailable.
 
 Wait exit codes: 0 succeeded; 1 execution failed; 2 invalid request/dependency or
 connection failure; 3 human input/approval required; 4 cancelled; 5 recovery required.
@@ -208,14 +203,6 @@ export const CONFIG_HELP = `Usage:
   mousse-cli config providers [--provider <id>] [--model <id>] [--api-key <key>]
 `
 
-export const STORAGE_HELP = `Usage:
-  mousse-cli storage export-json [--thread <id>]
-                                      Write threads kept in thread.db back as the JSON
-                                      files older versions read. Run it before going
-                                      back to an older version; the database is kept
-                                      beside the files.
-`
-
 export const DIAGNOSTICS_HELP = `The service samples memory only while the profiler is on (Settings > Labs).
 
 Usage:
@@ -259,24 +246,11 @@ release's SHA256SUMS. On Windows the command ends once the switch is handed off;
 shows how it ended. Other computers update this one through Update everywhere the same way.
 `
 
-export const CONTROL_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
-`
-
-export const CONNECTIONS_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
-`
-
-export const LOGIN_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
-`
-
 export function commandHelp(command: string): string | null {
   switch (command) {
-    case 'browser':
-      return BROWSER_HELP
     case 'workflow':
-    case 'workflows':
       return WORKFLOW_HELP
     case 'automation':
-    case 'schedule':
       return AUTOMATION_HELP
     case 'approvals':
       return APPROVALS_HELP
@@ -288,8 +262,6 @@ export function commandHelp(command: string): string | null {
       return ENGINE_HELP
     case 'config':
       return CONFIG_HELP
-    case 'storage':
-      return STORAGE_HELP
     case 'diagnostics':
       return DIAGNOSTICS_HELP
     case 'service':
@@ -308,12 +280,6 @@ export function commandHelp(command: string): string | null {
       return SPACES_HELP
     case 'bots':
       return BOTS_HELP
-    case 'control':
-      return CONTROL_HELP
-    case 'connections':
-      return CONNECTIONS_HELP
-    case 'login':
-      return LOGIN_HELP
     case 'workspace':
     case 'publish':
     case 'undo':
@@ -366,24 +332,6 @@ installed adapter evidence; the default production native adapter is inactive.
 Grant signs the exact private owner decision and returns its actual delivery state.
 Resume does not qualify a runtime. Add requires an unlocked protected root-authority
 profile; retain --id to recover the original registration after an unknown response.
-`
-
-export const BROWSER_HELP = `Usage:
-  mousse-cli browser status
-  mousse-cli browser install [--wait | --no-wait]
-  mousse-cli browser cancel <operation-id>
-
-Installs official Stable Chrome for Testing into the daemon-owned managed
-browser root. The command is an explicit user action; tool execution never
-auto-installs. In-app browser tabs do not need this download.
-
-status reports availability and any shared install operation. install starts
-the daemon-owned download and returns an operation id immediately; --wait
-(the default) polls that same operation. cancel requires the exact operation
-id. Disconnecting or Ctrl+C during --wait stops monitoring only — it does not
-cancel the install.
-
-No --channel, --version, --url, --path, or --hash flags are accepted.
 `
 
 export const BRIDGE_HUB_HELP = `  mousse-cli bridge projects <node-id>

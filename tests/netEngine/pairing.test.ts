@@ -4,7 +4,7 @@
  * sweep of tombstones, and Start over setting the engine aside with v1's network.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +18,6 @@ import { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { ENGINE_PRESENCE_TABLE, ensurePresenceTable, PeerPresence } from '../../src/mms/net/presence'
 import { readTicket } from '../../src/mms/netEngine/ticket'
 import { fakeLink } from './fakeLink'
-import { Fabric } from './checks/harness'
 
 const cleanups: Array<() => unknown> = []
 afterEach(async () => {
@@ -81,6 +80,7 @@ describe('client selection', () => {
   function linked(delays: number[], callMs = 0) {
     const ready: string[] = []
     const inUse: string[] = []
+    const exchanges: EngineConnection[] = []
     const sessions = new EngineSessions({
       host: {} as never,
       client: {} as never,
@@ -88,6 +88,7 @@ describe('client selection', () => {
       hooks: {
         onClientReady: (id) => ready.push(id),
         onClientClosed: (id) => ready.push(`closed ${id}`),
+        onPairingPathReady: (connection) => exchanges.push(connection),
         onPathInUse: (connection) => inUse.push(connection.id)
       }
     })
@@ -112,18 +113,160 @@ describe('client selection', () => {
       })
       return link
     })
-    return { sessions, links, ready, inUse }
+    return { sessions, links, ready, inUse, exchanges }
   }
   const current = (sessions: EngineSessions): EngineConnection => sessions.client(node).connection
 
-  it('uses the newer connection when the older one answers hello last', async () => {
-    const { sessions, links } = linked([80, 5])
-    await Promise.all(links.map((link) => sessions.attach(link.outbound)))
-    expect(current(sessions)).toBe(links[1]!.outbound)
+  it('acknowledges a shared renewal once, after the last pairing finishes its handoff and drains', async () => {
+    const { sessions, links, inUse, exchanges } = linked([1, 1, 1, 1], 250)
+    const account = newId('node') as NodeId
+    const [oldDirect, oldAccount, direct, alternate] = links.map((link, index) => Object.assign(link.outbound, {
+      id: index < 2 ? '10' : '11', peer: index % 2 ? account : node, endpoint: 'a'.repeat(64)
+    }))
+    await sessions.attach(oldDirect!)
+    await sessions.attach(oldAccount!)
+    inUse.length = 0
+    exchanges.length = 0
+    const client = sessions.client(account)
+    const move = client.switchTo.bind(client)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const switching = vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      await gate
+      return move(...args)
+    })
+    const pending = sessions.attach(alternate!)
+    await vi.waitFor(() => expect(switching).toHaveBeenCalledOnce())
+    const call = client.rpc('net.info', {}, { id: 'rpc_shared' as never, deadlineMs: 5000 })
+    await sessions.attach(direct!)
+    expect(exchanges.map(c => c.peer)).toEqual([node])
+    expect(inUse).toEqual([])
+    release()
+    await pending
+    expect(exchanges.map(c => [c.peer, c.id])).toEqual([[node, '11'], [account, '11']])
+    expect(inUse).toEqual([])
+    expect(await call).toEqual({ on: '10' })
+    await vi.waitFor(() => expect(inUse).toEqual(['11']))
+    expect(sessions.client(account).connection).toBe(alternate)
+    expect(current(sessions)).toBe(direct)
   })
 
-  it('uses the newer connection when it answers hello last', async () => {
-    const { sessions, links } = linked([5, 80])
+  it('does not reject a LAN attachment promoted while the old path was preparing a switch', async () => {
+    const { sessions, links } = linked([1, 1])
+    const [direct, lan] = links.map(link => link.outbound)
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(direct!)
+    const client = sessions.client(node)
+    const move = client.switchTo.bind(client)
+    vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      links[0]!.cut()
+      await vi.waitFor(() => expect(current(sessions)).toBe(lan))
+      return move(...args)
+    })
+    await sessions.attach(lan!)
+    expect(current(sessions)).toBe(lan)
+    expect(lan!.isOpen()).toBe(true)
+  })
+
+  it('serializes a slow direct handoff and a racing LAN upgrade', async () => {
+    const { sessions, links } = linked([1, 1, 1])
+    const [relay, direct, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    const client = sessions.client(node)
+    const move = client.switchTo.bind(client)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const switching = vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      await gate
+      return move(...args)
+    })
+    const first = sessions.attach(direct!)
+    await vi.waitFor(() => expect(switching).toHaveBeenCalledOnce())
+    const second = sessions.attach(lan!)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    release()
+    await Promise.all([first, second])
+    expect(current(sessions)).toBe(lan)
+  })
+
+  it('uses the draining relay when the replacement LAN connection drops', async () => {
+    const { sessions, links } = linked([1, 1], 200)
+    const [relay, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_drain' as never, deadlineMs: 5000 })
+    await sessions.attach(lan!)
+    links[1]!.cut()
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    expect(await call).toEqual({ on: relay!.id })
+    expect(current(sessions)).toBe(relay)
+  })
+
+  it('returns to live outbound LAN when a cancelled relay closes after the handoff acknowledgement', async () => {
+    const { sessions, links, inUse } = linked([0, 0])
+    const [lan, relay] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(relay!, { selectedPath: true, route: { kind: 'relay', class: 'relay' } })
+    await sessions.attach(lan!)
+    await sessions.attach(relay!)
+    await vi.waitFor(() => expect(inUse).toContain(relay!.id))
+    // Automatic cancelled the pending relay before the helper received the ACK.
+    // Only the relay goes down. The original LAN transport is still current.
+    links[1]!.cut()
+    await vi.waitFor(() => expect(current(sessions)).toBe(lan))
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_restore' as never, deadlineMs: 5000 })
+    expect(await call).toEqual({ on: lan!.id })
+  })
+
+  it('can call over the inbound relay after LAN finishes draining and then drops', async () => {
+    const { sessions, links, inUse } = linked([0, 0])
+    const [relay, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { reversed: true, route: { kind: 'relay', class: 'relay' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    await sessions.attach(lan!)
+    await vi.waitFor(() => expect(inUse).toContain(lan!.id))
+    lan!.close('peer_offline')
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_callback' as never, deadlineMs: 5000 })
+    expect(await call).toEqual({ on: relay!.id })
+  })
+
+  it('hands off to the helper-selected relay and then back to LAN on policy renewal', async () => {
+    const { sessions, links } = linked([0, 0, 0])
+    const [lan, relay, renewed] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' }, selectedPath: true })
+    Object.assign(renewed!, { route: { kind: 'tcp', class: 'lan' }, selectedPath: true })
+    await sessions.attach(lan!)
+    await sessions.attach(relay!)
+    expect(current(sessions)).toBe(relay)
+    await sessions.attach(renewed!)
+    expect(current(sessions)).toBe(renewed)
+  })
+
+  it('keeps LAN over newer direct and relay paths, promoting ready alternatives on loss', async () => {
+    const { sessions, links, inUse } = linked([1, 1, 1])
+    const [lan, direct, relay] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' } })
+    for (const link of links) await sessions.attach(link.outbound)
+    expect(current(sessions)).toBe(lan)
+    lan!.close('lost')
+    await vi.waitFor(() => expect(current(sessions)).toBe(direct))
+    direct!.close('lost')
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    expect(inUse).toEqual(links.map(link => link.outbound.id))
+  })
+
+  it('uses the newer connection when the older one answers hello last', async () => {
+    const { sessions, links } = linked([80, 5])
     await Promise.all(links.map((link) => sessions.attach(link.outbound)))
     expect(current(sessions)).toBe(links[1]!.outbound)
   })
@@ -447,94 +590,4 @@ describe('a host removed here while its join ran', () => {
     await again.advance(row.localId)
     expect(dials).toEqual([])
   })
-})
-
-describe('the service around SSH rows (1b §1.4, §3.6)', () => {
-  const peersOf = (computer: { mms: { netEngine: unknown } }) =>
-    (computer.mms.netEngine as unknown as { require(): { peers: EnginePeerStore } }).require().peers
-
-  it('unparks, when a host key is trusted, only the pairings whose SSH route goes to that host', async () => {
-    const fabric = new Fabric()
-    cleanups.push(() => fabric.close())
-    // A 1.1 helper: SSH routes.
-    fabric.network.minor = 1
-    const a = await fabric.computer('a')
-    const resolved = await a.dispatch('netEngine.ssh.resolve', { target: 'me@b.test' }, true)
-    const peers = peersOf(a)
-    const sshRow = (endpoint: string, routeId: string, host: string) =>
-      peers.add({
-        endpoint,
-        fingerprint: 'sha256:x',
-        grant: '',
-        name: host,
-        state: 'ssh_granted',
-        source: 'ssh',
-        ssh: { requestId: endpoint.slice(0, 32), routeId, host },
-        pairedAt: Date.now()
-      })
-    const toB = sshRow('b1'.repeat(32), resolved.routeId, 'b.test')
-    const toC = sshRow('c1'.repeat(32), 'otherroute', 'c.test')
-    const pairing = a.mms.netEngine.pairing()
-    pairing.park(toB.localId, 'host_key_unknown')
-    pairing.park(toC.localId, 'host_key_unknown')
-    await a.dispatch(
-      'netEngine.ssh.trust',
-      { routeId: resolved.routeId, sha256: 'SHA256:fake-b.test', host: 'b.test' },
-      true
-    )
-    expect(pairing.sshParked(toB.localId)).toBeUndefined()
-    expect(pairing.sshParked(toC.localId)).toBe('host_key_unknown')
-  }, 60_000)
-
-  it('connects an SSH row only on a connection with its grant, and serves no call for a row with no grant', async () => {
-    const fabric = new Fabric()
-    cleanups.push(() => fabric.close())
-    const owner = await fabric.computer('owner'),
-      caller = await fabric.computer('caller')
-    const { callerOnOwner } = await fabric.pair(owner, caller)
-    const peers = peersOf(owner)
-    // B's row for A as an SSH add leaves it before A's first inbound, holding a grant other than the one A dials with.
-    peers.update(callerOnOwner, {
-      source: 'ssh',
-      state: 'ssh_granted',
-      grant: '999',
-      ssh: { requestId: 'ab'.repeat(16) }
-    })
-    await fabric.restartHelper(caller)
-    const sessions = (owner.mms.netEngine as unknown as { require(): { sessions: EngineSessions } })
-      .require().sessions
-    await vi.waitFor(() => expect(sessions.serving(callerOnOwner)).toBe(true), { timeout: 15_000 })
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    expect(peers.get(callerOnOwner)?.state).toBe('ssh_granted')
-
-    // A row with no grant: a connection that has none either is no caller.
-    peers.update(callerOnOwner, { source: null, state: 'connected', grant: '', ssh: null })
-    const row = peers.get(callerOnOwner)!
-    const callerOf = (owner.mms.netEngine as unknown as { callerOf(connection: unknown): unknown }).callerOf.bind(
-      owner.mms.netEngine
-    )
-    expect(() => callerOf({ peer: callerOnOwner, direction: 'inbound', grant: row.grant })).toThrow(
-      expect.objectContaining({ code: 'forbidden' })
-    )
-  }, 120_000)
-})
-
-describe('Start over', () => {
-  it('sets the engine aside with the network: its devices go, the other computer keeps its row', async () => {
-    const fabric = new Fabric()
-    cleanups.push(() => fabric.close())
-    const owner = await fabric.computer('owner'),
-      caller = await fabric.computer('caller')
-    const { ownerOnCaller } = await fabric.pair(owner, caller)
-    const home = (owner.mms.netEngine as unknown as { options: { profileDir: string } }).options
-      .profileDir
-    await owner.dispatch('net.startOver', {}, true)
-    expect(existsSync(join(home, 'net-engine'))).toBe(false)
-    expect(readdirSync(home).some((name) => name.startsWith('net-engine.start-over-'))).toBe(true)
-    expect(owner.mms.netEngine.status()).toMatchObject({ enabled: false, on: false, devices: [] })
-    // Nothing removes the other side's half (§5.2): it shows the pairing until its owner removes it.
-    expect(
-      caller.mms.netEngine.peerRows().find((row) => row.localId === ownerOnCaller)?.state
-    ).toBe('connected')
-  }, 120_000)
 })

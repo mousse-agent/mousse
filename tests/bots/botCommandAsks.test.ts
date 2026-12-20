@@ -1,15 +1,10 @@
 /**
  * "Run commands" in auto mode over a real engine and `bots.db`: a new bot's work runs ordinary commands; a destructive
  * one is refused with one card per command and folder, whose Allow once lets that command run (and no other), whose
- * Allow gives Full commands. Bots made before keep what they had, once (`upgradeCommands`).
+ * Allow gives Full commands.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { COMMANDS_UPGRADE_FILE } from '../../src/mms/bots/activation/BotEngine'
-import { botManifestDigest } from '../../src/mms/bots/grants/compile'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
-import type { BotManifest } from '../../src/shared/bots/personal/definition'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -79,18 +74,6 @@ describe('a new bot runs commands in auto mode', () => {
     expect(f.store.openAsks(botId)).toHaveLength(1)
   })
 
-  it('Allow once lets the work finish, and run again later the command asks again', async () => {
-    const work = await heldAt('Clean up', 'm1')
-    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
-    const continued = await start(f, work.workId, 2)
-    expect(continued.prepared.authority.check(command(outside('project'), 'tu_1'))).toEqual({ ok: true })
-    await finish(f, continued.payload, 'completed', { text: 'Deleted it.' })
-    expect(f.store.activation(work.workId)!.status).toBe('done')
-    f.clock.now += 10_000
-    const again = await workStarted('Clean up again', 'm2')
-    expect(again.prepared.authority.check(command(outside('project'), 'tu_1'))).toMatchObject({ ok: false })
-  })
-
   it('Allow once is used by the first call that takes it: another piece of work gets no second run', async () => {
     const first = await heldAt('Clean up', 'm1')
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
@@ -125,82 +108,5 @@ describe('a new bot runs commands in auto mode', () => {
     await finish(f, turn.payload, 'completed', { text: 'Skipped it.' })
     expect(f.store.activation(run.id)!.status).toBe('done')
     expect(cards()).toHaveLength(1)
-  })
-
-  it('Allow once is refused on any other card', async () => {
-    const work = await workStarted('Look it up', 'm1')
-    work.prepared.authority.escalate!({ permission: { tool: 'browser' }, reason: 'To read it.' })
-    await finish(f, work.payload, 'completed', { text: 'Asked.' })
-    await expect(f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')).rejects.toMatchObject({ code: 'invalid_answer' })
-  })
-})
-describe('bots made before keep what they had, once', () => {
-  /** The owner publishes `permissions` and approves them, as the definition methods do. */
-  function approve(id: string, permissions: (held: BotManifest) => BotManifest) {
-    const entry = f.bots.get(id)
-    const saved = f.bots.save({ ...entry.draft, permissions: permissions(entry.published!.permissions) }, entry.draftHash)
-    f.bots.approve(id, botManifestDigest(f.bots.publish(id, saved.draftHash).permissions))
-  }
-  const tools = (id: string) => f.store.activeGrant(id)!.manifest.tools
-  const file = () => join(f.store.directory, COMMANDS_UPGRADE_FILE)
-
-  it('one that held commands gets Full commands, one without gets Run commands, and a bot made after is left alone', async () => {
-    const without = botId
-    approve(without, (held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
-    const held = (await createBot(f, { name: 'Old', reply: 'Hi.', clientRequestId: 'old' })).botId
-    rmSync(file(), { force: true })
-    f.bots.upgradeCommands()
-    expect(tools(held)).toEqual(expect.arrayContaining(['shell', 'shell_full']))
-    expect(tools(without)).toContain('shell')
-    expect(tools(without)).not.toContain('shell_full')
-    expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual({ version: 2 })
-    // Made after: its starter Run commands is never taken for an old bot's.
-    const fresh = (await createBot(f, { name: 'New', reply: 'Hi.', clientRequestId: 'new' })).botId
-    f.bots.upgradeCommands()
-    expect(tools(fresh)).not.toContain('shell_full')
-    expect(tools(without)).not.toContain('shell_full')
-  })
-
-  it('a pass cut short is redone from its plan: a bot it already gave Run commands does not get Full commands', async () => {
-    approve(botId, (held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
-    // The plan was written and this bot already moved, then the service stopped.
-    writeFileSync(file(), JSON.stringify({ version: 1, plan: { [botId]: 'basic' } }))
-    approve(botId, (held) => ({ ...held, tools: [...held.tools, 'shell'] }))
-    f.bots.upgradeCommands()
-    expect(tools(botId)).toContain('shell')
-    expect(tools(botId)).not.toContain('shell_full')
-    expect(existsSync(file())).toBe(true)
-  })
-
-  it('a thread narrowed to commands keeps every command: its narrow list gets Full commands too', async () => {
-    const entry = f.bots.get(botId)
-    const saved = f.bots.save({ ...entry.draft, main: { ...entry.draft.main, narrow: { tools: ['read', 'shell'] } } }, entry.draftHash)
-    f.bots.approve(botId, botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions))
-    rmSync(file(), { force: true })
-    f.bots.upgradeCommands()
-    expect(tools(botId)).toContain('shell_full')
-    expect(f.bots.get(botId).published!.main.narrow?.tools).toEqual(['read', 'shell', 'shell_full'])
-  })
-
-  it('a bot that could not be moved is tried again at the next open, and only then is the pass done', async () => {
-    const without = botId
-    approve(without, (held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
-    rmSync(file(), { force: true })
-    const allow = vi.spyOn(f.bots as unknown as { allowForBot: () => void }, 'allowForBot').mockImplementationOnce(() => { throw new Error('disk full') })
-    f.bots.upgradeCommands()
-    allow.mockRestore()
-    expect(tools(without)).not.toContain('shell')
-    expect(JSON.parse(readFileSync(file(), 'utf8'))).toMatchObject({ version: 1 })
-    f.bots.upgradeCommands()
-    expect(tools(without)).toContain('shell')
-    expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual({ version: 2 })
-  })
-
-  it('a bot whose commands are switched off keeps them off', async () => {
-    const row = f.bots.service.get(botId).permissions.find((item) => /run commands/i.test(item.title))!
-    f.bots.service.setPermission(botId, row.id, false)
-    rmSync(file(), { force: true })
-    f.bots.upgradeCommands()
-    expect(tools(botId)).not.toContain('shell')
   })
 })

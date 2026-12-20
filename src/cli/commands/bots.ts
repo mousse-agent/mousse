@@ -1,5 +1,6 @@
 import type { ParsedArgs } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
+import { bindDaemonProfile } from '../profileBinding'
 import { writeOutput } from '../output'
 import { NetError } from '../../shared/net'
 import type { BotsLocalMethod, BotsLocalParams } from '../../shared/bots/space/local'
@@ -162,10 +163,7 @@ export async function runBotsCommand(args: ParsedArgs): Promise<void> {
       homeDir: args.globals.homeDir || undefined,
       requestTimeoutMs: 20000
     })
-    const profile =
-      args.globals.profile ??
-      (await client.request<{ defaultProfileId: string }>('profiles.status')).defaultProfileId
-    await client.request('profiles.bind', { profile })
+    await bindDaemonProfile(client, args.globals.profile)
     process.exitCode = await executeBotsCommand(request, client, (value, text) =>
       writeOutput(args.globals.mode, value, () => text)
     )

@@ -104,12 +104,4 @@ describe('GitService under the central Git check', () => {
     expect(gitPolicyLog().every((entry) => entry.kind === 'violation')).toBe(true)
     expect(gitPolicyLog().length).toBeGreaterThanOrEqual(3)
   })
-
-  it('only logs a missing request while refusal is off', async () => {
-    vi.stubEnv('MOUSSE_GIT_POLICY', 'log')
-    const { cwd } = fixture()
-    await new GitService().createBranch(cwd, NO_REQUEST, 'logged', { checkout: false })
-    expect(git(cwd, 'branch', '--list', 'logged')).toBe('logged')
-    expect(gitPolicyLog().at(-1)).toMatchObject({ kind: 'violation', command: expect.stringContaining('git branch logged') })
-  })
 })

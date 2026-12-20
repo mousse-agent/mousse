@@ -19,7 +19,7 @@ vi.mock('jsqr', () => ({ default: () => (qr.text ? { data: qr.text } : null) }))
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { ThisComputerSection } = await import('../../src/renderer/components/netEngine/ThisComputerSection')
-const { takePendingSettingsAnchor, takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
+const { takePendingSettingsRequest } = await import('../../src/renderer/lib/settingsNavigation')
 const { AccessAskHost } = await import('../../src/renderer/components/netEngine/AccessAskHost')
 const { CheckStep, UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -142,6 +142,7 @@ function daemon(
       helper: { state: 'running' },
       devices: [],
       approvals: [],
+      workOnThreads: true,
       ...initial
     }
   }
@@ -341,16 +342,12 @@ describe('Settings → Devices, new networking', () => {
     expect(host.textContent).toContain("This build can't read this computer's network key")
   })
 
-  it('shows "Let my other devices work here" while v1 is off, and turning it off goes to the daemon', async () => {
+  it.each([false, true])('controls thread access from This computer with Bridge enabled=%s', async (enabled) => {
     const label = "Let my other devices work on this device's threads"
     const toggle = () => host.querySelector<HTMLElement>(`[role="switch"][aria-label="${label}"]`)
-    // v1 on: its own Devices group has the switch, so this one does not.
-    daemon({})
-    await mount()
-    expect(toggle()).toBeNull()
-    act(() => root.unmount())
-    root = createRoot(host)
-    const d = daemon({ workOnThreads: true })
+    const d = daemon({ workOnThreads: true }, {
+      'net.status': () => ({ enabled, self: { isAuthority: true }, keystore: 'unlocked', workOnThreads: false })
+    })
     await mount()
     expect(toggle()?.getAttribute('aria-checked')).toBe('true')
     await click(toggle()!)
@@ -406,6 +403,38 @@ describe('Settings → Devices, new networking', () => {
     expect(rowText('n3')).not.toMatch(/04a223d6|· ·|·\s*$/)
     expect(rowOf('n3')!.querySelector('[title*="Keep Tailscale on and online on both computers, then Retry."]')).toBeTruthy()
     expect(await menuItems('Laptop')).toEqual(['Retry', 'Remove…'])
+  })
+
+  it('lists a verified computer once and shows both route states and their common access', async () => {
+    const policy = { blocked: false, terminal: false, editor: false, maxPermissionMode: 'ask' as const }
+    daemon({
+      computerConflicts: [{ computer: 'cmp_1', name: 'Studio', holder: 'n1', refused: 'n2', at: 1 }],
+      devices: [
+        device({ node: 'n2', deviceId: 'same', fromAccount: true, online: false, state: 'offline', routePolicy: { ...policy, bots: 'off' } }),
+        device({ node: 'n1', deviceId: 'same', online: true, routePolicy: { ...policy, bots: 'use' } })
+      ]
+    })
+    await mount()
+    expect(rowOf('n1')).toBeTruthy()
+    expect(rowOf('n2')).toBeFalsy()
+    expect(detailText()).toContain('Mousse IDOffline')
+    expect(detailText()).toContain('Direct pairingOnline')
+    expect(detailText()).toContain('Bots off')
+    await click(button('Manage route'))
+    expect(detailText()).toContain('Mousse IDOfflineSelected')
+    expect(rowOf('n1')).toBeTruthy()
+  })
+
+  it('shows a two-way route with only inbound connected as connecting', async () => {
+    daemon({
+      computerConflicts: [{ computer: 'cmp_1', name: 'Studio', holder: 'n1', refused: 'n2', at: 1 }],
+      devices: [
+        device({ node: 'n1', deviceId: 'same', online: true }),
+        device({ node: 'n2', deviceId: 'same', fromAccount: true, online: false, state: 'connecting' })
+      ]
+    })
+    await mount()
+    expect(detailText()).toContain('Mousse IDConnecting')
   })
 
   it('lists every pairing once, saying which way it works', async () => {
@@ -611,6 +640,31 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.retry')).toEqual([])
   })
 
+  it('identifies an automatic computer and shows its own mode and bot controls', async () => {
+    const d = daemon({
+      devices: [device({ node: 'n1', fromAccount: true, automaticComputer: true, route: 'relay' })],
+      plus: { configured: true, linked: true, plan: 'active' },
+      automaticComputers: true
+    }, {
+      'bridge.nodes': () => ({
+        nodes: [{
+          node: 'n1', name: 'Studio', self: false, revoked: false, caps: ['read', 'chat', 'write'],
+          kind: 'computer', state: 'open', source: 'engine', routes: [],
+          policy: { blocked: false, ...accessPreset('work').fields, bots: 'off' }
+        }]
+      })
+    })
+    await mount()
+    expect(host.textContent).toContain('Your computer (Mousse ID)')
+    expect(detailText()).toContain('Auto-accept edits')
+    const bots = host.querySelector('[aria-label="Bots on this computer for Studio"]')
+    expect(bots?.querySelector('[aria-checked="true"]')?.textContent).toBe('Off')
+    await click(button('Use'))
+    expect(d.called('bridge.policy')).toEqual([{ node: 'n1', bots: 'use' }])
+    await click(button('Limits…'))
+    expect(document.body.textContent).toContain('Limits for Studio on this computer')
+  })
+
   it('closes the Limits dialog of a device when it is found cut off for its version', async () => {
     const d = daemon({ devices: [device({ node: 'n1' })] })
     await mount()
@@ -644,6 +698,32 @@ describe('Settings → Devices, new networking', () => {
     expect(detailText()).not.toContain('Update Mousse on Studio')
   })
 
+  it('lists routes in the cost order and adds Direct QUIC, which the helper allows only with a relay', async () => {
+    const d = daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          online: true,
+          addresses: ['wss://studio.example.com/mousse-net/1', 'tcp://100.101.7.9:47100', 'quic://direct'],
+          relay: { allowed: ['relay://relay.example.net:443'] }
+        })
+      ]
+    })
+    await mount()
+    const kinds = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(
+      (row) => row.querySelector('.settings-row-title, [class*="title"]')?.textContent ?? row.textContent ?? ''
+    )
+    const order = ['Same network', 'Tailscale', 'Direct QUIC', 'Tunnel', 'Relay']
+    expect(order.map((kind) => kinds.findIndex((text) => text.startsWith(kind)))).toEqual(
+      [...order.map((kind) => kinds.findIndex((text) => text.startsWith(kind)))].sort((a, b) => a - b)
+    )
+    await click(button('Add route'))
+    await click(button('Direct QUIC'))
+    await click(button('Add'))
+    expect(d.called('netEngine.address.add')).toEqual([{ node: 'n1', address: 'quic' }])
+  })
+
   it('shows its routes, the one in use first, adds a Tailscale fallback that the add allows, and removes a route', async () => {
     const d = daemon({
       features: ['grant-revoke-local'],
@@ -675,12 +755,30 @@ describe('Settings → Devices, new networking', () => {
 
     await click(button('Actions for Tunnel studio.example.com'))
     await click(button('Remove route'))
-    expect(d.called('netEngine.address.remove')).toEqual([{ node: 'n1', address: 'wss://studio.example.com/mousse-net/1' }])
+    expect(d.called('netEngine.route.remove')).toEqual([{ node: 'n1', destination: 'wss://studio.example.com/mousse-net/1' }])
 
     await menuItems('Studio')
     await click(button('Stop using Studio…'))
     await click(button('Remove'))
     expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', direction: 'out' }])
+  })
+
+  it('updates a phone’s inbound route and removes a host tunnel from its row', async () => {
+    const tunnel = 'wss://phone-tunnel.example/mousse-net/1'
+    const phone = device({ node: 'n1', name: 'Phone', deviceKind: 'phone', direction: 'in', online: false, state: 'offline' })
+    const reach = { lan: true, tailnet: false, public: [], tunnels: [tunnel] }
+    const d = daemon({ devices: [phone], reach })
+    await mount()
+    const routes = () => host.querySelector('[aria-label="Routes used by Phone"]')
+    expect(routes()?.textContent).toContain('phone-tunnel.example')
+
+    await d.change({ devices: [{ ...phone, state: 'connected', route: 'lan', dialledThere: true }], reach })
+    expect(routes()?.querySelector('[data-route-state="in use"]')?.textContent).toContain('In use')
+    await click(button('Actions for Tunnel phone-tunnel.example'))
+    await click(button('Remove route'))
+    expect(d.called('netEngine.routes.removeTunnel')).toEqual([{ route: tunnel }])
+    await d.change({ devices: [phone], reach: { ...reach, tunnels: [] } })
+    expect(routes()?.textContent).not.toContain('phone-tunnel.example')
   })
 
   it('lists the same network on a computer used one way, and the ticket hints approved at Connect as fallbacks', async () => {
@@ -699,11 +797,12 @@ describe('Settings → Devices, new networking', () => {
     const routes = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(
       (row) => (row.textContent ?? '').replace(/\s+/g, ' ').trim()
     )
-    expect(routes[0]).toMatch(/^Tailscale\s*100\.101\.7\.9:47100 · In use/)
+    expect(routes.find((row) => row.includes('In use')))
+      .toMatch(/^Tailscale\s*100\.101\.7\.9:47100 · In use/)
     expect(routes).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
     expect(routes).toContainEqual(expect.stringMatching(/^Tunnel\s*studio\.example\.com · Available/))
-    // Approved at Connect, not added here: nothing to remove on the row.
-    expect(button('Actions for Tunnel studio.example.com')).toBeUndefined()
+    // The route the pairing completed over is the owner's: removable like any added route.
+    expect(button('Actions for Tunnel studio.example.com')).toBeDefined()
   })
 
   it('lists the same network ahead of SSH on a computer added over SSH', async () => {
@@ -712,7 +811,8 @@ describe('Settings → Devices, new networking', () => {
     const routes = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(
       (row) => (row.textContent ?? '').replace(/\s+/g, ' ').trim()
     )
-    expect(routes[0]).toMatch(/^SSH\s*me@box\.example · In use/)
+    expect(routes.find((row) => row.includes('In use')))
+      .toMatch(/^SSH\s*me@box\.example · In use/)
     expect(routes).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
   })
 
@@ -1321,8 +1421,7 @@ describe('routes (1b §1.3, §1.5)', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(d.called('netEngine.cloudflare.connect')).toEqual([])
     // Reach this computer is on This computer, so Settings opens there with it in view.
-    expect(takePendingSettingsSection()).toBe('this-computer')
-    expect(takePendingSettingsAnchor()).toBe('devices-engine-reach')
+    expect(takePendingSettingsRequest()).toEqual({ section: 'this-computer', anchor: 'devices-engine-reach' })
   })
 
   it('forgets a Cloudflare connection in one click', async () => {
@@ -1415,9 +1514,10 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     callersMax: 256,
     ...fields
   })
+  // An own relay's row is named, not addressed: its address is the title's tooltip.
   const relayRow = (endpoint: string) =>
     [...host.querySelectorAll<HTMLElement>('.settings-item')].find(
-      (item) => item.querySelector('.settings-item-title')?.textContent === endpoint
+      (item) => item.querySelector<HTMLElement>('.settings-item-title [title]')?.title === `Relay ${endpoint}`
     )
 
   it('adds your own relay from a pasted link, with Reach shown for relays alone', async () => {
@@ -1449,6 +1549,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     const d = daemon({ relays: { available: true, list: [relay()] } })
     await mount()
     expect(relayRow('relay.example.net:443')?.textContent).toContain('Connected · 3 of 256 devices')
+    expect(relayRow('relay.example.net:443')?.querySelector('.settings-item-title')?.textContent).toBe('Your relay')
+    expect(relayRow('relay.example.net:443')?.querySelector('.settings-item-title')?.textContent).not.toContain('relay.example.net')
 
     await click(button('New relay key'))
     expect(d.called('netEngine.relay.rotate')).toEqual([{ relay: 'aa11' }])
@@ -1483,7 +1585,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(relayRow('relay.example.net:443')?.textContent).not.toContain('of 256 devices')
     expect(button('New relay key')?.disabled).toBe(true)
 
-    await click(button('Remove relay relay.example.net:443'))
+    await click(button('Remove your relay'))
     await click(button('Remove'))
     expect(d.called('netEngine.relay.remove')).toEqual([{ relay: 'aa11' }])
   })
@@ -1535,10 +1637,17 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(relayRow('relay.example.net:443')?.textContent).toContain('The relay refused this computer')
   })
 
-  it('labels a connection through a relay with the relay', async () => {
-    daemon({ devices: [device({ node: 'n1', route: 'relay', via: 'relay.example.net:443' })] })
+  it.each([
+    ['own', 'Connected · through your relay'],
+    ['mousse', 'Connected · through the Mousse relay'],
+    [undefined, 'Connected · through a relay']
+  ] as const)('names a connection through a relay by whose it is (%s), never by its address', async (viaKind, line) => {
+    daemon({
+      devices: [device({ node: 'n1', route: 'relay', via: 'relay.example.net:443', ...(viaKind ? { viaKind } : {}) })]
+    })
     await mount()
-    expect(detailText()).toContain('Connected · through relay relay.example.net:443')
+    expect(detailText()).toContain(line)
+    expect(detailText()).not.toContain('relay.example.net')
   })
 
   const routeRows = (): string[] =>
@@ -1561,14 +1670,16 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       ]
     })
     await mount()
-    expect(routeRows()[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use · TCP\/WebSocket via relay · 48 ms$/)
-    expect(detailText()).toContain('through relay relay.example.net:443 · TCP/WebSocket via relay · 48 ms')
+    expect(routeRows().find((row) => row.includes('In use')))
+      .toMatch(/^Relay\s*Other relay · In use · TCP\/WebSocket via relay · 48 ms$/)
+    expect(detailText()).toContain('through a relay · TCP/WebSocket via relay · 48 ms')
   })
 
   it('names a Direct QUIC path as QUIC', async () => {
     daemon({ devices: [device({ node: 'n1', route: 'quic', transport: 'quic', rttMs: 0.4 })] })
     await mount()
-    expect(routeRows()[0]).toMatch(/^Direct QUIC\s*In use · QUIC · under 1 ms$/)
+    expect(routeRows().find((row) => row.includes('In use')))
+      .toMatch(/^Direct QUIC\s*In use · QUIC · under 1 ms$/)
   })
 
   const directNote = (): string | undefined =>
@@ -1594,7 +1705,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     const rows = routeRows()
-    expect(rows[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use · TCP\/WebSocket via relay$/)
+    expect(rows.find((row) => row.includes('In use')))
+      .toMatch(/^Relay\s*Other relay · In use · TCP\/WebSocket via relay$/)
     // A failed search is about no one route: none is called failed, and none available, as it was just tried.
     expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
     expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Not confirmed$/))
@@ -1608,92 +1720,6 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       item.textContent?.startsWith("Couldn't reach directly: no UDP")
     )
     expect(tip?.title).toBe('no direct path: Deadline')
-  })
-
-  it('pins a slower result on the exact address that answered, not on others of its class', async () => {
-    daemon({
-      devices: [
-        device({
-          node: 'n1',
-          route: 'relay',
-          transport: 'relay',
-          approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://100.101.7.10:47100', 'tcp://203.0.113.7:47100'],
-          directMisses: [
-            {
-              kind: 'direct',
-              why: 'slower',
-              directMs: 180,
-              relayMs: 40,
-              routeClass: 'tailnet',
-              routeAddress: 'tcp://100.101.7.10:47100',
-              at: 1
-            }
-          ]
-        })
-      ]
-    })
-    await mount()
-    const rows = routeRows()
-    expect(rows).toContainEqual(
-      expect.stringMatching(
-        /^Tailscale\s*100\.101\.7\.10:47100 · Available · Reachable, but slower than the relay \(180 ms vs 40 ms\)$/
-      )
-    )
-    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Available$/))
-    expect(rows).toContainEqual(expect.stringMatching(/^Internet\s*203\.0\.113\.7:47100 · Available$/))
-    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
-    expect(directNote()).toBeUndefined()
-  })
-
-  it('stays neutral on a result whose route it cannot pin, saying it once for the device', async () => {
-    daemon({
-      devices: [
-        device({
-          node: 'n1',
-          route: 'relay',
-          transport: 'relay',
-          approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://100.101.7.10:47100'],
-          // An older helper names the class only: two rows share it.
-          directMisses: [{ kind: 'direct', why: 'slower', directMs: 180, relayMs: 40, routeClass: 'tailnet', at: 1 }]
-        })
-      ]
-    })
-    await mount()
-    expect(routeRows().filter((row) => row.includes('slower'))).toEqual([])
-    expect(directNote()).toMatch(/^Direct\s*Reachable, but slower than the relay \(180 ms vs 40 ms\)$/)
-  })
-
-  it('tells a path that came up but stayed silent from a punch with no reply, and a busy QUIC try is not a failure', async () => {
-    daemon({
-      devices: [
-        device({
-          node: 'n1',
-          route: 'relay',
-          transport: 'relay',
-          approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://203.0.113.7:47100'],
-          directMisses: [
-            { kind: 'quic', why: 'busy', at: 2 },
-            { kind: 'direct', why: 'silent', routeClass: 'tailnet', routeAddress: 'tcp://100.101.7.9:47100', at: 1 }
-          ]
-        })
-      ]
-    })
-    await mount()
-    const rows = routeRows()
-    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Connected, but it didn't answer pings$/))
-    expect(rows).toContainEqual(expect.stringMatching(/^Internet\s*203\.0\.113\.7:47100 · Available$/))
-    expect(rows).toContainEqual(expect.stringMatching(/^Direct QUIC\s*Not confirmed · Studio was busy; trying again later$/))
-    expect(rows.join('\n')).not.toContain('UDP')
-  })
-
-  it('says a Direct QUIC path that came up but stayed silent, not that UDP got no reply', async () => {
-    daemon({
-      devices: [
-        device({ node: 'n1', route: 'relay', transport: 'relay', directMisses: [{ kind: 'quic', why: 'silent', at: 1 }] })
-      ]
-    })
-    await mount()
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Direct QUIC\s*Direct QUIC connected but didn't answer pings$/))
   })
 
   it('marks the exact same-network address in use, and a row of its own when it cannot tell which', async () => {
@@ -1711,7 +1737,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     let rows = routeRows()
-    expect(rows[0]).toMatch(/^Same network\s*192\.168\.1\.21:47100 · In use · TCP$/)
+    expect(rows.find((row) => row.includes('In use')))
+      .toMatch(/^Same network\s*192\.168\.1\.21:47100 · In use · TCP$/)
     expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.1\.20:47100 · Not confirmed$/))
     act(() => root.unmount())
     root = createRoot(host)
@@ -1728,8 +1755,79 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     rows = routeRows()
-    expect(rows[0]).toMatch(/^Tailscale\s*In use · TCP$/)
+    expect(rows.find((row) => row.includes('In use')))
+      .toMatch(/^Tailscale\s*In use · TCP$/)
     expect(rows.filter((row) => row.includes('In use'))).toHaveLength(1)
+  })
+
+  it('keeps a disconnected route failed even with a cached LAN measurement', async () => {
+    daemon({ devices: [device({
+      node: 'n1', state: 'offline', online: false,
+      routeChoice: { checks: [{ key: 'local', ms: 4 }] }
+    })] })
+    await mount()
+    expect(document.querySelector('[data-route-key="local"]')?.getAttribute('data-route-state')).toBe('failed')
+    expect(routeRows().join(' ')).not.toContain('4 ms')
+  })
+
+  it('shows live QUIC timing without offering a direct address dial for it', async () => {
+    daemon({ devices: [device({
+      node: 'n1', state: 'connected', online: true, route: 'quic', transport: 'quic', rttMs: 7,
+      addresses: ['quic://direct'], routeChoice: { checks: [{ key: 'local', ms: 4 }] }
+    })] })
+    await mount()
+    expect(routeRows().join(' ')).toContain('In use · QUIC · 7 ms · Automatic only')
+    expect(document.querySelector('[data-route-key="quic"]')?.textContent).not.toContain('Use')
+  })
+
+  it('keeps the LAN preference in use when its active address has a named row', async () => {
+    const address = 'tcp://192.168.1.20:47100'
+    const d = daemon({ devices: [device({
+      node: 'n1', state: 'connected', online: true, route: 'lan', routeAddress: address,
+      addresses: [address], routeChoice: { preferred: 'local', checks: [{ key: 'local' }, { key: address }] }
+    })] })
+    await mount()
+    expect(document.body.textContent).toContain('Using the route you chose')
+    expect(document.body.textContent).not.toContain('Your route is unavailable')
+    await click(button('Use'))
+    expect(d.called('netEngine.route.choose')).toEqual([{ node: 'n1', key: address }])
+  })
+
+  it('measures LAN beside an inbound relay and lets the owner choose and clear it after fallback', async () => {
+    const peer = device({ node: 'n1', state: 'connected', online: true, route: 'relay',
+      dialledThere: true, transport: 'tcp', rttMs: 565,
+      routeChoice: { checks: [{ key: 'local', ms: 4 }] } })
+    const d = daemon({ devices: [peer] })
+    await mount()
+    expect(routeRows().join(' ')).toContain('Available · 4 ms')
+    await click(button('Use'))
+    await d.change({ devices: [{ ...peer, routeChoice: {
+      preferred: 'local', checks: [{ key: 'local', failed: true }]
+    } }] })
+    expect(document.body.textContent).toContain('Your route is unavailable')
+    await click(button('Automatic'))
+    expect(d.called('netEngine.route.choose')).toEqual([
+      { node: 'n1', key: 'local' }, { node: 'n1', key: 'automatic' }
+    ])
+  })
+
+  it('says a LAN route check that found no address was not found yet instead of blaming connectivity', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'relay',
+          routeChoice: { checks: [{ key: 'local', notFound: true }] }
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows()).toContainEqual(
+      expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed · Not found on this network yetUse$/)
+    )
+    expect(host.textContent).not.toContain('Couldn’t connect from here')
   })
 
   it('shows the transport of a connection only the other computer made', async () => {
@@ -1749,7 +1847,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     const rows = routeRows()
-    expect(rows[0]).toMatch(/^Same network\s*In use · TCP · 3 ms · connected from Studio$/)
+    expect(rows.find((row) => row.includes('In use')))
+      .toMatch(/^Same network\s*In use · TCP · 3 ms · connected from Studio$/)
     expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.1\.20:47100 · /))
   })
 
@@ -1775,7 +1874,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     const rows = routeRows()
-    expect(rows[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use/)
+    expect(rows.find((row) => row.includes('In use')))
+      .toMatch(/^Relay\s*Other relay · In use/)
     expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.0\.45:47100 · Not confirmed$/))
     expect(rows.filter((row) => row.startsWith('Same network'))).toHaveLength(1)
     expect(rows.join('\n')).not.toMatch(/Same network.*Available/)
@@ -1803,14 +1903,20 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     const rows = routeRows()
-    expect(rows[0]).toMatch(/In use · TCP\/WebSocket via relay · connected from Studio$/)
+    expect(rows.find((row) => row.includes('In use')))
+      .toMatch(/In use · TCP\/WebSocket via relay · connected from Studio$/)
     expect(rows.join('\n')).not.toContain("Couldn't reach")
   })
 
-  it('asks once in its detail before dialling an offered relay, and Allow goes to the daemon', async () => {
+  it('asks once in its detail before dialling a relay never trusted here, in plain words, and Allow goes to the daemon', async () => {
     const d = daemon({ devices: [device({ node: 'n1', relay: { offered: [DESTINATION] } })] })
     await mount()
-    expect(host.textContent).toContain('Studio can be reached through relay relay.example.net:443. Allow?')
+    const line =
+      "Studio can also be reached through a relay you haven't used before. Mousse traffic stays encrypted end to end. Allow?"
+    const asked = [...host.querySelectorAll<HTMLElement>('[title]')].find((item) => item.textContent === line)
+    // The address is only in the tooltip.
+    expect(asked?.title).toBe('Relay relay.example.net:443')
+    expect(detailText()).not.toContain('relay.example.net')
     await click(button('Allow'))
     expect(d.called('netEngine.relay.allow')).toEqual([{ node: 'n1', destination: DESTINATION }])
   })
@@ -1823,12 +1929,61 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(d.called('netEngine.relay.allow')).toEqual([])
   })
 
-  it('takes an allowed relay back from its menu', async () => {
-    const d = daemon({ devices: [device({ node: 'n1', relay: { allowed: [DESTINATION] } })] })
+  it('never shows a Mousse relay’s address, in text, tooltips or labels', async () => {
+    const MOUSSE = 'relay://203.0.113.77:8443'
+    const MOUSSE_NEW = 'relay://203.0.113.78:9443'
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          viaKind: 'mousse',
+          viaDestination: MOUSSE,
+          transport: 'relay',
+          relay: { allowed: [MOUSSE], offered: [MOUSSE_NEW], kinds: { [MOUSSE]: 'mousse', [MOUSSE_NEW]: 'mousse' } }
+        })
+      ]
+    })
+    await mount()
+    const shown = () =>
+      [
+        host.textContent ?? '',
+        ...[...document.querySelectorAll('[title],[aria-label]')].flatMap((el) => [
+          el.getAttribute('title') ?? '',
+          el.getAttribute('aria-label') ?? ''
+        ])
+      ].join('\n')
+    expect(detailText()).toContain('through the Mousse relay')
+    expect(detailText()).toContain('Studio can also be reached through the Mousse relay. Allow?')
+    expect(await menuItems('Studio')).toContain('Stop using the Mousse relay')
+    expect(shown()).not.toMatch(/203\.0\.113\.7[78]|8443|9443/)
+  })
+
+  it('names the relay in use by its connection, which the helper checked, over its address alone', async () => {
+    const ALIAS = 'relay://203.0.113.9:443'
+    daemon({
+      devices: [
+        device({ node: 'n1', route: 'relay', via: '203.0.113.9:443', viaKind: 'own', viaDestination: ALIAS, transport: 'relay', relay: { allowed: [ALIAS] } })
+      ]
+    })
+    await mount()
+    expect(routeRows().find((row) => row.includes('In use')))
+      .toMatch(/^Relay\s*Your relay · In use/)
+  })
+
+  it('names a relay it asks about by whose it is, when its own allow did not go through', async () => {
+    daemon({ devices: [device({ node: 'n1', relay: { offered: [DESTINATION], kinds: { [DESTINATION]: 'own' } } })] })
+    await mount()
+    expect(detailText()).toContain('Studio can also be reached through your relay. Allow?')
+  })
+
+  it('takes an allowed relay back from its menu, named by whose it is', async () => {
+    const d = daemon({ devices: [device({ node: 'n1', relay: { allowed: [DESTINATION], kinds: { [DESTINATION]: 'mousse' } } })] })
     await mount()
     expect(host.textContent).not.toContain('Allow?')
-    expect(await menuItems('Studio')).toContain('Stop using relay relay.example.net:443')
-    await click(button('Stop using relay relay.example.net:443'))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Relay\s*Mousse relay · /))
+    expect(await menuItems('Studio')).toContain('Stop using the Mousse relay')
+    await click(button('Stop using the Mousse relay'))
     expect(d.called('netEngine.relay.disallow')).toEqual([{ node: 'n1', destination: DESTINATION }])
   })
 
@@ -1865,7 +2020,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await useDialog(d.state.status)
     await pasteLink()
-    expect(document.body.textContent).toContain('Through relay relay.example.net:443')
+    expect(document.body.textContent).toContain('Through a relay')
+    expect(document.querySelector<HTMLElement>('.engine-destinations')?.title).toContain('relay.example.net:443')
   })
 
   it('says nothing for the device when there was no direct route to try, and still says when a try failed', async () => {
@@ -1898,8 +2054,55 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(host.querySelector('[aria-label="Routes to Studio"]')?.textContent).not.toContain('no UDP reply')
   })
 
+  it('shows Direct QUIC saved earlier as quic once, as Direct QUIC', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          via: 'relay.example.net:443',
+          viaDestination: DESTINATION,
+          transport: 'relay',
+          relay: { allowed: [DESTINATION] },
+          addresses: ['quic', 'quic://direct']
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows().filter((row) => row.startsWith('Direct QUIC'))).toHaveLength(1)
+    expect(routeRows().some((row) => /Internet\s*quic/.test(row))).toBe(false)
+  })
+
+  it('puts a QUIC attempt’s result on the owner-added Direct QUIC row and keeps its Remove', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          via: 'relay.example.net:443',
+          viaDestination: DESTINATION,
+          transport: 'relay',
+          relay: { allowed: [DESTINATION] },
+          addresses: ['quic://direct'],
+          directMisses: [{ kind: 'quic', why: 'no_answer', reason: 'no direct path: Deadline', at: 1 }]
+        })
+      ]
+    })
+    await mount()
+    const quic = routeRows().filter((row) => row.startsWith('Direct QUIC'))
+    expect(quic).toHaveLength(1)
+    expect(quic[0]).not.toMatch(/Available/)
+    expect(host.querySelector('[data-route-key="quic"]')?.getAttribute('data-route-state')).toBe('failed')
+    expect(button('Actions for Direct QUIC')).toBeDefined()
+  })
+
   it('marks in use only the relay of the exact destination, never another relay of the device', async () => {
     const OTHER = 'relay://relay-b.example.net:443'
+    // Each route row's state and the address its tooltip names: rows name relays, never by address.
+    const relayTips = () =>
+      [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')]
+        .filter((row) => row.textContent?.startsWith('Relay'))
+        .map((row) => [row.dataset.routeState, row.querySelector<HTMLElement>('[title^="Relay "]')?.title])
     const d = daemon({
       devices: [
         device({
@@ -1913,8 +2116,10 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       ]
     })
     await mount()
-    expect(routeRows()[0]).toMatch(/^Relay\s*relay-b\.example\.net:443 · In use/)
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Relay\s*relay\.example\.net:443 · Available$/))
+    expect(relayTips()).toEqual([
+      ['available', 'Relay relay.example.net:443'],
+      ['in use', 'Relay relay-b.example.net:443']
+    ])
     // A relay the device has no row for gets a row of its own; neither listed relay is marked.
     await d.change({
       devices: [
@@ -1928,10 +2133,11 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
         })
       ]
     })
-    const rows = routeRows()
-    expect(rows[0]).toMatch(/^Relay\s*relay-c\.example\.net:443 · In use/)
-    expect(rows).toContainEqual(expect.stringMatching(/^Relay\s*relay\.example\.net:443 · Available$/))
-    expect(rows).toHaveLength(3)
+    expect(relayTips()).toEqual([
+      ['in use', 'Relay relay-c.example.net:443'],
+      ['available', 'Relay relay.example.net:443']
+    ])
+    expect(routeRows()).toHaveLength(3)
   })
 
   it('tells two tunnels on one host and port apart by their path', async () => {
@@ -1962,7 +2168,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     const rows = routeRows()
-    expect(rows[0]).toMatch(/^Tailscale\s*100\.64\.0\.9:47100 · In use/)
+    expect(rows.find((row) => row.includes('In use')))
+      .toMatch(/^Tailscale\s*100\.64\.0\.9:47100 · In use/)
     expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Available$/))
   })
 

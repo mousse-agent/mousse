@@ -6,11 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { connectAcpProcess } from '../../src/mms/harness/acp/connection'
 import { NO_QUIRKS, type AcpQuirks } from '../../src/mms/harness/acp/quirks'
 import { AcpSessions } from '../../src/mms/harness/acp/session'
-import { acpVerificationReply, mayBeNoticeReply } from '../../src/mms/harness/acp/stopReason'
+import { acpVerificationReply } from '../../src/mms/harness/acp/stopReason'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
 import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from '../fixtures/agyVerification'
+import { fakeDelivery } from '../support/deliveryControl'
 
 /** A fake agent process over NDJSON stdio, as `connectAcpProcess` reads a real one: messages go out in the order sent. */
 function stdioAgent() {
@@ -57,30 +58,6 @@ describe("agy's verification notice sent as its answer", () => {
     ['an ordinary answer', 'Done.']
   ])('leaves %s as the answer', (_, reply) => {
     expect(acpVerificationReply(reply, 'Antigravity', 'antigravity')).toBeUndefined()
-  })
-})
-
-describe('what a streaming reply shows before it ends', () => {
-  // A prompt's whole reply so far, and whether it is held: only while it may still be the notice alone.
-  it.each([
-    ['', true],
-    ['\n  ', true],
-    ['\u26A0', true],
-    ['\u26A0\uFE0F', true],
-    ['\u26A0 Verif', true],
-    ['\u26A0Verif', true],
-    ['  \u26A0 Verification Required\n\n', true],
-    ['\u26A0\uFE0F Verification', true],
-    ['\u26A0 VERIFICATION REQUIRED', true],
-    // Any other words make it an answer: shown as it streams, whatever its last line is.
-    ['Done.', false],
-    ['The icon is:\n\u26A0', false],
-    ['Done.\n\u26A0 Verification Required', false],
-    ['\u26A0 Verification Required, as agy says', false],
-    ['\u26A0 Warning: disk full', false],
-    ['\u26A0 Verification  Required', false]
-  ])('%j is held: %s', (reply, held) => {
-    expect(mayBeNoticeReply(reply)).toBe(held)
   })
 })
 
@@ -187,12 +164,18 @@ describe('a reply streamed through the ACP sessions', () => {
       launchGeneration: () => 0, signInGeneration: () => 0, markSignedOut: () => {}, signInRequiredMessage: 'Sign in'
     })
     opened.push(sessions)
-    let steered = false
     const shown: string[] = []
-    const outcome = await sessions.chat({
+    const delivery = fakeDelivery()
+    const chatting = sessions.chat({
       threadId: 't', instanceId: 'acp:fake', cwd: process.cwd(), model: 'default', prompt: 'hello', onText: (value) => shown.push(value),
-      drainSteer: () => (wrote && !steered ? (steered = true, 'and the tests?') : undefined)
-    }).then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
+      delivery: delivery.port
+    })
+    // A steer offered once the first prompt wrote: it rides as a second prompt.
+    void (async () => {
+      while (!wrote || !delivery.registered()) await new Promise((resolve) => setTimeout(resolve, 5))
+      delivery.offer('and the tests?', 'mid_turn')
+    })()
+    const outcome = await chatting.then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
     fake.close()
     expect(prompts).toBe(2)
     return { outcome, shown }

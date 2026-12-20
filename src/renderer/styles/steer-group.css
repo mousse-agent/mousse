@@ -53,15 +53,12 @@
   gap: 4px;
 }
 
-/* One steered message: its actions sit left of the bubble, at its foot, so a short steer adds no row. The bubble keeps
-   a prompt's 80% cap of the whole row; when the actions do not fit beside it they wrap under it, at the right, as
-   under a prompt, rather than narrowing it. */
+/* One steered message: its actions sit below the bubble, right-aligned, matching normal prompts. The bubble keeps
+   a prompt's 80% cap of the whole row. */
 .steer-group-item {
   display: flex;
-  flex-direction: row-reverse;
-  flex-wrap: wrap;
+  flex-direction: column;
   align-items: flex-end;
-  gap: 0 4px;
 }
 
 .steer-group-item > :first-child {
@@ -75,5 +72,21 @@
 }
 
 .steer-group-item > .chat-message-toolbar {
-  flex: none;
+  width: 100%;
+}
+
+/* A steer the turn has not read yet: its bubble is quieter until the turn takes it. */
+.steer-group-item[data-steer-pending] > :first-child {
+  opacity: 0.72;
+}
+
+/* A message that may have been delivered: the line and its two actions sit under the bubble, at the right. */
+.steer-uncertain {
+  width: 100%;
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: color-mix(in oklab, var(--color-an-foreground-muted) 80%, transparent);
 }

@@ -70,6 +70,8 @@ export interface CuePlayback {
 export interface ProcessingCuesOptions {
   /** Speaks one phrase, or returns null when no voice can speak it. */
   speak: (phrase: string) => CuePlayback | null
+  /** Whether a phrase can play at once; a cue picks one of those when it can. */
+  ready?: (phrase: string) => boolean
   timing?: CueTiming
   random?: () => number
   now?: () => number
@@ -77,9 +79,12 @@ export interface ProcessingCuesOptions {
 
 /**
  * Picks phrases at random from each context, using every phrase of a context before any repeats and never the
- * phrase it picked last.
+ * phrase it picked last. Phrases that can play at once (`ready`) go first.
  */
-export function createCuePicker(random: () => number = Math.random): (context: CueContext) => string {
+export function createCuePicker(
+  random: () => number = Math.random,
+  ready: (phrase: string) => boolean = () => false
+): (context: CueContext) => string {
   const unused = new Map<CueContext, string[]>()
   let last: string | undefined
   return (context) => {
@@ -88,9 +93,12 @@ export function createCuePicker(random: () => number = Math.random): (context: C
       pool = CUE_PHRASES[context].filter((phrase) => phrase !== last)
       unused.set(context, pool)
     }
-    const [phrase] = pool.splice(Math.min(pool.length - 1, Math.floor(random() * pool.length)), 1)
+    const readyNow = pool.filter(ready)
+    const choices = readyNow.length ? readyNow : pool
+    const phrase = choices[Math.min(choices.length - 1, Math.floor(random() * choices.length))]!
+    pool.splice(pool.indexOf(phrase), 1)
     last = phrase
-    return phrase!
+    return phrase
   }
 }
 
@@ -111,11 +119,11 @@ export class ProcessingCues {
   private timer: ReturnType<typeof setTimeout> | undefined
   private playback: CuePlayback | undefined
 
-  constructor({ speak, timing = CUE_TIMING, random = Math.random, now = Date.now }: ProcessingCuesOptions) {
+  constructor({ speak, ready, timing = CUE_TIMING, random = Math.random, now = Date.now }: ProcessingCuesOptions) {
     this.speak = speak
     this.timing = timing
     this.now = now
-    this.pick = createCuePicker(random)
+    this.pick = createCuePicker(random, ready)
   }
 
   /** Whether a cue is being spoken. */

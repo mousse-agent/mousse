@@ -121,7 +121,7 @@ const phrase = (row: string, one: string, many: string): Phrase => ({
 const TURN: Phrase = phrase('Started a turn', 'started a turn', 'started {n} turns')
 const STEER: Phrase = phrase('Steered a turn', 'steered a turn', 'steered {n} turns')
 /** Send now on a held steer: the steer goes in at once and stops the command it waited for. */
-const STEER_NOW: Phrase = phrase('Sent a steer now, stopping a command', 'sent a steer now, stopping a command', 'sent {n} steers now, stopping commands')
+const STEER_NOW: Phrase = phrase('Interrupted a turn to send a steer', 'interrupted a turn to send a steer', 'interrupted turns to send {n} steers')
 const STOP: Phrase = phrase('Stopped a turn', 'stopped a turn', 'stopped {n} turns')
 const RETRY: Phrase = phrase('Retried a turn', 'retried a turn', 'retried {n} turns')
 const QUEUED: Phrase = phrase('Queued a message', 'queued a message', 'queued {n} messages')
@@ -154,7 +154,6 @@ const HISTORY: Phrase = phrase('Changed the thread’s history', 'changed a thre
 const WORKSPACE: Phrase = phrase('Restored a workspace', 'restored a workspace', 'restored a workspace {n} times')
 const OPERATION: Phrase = phrase('Handled a Git operation in progress', 'handled a Git operation in progress', 'handled Git operations in progress {n} times')
 const SAVE: Phrase = phrase('Saved a file', 'saved a file', 'saved {n} files')
-const PAGE_FILES: Phrase = phrase('Gave files to a page in a thread’s browser', 'gave files to a page in a thread’s browser', 'gave files to pages in a thread’s browser {n} times')
 const PUBLISH: Phrase = phrase('Published a thread’s changes', 'published a thread’s changes', 'published a thread’s changes {n} times')
 const STAGE: Phrase = phrase('Changed staged files', 'changed staged files', 'changed staged files {n} times')
 const DISCARD: Phrase = phrase('Discarded changes', 'discarded changes', 'discarded changes {n} times')
@@ -230,7 +229,7 @@ const NOTICE_ROWS: Record<string, string> = {
 const PHRASES: Record<string, Phrase> = {
   'orchestrator.send': TURN,
   'orchestrator.steer': STEER,
-  'orchestrator.steerNow': STEER_NOW,
+  'queue.interrupt': STEER_NOW,
   'orchestrator.abort': STOP,
   'orchestrator.retry': RETRY,
   'orchestrator.retrySetup': TURN,
@@ -242,6 +241,7 @@ const PHRASES: Record<string, Phrase> = {
   'queue.reorder': QUEUE_EDIT,
   'queue.remove': QUEUE_EDIT,
   'queue.promoteToSteer': QUEUE_EDIT,
+  'queue.resolveUncertain': QUEUE_EDIT,
   'threads.setModel': MODEL,
   'threads.setPermissionMode': MODE,
   'threads.clearApprovalRules': RULES,
@@ -263,8 +263,6 @@ const PHRASES: Record<string, Phrase> = {
   'threads.rename': RENAME,
   'threads.pin': ORGANIZE,
   'threads.archive': ORGANIZE,
-  // Legacy name of `threads.archive`, from an older Mousse.
-  'threads.settle': ORGANIZE,
   // Dismissing the notice of an archive the thread's agent asked for that was kept.
   'threads.dismissArchiveKept': ORGANIZE,
   'threads.delete': DELETE,
@@ -276,6 +274,8 @@ const PHRASES: Record<string, Phrase> = {
   'threads.setWorktreeEnabled': THREAD_SETTING,
   'threads.setExpiry': THREAD_SETTING,
   'threads.setHidden': THREAD_SETTING,
+  'threads.setMute': THREAD_SETTING,
+  'threads.setHide': THREAD_SETTING,
   'thread.fork': FORK,
   'thread.mergeBack': MERGE_BACK,
   'actions.undoLatest': UNDO,
@@ -292,7 +292,6 @@ const PHRASES: Record<string, Phrase> = {
   'operations.recover': OPERATION,
   'files.write': SAVE,
   'files.save': SAVE,
-  'browser.view.files': PAGE_FILES,
   'publish.start': PUBLISH,
   'git.checkout': BRANCH,
   'git.commit': COMMIT,

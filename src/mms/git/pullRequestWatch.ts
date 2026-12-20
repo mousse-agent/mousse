@@ -188,7 +188,7 @@ function remarksOf(detail: PullRequestDetail, lineComments: readonly PullRequest
  * a head whose checks all passed, and every new or edited remark by someone other than `viewer`.
  * A remark is new when its activity time (`editedAt ?? createdAt`) is at or after the cutoff and its delivery key
  * (`id`, or `id@editedAt` when edited after creation) is not remembered; an edit with a newer `editedAt` produces a new
- * key and reports once, while an unchanged remark or a legacy `edited: true` with no `editedAt` reports nothing again.
+ * key and reports once, while an unchanged remark reports nothing again.
  * `lineComments` is the union of what the reads of this tick returned.
  */
 export function evaluatePullRequestWatch(
@@ -508,7 +508,6 @@ export function watchEndedLine(reason: PullRequestWatchEnd, number: number): str
   const why: Record<PullRequestWatchEnd, string> = {
     merged: `Pull request #${number} was merged.`,
     closed: `Pull request #${number} was closed.`,
-    wake_limit: `Pull request #${number} reached an older comment and review wake limit.`,
     id_cap: `Pull request #${number} has more than ${WATCH_ID_CAP.toLocaleString('en-US')} comments since the watch began.`,
     read_failures: `Pull request #${number} could not be read 8 times in a row.`,
     not_found: `Pull request #${number} was not found 3 times in a row.`,
@@ -519,6 +518,6 @@ export function watchEndedLine(reason: PullRequestWatchEnd, number: number): str
     archived: `The thread was archived, so the watch on pull request #${number} ended.`,
     trashed: `The thread was deleted, so the watch on pull request #${number} ended.`
   }
-  const advice = reason === 'merged' || reason === 'closed' || reason === 'wake_limit' || reason === 'unlinked' || reason === 'archived' || reason === 'trashed' ? '' : ` ${again}`
+  const advice = reason === 'merged' || reason === 'closed' || reason === 'unlinked' || reason === 'archived' || reason === 'trashed' ? '' : ` ${again}`
   return `Watch ended: ${why[reason]}${advice}`
 }

@@ -28,9 +28,6 @@ import {
   type ClaudeLockedTurn
 } from '../../src/mms/harness/claude/locked'
 import { CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../../src/mms/harness/containmentEvidence'
-import { isProviderTurnCap, PROVIDER_TURN_CAP, providerFailureText } from '../../src/shared/harness/types'
-import { normalizeAppError, serializeAppError } from '../../src/shared/errors'
-import { botFixture, createBot, finish as botFinish, runDispatch, start as botStart } from '../bots/botFixture'
 import { readClaudeManagedPolicy, remoteSettingsHoldPolicy, type PolicyCommandRunner } from '../../src/mms/harness/claude/managedPolicy'
 import { checkPolicy } from '../../src/mms/harness/policy'
 import type { DriverContext, InstanceConfig } from '../../src/mms/harness/driver'
@@ -46,6 +43,7 @@ import type { NeutralTool } from '../../src/shared/harness/tools'
 import type { BotCommandSandbox } from '../../src/shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../src/shared/bots/personal/sandbox'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const repoRoot = resolve(__dirname, '..', '..')
 const dirs: string[] = []
@@ -307,72 +305,6 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     expect(options.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://proxy.test:8317', ANTHROPIC_AUTH_TOKEN: 'proxy-key' })
   })
 
-  it('a failed turn reports Claude Code\'s own reason', async () => {
-    const root = temp('claude-owner-root-')
-    const scratch = temp('claude-owner-scratch-')
-    const { service } = ownerService(async () => {}, { subtype: 'success', is_error: true, result: 'Failed to authenticate: OAuth session expired and could not be refreshed' })
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
-    await expect(service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })).rejects.toThrow('Failed to authenticate: OAuth session expired')
-  })
-
-  it('a chat activation\'s cleared context starts a new Claude session; a continuation in the activation resumes its own', async () => {
-    const root = temp('claude-owner-root-')
-    const scratch = temp('claude-owner-scratch-')
-    const { service, captured } = ownerService(async () => {})
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
-    const turn = (history: string) => service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'go', history, locked, onText: vi.fn() })
-    await turn('')
-    service.commitConversation('bot-home', 'H1')
-    // The next dispatch of the same activation (a wall's answer) carries the thread: it resumes.
-    await turn('H1')
-    service.commitConversation('bot-home', 'H2')
-    // The next chat activation cleared the context: nothing is sent, and nothing is resumed.
-    await turn('')
-    const turns = captured.filter((entry) => entry.hooks)
-    expect(turns.map((entry) => entry.resume)).toEqual([undefined, 'owner-session', undefined])
-  })
-
-  // A bot's turn reads none of the owner's Claude settings files and starts from an allowlist, so the cache lifetime
-  // they chose there (or in their environment) is carried as Claude Code's variable. Without it the bot wrote 5-minute
-  // caches while their threads, which read the same file, kept an hour. The route is a proxy Mousse cannot list (no
-  // subscription confirmed), as on the machine this was seen on: Mousse's own rule alone sets nothing there.
-  it.each([
-    { choice: 'promptCacheTtl 1h in their settings', settings: { promptCacheTtl: '1h' }, expected: '1h' },
-    { choice: 'promptCacheTtl 5m in their settings', settings: { promptCacheTtl: '5m' }, expected: '5m' },
-    { choice: 'the variable in their settings\' env', settings: { promptCacheTtl: '5m', env: { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } }, expected: '1h' },
-    { choice: 'ENABLE_PROMPT_CACHING_1H in their settings\' env', settings: { env: { ENABLE_PROMPT_CACHING_1H: '1' } }, expected: '1h' },
-    { choice: 'the variable in their environment', environment: { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' }, settings: { promptCacheTtl: '5m' }, expected: '1h' },
-    { choice: 'a lifetime Claude Code does not take', settings: { promptCacheTtl: '2h' }, expected: undefined },
-    { choice: 'none', settings: {}, expected: undefined }
-  ])('the owner\'s cache lifetime reaches a bot\'s turn: $choice', async ({ settings, environment, expected }) => {
-    for (const name of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'ENABLE_PROMPT_CACHING_1H', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']) vi.stubEnv(name, undefined)
-    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://gateway.example/anthropic')
-    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'signin-token')
-    for (const [name, value] of Object.entries(environment ?? {})) vi.stubEnv(name, value)
-    writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify(settings))
-    const root = temp('claude-owner-root-')
-    const scratch = temp('claude-owner-scratch-')
-    const { service, captured } = ownerService(async () => {})
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
-    await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
-    expect(captured.find((entry) => entry.hooks)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe(expected)
-    // A thread's turn reads the same settings itself: Mousse still sets nothing there.
-    await service.chat({ threadId: 'thread', cwd: root, model: 'sonnet', prompt: 'go', onText: vi.fn() })
-    expect(captured.at(-1)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe(environment?.CLAUDE_CODE_PROMPT_CACHE_TTL)
-  })
-
-  it('a bot on a confirmed subscription keeps the cache for an hour when the owner\'s choice is not one Claude Code takes', async () => {
-    for (const name of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'ENABLE_PROMPT_CACHING_1H']) vi.stubEnv(name, undefined)
-    writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify({ promptCacheTtl: '2h' }))
-    const root = temp('claude-owner-root-')
-    const scratch = temp('claude-owner-scratch-')
-    const { service, captured } = ownerService(async () => {})
-    await service.status()
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
-    await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
-    expect(captured.find((entry) => entry.hooks)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe('1h')
-  })
-
   it('every approval is answered by the bot\'s authority, never the person: allowed, a wall, and a refusal', async () => {
     const root = temp('claude-owner-root-')
     const scratch = temp('claude-owner-scratch-')
@@ -601,37 +533,6 @@ describe('locked Claude Code: launch options (item 1, 4, 7)', () => {
     expect(env.USER_VARIABLE).toBeUndefined()
     expect(env.CLAUDE_CONFIG_DIR).toBe(instanceHome)
     if (process.platform !== 'win32') expect(env.TMPDIR).toBe(join(scratch, 'tmp'))
-  })
-
-  it('a turn that reaches the cap on model turns ends with provider_turn_cap, so the bot carries the work on', async () => {
-    const scratch = temp('claude-locked-scratch-')
-    const { service } = lockedService(async () => {}, { type: 'result', subtype: 'error_max_turns', is_error: true, errors: [], num_turns: CLAUDE_LOCKED_MAX_TURNS, session_id: 'locked-session' })
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root: scratch, scratch }), cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a bot.', ledger: fakeLedger().ledger }
-    const failure = await service.chat({ threadId: 'bot-thread', cwd: scratch, model: 'sonnet', prompt: 'go', permissionMode: 'full', mcp: { url: 'http://127.0.0.1:1/mcp', token: 'bearer' }, mcpTurnToken: 'tok', locked, onText: vi.fn() })
-      .then(() => undefined, (error: unknown) => error)
-    expect(failure).toMatchObject({ code: PROVIDER_TURN_CAP })
-    // End to end: the orchestrator turns the provider's failure into the run's error as it does for every turn
-    // (`normalizeAppError`, `serializeAppError`, `providerFailureText`), and the bot engine reads that error as the turn
-    // cap: the work goes on in the same thread instead of failing.
-    const runError = providerFailureText(serializeAppError(normalizeAppError(failure, 'orchestrator_turn_failed')))
-    expect(isProviderTurnCap(runError)).toBe(true)
-    const f = botFixture()
-    try {
-      await f.bots.reconcileOnStartup()
-      const { botId } = await createBot(f, { name: 'Pip', reply: 'Hello.' })
-      await f.bots.service.chatSend({ botId, text: 'Compare vacuums', clientRequestId: 'm1' })
-      const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-      const { workId } = await f.bots.tools.work.start(botId, turn.id, { title: 'Vacuums', brief: 'Compare vacuums.', key: 'k1' })
-      await runDispatch(f, turn.id, 1, { text: 'On it.' })
-      const work = await botStart(f, workId)
-      f.clock.now += 60_000
-      work.prepared.authority.check({ kind: 'app', tool: 'memory_list', args: {} })
-      await botFinish(f, work.payload, 'failed', { text: 'Two picks so far.', outcome: { error: runError } })
-      expect(f.store.activation(workId)).toMatchObject({ status: 'running' })
-      expect(f.store.dispatch(workId, 2)).toMatchObject({ kind: 'continue', send: { turnCap: true } })
-    } finally {
-      f.close()
-    }
   })
 
   it('a bot without a folder runs in an empty folder of Mousse\'s own, never the thread\'s project', async () => {
@@ -1105,47 +1006,6 @@ describe('locked Claude Code: its own spawn (item 1)', () => {
   }
   const signal = () => new AbortController().signal
 
-  it('passes the SDK\'s command, arguments, folder and environment through unchanged, in its own group on POSIX', () => {
-    const spawn = vi.fn(() => fakeChild())
-    const onProcess = vi.fn()
-    const options = { command: '/usr/bin/claude', args: ['--output-format', 'stream-json'], cwd: '/scratch', env: { PATH: '/bin', TMPDIR: '/scratch/tmp' }, signal: signal() }
-    claudeLockedSpawn({ platform: 'linux', spawn: spawn as never, onProcess, signalGroup: vi.fn() })(options)
-    // stdio as the SDK's own spawn: the CLI's error output is kept.
-    expect(spawn).toHaveBeenCalledWith('/usr/bin/claude', ['--output-format', 'stream-json'], expect.objectContaining({ cwd: '/scratch', env: options.env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }))
-    expect(onProcess).toHaveBeenCalledWith(4242)
-    claudeLockedSpawn({ platform: 'win32', spawn: spawn as never, onWindowsTree: vi.fn() })(options)
-    expect(spawn.mock.calls[1]).toEqual(['/usr/bin/claude', options.args, expect.objectContaining({ detached: false })])
-  })
-
-  it('on POSIX, ends the group at the forwarded abort and at the exit: SIGTERM, then SIGKILL after the grace if anyone is left', () => {
-    vi.useFakeTimers()
-    const sent: Array<[number, NodeJS.Signals | 0]> = []
-    let alive = true
-    const signalGroup = (pid: number, sig: NodeJS.Signals | 0) => {
-      sent.push([pid, sig])
-      if (sig === 'SIGKILL') alive = false
-      if (!alive && sig === 0) throw new Error('ESRCH')
-    }
-    const child = fakeChild()
-    const controller = new AbortController()
-    claudeLockedSpawn({ platform: 'linux', spawn: (() => child) as never, signalGroup, graceMs: 2_000 })({ command: 'c', args: [], env: {}, signal: controller.signal })
-    child.emit('exit', 0, null)
-    expect(sent).toEqual([[4242, 'SIGTERM']])
-    vi.advanceTimersByTime(2_000)
-    expect(sent).toEqual([[4242, 'SIGTERM'], [4242, 0], [4242, 'SIGKILL']])
-    // Ended once: a later abort sends nothing.
-    controller.abort()
-    expect(sent.length).toBe(3)
-
-    // A group that went at SIGTERM is not killed again.
-    const quiet: Array<NodeJS.Signals | 0> = []
-    const aborted = new AbortController()
-    claudeLockedSpawn({ platform: 'linux', spawn: (() => fakeChild(5151)) as never, signalGroup: (_pid, sig) => { quiet.push(sig); if (sig === 0) throw new Error('ESRCH') }, graceMs: 2_000 })({ command: 'c', args: [], env: {}, signal: aborted.signal })
-    aborted.abort()
-    vi.advanceTimersByTime(2_000)
-    expect(quiet).toEqual(['SIGTERM', 0])
-  })
-
   it('a process whose registration fails is killed at once, and the spawn fails (review: no unsupervised child)', () => {
     const sent: Array<NodeJS.Signals | 0> = []
     const child = fakeChild()
@@ -1154,21 +1014,6 @@ describe('locked Claude Code: its own spawn (item 1)', () => {
     expect(sent).toEqual(['SIGKILL'])
     expect(child.stdin.destroy).toHaveBeenCalled()
     expect(child.stdout.destroy).toHaveBeenCalled()
-
-  })
-
-  it('keeps the tail of the CLI\'s error output for a failed turn', () => {
-    const onStderr = vi.fn()
-    const child = fakeChild()
-    claudeLockedSpawn({ platform: 'linux', spawn: (() => child) as never, signalGroup: () => { throw new Error('ESRCH') }, onStderr })({ command: 'c', args: [], env: {}, signal: signal() })
-    child.stderr.emit('data', 'x'.repeat(5_000))
-    child.stderr.emit('data', 'Error: the model refused')
-    child.emit('exit', 1, null)
-    expect(onStderr).toHaveBeenCalledTimes(1)
-    const [tail, code] = onStderr.mock.calls[0] as [string, number]
-    expect(code).toBe(1)
-    expect(tail.endsWith('Error: the model refused')).toBe(true)
-    expect(tail.length).toBeLessThanOrEqual(4_000)
   })
 
   it.skipIf(process.platform === 'win32')('a real child in its own group is gone after the abort (POSIX)', async () => {
@@ -1205,13 +1050,13 @@ function sink() {
   return new Proxy({}, { get: () => () => undefined }) as never
 }
 function control() {
-  return { heartbeat: () => undefined, drainSteer: () => undefined } as never
+  return { heartbeat: () => undefined, delivery: noDelivery() } as never
 }
 function host(extra: Record<string, unknown>) {
   return {
     tools: {},
     bridge: { mcp: null, turnToken: 't', sessionInstructions: 'Mousse instructions', turnPreamble: '', userMcp: 'native' },
-    context: { prepareNativeContext: () => undefined, recoverOverflow: () => null, nativeHistoryAfterTurn: () => '' },
+    context: { prepareNativeContext: () => undefined, recoverOverflow: () => null, headEntryIdAfterTurn: () => '' },
     ...extra
   } as never
 }

@@ -71,7 +71,7 @@ export const BOT_DEVICES_REFUSALS = {
 export type BotDevicesRefusal = keyof typeof BOT_DEVICES_REFUSALS
 
 /** Why `value` is not a device choice, or undefined when it is one. */
-export function botDeviceAccessProblem(value: unknown): string | undefined {
+export function botDeviceAccessProblem(value: unknown, validDevice: (node: unknown) => boolean = (node) => isId('node', node)): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'A device choice is this_computer or chosen.'
   const access = value as { mode?: unknown; nodes?: unknown }
   const keys = Object.keys(access)
@@ -80,7 +80,7 @@ export function botDeviceAccessProblem(value: unknown): string | undefined {
   if (access.mode !== 'chosen') return 'A device choice is this_computer or chosen.'
   if (!keys.every((key) => key === 'mode' || key === 'nodes')) return 'A device choice is a mode and its devices.'
   const nodes = access.nodes
-  if (!Array.isArray(nodes) || nodes.length > MAX_BOT_DEVICES || new Set(nodes).size !== nodes.length || nodes.some((node) => !isId('node', node)))
+  if (!Array.isArray(nodes) || nodes.length > MAX_BOT_DEVICES || new Set(nodes).size !== nodes.length || nodes.some((node) => !validDevice(node)))
     return `Chosen devices are up to ${MAX_BOT_DEVICES} distinct device ids.`
   return undefined
 }

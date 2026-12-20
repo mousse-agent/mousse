@@ -1,21 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
-import { lifecycleRecordReads, readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordPath } from '../src/mms/data/threadRecords'
-import { existingThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
+import { ARTIFACT_MARKERS, lifecycleRecordReads, readThreadLifecycleRecords, readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordPath } from '../src/mms/data/threadRecords'
+import { existingThreadDbClient, sharedThreadDbClient, threadDbWriteCount } from '../src/mms/data/threadDb/threadDbClient'
+import { getExternalResourceClaims, getExternalResourceClaimsFromFacts } from '../src/mms/lifecycle/LifecycleClaims'
+import { buildResourceInventory, buildResourceInventoryFromFacts, OwnershipFacts } from '../src/mms/lifecycle/ResourceInventory'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
-import { ThreadGenerationStore } from '../src/mms/data/ThreadGenerationStore'
-import { ThreadJournal } from '../src/mms/data/ThreadJournal'
-import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
+import type { ChatMessage, ThreadContextState } from '../src/shared/types'
 
 const homes: string[] = []
 const stores: ThreadDataStore[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   // A save queues a search index update a second later; send and finish it before the folders go.
   for (const threads of stores.splice(0)) {
     await threads.flushSearchIndex()
@@ -25,9 +27,8 @@ afterEach(async () => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
-function open(home: string, sqlite = true) {
-  const threads = new ThreadDataStore(new ProjectManager(home), home, { profileId: 'sqlite-test', allowLegacyProjectData: false })
-  threads.setSqliteStoreEnabled(sqlite)
+function open(home: string) {
+  const threads = new ThreadDataStore(new ProjectManager(home), home, { profileId: 'sqlite-test' })
   stores.push(threads)
   const coordinator = new ResourceLifecycleCoordinator(threads.lifecycleStore, {
     assertCanTrash: (record) => settleThreadMutationOwnership(record.location),
@@ -50,14 +51,18 @@ function home(): string {
 
 const message = (id: string, content: string): ChatMessage =>
   ({ id, role: 'user', content, timestamp: '2026-01-01T00:00:00.000Z' }) as ChatMessage
-const llmContext = { version: 2, messages: [{ role: 'user', content: 'hello' }], fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
-
-/** A thread written by the JSON store, as every thread was before `thread.db`. */
-function jsonThread(path: string, messages: ChatMessage[]) {
-  const { threads } = open(path, false)
-  const thread = threads.createThread('Old', undefined, undefined, { started: true })
-  threads.mutateThreadData(thread.id, () => ({ messages, agents: [{ id: 'a1', worktreePath: '/w', branch: 'mousse/agent/a1' } as never], llmContext }))
-  return { id: thread.id, dir: threads.getThreadDir(thread.id) }
+const contextState: ThreadContextState = {
+  measurement: {
+    kind: 'reported',
+    provider: 'anthropic',
+    selectedModel: 'claude-sonnet-4-6',
+    modelName: 'claude-sonnet-4-6',
+    input: 100,
+    cacheRead: 200,
+    cacheWrite: 0,
+    contextWindow: 200_000,
+    headEntryId: 'm1'
+  }
 }
 
 describe('threads kept in thread.db', () => {
@@ -68,260 +73,14 @@ describe('threads kept in thread.db', () => {
     const dir = threads.getThreadDir(thread.id)
     expect(existsSync(join(dir, 'thread.db'))).toBe(true)
     expect(existsSync(join(dir, 'messages.json'))).toBe(false)
-    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'one')], llmContext }))
+    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'one')], contextState }))
     threads.mutateThreadData(thread.id, (current) => ({ messages: [...current.messages, message('m2', 'two')] }))
     const restarted = open(path).threads
     const data = restarted.loadThreadData(thread.id)
     expect(data.messages.map((m) => m.content)).toEqual(['one', 'two'])
-    expect(data.llmContext).toEqual(llmContext)
+    expect(data.contextState).toEqual(contextState)
     expect(restarted.getThread(thread.id)?.startedAt).toBeTruthy()
     expect(existsSync(join(dir, 'conversation-state.json'))).toBe(false)
-  })
-
-  it('imports a JSON thread, checks it, and keeps the JSON files untouched as a backup', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one'), message('m2', 'two')])
-    const before = Object.fromEntries(['messages.json', 'agents.json', 'llm-context.json'].map((name) => [name, readFileSync(join(dir, name), 'utf8')]))
-    const { threads } = open(path)
-    const legacy = threads.loadThreadData(id)
-    expect(await threads.importThreadStorage(id)).toEqual({ status: 'imported', messages: 2 })
-    expect(threads.loadThreadData(id)).toEqual(legacy)
-    // New writes go to the database only.
-    threads.mutateThreadData(id, (current) => ({ messages: [...current.messages, message('m3', 'three')] }))
-    for (const [name, text] of Object.entries(before)) expect(readFileSync(join(dir, name), 'utf8')).toBe(text)
-    expect(open(path).threads.loadThreadData(id).messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3'])
-    expect(await threads.importThreadStorage(id)).toEqual({ status: 'already' })
-    expect(readdirSync(dir).filter((name) => name.startsWith('thread.db.'))).toEqual([])
-  })
-
-  it('imports a thread that used the transactional store from its current generation', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('flat', 'older flat copy')])
-    // The generation is newer than the flat files, as the transactional store left it.
-    new ThreadGenerationStore(dir).publish({ messages: [message('gen', 'from the generation')], agents: [], tasks: [], queue: [] }, 1)
-    const { threads } = open(path)
-    expect(await threads.importThreadStorage(id)).toMatchObject({ status: 'imported' })
-    expect(threads.loadThreadData(id).messages.map((m) => m.id)).toEqual(['gen'])
-  })
-
-  it('finishes a generation a crash left unselected before the first read, so a later save keeps it', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('base', 'base')])
-    const generations = new ThreadGenerationStore(dir)
-    generations.publish({ messages: [message('base', 'base')], agents: [], tasks: [], queue: [] }, 1)
-    // A save that made its generation durable and crashed before selecting it.
-    const journal = new ThreadJournal(dir)
-    const intent = journal.append({ operationId: 'op', operationType: 'thread-data-save', state: 'planned' })
-    const durable = generations.createGeneration({ messages: [message('base', 'base'), message('durable', 'durable')], agents: [], tasks: [], queue: [] }, intent.sequence)
-    journal.append({ operationId: 'op', operationType: 'thread-data-save', state: 'running', resultGenerationId: durable.generationId, details: { intentSequence: intent.sequence, generationDurable: true } })
-    const { threads } = open(path, false)
-    expect(threads.loadThreadData(id).messages.map((m) => m.id)).toEqual(['base', 'durable'])
-    threads.mutateThreadData(id, (current) => ({ messages: [...current.messages, message('after', 'after restart')] }))
-    const sqlite = open(path).threads
-    expect(await sqlite.importThreadStorage(id)).toMatchObject({ status: 'imported' })
-    expect(sqlite.loadThreadData(id).messages.map((m) => m.id)).toEqual(['base', 'durable', 'after'])
-    expect(existsSync(join(dir, 'manifest.json'))).toBe(false)
-  })
-
-  it('finishes a first generation a crash left before any pointer was written', () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('base', 'base')])
-    const journal = new ThreadJournal(dir)
-    const intent = journal.append({ operationId: 'first', operationType: 'thread-data-save', state: 'planned' })
-    const durable = new ThreadGenerationStore(dir).createGeneration({ messages: [message('base', 'base'), message('durable', 'durable')], agents: [], tasks: [], queue: [] }, intent.sequence)
-    journal.append({ operationId: 'first', operationType: 'thread-data-save', state: 'running', resultGenerationId: durable.generationId, details: { intentSequence: intent.sequence, generationDurable: true } })
-    expect(existsSync(join(dir, 'manifest.json'))).toBe(false)
-    const { threads } = open(path, false)
-    expect(threads.loadThreadData(id).messages.map((m) => m.id)).toEqual(['base', 'durable'])
-    // Settled once: a later read does not settle again.
-    expect(readdirSync(dir).filter((name) => name.startsWith('manifest.json.settled-'))).toHaveLength(1)
-    expect(open(path, false).threads.loadThreadData(id).messages.map((m) => m.id)).toEqual(['base', 'durable'])
-    expect(readdirSync(dir).filter((name) => name.startsWith('manifest.json.settled-'))).toHaveLength(1)
-  })
-
-  it('keeps newer plain files when the old writer removed a file the generation still had', () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('base', 'base')])
-    const session = { version: 2, agentId: 'helper', worktreePath: '/w', task: 't', assignment: {}, runState: 'idle', updatedAt: 'u', messages: [], history: [] }
-    new ThreadGenerationStore(dir).publish({ messages: [message('base', 'base')], agents: [], tasks: [], llmContext, mousseAgentSessions: [session], queue: [] } as never, 1)
-    const old = Date.now() / 1000 - 60
-    utimesSync(join(dir, 'manifest.json'), old, old)
-    // A later save with the store off: a newer transcript, and no sessions file (it had none).
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify([message('base', 'base'), message('later', 'later')]))
-    writeFileSync(join(dir, 'conversation-state.json'), JSON.stringify({ schemaVersion: 1, messages: [message('base', 'base'), message('later', 'later')], llmContext }))
-    rmSync(join(dir, 'mousse-agent-sessions.json'), { force: true })
-    const { threads } = open(path, false)
-    const data = threads.loadThreadData(id)
-    expect(data.messages.map((m) => m.id)).toEqual(['base', 'later'])
-    expect(data.mousseAgentSessions ?? []).toEqual([])
-  })
-
-  it('keeps the generation when a copy into the plain files was cut short', () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    const old = Date.now() / 1000 - 60
-    utimesSync(join(dir, 'llm-context.json'), old, old)
-    const newer = { ...llmContext, messages: [{ role: 'user', content: 'newer context' }] } as unknown as NativeLlmContext
-    new ThreadGenerationStore(dir).publish({ messages: [message('m1', 'one'), message('m2', 'two')], agents: [], tasks: [], llmContext: newer, queue: [] }, 1)
-    // The copy wrote the messages, then stopped before the context.
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify([message('m1', 'one'), message('m2', 'two')]))
-    writeFileSync(join(dir, 'agents.json'), '[]')
-    const { threads } = open(path, false)
-    const data = threads.loadThreadData(id)
-    expect(data.messages.map((m) => m.id)).toEqual(['m1', 'm2'])
-    expect(data.llmContext).toEqual(newer)
-    expect(JSON.parse(readFileSync(join(dir, 'llm-context.json'), 'utf8'))).toEqual(newer)
-    const settled = readdirSync(join(dir, 'legacy-json'))
-    expect(settled).toHaveLength(1)
-    expect(JSON.parse(readFileSync(join(dir, 'legacy-json', settled[0]!, 'llm-context.json'), 'utf8'))).toEqual(llmContext)
-  })
-
-  it('keeps plain files written after the generation by a build with the store off, and the generation stays', () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    new ThreadGenerationStore(dir).publish({ messages: [message('m1', 'one')], agents: [], tasks: [], llmContext, queue: [] }, 1)
-    const old = Date.now() / 1000 - 60
-    utimesSync(join(dir, 'manifest.json'), old, old)
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify([message('m1', 'one'), message('later', 'later')]))
-    writeFileSync(join(dir, 'agents.json'), '[]')
-    const { threads } = open(path, false)
-    expect(threads.loadThreadData(id).messages.map((m) => m.id)).toEqual(['m1', 'later'])
-    expect(existsSync(join(dir, 'generations'))).toBe(true)
-    expect(readdirSync(dir).some((name) => name.startsWith('manifest.json.settled-'))).toBe(true)
-  })
-
-  it('keeps the generation and sets the plain files aside when their times cannot tell which is newer', () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    new ThreadGenerationStore(dir).publish({ messages: [message('m1', 'one'), message('gen', 'gen')], agents: [], tasks: [], llmContext, queue: [] }, 1)
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify([message('m1', 'one'), message('flat', 'flat')]))
-    writeFileSync(join(dir, 'agents.json'), '[]')
-    const same = Date.now() / 1000
-    for (const file of ['manifest.json', 'messages.json', 'agents.json']) utimesSync(join(dir, file), same, same)
-    const { threads } = open(path, false)
-    expect(threads.loadThreadData(id).messages.map((m) => m.id)).toEqual(['m1', 'gen'])
-    const settled = readdirSync(join(dir, 'legacy-json'))
-    expect(JSON.parse(readFileSync(join(dir, 'legacy-json', settled[0]!, 'messages.json'), 'utf8')).map((m: ChatMessage) => m.id)).toEqual(['m1', 'flat'])
-  })
-
-  it('writes only the plain files for a thread still on JSON', () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    // What an earlier build left: the same messages a second time.
-    writeFileSync(join(dir, 'conversation-state.json'), JSON.stringify({ schemaVersion: 1, messages: [message('m1', 'one')], llmContext }))
-    const { threads } = open(path, false)
-    threads.mutateThreadData(id, (current) => ({ messages: [...current.messages, message('m2', 'two')] }))
-    expect(existsSync(join(dir, 'conversation-state.json'))).toBe(false)
-    expect(existsSync(join(dir, 'generations'))).toBe(false)
-    expect(threads.loadThreadData(id).messages).toHaveLength(2)
-  })
-
-  it('imports every listed JSON thread in the background', async () => {
-    const path = home()
-    const first = jsonThread(path, [message('a', 'a')])
-    const second = jsonThread(path, [message('b', 'b')])
-    const { threads } = open(path)
-    expect(threads.threadStorageStatus()).toMatchObject({ database: 0, json: 2 })
-    threads.startBackgroundImport({ delayMs: 0, pauseMs: 0 })
-    for (let i = 0; i < 100 && threads.threadStorageStatus().database < 2; i++) await new Promise((resolve) => setTimeout(resolve, 20))
-    threads.stopBackgroundImport()
-    expect(threads.threadStorageStatus()).toEqual({ database: 2, json: 0, failed: [] })
-    expect(existsSync(join(first.dir, 'thread.db')) && existsSync(join(second.dir, 'thread.db'))).toBe(true)
-  })
-
-  it('tries a failed background import again when its back-off ends', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    const { threads } = open(path)
-    writeFileSync(join(dir, 'messages.json'), '{ not json')
-    threads.startBackgroundImport({ delayMs: 0, pauseMs: 10, recheckMs: 50 })
-    for (let i = 0; i < 100 && !existsSync(join(dir, 'thread-db-import-error.json')); i++) await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(threads.threadStorageStatus().failed).toHaveLength(1)
-    // Shorten the back-off, then fix the file without opening the thread.
-    ;(threads as unknown as { importState: Map<string, { retryAt: number }> }).importState.get(id)!.retryAt = Date.now() + 100
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify([message('m1', 'fixed')]))
-    for (let i = 0; i < 100 && !existsSync(join(dir, 'thread.db')); i++) await new Promise((resolve) => setTimeout(resolve, 20))
-    threads.stopBackgroundImport()
-    expect(threads.threadStorageStatus()).toEqual({ database: 1, json: 0, failed: [] })
-  })
-
-  it('retries an import that a read started and that failed while the background pass waited for it', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    const { threads } = open(path)
-    writeFileSync(join(dir, 'messages.json'), '{ not json')
-    const first = threads.importThreadStorage(id)
-    threads.startBackgroundImport({ delayMs: 0, pauseMs: 10, recheckMs: 50 })
-    expect((await first).status).toBe('failed')
-    ;(threads as unknown as { importState: Map<string, { retryAt: number }> }).importState.get(id)!.retryAt = Date.now() + 100
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify([message('m1', 'fixed')]))
-    for (let i = 0; i < 100 && !existsSync(join(dir, 'thread.db')); i++) await new Promise((resolve) => setTimeout(resolve, 20))
-    threads.stopBackgroundImport()
-    expect(existsSync(join(dir, 'thread.db'))).toBe(true)
-  })
-
-  it('a thread whose import fails keeps working from JSON and says why', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    // Something in the way of publishing: the database name is taken by a folder.
-    mkdirSync(join(dir, 'thread.db.blocker'))
-    writeFileSync(join(dir, 'messages.json.bad'), '')
-    const { threads } = open(path)
-    writeFileSync(join(dir, 'messages.json'), '{ not json')
-    const outcome = await threads.importThreadStorage(id)
-    expect(outcome.status).toBe('failed')
-    expect(JSON.parse(readFileSync(join(dir, 'thread-db-import-error.json'), 'utf8')).reason).toMatch(/Corrupt thread data/)
-    expect(existsSync(join(dir, 'thread.db'))).toBe(false)
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify([message('m1', 'fixed')]))
-    expect(threads.loadThreadData(id).messages[0].content).toBe('fixed')
-    expect(await threads.importThreadStorage(id)).toMatchObject({ status: 'imported' })
-    expect(existsSync(join(dir, 'thread-db-import-error.json'))).toBe(false)
-  })
-
-  it('removes import files a crashed process left behind', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    const abandoned = join(dir, 'thread.db.import-99999-dead')
-    writeFileSync(abandoned, 'half written')
-    const old = new Date(Date.now() - 2 * 60 * 60_000)
-    utimesSync(abandoned, old, old)
-    const { threads } = open(path)
-    expect(await threads.importThreadStorage(id)).toMatchObject({ status: 'imported' })
-    expect(existsSync(abandoned)).toBe(false)
-  })
-
-  it('keeps writes an older build made after the import, without merging them', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    const { threads } = open(path)
-    await threads.importThreadStorage(id)
-    // An older build only knows the JSON files.
-    writeFileSync(join(dir, 'conversation-state.json'), JSON.stringify({ schemaVersion: 1, messages: [message('m1', 'one'), message('old', 'from old build')] }))
-    const restarted = open(path).threads
-    const seen: unknown[] = []
-    restarted.on('thread-storage-downgrade-writes', (event) => seen.push(event))
-    expect(restarted.loadThreadData(id).messages.map((m) => m.id)).toEqual(['m1'])
-    expect(seen).toHaveLength(1)
-    const kept = readdirSync(join(dir, 'legacy-json'))
-    expect(kept).toHaveLength(1)
-    expect(readFileSync(join(dir, 'legacy-json', kept[0]!, 'conversation-state.json'), 'utf8')).toContain('from old build')
-    // Reported once, not on every read.
-    open(path).threads.loadThreadData(id)
-    expect(readdirSync(join(dir, 'legacy-json'))).toHaveLength(1)
-  })
-
-  it('exports a thread back to the JSON files an older build reads', async () => {
-    const path = home()
-    const { id, dir } = jsonThread(path, [message('m1', 'one')])
-    const { threads } = open(path)
-    await threads.importThreadStorage(id)
-    threads.mutateThreadData(id, (current) => ({ messages: [...current.messages, message('m2', 'after import')] }))
-    const exported = threads.exportThreadToJson(id)
-    expect(exported.exported).toBe(true)
-    expect(existsSync(join(dir, 'thread.db'))).toBe(false)
-    expect(existsSync(exported.databaseKeptAs!)).toBe(true)
-    const older = open(path, false).threads
-    expect(older.loadThreadData(id).messages.map((m) => m.content)).toEqual(['one', 'after import'])
   })
 
   it('moves to the trash and back with its database, and the lifecycle readers find its agents', async () => {
@@ -341,32 +100,6 @@ describe('threads kept in thread.db', () => {
     expect(threads.loadThreadData(thread.id).messages.map((m) => m.content)).toEqual(['kept'])
     threads.mutateThreadData(thread.id, (current) => ({ messages: [...current.messages, message('m2', 'after restore')] }))
     expect(open(path).threads.loadThreadData(thread.id).messages).toHaveLength(2)
-  })
-
-  it('searches transcripts kept in the database', () => {
-    const path = home()
-    const { threads } = open(path)
-    const thread = threads.createThread('Searchable', undefined, undefined, { started: true })
-    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'the quick "brown" fox'), message('m2', 'nothing here')] }))
-    const results = threads.searchThreads('"brown"')
-    expect(results).toEqual([expect.objectContaining({ threadId: thread.id, matchType: 'message', messageId: 'm1' })])
-  })
-
-  it('finds non-ASCII text whatever its case', () => {
-    const path = home()
-    const { threads } = open(path)
-    const thread = threads.createThread('Accents', undefined, undefined, { started: true })
-    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'Un ÉLAN rare')] }))
-    expect(threads.searchThreads('élan').map((hit) => hit.messageId)).toEqual(['m1'])
-  })
-
-  it('reports message counts without loading a thread', () => {
-    const path = home()
-    const { threads } = open(path)
-    const thread = threads.createThread('Empty')
-    expect(() => threads.setThreadWorktreeEnabled(thread.id, true)).not.toThrow()
-    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'one')] }))
-    expect(() => open(path).threads.setThreadWorktreeEnabled(thread.id, false)).toThrow()
   })
 
   it('reads agents, sessions and artifact-bearing messages in one read-only open without checkpointing an active WAL', () => {
@@ -421,5 +154,224 @@ describe('threads kept in thread.db', () => {
     const copy = readThreadLifecycleRecordsSync(dirs[0]!.dir).agents!.data as Array<{ id: string }>
     copy[0]!.id = 'changed'
     expect((readThreadLifecycleRecordsSync(dirs[0]!.dir).agents?.data as Array<{ id: string }>)[0]!.id).toBe('a0')
+  })
+
+  it('indexes visible transcript order for new and existing thread.db files and preserves exact page counts and cursors', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const path = home()
+    const { threads } = open(path)
+    const thread = threads.createThread('Paged', undefined, undefined, { started: true })
+    const dir = threads.getThreadDir(thread.id)
+    threads.mutateThreadData(thread.id, () => ({
+      messages: [
+        message('m1', 'first'),
+        { ...message('h1', 'hidden-1'), hidden: true } as ChatMessage,
+        message('dup', 'dup-first'),
+        message('m2', 'second'),
+        { ...message('h2', 'hidden-2'), hidden: true } as ChatMessage,
+        message('dup', 'dup-second'),
+        message('m3', 'third'),
+        message('m4', 'fourth')
+      ]
+    }))
+    threads.quiesceAllThreadStorage()
+
+    // Simulate a pre-existing format-2 database created before items_visible_order existed.
+    const dbPath = join(dir, 'thread.db')
+    const raw = new DatabaseSync(dbPath)
+    raw.exec('DROP INDEX IF EXISTS items_visible_order')
+    raw.close()
+
+    const engine = new ThreadDbEngine({ idleCloseMs: 0 })
+    const newest = engine.page(dir, { limit: 3, maxBytes: 1024 * 1024 })
+    expect(newest.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['dup-second', 'third', 'fourth'])
+    expect(newest.earlier).toEqual({ before: 'dup\u001f1', count: 3 })
+    expect(newest.later).toBeUndefined()
+
+    const earlier = engine.page(dir, { before: newest.earlier!.before, limit: 2, maxBytes: 1024 * 1024 })
+    expect(earlier.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['dup-first', 'second'])
+    expect(earlier.earlier).toEqual({ before: 'dup\u001f0', count: 1 })
+    expect(earlier.later).toEqual({ after: 'm2', count: 3 })
+
+    const forward = engine.page(dir, { after: 'dup\u001f0', limit: 2, maxBytes: 1024 * 1024 })
+    expect(forward.messages.map((p) => (JSON.parse(p) as ChatMessage).content)).toEqual(['second', 'dup-second'])
+    expect(forward.earlier).toEqual({ before: 'm2', count: 2 })
+    expect(forward.later).toEqual({ after: 'dup\u001f1', count: 2 })
+    engine.close(dir)
+
+    // Verify the covering partial index was created and SQLite uses it for the count queries.
+    const inspect = new DatabaseSync(dbPath)
+    const beforePlan = (inspect.prepare("EXPLAIN QUERY PLAN SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) < (10000, 10)").all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ')
+    const afterPlan = (inspect.prepare("EXPLAIN QUERY PLAN SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) > (10000, 10)").all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ')
+    inspect.close()
+    expect(beforePlan).toContain('COVERING INDEX items_visible_order')
+    expect(afterPlan).toContain('COVERING INDEX items_visible_order')
+  })
+})
+
+/**
+ * Ownership passes that can wait read each thread's lifecycle records on the read worker. Read on the write worker,
+ * the main thread waited (`Atomics.wait`) behind every write queued for any thread, once per thread whose database
+ * changed. Inputs: a pass that can wait or not; a database unchanged, written between reads, written while its read
+ * is on its way, with a save sent and not yet committed; a database that is a link.
+ */
+describe('lifecycle records read off the event loop', () => {
+  /** The thread database reads by worker: `sync` waits on the write worker, `async` runs on the read worker. */
+  function countReads() {
+    const client = sharedThreadDbClient()
+    const reads = { sync: 0, async: 0 }
+    const callSync = client.callSync.bind(client)
+    const call = client.call.bind(client)
+    vi.spyOn(client, 'callSync').mockImplementation(((op: string, ...args: unknown[]) => {
+      if (op === 'readLifecycleRecords') reads.sync++
+      return (callSync as (op: string, ...args: unknown[]) => unknown)(op, ...args)
+    }) as typeof client.callSync)
+    vi.spyOn(client, 'call').mockImplementation(((op: string, ...args: unknown[]) => {
+      if (op === 'readLifecycleRecords') reads.async++
+      return (call as (op: string, ...args: unknown[]) => Promise<unknown>)(op, ...args)
+    }) as typeof client.call)
+    return reads
+  }
+
+  const agentIds = (data: unknown) => (data as Array<{ id: string }>).map((agent) => agent.id)
+  const sessionsOf = (claims: Array<{ kind: string; identity: string }>) => claims.filter((claim) => claim.kind === 'agent-session').map((claim) => claim.identity).sort()
+  const comparable = (inventory: { sources: unknown; resources: unknown; blockers: unknown }) => ({ sources: inventory.sources, resources: inventory.resources, blockers: inventory.blockers })
+
+  function profile(count: number) {
+    const { threads } = open(home())
+    const ids = Array.from({ length: count }, (_, i) => {
+      const thread = threads.createThread(`Owner ${i}`, undefined, undefined, { started: true })
+      threads.mutateThreadData(thread.id, () => ({ agents: [{ id: `a${i}`, status: 'done' } as never] }))
+      return thread.id
+    })
+    return { threads, store: threads.lifecycleStore, ids }
+  }
+
+  it('claims what the pass that may not wait claims, without waiting on the write worker, and sees a write made between passes', async () => {
+    const { threads, store, ids } = profile(3)
+    const reads = countReads()
+    // A thread's own inventory, its database not read before.
+    const ownFacts = new OwnershipFacts()
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, ownFacts)
+    expect(reads).toEqual({ sync: 0, async: 1 })
+    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), ownFacts)))
+    const facts = new OwnershipFacts()
+    const claims = await getExternalResourceClaims(store, new Set(), facts)
+    expect(reads).toEqual({ sync: 0, async: 3 })
+    expect(sessionsOf(claims)).toEqual(ids.map((id, i) => `${id}/a${i}`).sort())
+    expect(getExternalResourceClaimsFromFacts(store, new Set(), facts)).toEqual(claims)
+    // A new agent: a pass that missed it could let cleanup remove what it uses.
+    threads.mutateThreadData(ids[1]!, () => ({ agents: [{ id: 'a1', status: 'done' } as never, { id: 'b1', status: 'done' } as never] }))
+    const again = await getExternalResourceClaims(store, new Set(), facts)
+    expect(sessionsOf(again)).toContain(`${ids[1]}/b1`)
+    expect(reads).toEqual({ sync: 0, async: 4 })
+  })
+
+  it('reads again a database written while its read was on its way, and keeps only what it holds now', async () => {
+    const { threads, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    const client = sharedThreadDbClient()
+    const call = client.call.bind(client)
+    let written = false
+    vi.spyOn(client, 'call').mockImplementation((async (op: string, ...args: unknown[]) => {
+      const answer = await (call as (op: string, ...args: unknown[]) => Promise<unknown>)(op, ...args)
+      if (op === 'readLifecycleRecords' && !written) {
+        written = true
+        threads.mutateThreadData(ids[0]!, () => ({ agents: [{ id: 'a0', status: 'done' } as never, { id: 'late', status: 'done' } as never] }))
+      }
+      return answer
+    }) as typeof client.call)
+    const callSync = vi.spyOn(client, 'callSync')
+    expect(agentIds((await readThreadLifecycleRecords(dir)).agents?.data)).toEqual(['a0', 'late'])
+    expect(written).toBe(true)
+    // What was kept is the second read's: the next read takes it, without a database read.
+    const before = lifecycleRecordReads.count
+    expect(agentIds(readThreadLifecycleRecordsSync(dir).agents?.data)).toEqual(['a0', 'late'])
+    expect(lifecycleRecordReads.count).toBe(before)
+    expect(callSync.mock.calls.filter(([op]) => op === 'readLifecycleRecords')).toHaveLength(0)
+  })
+
+  it('waits for a save of the thread sent and not yet committed, so it never keeps what the save replaces', async () => {
+    const { threads, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    const client = sharedThreadDbClient()
+    // A read worker answers from the file as it is when the read is asked, which may be before the write worker commits.
+    vi.spyOn(client, 'call').mockImplementation((async (op: string, dirArg: string, markers: string[]) => {
+      if (op !== 'readLifecycleRecords') throw new Error(`unexpected ${op}`)
+      return new ThreadDbEngine({ idleCloseMs: 0 }).readLifecycleRecords(dirArg, markers)
+    }) as unknown as typeof client.call)
+    const callSync = vi.spyOn(client, 'callSync')
+    const writes = threadDbWriteCount(dir)
+    const saving = threads.mutateThreadDataInBackground(ids[0]!, () => ({ agents: [{ id: 'a0', status: 'done' } as never, { id: 'streamed', status: 'done' } as never] }))
+    // The save is sent (counted) and its write not yet made.
+    while (threadDbWriteCount(dir) === writes) await new Promise<void>((resume) => setImmediate(resume))
+    expect(new ThreadDbEngine({ idleCloseMs: 0 }).readLifecycleRecords(dir, ARTIFACT_MARKERS).agents).toHaveLength(1)
+    expect(agentIds((await readThreadLifecycleRecords(dir)).agents?.data)).toEqual(['a0', 'streamed'])
+    // Read after the save, not by falling back to the write worker, which would take the save's answer first.
+    expect(callSync.mock.calls.filter(([op]) => op === 'readLifecycleRecords')).toHaveLength(0)
+    await saving
+    expect(agentIds(readThreadLifecycleRecordsSync(dir).agents?.data)).toEqual(['a0', 'streamed'])
+  })
+
+  it('refuses a database that is a link as the pass that may not wait does, without reading it', async () => {
+    const { threads, store, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    threads.quiesceAllThreadStorage()
+    const moved = join(home(), 'elsewhere.db')
+    renameSync(join(dir, 'thread.db'), moved)
+    for (const suffix of ['-wal', '-shm']) rmSync(join(dir, `thread.db${suffix}`), { force: true })
+    symlinkSync(moved, join(dir, 'thread.db'))
+    const reads = countReads()
+    await expect(readThreadLifecycleRecords(dir)).rejects.toThrow('Thread database is not a regular file')
+    const facts = new OwnershipFacts()
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, facts)
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: Lifecycle path is a link/)]))
+    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), facts)))
+    expect(reads).toEqual({ sync: 0, async: 0 })
+  })
+
+  // Where the thread folder's link points once it is swapped mid-read: each must refuse, not read through the link.
+  it.each([
+    // The database stays the same file, so its own lstat and stamp still match the read.
+    { swappedTo: 'itself, database and all', blocker: /thread\.db#agents\.json: Lifecycle path is a link/, target: (dir: string) => `${dir}-real` },
+    // No database there, so the records are read as JSON files: the folders checked before the wait are checked again.
+    { swappedTo: 'a folder of JSON records without a database', blocker: /\/agents\.json: Lifecycle path is a link/, target: (dir: string) => {
+      mkdirSync(`${dir}-legacy`)
+      writeFileSync(join(`${dir}-legacy`, 'agents.json'), JSON.stringify([{ id: 'linked', status: 'done' }]))
+      return `${dir}-legacy`
+    } },
+  ])('refuses a thread folder swapped for a link to $swappedTo while its records were read', async ({ blocker, target }) => {
+    const { store, ids } = profile(1)
+    const dir = store.require(ids[0]!).location
+    const client = sharedThreadDbClient()
+    const call = client.call.bind(client)
+    vi.spyOn(client, 'call').mockImplementation((async (op: string, ...args: unknown[]) => {
+      const answer = await (call as (op: string, ...args: unknown[]) => Promise<unknown>)(op, ...args)
+      if (op === 'readLifecycleRecords') {
+        renameSync(dir, `${dir}-real`)
+        symlinkSync(target(dir), dir)
+      }
+      return answer
+    }) as typeof client.call)
+    const callSync = vi.spyOn(client, 'callSync')
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {})
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(blocker)]))
+    expect(inventory.resources.filter((resource) => resource.kind === 'agent-session')).toEqual([])
+    expect(callSync.mock.calls.filter(([op]) => op === 'readLifecycleRecords')).toHaveLength(0)
+  })
+
+  it('reports a record that is not JSON as the pass that may not wait does, without waiting on the write worker', async () => {
+    const { threads, store, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    threads.quiesceAllThreadStorage()
+    const db = new DatabaseSync(join(dir, 'thread.db'))
+    db.prepare("UPDATE state SET payload = '{' WHERE key = 'agents'").run()
+    db.close()
+    const reads = countReads()
+    const facts = new OwnershipFacts()
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, facts)
+    expect(reads).toEqual({ sync: 0, async: 1 })
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: .*JSON/)]))
+    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), facts)))
   })
 })

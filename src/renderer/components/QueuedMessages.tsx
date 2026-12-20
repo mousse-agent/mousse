@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { answerText } from '../chat/components/agent-elements/question/answered-questions-tool'
 import { flushSync } from 'react-dom'
 import type { QueuedMessage } from '../../shared/types'
 import { ArrowTurnForward, Check, ChevronDown, ChevronUp, GripVertical, Loader2, Pencil, Trash2, X } from '../lib/icons'
@@ -9,7 +8,6 @@ import { useAfterTurnsLayout } from '../chat/components/agent-elements/after-tur
 import { shortTokens } from '../lib/promptCache'
 import { mousseToUIMessages } from '../chat/adapters/mousseToUI'
 import { UserMessage } from '../chat/components/agent-elements/user-message'
-import { SettleNotice, SubagentNotice } from '../chat/components/agent-elements/tools/SubagentNotice'
 import { isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
 import { canEditQueued, queuedContentWithText, queuedWords, splitQueuedContent } from '../lib/queuedContent'
 import { formatBinding } from '../../shared/commands'
@@ -29,10 +27,6 @@ export function skipCompactionLabel(historyTokens?: number): string {
 /** Threads whose long queue is shown in full. A thread is forgotten when its queue empties. */
 /** What sends a message a Stop held: the reply to the person's next message ends, or they send it now. */
 export const HELD_AFTER_STOP_TITLE = 'Sends after the reply to your next message, or send it now'
-/** A message sent now that no running turn could take yet: it goes in as soon as one can. */
-export const SENDS_NEXT_TITLE = 'Goes in as soon as the turn can take it'
-/** A steer whose turn ended before it could join (`QueuedMessage.steerMissed`): it is an ordinary queued message now. */
-export const STEER_MISSED_TITLE = 'Its turn ended before it could join; it sends as a message of its own'
 /** Why the queue waits while no reply runs (`QueuedMessage.waitsFor`, `waitsForLease`): the row's label and its title. */
 export const QUEUE_WAIT_LABELS = {
   finish: { label: 'Waits for the last turn to finish', title: 'The reply is complete; the turn is still saving its checkpoint' },
@@ -89,18 +83,11 @@ function moveId(ids: string[], id: string, to: number): string[] {
 
 /** A queued message drawn as the prompt it will be, so it reads the same once it is sent. */
 const QueuedBubble = memo(function QueuedBubble({ item }: { item: QueuedMessage }) {
-  // Answers to the agent's open questions that missed the reply they were sent into: shown as the answers, not the
-  // text the agent reads.
-  const answers = useMemo(() => item.subagentNotice?.filter((entry) => entry.event === 'answer').flatMap((entry) => entry.answers ?? []) ?? [], [item.subagentNotice])
-  const notice = item.subagentNotice?.filter((entry) => entry.event !== 'answer') ?? []
-  const content = answers.length && !notice.length ? answers.map((answer) => `${answer.prompt}\n${answerText(answer)}`).join('\n\n') : item.content
   const message = useMemo(
     // A message another thread's agent queued is labelled as that agent's before it runs, as it will be once it has.
-    () => mousseToUIMessages([{ id: `queued:${item.id}`, role: 'user', content, timestamp: item.enqueuedAt, images: item.images, ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}) }])[0],
-    [item.id, content, item.enqueuedAt, item.images, item.origin]
+    () => mousseToUIMessages([{ id: `queued:${item.id}`, role: 'user', content: item.content, timestamp: item.enqueuedAt, images: item.images, ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}) }])[0],
+    [item.id, item.content, item.enqueuedAt, item.images, item.origin]
   )
-  if (notice.length) return <SubagentNotice items={notice} />
-  if (item.settleNotice?.length) return <SettleNotice items={item.settleNotice} />
   return message ? <UserMessage message={message} /> : null
 })
 
@@ -365,7 +352,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
     updateDragOrder(ids)
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', id)
-    const bubble = event.currentTarget.querySelector('.chat-user-bubble, .subagent-notice')
+    const bubble = event.currentTarget.querySelector('.chat-user-bubble')
     if (bubble instanceof HTMLElement) event.dataTransfer.setDragImage(bubble, Math.max(bubble.offsetWidth - 24, 0), 16)
   }
   const onDragOverItem = (event: DragEvent<HTMLDivElement>, overId: string) => {
@@ -431,22 +418,14 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const edit = editing?.itemId === item.id ? editing : null
         // While a compaction holds the queue, the first message's Send now skips it.
         const skipsCompaction = hold !== null && item.id === firstHeldId
-        // A pending steer item cannot be sent now: a subagent result that missed its turn runs as a turn of its own, and a
-        // steer sent into another process's reply is that process's to take.
+        // A pending steer item cannot be sent now: a steer sent into another process's reply is that process's to take.
         const fixed = item.intent === 'steer'
-        // Sent now while no running turn could take it: it goes next, into the turn as soon as one can take it.
-        const goesNext = !item.steerMissed && (item.sendsNext || queue.sendingNext.has(item.id))
         const queuedAt = formatMessageTime(item.enqueuedAt)
         const sendLabel = fixed
-          ? item.subagentNotice?.length || item.inboxIds?.length ? 'Runs as a turn of its own' : 'Sent into the running reply'
-          : goesNext ? SENDS_NEXT_TITLE
+          ? 'Sent into the running reply'
           : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : `Steer: send now (${steerKey})`
         // After a Stop nothing drains the queue: the next turn the person starts lifts the hold, and it sends after that.
-        const label = goesNext
-          ? <span className="queued-message-state" title={SENDS_NEXT_TITLE}>Sends next</span>
-          : item.steerMissed
-          ? <span className="queued-message-state" title={STEER_MISSED_TITLE}>Not steered</span>
-          : !last ? null : item.heldAfterStop
+        const label = !last ? null : item.heldAfterStop
           ? <span className="queued-message-state" title={HELD_AFTER_STOP_TITLE}>Held after Stop</span>
           : hold
           ? <span className="queued-message-state is-held" title="Sends after compacting"><Loader2 size={12} className="animate-spin" aria-hidden="true" />Queued</span>
@@ -463,7 +442,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             tabIndex={edit ? undefined : 0}
             aria-label={edit ? undefined : `Queued message. ${steerKey} sends it now.`}
             onKeyDown={(event) => {
-              if (edit || busy || fixed || goesNext || !isSteerKey(event, platform)) return
+              if (edit || busy || fixed || !isSteerKey(event, platform)) return
               event.preventDefault()
               event.stopPropagation()
               // The chord pressed again a moment after a steer lands on the next message (focus moved there): it sends
@@ -519,8 +498,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                       type="button"
                       className="queued-message-btn queued-message-send"
                       title={sendLabel}
-                      aria-label={fixed || skipsCompaction || goesNext ? sendLabel : 'Send the queued message now'}
-                      disabled={busy || fixed || goesNext}
+                      aria-label={fixed || skipsCompaction ? sendLabel : 'Send the queued message now'}
+                      disabled={busy || fixed}
                       // A message sent now leaves the list at the click, so the next one moves under the pointer:
                       // the second click of a double click must not send that one too.
                       onClick={(event) => { if (event.detail <= 1) void queue.steer(item.id) }}

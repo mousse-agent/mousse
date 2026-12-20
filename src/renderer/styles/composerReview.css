@@ -1,0 +1,274 @@
+/* Direct reviews (issue #3456): the composer's review target, the "ask <model>" hint and the model menu. Quiet and
+   neutral: no accent fills, no pills, status only as a small dot or word. */
+
+.composer-review {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 8px 0;
+}
+
+.composer-review-line,
+.composer-ask-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 3px 0 8px;
+  border-radius: var(--ui-row-radius, 6px);
+  font-size: 12.5px;
+}
+
+.composer-review-line {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+}
+
+.composer-review-anchor {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.composer-review-icon { flex: none; color: var(--text-secondary); }
+.composer-review-sep { flex: none; color: var(--text-secondary); }
+.composer-review-spacer { flex: 1 1 auto; }
+
+.composer-review-note {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.composer-review-anchor-text {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-review-account {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: calc(var(--ui-row-radius, 6px) - 2px);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.composer-review-account:hover,
+.composer-review-account[aria-expanded='true'] {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.composer-review-remove {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--ui-row-radius, 6px) - 2px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.composer-review-remove:hover { background: var(--ui-hover); color: var(--text-primary); }
+
+.composer-review-account:focus-visible,
+.composer-review-remove:focus-visible,
+.composer-review-remedy:focus-visible,
+.composer-ask-main:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.composer-review-refusal {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  padding: 2px 8px;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.composer-review-refusal-text { min-width: 0; flex: 1 1 auto; }
+
+.composer-review-remedy {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--ui-row-radius, 6px) - 2px);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.composer-review-remedy:hover { background: var(--ui-hover); }
+
+/* The list of a review model's levels: as narrow as its words. */
+.review-menu.review-effort-menu {
+  width: auto;
+  min-width: 132px;
+}
+
+/* "Ask <Model> directly · account ▾ … Tab": one muted line, above the box, that never blocks Enter. */
+.composer-ask-hint {
+  margin: 8px 8px 0;
+  color: var(--text-secondary);
+}
+
+.composer-ask-main {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.composer-ask-main:hover { color: var(--text-primary); }
+.composer-ask-model { color: var(--text-primary); }
+
+.composer-ask-key {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* A status dot: ready, at its usage limit, signed out or unavailable. */
+.review-status-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.review-status-dot[data-status='limited'] { background: var(--warning); }
+.review-status-dot[data-status='signed_out'],
+.review-status-dot[data-status='unavailable'] { background: var(--text-secondary); opacity: 0.7; }
+
+/* The floating model list: the composer pickers' lit menu surface and rows. */
+.review-menu {
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  max-height: 340px;
+  padding: var(--ui-menu-pad, 4px);
+  border-radius: var(--ui-menu-radius, 10px);
+  background-color: var(--ui-menu-fill, var(--floating-surface));
+  background-image: var(--ui-sheen);
+  background-repeat: no-repeat;
+  box-shadow: inset 0 1px 0 var(--specular-top), inset 0 0 0 1px var(--specular-end), var(--ui-menu-drop);
+  outline: none;
+}
+
+html[data-theme='high-contrast'] .review-menu {
+  border: 1px solid var(--border);
+  background-image: none;
+}
+
+.review-menu-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-bottom: 4px;
+  padding: 0 8px;
+  border-radius: var(--ui-menu-row-radius, 6px);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-secondary);
+}
+
+.review-menu-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.review-menu-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.review-menu-head {
+  padding: 8px 8px 2px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+/* An account under its model: indented to the model's name. */
+.review-account-row.nested { padding-left: 22px; }
+
+.review-menu-expand {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--text-secondary);
+}
+
+.review-menu-expand:hover { background: var(--ui-hover); color: var(--text-primary); }
+
+.review-account-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.review-account-name { flex: none; }
+
+.review-account-status {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-account-status[data-status='limited'] { color: var(--warning); }
+.review-account-check { flex: none; margin-left: auto; color: var(--text-secondary); }
+
+/* Takeaways a subagent left for the next message: one muted line each, with × to take it back. */
+.composer-takeaway {
+  padding-left: 6px;
+}

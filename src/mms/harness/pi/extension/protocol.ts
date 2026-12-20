@@ -97,17 +97,6 @@ export interface PiTurnResponse {
    * still checked and run by Pi's own definition. Absent: Pi's own declarations.
    */
   slimBuiltins?: true
-  /**
-   * The thread compacts its context: older tool results are cleared once the context passes half the window
-   * (`toolOutputClearing.ts`). `sizeTokens`: the thread's Compact context size, which the clearing scales to when
-   * it is smaller than the model's window. Absent: compaction is off, and every result stays.
-   */
-  toolOutputClearing?: { sizeTokens?: number }
-  /**
-   * The user turned compaction off: Pi does not compact when its threshold is passed. An overflow and `/compact` still
-   * compact.
-   */
-  compactionOff?: true
 }
 
 /**

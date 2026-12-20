@@ -120,10 +120,6 @@ export type SettleOutcome =
       cancelReason?: string
     }
 
-/** What a send that denies the thread's saved approvals did (`ThreadApprovals.settleForSend`). */
-export type SendSettlement =
-  | { refused: true }
-  | { refused?: false; requestIds: string[]; denied: string[] }
 
 export interface BootRecovery {
   /** Pending requests whose run died: answering them now continues the thread. */
@@ -377,20 +373,20 @@ export class ThreadApprovals {
    * (`canAnswerApproval`), maps the chosen option to its declared decision, settles the row if it
    * is still pending, and records the thread event. For a `live` request it also writes the
    * `request.respond` effect that delivers the answer to the waiting provider, so a crash can never
-   * lose a committed answer (`enqueueDelivery: false` leaves delivery to the caller).
+   * lose a committed answer.
    *
    * The loser of a race learns who won. For a `continue` request, `continuationDue` is set once every
    * request of its dead run is answered: the caller admits the continue turn that carries them.
    */
-  settle(requestId: string, answers: UserQuestionAnswers, answeredBy: Answerer, options: { enqueueDelivery?: boolean } = {}): SettleOutcome {
+  settle(requestId: string, answers: UserQuestionAnswers, answeredBy: Answerer): SettleOutcome {
     return this.db.transaction(() => {
       const row = this.get(requestId)
       if (!row) return { ok: false, reason: 'unknown' }
-      return this.settleRow(row, answers, answeredBy, options.enqueueDelivery === true)
+      return this.settleRow(row, answers, answeredBy)
     })
   }
 
-  private settleRow(row: ApprovalRecord, answers: UserQuestionAnswers, answeredBy: Answerer, enqueueDelivery: boolean): SettleOutcome {
+  private settleRow(row: ApprovalRecord, answers: UserQuestionAnswers, answeredBy: Answerer): SettleOutcome {
     if (row.status === 'answered')
       return { ok: false, reason: 'already_answered', ...(row.answeredBy ? { answeredBy: row.answeredBy } : {}), ...(row.decision ? { decision: row.decision } : {}) }
     if (row.status === 'cancelled') return { ok: false, reason: 'cancelled', ...(row.cancelReason ? { cancelReason: row.cancelReason } : {}) }
@@ -433,17 +429,17 @@ export class ThreadApprovals {
     if (Number(result.changes) !== 1) {
       // Another answer committed first: report it.
       const current = this.get(row.requestId)
-      return current && current.status !== 'pending' ? this.settleRow(current, answers, answeredBy, enqueueDelivery) : { ok: false, reason: 'unknown' }
+      return current && current.status !== 'pending' ? this.settleRow(current, answers, answeredBy) : { ok: false, reason: 'unknown' }
     }
     const record: ApprovalRecord = { ...row, status: 'answered', answers, decision: meaning.decision, decisionScope: meaning.scope ?? null, feedback, answeredBy: who, settledAt: at }
     event(this.store, 'approval.answered', record, { decision: meaning.decision, ...(meaning.scope ? { scope: meaning.scope } : {}), answeredBy: who, answerPath: row.answerPath })
     // Only a user creates a standing rule, in the same transaction as the answer.
     const rule = always && answeredBy.kind === 'user' ? this.grantRule(record) : null
     // Identical requests waiting beside this one (a model's parallel calls) are the same decision: allow them too.
-    const siblings = rule ? this.allowSiblings(record, answeredBy, enqueueDelivery) : []
+    const siblings = rule ? this.allowSiblings(record, answeredBy) : []
     const base = { ok: true as const, decision: meaning.decision, ...(meaning.scope ? { scope: meaning.scope } : {}), record, ...(rule ? { rule } : {}), ...(siblings.length ? { siblings } : {}) }
     if (row.answerPath === 'live') {
-      if (enqueueDelivery) this.deps.outbox.enqueue({ threadId: row.threadId, runId: row.runId, kind: 'request.respond', payload: { requestId: row.requestId } })
+      this.deps.outbox.enqueue({ threadId: row.threadId, runId: row.runId, kind: 'request.respond', payload: { requestId: row.requestId } })
       return base
     }
     const due = this.continuationDue(record)
@@ -484,13 +480,13 @@ export class ThreadApprovals {
    * the answering transaction. Only requests whose provider still waits (`live`) and that offer an option
    * allowing once; a request that already differs in any way has another fingerprint and is left alone.
    */
-  private allowSiblings(record: ApprovalRecord, answeredBy: Answerer, enqueueDelivery: boolean): string[] {
+  private allowSiblings(record: ApprovalRecord, answeredBy: Answerer): string[] {
     if (!record.fingerprint) return []
     const done: string[] = []
     for (const sibling of select(this.store, "status = 'pending' AND thread_id = ? AND fingerprint = ? AND permission_key = ? AND answer_path = 'live' AND request_id != ?", record.threadId, record.fingerprint, record.permissionKey, record.requestId)) {
       const once = onceAllowOption(sibling.questions)
       if (!once) continue
-      const outcome = this.settleRow(sibling, { [sibling.questions[0]!.id]: once.id }, answeredBy, enqueueDelivery)
+      const outcome = this.settleRow(sibling, { [sibling.questions[0]!.id]: once.id }, answeredBy)
       if (outcome.ok) done.push(sibling.requestId)
     }
     return done
@@ -577,31 +573,23 @@ export class ThreadApprovals {
   }
 
   /**
-   * A message sent while approvals wait denies them with the message as the reason (SPEC §17.3),
-   * inside the send's own admission transaction. The thread's whole delivery group is settled: every
-   * pending request, and the answered requests of a dead run that no turn has been given yet. The
-   * caller binds the returned ids to the message's run (`bindDelivery`).
-   *
-   * Nothing is settled when the sender may not answer one of them (an agent that cannot deny
-   * cannot answer): the group stays as it was and the message queues.
+   * The answers a message's run takes with it (SPEC §17.3): the answered requests of a dead run that no turn has been
+   * given yet, so none is left undelivered. Nothing while any request of the thread still waits: a message never answers
+   * one, and it waits for the person's answer (the continue turn then delivers the group). Read in the send's own
+   * admission transaction; the caller binds the ids to the message's run (`bindDelivery`).
    */
-  settleForSend(threadId: string, send: { feedback?: string; answeredBy: Answerer }): SendSettlement {
-    return this.db.transaction(() => {
-      const pending = this.listPending(threadId)
-      for (const row of pending) {
-        const rights = canAnswerApproval({ threadId: row.threadId, action: row.action, permissionKey: row.permissionKey, reason: row.reason }, send.answeredBy, { decision: 'reject' })
-        if (!rights.ok) return { refused: true }
-      }
-      const denied: string[] = []
-      for (const row of pending) {
-        const answers: UserQuestionAnswers = { ...answersFor(row.questions, 'reject'), ...(send.feedback ? { feedback: send.feedback } : {}) }
-        const outcome = this.settleRow(row, answers, send.answeredBy, false)
-        if (outcome.ok) denied.push(row.requestId)
-      }
-      const waiting = select(this.store, "thread_id = ? AND status = 'answered' AND delivered_at IS NULL AND answer_path = 'continue'", threadId)
-      const requestIds = [...new Set([...denied, ...waiting.map((row) => row.requestId)])]
-      return { requestIds, denied }
-    })
+  deliveryForSend(threadId: string): string[] {
+    if (this.listPending(threadId).length) return []
+    return select(this.store, "thread_id = ? AND status = 'answered' AND delivered_at IS NULL AND answer_path = 'continue'", threadId).map((row) => row.requestId)
+  }
+
+  /**
+   * A dead run's answers wait for the continue turn their last answer starts (`continuationDue`): every request of the
+   * run is answered and a person gave one of them. What queued behind the requests waits for that turn too.
+   */
+  continuationWaits(threadId: string): boolean {
+    return select(this.store, "thread_id = ? AND status = 'answered' AND delivered_at IS NULL AND answer_path = 'continue'", threadId)
+      .some((row) => this.continuationDue(row) !== null)
   }
 
   /**
@@ -667,14 +655,15 @@ export class ThreadApprovals {
   }
 
   /** The answer reached its waiting provider. */
-  markDelivered(requestId: string): void {
-    this.db.transaction(() => {
+  markDelivered(requestId: string): boolean {
+    return this.db.transaction(() => {
       const result = this.db
         .statement("UPDATE approval_requests SET delivered_at = ? WHERE request_id = ? AND status = 'answered' AND delivered_at IS NULL")
         .run(now(this.store), requestId)
-      if (Number(result.changes) !== 1) return
+      if (Number(result.changes) !== 1) return false
       const record = this.get(requestId)
       if (record) event(this.store, 'approval.delivered', record, {})
+      return true
     })
   }
 

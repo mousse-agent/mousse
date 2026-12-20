@@ -16,6 +16,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.join',
   'netEngine.join.code',
   'netEngine.retry',
+  'netEngine.route.choose',
   'netEngine.remove',
   'netEngine.address.add',
   'netEngine.plus.signIn',
@@ -31,10 +32,11 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.workOnThreads',
   'netEngine.plusAddress',
   // Phase 1b: routes (§1.3, §1.5, §4.3)
-  'netEngine.address.remove',
+  'netEngine.route.remove',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
+  'netEngine.routes.removeTunnel',
   'netEngine.routes.test',
   'netEngine.cloudflare.connect',
   'netEngine.cloudflare.stop',
@@ -67,14 +69,14 @@ export const NET_ENGINE_LOCAL_METHODS = [
   // A phone joined the Plus account: a window asks to be the one that shows its notice
   'netEngine.accountPhoneNotice.claim',
   // A phone on the Plus account waiting for Allow: Allow (with its level), Not now or Block; Allow… on a waiting
-  // phone's row opens its card again; and "Let phones on my Plus account in without asking" (a level, or null)
+  // phone's row opens its card again
   'netEngine.account.answer',
   'netEngine.account.reopen',
-  'netEngine.account.autoAllow',
-  // An allowed phone's level, from its row in Phones on your account
-  'netEngine.account.setLevel',
   // Unblock on a blocked phone's row: it waits for Allow again
   'netEngine.account.unblock',
+  // "Accept phone approvals from your other computers" (account trust §16), on or off
+  'netEngine.account.acceptShared',
+  'netEngine.account.automaticComputers',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -300,16 +302,22 @@ export type NetEngineDeviceState =
   | 'removing'
 
 export interface NetEngineDevice {
+  /** Only supplied for pairings that proved the same computer key. */
+  routePolicy?: import('../net/local').BridgeNodePolicy
   deviceKind?: 'phone'
   /**
    * Let in from this computer's Mousse ID account, not paired: Remove is not offered (the helper refuses it,
    * `managed_by_account`); it is removed from the account in the dashboard.
    */
   fromAccount?: true
+  /** A two-way link authorized by the current Mousse ID account. */
+  automaticComputer?: true
   phoneBotsPending?: true
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
   node: string
+  /** Stable identity of the device across pairing incarnations. */
+  deviceId?: string
   name: string
   /** Its own name, when a nickname given on this computer shows in `name` instead. */
   realName?: string
@@ -355,8 +363,10 @@ export interface NetEngineDevice {
    * `quic` on a Direct QUIC path punched from a relayed session.
    */
   route?: RouteClass | 'relay' | 'quic'
-  /** While connected through a relay: the relay's `host:port`. */
+  /** While connected through a relay: the relay's `host:port` (for details and tooltips; rows name it by `viaKind`). */
   via?: string
+  /** While connected through a relay: whose relay it is, when known. */
+  viaKind?: NetEngineRelayKind
   /** While connected through a relay: the relay's destination, `relay://host:port`, as its row is keyed. */
   viaDestination?: string
   /**
@@ -375,6 +385,11 @@ export interface NetEngineDevice {
    * per kind (helper feature `direct-status`).
    */
   directMisses?: NetEngineDirectMiss[]
+  /** Keys match the selectable route rows. Absence means this pairing cannot initiate a route. */
+  routeChoice?: {
+    preferred?: string
+    checks: Array<{ key: string; ms?: number; failed?: boolean; busy?: boolean; standby?: boolean; notFound?: boolean }>
+  }
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
   offered?: string[]
   /** Its SSH route as the owner typed it (`user@host` or an alias), when one was set up for it over SSH. */
@@ -442,12 +457,24 @@ export interface NetEngineAccessAsk {
   name: string
 }
 
+/**
+ * Whose a relay is, as Settings names it: `own`, one of this computer's own relays ("your relay"); `mousse`, a relay
+ * Mousse hosts ("Mousse relay"). A relay known as neither has no kind.
+ */
+export type NetEngineRelayKind = 'own' | 'mousse'
+
 /** What a device's row shows about relays (Phase 3 §B.5, §B.11). */
 export interface NetEngineDeviceRelay {
-  /** Relay destinations (`relay://host:port`) it can be reached through that wait for Allow. */
+  /**
+   * Relay destinations (`relay://host:port`) it can be reached through that wait for Allow: relays this computer has
+   * never trusted. Its own relays, Mousse's, ones allowed for another device and ones a device on the owner's Mousse
+   * ID account offers are allowed without asking.
+   */
   offered?: string[]
   /** Relay destinations allowed for it (by a ticket, the owner or Allow) that can be taken back. */
   allowed?: string[]
+  /** Whose each offered or allowed relay is, by destination, where known. */
+  kinds?: Record<string, NetEngineRelayKind>
   /** The relay info it sent (its manifest) has expired: its routes are tried last until it sends new info. */
   stale?: boolean
   /**
@@ -593,8 +620,17 @@ export const ENGINE_FEATURES = [
   'confirmed-link',
   // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
   'direct-status',
+  'path-choice',
+  'path-callback',
   // Account trust: client apps on this computer's Mousse Plus account (`account.status`, `account.devices`).
-  'account-access'
+  'account-access',
+  // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
+  // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
+  'account-shared-allow',
+  'account-computers',
+  // Plus Space passes for hosted Groups (`plus.spaces` routes `resolve` and `issuers`, issue #3287 D3).
+  'plus-spaces-resolve',
+  'plus-spaces-issuers'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -694,7 +730,10 @@ export interface NetEnginePlusPool {
 }
 
 /** Mousse Plus as this computer's helper sees it (Phase 4, M16). */
+export type NetEngineLinkState = 'SignedOut' | 'Linking' | 'Linked' | 'Revoked'
+
 export interface NetEnginePlus {
+  linkState?: NetEngineLinkState
   /** This build has a Plus address. */
   configured: boolean
   /** This computer is signed in to Plus. */
@@ -721,8 +760,10 @@ export interface NetEnginePlus {
   interactive?: NetEnginePlusPool
   /** Plus can't be reached since this time (Unix seconds). */
   unreachableSince?: number
-  /** The Plus relay, per class, while this computer uses one. */
+  /** The Plus relay's held blocks, per class, while this computer is registered on one. */
   relay?: { interactive?: NetEngineRelayClass; bulk?: NetEngineRelayClass }
+  /** A connection with a paired device runs through a Mousse relay now: only then does Settings show `relay`. */
+  relayInUse?: boolean
 }
 
 /**
@@ -730,6 +771,7 @@ export interface NetEnginePlus {
  * (`account.devices`, kind `client`).
  */
 export interface NetEngineAccountPhone {
+  deviceId?: string
   /** The app's identity (hex). */
   id: string
   /** What the row calls it: from the platform until the app labels itself. */
@@ -740,8 +782,6 @@ export interface NetEngineAccountPhone {
   lastSeenAt?: number
   /** It joined the account while this daemon ran (not on the first read after start). */
   joinedAt?: number
-  /** Allowed here, at this level (from its grant's role). */
-  level?: 'view' | 'work' | 'full'
   /** Waiting for Allow here: its request, to open the card again after Not now. */
   waiting?: string
   /** Blocked on this computer, as the helper says (`account.devices` member `blocked`; not reported before it does). */
@@ -754,10 +794,39 @@ export interface NetEngineAccount {
   state: string
   phones: NetEngineAccountPhone[]
   /**
-   * "Let phones on my Plus account in without asking": the role every account phone gets here, or null (ask for
-   * each). Absent when the helper does not say (an older helper, or account access off).
+   * The account's other computers, for "Also allow on" on a phone's card (account trust §16). Only while the helper
+   * has `account-shared-allow` and the list names one.
    */
-  autoAllow?: string | null
+  computers?: NetEngineAccountComputer[]
+  /** "Accept phone approvals from your other computers": absent while the helper does not say (an older helper). */
+  acceptShared?: boolean
+  /** Notices about phones a window shows once (`netEngine.accountPhoneNotice.claim` with the notice's id). */
+  notices?: NetEngineAccountNotice[]
+}
+
+/** Another computer on this computer's Mousse ID account (`account.devices`, kind `computer`). */
+export interface NetEngineAccountComputer {
+  /** Its membership (hex): what `approval.answer`'s `computers` names. */
+  endpoint: string
+  /** The name it gave itself (`account.label`), else its platform's (`Mac`, `Windows PC`, `Linux computer`). */
+  name: string
+  /** Its short device id. */
+  device: string
+}
+
+/**
+ * Something about a phone that happened away from its card: `allowed_by`, another computer of the account allowed it
+ * here (`by` names that computer when it set a name); `shared_failed`, an Allow here could not reach the computers
+ * ticked under "Also allow on", so they still ask.
+ */
+export interface NetEngineAccountNotice {
+  /** `allowed-<request>` or `shared-<request>`. */
+  id: string
+  kind: 'allowed_by' | 'shared_failed' | 'shared_sent'
+  /** The phone's name. */
+  name: string
+  by?: string
+  at: number
 }
 
 /**
@@ -893,6 +962,8 @@ export interface NetEngineStatus {
   account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
+  /** Whether to link other signed-in computers automatically. */
+  automaticComputers?: boolean
   /** Mousse ID is switched off in this build's environment (`MOUSSE_NET_ENGINE_PLUS=0`): no Sign in anywhere. */
   plusOff?: true
   /** "Remove on all my hosts": what was sent, and the questions waiting. */
@@ -903,11 +974,8 @@ export interface NetEngineStatus {
    * {start}`; asked once per installation, while the switch is on.
    */
   loginStart?: 'ask'
-  /**
-   * "Let my other devices work here" (on unless turned off), set while v1 networking is off: this group shows the
-   * switch then (`netEngine.workOnThreads {enabled}`), and v1's Devices group shows it otherwise. One setting.
-   */
-  workOnThreads?: boolean
+  /** Whether other computers may work on this computer's threads. */
+  workOnThreads: boolean
   /** This computer's own routes, when its helper speaks protocol 1.1. */
   reach?: NetEngineReach
   cloudflare?: NetEngineCloudflare

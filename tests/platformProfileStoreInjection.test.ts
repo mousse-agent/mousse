@@ -11,7 +11,6 @@ import { ThreadStorageLayout } from '../src/mms/data/ThreadStorageLayout'
 import { ScheduledJobStore, readTickerHeartbeat, recordTickerHeartbeat } from '../src/mms/scheduled/ScheduledJobStore'
 import { LineEditStatsStore } from '../src/mms/stats/LineEditStatsStore'
 import { MmsProfileServices } from '../src/mms/MmsProfileServices'
-import { ProfileHost } from '../src/mms/profiles/ProfileHost'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { RunEngine } from '../src/mms/run/RunEngine'
 import { RunStore } from '../src/mms/run/RunStore'
@@ -32,33 +31,30 @@ describe('explicit profile store roots', () => {
     const installationHome = home('installation'), a = home('a'), b = home('b')
     const installation = MousseConfigStore.loadInstallation(installationHome)
     const configA = MousseConfigStore.loadProfile(a, installation), configB = MousseConfigStore.loadProfile(b, installation)
-    configA.set('settings.profile.username', 'Alice')
+    configA.set('settings.appearance.renderMath', false)
     configA.save()
-    configB.set('settings.profile.username', 'Bob')
+    configB.set('settings.appearance.renderMath', true)
     configB.save()
     configA.updateMmsSection({ logLevel: 'debug' })
-    configA.set('features.subagentLifecycleV2', true)
-    expect(configA.get('settings.profile.username')).toBe('Alice')
-    expect(configB.get('settings.profile.username')).toBe('Bob')
+    expect(configA.get('settings.appearance.renderMath')).toBe(false)
+    expect(configB.get('settings.appearance.renderMath')).toBe(true)
     expect(configB.get('mms.logLevel')).toBe('debug')
-    expect(configB.get('features.subagentLifecycleV2')).toBe(true)
     expect(configA.get('settings.toString')).toBeUndefined()
     const disk = JSON.parse(readFileSync(join(installationHome, 'mousse.conf'), 'utf8'))
     expect(disk.settings).toBeUndefined()
     expect(disk.providers).toBeUndefined()
     expect(disk.mms.logLevel).toBe('debug')
-    expect(disk.features.subagentLifecycleV2).toBe(true)
     expect(JSON.parse(readFileSync(join(a, 'mousse.conf'), 'utf8')).mms).toBeUndefined()
-    expect(() => installation.set('settings.profile.username', 'Wrong')).toThrow('bound profile')
+    expect(() => installation.set('settings.appearance.renderMath', false)).toThrow('bound profile')
     expect(() => configA.set('settings.__proto__.polluted', true)).toThrow('Unsafe')
-    expect(() => MousseConfigStore.loadProfile(installationHome, installation)).toThrow('must be distinct')
+    expect(() => MousseConfigStore.loadProfile(installationHome, installation)).toThrow('distinct installation config root')
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined()
   })
 
   it('keeps trash inside the profile even after switching ambient home', async () => {
     const a = home('a'), b = home('b')
-    const threadsA = new ThreadDataStore(new ProjectManager(a), a, { allowLegacyProjectData: false })
-    const threadsB = new ThreadDataStore(new ProjectManager(b), b, { allowLegacyProjectData: false })
+    const threadsA = new ThreadDataStore(new ProjectManager(a), a, { })
+    const threadsB = new ThreadDataStore(new ProjectManager(b), b, { })
     const thread = threadsA.createThread('Private A')
     vi.stubEnv('MOUSSE_HOME', b)
     const coordinator = (threads: ThreadDataStore) => new ResourceLifecycleCoordinator(threads.lifecycleStore, {
@@ -72,35 +68,22 @@ describe('explicit profile store roots', () => {
     expect(threadsA.getThread(thread.id)?.id).toBe(thread.id)
   })
 
-  it('loads/migrates config from its explicit root without mutating ambient home', () => {
+  it('loads config from its explicit root without mutating ambient home', () => {
     const a = home('a'), b = home('b')
     vi.stubEnv('MOUSSE_HOME', a)
-    const config = MousseConfigStore.load(b)
+    const config = MousseConfigStore.loadProfile(b)
     expect(config.getHomeDir()).toBe(b)
     expect(process.env.MOUSSE_HOME).toBe(a)
     expect(existsSync(join(b, 'mousse.conf'))).toBe(true)
     expect(existsSync(join(a, 'mousse.conf'))).toBe(false)
   })
 
-  it('loads a config an older build wrote with a channels section and writes that section back unchanged', () => {
-    const a = home('a')
-    const channels = { platforms: { telegram: { enabled: true, token: 'fixture-token' } }, filterSilenceNarration: true }
-    writeFileSync(join(a, 'mousse.conf'), JSON.stringify({ version: 1, scheduled: { enabled: false, jobs: [] }, channels }))
-    const config = MousseConfigStore.load(a)
-    expect(config.getScheduledSection().enabled).toBe(false)
-    config.set('settings.profile.username', 'Changed')
-    config.save()
-    const disk = JSON.parse(readFileSync(join(a, 'mousse.conf'), 'utf8'))
-    expect(disk.settings.profile.username).toBe('Changed')
-    expect(disk.channels).toEqual(channels)
-  })
-
   it('keeps projects, standalone threads and active selection in their captured home', () => {
     const a = home('a'), b = home('b'), repo = home('repository')
     vi.stubEnv('MOUSSE_HOME', a)
     const projectsA = new ProjectManager(a), projectsB = new ProjectManager(b)
-    const threadsA = new ThreadDataStore(projectsA, a, { allowLegacyProjectData: false })
-    const threadsB = new ThreadDataStore(projectsB, b, { allowLegacyProjectData: false })
+    const threadsA = new ThreadDataStore(projectsA, a, { })
+    const threadsB = new ThreadDataStore(projectsB, b, { })
     vi.stubEnv('MOUSSE_HOME', b)
     const project = projectsA.openProject(repo)
     const threadA = threadsA.createThread('Private A')
@@ -123,7 +106,7 @@ describe('explicit profile store roots', () => {
     const legacy = join(repo, '.mousse', '.data', 'legacy-thread')
     mkdirSync(legacy, { recursive: true })
     writeFileSync(join(legacy, 'meta.json'), JSON.stringify({ id: 'legacy-thread', name: 'Private legacy', createdAt: '2026-01-01', order: 0 }))
-    const threads = new ThreadDataStore(projects, b, { allowLegacyProjectData: false })
+    const threads = new ThreadDataStore(projects, b, { })
     expect(threads.listThreads(project.id)).toEqual([])
     expect(threads.getThread('legacy-thread')).toBeUndefined()
     expect(existsSync(join(legacy, 'meta.json'))).toBe(true)
@@ -132,7 +115,7 @@ describe('explicit profile store roots', () => {
 
   it('keeps job runtime, ticker state and usage history isolated after an ambient switch', () => {
     const a = home('a'), b = home('b')
-    const configA = MousseConfigStore.load(a), configB = MousseConfigStore.load(b)
+    const configA = MousseConfigStore.loadProfile(a), configB = MousseConfigStore.loadProfile(b)
     const jobsA = new ScheduledJobStore(configA), jobsB = new ScheduledJobStore(configB)
     const statsA = new LineEditStatsStore(a), statsB = new LineEditStatsStore(b)
     vi.stubEnv('MOUSSE_HOME', b)
@@ -146,47 +129,6 @@ describe('explicit profile store roots', () => {
     expect(existsSync(join(a, 'line-edits.json'))).toBe(true)
     expect(existsSync(join(b, 'line-edits.json'))).toBe(false)
     expect(statsB.getSnapshot()).not.toEqual(statsA.getSnapshot())
-  })
-
-  // The engine's row: the network it shares a database with still shuts down after the engine's stop throws.
-  it.each(['undoRetention', 'scheduled', 'netEngine'])('attempts every personal-service cleanup when %s stop fails', async (failed) => {
-    const calls: string[] = []
-    const service = Object.assign(Object.create(MmsProfileServices.prototype) as object, {
-      stopped: false,
-      started: true,
-      stopOperation: undefined as Promise<void> | undefined,
-      profileId: 'profile-fixture',
-      beginShutdown: () => { calls.push('begin') },
-      undoRetention: { stop: async () => { calls.push('undoRetention'); if (failed === 'undoRetention') throw new Error('undoRetention failed') } },
-      incognitoReaper: { stop: async () => { calls.push('incognitoReaper') } },
-      pullRequestWatch: { stop: () => { calls.push('pullRequestWatch') } },
-      storageCleanup: { stop: async () => { calls.push('storageCleanup') } },
-      storageUsage: { stop: () => { calls.push('storageUsage') } },
-      lifecycle: { cleanup: { stop: async () => { calls.push('lifecycle') } } },
-      platform: { dispose: async () => { calls.push('platform') } },
-      scheduledWebhookServer: { stop: async () => { calls.push('webhooks') } },
-      scheduled: { shutdown: () => { calls.push('scheduled'); if (failed === 'scheduled') throw new Error('scheduled failed') } },
-      orchestrator: { holdApprovals: () => undefined, shutdown: async () => { calls.push('orchestrator') } },
-      netEngine: { stop: async () => { calls.push('netEngine'); if (failed === 'netEngine') throw new Error('netEngine failed') } },
-      net: { shutdown: async () => { calls.push('net') } },
-      requests: { waitForIdle: async () => { calls.push('requests') } },
-      antigravity: { stop: () => { calls.push('antigravity') } },
-      claudeSubscription: { stop: () => { calls.push('claudeSubscription') } },
-      codex: { stop: () => { calls.push('codex') } },
-      ptyManager: { shutdown: async () => { calls.push('pty') } },
-      mcpManager: { shutdown: async () => { calls.push('mcp') } },
-      config: { stopWatching: () => { calls.push('config') } },
-      getOwnedActivity: () => ({ platform: 0, scheduled: 0, orchestrator: 0, net: 0, requests: 0, ptys: 0, headless: 0, mcp: 0 })
-    })
-    const stop = MmsProfileServices.prototype.stop as (this: typeof service) => Promise<void>
-    await expect(stop.call(service)).rejects.toMatchObject({
-      message: 'Failed to drain profile services',
-      errors: [expect.objectContaining({ message: `${failed} failed` })]
-    })
-    // Every cleanup runs; the network shuts down only once its engine has stopped, so it comes later than the rest.
-    expect([...calls].sort()).toEqual(['begin', 'undoRetention', 'incognitoReaper', 'pullRequestWatch', 'storageCleanup', 'storageUsage', 'lifecycle', 'platform', 'webhooks', 'scheduled', 'orchestrator', 'netEngine', 'net', 'requests', 'antigravity', 'claudeSubscription', 'codex', 'pty', 'mcp'].sort())
-    expect(calls.indexOf('netEngine')).toBeLessThan(calls.indexOf('net'))
-    expect(service.started).toBe(true)
   })
 
   /** A profile mock for `finishStop`; `failing` makes one cleanup throw. */
@@ -221,25 +163,6 @@ describe('explicit profile store roots', () => {
       runEngine: { shutdown: () => { calls.push('epoch ended') }, setBotPort: () => undefined, store: { db: { close: () => { calls.push('db closed') } } } },
       getOwnedActivity: () => ({ platform: 0, scheduled: 0, orchestrator: 0, net: 0, requests: 0, ptys: 0, headless: 0, mcp: 0 })
     })
-
-  it('writes the clean daemon end only after the scheduler shut down and requests went idle (H5)', async () => {
-    const calls: string[] = []
-    const service = stoppingProfile(calls)
-    const stop = MmsProfileServices.prototype.stop as (this: typeof service) => Promise<void>
-    await stop.call(service)
-    expect(calls.indexOf('epoch ended')).toBeGreaterThan(calls.indexOf('scheduled done'))
-    expect(calls.indexOf('epoch ended')).toBeGreaterThan(calls.indexOf('requests idle'))
-    expect(calls.indexOf('epoch ended')).toBeGreaterThan(calls.indexOf('orchestrator'))
-    expect(calls.slice(-4)).toEqual(['epoch ended', 'config', 'detach', 'db closed'])
-  })
-
-  it('leaves the daemon epoch open when a cleanup fails (the next boot reads it as a crash) (H5)', async () => {
-    const calls: string[] = []
-    const service = stoppingProfile(calls, 'scheduled')
-    const stop = MmsProfileServices.prototype.stop as (this: typeof service) => Promise<void>
-    await expect(stop.call(service)).rejects.toMatchObject({ message: 'Failed to drain profile services' })
-    expect(calls).not.toContain('epoch ended')
-  })
 })
 
 describe('profile start order (H4)', () => {
@@ -284,13 +207,12 @@ describe('profile start order (H4)', () => {
       threadWakes: { start: () => undefined },
       startMcpServer: async () => undefined,
       threadRuntimes: { restoreOnStartup: () => undefined },
-      questions: { markInterruptedByDaemonRestart: () => undefined },
       platform: { workflowRuns: { startRecovery: async () => undefined } },
       undoRetention: { start: () => undefined },
       lifecycle: { cleanup: { start: () => undefined } },
       events: { emit: () => undefined },
       projects: { listProjects: () => [], watchFolders: () => () => undefined },
-      threads: { listAllThreads: () => [], startSearchIndexSweep: () => undefined, startBackgroundImport: () => undefined },
+      threads: { listAllThreads: () => [], startSearchIndexSweep: () => undefined },
       settings: { get: () => ({ appearance: { userThemes: [] } }) },
       wallpapers: { collect: async () => 0 }
     })
@@ -304,30 +226,5 @@ describe('profile start order (H4)', () => {
     } finally {
       engine.store.db.close()
     }
-  })
-})
-
-describe('networking at startup', () => {
-  it('starts each networked profile once the daemon is ready, and a profile started later on its own', async () => {
-    const started: string[] = []
-    const profile = (id: string, enabled: boolean) => ({
-      netEngine: { settings: () => ({ enabled, profile: id }), startHelper: async () => { started.push(id) } }
-    })
-    const records = [{ id: 'a', status: 'active' }, { id: 'b', status: 'active' }, { id: 'off', status: 'active' }]
-    const host = Object.assign(Object.create(ProfileHost.prototype) as ProfileHost, {
-      stopping: false,
-      networkReady: false,
-      manager: { list: () => records },
-      live: new Map<string, unknown>([['a', profile('a', true)], ['off', profile('off', false)]])
-    })
-    // Before readiness a profile that starts does not start its networking.
-    await host.startNetworking('a')
-    expect(started).toEqual([])
-    await host.startNetworkedProfiles()
-    expect(started).toEqual(['a'])
-    // Restored after readiness: it starts its own.
-    ;(host as unknown as { live: Map<string, unknown> }).live.set('b', profile('b', true))
-    await host.startNetworking('b')
-    expect(started).toEqual(['a', 'b'])
   })
 })

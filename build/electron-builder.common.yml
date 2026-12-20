@@ -1,0 +1,62 @@
+# Shared resource layout for the desktop app and the CLI.
+afterPack: scripts/after-pack.mjs
+directories:
+  buildResources: resources
+compression: normal
+npmRebuild: false
+# Apply these exclusions after the app or CLI file list.
+files:
+  - '!**/*.map'
+  - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**'
+  - '!**/node_modules/lucide-react/**'
+  - '!**/node_modules/monaco-editor/**'
+  - '!**/node_modules/@monaco-editor/**'
+  - '!**/node_modules/react/**'
+  - '!**/node_modules/react-dom/**'
+  - '!**/node_modules/react-markdown/**'
+  - '!**/node_modules/rehype-highlight/**'
+  - '!**/node_modules/remark-gfm/**'
+  - '!**/node_modules/zustand/**'
+  - '!**/node_modules/@xterm/**'
+  - '!**/node_modules/node-pty/src/**'
+  - '!**/node_modules/node-pty/deps/**'
+  - '!**/node_modules/node-pty/scripts/**'
+  - '!**/node_modules/node-pty/prebuilds/win32-arm64/**'
+  - '!**/node_modules/node-pty/**/*.{map,ts,md}'
+  - '!**/node_modules/node-pty/**/*.test.js'
+asarUnpack:
+  - out/net-native/**
+  - node_modules/@koromix/**
+  - out/pi-runtime/**
+  - node_modules/node-pty/build/Release/**
+  - node_modules/node-pty/prebuilds/darwin-*/**
+  - node_modules/node-pty/prebuilds/win32-x64/**
+  - node_modules/node-pty/prebuilds/linux-x64/**
+  - node_modules/node-pty/third_party/**
+  - node_modules/@node-datachannel/**
+  - node_modules/@koromix/koffi-win32-*/**
+  - node_modules/@cursor/sdk-*/**
+  - node_modules/sharp/**
+  - node_modules/@img/**
+  - out/main/cursorHost.js
+  - out/main/threadDbWorker.js
+  - out/cli/threadDbWorker.js
+  - out/main/usageHistoryWorker.js
+  - out/cli/usageHistoryWorker.js
+  - out/main/lanFrontWorker.cjs
+  - out/cli/lanFrontWorker.cjs
+win:
+  icon: resources/icon.ico
+  signExecutable: false
+  extraResources:
+    - from: native/sshd-helper/target/release/sshd.exe
+      to: editor-ssh/sshd.exe
+    - from: native/bot-runner/target/release/mousse-bot-run.exe
+      to: bot-runner/mousse-bot-run.exe
+linux:
+  category: Development
+  extraResources:
+    - from: native/sandbox-helpers/target/package
+      to: sandbox-helpers
+mac:
+  category: public.app-category.developer-tools

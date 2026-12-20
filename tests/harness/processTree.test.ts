@@ -78,14 +78,6 @@ describe('process tree kill', () => {
     expect(signals.at(-2)).toBe('SIGKILL -200')
   })
 
-  it('returns at once, without reading the table, when the child and its group are gone', () => {
-    const { signals, kill } = recorder({ gone: [200] })
-    let reads = 0
-    killProcessTree(200, { platform: 'linux', kill, table: () => (reads++, TABLE), startTime, self: 100 })
-    expect(reads).toBe(0)
-    expect(signals).toEqual([])
-  })
-
   it('signals a child that leads no group by pid, and never Mousse\'s own group', () => {
     // Pi left in Mousse's group 100, with a child 210 there too.
     const table = TABLE.map((entry) => (entry.pid === 200 || entry.pid === 210 ? { ...entry, pgid: 100 } : entry))

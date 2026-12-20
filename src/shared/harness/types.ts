@@ -21,21 +21,20 @@ export type HarnessDriverKind = ProviderDriverKind
  * `contextUsage` keep the meaning of `ProviderCapabilities` in `harness/adapter.ts`.
  */
 export interface HarnessCaps {
-  /** How steer text reaches a live turn (`CommandPolicy.steerStrategy`). */
-  steer: 'native' | 'interrupt_restart' | 'queue_only'
   /**
-   * When the adapter reports a tool call, so a person's steer can wait for it (`CommandPolicy.steerDelivery`):
-   * `announce` before it runs, `start` when it starts, `none` when the adapter keeps the behaviour from before
-   * the hold (a steer cuts in at once). Caps from before the key existed read as `none`.
+   * How a person's steer reaches a live turn (`DeliveryController`). Whatever the mode, it never waits for a call that
+   * only reads or waits, nor for a `turn_end` provider's turn end: when stopping what runs is cheap it goes in at once,
+   * by an interrupt where the provider cannot take it then:
+   * - `native`: the provider takes it mid-turn itself: at once while the model writes, after a running call on its own;
+   * - `cut_on_announce`: Mousse waits for the running call, then cuts the reply;
+   * - `turn_end`: the provider takes nothing mid-turn: Mousse waits for the running call, then interrupts.
    */
-  steerBoundary: 'announce' | 'start' | 'none'
+  humanSteerMode: 'native' | 'cut_on_announce' | 'turn_end'
   /**
-   * The release window after a tool on a `start` provider (`CommandPolicy.steerReleaseWindow`): twice the largest
-   * gap measured between a tool's result and the next start of the same response, plus 100 ms. `null`: no window
-   * applies (`announce`, `none`), or the gap was never measured, and then a held steer waits for the provider's turn
-   * to end (strict release), whatever the instance's setting. Caps from before the key existed read as `null`.
+   * How an agent's note or a subagent notice reaches a live turn: `native_background` the provider takes it at its
+   * next step by itself; `tool_boundary` it waits until no foreground tool runs.
    */
-  steerSettleMs: number | null
+  agentNoticeDelivery: 'native_background' | 'tool_boundary'
   /** The live turn can be interrupted natively (`CommandPolicy.stopStrategy`). */
   interrupt: boolean
   rollback: 'native' | 'none'
@@ -44,7 +43,6 @@ export interface HarnessCaps {
   events: 'rich' | 'sparse'
   /** `strong` only with evidence for the whole execution profile; weak never auto-restores. */
   containment: 'strong' | 'weak'
-  historyInjection: 'native' | 'prompt'
   /** The Mousse MCP server can be attached to a turn. */
   mcp: boolean
   /**
@@ -92,11 +90,11 @@ export interface HarnessCaps {
  */
 export type RunCapabilities = Pick<
   HarnessCaps,
-  'steer' | 'steerBoundary' | 'steerSettleMs' | 'interrupt' | 'rollback' | 'fork' | 'events' | 'containment' | 'historyInjection' | 'mcp' | 'childPolicy'
+  'humanSteerMode' | 'agentNoticeDelivery' | 'interrupt' | 'rollback' | 'fork' | 'events' | 'containment' | 'mcp' | 'childPolicy'
 >
 
 export const HARNESS_CAP_KEYS = [
-  'steer', 'steerBoundary', 'steerSettleMs', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'historyInjection', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
+  'humanSteerMode', 'agentNoticeDelivery', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
 ] as const satisfies ReadonlyArray<keyof HarnessCaps>
 
 /** What a caller picks to run an agent. */
@@ -291,7 +289,6 @@ export const HARNESS_ERROR_CODES = [
   /** A turn, tool-call, token or cost limit refused the next step (`HarnessError.limit`). */
   'budget_exhausted',
   /** The connection was retired by a Mousse update and must be moved before it runs again. */
-  'provider_retired'
 ] as const
 export type HarnessErrorCode = (typeof HARNESS_ERROR_CODES)[number]
 
@@ -339,18 +336,6 @@ export function isRetriesExhausted(error: unknown): boolean {
   return error instanceof AppError && (error.details as { retriesExhausted?: unknown } | undefined)?.retriesExhausted === true
 }
 
-/**
- * The instance id that runs and provider refs carried when a turn with no selection ran on the bare
- * pi loop. That route is gone: such a record never resolves again (a binding is `binding_stale`, a
- * ref is not active), and the thread's next turn resolves the default model.
- */
-const RETIRED_BARE_ROUTE_ID = 'pi'
-
-/** Whether a stored binding or ref was made on the retired bare pi route. */
-export function onRetiredBareRoute(instanceId: string | undefined): boolean {
-  return instanceId === RETIRED_BARE_ROUTE_ID
-}
-
 const HARNESS_ERROR_CATEGORY: Record<HarnessErrorCode, ErrorCategory> = {
   instance_unknown: 'invalid',
   instance_disabled: 'unavailable',
@@ -378,7 +363,6 @@ const HARNESS_ERROR_CATEGORY: Record<HarnessErrorCode, ErrorCategory> = {
   binding_stale: 'conflict',
   no_model_selected: 'invalid',
   budget_exhausted: 'denied',
-  provider_retired: 'unsupported'
 }
 
 /** The protocol-safe error for a `HarnessError` (its message is audited text, never vendor output). */
@@ -447,6 +431,12 @@ export interface ModelPrefs {
 }
 
 /**
+ * The most ids a prefs list keeps, and the most a patch may send in one list. Well above the
+ * largest provider listings (OpenRouter and Vercel's gateway list over 500), so "Hide all" fits.
+ */
+export const MODEL_PREFS_MAX_IDS = 2000
+
+/**
  * Each present list field replaces the stored one. `star`/`unstar` and `hide`/`unhide` add or
  * remove ids against the stored lists instead, so overlapping saves (a reorder and a star, two
  * stars) never write back a stale copy of another field or of each other.
@@ -505,11 +495,6 @@ export interface InstanceConfigPatch {
    * own) or `existing` (the user's Codex CLI). Set when the entry is added; it cannot change.
    */
   setup?: 'managed' | 'existing'
-  /**
-   * Takes the settings an older Mousse version left in the provider's own settings file
-   * (`InstanceSnapshot.settingsNotice` `older_conflict`); every other field is ignored.
-   */
-  useOlderSettings?: true
   /**
    * A model API's provider (`pi`), at add only: the entry's id carries it (`pi:<provider>`), so it is
    * never stored and never changes.

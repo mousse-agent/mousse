@@ -15,15 +15,13 @@ const DECLARATION_DIRS = ['src/mms/harness/drivers/', 'src/mms/harness/vendors/'
 
 /** Each key of `HarnessCaps` and the reader functions that read it; `satisfies` keeps it exact. */
 const READERS = {
-  steer: ['steerStrategy', 'steerDelivery'],
-  steerBoundary: ['steerDelivery', 'steerReleaseWindow'],
-  steerSettleMs: ['steerReleaseWindow'],
+  humanSteerMode: ['steerStrategy'],
+  agentNoticeDelivery: ['steerStrategy'],
   interrupt: ['stopStrategy'],
   rollback: ['canUndoNatively'],
   fork: ['forkStrategy'],
   events: ['heartbeatToleranceMs'],
   containment: ['restoreMode'],
-  historyInjection: ['handoffDelivery'],
   mcp: ['mcpAttachable'],
   childPolicy: ['subagentTargetRefusal'],
   contextUsage: ['contextGauge'],

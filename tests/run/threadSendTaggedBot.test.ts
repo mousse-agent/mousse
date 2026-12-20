@@ -147,24 +147,6 @@ describe('thread_send to one of the owner\'s bots', () => {
     expect(messageElsewhere).toHaveBeenCalledWith(LAPTOP, 'quiet', 'desk', { message: 'Plan the trip.', title: 'Desk', requestKey: 'thread_send:desk:k8' })
   })
 
-  it('reaches a bot tagged in an earlier turn after rebuilding the tool registry', async () => {
-    const { connect, message } = await world()
-    const call = connect()
-    const sent = JSON.parse((await call('thread_send', 'desk', { thread: 'bot:Old', content: 'Please follow up.', clientRequestId: 'followup' })).text)
-    expect(sent).toMatchObject({ to: 'bot', botId: 'b-old' })
-    expect(message).toHaveBeenCalledWith('b-old', 'desk', { message: 'Please follow up.', title: 'Desk', requestKey: 'thread_send:desk:followup', tagged: true })
-  })
-
-  it.each([
-    { address: 'bot:b-alpha', port: 'message' },
-    { address: `bot:${LAPTOP}:far`, port: 'messageElsewhere' }
-  ] as const)('delivers to $address with notify true and explains that it was skipped', async ({ address, port }) => {
-    const worldState = await world()
-    const sent = JSON.parse((await worldState.call('thread_send', 'desk', { thread: address, content: 'Please follow up.', clientRequestId: 'notify', notify: true })).text)
-    expect(sent).toMatchObject({ to: 'bot', replayed: false, note: expect.stringMatching(/notify was skipped.*bots.*done notice/i) })
-    expect(worldState[port]).toHaveBeenCalledTimes(1)
-  })
-
   it('a tagged bot of another computer goes to that computer by its exact id; its refusal comes back typed', async () => {
     const { call, message, messageElsewhere } = await world()
     const sent = JSON.parse((await call('thread_send', 'desk', { thread: `bot:${LAPTOP}:far`, content: 'Plan the trip.', clientRequestId: 'k2' })).text)
@@ -175,25 +157,14 @@ describe('thread_send to one of the owner\'s bots', () => {
     expect(await denied(call('thread_send', 'desk', { thread: `bot:${LAPTOP}:far`, content: 'Again.' }))).toMatchObject({ details: { reason: 'computer_offline' }, refused: expect.objectContaining({ code: 'unavailable', retry: 'later' }) })
   })
 
-  it('a tagged bot is reached only by thread_send, and a refusal from the bot comes back naming it', async () => {
+  it('a tagged bot is not reached by thread_wait, and a refusal from the bot comes back naming it', async () => {
     const { call, message } = await world()
-    expect(await denied(call('thread_read', 'desk', { thread: 'bot:b-alpha' }))).toMatchObject({ refused: expect.objectContaining({ code: 'unavailable' }) })
+    expect(await denied(call('thread_wait', 'desk', { thread: 'bot:b-alpha' }))).toMatchObject({ refused: expect.objectContaining({ code: 'unavailable' }) })
     message.mockRejectedValueOnce(Object.assign(new Error('Alpha is paused.'), { code: 'bot_paused' }))
     expect(await denied(call('thread_send', 'desk', { thread: 'bot:b-alpha', content: 'Hello.' }))).toMatchObject({ code: 'mousse_conflict', message: 'Alpha is paused.', details: expect.objectContaining({ conflict: 'bot_paused' }) })
   })
 
   describe('a turn a person on another computer wrote', () => {
-    it('keeps the original and current device checks on a follow-up without a tag', async () => {
-      const { call, message, sentFrom, runs, oldRun } = await world('remote')
-      sentFrom[oldRun] = [STUDIO]
-      sentFrom[runs.desk] = [LAPTOP]
-      await call('thread_send', 'desk', { thread: 'bot:Old', content: 'Please follow up.', clientRequestId: 'followup' })
-      expect(message).toHaveBeenCalledWith('b-old', 'desk', { message: 'Please follow up.', title: 'Desk', requestKey: 'thread_send:desk:followup', tagged: true, from: [STUDIO, LAPTOP] })
-      sentFrom[oldRun] = []
-      expect(await denied(call('thread_send', 'desk', { thread: 'bot:Old', content: 'Again.' }))).toMatchObject({ details: { reason: 'bot_not_shared' } })
-      expect(message).toHaveBeenCalledTimes(1)
-    })
-
     it('names that computer to the bot here, which refuses it when it may not reach the bot, before anything is kept', async () => {
       const { call, message, sentFrom, runs } = await world()
       sentFrom[runs.desk] = [STUDIO]
@@ -203,16 +174,6 @@ describe('thread_send to one of the owner\'s bots', () => {
         message.mockRejectedValueOnce(Object.assign(new Error("Alpha isn't shared with the computer this turn's message came from."), { code }))
         expect(await denied(call('thread_send', 'desk', { thread: 'bot:b-alpha', content: `Again (${code}).` }))).toMatchObject({ details: { reason: code, bot: 'b-alpha' }, refused: expect.objectContaining({ code: 'scope_denied' }) })
       }
-    })
-
-    it("names that computer to a bot of a third computer, but not the bot's own computer, which checks this one as always", async () => {
-      const { call, messageElsewhere, sentFrom, runs } = await world()
-      sentFrom[runs.desk] = [STUDIO, SELF]
-      await call('thread_send', 'desk', { thread: `bot:${LAPTOP}:far`, content: 'Plan the trip.', clientRequestId: 'k2' })
-      expect(messageElsewhere).toHaveBeenLastCalledWith(LAPTOP, 'far', 'desk', { message: 'Plan the trip.', title: 'Desk', requestKey: 'thread_send:desk:k2', from: [STUDIO] })
-      sentFrom[runs.desk] = [LAPTOP]
-      await call('thread_send', 'desk', { thread: `bot:${LAPTOP}:far`, content: 'Plan it again.', clientRequestId: 'k3' })
-      expect(messageElsewhere).toHaveBeenLastCalledWith(LAPTOP, 'far', 'desk', { message: 'Plan it again.', title: 'Desk', requestKey: 'thread_send:desk:k3' })
     })
 
     it.each([

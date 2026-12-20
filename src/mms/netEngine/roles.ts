@@ -197,7 +197,8 @@ export class EngineRoles {
   private async record(node: NodeId, role: string): Promise<void> {
     const helper = this.port.helper()
     const row = this.port.peers.serving(node)
-    if (this.stopped || !helper || !row) return
+    // An automatic link must never create a persisted peer that outlives its grant.
+    if (this.stopped || !helper || !row || row.computerBinding) return
     const listed = await helper.request('peers.list')
     const peer = (Array.isArray(listed.peers) ? listed.peers : []).find(
       (item: Record<string, unknown>) => item?.identity === row.endpoint

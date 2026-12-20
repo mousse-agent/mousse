@@ -23,11 +23,11 @@ export function readProjectThreadDefaults(value: unknown): ProjectThreadDefaults
   if (model === null) defaults.model = null
   else if (model && typeof model === 'object' && !Array.isArray(model)) {
     const { llmProvider, model: id, instanceId, effort, name } = model as Record<string, unknown>
-    if (typeof llmProvider === 'string' && llmProvider.length <= 256 && typeof id === 'string' && id.length > 0 && id.length <= 512) {
+    if (typeof instanceId === 'string' && instanceId.trim() && instanceId.length <= 256 && typeof llmProvider === 'string' && llmProvider.length <= 256 && typeof id === 'string' && id.length > 0 && id.length <= 512) {
       defaults.model = {
         llmProvider,
         model: id,
-        ...(typeof instanceId === 'string' && instanceId.length <= 256 ? { instanceId } : {}),
+        instanceId,
         ...(typeof effort === 'string' && effort.length <= 64 ? { effort } : {}),
         ...(typeof name === 'string' && name.length <= 256 ? { name } : {})
       }

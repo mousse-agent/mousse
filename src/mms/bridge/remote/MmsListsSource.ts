@@ -125,11 +125,11 @@ export interface ListsSnapshot {
       | 'expiresAt'
       | 'expiryStopsRun'
     > & {
-      /** `archivedAt` again, for a reader that runs an older Mousse. */
+      /** `archivedAt` again, for the phone app, which reads only this name (`withLegacySettledAt`). */
       settledAt?: string
     } &
       /** Out of the sidebar, and the bot that started it ("a bot" for a reader that may not see that bot). */
-      Partial<Pick<Thread, 'hidden' | 'startedByBot' | 'answeredAs' | 'openSecretRequests'>> &
+      Partial<Pick<Thread, 'hidden' | 'muted' | 'hide' | 'startedByBot' | 'answeredAs' | 'openSecretRequests'>> &
       /**
        * Only in a private lists stream: the subagent rows' place in the tree, what the thread runs with, and who started
        * it, so another computer lists, nests and links it as this one does.
@@ -335,6 +335,8 @@ export class MmsListsSource {
    * lists again a moment later.
    */
   private watched: { generation: number; snapshot: ListsSnapshot; digest: string; shape?: string } | undefined
+  /** Stack-scoped hook set only during `watchedSnapshot()` so `trimmed()` can hand off its digest without retaining JSON. */
+  private onSerialized: ((snapshot: ListsSnapshot, json: string) => void) | undefined
 
   /**
    * The chats are read from disk. While a watcher runs, both `watch` and `snapshot` reuse the last read
@@ -379,8 +381,20 @@ export class MmsListsSource {
   private watchedSnapshot(): { snapshot: ListsSnapshot; digest: string; shape: () => string } {
     let watched = this.watched
     if (!watched || watched.generation !== this.generation) {
-      const snapshot = this.snapshot()
-      watched = this.watched = { generation: this.generation, snapshot, digest: digestOf(JSON.stringify(snapshot)) }
+      let serialized: { snapshot: ListsSnapshot; digest: string } | undefined
+      const previous = this.onSerialized
+      this.onSerialized = (value, json) => {
+        serialized = { snapshot: value, digest: digestOf(json) }
+      }
+      let snapshot: ListsSnapshot
+      try {
+        snapshot = this.snapshot()
+      } finally {
+        this.onSerialized = previous
+      }
+      const digest =
+        serialized && serialized.snapshot === snapshot ? serialized.digest : digestOf(JSON.stringify(snapshot))
+      watched = this.watched = { generation: this.generation, snapshot, digest }
     }
     const current = watched
     return { snapshot: current.snapshot, digest: current.digest, shape: () => (current.shape ??= withoutTimes(current.snapshot)) }
@@ -418,13 +432,20 @@ export class MmsListsSource {
    * another computer asks for them with a read when it needs them.
    */
   private trimmed(snapshot: ListsSnapshot, inventory: readonly Thread[]): ListsSnapshot {
-    if (Buffer.byteLength(JSON.stringify(snapshot)) <= PRIVATE_SOFT_LIMIT_BYTES) return snapshot
+    const json = JSON.stringify(snapshot)
+    if (Buffer.byteLength(json) <= PRIVATE_SOFT_LIMIT_BYTES) {
+      this.onSerialized?.(snapshot, json)
+      return snapshot
+    }
     const cutoff = Date.now() - ARCHIVE_KEEP_MS
     const dropped = new Set<string>()
     for (const thread of inventory)
       if (thread.archivedAt && !thread.lineage && new Date(thread.archivedAt).getTime() < cutoff)
         dropped.add(thread.id)
-    if (!dropped.size) return snapshot
+    if (!dropped.size) {
+      this.onSerialized?.(snapshot, json)
+      return snapshot
+    }
     // Whatever hangs below a dropped thread goes with it.
     for (let grew = true; grew;) {
       grew = false
@@ -498,7 +519,7 @@ export class MmsListsSource {
           order: thread.order,
           pinnedAt: thread.pinnedAt,
           archivedAt: thread.archivedAt,
-          // The same time for a computer or a phone that runs an older Mousse, which reads only `settledAt`.
+          // The same time for the phone app, which reads only `settledAt` (`withLegacySettledAt`).
           ...(thread.archivedAt ? { settledAt: thread.archivedAt } : {}),
           startedAt: thread.startedAt,
           worktreeEnabled: thread.worktreeEnabled,
@@ -508,6 +529,8 @@ export class MmsListsSource {
           // Out of the sidebar there as here (`Thread.hidden`): its My threads leaves it out, All lists it. A reader that
           // runs an older Mousse reads no such key and lists it with the rest.
           ...(thread.hidden ? { hidden: true } : {}),
+          ...(thread.muted ? { muted: true } : {}),
+          ...(thread.hide ? { hide: thread.hide } : {}),
           // The Bot threads filter, the bot's face and its Started-by bar there read the bot (`Thread.startedByBot`).
           // A bot of another computer (`node`) goes as "a bot" (`withHiddenBots`).
           ...(thread.startedByBot ? { startedByBot: { botId: thread.startedByBot.botId, name: thread.startedByBot.name, ...(thread.startedByBot.node ? { node: thread.startedByBot.node } : {}) } } : {}),
@@ -610,13 +633,22 @@ export class MmsListsSource {
     on(s.threads as unknown as Emitter, 'created')
     on(s.threads as unknown as Emitter, 'updated')
     on(s.events as unknown as Emitter, 'threads:updated')
+    const refreshOrigins = (): void => {
+      if (!this.options.private) return
+      const projects = s.projects.listProjects()
+      if (!projects.length) return
+      const before = projects.map((project) => cachedProjectOrigin(project))
+      void refreshProjectOrigins(projects).then(() => {
+        if (projects.some((project, index) => cachedProjectOrigin(project) !== before[index])) poke()
+      }, onError)
+    }
     const projectsChanged = (): void => {
       poke()
-      if (this.options.private) void refreshProjectOrigins(s.projects.listProjects()).then(poke, onError)
+      refreshOrigins()
     }
     s.events.on('projects:updated', projectsChanged)
     disposers.push(() => s.events.off('projects:updated', projectsChanged))
-    if (this.options.private) void refreshProjectOrigins(s.projects.listProjects()).then(poke, onError)
+    refreshOrigins()
     for (const event of [
       'thread-started',
       'turn-state',

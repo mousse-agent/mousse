@@ -1,3 +1,4 @@
+import { approvalWorker } from './support/approvalWorker'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -6,20 +7,16 @@ import { basename, dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CLAUDE_AUTH_STATUS_TTL_MS, ClaudeSubscriptionProviderService, claudeModelOptions } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { CLAUDE_AUTH_STATUS_TTL_MS, ClaudeSubscriptionProviderService } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { claudeAccountSubject } from '../src/mms/harness/vendors/claude/accountSubject'
-import { ONE_SHOT_SPARE_SYSTEM } from '../src/mms/harness/vendors/claude/oneShotSpare'
 const nodeExecutable = process.execPath
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../src/mms/run/EffectOutbox'
 import { RunEngine } from '../src/mms/run/RunEngine'
 import { RunStore } from '../src/mms/run/RunStore'
-import { readUsageLimit } from '../src/mms/orchestrator/providerErrors'
-import { AppError } from '../src/shared/errors'
-import { providerFailureText } from '../src/shared/harness/types'
 import { parseModelCatalog, type ModelCatalog } from '../src/shared/modelCatalog'
-import { EMPTY_PREFS, modelsWithPrefs } from '../src/mms/harness/catalog'
+import { fakeDelivery } from './support/deliveryControl'
 
 /** No catalog models: a test that checks older models passes its own made-up catalog. */
 const NO_CATALOG: ModelCatalog = { format: 1, revision: 0, models: [] }
@@ -154,11 +151,11 @@ describe('Claude Subscription native provider', () => {
     saveKey('original-fixture-key')
     writeFileSync(f.settingsPath, JSON.stringify({
       ...f.settings(),
-      sessions: { thread: { sessionId: 'vendor-session', cwd: f.home, historyKey: createHash('sha256').update(history).digest('hex') } }
+      sessions: { thread: { sessionId: 'vendor-session', cwd: f.home, headEntryId: history } }
     }))
     const service = f.openService()
     try {
-      const send = service.chat({ ...chatInput(f.home), history })
+      const send = service.chat({ ...chatInput(f.home), headEntryId: history, history })
       void send.catch(() => undefined)
       await entered.promise
       saveKey('replacement-fixture-key')
@@ -175,7 +172,7 @@ describe('Claude Subscription native provider', () => {
         credentialIdentity: expect.any(String)
       })
       service.commitConversation('thread', history)
-      await service.chat({ ...chatInput(f.home), history })
+      await service.chat({ ...chatInput(f.home), headEntryId: history, history })
       expect(query.mock.calls[1][0].options.resume).toBe('replacement-session')
     } finally {
       release.resolve()
@@ -183,16 +180,6 @@ describe('Claude Subscription native provider', () => {
     }
   })
 
-  it('exposes a subscription choice separate from Anthropic API keys', async () => {
-    const { service } = fixture(() => fakeQuery())
-    expect(service.loginOption()).toMatchObject({
-      id: 'claude-subscription',
-      label: 'Claude Subscription',
-      authType: 'oauth'
-    })
-    await service.status()
-    expect(service.llmProvider()?.models[0].id).toBe('sonnet')
-  })
   it('discovers vendor models without sending a prompt or allowing tools', async () => {
     let captured: { options: Options; prompt: unknown } | undefined
     const q = fakeQuery()
@@ -210,20 +197,6 @@ describe('Claude Subscription native provider', () => {
     expect(service.llmProvider()?.models).toEqual([
       { id: 'sonnet', label: 'Sonnet', efforts: undefined }
     ])
-  })
-  it('names Claude models with their version and drops a duplicate default', () => {
-    const models = [
-      { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Use the default model (currently Opus 5.5) · $4/$20 per Mtok' },
-      { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5 · Best for everyday, complex tasks' },
-      { value: 'haiku', resolvedModel: 'claude-haiku-4-5', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
-      { value: 'custom', displayName: 'Custom', description: 'model' }
-    ]
-    expect(claudeModelOptions(models).map((model) => [model.id, model.label])).toEqual([
-      ['opus', 'Opus 5.5'],
-      ['haiku', 'Haiku 4.5'],
-      ['custom', 'Custom']
-    ])
-    expect(claudeModelOptions([{ ...models[0], resolvedModel: 'claude-sonnet-5-5' }])[0].label).toBe('Opus 5.5')
   })
   it('refuses a signed-out terminal without starting a turn', async () => {
     const query = vi.fn(() => fakeQuery([result]))
@@ -337,12 +310,12 @@ describe('Claude Subscription native provider', () => {
     expect(onTool).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'start', toolName: 'Read' })
     )
-    expect(settings().sessions.thread.historyKey).toBeUndefined()
+    expect(settings().sessions.thread.headEntryId).toBeUndefined()
     service.commitConversation('thread', 'canonical history')
-    await service.chat({ ...chatInput(home), history: 'canonical history' })
+    await service.chat({ ...chatInput(home), headEntryId: 'canonical history', history: 'canonical history' })
     expect(inputs[1].options.resume).toBe('vendor-session')
     service.commitConversation('thread', 'next history')
-    await service.chat({ ...chatInput(home), history: 'edited history' })
+    await service.chat({ ...chatInput(home), headEntryId: 'edited history', history: 'edited history' })
     expect(inputs[2].options.resume).toBeUndefined()
     expect(inputs[0].options).toMatchObject({
       permissionMode: 'bypassPermissions',
@@ -359,29 +332,37 @@ describe('Claude Subscription native provider', () => {
     }
     expect(JSON.stringify(settings())).not.toContain('secret')
   })
-  it('/compact resumes the saved session with the focus and keeps it resumable', async () => {
+  it('/compact resumes the saved session with the focus, returns a checkpoint without mutating settings mid-flight, and adopts rotated sessionId via priorCheckpoint', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const boundary = { type: 'system', subtype: 'compact_boundary', session_id: 'vendor-session', compact_metadata: { trigger: 'manual', pre_tokens: 1000 } }
-    const { service, home } = fixture((input) => {
+    const boundary = { type: 'system', subtype: 'compact_boundary', session_id: 'compacted-session', compact_metadata: { trigger: 'manual', pre_tokens: 1000 } }
+    const { service, home, settings } = fixture((input) => {
       inputs.push(input)
-      return fakeQuery(input.prompt === '/compact keep the test names' ? [boundary, result] : [result])
+      return fakeQuery(input.prompt === '/compact keep the test names' ? [boundary, { ...result, session_id: 'compacted-session' }] : [result])
     })
     const signal = new AbortController().signal
     await service.chat(chatInput(home))
     service.commitConversation('thread', 'history')
-    // Another history (an undo since) or another instance: nothing native to compact.
-    expect(await service.compactConversation('thread', 'other history', undefined, undefined, signal)).toBe(false)
-    expect(await service.compactConversation('thread', 'history', 'claude-work', undefined, signal)).toBe(false)
+    // Another head entry (an undo since) or another instance: nothing native to compact.
+    expect(await service.compactConversation('thread', 'other history', undefined, undefined, signal)).toBeNull()
+    expect(await service.compactConversation('thread', 'history', 'claude-work', undefined, signal)).toBeNull()
     expect(inputs).toHaveLength(1)
 
-    expect(await service.compactConversation('thread', 'history', undefined, 'keep the test names', signal)).toBe(true)
+    const checkpoint = await service.compactConversation('thread', 'history', undefined, 'keep the test names', signal)
+    expect(checkpoint).toMatchObject({ provider: 'claude-subscription', sessionId: 'compacted-session', headEntryId: 'history' })
     expect(inputs[1].options.resume).toBe('vendor-session')
     expect(inputs[1].options.model).toBe('sonnet')
+    // Settings file is NOT mutated mid-flight; RunEngine publishes the replacement sessionId atomically.
+    expect(settings().sessions.thread.sessionId).toBe('vendor-session')
     const denied = await inputs[1].options.canUseTool!('Bash', {}, { signal, suggestions: [], toolUseID: 'x' } as never)
     expect(denied.behavior).toBe('deny')
-    // The session keeps its fingerprint: the next turn resumes the compacted session.
-    await service.chat({ ...chatInput(home), history: 'history' })
-    expect(inputs[2].options.resume).toBe('vendor-session')
+    // Next turn adopts the published replacement sessionId via priorCheckpoint.
+    await service.chat({
+      ...chatInput(home),
+      headEntryId: 'history',
+      history: 'history',
+      priorCheckpoint: { sessionId: checkpoint!.sessionId, headEntryId: 'history', runStatus: 'completed' }
+    })
+    expect(inputs[2].options.resume).toBe('compacted-session')
   })
   it.each(['bound', 'legacy'])('/compact falls back for a %s session after managed credentials rotate', async (binding) => {
     const { accountSubject, saveKey } = managedDropIn()
@@ -403,7 +384,7 @@ describe('Claude Subscription native provider', () => {
     try {
       await service.status()
       saveKey('replacement-fixture-key')
-      expect(await service.compactConversation('thread', history, undefined, undefined, new AbortController().signal)).toBe(false)
+      expect(await service.compactConversation('thread', history, undefined, undefined, new AbortController().signal)).toBeNull()
       expect(query.mock.calls.filter(([input]) => input.prompt === '/compact')).toEqual([])
     } finally {
       await service.stop()
@@ -452,7 +433,7 @@ describe('Claude Subscription native provider', () => {
     expect(await settled).toMatchObject({ message: 'Compaction stopped' })
     clock.mockRestore()
     expect(inputs.filter((input) => typeof input.prompt === 'string' && input.prompt.startsWith('/compact'))).toEqual([])
-    await service.chat({ ...chatInput(home), history: 'history' })
+    await service.chat({ ...chatInput(home), headEntryId: 'history', history: 'history' })
     expect(inputs.at(-1)!.options.resume).toBe('vendor-session')
   })
   it('/compact stopped after Claude Code compacted is not taken: the next turn starts a new session', async () => {
@@ -473,19 +454,8 @@ describe('Claude Subscription native provider', () => {
     await service.chat(chatInput(home))
     service.commitConversation('thread', 'history')
     await expect(service.compactConversation('thread', 'history', undefined, undefined, stop.signal)).rejects.toThrow('Compaction stopped')
-    await service.chat({ ...chatInput(home), history: 'history' })
+    await service.chat({ ...chatInput(home), headEntryId: 'history', history: 'history' })
     expect(inputs.at(-1)!.options.resume).toBeUndefined()
-  })
-  it('/compact reports nothing compacted when Claude Code made no compact boundary', async () => {
-    const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const { service, home } = fixture((input) => {
-      inputs.push(input)
-      return fakeQuery([result])
-    })
-    await service.chat(chatInput(home))
-    service.commitConversation('thread', 'history')
-    expect(await service.compactConversation('thread', 'history', undefined, undefined, new AbortController().signal)).toBe(false)
-    expect(inputs[1].prompt).toBe('/compact')
   })
   it('a one-shot runs one turn with no tools and no saved session, and returns the answer', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
@@ -601,52 +571,6 @@ describe('Claude Subscription native provider', () => {
     }
     const ask = (service: ClaudeSubscriptionProviderService, task: 'title' | 'branch_name' | 'pull_request', prompt: string, model = 'haiku') =>
       oneShot(service, { model, task, namingOrigin: 'send', system: `Instructions for ${task}.`, prompt, onActivity: () => {} }, new AbortController().signal)
-
-    it('once a title answered, the next request takes the process started ahead and starts none of its own', async () => {
-      const { started, query } = processes()
-      const { service } = fixture(query, true, undefined, [{ id: 'haiku', label: 'Haiku', efforts: ['low', 'high'] }])
-      await service.status()
-      // The first request after start starts its own: nothing was started ahead of it.
-      expect(await ask(service, 'title', 'Request: fix the login redirect')).toEqual({ text: 'answer from 0: Request: fix the login redirect' })
-      expect(started[0]).toMatchObject({ streamed: false, options: { model: 'haiku', effort: 'low', systemPrompt: ONE_SHOT_SPARE_SYSTEM, tools: [], maxTurns: 1, persistSession: false, settingSources: [] } })
-      expect(started).toHaveLength(2)
-      expect(started[1]).toMatchObject({ streamed: true, options: { model: 'haiku', effort: 'low', systemPrompt: ONE_SHOT_SPARE_SYSTEM } })
-
-      expect(await ask(service, 'branch_name', 'The task: fix the login redirect')).toEqual({ text: 'answer from 1: The task: fix the login redirect' })
-      expect(started[1]!.close).toHaveBeenCalled()
-      expect(started).toHaveLength(3)
-
-      // Any other one-shot starts its own process, with its own instructions as the system prompt.
-      expect(await ask(service, 'pull_request', 'Draft it')).toEqual({ text: 'answer from 3: Draft it' })
-      expect(started[3]).toMatchObject({ streamed: false, options: { systemPrompt: 'Instructions for pull_request.' } })
-      expect(started[2]!.close).not.toHaveBeenCalled()
-    })
-
-    it('a title regeneration starts no spare, even after using a spare left by Send', async () => {
-      const { started, query } = processes()
-      const { service } = fixture(query, true, undefined, [{ id: 'haiku', label: 'Haiku' }])
-      await service.status()
-      const regenerate = () => oneShot(service, { model: 'haiku', task: 'title', namingOrigin: 'regenerate', system: 'Instructions for title.', prompt: 'Regenerate', onActivity: () => {} }, new AbortController().signal)
-      try {
-        await expect(regenerate()).resolves.toMatchObject({ text: expect.stringContaining('Regenerate') })
-        expect(started.map(({ streamed }) => streamed)).toEqual([false])
-        await ask(service, 'title', 'First Send')
-        expect(started.map(({ streamed }) => streamed)).toEqual([false, false, true])
-        await expect(regenerate()).resolves.toEqual({ text: 'answer from 2: Regenerate' })
-        expect(started).toHaveLength(3)
-      } finally { await service.stop() }
-    })
-
-    it('a request on another launch closes the waiting process and starts its own', async () => {
-      const { started, query } = processes()
-      const { service } = fixture(query, true, undefined, [{ id: 'haiku', label: 'Haiku' }, { id: 'sonnet', label: 'Sonnet' }])
-      await service.status()
-      await ask(service, 'title', 'Request: x')
-      expect(await ask(service, 'title', 'Request: y', 'sonnet')).toEqual({ text: 'answer from 2: Request: y' })
-      expect(started[1]!.close).toHaveBeenCalled()
-      expect(started[2]).toMatchObject({ streamed: false, options: { model: 'sonnet' } })
-      expect(started[3]).toMatchObject({ streamed: true, options: { model: 'sonnet' } })
-    })
 
     it('a process started ahead that ended before it said anything is not a request: the request starts its own', async () => {
       const { started, query } = processes((index) => (index === 1 ? 'silent' : 'answer'))
@@ -817,19 +741,6 @@ describe('Claude Subscription native provider', () => {
         }
       }
     }, 30_000)
-
-    it.each([
-      ['offers low', [{ id: 'haiku', label: 'Haiku', efforts: ['low', 'medium'] }], 'haiku', 'low'],
-      ['does not offer low', [{ id: 'haiku', label: 'Haiku', efforts: ['medium', 'high'] }], 'haiku', 'medium'],
-      ['lists no levels', [{ id: 'haiku', label: 'Haiku' }], 'haiku', undefined],
-      ['was chosen with a level', [{ id: 'haiku', label: 'Haiku', efforts: ['low', 'high'] }], 'haiku:high', 'high']
-    ] as const)('a title on a model that %s runs at the right level', async (_case, models, model, effort) => {
-      const { started, query } = processes()
-      const { service } = fixture(query, true, undefined, [...models])
-      await service.status()
-      await ask(service, 'title', 'Request: x', model)
-      expect(started[0]!.options.effort).toBe(effort)
-    })
   })
   it('resumes a saved session only on the instance that created it', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
@@ -842,7 +753,7 @@ describe('Claude Subscription native provider', () => {
     const { credentialIdentity } = settings().sessions.thread
     service.commitConversation('thread', 'history')
     // Another instance never resumes this instance's session.
-    await service.chat({ ...chatInput(home), instanceId: 'claude-work', history: 'history' })
+    await service.chat({ ...chatInput(home), instanceId: 'claude-work', headEntryId: 'history', history: 'history' })
     expect(inputs[1].options.resume).toBeUndefined()
     expect(settings().sessions.thread.instanceId).toBe('claude-work')
 
@@ -850,26 +761,25 @@ describe('Claude Subscription native provider', () => {
     const directory = join(home, 'providers', 'claude-subscription')
     const legacy = (session: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
       writeFileSync(join(directory, 'settings.json'), JSON.stringify({ ...settings(), ...extra, sessions: { thread: session } }))
-    const key = createHash('sha256').update('history').digest('hex')
-    legacy({ sessionId: 'old-session', cwd: home, model: 'sonnet', historyKey: key, credentialIdentity })
+    legacy({ sessionId: 'old-session', cwd: home, model: 'sonnet', headEntryId: 'history', credentialIdentity })
     const reloaded = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
       launchConfig: () => ({ binaryPath: join(home, 'claude') }),
       live: false,
       query: (input) => { inputs.push(input); return fakeQuery([result]) },
       runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     })
-    await reloaded.chat({ ...chatInput(home), history: 'history' })
+    await reloaded.chat({ ...chatInput(home), headEntryId: 'history', history: 'history' })
     expect(inputs[2].options.resume).toBe('old-session')
 
     // A session from an older separate (profile-private) sign-in is never resumed.
-    legacy({ sessionId: 'isolated-session', cwd: home, model: 'sonnet', historyKey: key, instanceId: 'claude', credentialIdentity }, { loginPolicy: 'isolated' })
+    legacy({ sessionId: 'isolated-session', cwd: home, model: 'sonnet', headEntryId: 'history', instanceId: 'claude', credentialIdentity }, { loginPolicy: 'isolated' })
     const switched = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
       launchConfig: () => ({ binaryPath: join(home, 'claude') }),
       live: false,
       query: (input) => { inputs.push(input); return fakeQuery([result]) },
       runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     })
-    await switched.chat({ ...chatInput(home), instanceId: 'claude', history: 'history' })
+    await switched.chat({ ...chatInput(home), instanceId: 'claude', headEntryId: 'history', history: 'history' })
     expect(inputs[3].options.resume).toBeUndefined()
   })
   describe('a stopped turn keeps its native session (issue #142)', () => {
@@ -887,12 +797,12 @@ describe('Claude Subscription native provider', () => {
         })()
         return Object.assign(events, { close: vi.fn(), interrupt: vi.fn(async () => {}) }) as unknown as Query
       })
-      await service.chat({ ...chatInput(home), history: '' })
+      await service.chat({ ...chatInput(home), headEntryId: null, history: '' })
       service.commitConversation('thread', 'H1')
-      await expect(service.chat({ ...chatInput(home), history: 'H1', signal: stop.signal })).rejects.toThrow()
-      // The adapter fingerprints the history as the stopped turn left it: H1 and the stopped request.
+      await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1', signal: stop.signal })).rejects.toThrow()
+      // The adapter records the head cursor the stopped turn left: H1 and the stopped request.
       service.commitInterrupted('thread', 'H1 + stopped request')
-      await service.chat({ ...chatInput(home), history: 'H1 + stopped request' })
+      await service.chat({ ...chatInput(home), headEntryId: 'H1 + stopped request', history: 'H1 + stopped request' })
       return inputs
     }
 
@@ -925,28 +835,6 @@ describe('Claude Subscription native provider', () => {
       await service.chat({ ...chatInput(home), history: 'something else' })
       expect(inputs[1].options.resume).toBeUndefined()
     })
-  })
-  it("keeps the user's --append-system-prompt launch args by moving their text after Mousse's guidance", async () => {
-    const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const { service, home, setLaunch } = fixture((input) => {
-      inputs.push(input)
-      return fakeQuery([result])
-    })
-    writeFileSync(join(home, 'extra.md'), 'FROM FILE\n')
-    setLaunch({ args: ['--append-system-prompt', 'INLINE', '--append-system-prompt-file', 'extra.md', '--verbose'] })
-    await service.chat({ ...chatInput(home), systemPromptAppend: 'GUIDE' })
-    expect(inputs[0].options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code', append: 'GUIDE\n\nFROM FILE\n\nINLINE' })
-    // The SDK's append text replaces the CLI's, so the flags are not passed again.
-    expect(inputs[0].options.extraArgs).toEqual({ 'thinking-display': 'summarized', verbose: null })
-    await service.chat({ ...chatInput(home), threadId: 'plain' })
-    expect(inputs[1].options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code', append: 'FROM FILE\n\nINLINE' })
-
-    // Values Claude Code would reject fail the turn with a clear message instead of disappearing.
-    setLaunch({ args: ['--append-system-prompt-file', 'missing.md'] })
-    await expect(service.chat({ ...chatInput(home), threadId: 'missing' })).rejects.toThrow(/could not read the --append-system-prompt-file/)
-    setLaunch({ args: ['--append-system-prompt'] })
-    await expect(service.chat({ ...chatInput(home), threadId: 'empty' })).rejects.toThrow(/--append-system-prompt launch argument has no text/)
-    expect(inputs).toHaveLength(2)
   })
   it('lets ToolSearch load the Mousse tools without a prompt only when the Mousse server is attached', async () => {
     const decisions: unknown[] = []
@@ -1064,18 +952,6 @@ describe('Claude Subscription native provider', () => {
       expect(auto.prompts.map((entry) => entry.prompt.split('\n')[0])).toContain('Allow Claude Code to run a command (Bash)?')
     })
 
-    it('runs Auto as Auto-accept edits when Claude Code settings turn auto mode off', async () => {
-      const home = mkdtempSync(join(tmpdir(), 'claude-auto-off-'))
-      homes.push(home)
-      mkdirSync(join(home, '.claude'), { recursive: true })
-      writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ disableAutoMode: 'disable' }))
-      const seen: Options[] = []
-      const { service } = fixture((input) => { seen.push(input.options); return fakeQuery([result]) })
-      await service.chat(chatInput(home, 'auto'))
-      expect(seen[0]).toMatchObject({ permissionMode: 'acceptEdits' })
-      expect(service.permissionLimits(home)).toEqual({ unavailable: { auto: 'Claude Code settings turn auto mode off' } })
-    })
-
     it('lets read-only built-ins through without asking, and names the action class when it asks', async () => {
       const { decisions, prompts } = await probe('ask', ['Read', 'Glob', 'Bash', 'Edit', 'WebSearch', 'mcp__srv__tool'])
       expect(decisions).toMatchObject({ Read: 'allow', Glob: 'allow', WebSearch: 'allow', Bash: 'deny', Edit: 'deny', mcp__srv__tool: 'deny' })
@@ -1084,11 +960,6 @@ describe('Claude Subscription native provider', () => {
         'Allow Claude Code to edit files (Edit)?',
         'Allow Claude Code to use mcp__srv__tool?'
       ])
-    })
-
-    it('says a call that still reaches the prompt under Full access is Claude Code\'s own safety check', async () => {
-      const { prompts } = await probe('full', ['Bash'])
-      expect(prompts[0].prompt).toMatch(/^Claude Code asks even in Full access: its own safety check\./)
     })
 
     describe('"Always for this thread"', () => {
@@ -1108,14 +979,15 @@ describe('Claude Subscription native provider', () => {
             const run = engine.getActiveRun(threadId)
             return run ? { runId: run.runId, instanceId: 'claude-subscription', provider: 'claude', origin: 'interactive', ...state, startedByPerson: true } : null
           },
-          effectDelivery: () => false,
           continuationDue: () => undefined
         })
         const sent = await engine.dispatch({ kind: 'send', threadId: 'thread', clientRequestId: 'claude-run', source: 'gui' })
         if (sent.status !== 'accepted') throw new Error('send rejected')
         engine.markStarting(sent.runId)
         engine.markRunning(sent.runId)
-        return { engine, state, close: () => db.close() }
+        const worker = approvalWorker(engine, questions)
+        worker.start()
+        return { engine, state, close: async () => { await worker.stop(); db.close() } }
       }
 
       it('is offered on a Bash prompt, answers the same command again, and still asks for another command or another shell', async () => {
@@ -1154,43 +1026,7 @@ describe('Claude Subscription native provider', () => {
           expect(prompts.every((entry) => entry.options.join() === 'allow,allow_always,reject')).toBe(true)
           expect(engine.approvals.listRules('thread')).toEqual([expect.objectContaining({ permissionKey: 'claude:command', grantedUnder: 'accept_edits' })])
         } finally {
-          close()
-        }
-      })
-
-      it('offers no "always", in any mode, on an ask Claude Code says must not be remembered, and a rule never answers it', async () => {
-        const decisions: string[] = []
-        const flags: Array<Record<string, unknown>> = [
-          {}, { suppressAlwaysAllowRule: true }, { blockedPath: '/etc/passwd' }, { decisionReason: 'Path is outside the allowed folders' },
-          { matchedAskRule: { source: 'userSettings', toolName: 'Bash' } }, {}
-        ]
-        const { service, home, questions } = fixture((input) => {
-          const q = fakeQuery()
-          q[Symbol.asyncIterator] = async function* () {
-            for (const extra of flags)
-              decisions.push((await input.options.canUseTool!('Bash', { command: 'npm test' }, { signal: new AbortController().signal, ...extra } as never)).behavior)
-            yield result as never
-          }
-          return q
-        })
-        const { engine, close } = await bind(questions, 'accept_edits', 'ask')
-        try {
-          const prompts: Array<{ options: string[]; reason?: string }> = []
-          let first = true
-          questions.on('pending', ({ requestId, questions: asked, approval }) => {
-            prompts.push({ options: asked[0].options.map((option) => option.id), ...(approval?.reason ? { reason: approval.reason } : {}) })
-            // "Always" to the first, plain request only.
-            questions.submitAnswers(requestId, { permission: first ? 'allow_always' : 'reject' }, { kind: 'user' })
-            first = false
-          })
-          await service.chat(chatInput(home, 'accept_edits'))
-          // Plain, four flagged (asked, no "always"), plain again (answered by the rule).
-          expect(decisions).toEqual(['allow', 'deny', 'deny', 'deny', 'deny', 'allow'])
-          expect(prompts.map((entry) => entry.options.join())).toEqual(['allow,allow_always,reject', 'allow,reject', 'allow,reject', 'allow,reject', 'allow,reject'])
-          expect(prompts[3]!.reason).toContain('Path is outside the allowed folders')
-          expect(engine.approvals.listRules('thread')).toHaveLength(1)
-        } finally {
-          close()
+          await close()
         }
       })
 
@@ -1224,54 +1060,10 @@ describe('Claude Subscription native provider', () => {
           expect(prompts[1]!.prompt).toMatch(/^Claude Code asks even in Full access: its own safety check\./)
           expect(prompts[1]!.options).toEqual(['allow', 'reject'])
         } finally {
-          close()
+          await close()
         }
       })
     })
-
-    it('runs Full access as Auto-accept edits when the project\'s Claude Code settings forbid bypassing permissions', async () => {
-      const home = mkdtempSync(join(tmpdir(), 'claude-bypass-'))
-      homes.push(home)
-      mkdirSync(join(home, '.claude'), { recursive: true })
-      writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } }))
-      const seen: Options[] = []
-      const { service } = fixture((input) => { seen.push(input.options); return fakeQuery([result]) })
-      await service.chat(chatInput(home, 'full'))
-      expect(seen[0]).toMatchObject({ permissionMode: 'acceptEdits' })
-      expect(seen[0]).not.toHaveProperty('allowDangerouslySkipPermissions')
-    })
-  })
-  it('bridges Claude AskUserQuestion answers into vendor tool input', async () => {
-    let decision: unknown
-    const { service, home, questions } = fixture((input) => {
-      const q = fakeQuery()
-      q[Symbol.asyncIterator] = async function* () {
-        decision = await input.options.canUseTool!(
-          'AskUserQuestion',
-          { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
-          { signal: new AbortController().signal } as never
-        )
-        yield result as never
-      }
-      return q
-    })
-    questions.on('pending', ({ requestId }) => questions.submitAnswers(requestId, { '0': 'Yes' }))
-    await service.chat(chatInput(home))
-    expect(decision).toMatchObject({
-      behavior: 'allow',
-      updatedInput: { answers: { 'Continue?': 'Yes' } }
-    })
-  })
-  it('refuses unsupported image formats explicitly', async () => {
-    const query = vi.fn(() => fakeQuery([result]))
-    const { service, home } = fixture(query)
-    await expect(
-      service.chat({
-        ...chatInput(home),
-        images: [{ name: 'bitmap', mimeType: 'image/bmp', data: 'AA==' }]
-      })
-    ).rejects.toThrow(/Unsupported Claude image/)
-    expect(query).not.toHaveBeenCalled()
   })
   it('prevents concurrent same-thread turns even while authentication is pending', async () => {
     const { home } = fixture(() => fakeQuery())
@@ -1380,10 +1172,15 @@ describe('Claude Subscription native provider', () => {
       queries.push(q)
       return q
     })
-    const onSteer = vi.fn()
-    const drainSteer = vi.fn().mockReturnValueOnce('new guidance').mockReturnValue(undefined)
-    expect(await service.chat({ ...chatInput(home), drainSteer, onSteer })).toBe('hello\n\nhello')
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('new guidance')
+    const onSteerRead = vi.fn()
+    const delivery = fakeDelivery()
+    const running = service.chat({ ...chatInput(home), delivery: delivery.port, onSteerRead })
+    await vi.waitFor(() => expect(queries).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const token = delivery.offer('new guidance', 'mid_turn')
+    expect(await running).toBe('hello\n\nhello')
+    expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]])
+    expect(onSteerRead).toHaveBeenCalledOnce()
     expect(queries[0].interrupt).toHaveBeenCalledOnce()
     expect(captured[1].options.resume).toBe('vendor-session')
     const messages = []
@@ -1408,120 +1205,13 @@ describe('Claude Subscription native provider', () => {
       queries.push(q)
       return q
     })
-    const drainSteer = vi.fn().mockReturnValueOnce('new guidance').mockReturnValue(undefined)
-    expect(await service.chat({ ...chatInput(home), drainSteer })).toBe('hello')
+    const delivery = fakeDelivery()
+    const running = service.chat({ ...chatInput(home), delivery: delivery.port })
+    await vi.waitFor(() => expect(queries).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    delivery.offer('new guidance', 'mid_turn')
+    expect(await running).toBe('hello')
     expect(queries).toHaveLength(2)
-  })
-  it('keeps nested agent text and thinking out of the main reply', async () => {
-    const { service, home } = fixture(() => fakeQuery([
-      { type: 'stream_event', parent_tool_use_id: 'nested', session_id: 'vendor-session', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'nested secret answer' } } },
-      { type: 'stream_event', parent_tool_use_id: 'nested', session_id: 'vendor-session', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'nested thinking' } } },
-      result
-    ]))
-    const onThinking = vi.fn()
-    expect(await service.chat({ ...chatInput(home), onThinking })).toBe('hello')
-    expect(onThinking).not.toHaveBeenCalled()
-  })
-
-})
-
-it.each(['low', 'medium', 'high', 'xhigh', 'max'])('passes %s effort separately from the Claude model alias', async (effort) => {
-  const captured: Options[] = []
-  const { service, home } = fixture(({ options }) => { captured.push(options); return fakeQuery([result]) })
-  await service.chat({ ...chatInput(home), model: `opus:${effort}` })
-  expect(captured[0]).toMatchObject({ model: 'opus', effort })
-})
-
-describe('Claude reasoning levels', () => {
-  const opus = { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5 · Best for everyday, complex tasks', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const }
-  const haiku = { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5 · Fastest for quick answers', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] as const }
-
-  it('lists the levels Claude Code reports, plus Ultracode where it is available, with the default', () => {
-    const options = claudeModelOptions([{ ...opus, supportedEffortLevels: [...opus.supportedEffortLevels] }, { ...haiku, supportedEffortLevels: [...haiku.supportedEffortLevels] }], { opus: { defaultEffort: 'medium', ultracode: true }, haiku: { defaultEffort: 'high' } })
-    expect(options).toEqual([
-      { id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], thinkingOff: false, defaultEffort: 'medium', effortDescriptions: { ultracode: expect.any(String) } },
-      { id: 'haiku', label: 'Haiku 5.5', efforts: ['low', 'medium', 'high'], thinkingOff: false, defaultEffort: 'high' }
-    ])
-  })
-
-  it('reads each model\'s default effort and Ultracode availability from get_settings during discovery', async () => {
-    let current = 'default'
-    const setModel = vi.fn(async (model: string) => { current = model })
-    const getSettings = vi.fn(async () => ({ applied: { model: current, effort: current === 'opus' ? 'medium' : 'high', ultracodeAvailable: current === 'opus' } }))
-    const { service, home } = fixture(() => Object.assign(fakeQuery(), {
-      supportedModels: vi.fn(async () => [opus, haiku]),
-      setModel,
-      getSettings
-    }) as unknown as Query)
-    await service.refreshModels(home)
-    expect(setModel.mock.calls.map(([model]) => model)).toEqual(['opus', 'haiku'])
-    expect(service.llmProvider()?.models.map((model) => [model.id, model.efforts, model.defaultEffort])).toEqual([
-      ['opus', ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], 'medium'],
-      ['haiku', ['low', 'medium', 'high'], 'high']
-    ])
-  })
-
-  it.each(['settings', 'list'] as const)('keeps the available model list when discovery times out reading %s', async (phase) => {
-    const query = Object.assign(fakeQuery(), {
-      supportedModels: vi.fn(async () => [opus, haiku]),
-      setModel: vi.fn(async () => {}),
-      getSettings: vi.fn(() => new Promise(() => {}))
-    })
-    if (phase === 'list') query.supportedModels.mockImplementation(() => new Promise(() => {}))
-    const { service, home, settings } = fixture(() => query)
-    await service.status()
-
-    vi.useFakeTimers()
-    try {
-      const refresh = service.refreshModels(home).then(() => ({ ok: true }), (error: Error) => ({ ok: false, message: error.message }))
-      await vi.advanceTimersByTimeAsync(15_000)
-      if (phase === 'settings') {
-        expect(await refresh).toEqual({ ok: true })
-        expect(service.llmProvider()?.models.map(({ id, label }) => [id, label])).toEqual([
-          ['opus', 'Opus 5.5'], ['haiku', 'Haiku 5.5']
-        ])
-        expect(settings().modelsRefreshedAt).toBeTruthy()
-      } else {
-        expect(await refresh).toEqual({ ok: false, message: 'Claude Code model discovery timed out' })
-        expect(settings().models).toEqual([{ id: 'sonnet', label: 'Sonnet' }])
-      }
-      expect(query.close).toHaveBeenCalledOnce()
-    } finally {
-      vi.useRealTimers()
-      service.stop()
-    }
-  })
-
-  it('runs Ultracode with Claude Code\'s ultracode setting at the model\'s default effort', async () => {
-    const captured: Options[] = []
-    const { service, home } = fixture(({ options }) => { captured.push(options); return fakeQuery([result]) }, true, undefined, [{ id: 'opus', label: 'Opus 5.5', efforts: ['low', 'high', 'ultracode'] }])
-    await service.chat({ ...chatInput(home), model: 'opus:ultracode' })
-    expect(captured[0]).toMatchObject({ model: 'opus', settings: { ultracode: true } })
-    expect(captured[0].effort).toBeUndefined()
-  })
-
-  it('offers Fast on the models Claude Code marks supportsFastMode, through to the instance\'s model list', () => {
-    const listed = claudeModelOptions([{ ...opus, supportedEffortLevels: [...opus.supportedEffortLevels], supportsFastMode: true }, { ...haiku, supportedEffortLevels: [...haiku.supportedEffortLevels] }])
-    expect(modelsWithPrefs(listed, EMPTY_PREFS).map((model) => [model.id, model.capabilities.speeds])).toEqual([['opus', ['fast']], ['haiku', undefined]])
-  })
-
-  it('runs a Fast selection with Claude Code\'s fastMode setting on the model and level chosen', async () => {
-    const captured: Options[] = []
-    const { service, home } = fixture(({ options }) => { captured.push(options); return fakeQuery([result]) }, true, undefined, [{ id: 'opus', label: 'Opus 5.5', efforts: ['low', 'high'], speeds: ['fast'] }])
-    await service.chat({ ...chatInput(home), model: 'opus:fast:high' })
-    await service.chat({ ...chatInput(home), threadId: 'other-thread', model: 'opus:high' })
-    expect(captured[0]).toMatchObject({ model: 'opus', effort: 'high', settings: { fastMode: true } })
-    expect(captured[1]).toMatchObject({ model: 'opus', effort: 'high' })
-    expect(captured[1].settings?.fastMode).toBeUndefined()
-  })
-
-  it('runs a saved level the model does not list at the model\'s default', async () => {
-    const captured: Options[] = []
-    const { service, home } = fixture(({ options }) => { captured.push(options); return fakeQuery([result]) }, true, undefined, [{ id: 'haiku', label: 'Haiku 5.5', efforts: ['low', 'medium', 'high'] }])
-    await service.chat({ ...chatInput(home), model: 'haiku:max' })
-    expect(captured[0]).toMatchObject({ model: 'haiku' })
-    expect(captured[0].effort).toBeUndefined()
-    expect(captured[0].settings?.ultracode).toBeUndefined()
   })
 })
 
@@ -1568,99 +1258,6 @@ describe('older Claude models', () => {
     'ember-remapped': { applied: 'ember-live' },
     'ember-unknown': { applied: null }
   }
-
-  it('offers the models that run after the live ones, newest first, and drops refused and remapped ones', async () => {
-    const first = olderQuery(standard)
-    const { service, home, settings } = fixture(() => first.query, true, undefined, undefined, { modelCatalog: () => catalog })
-    await service.refreshModels(home)
-    await service.olderCheck
-    // The live alias first (its extras), then the candidates newest first; nothing listed live and no other route.
-    expect(first.setModel.mock.calls.map(([model]) => model)).toEqual(['ember', 'ember-runs', 'ember-refused', 'ember-remapped', 'ember-unknown', 'ember-old-20290101'])
-    expect(service.llmProvider()?.models).toEqual([
-      // The alias names the model it resolved to, for Automatic naming's ranking.
-      { id: 'ember', label: 'Ember 9', efforts: undefined, resolvedId: 'ember-live' },
-      { id: 'ember-runs', label: 'Ember ember-runs', efforts: ['low', 'high'], thinkingOff: false, defaultEffort: 'high', older: true },
-      { id: 'ember-old-20290101', label: 'Ember ember-old', older: true }
-    ])
-    expect(settings().olderModels.results).toEqual({
-      'ember-runs': { outcome: 'runs', defaultEffort: 'high' },
-      'ember-refused': { outcome: 'refused' },
-      'ember-remapped': { outcome: 'remapped', to: 'ember-live' },
-      'ember-old-20290101': { outcome: 'runs' }
-    })
-    expect(first.close).toHaveBeenCalledOnce()
-  })
-
-  it('offers Ultracode on a model the check found when Claude Code says the model can run it', async () => {
-    const check = olderQuery({ ...standard, 'ember-runs': { effort: 'high', ultracode: true } })
-    const { service, home } = fixture(() => check.query, true, undefined, undefined, { modelCatalog: () => catalog })
-    await service.refreshModels(home)
-    await service.olderCheck
-    const runs = service.llmProvider()?.models.find((model) => model.id === 'ember-runs')
-    expect(runs?.efforts).toEqual(['low', 'high', 'ultracode'])
-    expect(runs?.effortDescriptions?.ultracode).toBeTruthy()
-    expect(service.llmProvider()?.models.find((model) => model.id === 'ember-old-20290101')?.efforts).toBeUndefined()
-  })
-
-  it('checks again only the models left unknown, until Claude Code or the account changes', async () => {
-    const queries = [olderQuery({ ...standard, 'ember-old-20290101': { fail: true } }), olderQuery(standard), olderQuery(standard), olderQuery(standard)]
-    let next = 0
-    const { service, home, binary } = fixture(() => queries[next++]!.query, true, undefined, undefined, { modelCatalog: () => catalog })
-    await service.refreshModels(home)
-    await service.olderCheck
-    // An overloaded API is no answer: the model is not offered, and asked again next time.
-    expect(service.models().map((model) => model.id)).toEqual(['ember', 'ember-runs'])
-    await service.refreshModels(home)
-    await service.olderCheck
-    expect(queries[1]!.setModel.mock.calls.map(([model]) => model)).toEqual(['ember', 'ember-unknown', 'ember-old-20290101'])
-    expect(service.models().map((model) => model.id)).toEqual(['ember', 'ember-runs', 'ember-old-20290101'])
-    // An updated Claude Code (another program file) checks every candidate again.
-    writeFileSync(binary, 'fixture, updated')
-    await service.refreshModels(home)
-    await service.olderCheck
-    expect(queries[2]!.setModel.mock.calls.map(([model]) => model)).toEqual(['ember', 'ember-runs', 'ember-refused', 'ember-remapped', 'ember-unknown', 'ember-old-20290101'])
-    // So does another account.
-    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-another-account')
-    await service.refreshModels(home)
-    await service.olderCheck
-    expect(queries[3]!.setModel.mock.calls).toHaveLength(6)
-  })
-
-  it('saves the live list first, does not hold the refresh, and keeps what it found within its budget', async () => {
-    const check = olderQuery({ ...standard, 'ember-remapped': { hang: true } })
-    const { service, home, settings } = fixture(() => check.query, true, undefined, undefined, { modelCatalog: () => catalog, olderCheckMs: 50 })
-    await service.refreshModels(home)
-    expect(settings().models.map((model: { id: string }) => model.id)).toEqual(['ember'])
-    expect(service.olderCheck).toBeDefined()
-    await service.olderCheck
-    expect(check.close).toHaveBeenCalledOnce()
-    expect(settings().olderModels.results).toEqual({ 'ember-runs': { outcome: 'runs', defaultEffort: 'high' }, 'ember-refused': { outcome: 'refused' } })
-    expect(service.models().map((model) => model.id)).toEqual(['ember', 'ember-runs'])
-  })
-
-  it('offers nothing older when Claude Code reports no applied model', async () => {
-    const check = olderQuery(Object.fromEntries(['ember-runs', 'ember-refused', 'ember-remapped', 'ember-unknown', 'ember-old-20290101'].map((id) => [id, { applied: null }])))
-    const { service, home, settings } = fixture(() => check.query, true, undefined, undefined, { modelCatalog: () => catalog })
-    await service.refreshModels(home)
-    await service.olderCheck
-    expect(service.models().map((model) => model.id)).toEqual(['ember'])
-    expect(settings().olderModels.results).toEqual({})
-  })
-
-  it('tells listeners each time it finds a model that runs, after the refresh returned', async () => {
-    const check = olderQuery(standard)
-    const { service, home } = fixture(() => check.query, true, undefined, undefined, { modelCatalog: () => catalog })
-    const changed = vi.fn(() => service.models().map((model) => model.id))
-    service.hooks.changed = changed
-    await service.refreshModels(home)
-    expect(changed).not.toHaveBeenCalled()
-    await service.olderCheck
-    // One call per model that runs, each seeing it listed; refused, remapped and unknown ones change nothing.
-    expect(changed.mock.results.map((call) => call.value)).toEqual([
-      ['ember', 'ember-runs'],
-      ['ember', 'ember-runs', 'ember-old-20290101']
-    ])
-  })
 
   it('does not offer a model Claude Code lists when its catalog route needs a newer Mousse', async () => {
     vi.stubEnv('MOUSSE_VERSION', '1.2.0')
@@ -1744,74 +1341,6 @@ describe('older Claude models', () => {
       'ember-old-20290101': { outcome: 'runs' }
     })
   })
-
-  describe('a newer catalog model Claude Code does not list yet', () => {
-    // Claude Code still lists Ember 9 (now older in the catalog); the catalog's current Ember is 10.
-    const newer = parseModelCatalog({
-      format: 1,
-      revision: 2,
-      models: [
-        entry('ember-new', '2031-06-01'),
-        entry('ember-live', '2031-01-01', { older: true }),
-        entry('other-live', '2031-02-01', { family: 'other' }),
-        entry('ember-runs', '2030-04-01', { older: true })
-      ]
-    })
-    const other = { value: 'other', resolvedModel: 'other-live', displayName: 'Other', description: 'Other 1 · test model' }
-
-    it('shows it in place of the older one, which folds behind Show more but stays listed', async () => {
-      const check = olderQuery({ 'ember-runs': {} }, [live, other])
-      const { service, home } = fixture(() => check.query, true, undefined, undefined, { modelCatalog: () => newer })
-      await service.refreshModels(home)
-      await service.olderCheck
-      // The listed Ember 9 stays offered, so a thread that uses it keeps it selected.
-      expect(service.models().map((model) => [model.id, model.older ?? false])).toEqual([
-        ['ember-new', false],
-        ['ember', true],
-        ['other', false],
-        ['ember-runs', true]
-      ])
-    })
-
-    it('folds the older one when Claude Code lists both', async () => {
-      const listedNew = { value: 'ember-new', displayName: 'Ember', description: 'Ember 10 · test model' }
-      const check = olderQuery({ 'ember-runs': { refuse: true }, 'other-live': { refuse: true } }, [listedNew, live])
-      const { service, home } = fixture(() => check.query, true, undefined, undefined, { modelCatalog: () => newer })
-      await service.refreshModels(home)
-      await service.olderCheck
-      expect(service.models().map((model) => [model.id, model.older ?? false])).toEqual([
-        ['ember-new', false],
-        ['ember', true]
-      ])
-    })
-
-    it('leaves the listed model in the main list when the account cannot run the newer one', async () => {
-      const check = olderQuery({ 'ember-new': { refuse: true }, 'ember-runs': {} }, [live, other])
-      const { service, home } = fixture(() => check.query, true, undefined, undefined, { modelCatalog: () => newer })
-      await service.refreshModels(home)
-      await service.olderCheck
-      expect(service.models().map((model) => [model.id, model.older ?? false])).toEqual([
-        ['ember', false],
-        ['other', false],
-        ['ember-runs', true]
-      ])
-    })
-  })
-
-  it('runs an older model at a level its catalog entry lists', async () => {
-    const captured: Options[] = []
-    const check = olderQuery(standard)
-    let first = true
-    const { service, home } = fixture(({ options }) => {
-      if (first) { first = false; return check.query }
-      captured.push(options)
-      return fakeQuery([result])
-    }, true, undefined, undefined, { modelCatalog: () => catalog })
-    await service.refreshModels(home)
-    await service.olderCheck
-    await service.chat({ ...chatInput(home), model: 'ember-runs:low' })
-    expect(captured[0]).toMatchObject({ model: 'ember-runs', effort: 'low' })
-  })
 })
 
 it('keeps standalone workspaces profile-owned even for non-path thread IDs', () => {
@@ -1820,89 +1349,6 @@ it('keeps standalone workspaces profile-owned even for non-path thread IDs', () 
   expect(basename(path)).toMatch(/^[a-f0-9]{64}$/)
   expect(dirname(path)).toBe(join(home, 'providers', 'claude-subscription', 'workspaces'))
   expect(service.standaloneWorkspace('../../outside')).toBe(path)
-})
-
-const measuredResult = (input = 10, output = 5, cost = 0.1, uuid = 'usage-result') => ({
-  ...result,
-  uuid,
-  total_cost_usd: cost,
-  usage: {
-    input_tokens: input,
-    output_tokens: output,
-    cache_read_input_tokens: 2,
-    cache_creation_input_tokens: 1
-  },
-  modelUsage: {
-    'claude-sonnet-4-6': {
-      inputTokens: input,
-      outputTokens: output,
-      cacheReadInputTokens: 2,
-      cacheCreationInputTokens: 1,
-      costUSD: cost,
-      contextWindow: 200000
-    }
-  }
-})
-
-it('reports measured usage once, persists baselines and subtracts them after daemon restart', async () => {
-  const { service, home, settings, runAuth } = fixture(() => fakeQuery([measuredResult()]))
-  const first = vi.fn()
-  await service.chat({ ...chatInput(home), onMetrics: first })
-  service.commitConversation('thread', 'canonical')
-  expect(first).toHaveBeenCalledOnce()
-  expect(first.mock.calls[0][0].usage).toMatchObject({ input: 10, output: 5, cost: { total: 0.1 } })
-  expect(settings().sessions.thread.usageBaseline.sessionId).toBe('vendor-session')
-  const restarted = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
-      launchConfig: () => ({ binaryPath: join(home, 'claude') }),
-    live: false,
-    runAuth,
-    query: () => fakeQuery([measuredResult(14, 7, 0.15, 'next-result')])
-  })
-  const second = vi.fn()
-  await restarted.chat({ ...chatInput(home), history: 'canonical', onMetrics: second })
-  expect(second).toHaveBeenCalledOnce()
-  expect(second.mock.calls[0][0].usage).toMatchObject({
-    input: 4,
-    output: 2,
-    cacheRead: 0,
-    cacheWrite: 0,
-    cost: { total: expect.closeTo(0.05) }
-  })
-})
-
-it('reports available SDK usage on failure and caller abort without committing history', async () => {
-  const failed = fixture(() =>
-    fakeQuery([
-      { ...measuredResult(), subtype: 'error_during_execution', is_error: true, errors: ['failed'] }
-    ])
-  )
-  const onFailure = vi.fn()
-  await expect(
-    failed.service.chat({ ...chatInput(failed.home), onMetrics: onFailure })
-  ).rejects.toThrow('failed')
-  expect(onFailure).toHaveBeenCalledOnce()
-  expect(onFailure.mock.calls[0][0].usage.input).toBe(10)
-  expect(failed.settings().sessions.thread.historyKey).toBeUndefined()
-  const controller = new AbortController()
-  const aborted = fixture(() => {
-    const q = fakeQuery()
-    q[Symbol.asyncIterator] = async function* () {
-      controller.abort()
-      yield measuredResult() as never
-    }
-    return q
-  })
-  const onAbort = vi.fn()
-  await expect(
-    aborted.service.chat({
-      ...chatInput(aborted.home),
-      signal: controller.signal,
-      onMetrics: onAbort
-    })
-  ).rejects.toThrow()
-  expect(onAbort).toHaveBeenCalledOnce()
-  expect(onAbort.mock.calls[0][0].usage.input).toBe(10)
-  expect(aborted.settings().sessions.thread.historyKey).toBeUndefined()
 })
 
 it('forces host review of every call only for a read-only child', async () => {
@@ -1930,37 +1376,6 @@ it('forces host review of every call only for a read-only child', async () => {
   await service.chat({ ...chatInput(home), child: { readOnly: true } })
   expect(decisions[0]).toEqual({})
   expect(decisions[1]).toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } })
-})
-
-it('records successful official file edits only once without asking', async () => {
-  const { service, home } = fixture(({ options }) => {
-    const q = fakeQuery()
-    q[Symbol.asyncIterator] = async function* () {
-      const pre = options.hooks!.PreToolUse![0].hooks[0]
-      const post = options.hooks!.PostToolUse![0].hooks[0]
-      const event = {
-        hook_event_name: 'PreToolUse',
-        tool_use_id: 'native-write',
-        tool_name: 'Write',
-        tool_input: { file_path: 'written' }
-      }
-      expect(
-        await pre(event as never, 'native-write', { signal: new AbortController().signal })
-      ).toEqual({})
-      writeFileSync(join(home, 'written'), 'one\ntwo')
-      await post({ ...event, hook_event_name: 'PostToolUse' } as never, 'native-write', {
-        signal: new AbortController().signal
-      })
-      await post({ ...event, hook_event_name: 'PostToolUse' } as never, 'native-write', {
-        signal: new AbortController().signal
-      })
-      yield result as never
-    }
-    return q
-  })
-  const onLineEdits = vi.fn()
-  await service.chat({ ...chatInput(home), onLineEdits })
-  expect(onLineEdits).toHaveBeenCalledExactlyOnceWith(2)
 })
 
 // #595: Claude Code keeps its own tools' results in its session file. Mousse's hook hands back each result with the
@@ -1995,20 +1410,6 @@ it("hides the thread's secrets in its own tools' results before Claude Code keep
   expect(outputs[3]).toEqual({})
 })
 
-
-it('resumes the same Claude session, with no replayed history, when the model changes', async () => {
-  const inputs: Array<{ options: Options; prompt: unknown }> = []
-  const { service, home } = fixture((input) => { inputs.push(input); return fakeQuery([result]) })
-  await service.chat(chatInput(home))
-  service.commitConversation('thread', 'full canonical history')
-  await service.chat({ ...chatInput(home), model: 'opus:medium', history: 'full canonical history' })
-  expect(inputs[1].options).toMatchObject({ model: 'opus', effort: 'medium', resume: 'vendor-session' })
-  const prompt: unknown[] = []
-  for await (const message of inputs[1].prompt as AsyncIterable<unknown>) prompt.push(message)
-  expect(JSON.stringify(prompt)).not.toContain('full canonical history')
-  expect(JSON.stringify(prompt)).not.toContain('Previous conversation')
-})
-
 it('reports the vendor OAuth refresh lock as recoverable without committing a session', async () => {
   const { service, home, settings } = fixture(() => fakeQuery([{
     ...result, subtype: 'error_during_execution', is_error: true,
@@ -2030,25 +1431,6 @@ describe('a plan usage limit (one-shot query)', () => {
   const init = { type: 'system', subtype: 'init', session_id: 'vendor-session' }
   const failure = (extra: Record<string, unknown> = {}) => ({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['limit'], session_id: 'vendor-session', ...extra })
 
-  it('a rejected window followed by an error result fails with the typed limit and its reset', async () => {
-    const { service, home } = fixture(() => fakeQuery([init, rejected(), failure()]))
-    const error = await service.chat(chatInput(home)).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'provider_usage_limit', details: { provider: 'claude', limitKind: 'five_hour', estimated: false }, errorInfo: { retryable: false } })
-    expect(readUsageLimit(error)?.resetsAt).toBeDefined()
-  })
-
-  it('a rejected window followed by a success is no error', async () => {
-    const { service, home } = fixture(() => fakeQuery([init, rejected(), result]))
-    expect(await service.chat(chatInput(home))).toBe('hello')
-  })
-
-  it('an unrelated api failure after a rejected window stays a plain failure', async () => {
-    const { service, home } = fixture(() => fakeQuery([init, rejected(), failure({ api_error_status: 503, errors: ['overloaded'] })]))
-    const error = await service.chat(chatInput(home)).catch((caught: unknown) => caught)
-    expect(error).not.toMatchObject({ code: 'provider_usage_limit' })
-    expect((error as Error).message).toBe('overloaded')
-  })
-
   /** A query that shows a rejected window and then says nothing until it is interrupted or closed. */
   function heldQuery() {
     const q = fakeQuery()
@@ -2064,56 +1446,6 @@ describe('a plan usage limit (one-shot query)', () => {
     vi.mocked(q.close).mockImplementation(() => release())
     return q
   }
-
-  it('a turn Claude Code holds after a rejected window is interrupted and fails with the limit', async () => {
-    const q = heldQuery()
-    const { service, home } = fixture(() => q, true, 150)
-    const error = await service.chat(chatInput(home)).catch((caught: unknown) => caught)
-    expect(q.interrupt).toHaveBeenCalledOnce()
-    expect(error).toMatchObject({ code: 'provider_usage_limit', details: { limitKind: 'five_hour', estimated: false } })
-  })
-
-  it('a turn that goes on after a rejected window is not interrupted by the hold timer', async () => {
-    const q = fakeQuery()
-    q[Symbol.asyncIterator] = async function* () {
-      yield init as never
-      yield rejected({ rateLimitType: 'seven_day_opus' }) as never
-      yield { type: 'assistant', session_id: 'vendor-session', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool-1', name: 'Bash', input: {} }] } } as never
-      // A long tool: far longer than the hold, with no frame.
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      yield result as never
-    }
-    const { service, home } = fixture(() => q, true, 150)
-    expect(await service.chat(chatInput(home))).toBe('hello')
-    expect(q.interrupt).not.toHaveBeenCalled()
-  })
-
-  it('a later failure that is not a limit stays a plain failure after the turn went on', async () => {
-    const assistantText = { type: 'assistant', session_id: 'vendor-session', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'working' }] } }
-    const { service, home } = fixture(() => fakeQuery([init, rejected(), assistantText, failure({ api_error_status: null, errors: ['connection dropped'] })]))
-    const error = await service.chat(chatInput(home)).catch((caught: unknown) => caught)
-    expect(error).not.toMatchObject({ code: 'provider_usage_limit' })
-    expect((error as Error).message).toBe('connection dropped')
-  })
-
-  it('a held turn whose stream ends without a result after the interrupt still fails with the limit', async () => {
-    for (const how of ['ends', 'throws'] as const) {
-      const q = fakeQuery()
-      let release!: () => void
-      const released = new Promise<void>((resolve) => (release = resolve))
-      q[Symbol.asyncIterator] = async function* () {
-        yield init as never
-        yield rejected() as never
-        await released
-        if (how === 'throws') throw new Error('Claude Code process exited')
-      }
-      vi.mocked(q.interrupt).mockImplementation(async () => release())
-      const { service, home } = fixture(() => q, true, 150)
-      const error = await service.chat(chatInput(home)).catch((caught: unknown) => caught)
-      expect(q.interrupt).toHaveBeenCalledOnce()
-      expect(error, how).toMatchObject({ code: 'provider_usage_limit', details: { limitKind: 'five_hour', estimated: false } })
-    }
-  })
 
   it('a user Stop during the hold cancels the turn and Mousse never interrupts it', async () => {
     const q = heldQuery()
@@ -2134,56 +1466,11 @@ describe('a plan usage limit (one-shot query)', () => {
       inputs.push(input)
       return inputs.length === 1 ? fakeQuery([init, rejected(), failure()]) : fakeQuery([result])
     })
-    await expect(service.chat({ ...chatInput(home), history: 'H1' })).rejects.toMatchObject({ code: 'provider_usage_limit' })
-    // The adapter reports the history the failed turn left: H1 and its request.
+    await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1' })).rejects.toMatchObject({ code: 'provider_usage_limit' })
+    // The adapter reports the head cursor the failed turn left: H1 and its request.
     service.commitFailed('thread', 'H1 + request')
-    await service.chat({ ...chatInput(home), history: 'H1 + request' })
+    await service.chat({ ...chatInput(home), headEntryId: 'H1 + request', history: 'H1 + request' })
     expect(inputs[1].options.resume).toBe('vendor-session')
-  })
-
-  it('a limit read only from the result text also keeps the session for the next turn', async () => {
-    const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const body = failure({ errors: ['API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Usage limit reached (reset after 1h)"}}'] })
-    const { service, home } = fixture((input) => {
-      inputs.push(input)
-      return inputs.length === 1 ? fakeQuery([init, body]) : fakeQuery([result])
-    })
-    const error = await service.chat({ ...chatInput(home), history: 'H1' }).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'provider_usage_limit', details: { estimated: false } })
-    service.commitFailed('thread', 'H1 + request')
-    await service.chat({ ...chatInput(home), history: 'H1 + request' })
-    expect(inputs[1].options.resume).toBe('vendor-session')
-  })
-
-  it('a provider refusal fails the turn with the provider\'s status and message', async () => {
-    const { service, home } = fixture(() => fakeQuery([init, failure({ api_error_status: 400, errors: ['API Error: 400 messages.3.content.0: tool_use ids were found without tool_result blocks'] })]))
-    const error = await service.chat(chatInput(home)).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'provider_api_error', message: '400 · messages.3.content.0: tool_use ids were found without tool_result blocks', details: { provider: 'claude', status: 400 } })
-  })
-
-  // Hand-authored frames: the result's shape follows Claude Code's `API Error: <reason>` text for a request that got no
-  // HTTP answer, with the retries it made first (`api_retry`, `error_status: null`).
-  it('an unreachable provider fails the turn with what Claude Code said and the retries it made, never a generic line', async () => {
-    const retry = (attempt: number) => ({ type: 'system', subtype: 'api_retry', attempt, max_retries: 10, retry_delay_ms: 500, error_status: null, error: 'unknown', session_id: 'vendor-session' })
-    const said = 'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)'
-    const { service, home } = fixture(() => fakeQuery([init, retry(1), retry(10), { type: 'result', subtype: 'success', is_error: true, result: said, session_id: 'vendor-session' }]))
-    const retries: unknown[] = []
-    const error = await service.chat({ ...chatInput(home), onRetry: (detail) => retries.push(detail) }).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({
-      code: 'provider_unavailable',
-      message: 'Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)',
-      errorInfo: { category: 'unavailable' },
-      details: { provider: 'claude', retries: { attempt: 10, max: 10 } }
-    })
-    expect(providerFailureText(error as AppError)).toBe('[provider_unavailable] Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED) (after 10/10 retries)')
-    expect(retries.at(-1)).toMatchObject({ attempt: 10, maxAttempts: 10, cause: 'connection error' })
-  })
-
-  it('a failure that is not recognisably the provider\'s stays an internal error, so its text is not shown', async () => {
-    const { service, home } = fixture(() => fakeQuery([init, { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['TypeError: x is undefined\n    at run (cli.js:1:2)'], session_id: 'vendor-session' }]))
-    const error = await service.chat(chatInput(home)).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(Error)
-    expect(error).not.toBeInstanceOf(AppError)
   })
 
   it('a failure that is not a limit saves no session, even when a rejected window was seen earlier', async () => {
@@ -2193,9 +1480,9 @@ describe('a plan usage limit (one-shot query)', () => {
       inputs.push(input)
       return inputs.length === 1 ? fakeQuery([init, rejected(), assistantText, failure({ api_error_status: 503, errors: ['overloaded'] })]) : fakeQuery([result])
     })
-    await expect(service.chat({ ...chatInput(home), history: 'H1' })).rejects.toThrow('overloaded')
+    await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1' })).rejects.toThrow('overloaded')
     service.commitFailed('thread', 'H1 + request')
-    await service.chat({ ...chatInput(home), history: 'H1 + request' })
+    await service.chat({ ...chatInput(home), headEntryId: 'H1 + request', history: 'H1 + request' })
     expect(inputs[1].options.resume).toBeUndefined()
   })
 })

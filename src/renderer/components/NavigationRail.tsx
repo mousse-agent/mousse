@@ -3,6 +3,7 @@ import { Automations, CircleGauge, House, SearchEverything, Settings, type Lucid
 import { useShortcutTitle } from '../commands/commandRegistry'
 import { openPalette } from '../commands/paletteActions'
 import { activeRailPage, sidebarProfileShown, escapeLeavesRailPage, leaveRailPage, toggleRailPage, type RailPage } from '../lib/railPages'
+import { preloadRailPage } from '../lib/lazySurfaces'
 import { refreshStorageReview, useStorageReviewPending } from '../lib/storageReview'
 import { useAppStore } from '../stores/appStore'
 import { useExtensionsStore } from '../stores/extensionsStore'
@@ -58,6 +59,7 @@ export function NavigationRail({ onMouseEnter, onMouseLeave, onPointerDown }: {
     return (
       <button type="button" className="navigation-rail-button" data-mousse="rail-item" data-mousse-item={page}
         aria-label={label} title={active ? 'Back to threads · Esc' : title} aria-current={active ? 'page' : undefined}
+        onPointerEnter={() => preloadRailPage(page)} onFocus={() => preloadRailPage(page)}
         onClick={() => void toggleRailPage(page)}>
         <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
         {settingsNotice && <span className="navigation-rail-notice-dot" data-testid="settings-review-dot" aria-hidden="true" />}

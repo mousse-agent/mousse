@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { HarnessCaps } from '../../../../../shared/harness/types'
 import type { LocalModelFacts } from '../../../../../shared/localServers'
 import { hasContainmentEvidence, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../../containmentEvidence'
@@ -8,12 +8,10 @@ import { PiRpcEngine, type PiEngineCatalog, type PiMousseTool, type PiRpcEngineO
 import type { PiRuntimePaths } from '../../../pi/launch'
 import type { PiOAuthSource } from '../../../pi/oauthBroker'
 import { piShellPath } from '../../../pi/settings'
-import { instanceStateDir } from '../../../instances'
 import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from '../instance'
 
 /**
- * Pi's agent as its own process (PR 2 §4): every `pi:*` instance, except the retired providers
- * (`../retired.ts`).
+ * Pi's agent runs in a separate process for each thread.
  *
  * - Containment and tool control are `weak`/`approval_only` (these caps) wherever the evidence suite
  *   has not passed for this platform and Pi version: Mousse sees and can refuse every call, but does
@@ -33,18 +31,16 @@ import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from '../
  *   the history over.
  */
 export const PI_RPC_CAPS: HarnessCaps = Object.freeze({
-  steer: 'native',
   // An assistant message ends with its tool calls before Pi runs them: a person's steer waits from there to their
-  // results, and cuts in while Pi writes (docs/design/steer-and-interruptions.md §3). No release window: it is for
-  // `start` providers.
-  steerBoundary: 'announce',
-  steerSettleMs: null,
+  // results, and cuts in while Pi writes (abort, then the continuation carries it). An agent's note or a notice goes
+  // into Pi's own queue (`steer`), which Pi reads at its next step.
+  humanSteerMode: 'cut_on_announce',
+  agentNoticeDelivery: 'native_background',
   interrupt: true,
   rollback: 'none',
   fork: 'native',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced',
   contextUsage: 'reported',
@@ -176,21 +172,19 @@ export function piRpcEvidenceOf(options: PiRpcDriverOptions): PiRpcEvidenceInput
 
 export function createRpcRuntime(context: DriverContext, providerId: string, label: string, credentials: () => PiCredentials | undefined, options: PiRpcDriverOptions, worker?: PiWorkerContext): DriverRuntime {
   const capabilities = piRpcCaps(piRpcEvidenceOf(options))
-  const notice = engineNotice(context, label)
+  let liveHost: LiveProcessHost | null = null
   const engine = new PiRpcEngine({
     instanceId: context.instanceId,
     provider: providerId,
     label,
     capabilities: {
-      steer: capabilities.steer,
-      steerBoundary: capabilities.steerBoundary,
-      steerSettleMs: capabilities.steerSettleMs,
+      humanSteerMode: capabilities.humanSteerMode,
+      agentNoticeDelivery: capabilities.agentNoticeDelivery,
       interrupt: capabilities.interrupt,
       rollback: capabilities.rollback,
       fork: capabilities.fork,
       events: capabilities.events,
       containment: capabilities.containment,
-      historyInjection: capabilities.historyInjection,
       mcp: capabilities.mcp,
       childPolicy: capabilities.childPolicy
     },
@@ -208,7 +202,13 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     ...(options.mousseTools ? { mousseTools: (threadId: string, runId?: string) => options.mousseTools!(threadId, runId) } : {}),
     ...(options.userMcpTools ? { userMcpTools: (threadId: string, runId?: string) => options.userMcpTools!(threadId, runId) } : {}),
     // A new session seeded with the chat's history tells the thread (`history_injected`).
-    notice: (threadId, { message }) => notice.send(threadId, message),
+    notice: (threadId, { message }) => {
+      try {
+        liveHost?.notice?.(threadId, message)
+      } catch (error) {
+        console.warn('[harness] notice failed', error instanceof Error ? error.message : String(error))
+      }
+    },
     ...(options.onBotProcess ? { onBotProcess: (pid: number, threadId: string) => options.onBotProcess!(pid, threadId) } : {}),
     // A bot turn's locked environment passes cloud credentials only to an instance that runs on them.
     credentialKind: async () => {
@@ -220,25 +220,12 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     },
     ...options.engine
   })
-  // The first turn of the instance on this engine says so, once ("Engine notice").
-  const startTurn: PiRpcEngine['startTurn'] = (input, ...rest) => {
-    notice.show(input.threadId)
-    return engine.startTurn(input, ...rest)
-  }
-  // Every other member is the engine's own, bound to it.
-  const adapter = new Proxy(engine, {
-    get: (target, property) => {
-      if (property === 'startTurn') return startTurn
-      const value = Reflect.get(target, property, target) as unknown
-      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
-    }
-  })
-  const base = piInstanceRuntime(context.instanceId, providerId, credentials, adapter, worker)
+  const base = piInstanceRuntime(context.instanceId, providerId, credentials, engine, worker)
   const credential = credentialChanges(engine, () => options.identity?.(providerId), Boolean(options.identity))
   return {
     ...base,
     spendModel: (model) => engine.spendModel(model),
-    setLiveHost: (host) => notice.setHost(host),
+    setLiveHost: (host) => { liveHost = host },
     ...(options.identity ? { identity: () => credential.read() } : {}),
     // A sign-in that succeeded, a sign-out or another surface's change, compared by the credential's
     // subject: an OAuth sign-in, sign-out or account change retires every process with what it held
@@ -317,77 +304,6 @@ function credentialChanges(engine: PiRpcEngine, subject: () => string | undefine
     changed: async (): Promise<void> => {
       if (!comparable) return engine.retireCredentials()
       await observe(await current())
-    }
-  }
-}
-
-/** File in the instance's state dir that records the engine notice was shown. */
-export const ENGINE_NOTICE_FILE = 'engine-notice.json'
-
-/** File in the instance's state dir of a connection that ran on the deleted loop: its notice is due. */
-export const ENGINE_NOTICE_DUE_FILE = 'engine-notice-due.json'
-
-/** File in the profile's harness dir: the connections on the loop were marked (`markLoopConnections`). */
-export const LOOP_REMOVAL_MARKER = 'pi-loop-removed.json'
-
-/**
- * Once per profile, at the first start after the loop was deleted (PR 4 unit 4h): every `pi:*`
- * connection whose stored engine was not `rpc` ran on the loop, so its notice becomes due. A profile
- * that had none (a fresh install) and every connection added later get no notice.
- */
-export function markLoopConnections(profileHome: string, instances: ReadonlyArray<{ instanceId: string; config: Record<string, unknown> | undefined }>): void {
-  const marker = join(profileHome, 'harness', LOOP_REMOVAL_MARKER)
-  if (existsSync(marker)) return
-  for (const { instanceId, config } of instances) {
-    if (config?.engine === 'rpc') continue
-    const dir = instanceStateDir(profileHome, instanceId)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    writeFileSync(join(dir, ENGINE_NOTICE_DUE_FILE), `${JSON.stringify({ engine: config?.engine ?? 'legacy' })}
-`, { mode: 0o600 })
-  }
-  mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
-  writeFileSync(marker, `${JSON.stringify({ at: new Date().toISOString() })}
-`, { mode: 0o600 })
-}
-
-/**
- * The one-time notice that a connection that ran on the deleted loop now runs on Pi's agent: shown
- * on its first turn when it is due (`markLoopConnections`) and recorded in the instance's state dir,
- * so it never shows again. A connection that was already on Pi's agent, a new one and one on a fresh
- * install see none.
- */
-function engineNotice(context: DriverContext, label: string): { show(threadId: string): void; send(threadId: string, text: string): void; setHost(host: LiveProcessHost | null): void } {
-  let host: LiveProcessHost | null = null
-  const path = join(context.stateDir, ENGINE_NOTICE_FILE)
-  const due = join(context.stateDir, ENGINE_NOTICE_DUE_FILE)
-  let shown = existsSync(path) || !existsSync(due)
-  return {
-    send: (threadId, text) => {
-      try {
-        host?.notice?.(threadId, text)
-      } catch (error) {
-        console.warn('[harness] notice failed', error instanceof Error ? error.message : String(error))
-      }
-    },
-    setHost: (next) => {
-      host = next
-    },
-    show: (threadId) => {
-      if (shown || !host?.notice) return
-      shown = true
-      try {
-        mkdirSync(context.stateDir, { recursive: true, mode: 0o700 })
-        writeFileSync(path, `${JSON.stringify({ engine: 'rpc', shownAt: new Date().toISOString() })}
-`, { mode: 0o600 })
-        rmSync(due, { force: true })
-      } catch (error) {
-        console.warn('[harness] could not record the engine notice', error instanceof Error ? error.message : String(error))
-      }
-      try {
-        host.notice(threadId, `The Mousse agent engine was removed; ${label} now runs on Pi's agent, so its tools and replies may differ slightly.`)
-      } catch (error) {
-        console.warn('[harness] notice failed', error instanceof Error ? error.message : String(error))
-      }
     }
   }
 }

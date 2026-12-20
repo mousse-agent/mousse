@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { closeFileInSnapshot, fileWorkspaceScope, openFileInSnapshot } from '../src/renderer/stores/filesStore'
-import { normalizeWorkspacePath, SerializedAutosave, reconcileExternalContent } from '../src/renderer/utils/fileWorkspace'
+
+import { SerializedAutosave, reconcileExternalContent } from '../src/renderer/utils/fileWorkspace'
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -9,29 +9,7 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-describe('files workspace persistence model', () => {
-  it('scopes tabs by profile, project and thread', () => {
-    expect(fileWorkspaceScope('one', 'thread-a', 'project-a')).not.toBe(fileWorkspaceScope('two', 'thread-a', 'project-a'))
-    expect(fileWorkspaceScope('one', 'thread-a', 'project-a')).not.toBe(fileWorkspaceScope('one', 'thread-b', 'project-a'))
-    expect(fileWorkspaceScope('one', 'thread-a', 'project-a')).not.toBe(fileWorkspaceScope('one', 'thread-a', 'project-b'))
-  })
 
-  it('keeps multiple paths and picks a neighboring tab when closing', () => {
-    let snapshot = { openPaths: [] as string[], activePath: null as string | null }
-    snapshot = openFileInSnapshot(snapshot, 'one.ts')
-    snapshot = openFileInSnapshot(snapshot, 'two.ts')
-    snapshot = openFileInSnapshot(snapshot, 'three.ts')
-    expect(snapshot).toEqual({ openPaths: ['one.ts', 'two.ts', 'three.ts'], activePath: 'three.ts' })
-    expect(closeFileInSnapshot(snapshot, 'three.ts')).toEqual({ openPaths: ['one.ts', 'two.ts'], activePath: 'two.ts' })
-  })
-
-  it('canonicalizes tree-relative and link-absolute workspace paths to one tab path', () => {
-    expect(normalizeWorkspacePath('src\\editor.ts', 'C:\\repo')).toBe('src/editor.ts')
-    expect(normalizeWorkspacePath('C:\\repo\\src\\editor.ts', 'C:\\repo')).toBe('src/editor.ts')
-    expect(normalizeWorkspacePath('/repo/src/../README.md', '/repo')).toBe('README.md')
-    expect(normalizeWorkspacePath('/elsewhere/file.ts', '/repo')).toBe('/elsewhere/file.ts')
-  })
-})
 
 describe('file external-update reconciliation', () => {
   it('applies disk changes only to a clean editor', () => {

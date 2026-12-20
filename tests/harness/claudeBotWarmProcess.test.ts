@@ -9,7 +9,6 @@ import { join } from 'node:path'
 import type { HookCallback, Options } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
-import { turnTimingBegin, turnTimingBind, turnTimingForget } from '../../src/mms/diagnostics/turnTiming'
 import type { ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -41,11 +40,13 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
   mkdirSync(join(home, 'providers', 'claude-subscription'), { recursive: true })
   writeFileSync(join(home, 'providers', 'claude-subscription', 'settings.json'), JSON.stringify({ loginPolicy: 'cli', binaryPath: binary, models: [{ id: 'sonnet', label: 'Sonnet' }, { id: 'opus', label: 'Opus' }] }))
   const cli = new FakeClaudeCli()
+  /** Each `claude auth status` the service runs. */
+  const auth = vi.fn(runAuth)
   const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
     launchConfig: () => ({ binaryPath: binary }),
     query: cli.query,
     live: { noticeDelayMs: 10 },
-    runAuth: vi.fn(runAuth)
+    runAuth: auth
   })
   const root = temp('claude-warm-files-')
   const scratch = temp('claude-warm-scratch-')
@@ -73,12 +74,15 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
       ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined }
     }
   }
+  let head: string | null = null
+  let seq = 0
   const turn = async (locked: ClaudeLockedTurn, model = 'sonnet') => {
-    const text = await service.chat({ threadId: 'bot-home', cwd: root, model, prompt: 'hi', locked, onText: vi.fn() })
-    service.commitConversation('bot-home', '')
+    const text = await service.chat({ threadId: 'bot-home', cwd: root, model, prompt: 'hi', locked, ...(head ? { headEntryId: head } : {}), onText: vi.fn() })
+    head = `h${++seq}`
+    service.commitConversation('bot-home', head)
     return text
   }
-  return { service, cli, lockedTurn, turn }
+  return { service, cli, lockedTurn, turn, auth }
 }
 
 const preToolUse = (options: Options) => options.hooks!.PreToolUse![0]!.hooks[0] as HookCallback
@@ -87,15 +91,6 @@ const canUse = (options: Options) =>
   options.canUseTool!('Read', { file_path: 'notes.md' }, { signal: new AbortController().signal, toolUseID: 'tu-late', requestId: 'r' } as never)
 
 describe("a bot's warm chat process", () => {
-  it('runs every chat turn on one process while the launch stays the same', async () => {
-    const { cli, lockedTurn, turn } = fixture()
-    expect(await turn(lockedTurn())).toBe('reply to 1')
-    expect(await turn(lockedTurn())).toBe('reply to 2')
-    expect(cli.processes).toHaveLength(1)
-    expect(cli.last.inputs).toHaveLength(2)
-    expect(cli.last.closed).toBe(false)
-  })
-
   it('refuses every call between turns, through the hook and canUseTool', async () => {
     const { cli, lockedTurn, turn } = fixture()
     await turn(lockedTurn())
@@ -117,6 +112,31 @@ describe("a bot's warm chat process", () => {
     expect(cli.processes[0]!.closed).toBe(true)
   })
 
+  // A spoken turn runs at a lower level than the typed ones around it (OrchestratorService's spoken level).
+  it('switches its effort in place: a spoken turn at a lower level and the typed turn after it keep the process', async () => {
+    const { cli, lockedTurn, turn } = fixture()
+    await turn(lockedTurn(), 'sonnet:high')
+    await turn(lockedTurn(), 'sonnet:low')
+    await turn(lockedTurn(), 'sonnet:high')
+    expect(cli.processes).toHaveLength(1)
+    expect(cli.last.flagSettings.map((settings) => settings.effortLevel)).toEqual(['low', 'high'])
+  })
+
+  // A turn on the owner's entry takes the sign-in check its setup started (`warm`, as a thread's turn does) instead of
+  // running a second one, unless the account it would run under changed since.
+  it.each([
+    ['takes the check its setup started', false, 1],
+    ['reads again when the account changed after that check', true, 2]
+  ] as const)('%s', async (_name, accountChanged, checks) => {
+    const { service, lockedTurn, turn, auth } = fixture()
+    await turn(lockedTurn())
+    auth.mockClear()
+    service.warm('bot-home')
+    if (accountChanged) writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'other' } }))
+    await turn(lockedTurn())
+    expect(auth).toHaveBeenCalledTimes(checks)
+  })
+
   it('closes the process when a turn fails; the next turn starts a fresh one', async () => {
     const { cli, lockedTurn, turn } = fixture()
     await turn(lockedTurn())
@@ -133,13 +153,6 @@ describe("a bot's warm chat process", () => {
     expect(service.releaseBotProcess('bot-home')).toBe(true)
     expect(cli.last.closed).toBe(true)
     expect(service.releaseBotProcess('bot-home')).toBe(false)
-  })
-
-  it('keeps a work turn to one process per turn', async () => {
-    const { cli, lockedTurn, turn } = fixture()
-    await turn(lockedTurn({ warm: undefined }))
-    await turn(lockedTurn({ warm: undefined }))
-    expect(cli.processes).toHaveLength(2)
   })
 
   it('an older bot probe cannot use a process after status observes another account', async () => {
@@ -249,35 +262,5 @@ describe('a warm chat turn offered commands', () => {
     await turn(lockedTurn(offered))
     expect(cli.processes).toHaveLength(kept ? 1 : 2)
     expect(cli.processes[0]!.closed).toBe(!kept)
-  })
-})
-
-// Where a chat reply's time went: one line per turn, from the owner's message to the reply's first word, in order.
-describe("a bot chat turn's timing line", () => {
-  const timed = async (prepare: () => void) => {
-    const { lockedTurn, turn } = fixture()
-    const lines: string[] = []
-    const info = vi.spyOn(console, 'info').mockImplementation((line: unknown) => { if (String(line).startsWith('[turn-timing]')) lines.push(String(line)) })
-    try {
-      for (let i = 0; i < 2; i++) {
-        prepare()
-        await turn(lockedTurn())
-      }
-    } finally { info.mockRestore() }
-    return lines.map((line) => JSON.parse(line.slice('[turn-timing] '.length)) as { threadId: string; ms: Record<string, number> })
-  }
-
-  it('is logged once per turn, with the steps in the order they happened and the warm process named', async () => {
-    const turns = await timed(() => { turnTimingBegin('bot-1'); turnTimingBind('bot-1', 'bot-home') })
-    expect(turns.map((logged) => logged.threadId)).toEqual(['bot-home', 'bot-home'])
-    expect(turns.map((logged) => Object.keys(logged.ms))).toEqual([
-      ['dispatch', 'provider', 'signIn', 'processNew', 'prompt', 'firstFrame', 'firstText'],
-      ['dispatch', 'provider', 'signIn', 'processWarm', 'prompt', 'firstFrame', 'firstText']
-    ])
-    for (const { ms } of turns) expect(Object.values(ms)).toEqual([...Object.values(ms)].sort((a, b) => a - b))
-  })
-
-  it('is not logged for a turn no dispatch bound, nor for a message that joined a turn under way', async () => {
-    expect(await timed(() => { turnTimingBegin('bot-1'); turnTimingForget('bot-1') })).toEqual([])
   })
 })

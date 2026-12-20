@@ -11,7 +11,7 @@ const element = { url: 'https://shop.test/checkout', selector: '#pay', tagName: 
 
 describe('an unsaved edit of a queued message, back in the composer', () => {
   beforeEach(() => {
-    useAppStore.setState({ composerDrafts: { t1: 'already typed' }, composerReferences: {}, browserElementAttachmentsByThread: {} })
+    useAppStore.setState({ composerDrafts: { t1: 'already typed' }, composerReferences: {} })
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview') }))
   })
   afterEach(() => {
@@ -19,16 +19,17 @@ describe('an unsaved edit of a queued message, back in the composer', () => {
     vi.unstubAllGlobals()
   })
 
-  it("gets the message's image as an attached file, its references and browser element back, and keeps what the composer had", async () => {
+  it("gets the message's image as an attached file, its references back, its browser element as text, and keeps what the composer had", async () => {
     const addFiles = vi.fn()
     const markers = ['[Attached files: notes.txt]', formatBrowserElementBlock(element), formatChatReferences([reference])].join('\n\n')
     await restoreQueuedDraft('t1', { text: 'Look at that', markers, images: [{ name: 'shot.png', mimeType: 'image/png', data: btoa('png bytes') }] }, addFiles)
 
     const state = useAppStore.getState()
-    // The file names it cannot rebuild stay as the text the agent reads.
-    expect(state.composerDrafts.t1).toBe('already typed\nLook at that\n\n[Attached files: notes.txt]')
+    // The file names it cannot rebuild stay as the text the agent reads, and so does a browser element picked in the old
+    // in-app browser: it is no attachment any more.
+    expect(state.composerDrafts.t1).toBe(`already typed\nLook at that\n\n[Attached files: notes.txt]\n\n${formatBrowserElementBlock(element)}`)
     expect(state.composerReferences.t1).toEqual([expect.objectContaining({ id: 'file:1', kind: 'file', title: 'money.ts', path: 'src/money.ts' })])
-    expect(state.browserElementAttachmentsByThread.t1).toEqual([expect.objectContaining({ url: element.url, selector: '#pay', tagName: 'button', text: 'Pay now' })])
+    expect('browserElementAttachmentsByThread' in state).toBe(false)
 
     expect(addFiles).toHaveBeenCalledTimes(1)
     const [thread, files] = addFiles.mock.calls[0]!
@@ -51,21 +52,6 @@ describe('an unsaved edit of a queued message, back in the composer', () => {
     ])
   })
 
-  it('leaves the composer text alone when only the images come back', async () => {
-    const addFiles = vi.fn()
-    await restoreQueuedDraft('t1', { text: '', markers: '', images: [{ name: 'shot.png', mimeType: 'image/png', data: btoa('png bytes') }] }, addFiles)
-    expect(useAppStore.getState().composerDrafts.t1).toBe('already typed')
-    expect(addFiles).toHaveBeenCalledTimes(1)
-  })
-
-  it('fills an empty composer with the text alone and adds no files when the message had none', async () => {
-    useAppStore.setState({ composerDrafts: {} })
-    const addFiles = vi.fn()
-    await restoreQueuedDraft('t2', { text: 'Then deploy', markers: '' }, addFiles)
-    expect(useAppStore.getState().composerDrafts.t2).toBe('Then deploy')
-    expect(addFiles).not.toHaveBeenCalled()
-  })
-
   // A queue list sends large images by name only. Inputs: the queued message still waits (fetched from the queue), it
   // started (fetched from the message it became), and neither answers (counted, never dropped silently).
   it('fetches images that came by name only, and says how many could not be restored', async () => {
@@ -85,5 +71,28 @@ describe('an unsaved edit of a queued message, back in the composer', () => {
     const [, files] = addFiles.mock.calls[0]!
     expect(await Promise.all(files.map((attached: { file: File }) => attached.file.text()))).toEqual(['waiting.png bytes', 'started.png bytes'])
     expect(lost).toHaveBeenCalledWith(1)
+  })
+})
+
+describe('browser elements an older version saved in a profile workspace', () => {
+  afterEach(() => {
+    useAppStore.setState(original, true)
+    window.localStorage.clear()
+  })
+
+  it('are not read back, and the next save drops them', () => {
+    const key = 'mousse-profile-prf_old-workspace'
+    window.localStorage.setItem(key, JSON.stringify({
+      browserElementAttachmentsByThread: { t1: [{ id: 'e1', ...element }] },
+      composerDrafts: { t1: 'kept' }
+    }))
+    useAppStore.getState().activateProfile('prf_old')
+    const state = useAppStore.getState()
+    expect(state.composerDrafts.t1).toBe('kept')
+    expect('browserElementAttachmentsByThread' in state).toBe(false)
+    useAppStore.getState().setChatMode(state.chatMode === 'chat' ? 'agent' : 'chat')
+    const saved = JSON.parse(window.localStorage.getItem(key) ?? '{}') as Record<string, unknown>
+    expect(saved.composerDrafts).toEqual({ t1: 'kept' })
+    expect('browserElementAttachmentsByThread' in saved).toBe(false)
   })
 })

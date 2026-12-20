@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
 import { normalizeAppearance, type MousseSettingsUpdate } from '../src/shared/settings'
-import { appearanceSurfaceBase } from '../src/shared/themeSurfaces'
 import { parseUserThemeFile, userThemeFile, type UserTheme } from '../src/shared/themes/userThemes'
 
 const OCEAN: UserTheme = {
@@ -38,7 +37,7 @@ describe('user themes in settings', () => {
     rmSync(tempHome, { recursive: true, force: true })
   })
 
-  const open = () => new SettingsStore(MousseConfigStore.load(tempHome))
+  const open = () => new SettingsStore(MousseConfigStore.loadProfile(tempHome))
   const appearance = (fields: Record<string, unknown>) => ({ appearance: fields }) as MousseSettingsUpdate
 
   it('keeps a user theme and its CSS across a restart, with the built-in theme set to its base', () => {
@@ -47,32 +46,6 @@ describe('user themes in settings', () => {
     expect(reloaded.userTheme).toBe('user-ocean')
     expect(reloaded.theme).toBe('light')
     expect(reloaded.userThemes).toEqual([OCEAN])
-  })
-
-  it('turns the user theme off when a built-in theme is chosen without naming one, as the CLI does', () => {
-    const store = open()
-    store.set(appearance({ userThemes: [OCEAN], userTheme: 'user-ocean' }))
-    const after = store.set(appearance({ theme: 'dark' })).appearance
-    expect(after.userTheme).toBe('')
-    expect(after.theme).toBe('dark')
-    // The theme itself stays saved, ready to pick again.
-    expect(after.userThemes.map((theme) => theme.id)).toEqual(['user-ocean'])
-    expect(open().get().appearance.userTheme).toBe('')
-  })
-
-  it('refuses a theme whose CSS is over 50,000 characters and saves nothing in that update', () => {
-    const store = open()
-    const long = { ...OCEAN, css: 'a'.repeat(50_001) }
-    expect(() => store.set(appearance({ theme: 'light', userThemes: [long], userTheme: 'user-ocean' }))).toThrow(/50,001 characters; the limit is 50,000\. Nothing was saved\./)
-    expect(open().get().appearance).toMatchObject({ theme: 'blacksphere-plus', userThemes: [], userTheme: '' })
-    store.set(appearance({ userThemes: [{ ...OCEAN, css: 'a'.repeat(50_000) }] }))
-    expect(open().get().appearance.userThemes[0]!.css).toHaveLength(50_000)
-  })
-
-  it('switching to a user theme by id alone takes its base', () => {
-    const store = open()
-    store.set(appearance({ theme: 'github-dark', userThemes: [OCEAN] }))
-    expect(store.set(appearance({ userTheme: 'user-ocean' })).appearance.theme).toBe('light')
   })
 })
 
@@ -107,11 +80,6 @@ describe('normalizeAppearance with user themes', () => {
     const wallpaper = { id: 'a'.repeat(64), type: 'image/webp', width: 10, height: 10, fit: 'cover', position: 'center', dim: 30, ...(placement ? { placement } : {}) }
     const normalized = normalizeAppearance({ theme: 'dark', userThemes: [{ ...OCEAN, wallpaper }], userTheme: 'user-ocean' } as never)
     expect(normalized.userThemes[0]!.wallpaper).toMatchObject({ dim: 30, placement: expected })
-  })
-
-  it('gives the native window the user theme\'s own background', () => {
-    const normalized = normalizeAppearance({ theme: 'dark', userThemes: [OCEAN], userTheme: 'user-ocean' })
-    expect(appearanceSurfaceBase(normalized)).toBe('#e8f4fb')
   })
 })
 

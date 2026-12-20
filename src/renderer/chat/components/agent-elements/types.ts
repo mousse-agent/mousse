@@ -133,6 +133,8 @@ export type AgentChatProps = {
   openingTurn?: OpeningTurn | null;
   /** When an optimistically starting empty thread began, before the daemon reports a turn state. */
   startingSince?: string;
+  /** The queued message the daemon took for the turn now starting, until its saved prompt shows (`MessageList`). */
+  openingPrompt?: UIMessage | null;
 
   classNames?: Partial<ChatClassNames>;
   /** The composer comes from the host: `InputBar` is required. */
@@ -203,11 +205,3 @@ export type AgentChatProps = {
   className?: string;
   style?: React.CSSProperties;
 };
-
-// Legacy type aliases kept for compatibility.
-export type AnTheme = ChatTheme;
-export type AnClassNames = ChatClassNames;
-export type AnSlots = ChatSlots;
-export type CreateAnChatOptions = CreateAgentChatOptions;
-export type AnModelOption = ModelOption;
-export type AnAgentChatProps = AgentChatProps;

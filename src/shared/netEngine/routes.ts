@@ -33,6 +33,19 @@ export interface ParsedRoute {
 }
 
 export const WS_PATH_SUFFIX = '/mousse-net/1'
+
+/** How an added Direct QUIC route is written, by the helper and here: a way with no address of its own. */
+export const QUIC_ROUTE = 'quic://direct'
+
+/** A stored route as the helper names it: Direct QUIC saved earlier as `quic` is `QUIC_ROUTE`. */
+export function storedRoute(route: string): string {
+  return route === 'quic' ? QUIC_ROUTE : route
+}
+
+/** `routes` as the helper names them ([`storedRoute`]), each once. */
+export function storedRoutes(routes: readonly string[]): string[] {
+  return [...new Set(routes.map(storedRoute))]
+}
 const PATH_MAX_BYTES = 200
 
 // ---------------------------------------------------------------- addresses
@@ -421,6 +434,28 @@ export function relayText(destination: string): string {
 }
 
 /**
+ * Whether a relay destination is one of Mousse's hosted relays by its name: a `mousse.work` host
+ * (`relay://relay-eu1.mousse.work:443`), as the phone names them too.
+ */
+export function mousseRelayHost(destination: string): boolean {
+  const host = parseRelayDestination(destination)?.host
+  return !!host && (host === 'mousse.work' || host.endsWith('.mousse.work'))
+}
+
+/**
+ * A relay as a sentence names it, by whose it is: "your relay", "the Mousse relay", or "a relay" for one known as
+ * neither. Its address (`relayText`) is for details and tooltips only.
+ */
+export function relayName(kind: 'own' | 'mousse' | undefined): string {
+  return kind === 'own' ? 'your relay' : kind === 'mousse' ? 'the Mousse relay' : 'a relay'
+}
+
+/** A relay as a label names it: "Your relay", "Mousse relay", or "Other relay". */
+export function relayLabel(kind: 'own' | 'mousse' | undefined): string {
+  return kind === 'own' ? 'Your relay' : kind === 'mousse' ? 'Mousse relay' : 'Other relay'
+}
+
+/**
  * Whether a relay endpoint may be listed for dialling (§B.11): a public or tailnet literal, or a name. LAN and
  * forbidden literals are dropped (the helper drops them too); loopback is kept where `loopback` is set.
  */
@@ -440,6 +475,8 @@ export interface TicketDestination {
   automatic: boolean
   /** A relay hint's destination, `relay://host:port`: what Connect approves for it. */
   destination?: string
+  /** A relay hint's relay: whose it is, where this computer knows. */
+  kind?: 'own' | 'mousse'
 }
 
 /** A destination as the Connect dialog says it: "Through relay host:port", or "host:port (Class)". */

@@ -11,6 +11,7 @@ export type CommandId =
   | 'palette.open'
   | 'thread.new'
   | 'thread.newPrivate'
+  | 'thread.quickChat'
   | 'thread.next'
   | 'thread.previous'
   | 'thread.back'
@@ -196,6 +197,18 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['chat', 'create', 'start', 'private', 'local', 'incognito', 'this computer'],
     defaultBinding: `${MOD}+Shift+N`,
+    scope: 'app',
+    textInput: 'allow',
+    terminal: 'deny',
+    guest: 'allow'
+  },
+  {
+    // Ctrl/Cmd+N stays New thread; Alt joins it as Shift does for a private one.
+    id: 'thread.quickChat',
+    title: 'Quick chat',
+    category: 'Threads',
+    searchTerms: ['chat', 'create', 'start', 'no project', 'scratch'],
+    defaultBinding: `${MOD}+Alt+N`,
     scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
@@ -931,6 +944,8 @@ export function bindingFromKey(input: KeyInput, platform: string): string | null
   let shift = input.shiftKey
   if (chars.length > 1) {
     token = EVENT_KEY_NAMES.get(key) ?? (FUNCTION_KEY.test(key) ? key.toUpperCase() : null)
+    // macOS: Option makes N, E, U, I and ` dead keys. With Cmd held it is a chord, not text: the physical key names it.
+    if (token === null && key === 'Dead' && mac && input.metaKey) token = physicalToken(input.code)
   } else if (key === ' ') {
     token = 'Space'
   } else if (/^[A-Za-z]$/.test(key)) {

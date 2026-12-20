@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { onRetiredBareRoute, type ExecutionBinding, type TurnOrigin } from '../../shared/harness/types'
+import type { SQLOutputValue } from 'node:sqlite'
+import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
 import { isStricter, type PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
+import type { SubagentForkOrigin } from '../../shared/subagents'
 import { DaemonEpoch } from './DaemonEpoch'
 import { CommandRejection, fail, reject, RunStoreError } from './db/RunStoreError'
 import { reservedAddressTitle } from './addressing'
@@ -12,6 +14,7 @@ import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } f
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
 import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
 import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
+import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, TAKEAWAY_KIND } from './delegation/forkedSubagent'
 import { RemoteLaunchRecords } from './delegation/remoteLaunches'
 import { RemoteSubagentRecords } from './delegation/remoteSubagents'
 import { RemoteExpiryRecords } from './delegation/remoteExpiry'
@@ -19,18 +22,18 @@ import { RemoteArchiveRecords } from './delegation/remoteArchive'
 import { RunTimeLimitRecords } from './runTimeLimits'
 import { Delegations } from './Delegations'
 import { EffectOutbox } from './EffectOutbox'
-import { HandoffService } from './handoff/HandoffService'
 import { ContextTransfers } from './handoff/Transfers'
 import { Inbox } from './Inbox'
-import { QueueCommands } from './QueueCommands'
-import { enqueueMessage, type EnqueueMessageInput } from '../queue/ThreadMessageQueue'
+import { MessageQueue } from './MessageQueue'
+import { enqueueMessage, holdQueueAfterStop, insertQueuedMessage, type EnqueueMessageInput } from '../queue/ThreadMessageQueue'
+import type { QueuedMessage } from '../../shared/types'
 import type { Answerer } from './approvalRights'
 import { DEFAULT_HEARTBEAT_MS } from './Reconciler'
 import type { RestartNote } from './restartNote'
 import type { RunStore } from './RunStore'
 import { bumpStopGenerations, currentStopGeneration, isRunAdmissionStale } from './stopGeneration'
 import { strandedQueuedRuns } from './strandedRuns'
-import { writeTerminalRun, type RunTerminalStatus, type TerminalNotice } from './terminal'
+import { writeTerminalRun, type RunTerminalStatus } from './terminal'
 import { OpenQuestions } from './OpenQuestions'
 import { ThreadApprovals, type BootRecovery } from './ThreadApprovals'
 import { ThreadMutex } from './ThreadMutex'
@@ -48,6 +51,7 @@ import {
   type DelegationWake,
   type DelegationWorkspace,
   type EffectRecord,
+  type ProviderCheckpoint,
   type ProviderRef,
   type ReceiptRecord,
   type DaemonEndCause,
@@ -57,8 +61,10 @@ import {
   type RunRecord,
   type RunResumePayload,
   type RunStatus,
+  type SteerTurnPayload,
   type ThreadEvent,
-  type TransferRecord
+  type TransferRecord,
+  type TransferType
 } from './types'
 
 export type RunCommand =
@@ -94,13 +100,12 @@ export type RunCommand =
       /** A Steer target supplied by the caller must match the receipt on retry. */
       explicitSteerRunId?: string
       /** Recoverable queue payload of a person's Steer, written with the send's receipt. */
-      steer?: { runId: string; message: Omit<EnqueueMessageInput, 'threadId' | 'runId' | 'clientRequestId' | 'steerOnStart'> }
+      steer?: { runId: string; message: Omit<EnqueueMessageInput, 'threadId' | 'runId' | 'clientRequestId' | 'steerRunId' | 'intent'> }
       /**
-       * SPEC §17.3: the send denies the thread's saved approval requests with `feedback` as the
-       * reason, inside its own admission, and hands the whole delivery group to the run it creates.
-       * Nothing is settled (and the run still queues) when `answeredBy` may not answer one of them.
+       * SPEC §17.3: the run takes the answers of a dead run's approval requests that no turn was given yet, inside the
+       * send's own admission, when no request of the thread still waits. A send never answers a request.
        */
-      settleApprovals?: { feedback?: string; answeredBy: Answerer }
+      deliverApprovals?: true
       /**
        * SPEC §17.4: the answered approval requests this send is the continue turn of; handed to the
        * run it creates in the same transaction, so the answers cannot be delivered twice or lost.
@@ -159,8 +164,7 @@ export type RunCommand =
       clientRequestId: string
       runId: string
       actor?: AgentActor
-      /** The steer's length, for the audit row (never its text). */
-      textLength?: number
+      delivery: Omit<SteerTurnPayload, 'runId' | 'threadId' | 'inboxIds'>
       /**
        * With `actor`: the permission mode the sender runs in. Decided inside the transaction against the
        * mode the run is bound to: a run with no binding yet (it is still starting) is refused
@@ -169,24 +173,6 @@ export type RunCommand =
        */
       ceiling?: PermissionMode
     }
-  | {
-      /**
-       * Send now on a held steer (docs/design/steer-and-interruptions.md §2.9): the hold `holdGeneration` of run `runId`
-       * goes in at once, stopping the tool it waits for. Only a person sends it. Committed with its receipt, its queue
-       * journal entry (`steer_now`) and the `steer.now_requested` event; the journal then marks the held items
-       * (`QueuedMessage.steerNow`), and the run that holds them forces the hold. A run that is not the active one is
-       * `ignored` (`run_not_active`) with no entry.
-       */
-      kind: 'steer_now'
-      threadId: string
-      clientRequestId: string
-      runId: string
-      holdGeneration: number
-      itemIds: string[]
-    }
-
-/** The queue journal key of a Send now request. */
-export const steerNowCommandKey = (threadId: string, clientRequestId: string): string => `steer-now:${threadId}:${clientRequestId}`
 
 /** The delegation row a follow-up `send` writes with its run (the child thread is the command's). */
 export interface SendDelegation {
@@ -201,6 +187,12 @@ export interface SendDelegation {
   role?: string | null
   provider?: string | null
   model?: string | null
+  effort?: string
+  /**
+   * A person's follow-up on a review they started from the app (issue #3456): the task is marked as the review's first
+   * one was (`delegation/forkedSubagent.ts`), so it never reaches, wakes or holds the parent either.
+   */
+  directFork?: true
 }
 
 export type CommandResult =
@@ -209,7 +201,7 @@ export type CommandResult =
       runId: string
       sequence: number
       replayed: boolean
-      steerItemId?: string
+      steerMessageId?: string
       steerDeliveredRunId?: string
       /** A send that ended the thread's pause in its transaction: the paused run, and the resume item it had (SPEC §5). */
       endedPause?: { runId: string; resumeItemId?: string }
@@ -318,6 +310,7 @@ export interface DelegationRequest {
    */
   instanceId?: string
   model?: string
+  effort?: string
   role?: string
   workspace: 'isolated' | 'shared'
   /**
@@ -334,7 +327,18 @@ export interface DelegationRequest {
    * stand-in with no `turn.start`; a `remote_subagents` row binds it to the run there instead.
    */
   remote?: RemoteDelegationTarget
+  /**
+   * A forked subagent (issue #3456): the child starts with a bounded copy of the parent's conversation up to a finished
+   * run, carried by a `fork` transfer into the child that its first turn claims. With `origin: 'direct'` (a person's
+   * review from the app) `parentRunId` is that finished run, not a live one, and the delegation is marked so its
+   * result never reaches, wakes or holds the parent (`delegation/directFork.ts`).
+   */
+  fork?: DelegationFork
 }
+
+/** A forked subagent's fork point and what it runs on, as its `fork` transfer records them (`payload.subagentFork`). */
+export type DelegationFork = SubagentForkOrigin & { sourceRunId: string }
+
 
 /**
  * A personal bot's work starts a subagent, or sends more work to one that finished (`subagent_start`, `subagent_send`).
@@ -370,6 +374,7 @@ export interface RemoteDelegationTarget {
   projectId: string | null
   instanceId: string | null
   model: string | null
+  effort?: string
   deadlineAt: string | null
   /** The minutes of running time the task may use (`maxMinutes`); null for no limit. */
   limitMinutes?: number | null
@@ -392,12 +397,6 @@ export interface ForkThreadRequest {
   title?: string
   /** A retry with the same id replays the first result. */
   clientRequestId: string
-  /**
-   * Where the fork's worktree comes from when the source has code but no checkpoint at the fork
-   * point: without `current_head` such a fork is refused (`fork_point_unavailable`); with it the
-   * fork starts from the source's current HEAD. Recorded in the transfer payload as `seedFrom`.
-   */
-  seedFrom?: 'checkpoint' | 'current_head'
   /** A side chat (`ThreadLineage.relationship: 'side'`): the fork lives in the source's side panel, not in any list. */
   sideChat?: boolean
   /** The thread whose agent or bot made the fork (`ForkStarter`); absent for a person's fork. */
@@ -427,13 +426,6 @@ export interface ForkStarter {
   threadId: string
   hidden?: boolean
 }
-
-/**
- * Whether a fork point has code to seed from (host view, SPEC §16.2): `checkpoint` (a code
- * checkpoint exists at the source run), `missing` (the source has a workspace but no checkpoint
- * there) or `none` (the source has no code workspace; nothing to seed).
- */
-export type ForkPointSeed = 'checkpoint' | 'missing' | 'none'
 
 /**
  * Thrown by a `runLocalAction` gate to refuse the action without creating a run; `value` is what
@@ -487,6 +479,16 @@ export const FORKABLE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>(
 ])
 
 /**
+ * The agent, model and level a new subagent's thread is pinned to, whether named in the request or inherited from its
+ * parent at launch. The delegation row records it, so the subagent shows what it runs on whatever its parent runs on later.
+ */
+export interface SubagentRunsOn {
+  instanceId: string
+  model: string
+  effort?: string
+}
+
+/**
  * What the engine needs from the thread owner to create threads and child turns (it does not own
  * thread storage, transcripts or turn payloads). `createThread`
  * runs before the engine's transaction (thread storage is not the run database); when that
@@ -497,13 +499,11 @@ export interface DelegationHost {
    * Creates a thread: a delegated child (project and model selection copied from the parent or the
    * request) or a fork (project and model selection copied from the source).
    */
-  createThread(input: ThreadCreation): { threadId: string }
+  createThread(input: ThreadCreation): { threadId: string; runsOn?: SubagentRunsOn }
   /** Removes a thread `createThread` made whose engine rows never committed. Best effort. */
   deleteThread(threadId: string): void
   /** The `turn.start` payload that runs `prompt` as the child run's turn (inside the transaction). */
   buildChildTurnPayload(input: { childThreadId: string; childRunId: string; prompt: string; request: DelegationRequest }): unknown
-  /** Whether the fork point after `sourceRunId` has a code checkpoint (`ForkPointSeed`). */
-  forkPointSeed?(sourceThreadId: string, sourceRunId: string): ForkPointSeed
   /** Pins a selected code checkpoint before the transfer is published. */
   pinForkCheckpoint?(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean>
   publishFork?(threadId: string): void
@@ -545,12 +545,6 @@ const RESTART_TRANSCRIPT_WRITTEN = 'restart.transcript_written'
 /** Turn origins whose runs a thread turn does not continue after a restart: their own runner owns them. */
 const NOT_CONTINUABLE_ORIGINS: ReadonlySet<TurnOrigin> = new Set(['bot', 'workflow', 'definition'])
 
-/** The outcome of a run whose binding names the retired bare pi route (PR 4). */
-const RETIRED_ROUTE_OUTCOME = Object.freeze({
-  errorCode: 'binding_stale',
-  error: 'This run started on a route Mousse no longer has, so it cannot continue. Send the message again.'
-})
-
 const ACTIVE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
   'starting',
   'running',
@@ -582,6 +576,8 @@ export class RunEngine extends EventEmitter {
   /** A cause noted before the boot opened this daemon's epoch, recorded once it does. */
   private pendingEndingCause: DaemonEndCause | null = null
   readonly inbox: Inbox
+  /** Every thread's queued and steered messages (`queue_messages`). */
+  readonly queue: MessageQueue
   readonly delegations: Delegations
   /** Remote subagents' tasks and the runs on other computers that do them (issue #469). */
   readonly remoteSubagents: RemoteSubagentRecords
@@ -600,8 +596,6 @@ un_time_limits). */
   readonly chains: AgentChains
   /** Questions agents asked without waiting (`question_ask` with `wait: false`). */
   readonly openQuestions: OpenQuestions
-  /** Context handoffs (SPEC §16.1). */
-  readonly handoffs: HandoffService
   /** Fork and merge-back transfers (SPEC §16.2). */
   readonly transfers: ContextTransfers
   private delegationHost: DelegationHost | null = null
@@ -634,6 +628,7 @@ un_time_limits). */
     this.tools = opts.tools ?? new ToolInvocations(opts.store)
     this.daemonEpochs = new DaemonEpoch(opts.store)
     this.inbox = new Inbox(opts.store)
+    this.queue = new MessageQueue(opts.store.db)
     this.delegations = new Delegations(opts.store, this.inbox)
     this.remoteSubagents = new RemoteSubagentRecords(opts.store)
     this.remoteExpiry = new RemoteExpiryRecords(opts.store)
@@ -643,7 +638,6 @@ un_time_limits). */
     this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox })
     this.chains = new AgentChains(opts.store)
     this.openQuestions = new OpenQuestions(opts.store)
-    this.handoffs = new HandoffService(opts.store)
     this.transfers = new ContextTransfers(opts.store)
     this.pid = opts.pid ?? process.pid
     this.heartbeatMs = opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
@@ -752,11 +746,11 @@ un_time_limits). */
     runId: string,
     status: RunTerminalStatus,
     outcome?: RunOutcome,
-    options: { resultText?: string; notice?: TerminalNotice } = {}
+    options: { resultText?: string } = {}
   ): RunRecord {
     return this.mark(runId, false, (run, expectedEpoch) => {
       if (run.status === 'paused') fail('conflict', `Run ${run.runId} is paused; end the pause with endPause.`)
-      return this.writeTerminal(run, expectedEpoch, status, outcome, options.resultText, options.notice)
+      return this.writeTerminal(run, expectedEpoch, status, outcome, options.resultText)
     })
   }
 
@@ -901,6 +895,108 @@ un_time_limits). */
   }
 
   /**
+   * Publishes a provider checkpoint (session ID, conversation head, runtime key, optional native cut point)
+   * atomically onto `attemptId`, gated on `(attemptId, expectedEpoch)` and non-terminal run status.
+   * Rejects late writes after Stop/Cancel/timeout or superseded epochs (`stale_write` / `bad_request`).
+   * Optionally marks claimed transfers (`consumeTransferIds`) consumed in the same SQLite transaction.
+   */
+  publishCheckpoint(input: {
+    runId: string
+    attemptId: string
+    expectedEpoch: number
+    checkpoint: ProviderCheckpoint
+    consumeTransferIds?: readonly string[]
+  }): AttemptRecord {
+    return this.store.db.transaction(() => {
+      const run = this.store.getRun(input.runId)
+      if (!run) fail('bad_request', `Unknown run ${input.runId}.`)
+      if (TERMINAL_RUN_STATUSES.has(run.status))
+        fail('bad_request', `Run ${input.runId} is ${run.status}; its attempt is closed.`)
+      const trackedEpoch = this.epochs.get(input.runId)
+      if (run.epoch !== input.expectedEpoch || (trackedEpoch !== undefined && trackedEpoch !== input.expectedEpoch))
+        fail('stale_write', `Run ${input.runId} is at epoch ${run.epoch}, not ${input.expectedEpoch}.`)
+      if (run.activeAttemptId !== input.attemptId)
+        fail('stale_write', `Attempt ${input.attemptId} is not active on run ${input.runId}.`)
+      const attempt = this.store.getAttempt(input.attemptId)
+      if (!attempt) fail('bad_request', `Unknown attempt ${input.attemptId}.`)
+
+      const prior = input.checkpoint.headEntryId === undefined
+        ? this.latestCheckpoint(run.threadId, input.checkpoint.instanceId)?.providerRef
+        : undefined
+      const resolvedHead = input.checkpoint.headEntryId !== undefined
+        ? input.checkpoint.headEntryId
+        : prior?.headEntryId
+      const resolvedRuntimeKey = input.checkpoint.runtimeKey ?? prior?.runtimeKey
+      const resolvedPreambleHash = input.checkpoint.preambleHash ?? prior?.preambleHash
+
+      const nextRef: ProviderRef = {
+        ...(attempt.providerRef ?? {}),
+        provider: input.checkpoint.provider,
+        instanceId: input.checkpoint.instanceId,
+        sessionId: input.checkpoint.sessionId,
+        ...(input.checkpoint.model !== undefined ? { model: input.checkpoint.model } : {}),
+        ...(resolvedHead !== undefined ? { headEntryId: resolvedHead } : {}),
+        ...(resolvedRuntimeKey !== undefined ? { runtimeKey: resolvedRuntimeKey } : {}),
+        ...(input.checkpoint.nativeCutId !== undefined ? { nativeCutId: input.checkpoint.nativeCutId } : {}),
+        ...(resolvedPreambleHash !== undefined ? { preambleHash: resolvedPreambleHash } : {})
+      }
+
+      const updated = this.store.setAttemptStatus({
+        attemptId: attempt.attemptId,
+        status: attempt.status,
+        providerRef: nextRef
+      })
+      if (input.consumeTransferIds?.length) {
+        this.transfers.acknowledgeClaimed({
+          transferIds: input.consumeTransferIds,
+          attemptId: input.attemptId,
+          runId: input.runId
+        })
+      }
+      this.store.appendEvent({
+        threadId: run.threadId,
+        runId: run.runId,
+        type: 'session.checkpoint',
+        payload: { attemptId: attempt.attemptId, providerRef: nextRef }
+      })
+      return updated
+    })
+  }
+
+  /**
+   * Returns the latest published session checkpoint for `(threadId, instanceId)` across the thread's
+   * immutable attempts (most recent run/attempt first). `runStatus` distinguishes clean (`completed`)
+   * from interrupted (`interrupted` / `uncertain`) sessions without a separate binding store.
+   */
+  latestCheckpoint(
+    threadId: string,
+    instanceId: string
+  ): {
+    runId: string
+    attemptId: string
+    runStatus: RunStatus
+    providerRef: ProviderRef
+    executionBinding?: ExecutionBinding
+  } | null {
+    const runs = [...this.store.listRuns(threadId)].sort((a, b) => b.ordinal - a.ordinal)
+    for (const run of runs) {
+      const attempts = [...this.store.listAttempts(run.runId)].sort((a, b) => b.ordinal - a.ordinal)
+      for (const attempt of attempts) {
+        if (attempt.providerRef?.instanceId === instanceId && attempt.providerRef.sessionId) {
+          return {
+            runId: run.runId,
+            attemptId: attempt.attemptId,
+            runStatus: run.status,
+            providerRef: attempt.providerRef,
+            executionBinding: attempt.executionBinding
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  /**
    * Records the provider session reference on the run's active attempt (SPEC §13.1). Not a run
    * status write: the run epoch is checked against the one this engine last wrote, never bumped,
    * and the attempt keeps its status.
@@ -964,11 +1060,6 @@ un_time_limits). */
     return undefined
   }
 
-  /** Whether the run's binding was made on the retired bare pi route. */
-  private onRetiredRoute(runId: string): boolean {
-    return onRetiredBareRoute(this.bindingForRun(runId)?.instanceId)
-  }
-
   /**
    * Boot recovery (SPEC §12.5 steps 1-5), one transaction:
    * 1. open a daemon epoch and learn whether the previous daemon crashed;
@@ -1028,22 +1119,18 @@ un_time_limits). */
       for (const run of active) {
         const started = this.tools.listStarted(run.runId)
         const unsafe = previousCrashed ? started.filter((tool) => !tool.idempotent) : []
-        // A run bound on the retired bare pi route says so (`binding_stale`); an unsafe tool still
-        // makes it `uncertain`, with that tool's error.
-        const retired = this.onRetiredRoute(run.runId)
         if (unsafe.length) {
           const names = [...new Set(unsafe.map((tool) => tool.tool))]
           this.writeTerminal(run, run.epoch, 'uncertain', {
             uncertainReason: 'non_idempotent_tool_in_flight',
             error: `Non-idempotent tools were in flight when the daemon stopped: ${names.join(', ')}.`,
             // Why the daemon went down still holds for a run left uncertain (its transcript mark reads it).
-            ...(previousCause ? { restartCause: previousCause } : {}),
-            ...(retired ? { errorCode: 'binding_stale' } : {})
+            ...(previousCause ? { restartCause: previousCause } : {})
           })
           uncertain.push(run.runId)
           uncertainTools.set(run.runId, names)
         } else {
-          this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart', ...(retired ? RETIRED_ROUTE_OUTCOME : {}) })
+          this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart' })
           interrupted.push(run.runId)
         }
         cutOff.push(run)
@@ -1058,18 +1145,10 @@ un_time_limits). */
             idempotent: tool.idempotent
           })
       }
-      // A run still waiting (never started again) on a binding made on the retired bare pi route can
-      // never run there: it is interrupted, typed `binding_stale`, and its pending work is cancelled,
-      // so nothing is replayed. It never ran in this epoch, so the restart note leaves it out. The
-      // thread's next turn resolves the default model.
-      for (const run of this.store.listNonTerminalRuns()) {
-        if (!this.onRetiredRoute(run.runId)) continue
-        for (const effect of this.outbox.listForRun(run.runId)) this.outbox.cancel(effect.effectId, now, 'binding_stale')
-        this.writeTerminal(run, run.epoch, 'interrupted', RETIRED_ROUTE_OUTCOME)
-        interrupted.push(run.runId)
-      }
       const orphanedChildren = this.settleOrphanedChildren()
       const recoveredWakes = recoverWakesOnBoot(this.store, this.outbox, now)
+      // Release any transfer claims left behind by attempts that died with the previous daemon.
+      this.transfers.releaseStaleClaims(new Set())
       // After children and wakes are settled their own way: what is still queued with a claimed send was cut off.
       for (const effect of claimedStarts) {
         const run = effect.runId ? this.store.getRun(effect.runId) : null
@@ -1179,27 +1258,17 @@ un_time_limits). */
    * `restart.note.delivered` or another run's `starting` status follows it. Taking it appends
    * `restart.note.delivered`. `currentRunId` is the run that is starting now; its own `starting`
    * status does not make the note stale.
+   *
+   * Every turn start calls this and almost no thread has a note waiting, so the check runs first
+   * outside a write transaction (an idle turn start never takes BEGIN IMMEDIATE). A note it finds is
+   * checked again inside the transaction that records its delivery, so two callers never both take it.
    */
   takeRestartNote(threadId: string, currentRunId?: string): RestartNote | null {
+    if (!this.store.db.inTransaction && !this.undeliveredRestartNote(threadId, currentRunId)) return null
     return this.store.db.transaction((): RestartNote | null => {
-      const note = this.store.db
-        .statement(
-          `SELECT seq, payload FROM thread_events WHERE thread_id = ? AND type = 'restart.note'
-           ORDER BY seq DESC LIMIT 1`
-        )
-        .get(threadId)
+      const note = this.undeliveredRestartNote(threadId, currentRunId)
       if (!note) return null
       const seq = Number(note.seq)
-      const otherRun = currentRunId === undefined ? '' : 'AND run_id IS NOT ?'
-      const superseded = this.store.db
-        .statement(
-          `SELECT 1 FROM thread_events WHERE thread_id = ? AND seq > ?
-             AND (type = 'restart.note.delivered'
-               OR (type = 'run.status' AND json_extract(payload, '$.status') = 'starting' ${otherRun}))
-           LIMIT 1`
-        )
-        .get(threadId, seq, ...(currentRunId === undefined ? [] : [currentRunId]))
-      if (superseded) return null
       this.store.appendEvent({
         threadId,
         runId: currentRunId ?? null,
@@ -1208,6 +1277,27 @@ un_time_limits). */
       })
       return JSON.parse(String(note.payload)) as RestartNote
     })
+  }
+
+  /**
+   * The thread's latest `restart.note` row when nothing after it makes it stale, read in one statement
+   * (one snapshot). `+seq` keeps SQLite on `thread_events_thread_type_run`, which finds the thread's
+   * few notes directly; ordering by plain `seq` walks `thread_events_thread_seq` through every event
+   * of the thread instead.
+   */
+  private undeliveredRestartNote(threadId: string, currentRunId?: string): Record<string, SQLOutputValue> | undefined {
+    const otherRun = currentRunId === undefined ? '' : 'AND later.run_id IS NOT ?'
+    return this.store.db
+      .statement(
+        `SELECT note.seq, note.payload FROM
+           (SELECT seq, payload FROM thread_events WHERE thread_id = ? AND type = 'restart.note'
+            ORDER BY +seq DESC LIMIT 1) AS note
+         WHERE NOT EXISTS (
+           SELECT 1 FROM thread_events AS later WHERE later.thread_id = ? AND later.seq > note.seq
+             AND (later.type = 'restart.note.delivered'
+               OR (later.type = 'run.status' AND json_extract(later.payload, '$.status') = 'starting' ${otherRun})))`
+      )
+      .get(threadId, threadId, ...(currentRunId === undefined ? [] : [currentRunId]))
   }
 
   /** The thread owner's callbacks for creating child threads and their turns (SPEC §14). */
@@ -1466,6 +1556,13 @@ un_time_limits). */
         activeRuns.push({ threadId: run.threadId, runId: run.runId })
       }
 
+      // The queue holds commit with the Stop: a crash before the orchestrator acts on it never leaves a message the Stop
+      // ended dispatchable. A thread whose turn this Stop ends holds everything waiting in it; every thread of the
+      // subtree holds its steers, which were sent to join a turn the Stop ends.
+      const stoppedTurns = new Set(activeRuns.map((run) => run.threadId))
+      for (const id of threads)
+        this.queue.mutate(id, (items) => holdQueueAfterStop(items, stoppedTurns.has(id) ? undefined : (item) => item.intent === 'steer'))
+
       const stopped: StopResult = {
         status: 'stopped',
         replayed: false,
@@ -1626,21 +1723,27 @@ un_time_limits). */
         fail('bad_request', `Run ${input.parentRunId} is not a run of thread ${input.parentThreadId}.`)
       if (!input.prompt.trim()) fail('bad_request', 'A delegated task needs a prompt.')
       this.refuseBotThreadDelegation(input.parentThreadId)
-      if (parent.outcome?.stopRequested)
-        reject('parent_stopping', 'The calling run is being stopped; it cannot start subagents.')
-      // Admission: a Stop of the parent's thread after this run started fences it off (nothing awaits before the commit below).
-      if (isRunAdmissionStale(this.store, parent.runId))
-        reject('parent_stopping', 'The thread was stopped after this run started; the run cannot start subagents.')
+      if (input.fork?.origin === 'direct') {
+        // A person's review starts after a finished run of the thread: no live run asks, so no Stop fences it.
+        if (parent.runId !== input.fork.sourceRunId || !FORKABLE_RUN_STATUSES.has(parent.status))
+          reject('run_not_forkable', `Run ${parent.ordinal} is ${parent.status}; a fork starts after a finished run.`)
+      } else {
+        if (parent.outcome?.stopRequested)
+          reject('parent_stopping', 'The calling run is being stopped; it cannot start subagents.')
+        // Admission: a Stop of the parent's thread after this run started fences it off (nothing awaits before the commit below).
+        if (isRunAdmissionStale(this.store, parent.runId))
+          reject('parent_stopping', 'The thread was stopped after this run started; the run cannot start subagents.')
+      }
       // A subagent's title is its address, so it may not be one of the words and prefixes addresses are made of.
       const reserved = input.title ? reservedAddressTitle(input.title) : undefined
       if (reserved) reject('reserved_title', `A subagent can't be titled "${input.title!.trim()}": ${reserved} is how threads are addressed. Choose another title.`)
       const taken = input.title ? host.titleConflicts?.(input.parentThreadId, input.title) ?? [] : []
       if (taken.length) throw new TitleTakenRejection(input.title!, taken)
-      const { threadId: childThreadId } = host.createThread({ kind: 'delegation', request: input })
+      const { threadId: childThreadId, runsOn } = host.createThread({ kind: 'delegation', request: input })
       return this.withCreatedThread(host, childThreadId, () =>
         this.store.db.transaction(() =>
           this.commitDelegation(input, childThreadId, ({ childRunId }) =>
-            host.buildChildTurnPayload({ childThreadId, childRunId, prompt: input.prompt, request: input }))))
+            host.buildChildTurnPayload({ childThreadId, childRunId, prompt: input.prompt, request: input }), runsOn)))
     })
   }
 
@@ -1766,7 +1869,8 @@ un_time_limits). */
   private commitDelegation(
     input: Omit<DelegationRequest, 'readOnly' | 'title'> & { bot?: BotDelegation; newChild?: boolean },
     childThreadId: string,
-    turnPayload: (child: { childRunId: string; delegationId: string }) => unknown
+    turnPayload: (child: { childRunId: string; delegationId: string }) => unknown,
+    runsOn?: SubagentRunsOn
   ): DelegationAccepted {
     if (input.newChild !== false)
       this.delegations.createLineage({
@@ -1783,12 +1887,15 @@ un_time_limits). */
       outcome: { agentChain: chainIdOf(this.store, input.parentRunId) }
     })
     const delegation = this.delegations.create({
+      ...(input.fork?.origin === 'direct' ? { delegationId: `${DIRECT_FORK_DELEGATION_PREFIX}${randomUUID()}` } : {}),
       parentRunId: input.parentRunId,
       parentThreadId: input.parentThreadId,
       childThreadId,
       childRunId: child.runId,
-      provider: input.instanceId,
-      model: input.model,
+      // What the child's thread was pinned to, named or inherited; the request's own when the host did not say.
+      provider: runsOn?.instanceId ?? input.instanceId,
+      model: runsOn?.model ?? input.model,
+      effort: runsOn ? runsOn.effort : input.effort,
       prompt: input.prompt,
       wake: input.wake,
       accessLevel: input.accessLevel,
@@ -1796,6 +1903,19 @@ un_time_limits). */
       role: input.role,
       bot: input.bot ?? null
     })
+    // A forked subagent's copy of the conversation: its first turn claims this like a fork's first message does.
+    if (input.fork)
+      this.transfers.create({
+        type: 'fork',
+        sourceThreadId: input.parentThreadId,
+        targetThreadId: childThreadId,
+        sourceRunOrdinal: input.fork.sourceRunOrdinal,
+        payload: {
+          sourceRunOrdinal: input.fork.sourceRunOrdinal,
+          sourceRunId: input.fork.sourceRunId,
+          subagentFork: { ...input.fork, delegationId: delegation.delegationId }
+        }
+      })
     // A remote subagent's run here only stands in for the run on its computer: no turn starts for it.
     if (input.remote) this.remoteSubagents.create({ delegationId: delegation.delegationId, childThreadId, childRunId: child.runId, ...input.remote })
     else
@@ -1850,6 +1970,7 @@ un_time_limits). */
           childRunId: run.runId,
           provider: tracked.provider,
           model: tracked.model,
+          effort: tracked.effort,
           prompt: tracked.prompt,
           wake: tracked.wake,
           accessLevel: narrowAgentAccess(tracked.accessLevel, narrowestAccess(this.delegations.listForChildThread(input.childThreadId))),
@@ -1963,7 +2084,7 @@ un_time_limits). */
       runId: run.runId
     })
     // A replayed stop (a repeated or resumed cancel) re-enqueues the interrupt the first one left.
-    if (result.status === 'accepted' && this.needsInterrupt(run.runId))
+    if (result.status === 'accepted' && result.replayed && this.needsInterrupt(run.runId))
       this.outbox.enqueue({
         threadId: run.threadId,
         runId: run.runId,
@@ -1974,11 +2095,9 @@ un_time_limits). */
 
   /**
    * `thread.fork` (SPEC §16.2), under the source thread's mutex: replay the receipt, or resolve the
-   * source run (forkable statuses only), check its fork point has code to seed from (a source with
-   * a workspace but no checkpoint there is refused, `fork_point_unavailable`, unless the caller
-   * accepts `seedFrom: 'current_head'`), create the fork thread (host callback, before the
-   * transaction) and then, in one transaction, its `fork` lineage and a `pending` fork transfer
-   * whose payload records the seed choice (`seedFrom`). A failed transaction deletes the new
+   * source run (forkable statuses only), create the fork thread (host callback, before the
+   * transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
+   * create its `fork` lineage and a `pending` fork transfer. A failed transaction deletes the new
    * thread and retires its pin. The checkpoint is pinned before the transfer becomes visible to the fork's first turn.
    */
   forkThread(input: ForkThreadRequest): Promise<ForkAccepted> {
@@ -1991,13 +2110,6 @@ un_time_limits). */
       const host = this.delegationHost
       if (!host) fail('internal', 'No thread host is attached to the run engine.')
       const source = this.forkSourceRun(input.sourceThreadId, input.atRunOrdinal)
-      const point = host.forkPointSeed?.(input.sourceThreadId, source.runId) ?? 'none'
-      if (point === 'missing' && input.seedFrom !== 'current_head')
-        reject(
-          'fork_point_unavailable',
-          `Run ${source.ordinal} of thread ${input.sourceThreadId} has no code checkpoint to fork from; pass seedFrom 'current_head' to fork from the source's current code.`
-        )
-      const seedFrom = point === 'missing' ? 'current_head' : point
       const pendingId = randomUUID()
       let threadId: string = pendingId
       let created = false
@@ -2015,7 +2127,7 @@ un_time_limits). */
           ...(input.remoteAgent ? { remoteAgent: input.remoteAgent } : {})
         }).threadId
         created = true
-        const pinned = seedFrom === 'checkpoint' && !input.sideChat && await host.pinForkCheckpoint?.(threadId, input.sourceThreadId, source.runId)
+        const pinned = !input.sideChat && Boolean(await host.pinForkCheckpoint?.(threadId, input.sourceThreadId, source.runId))
         accepted = this.store.db.transaction((): ForkAccepted => {
           this.delegations.createLineage({
             threadId,
@@ -2028,7 +2140,7 @@ un_time_limits). */
             sourceThreadId: input.sourceThreadId,
             targetThreadId: threadId,
             sourceRunOrdinal: source.ordinal,
-            payload: { sourceRunOrdinal: source.ordinal, sourceRunId: source.runId, seedFrom, ...(pinned ? { pinnedCheckpoint: true } : {}) }
+            payload: { sourceRunOrdinal: source.ordinal, sourceRunId: source.runId, ...(pinned ? { pinnedCheckpoint: true } : {}) }
           })
           const accepted = { threadId, transferId: transfer.transferId, sourceRunId: source.runId }
           this.store.putReceipt({
@@ -2096,12 +2208,12 @@ un_time_limits). */
       const parentThreadId = lineage.parentThreadId
       const between = this.transfers.listBetween('merge_back', input.forkThreadId, parentThreadId)
       const merged = between
-        .filter((transfer) => transfer.status === 'consumed')
+        .filter((transfer) => transfer.status === 'consumed' && transfer.payload.kind !== TAKEAWAY_KIND)
         .reduce((max, transfer) => Math.max(max, Number(transfer.payload.toOrdinal ?? 0)), 0)
       if (latest.ordinal <= merged)
         reject('nothing_to_merge', `Runs up to ${merged} of the fork were already merged back.`)
       for (const transfer of between)
-        if (transfer.status === 'pending')
+        if (transfer.status === 'pending' && transfer.payload.kind !== TAKEAWAY_KIND)
           this.transfers.setStatus({ transferId: transfer.transferId, from: 'pending', to: 'superseded' })
       const transfer = this.transfers.create({
         type: 'merge_back',
@@ -2130,9 +2242,177 @@ un_time_limits). */
     }))
   }
 
-  /** The thread's pending `merge_back` transfer, or null (SPEC §16.2: queueing is refused meanwhile). */
+  /**
+   * All pending `merge_back` transfers waiting on `threadId`, oldest first. A subagent's takeaway is not one: it waits
+   * for the thread's next message without closing its queue.
+   */
+  pendingMergeBacks(threadId: string): TransferRecord[] {
+    return this.transfers.listPending(threadId, 'merge_back').filter((transfer) => transfer.payload.kind !== TAKEAWAY_KIND)
+  }
+
+  /** The takeaways of `threadId`'s subagents waiting for its next message, oldest first. */
+  pendingTakeaways(threadId: string): TransferRecord[] {
+    return this.transfers.listPending(threadId, 'merge_back').filter((transfer) => transfer.payload.kind === TAKEAWAY_KIND)
+  }
+
+  /**
+   * A subagent hands its parent a takeaway (issue #3456), under the parent's mutex: a pending `merge_back` transfer
+   * marked `kind: 'takeaway'` that the parent's next sent message claims (`claimPendingTransfers`), never a `continue`
+   * or a wake. It does not close the parent's queue, as a fork's merge-back does. A takeaway of the same subagent that
+   * is still pending and unclaimed is replaced. A retry with the same `clientRequestId` returns the first result.
+   */
+  attachTakeaway(input: { parentThreadId: string; childThreadId: string; text: string; model?: string | null; clientRequestId: string }): Promise<{ transfer: TransferRecord; replayed: boolean }> {
+    return this.mutex.withLock(input.parentThreadId, () => this.store.db.transaction(() => {
+      const receipt = this.store.getReceipt(input.clientRequestId)
+      if (receipt) {
+        if (receipt.threadId !== input.parentThreadId || receipt.commandKind !== 'subagent.takeaway')
+          fail('conflict', `Request ${input.clientRequestId} belongs to another command.`)
+        const transfer = this.transfers.get(String((receipt.result as { transferId?: unknown }).transferId))
+        if (!transfer) fail('conflict', `The takeaway of request ${input.clientRequestId} is gone.`)
+        return { transfer, replayed: true }
+      }
+      const lineage = this.delegations.getLineage(input.childThreadId)
+      if (!lineage || lineage.relationship !== 'subagent' || lineage.parentThreadId !== input.parentThreadId)
+        reject('not_a_subagent', `Thread ${input.childThreadId} is not a subagent of thread ${input.parentThreadId}.`)
+      for (const earlier of this.pendingTakeaways(input.parentThreadId))
+        if (earlier.sourceThreadId === input.childThreadId && typeof earlier.payload.claimedByAttemptId !== 'string')
+          this.transfers.setStatus({ transferId: earlier.transferId, from: 'pending', to: 'superseded' })
+      const latest = this.store.listRuns(input.childThreadId, { limit: 1 })[0]
+      const transfer = this.transfers.create({
+        type: 'merge_back',
+        sourceThreadId: input.childThreadId,
+        targetThreadId: input.parentThreadId,
+        sourceRunOrdinal: latest?.ordinal ?? 0,
+        payload: { kind: TAKEAWAY_KIND, text: input.text, ...(input.model ? { model: input.model } : {}) }
+      })
+      this.store.putReceipt({
+        clientRequestId: input.clientRequestId,
+        threadId: input.parentThreadId,
+        commandKind: 'subagent.takeaway',
+        status: 'accepted',
+        result: { transferId: transfer.transferId, sequence: this.store.maxSeq(input.parentThreadId) },
+        createdAt: this.now()
+      })
+      return { transfer, replayed: false }
+    }))
+  }
+
+  /**
+   * Removes a takeaway the parent has not taken: `already_delivered` once a turn consumed it (or it was replaced or
+   * removed), `delivering` while a turn that claimed it is running.
+   */
+  cancelTakeaway(input: { parentThreadId: string; transferId: string }): Promise<{ cancelled: true } | { cancelled: false; code: 'not_found' | 'already_delivered' | 'delivering' }> {
+    return this.mutex.withLock(input.parentThreadId, () => this.store.db.transaction(() => {
+      const transfer = this.transfers.get(input.transferId)
+      if (!transfer || transfer.targetThreadId !== input.parentThreadId || transfer.payload.kind !== TAKEAWAY_KIND)
+        return { cancelled: false as const, code: 'not_found' as const }
+      if (transfer.status !== 'pending') return { cancelled: false as const, code: 'already_delivered' as const }
+      if (typeof transfer.payload.claimedByAttemptId === 'string') return { cancelled: false as const, code: 'delivering' as const }
+      this.transfers.setStatus({ transferId: transfer.transferId, from: 'pending', to: 'superseded', payloadPatch: { cancelled: true } })
+      return { cancelled: true as const }
+    }))
+  }
+
+  /** The thread's latest pending `merge_back` transfer, or null. */
   pendingMergeBack(threadId: string): TransferRecord | null {
-    return this.transfers.listPending(threadId, 'merge_back').at(-1) ?? null
+    return this.pendingMergeBacks(threadId).at(-1) ?? null
+  }
+
+  /**
+   * Claims all eligible pending transfers for an attempt. Only `submit` turns may claim and deliver
+   * transfers — `continue` and autonomous `join` wakes never consume pending merge-backs.
+   */
+  claimPendingTransfers(input: {
+    threadId: string
+    attemptId: string
+    mode: 'submit' | 'continue' | 'join'
+    type?: TransferType
+  }): TransferRecord[] {
+    if (input.mode !== 'submit') return []
+    const types: TransferType[] = input.type ? [input.type] : ['fork', 'merge_back']
+    return this.store.db.transaction(() => {
+      const claimed: TransferRecord[] = []
+      for (const type of types) {
+        claimed.push(...this.transfers.claimPending({ targetThreadId: input.threadId, type, attemptId: input.attemptId }))
+      }
+      return claimed
+    })
+  }
+
+  /**
+   * Serializes manual `/compact` as a durable `'compact'` run in SQLite and publishes any resulting
+   * `ProviderCheckpoint` (including a replacement `sessionId`) atomically under `(attemptId, expectedEpoch)`.
+   * If the compaction run is stopped or cancelled before publication, late results are rejected and never
+   * overwrite the active session checkpoint.
+   */
+  async runCompaction(
+    input: { threadId: string; instanceId: string; clientRequestId?: string },
+    compact: (ctx: {
+      run: RunRecord
+      attemptId: string
+      expectedEpoch: number
+      prior: ProviderRef | null
+      signal: AbortSignal
+    }) => Promise<ProviderCheckpoint | null>,
+    options: { gate?: () => void; signal?: AbortSignal } = {}
+  ): Promise<{ runId: string; status: 'compacted' | 'unchanged' | 'stopped'; checkpoint: ProviderRef | null }> {
+    const prior = this.latestCheckpoint(input.threadId, input.instanceId)?.providerRef ?? null
+    const controller = new AbortController()
+    const onExternalAbort = (): void => controller.abort(options.signal?.reason)
+    if (options.signal) {
+      if (options.signal.aborted) controller.abort(options.signal.reason)
+      else options.signal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+    let published: ProviderRef | null = null
+    let status: 'compacted' | 'unchanged' | 'stopped' = 'unchanged'
+    try {
+      const { runId } = await this.runLocalAction(
+        { threadId: input.threadId, source: 'compact', clientRequestId: input.clientRequestId },
+        async (running) => {
+          const attemptId = running.activeAttemptId!
+          const expectedEpoch = running.epoch
+          let checkpoint: ProviderCheckpoint | null
+          try {
+            checkpoint = await compact({ run: running, attemptId, expectedEpoch, prior, signal: controller.signal })
+          } catch (error) {
+            if (controller.signal.aborted) {
+              status = 'stopped'
+              return
+            }
+            throw error
+          }
+          if (controller.signal.aborted) {
+            status = 'stopped'
+            return
+          }
+          if (!checkpoint) {
+            status = 'unchanged'
+            return
+          }
+          try {
+            const updated = this.publishCheckpoint({
+              runId: running.runId,
+              attemptId,
+              expectedEpoch,
+              checkpoint
+            })
+            published = updated.providerRef
+            status = 'compacted'
+          } catch (error) {
+            if (error instanceof RunStoreError && (error.code === 'stale_write' || error.code === 'bad_request')) {
+              status = 'stopped'
+              published = null
+              return
+            }
+            throw error
+          }
+        },
+        { gate: options.gate }
+      )
+      return { runId, status, checkpoint: published }
+    } finally {
+      options.signal?.removeEventListener('abort', onExternalAbort)
+    }
   }
 
   /**
@@ -2285,7 +2565,6 @@ un_time_limits). */
     if (this.outbox.listForThread(threadId, { status: 'pending' }).length || this.outbox.listForThread(threadId, { status: 'running' }).length) return 'effect not done'
     if (this.inbox.listByStatus(threadId, 'pending').length || this.inbox.listByStatus(threadId, 'delivered').length) return 'inbox not acknowledged'
     if (this.approvals.listPending(threadId).length) return 'approval waiting'
-    if (this.handoffs.pendingForThread(threadId)) return 'handoff pending'
     if (this.transfers.listPending(threadId).length) return 'context transfer pending'
     return undefined
   }
@@ -2319,9 +2598,7 @@ un_time_limits). */
     try {
       result = command.kind === 'send'
         ? this.commitSend(command, this.trackedFollowUp(command))
-        : command.kind === 'steer_now'
-          ? this.commitSteerNow(command)
-          : this.commitControl(command)
+        : this.commitControl(command)
     } catch (error) {
       if (command.kind === 'stop' && error instanceof RunStoreError && error.code === 'stale_write')
         return { status: 'rejected', reason: 'stale_write', sequence: store.maxSeq(threadId) }
@@ -2359,7 +2636,9 @@ un_time_limits). */
       workspace: first.workspace,
       role: first.role,
       provider: first.provider,
-      model: first.model
+      model: first.model,
+      effort: first.effort,
+      ...(isDirectForkDelegation(first.delegationId) ? { directFork: true as const } : {})
     }
   }
 
@@ -2383,15 +2662,14 @@ un_time_limits). */
       // Not stored: the same `continue:<runId>` request succeeds once the user acknowledges.
       if (refusal) return refuse(refusal)
       if (command.delegation) this.checkFollowUp(command.threadId, command.delegation)
-      // The message denies the thread's saved approval requests in this same transaction: either every
-      // request is settled and the run exists, or nothing is (SPEC §17.3).
       // A continue turn that would deliver nothing (a send already took the group) is not a run.
       if (command.bindDelivery && this.approvals.deliverableCount(command.bindDelivery.requestIds) === 0) return refuse('approvals_already_delivered')
       const hold = command.chainHold ? this.chains.getHold(command.chainHold) : null
       // Sent with notify asked for: the hold says so in this transaction, so a restart before the watches exist makes them.
       if (command.chainHold && (!hold || !this.chains.settleHold(command.chainHold, 'continued', 'held', holdAsksNotify(hold) ? { watches: 'pending' } : undefined))) return refuse('hold_settled')
       if (hold) this.chains.count(hold.chainId)
-      const settlement = command.settleApprovals ? this.approvals.settleForSend(command.threadId, command.settleApprovals) : null
+      // The answers no turn was given yet go with this run, in this same transaction (SPEC §17.3).
+      const delivered = command.deliverApprovals ? this.approvals.deliveryForSend(command.threadId) : []
       const continuationOf = command.continuationOfRunId
       // A run that carries on agent work (a provider's continuation, the resume after a pause) keeps the count of agent
       // messages in a row; it is not itself an agent's message.
@@ -2434,12 +2712,14 @@ un_time_limits). */
         // Whatever the caller recorded, the row is never wider than any earlier task of this thread.
         const accessLevel = narrowAgentAccess(tracked.accessLevel, narrowestAccess(this.delegations.listForChildThread(command.threadId)))
         this.delegations.create({
+          ...(tracked.directFork ? { delegationId: `${DIRECT_FORK_DELEGATION_PREFIX}${randomUUID()}` } : {}),
           parentRunId: tracked.parentRunId,
           parentThreadId: tracked.parentThreadId,
           childThreadId: command.threadId,
           childRunId: run.runId,
           provider: tracked.provider,
           model: tracked.model,
+          effort: tracked.effort,
           prompt: tracked.prompt,
           wake: tracked.wake,
           accessLevel,
@@ -2447,9 +2727,8 @@ un_time_limits). */
           role: tracked.role
         })
       }
-      // The run now owns every answer it was started for: the group a message denied (and the earlier
-      // approvals of a partly answered group), or the answers of a continue turn.
-      if (settlement && !settlement.refused && settlement.requestIds.length) this.approvals.bindDelivery(settlement.requestIds, run.runId)
+      // The run now owns every answer it was started for: a dead run's answers no turn was given, or a continue turn's.
+      if (delivered.length) this.approvals.bindDelivery(delivered, run.runId)
       if (command.bindDelivery?.requestIds.length) this.approvals.bindDelivery(command.bindDelivery.requestIds, run.runId)
       // The replacement exists before the pause ends, so a subagent's task stays `running` across the hand-over.
       let endedPause: { runId: string; resumeItemId?: string } | undefined
@@ -2466,21 +2745,20 @@ un_time_limits). */
           runId: run.runId,
           ...(command.prompt !== undefined ? { length: command.prompt.length } : {})
         })
-      const steerItem = command.steer && enqueueMessage([], {
-        ...command.steer.message,
-        threadId: command.threadId,
-        runId: run.runId,
-        clientRequestId: command.clientRequestId,
-        steerOnStart: { runId: command.steer.runId }
-      }).item
-      if (steerItem) {
-        // The database is profile-local, and the queue lock and stable item id protect replay within the thread.
-        new QueueCommands(store.db).insertPending(JSON.stringify(['enqueue_steer', command.threadId, command.clientRequestId]), {
-          op: 'enqueue_steer', threadId: command.threadId, itemId: steerItem.id, item: steerItem,
-          admissionStopGeneration: currentStopGeneration(store, command.threadId),
-          cancelRunIds: [], releaseInboxIds: []
-        })
+      // A person's Steer of a run still being set up: a steer row bound to that run, which its turn takes once it runs.
+      const steerItem: QueuedMessage | undefined = command.steer && {
+        ...enqueueMessage([], {
+          ...command.steer.message,
+          threadId: command.threadId,
+          runId: run.runId,
+          clientRequestId: command.clientRequestId,
+          intent: 'steer',
+          steerRunId: command.steer.runId
+        }).item,
+        state: 'steering'
       }
+      // The steer's queue row commits with its run and receipt: a crash leaves both or neither.
+      if (steerItem) this.queue.mutate(command.threadId, (items) => items.some((item) => item.id === steerItem.id) ? items : insertQueuedMessage(items, steerItem).items)
       const sequence = store.maxSeq(command.threadId)
       this.putReceipt(command, 'accepted', {
         runId: run.runId,
@@ -2488,9 +2766,9 @@ un_time_limits). */
         ...(endedPause ? { endedPause } : {}),
         ...(heldByPause ? { heldByPause } : {}),
         ...(command.prompt !== undefined ? { promptDigest: promptDigest(command.prompt) } : {}),
-        ...(steerItem ? { steerRunId: command.steer!.runId, steerItemId: steerItem.id } : {})
+        ...(steerItem ? { steerRunId: command.steer!.runId, steerMessageId: steerItem.id } : {})
       })
-      return { status: 'accepted', runId: run.runId, sequence, replayed: false, ...(steerItem ? { steerItemId: steerItem.id } : {}), ...(endedPause ? { endedPause } : {}), ...(heldByPause ? { heldByPause } : {}) }
+      return { status: 'accepted', runId: run.runId, sequence, replayed: false, ...(steerItem ? { steerMessageId: steerItem.id } : {}), ...(endedPause ? { endedPause } : {}), ...(heldByPause ? { heldByPause } : {}) }
     })
   }
 
@@ -2593,60 +2871,21 @@ un_time_limits). */
           expectedEpoch: run.epoch,
           outcomePatch: { stopRequested: true, ...(command.actor ? { stopRequestedBy: 'agent' as const } : {}) }
         })
-        if (this.epochs.has(runId)) this.epochs.set(runId, next.epoch)
+        this.outbox.enqueue({ threadId, runId, kind: 'turn.interrupt', payload: { runId, threadId } })
+        store.db.afterCommit(() => { if (this.epochs.has(runId)) this.epochs.set(runId, next.epoch) })
+      } else {
+        this.outbox.enqueue({ threadId, runId, kind: 'turn.steer', payload: { ...command.delivery, runId, threadId } })
       }
       if (command.actor)
         this.recordAgentAction(threadId, runId, command.actor, kind === 'stop' ? 'stopped_run' : 'steered_run', {
           runId,
-          ...(command.kind === 'steer' && command.textLength !== undefined ? { length: command.textLength } : {})
+          ...(command.kind === 'steer' ? { length: command.delivery.text.length } : {})
         })
       const sequence = store.maxSeq(threadId)
       this.putReceipt(command, 'accepted', { runId, sequence })
       store.db.afterCommit(() =>
         this.emit(kind === 'stop' ? 'stop-requested' : 'steer-accepted', { threadId, runId })
       )
-      return { status: 'accepted', runId, sequence, replayed: false }
-    })
-  }
-
-  /**
-   * Send now's intent, in one transaction: the receipt, the `steer_now` queue journal entry and the
-   * `steer.now_requested` event. The caller then applies the entry to the queue file under the queue lock
-   * (`recoverQueueJournal`); a crash before that is finished by the next queue change, boot repair or the owner's poll.
-   */
-  private commitSteerNow(command: Extract<RunCommand, { kind: 'steer_now' }>): CommandResult {
-    const { store } = this
-    const { threadId, runId } = command
-    return store.db.transaction((): CommandResult => {
-      const run = store.getRun(runId)
-      const activeRunId = store.getActiveRun(threadId)?.runId ?? null
-      if (!run || run.threadId !== threadId || activeRunId !== runId) {
-        const reason = 'run_not_active'
-        store.appendEvent({
-          threadId,
-          runId: run?.threadId === threadId ? runId : null,
-          type: 'command.ignored',
-          payload: { kind: command.kind, runId, activeRunId, reason }
-        })
-        const sequence = store.maxSeq(threadId)
-        this.putReceipt(command, 'ignored', { runId, activeRunId, reason, sequence })
-        return { status: 'ignored', reason, runId, activeRunId, sequence }
-      }
-      const request = { runId, holdGeneration: command.holdGeneration, itemIds: [...command.itemIds], requestId: command.clientRequestId }
-      new QueueCommands(store.db).insertPending(steerNowCommandKey(threadId, command.clientRequestId), {
-        op: 'steer_now',
-        threadId,
-        itemId: command.itemIds[0] ?? '',
-        cancelRunIds: [],
-        releaseInboxIds: [],
-        steerNow: request
-      })
-      store.appendEvent({ threadId, runId, type: 'steer.now_requested', payload: { ...request, itemIds: request.itemIds.join(','), now: true } })
-      // The audit record of a person's action on the run (agents cannot Send now): it ended the command the run waited for.
-      store.appendEvent({ threadId, runId, type: 'person.action', payload: { action: 'steered_run', runId, now: true, requestId: command.clientRequestId } })
-      const sequence = store.maxSeq(threadId)
-      this.putReceipt(command, 'accepted', { runId, sequence })
-      store.db.checkpoint('steerNow.beforeCommit')
       return { status: 'accepted', runId, sequence, replayed: false }
     })
   }
@@ -2691,10 +2930,11 @@ un_time_limits). */
     expectedEpoch: number,
     status: RunTerminalStatus,
     outcome?: RunOutcome,
-    resultText?: string,
-    notice?: TerminalNotice
+    resultText?: string
   ): RunRecord {
-    return writeTerminalRun(this.store, run, expectedEpoch, status, outcome, this.now(), { resultText, notice })
+    const ended = writeTerminalRun(this.store, run, expectedEpoch, status, outcome, this.now(), { resultText })
+    if (run.activeAttemptId) this.transfers.releaseClaimsForAttempt(run.activeAttemptId)
+    return ended
   }
 
   /**
@@ -2723,13 +2963,12 @@ un_time_limits). */
 
   /**
    * Boot: queued child runs of running delegations whose `turn.start` is gone publish a failure;
-   * queued `integration` runs whose effect is gone end `cancelled` (the parent may request again), and
-   * so do queued `provider-continuation` runs: the process whose turn they would read died with the
+   * queued `provider-continuation` runs whose effect is gone end `cancelled`: the process whose turn they would read died with the
    * daemon, and so did the background work that woke it.
    */
   private settleOrphanedChildren(): string[] {
     for (const run of this.store.listNonTerminalRuns())
-      if (run.status === 'queued' && (run.source === 'integration' || run.source === 'provider-continuation') && !this.hasLiveTurnStart(run.runId))
+      if (run.status === 'queued' && run.source === 'provider-continuation' && !this.hasLiveTurnStart(run.runId))
         this.writeTerminal(run, run.epoch, 'cancelled', { interruptedBy: 'daemon_restart' })
     const settled: string[] = []
     const rows = this.store.db
@@ -2786,7 +3025,7 @@ function replay(receipt: ReceiptRecord): CommandResult {
     sequence?: number
     reason?: string
     activeRunId?: string | null
-    steerItemId?: string
+    steerMessageId?: string
     steerDeliveredRunId?: string
     endedPause?: { runId: string; resumeItemId?: string }
     heldByPause?: { runId: string }
@@ -2798,7 +3037,7 @@ function replay(receipt: ReceiptRecord): CommandResult {
       runId: stored.runId ?? '',
       sequence,
       replayed: true,
-      ...(stored.steerItemId ? { steerItemId: stored.steerItemId } : {}),
+      ...(stored.steerMessageId ? { steerMessageId: stored.steerMessageId } : {}),
       ...(stored.steerDeliveredRunId ? { steerDeliveredRunId: stored.steerDeliveredRunId } : {}),
       ...(stored.endedPause ? { endedPause: stored.endedPause } : {}),
       ...(stored.heldByPause ? { heldByPause: stored.heldByPause } : {})

@@ -1,6 +1,7 @@
 import type { SecretFetchInput, PreparedSecretFetch } from '../../../secrets/secretFetch'
 import { resolveSecretBinding } from '../../../secrets/secretBinding'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { isKeyName } from '../../../../shared/automationKeys'
 import type { AppToolHost } from './host'
 import { abortRace, checkedInHandler, plainSchema, truncateForDisplay, truncateForModel, type AppToolTurn, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
@@ -313,7 +314,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       asksUser: 'question',
       // A personal bot's card shows in its own chat, where its owner types the secret; its turn waits for that answer.
       botAsksOwner: true,
-      botDescription: 'Ask your owner for a secret (an API key, a token, a password) when the work your owner asked for needs one. A private card shows in your chat, where your owner types it or picks a saved one; prefer it to asking in a message; if your owner already pasted a key and said to use it, do not insist on a card. You get only its name (like HF_TOKEN), never the value. Optionally bind it with for: {service} or {origin}, read only: Mousse adds its value only in secret_fetch; secret_run refuses bound secrets. Without a binding use secret_run. For a site\'s password when your owner asks you to sign in there, use for: {signIn: "<the sign-in page\'s origin>"}: Mousse types it only into a password field on that site, with browser_act fill and secret. The call waits for your owner\'s answer (up to an hour), so ask only when they are expecting it.',
+      botDescription: 'Ask your owner for a secret (an API key, a token, a password) when the work your owner asked for needs one. A private card shows in your chat, where your owner types it or picks a saved one; prefer it to asking in a message; if your owner already pasted a key and said to use it, do not insist on a card. You get only its name (like HF_TOKEN), never the value. Optionally bind it with for: {service} or {origin}, read only: Mousse adds its value only in secret_fetch; secret_run refuses bound secrets. Without a binding use secret_run. For a site\'s password when your owner asks you to sign in there, use for: {signIn: "<the sign-in page\'s origin>"}: Mousse types it only into a focused password field on that site: click the field, then browser_act type with secret (its name). The call waits for your owner\'s answer (up to an hour), so ask only when they are expecting it.',
       listed: () => Boolean(secrets()),
       available: () => (secrets() ? true : 'Secret requests are not available here.'),
       offered: () => Boolean(secrets()),

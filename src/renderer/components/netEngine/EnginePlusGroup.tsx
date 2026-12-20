@@ -7,7 +7,7 @@ import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
-import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import {
   clearOfflineSignInError,
   openPlusDashboard,
@@ -15,7 +15,8 @@ import {
   signInTurningNetworkingOn,
   useOfflineSignIn
 } from './usePlusAccount'
-import { linkResultText, planLine, plusNotices, poolLine, relayClassLine, resetLine } from './plusRows'
+import { HiddenEmail } from '../ui/HiddenEmail'
+import { linkResultText, mousseRelayLine, planLine, plusNotices } from './plusRows'
 import './plus-sign-in.css'
 
 /** Where "Use a self-hosted relay" goes: Your own relay, under This computer → Reach. */
@@ -272,15 +273,8 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   }
 
   if (plus.linked) {
-    const usage = [
-      { label: 'Typing', pool: poolLine(plus.interactive) },
-      { label: 'Copies', pool: poolLine(plus.bulk) }
-    ].filter((item) => item.pool)
-    const reset = resetLine(plus)
-    const relayParts = [
-      relayClassLine(plus.relay?.interactive) && `Typing: ${relayClassLine(plus.relay?.interactive)}`,
-      relayClassLine(plus.relay?.bulk) && `Copies: ${relayClassLine(plus.relay?.bulk)}`
-    ].filter(Boolean)
+    // The Mousse relay's allowance, only while a connection runs through it.
+    const relay = plus.relayInUse ? mousseRelayLine(plus) : undefined
     return (
       <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
         <SettingsRow
@@ -288,8 +282,8 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
           title="Mousse ID"
           description={
             <>
-              {plus.linkedAccount && <span data-plus-account="">Linked to {plus.linkedAccount} · </span>}
-              {[planLine(plus), reset].filter(Boolean).join(' · ')} ·{' '}
+              {plus.linkedAccount && <span data-plus-account="">Linked to <HiddenEmail key={plus.linkedAccount} email={plus.linkedAccount} /> · </span>}
+              {planLine(plus)} ·{' '}
               <span className="settings-status-ok">Connected</span>
             </>
           }
@@ -321,26 +315,42 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             </span>
           }
         />
-        {usage.map(({ label, pool }) => (
+        {status.automaticComputers !== undefined && (
           <SettingsRow
-            key={label}
-            indent
-            title={label}
+            title="Connect automatically to my other computers"
+            description="Computers signed in with your Mousse ID can work here. Bots start off."
             control={
-              <span
-                data-plus-usage={label.toLowerCase()}
-                className={pool!.warn ? 'settings-status-warn' : 'settings-muted'}
-              >
-                {pool!.line}
-              </span>
+              <Switch
+                checked={status.automaticComputers}
+                label="Connect automatically to my other computers"
+                disabled={busy}
+                onChange={(on) => void call('netEngine.account.automaticComputers', { on })}
+              />
             }
           />
-        ))}
-        {relayParts.length > 0 && (
+        )}
+        {status.account?.acceptShared !== undefined && (
+          <SettingsRow
+            title="Accept phone approvals from your other computers"
+            control={
+              <Switch
+                checked={status.account.acceptShared}
+                label="Accept phone approvals from your other computers"
+                disabled={busy}
+                onChange={(on) => void call('netEngine.account.acceptShared', { on })}
+              />
+            }
+          />
+        )}
+        {relay && (
           <SettingsRow
             indent
-            title="Hosted relay"
-            description={<span data-plus-relay="">{relayParts.join(' · ')}</span>}
+            title="Mousse relay"
+            control={
+              <span data-plus-relay="" className={relay.warn ? 'settings-status-warn' : 'settings-muted'}>
+                {relay.line}
+              </span>
+            }
           />
         )}
         {noticeLines}
@@ -349,7 +359,9 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     )
   }
 
-  const result = linkResultText(expired ? 'expired' : plus.linkResult)
+  const result = plus.linkState === 'Revoked'
+    ? 'Mousse ID removed this computer. Sign in to link it again.'
+    : linkResultText(expired ? 'expired' : plus.linkResult)
   return (
     <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
       <div className="plus-signin-hero">

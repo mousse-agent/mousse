@@ -96,22 +96,6 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/mms/providers/piCatalogOverlay.ts']
   },
   {
-    label: 'Agent browser (Chrome for Testing)',
-    kind: 'contacted',
-    hosts: ['googlechromelabs.github.io', 'storage.googleapis.com'],
-    when: 'When you install the browser agents use.',
-    sends: 'a request for the version list and the download.',
-    sources: ['src/mms/browser/install/platform.ts', 'src/browser-worker/binary/platform.ts']
-  },
-  {
-    label: 'Antigravity download (Google)',
-    kind: 'contacted',
-    hosts: ['dl.google.com'],
-    when: 'When you install Antigravity.',
-    sends: 'a download request for its agent server.',
-    sources: ['src/mms/harness/acp/presets/antigravity/installation.ts']
-  },
-  {
     label: 'Antigravity CLI download and update feed (Google)',
     kind: 'contacted',
     hosts: ['antigravity-cli-auto-updater-974169037036.us-central1.run.app', 'storage.googleapis.com'],
@@ -152,14 +136,6 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestMarkdown.tsx']
   },
   {
-    label: 'Searches from the browser panel (Google)',
-    kind: 'contacted',
-    hosts: ['www.google.com'],
-    when: 'When you type words that are not an address into the browser panel.',
-    sends: 'your search words.',
-    sources: ['src/main/browser/BrowserViewManager.ts', 'src/renderer/components/BrowserPanel.tsx']
-  },
-  {
     label: 'Providers you set up',
     kind: 'contacted',
     hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'api.x.ai', 'ai-gateway.vercel.sh'],
@@ -174,11 +150,11 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     ]
   },
   {
-    label: 'Bug reports (GitHub)',
+    label: 'Bug reports (Mousse and GitHub)',
     kind: 'contacted',
-    hosts: ['api.github.com'],
-    when: 'When you file a bug report from an error\'s Report button or approve an agent\'s draft, when Settings checks or withdraws a report you filed, and when an update says which of your reports it fixes.',
-    sends: 'the report exactly as you saw it in the draft, and your GitHub sign-in when you file with your own account.',
+    hosts: ['api.mousse.work', 'api.github.com'],
+    when: 'When you file a bug report from an error\'s Report button or approve an agent\'s draft, when Settings checks or withdraws a report you filed, and when an update says which of your reports it fixes. Anonymous reports (the default) go to Mousse, which files them on GitHub; with File with gh they go to GitHub with your sign-in.',
+    sends: 'the report exactly as you saw it in the draft. To Mousse, also the app version, the system (Linux, macOS or Windows) and, to revoke one, the key Mousse gave for it; to GitHub, your GitHub sign-in when you file with your own account.',
     sources: ['src/mms/bugReports/BugReportService.ts']
   },
   {

@@ -22,7 +22,7 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   home = mkdtempSync(join(tmpdir(), 'mousse-agent-access-screen-'))
-  store = new SettingsStore(MousseConfigStore.load(home))
+  store = new SettingsStore(MousseConfigStore.loadProfile(home))
 })
 
 afterEach(() => {
@@ -42,19 +42,11 @@ function show(initial?: Partial<AccessSetting>) {
 }
 
 /** What the daemon reads when it grants a new turn: the saved setting, reloaded from disk. */
-const savedByDaemon = (): AccessSetting => normalizeAgentAccessSettings(new SettingsStore(MousseConfigStore.load(home)).get().agentAccess)
+const savedByDaemon = (): AccessSetting => normalizeAgentAccessSettings(new SettingsStore(MousseConfigStore.loadProfile(home)).get().agentAccess)
 
 const text = () => host.textContent ?? ''
 
 describe('Settings > Agents > Subagents', () => {
-  it('has no access level, project list or Access group: agents read and manage every thread', () => {
-    show()
-    expect(host.querySelector('[aria-label="Agent access level"]')).toBeNull()
-    expect(text()).not.toContain('All projects')
-    expect(text()).not.toContain('Answer approvals on other threads')
-    expect(host.querySelector('#subagent-row')).not.toBeNull()
-  })
-
   it('an older profile that stored a level, projects, the approvals switch and other-device switches reads as computer use alone, with no row for them', () => {
     show({ level: 'read', projectIds: ['p2'], answerApprovals: true, remoteSubagents: true, computers: ['node-a'], fromOtherDevices: true } as Partial<AccessSetting>)
     expect(savedByDaemon()).toEqual({ computerUse: true })

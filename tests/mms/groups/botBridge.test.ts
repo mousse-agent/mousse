@@ -1,0 +1,336 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { GROUP_BOT_METHODS, type BotMention, type GroupCalls, type GroupMethod } from '../../../src/shared/groups'
+import {
+  GroupBotBridge,
+  fileBridgeStore,
+  memoryBridgeStore,
+  type GroupBotBinding,
+  type GroupBotTurns
+} from '../../../src/mms/groups/bots/GroupBotBridge'
+
+const groupId = 'a'.repeat(32)
+const botId = 'b'.repeat(32)
+const channelId = 'c'.repeat(32)
+const owner = 'e'.repeat(32)
+const stranger = 'f'.repeat(32)
+const binding: GroupBotBinding = { groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [owner] }
+const messageId = (n: number) => n.toString(16).padStart(32, '0')
+const mention = (n: number, memberId = owner): BotMention => ({
+  cursor: String(n),
+  channelId,
+  messageId: messageId(n),
+  memberId,
+  sequence: String(n),
+  text: `help ${n}`
+})
+
+/** A fake chat Group client: a mentions feed from a recorded start, and replies by opId. */
+function fakeGroups(capabilities: string[] = [...GROUP_BOT_METHODS]) {
+  const feed: BotMention[] = []
+  let start: string | undefined
+  const committed = new Map<string, { messageId: string; sequence: string }>()
+  let failNextReply = false
+  const call = vi.fn(async <M extends GroupMethod>(method: M, input: GroupCalls[M][0]): Promise<GroupCalls[M][1]> => {
+    const i = input as Record<string, string>
+    switch (method) {
+      case 'groups.bots.mentions': {
+        if (start === undefined) {
+          start = String(feed.length ? Number(feed.at(-1)!.cursor) : 0)
+          return { groupId, botId, start, head: start, mentions: [] } as never
+        }
+        const after = Math.max(Number(i.after ?? start), Number(start))
+        const rows = feed.filter((m) => Number(m.cursor) > after).slice(0, 12)
+        return { groupId, botId, start, head: feed.at(-1)?.cursor ?? start, mentions: rows } as never
+      }
+      case 'groups.bots.reply': {
+        if (failNextReply) {
+          failNextReply = false
+          // The reply committed, but its answer was lost.
+          committed.set(i.opId, { messageId: 'r'.padEnd(32, '0'), sequence: '99' })
+          throw Object.assign(new Error('lost'), { code: 'unavailable' })
+        }
+        const receipt = committed.get(i.opId) ?? { messageId: i.opId.slice(-32), sequence: String(committed.size + 50) }
+        committed.set(i.opId, receipt)
+        return receipt as never
+      }
+      case 'groups.bots.reply.status': {
+        const receipt = committed.get(i.opId)
+        return (receipt ? { state: 'committed', ...receipt } : { state: 'not_committed', messageId: messageId(0) }) as never
+      }
+      default:
+        throw new Error(`unexpected ${method}`)
+    }
+  })
+  return {
+    groups: { call, capabilities: vi.fn(async () => capabilities) },
+    call,
+    post: (m: BotMention) => feed.push(m),
+    loseNextReply: () => {
+      failNextReply = true
+    },
+    calls: (method: string) => call.mock.calls.filter(([m]) => m === method).map(([, input]) => input)
+  }
+}
+
+function turns(reply = (m: { text: string }) => `answer to ${m.text}`) {
+  const mention = vi.fn(async (input: Parameters<GroupBotTurns['mention']>[0]) => ({ reply: reply(input) }))
+  return { mention }
+}
+
+describe('GroupBotBridge', () => {
+  it('does nothing when the client does not offer the bot ops', async () => {
+    const fake = fakeGroups(['groups.list'])
+    const bot = turns()
+    const bridge = new GroupBotBridge(fake.groups, bot, memoryBridgeStore())
+    await expect(bridge.poll(binding)).resolves.toBe('unsupported')
+    expect(fake.call).not.toHaveBeenCalled()
+    expect(bot.mention).not.toHaveBeenCalled()
+  })
+
+  it('never invokes the bot for mentions from before its start', async () => {
+    const fake = fakeGroups()
+    fake.post(mention(1))
+    const bot = turns()
+    const bridge = new GroupBotBridge(fake.groups, bot, memoryBridgeStore())
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(bot.mention).not.toHaveBeenCalled()
+  })
+
+  it('invokes the bot only for allowed people, once per mention, and replies under an opId', async () => {
+    const fake = fakeGroups()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(fake.groups, bot, store)
+    await bridge.poll(binding)
+    fake.post(mention(1))
+    fake.post(mention(2, stranger))
+    await bridge.poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+    expect(bot.mention).toHaveBeenCalledWith({
+      mousseBotId: 'mousse-bot-1',
+      groupBotId: botId,
+      groupId,
+      channelId,
+      messageId: messageId(1),
+      memberId: owner,
+      text: 'help 1'
+    })
+    expect(fake.calls('groups.bots.reply')).toEqual([
+      { groupId, botId, opId: `group-reply-${messageId(1)}`, channelId, text: 'answer to help 1' }
+    ])
+    // A replay of the same mention (a lost cursor) never runs it twice.
+    store.save(binding, { ...store.load(binding), cursor: undefined })
+    const again = new GroupBotBridge(fake.groups, bot, store)
+    await again.poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+    expect(fake.calls('groups.bots.reply')).toHaveLength(1)
+  })
+
+  it('reads a lost reply back with reply.status and never sends it twice', async () => {
+    const fake = fakeGroups()
+    const bot = turns()
+    const bridge = new GroupBotBridge(fake.groups, bot, memoryBridgeStore())
+    await bridge.poll(binding)
+    fake.post(mention(1))
+    fake.loseNextReply()
+    await bridge.poll(binding)
+    expect(fake.calls('groups.bots.reply')).toHaveLength(1)
+    await bridge.poll(binding)
+    expect(fake.calls('groups.bots.reply.status')).toEqual([{ groupId, botId, opId: `group-reply-${messageId(1)}` }])
+    // It committed: nothing is sent again, and the bot is not invoked again.
+    expect(fake.calls('groups.bots.reply')).toHaveLength(1)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends a reply that never committed again under the same opId', async () => {
+    const fake = fakeGroups()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(fake.groups, bot, store)
+    await bridge.poll(binding)
+    fake.post(mention(1))
+    fake.call.mockImplementationOnce(async () => {
+      throw new Error('never asked')
+    })
+    // The first mentions read of this poll fails: nothing happens, nothing is lost.
+    await expect(bridge.poll(binding)).rejects.toThrow()
+    expect(bot.mention).not.toHaveBeenCalled()
+    // A reply kept as pending but never committed.
+    store.save(binding, {
+      ...store.load(binding),
+      pending: [{ opId: 'group-reply-x', channelId, text: 'kept', dispatched: false }]
+    })
+    await bridge.poll(binding)
+    expect(fake.calls('groups.bots.reply')).toContainEqual({ groupId, botId, opId: 'group-reply-x', channelId, text: 'kept' })
+    expect(store.load(binding).pending).toEqual([])
+  })
+})
+
+describe('GroupBotBridge review fixes', () => {
+  it('never resends a dispatched reply whose receipt the client no longer has', async () => {
+    const fake = fakeGroups()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(fake.groups, turns(), store)
+    await bridge.poll(binding)
+    // Handed to the client earlier; its receipt has since been pruned there.
+    store.save(binding, { ...store.load(binding), pending: [{ opId: 'group-reply-old', channelId, text: 'sent once', dispatched: true }] })
+    fake.call.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('gone'), { code: 'unknown_operation' })
+    })
+    await bridge.poll(binding)
+    expect(fake.calls('groups.bots.reply')).toEqual([])
+    expect(store.load(binding).pending).toEqual([])
+    expect(store.load(binding).uncertain).toEqual(['group-reply-old'])
+  })
+
+  it('resends a reply the client refused for a missing pass, with the same opId', async () => {
+    const fake = fakeGroups()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(fake.groups, turns(), store)
+    await bridge.poll(binding)
+    store.save(binding, { ...store.load(binding), pending: [{ opId: 'group-reply-p', channelId, text: 'later', dispatched: false }] })
+    fake.call.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('pass'), { code: 'pass_required' })
+    })
+    await bridge.poll(binding)
+    expect(store.load(binding).pending).toEqual([{ opId: 'group-reply-p', channelId, text: 'later', dispatched: false }])
+    await bridge.poll(binding)
+    expect(fake.calls('groups.bots.reply')).toContainEqual({ groupId, botId, opId: 'group-reply-p', channelId, text: 'later' })
+    expect(fake.calls('groups.bots.reply.status')).toEqual([])
+    expect(store.load(binding).pending).toEqual([])
+  })
+
+  it('runs one mention once even when two polls overlap', async () => {
+    const fake = fakeGroups()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const mentionTurn = vi.fn(async () => {
+      await gate
+      return { reply: 'once' }
+    })
+    const bridge = new GroupBotBridge(fake.groups, { mention: mentionTurn }, memoryBridgeStore())
+    await bridge.poll(binding)
+    fake.post(mention(1))
+    const first = bridge.poll(binding)
+    const second = bridge.poll(binding)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    release()
+    await Promise.all([first, second])
+    expect(mentionTurn).toHaveBeenCalledTimes(1)
+    expect(fake.calls('groups.bots.reply')).toHaveLength(1)
+  })
+
+  it('stops at a revocation: no further turns, no pending work, nothing more asked', async () => {
+    const fake = fakeGroups()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(fake.groups, bot, store)
+    await bridge.poll(binding)
+    fake.post(mention(1))
+    fake.post(mention(2))
+    const real = fake.call.getMockImplementation()!
+    fake.call.mockImplementation(async (method, input) => {
+      if (method === 'groups.bots.reply') throw Object.assign(new Error('removed'), { code: 'access_denied' })
+      return real(method, input)
+    })
+    await expect(bridge.poll(binding)).resolves.toBe('revoked')
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+    expect(store.load(binding).pending).toEqual([])
+    fake.call.mockClear()
+    await expect(bridge.poll(binding)).resolves.toBe('revoked')
+    expect(fake.call).not.toHaveBeenCalled()
+  })
+
+  it('cuts a long answer at a code point and never posts an empty one', async () => {
+    const fake = fakeGroups()
+    const answers = ['😀'.repeat(6000), '   ']
+    const bridge = new GroupBotBridge(fake.groups, { mention: vi.fn(async () => ({ reply: answers.shift() })) }, memoryBridgeStore())
+    await bridge.poll(binding)
+    fake.post(mention(1))
+    fake.post(mention(2))
+    await bridge.poll(binding)
+    const posted = fake.calls('groups.bots.reply') as { text: string }[]
+    expect(posted).toHaveLength(1)
+    expect(posted[0].text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u)
+    expect(new TextEncoder().encode(posted[0].text).length).toBeLessThanOrEqual(16 * 1024)
+  })
+
+  it('keeps state per binding on disk, stops on a read fault, and never loses another binding to a failed save', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bot-bridge-'))
+    try {
+      const other: GroupBotBinding = { ...binding, botId: 'd'.repeat(32) }
+      const store = fileBridgeStore(dir)
+      store.save(binding, { cursor: '5', handled: [], pending: [] })
+      store.save(other, { cursor: '9', handled: [], pending: [] })
+      expect(fileBridgeStore(dir).load(other).cursor).toBe('9')
+      // A missing file is a fresh start; a read fault is not.
+      expect(fileBridgeStore(dir).load({ ...binding, botId: '1'.repeat(32) })).toEqual({ handled: [], pending: [] })
+      const eio = () => {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' })
+      }
+      const faulty = fileBridgeStore(dir, { readFile: eio })
+      expect(() => faulty.load(binding)).toThrow()
+      const bridge = new GroupBotBridge(fakeGroups().groups, turns(), faulty)
+      await expect(bridge.poll(binding)).rejects.toThrow()
+      expect(JSON.parse(readFileSync(join(dir, readdirSync(dir).find((f) => f.includes(binding.botId))!), 'utf8')).cursor).toBe('5')
+      // A save that fails leaves both files as they were.
+      const failing = fileBridgeStore(dir, { writeFile: eio })
+      expect(() => failing.save(binding, { cursor: '6', handled: [], pending: [] })).toThrow()
+      expect(fileBridgeStore(dir).load(binding).cursor).toBe('5')
+      expect(fileBridgeStore(dir).load(other).cursor).toBe('9')
+      // A corrupt file stops polling and is kept.
+      const file = join(dir, readdirSync(dir).find((f) => f.includes(other.botId))!)
+      writeFileSync(file, '{not json')
+      expect(() => fileBridgeStore(dir).load(other)).toThrow()
+      expect(readFileSync(file, 'utf8')).toBe('{not json')
+      // Retired bindings are pruned.
+      fileBridgeStore(dir).prune([binding])
+      expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('GroupBotBridge: the current binding', () => {
+  it('re-reads who may mention the bot before each invocation', async () => {
+    const fake = fakeGroups()
+    let allowed = [owner, stranger]
+    const asked: string[] = []
+    let removeStranger = () => {}
+    const bot = {
+      mention: vi.fn(async (input: { memberId: string; messageId: string }) => {
+        asked.push(input.messageId)
+        // The owner takes the stranger off the list while the first turn runs.
+        removeStranger()
+        return { reply: 'ok' }
+      })
+    }
+    const current = (b: GroupBotBinding) => ({ ...b, allowed })
+    const bridge = new GroupBotBridge(fake.groups, bot, memoryBridgeStore(), current)
+    await bridge.poll(binding)
+    fake.post(mention(1, owner))
+    fake.post(mention(2, stranger))
+    removeStranger = () => {
+      allowed = [owner]
+    }
+    await bridge.poll(binding)
+    expect(asked).toEqual([messageId(1)])
+  })
+
+  it('asks nothing more once the binding is gone', async () => {
+    const fake = fakeGroups()
+    let bound = true
+    const bot = { mention: vi.fn(async () => ((bound = false), { reply: 'ok' })) }
+    const bridge = new GroupBotBridge(fake.groups, bot, memoryBridgeStore(), (b) => (bound ? b : undefined))
+    await bridge.poll(binding)
+    fake.post(mention(1))
+    fake.post(mention(2))
+    await bridge.poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+  })
+})

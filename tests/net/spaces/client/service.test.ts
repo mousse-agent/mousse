@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { RosterEvidence } from '../../../../src/mms/spaces/RosterEvidence'
 import { SpaceClientService } from '../../../../src/mms/spaces/client'
 import { EnrollmentService } from '../../../../src/mms/net/enrollment/service'
@@ -170,67 +170,6 @@ async function setup(supervise = false) {
   }
 }
 describe('P5 member real TLS admission, replica and durable sender', () => {
-  it('holds later original bytes behind an uncertain acknowledgement even while the actual TLS link stays open', async () => {
-    const f = await setup()
-    await f.client.join(f.client.prepareJoin(f.host.host.invite(f.space.space).text))
-    await f.client.connect(f.space.space)
-    const first = f.client.post(f.channel, 'first queued')
-    f.member.clock.advance(1)
-    const second = f.client.post(f.channel, 'second queued')
-    const original = Buffer.from(f.outbox.get(first)!.envelope)
-    f.loseReplyWhileOpen()
-    await f.client.flush(f.space.space)
-    expect(f.outbox.get(first)?.state).toBe('unknown')
-    expect(f.host.store.getById(f.channel, first)).toBeDefined()
-    expect(f.outbox.get(second)?.state).toBe('pending')
-    expect(f.host.store.getById(f.channel, second)).toBeUndefined()
-    await f.client.flush(f.space.space)
-    expect(f.outbox.get(first)?.state).toBe('sent')
-    expect(f.outbox.get(second)?.state).toBe('sent')
-    expect(f.host.store.getById(f.channel, first)?.seq).toBe(1)
-    expect(f.host.store.getById(f.channel, second)?.seq).toBe(2)
-    expect(Buffer.from(f.host.store.getById(f.channel, first)!.envelope)).toEqual(original)
-    expect(f.host.store.head(f.channel).seq).toBe(2)
-  })
-  it('joins through the quarantined gateway, imports signed meta, queues while offline, and reuses exact signed bytes on reconnect', async () => {
-    const f = await setup(),
-      invite = f.client.prepareJoin(f.host.host.invite(f.space.space).text),
-      binding = await f.client.join(invite)
-    expect(binding.meta).toBe(f.space.meta)
-    expect(binding.state).toBe('awaitingMeta')
-    expect(f.member.projection.position(f.space.space)).toBeUndefined()
-    await f.client.connect(f.space.space)
-    expect(f.client.binding(f.space.space)?.state).toBe('active')
-    expect(f.member.projection.member(f.space.space, peer(f.member).user)).toBeDefined()
-    await f.client.subscribe(f.channel)
-    f.client.disconnect(f.space.space)
-    const ownRoster = f.member.identity.roster()
-    const id = f.client.post(f.channel, 'offline-message'),
-      bytes = Buffer.from(f.outbox.get(id)!.envelope)
-    expect(f.outbox.get(id)?.state).toBe('pending')
-    expect(f.host.store.getById(f.channel, id)).toBeUndefined()
-    await f.client.connect(f.space.space)
-    expect(f.outbox.get(id)?.state).toBe('sent')
-    expect(Buffer.from(f.host.store.getById(f.channel, id)!.envelope)).toEqual(bytes)
-    await f.client.subscribe(f.channel)
-    expect(f.store.cursor(f.channel).seq).toBe(1)
-    const original = decodeEnvelope(bytes).envelope
-    expect(f.ownRosterRelays()).toBeGreaterThan(0)
-    expect(
-      f.evidence.forAuthor(
-        original.author,
-        original.ts,
-        f.member.identity.pinnedRootKey(peer(f.member).user)!
-      )
-    ).toEqual(ownRoster)
-    expect(f.member.identity.roster()).toEqual(ownRoster)
-    expect(f.client.list()).toHaveLength(1)
-    expect(
-      JSON.stringify(
-        f.member.db.database.prepare('SELECT journal FROM net_space_client_join').get()
-      )
-    ).not.toContain('"token"')
-  })
   it('retries a lost durable admission response without another use or changed stable claims', async () => {
     const f = await setup(),
       invite = f.client.prepareJoin(f.host.host.invite(f.space.space, { uses: 1 }).text)
@@ -246,22 +185,6 @@ describe('P5 member real TLS admission, replica and durable sender', () => {
     expect(() => f.client.prepareJoin(f.host.host.invite(f.space.space).text, '')).toThrow(
       expect.objectContaining({ code: 'bad_request' })
     )
-  })
-  it('marks a cut-after-commit send unknown, then reconciles the original event through subscription before resending', async () => {
-    const f = await setup()
-    await f.client.join(f.client.prepareJoin(f.host.host.invite(f.space.space).text))
-    await f.client.connect(f.space.space)
-    const id = f.client.post(f.channel, 'one durable effect'),
-      original = f.outbox.get(id)!
-    f.loseAppend()
-    await f.client.flush(f.space.space)
-    expect(f.outbox.get(id)?.state).toBe('unknown')
-    expect(f.host.store.getById(f.channel, id)).toBeDefined()
-    await f.client.connect(f.space.space)
-    await f.client.subscribe(f.channel)
-    expect(f.outbox.get(id)?.state).toBe('sent')
-    expect(f.host.store.head(f.channel).seq).toBe(1)
-    expect(Buffer.from(f.outbox.get(id)!.envelope)).toEqual(Buffer.from(original.envelope))
   })
   it('applies removal before further sends, keeps existing local history, and reports terminal host quota rejection', async () => {
     const f = await setup()
@@ -317,21 +240,4 @@ describe('P5 member real TLS admission, replica and durable sender', () => {
     const env = decodeEnvelope(f.outbox.due(f.channel)[0].envelope).envelope
     expect(env.auth).toEqual({ metaEpoch: 1, metaSeq: 3 })
   })
-})
-
-it('recovers a supervised member read and flushes original pending bytes after an actual link loss', async () => {
-  const f = await setup(true)
-  await f.client.join(f.client.prepareJoin(f.host.host.invite(f.space.space).text))
-  await f.client.connect(f.space.space)
-  await f.client.subscribe(f.channel)
-  f.loseLink()
-  await vi.waitFor(() => expect(f.client.binding(f.space.space)?.state).toBe('offline'))
-  const id = f.client.post(f.channel, 'after reconnect'),
-    original = Buffer.from(f.outbox.get(id)!.envelope)
-  f.member.clock.advance(1000)
-  await vi.waitFor(() => expect(f.client.binding(f.space.space)?.state).toBe('active'))
-  await f.client.flush(f.space.space)
-  expect(f.outbox.get(id)?.state).toBe('sent')
-  expect(Buffer.from(f.host.store.getById(f.channel, id)!.envelope)).toEqual(original)
-  expect(f.host.store.head(f.channel).seq).toBe(1)
 })

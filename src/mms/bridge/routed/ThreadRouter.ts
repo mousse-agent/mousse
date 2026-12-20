@@ -21,7 +21,6 @@ import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
 import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../../../shared/replyImages'
-import { computerFailureKind } from '../../../shared/bridge/computerErrors'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { NetService } from '../../net/NetService'
@@ -45,11 +44,10 @@ import {
   type ComputerRef
 } from './computerErrors'
 import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
-import { RoutedStager } from './stager'
 import { AttachedThreads } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
-import { pageFilesOutdated, threadViewOutdated, type RemoteThreadViews } from './remoteThreadViews'
-import { isCount, isWatchId, pageSize } from '../../browser/viewer/watchedParams'
+import { RemoteThreadBrowsers } from './remoteThreadBrowser'
+import type { RemoteBotBrowserControl, RemoteBotBrowserControlAction, RemoteBotBrowserViewResult } from '../../../shared/bots/personal/remoteBrowser'
 import type { PeerDirectory } from '../peers'
 
 /** Methods whose result on this computer carries the complete list of threads or projects. */
@@ -59,7 +57,6 @@ const RESULT_WITH_THREADS = new Set([
   'threads.rename',
   'threads.pin',
   'threads.archive',
-  'threads.settle',
   'threads.regenerateTitle',
   'threads.setModel',
   'threads.setWorktreeEnabled',
@@ -117,8 +114,8 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'accountDevices' | 'isEngine'>>
-  /** Whether threads route to other computers (`bridgeThreadsOn`). */
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'accountDevices' | 'isEngine' | 'openThreadView'>>
+  /** Whether threads route to other computers (`bridgeOn`). */
   enabled(): boolean
   hub: BridgeHub
   /** Ends every wait when the profile closes. */
@@ -132,8 +129,6 @@ export interface ThreadRouterOptions {
   /** Threads attached at once per computer (default 16) and in all (default 32). */
   maxPerComputer?: number
   maxTotal?: number
-  /** The live views of those threads' agents' browsers, each on a stream of its own, while a window shows one. */
-  views?: Pick<RemoteThreadViews, 'watch' | 'unwatch'>
 }
 
 /**
@@ -163,12 +158,7 @@ export class ThreadRouter implements ThreadRouterPort {
         changed: (node, signal) => options.peers.nextChange(node, signal),
         computer: (node) => this.computer(node),
         signal: options.signal,
-        resolveArtifact: options.resolveArtifact,
-        stager: new RoutedStager({
-          identity: net.runtime().identity,
-          keys: net.runtime().keys,
-          clock: { now: () => Date.now() }
-        })
+        resolveArtifact: options.resolveArtifact
       })
     this.attached = new AttachedThreads({
       services,
@@ -185,10 +175,20 @@ export class ThreadRouter implements ThreadRouterPort {
       computer: (node) => this.computer(node)
     })
     this.terminals = new AttachedTerminals({ services, hub: options.hub, client: this.client })
+    const peers = options.peers
+    // The browsers of those threads, watched and used from a window here on the threads' own wire.
+    this.browsers = peers.openThreadView
+      ? new RemoteThreadBrowsers({
+          open: (node) => peers.openThreadView!(node),
+          // Sent at most once: a lost reply is never followed by the same input again.
+          call: (node, method, params, signal) => this.client.call(node, method, params, { noRetry: true, ...(signal ? { signal } : {}) })
+        })
+      : undefined
     // A window that goes away takes its leases with it.
     this.offClosed = services.domains?.onConnectionClosed((id) => this.connectionClosed(id))
   }
   private offClosed?: () => void
+  private readonly browsers?: RemoteThreadBrowsers
   /** Window bindings whose end is already watched. */
   private readonly watched = new WeakSet<AbortSignal>()
 
@@ -261,7 +261,7 @@ export class ThreadRouter implements ThreadRouterPort {
     // `bots.focus`, `bots.remote.file`, `bots.remote.files` and the applet calls are the bot router's (`BotRouter.focus`,
     // `BotRouter.file`, `BotRouter.folder`, `BotRouter.applet`, `BotRouter.appletSave`); an applet's state is its own words, never ids to route. So are an
     // offered message's Send and state (`BotRouter.offerSend`, `offerState`), which this computer answers alone.
-    if (method === 'threads.focus' || method === 'bots.focus' || method === 'bots.remote.file' || method === 'bots.remote.files' || method === 'bots.remote.webPicture' || method === 'bots.remote.applet' || method === 'bots.remote.appletState' || method === 'bots.remote.offerSend' || method === 'bots.remote.offerState' || method === 'bots.remote.grantOpen' || method === 'bots.remote.grantEnd' || method === 'bots.remote.grantState' || !isRecord(params)) return undefined
+    if (method === 'threads.focus' || method === 'threads.remote.browserView' || method === 'threads.remote.browserControl' || method === 'bots.focus' || method === 'bots.remote.file' || method === 'bots.remote.files' || method === 'bots.remote.browserView' || method === 'bots.remote.browserControl' || method === 'bots.remote.webPicture' || method === 'bots.remote.applet' || method === 'bots.remote.appletState' || method === 'bots.remote.offerSend' || method === 'bots.remote.offerState' || method === 'bots.remote.grantOpen' || method === 'bots.remote.grantEnd' || method === 'bots.remote.grantState' || !isRecord(params)) return undefined
     // A CLI that names a qualified id is still refused below; a window's drag is the handler's to place.
     if ((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
       return undefined
@@ -287,9 +287,6 @@ export class ThreadRouter implements ThreadRouterPort {
     // Cut off for its version: no call, read or copy of its threads until a connection agrees a version.
     const cutOff = this.cutOff(node)
     if (cutOff) throw computerNeedsUpdate(computer, cutOff)
-    // A window's watch of the thread's browser there: its pictures come on a stream of the view's own, never in a call.
-    if (method === 'browser.view.watch' || method === 'browser.view.unwatch')
-      return { result: await this.browserView(ctx, node, split.params, method) }
     // A window let go of a terminal it found there (its tab closed): this computer stops reading it. The terminal is not
     // that window's to stop, so the owner is told only that the stream is closed; the terminal keeps running there.
     if (method === 'pty.detach') {
@@ -313,12 +310,6 @@ export class ThreadRouter implements ThreadRouterPort {
     if (SECRET_CARD_ANSWERS.has(method) && !fromWindow) throw new DomainRpcError('forbidden', 'Answer it in a Mousse window.')
     // A held chain's answer is a person's at a window only: the owner takes a routed one only with this mark.
     if (method === 'threads.chainHold' && fromWindow) owner[ROUTED_SEND_WINDOW_KEY] = 'person'
-    // Files for a page of the thread's browser there: an older computer, which takes none, is said to need an update
-    // before any of them is uploaded.
-    if (method === 'browser.view.files') {
-      const versions = await this.client.versionsOrRefusal(node, ctx.connection?.lifetime)
-      if (versions?.[method] === undefined) throw pageFilesOutdated(computer)
-    }
 
     if (method === 'thread.snapshot') {
       const threadId = owner.threadId as string
@@ -340,9 +331,6 @@ export class ThreadRouter implements ThreadRouterPort {
         )
       }
 
-    // A person's Steer to an owner from before it goes with the message: the client sends the message without it (told
-    // here, as it decides, so the send keeps its place among the thread's sends), and it is then sent now (below).
-    let steerAfterSend = false
     const progress = GIT_PROGRESS.has(method) ? this.followGit(ctx, owner) : undefined
     if (progress) await this.attached.channel(node).catch(() => undefined)
     // A terminal's tab may close while this call is out: its reply then does not start reading the terminal again.
@@ -352,8 +340,7 @@ export class ThreadRouter implements ThreadRouterPort {
       raw = await this.client.call(node, method, owner, {
         idem: this.idemOf(method, params),
         // The window that asked going away (or switching profile) ends the call.
-        ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {}),
-        ...(method === 'orchestrator.send' && owner.steer === true ? { onDropped: (keys: readonly string[]) => { steerAfterSend = keys.includes('steer') } } : {})
+        ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
       })
     } catch (error) {
       progress?.end()
@@ -371,12 +358,27 @@ export class ThreadRouter implements ThreadRouterPort {
       progress?.release()
     }
     progress?.end()
-    if (steerAfterSend) raw = await this.sendQueuedNow(ctx, node, owner.threadId as string, raw)
     if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw, fence)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
     let result = qualifyRoutedResult(method, raw, context)
-    if (method.startsWith('browser.view.')) result = await this.withTabRoute(ctx, node, result)
+    if (method === 'subagents.list' && context.self && isRecord(result)) {
+      const unwrap = (rows: unknown): unknown =>
+        Array.isArray(rows)
+          ? rows.map((row) => {
+              if (!isRecord(row) || !isRecord(row.computer) || row.computer.local === true) return row
+              const ref = typeof row.computer.ref === 'string' ? parseQualifiedId(row.computer.ref) : undefined
+              const sameRef = ref?.node === context.self
+              if (row.computer.node !== context.self && !sameRef) return row
+              return { ...row, computer: { ...row.computer, ...(ref && ref.node === context.self ? { ref: ref.id } : {}), local: true } }
+            })
+          : rows
+      result = {
+        ...result,
+        ...(result.subagents ? { subagents: unwrap(result.subagents) } : {}),
+        ...(result.removed ? { removed: unwrap(result.removed) } : {})
+      }
+    }
     if (isRecord(result)) result = this.withListedThreads(node, this.withLocalLists(ctx, method, result))
     // The automation a change answers with is named the way this computer names it.
     if (method.startsWith('scheduled.') && isRecord(result) && isRecord(result.job) && typeof result.job.id === 'string')
@@ -516,49 +518,6 @@ export class ThreadRouter implements ThreadRouterPort {
     return out
   }
 
-  // ------------------------------------------------------------------ a thread's browser
-
-  /**
-   * A window's watch of the browser of a thread there, or its end (`RemoteThreadViews`). An older computer, which has no
-   * thread browser rows, is said to need an update before any stream is opened.
-   */
-  private async browserView(ctx: HandlerContext, node: NodeId, params: Record<string, unknown>, method: 'browser.view.watch' | 'browser.view.unwatch'): Promise<unknown> {
-    const views = this.options.views
-    const connection = ctx.connection
-    if (!views || !connection?.emitConnectionEvent) throw notAvailableRemotely(this.computer(node), method)
-    const threadId = params.threadId
-    if (typeof threadId !== 'string' || !threadId) throw new DomainRpcError('invalid_params', 'A thread id is required')
-    if (!isWatchId(params.watchId)) throw new DomainRpcError('invalid_params', 'A watch id is required')
-    if (method === 'browser.view.unwatch') {
-      views.unwatch(connection.id, node, threadId, params.watchId)
-      return { ok: true }
-    }
-    if (!isCount(params.width, 1, 10_000)) throw new DomainRpcError('invalid_params', 'width must be a number of pixels')
-    if (!isCount(params.fps, 1, 60)) throw new DomainRpcError('invalid_params', 'fps must be a number of pictures a second')
-    if (params.viewId !== undefined && !isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'viewId must be an id')
-    const page = pageSize(params.page)
-    const versions = await this.client.versionsOrRefusal(node, connection.lifetime)
-    if (versions?.['browser.view.get'] === undefined) throw threadViewOutdated(this.computer(node))
-    const emit = connection.emitConnectionEvent
-
-    return views.watch(
-      { id: connection.id, emit: (type, data) => emit(type as never, data as never), ...(connection.lifetime ? { lifetime: connection.lifetime } : {}) },
-      node,
-      threadId,
-      { watchId: params.watchId, width: params.width, fps: params.fps, ...(params.viewId ? { viewId: params.viewId as string } : {}), ...(page ? { page } : {}) }
-    ).then((answer) => withRoutes(answer, versions))
-  }
-
-  /**
-   * A browser view from a computer whose Mousse has no `browser.view.tab`: whatever tab operations it names, none can be
-   * sent there, so none is offered here.
-   */
-  private async withTabRoute(ctx: HandlerContext, node: NodeId, result: unknown): Promise<unknown> {
-    if (!isRecord(result) || !isRecord(result.browser) || (result.browser.tabOperations === undefined && result.browser.ask === undefined)) return result
-    const versions = await this.client.versionsOrRefusal(node, ctx.connection?.lifetime).catch(() => undefined)
-    return withRoutes(result, versions)
-  }
-
   // ------------------------------------------------------------------ Git progress
 
   /** Remembers the window that starts a Git action on another computer, so its progress goes there alone. */
@@ -611,30 +570,6 @@ export class ThreadRouter implements ThreadRouterPort {
       .catch((error: unknown) => {
         throw translateNetError(error, this.computer(node), method) ?? error
       })
-  }
-
-  // ------------------------------------------------------------------ steer with a message
-
-  /**
-   * After a Steer's message went to an older owner without it: the message it queued is sent now, into the running turn
-   * or first. One the owner started as a turn of its own needs nothing. The send's answer is kept as the owner gave it,
-   * with what became of Send now: `steerApplied` (as a send with Steer says it), `steerRefused` (its reason; the message
-   * waits in the queue) or `steerUncertain` (no answer: it may have been sent now).
-   */
-  private async sendQueuedNow(ctx: HandlerContext, node: NodeId, threadId: string, sent: unknown): Promise<unknown> {
-    if (!isRecord(sent) || sent.queued !== true || sent.steerApplied === true || !isRecord(sent.queueItem)) return sent
-    const itemId = sent.queueItem.id
-    if (typeof itemId !== 'string' || !itemId) return sent
-    try {
-      const now = await this.client.call(node, 'queue.promoteToSteer', { threadId, itemId }, ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
-      return isRecord(now) && now.ok === true
-        ? { ...sent, steerApplied: true }
-        : { ...sent, steerRefused: 'The reply could not take that steer, so it was queued instead.' }
-    } catch (error) {
-      const kind = computerFailureKind(error)
-      if (kind === 'uncertain' || kind === 'no_answer') return { ...sent, steerUncertain: true }
-      return { ...sent, steerRefused: error instanceof Error && error.message ? error.message : 'The reply could not take that steer, so it was queued instead.' }
-    }
   }
 
   // ------------------------------------------------------------------ files on a message
@@ -701,7 +636,44 @@ export class ThreadRouter implements ThreadRouterPort {
     this.terminals.nodeOnline(node)
   }
 
+  // ------------------------------------------------------------------ a thread's browser
+
+  /** One picture of the browser of a thread on another computer, for a window here (`threads.remote.browserView`). */
+  async browserView(ctx: HandlerContext, threadId: string, tabId?: string): Promise<RemoteBotBrowserViewResult> {
+    const { node, id } = await this.browserTarget(ctx, threadId)
+    return this.browsers!.view(node, id, tabId, ctx.connection?.lifetime)
+  }
+
+  /** Take, hand back, or one input on that browser (`threads.remote.browserControl`); sent once, never again. */
+  async browserControl(ctx: HandlerContext, params: { threadId: string; tabId: string; epoch: number; documentVersion: number } & RemoteBotBrowserControlAction): Promise<RemoteBotBrowserControl> {
+    const { node, id } = await this.browserTarget(ctx, params.threadId)
+    const { threadId: _threadId, ...rest } = params
+    return this.browsers!.control(node, id, rest, ctx.connection?.lifetime)
+  }
+
+  /** The computer a window's thread browser call goes to, under the checks every routed call of a window has. */
+  private async browserTarget(ctx: HandlerContext, threadId: string): Promise<{ node: NodeId; id: string }> {
+    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+      throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s thread browser.')
+    const ref = parseQualifiedId(threadId)
+    if (!ref) throw new DomainRpcError('invalid_params', 'That thread is on this computer. Open its browser here.')
+    const node = ref.node as NodeId
+    if (node === this.selfNode()) throw new DomainRpcError('invalid_params', 'That thread is on this computer. Use its own id.')
+    if (!this.enabled()) throw computerOffline(this.computer(node))
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+    if (this.unknown(node)) throw unknownComputer(node)
+    const computer = this.computer(node)
+    const cutOff = this.cutOff(node)
+    if (cutOff) throw computerNeedsUpdate(computer, cutOff)
+    // A computer before thread browsers has no `browser.view.get`: it is said to need an update before a stream opens.
+    const versions = await this.client.versionsOrRefusal(node, ctx.connection?.lifetime)
+    if (!this.browsers || versions?.['browser.view.get'] === undefined || versions['browser.view.hold'] === undefined)
+      throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to watch its threads’ browsers here.`, { node, name: computer.name, method: 'browser.view.get' })
+    return { node, id: ref.id }
+  }
+
   close(): void {
+    this.browsers?.close()
     this.offClosed?.()
     this.attached.close()
     this.terminals.close()
@@ -712,19 +684,4 @@ export class ThreadRouter implements ThreadRouterPort {
 /** The owner key of the terminal a call acts on there: its thread, or the bot's (`botTerminalOwner`) on a bot's row. */
 function terminalOwnerOf(row: RoutedRow, owner: Record<string, unknown>): string {
   return row.target === 'bot' ? botTerminalOwner(String(owner.botId)) : (owner.threadId as string)
-}
-
-/**
- * A view's answer as this computer can act on it: no tab operations offered (`[]`) where that computer has no
- * `browser.view.tab`, and no ask to answer where it has no `browser.view.resume`.
- */
-function withRoutes<T>(answer: T, versions: Record<string, number> | undefined): T {
-  if (!isRecord(answer) || !isRecord(answer.browser)) return answer
-  let browser = answer.browser
-  if (browser.tabOperations !== undefined && versions?.['browser.view.tab'] === undefined) browser = { ...browser, tabOperations: [] }
-  if (browser.ask !== undefined && versions?.['browser.view.resume'] === undefined) {
-    const { ask: _ask, ...rest } = browser
-    browser = rest
-  }
-  return browser === answer.browser ? answer : { ...answer, browser } as T
 }

@@ -5,9 +5,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
-import { discardPendingChangesAsync, requireCleanAsync } from '../src/mms/actions/git'
+import { discardPendingChangesAsync } from '../src/mms/actions/git'
 import { keepCopy } from '../src/mms/actions/keptCopies'
-import { pendingChangesDetails } from '../src/shared/workspace'
 import { pressed } from './support/userRequest'
 
 const roots: string[] = []
@@ -24,15 +23,15 @@ function fixture() {
 }
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }) })
 
-const boundary = { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' }
+const boundary = { headEntryId: null as string | null }
 const SCREENSHOT = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x10])
-const outside = (repo: string) => ({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, nativeContextBoundary: boundary })
+const outside = (repo: string) => ({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, conversationBoundary: boundary })
 
 function turnOptions(repo: string, turnId: string, start: number) {
   return {
     threadId: 'thread', turnId, conversationBranchId: 'main', workspacePath: repo,
     presentationMessageStart: start, presentationMessageEnd: start + 1,
-    nativeContextStartBoundary: { ...boundary, messageIndex: start }, nativeContextBoundary: { ...boundary, messageIndex: start }
+    conversationStartBoundary: { headEntryId: start === 0 ? null : `msg-${start}` }, conversationBoundary: { headEntryId: `msg-${start + 1}` }
   }
 }
 
@@ -55,7 +54,7 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
     expect(saved).toMatchObject({ actor: { kind: 'user' }, state: 'completed', endSha: startSha, presentationMessageStart: 0, presentationMessageEnd: 0, externalEffects: [], commits: [] })
     expect(saved!.startSha).toBe(before)
     // No conversation start boundary: the app never offers the record as a turn to undo.
-    expect(saved!.nativeContextStartBoundary).toBeUndefined()
+    expect(saved!.conversationStartBoundary).toBeUndefined()
     expect(saved!.changedPaths.map((item) => item.path).sort()).toEqual(['notes/screen shot.png', 'staged.txt', 'value.txt'])
     expect(saved!.git).toMatchObject({ headBefore: before, headAfter: before, rewroteHistory: false })
     // Nothing was committed, switched or staged: the checkout is exactly as the user left it.
@@ -147,17 +146,6 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
 })
 
 describe('refusals about pending changes', () => {
-  it('after Mousse’s own steps name the folder and the first few files, and offer nothing', async () => {
-    const { repo } = fixture()
-    for (let index = 1; index <= 7; index++) writeFileSync(join(repo, `file-${index}.txt`), `${index}\n`)
-    const refusal = await (async () => { try { await requireCleanAsync(repo, 'Worker worktree') } catch (error) { return error } })()
-    expect(refusal).toMatchObject({ code: 'workspace_not_clean', details: { path: git(repo, 'rev-parse', '--show-toplevel'), count: 7, conflict: false, discard: false } })
-    const files = (refusal as { details: { files: string[] } }).details.files
-    expect(files).toHaveLength(5)
-    expect((refusal as Error).message).toBe(`Worker worktree ${git(repo, 'rev-parse', '--show-toplevel')} has uncommitted changes: ${files.join(', ')} and 2 more.`)
-    expect(pendingChangesDetails(refusal)).toBeUndefined()
-  })
-
   it('a rebase in progress is recorded, and Undo refuses to restore files over it with no Discard', async () => {
     const { repo, thread } = fixture()
     const actions = new ThreadActionService(thread)

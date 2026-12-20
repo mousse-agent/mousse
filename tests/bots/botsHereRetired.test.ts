@@ -1,8 +1,7 @@
 /**
  * "What bots may do here" was removed: each bot's own permissions are the only gate. An installation whose
- * `mousse.conf` still holds the old top-level `bots` key loads without error, keeps the key as stored (an older build
- * still reads it), and shows no such setting; a settings write that still names it (an older window or script) saves
- * the rest of the update and ignores it.
+ * `mousse.conf` still holds the old top-level `bots` key loads without exposing it in Settings. An installation
+ * config write drops the retired key. A settings write that names it still saves the current settings.
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -34,7 +33,7 @@ const OLD_VALUES: Array<[string, unknown]> = [
 ]
 
 describe('a stored "What bots may do here" after its removal', () => {
-  it.each(OLD_VALUES)('stored as %s: loads, is kept as stored, and Settings has no such setting', (_name, bots) => {
+  it.each(OLD_VALUES)('stored as %s: loads and is omitted from current settings and config saves', (_name, bots) => {
     const home = tempHome()
     writeFileSync(conf(home), JSON.stringify({ version: 1, mms: { autostart: false, logLevel: 'info' }, features: {}, bots }))
     const installation = MousseConfigStore.loadInstallation(home)
@@ -42,12 +41,16 @@ describe('a stored "What bots may do here" after its removal', () => {
     mkdirSync(root, { recursive: true })
     const settings = new SettingsStore(MousseConfigStore.loadProfile(root, installation))
     expect(settings.get()).not.toHaveProperty('bots')
-    // A save anywhere leaves the installation's leftover as it was, and no profile's file takes it.
+    expect(installation.get('bots')).toBeUndefined()
+    // A profile write leaves the installation file alone. An installation write saves only current keys.
     const theme = settings.get().appearance.theme === 'dark' ? 'light' : 'dark'
     settings.set({ appearance: { theme } })
     expect(stored(conf(home)).bots).toEqual(bots)
     expect(stored(conf(root))).not.toHaveProperty('bots')
-    expect(MousseConfigStore.loadInstallation(home).get('bots')).toEqual(bots)
+    expect(new SettingsStore(MousseConfigStore.loadProfile(root, installation)).get().appearance.theme).toBe(theme)
+    installation.updateMmsSection({ autostart: true })
+    expect(stored(conf(home))).not.toHaveProperty('bots')
+    expect(MousseConfigStore.loadInstallation(home).get('mms.autostart')).toBe(true)
   })
 
   it('a write that still names it saves the rest and ignores it', () => {

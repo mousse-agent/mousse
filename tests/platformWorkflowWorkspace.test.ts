@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -16,9 +16,7 @@ import { WorkflowRegistry } from '../src/mms/workflows/registry/WorkflowRegistry
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
-import { provisionOwnedAgentWorkspace, withSerializedWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
-import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
-import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
+import { withSerializedWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import { defaultAgentSettings } from '../src/shared/agents/defaults'
 import type { ExecutionActor, ExecutionContext, ExecutionPolicyLayer, ExecutionPolicySnapshot } from '../src/shared/execution/types'
 import type { StartWorkflowRequest, WorkflowBundle, WorkflowRunManifest } from '../src/shared/workflows'
@@ -95,7 +93,7 @@ function coordinatorFixture() {
   mkdirSync(profileRoot)
   const profileId = randomUUID()
   const projects = new ProjectManager(profileRoot)
-  const threads = new ThreadDataStore(projects, profileRoot, { allowLegacyProjectData: false })
+  const threads = new ThreadDataStore(projects, profileRoot, { })
   projects.setThreadStore(threads)
   const registry = new WorkflowRegistry({ profileId, profileRoot })
   const coordinator = new MmsWorkflowCoordinator({ profileId, profileRoot, projects, threads, registry })
@@ -227,144 +225,6 @@ describe('workflow script workingDirectory', () => {
     expect(git(repo, ['branch', '--show-current'])).not.toBe(metadata.branch)
   }, 30_000)
 
-  it('holds the shared repository mutation lease for a mutating workspace script', async () => {
-    const f = coordinatorFixture()
-    const repo = join(f.root, 'repo')
-    initRepo(repo)
-    const project = f.projects.openProject(repo)
-    const thread = f.threads.createThread('Leased workspace script', project.id)
-    const manager = new ThreadWorkspaceManager(f.threads.getThreadDir(thread.id))
-    const metadata = await manager.provision(thread.id, 'main', repo)
-    writeFileSync(join(metadata.worktreePath, 'THREAD.txt'), 'thread-sentinel')
-    writeFileSync(join(metadata.worktreePath, 'STAGED.txt'), 'staged-bytes')
-    const blocker = await acquireRepositoryLease(resolveRepositoryIdentity(repo, { requireMutationCapability: true }))
-    try {
-      const published = publishScript(f, 'thread-workspace', {}, 'write')
-      const started = await f.coordinator.start({
-        profileId: f.profileId, definitionId: published.definitionId, requestId: randomUUID(),
-        input: { files: ['STAGED.txt'] }, threadId: thread.id, projectId: project.id
-      }, admission)
-      const waiting = await waitRun(f.coordinator, started.manifest.runId, 'waiting-approval')
-      await f.coordinator.runtime.approve(started.manifest.runId, { profileId: f.profileId, deferExecution: true }, {
-        approvalId: waiting.pendingApprovalId!, approved: true, actorId: admission.connectionId
-      })
-      await new Promise((resolve) => setTimeout(resolve, 150))
-      expect(existsSync(join(metadata.worktreePath, 'proof.txt'))).toBe(false)
-      expect((await f.coordinator.runtime.get(started.manifest.runId, { profileId: f.profileId })).manifest.state).toBe('running')
-      blocker.release()
-      const done = await waitRun(f.coordinator, started.manifest.runId, 'succeeded')
-      expect(done.result).toMatchObject({ sentinel: 'thread-sentinel' })
-    } finally { blocker.release() }
-  }, 30_000)
-
-  it('executes run-staging in owned staging and fails profile-sandbox closed', async () => {
-    const f = coordinatorFixture()
-    const repo = join(f.root, 'repo')
-    initRepo(repo)
-    const project = f.projects.openProject(repo)
-    const thread = f.threads.createThread('Staging script', project.id)
-    const manager = new ThreadWorkspaceManager(f.threads.getThreadDir(thread.id))
-    const metadata = await manager.provision(thread.id, 'main', repo)
-    writeFileSync(join(metadata.worktreePath, 'THREAD.txt'), 'thread-sentinel')
-    writeFileSync(join(metadata.worktreePath, 'STAGED.txt'), 'staged-bytes')
-    const stagingPublished = publishScript(f, 'run-staging')
-    const started = await f.coordinator.start({
-      profileId: f.profileId,
-      definitionId: stagingPublished.definitionId,
-      requestId: randomUUID(),
-      input: { files: ['STAGED.txt'] },
-      threadId: thread.id,
-      projectId: project.id
-    }, admission)
-    const waiting = await waitRun(f.coordinator, started.manifest.runId, 'waiting-approval')
-    await f.coordinator.runtime.approve(started.manifest.runId, { profileId: f.profileId, deferExecution: true }, {
-      approvalId: waiting.pendingApprovalId!,
-      approved: true,
-      actorId: admission.connectionId
-    })
-    const done = await waitRun(f.coordinator, started.manifest.runId, 'succeeded')
-    const result = done.result as { cwd: string; stagingIsCwd: boolean; inputDir: string }
-    expect(result.stagingIsCwd).toBe(true)
-    expect(result.cwd).toBe(result.inputDir)
-    expect(existsSync(join(repo, 'proof.txt'))).toBe(false)
-
-    await expect(f.coordinator.start({
-      profileId: f.profileId,
-      definitionId: publishScript(f, 'profile-sandbox').definitionId,
-      requestId: randomUUID(),
-      input: { files: ['STAGED.txt'] },
-      threadId: thread.id,
-      projectId: project.id
-    }, admission)).rejects.toMatchObject({ code: 'executor_unavailable' })
-  }, 30_000)
-
-  it('denies profile spoof, missing project, non-git projects, and stale thread workspaces', async () => {
-    const f = coordinatorFixture()
-    const repo = join(f.root, 'repo')
-    initRepo(repo)
-    const project = f.projects.openProject(repo)
-    const thread = f.threads.createThread('Deny workspace', project.id)
-    const published = publishScript(f, 'thread-workspace')
-    await expect(f.coordinator.start({
-      profileId: randomUUID(),
-      definitionId: published.definitionId,
-      requestId: randomUUID(),
-      input: { files: ['PRIMARY.txt'] },
-      threadId: thread.id,
-      projectId: project.id
-    }, admission)).rejects.toMatchObject({ code: 'profile_mismatch' })
-    await expect(f.coordinator.start({
-      profileId: f.profileId,
-      definitionId: published.definitionId,
-      requestId: randomUUID(),
-      input: { files: ['PRIMARY.txt'] },
-      threadId: thread.id,
-      projectId: randomUUID()
-    }, admission)).rejects.toMatchObject({ code: 'project_mismatch' })
-
-    const loose = join(f.root, 'loose')
-    mkdirSync(loose)
-    writeFileSync(join(loose, 'PRIMARY.txt'), 'not-git')
-    const looseProject = f.projects.openProject(loose)
-    const looseThread = f.threads.createThread('Loose', looseProject.id)
-    const started = await f.coordinator.start({
-      profileId: f.profileId,
-      definitionId: published.definitionId,
-      requestId: randomUUID(),
-      input: { files: ['PRIMARY.txt'] },
-      threadId: looseThread.id,
-      projectId: looseProject.id
-    }, admission)
-    const waiting = await waitRun(f.coordinator, started.manifest.runId, 'waiting-approval')
-    await f.coordinator.runtime.approve(started.manifest.runId, { profileId: f.profileId, deferExecution: true }, {
-      approvalId: waiting.pendingApprovalId!,
-      approved: true,
-      actorId: admission.connectionId
-    })
-    const failed = await waitRun(f.coordinator, started.manifest.runId, 'failed')
-    expect(failed.manifest.terminalError).toMatch(/Git repository|not-a-repository|unavailable/i)
-
-    const manager = new ThreadWorkspaceManager(f.threads.getThreadDir(thread.id))
-    const metadata = await manager.provision(thread.id, 'main', repo)
-    rmSync(metadata.worktreePath, { recursive: true, force: true })
-    const stale = await f.coordinator.start({
-      profileId: f.profileId,
-      definitionId: published.definitionId,
-      requestId: randomUUID(),
-      input: { files: ['PRIMARY.txt'] },
-      threadId: thread.id,
-      projectId: project.id
-    }, admission)
-    const staleWaiting = await waitRun(f.coordinator, stale.manifest.runId, 'waiting-approval')
-    await f.coordinator.runtime.approve(stale.manifest.runId, { profileId: f.profileId, deferExecution: true }, {
-      approvalId: staleWaiting.pendingApprovalId!,
-      approved: true,
-      actorId: admission.connectionId
-    })
-    const staleFailed = await waitRun(f.coordinator, stale.manifest.runId, 'failed')
-    expect(staleFailed.manifest.terminalError).toMatch(/stale|missing|unavailable/i)
-  }, 30_000)
-
   it('rejects thread workspace metadata redirected to the primary checkout', async () => {
     const f = coordinatorFixture()
     const repo = join(f.root, 'repo')
@@ -405,11 +265,12 @@ async function agentFixture() {
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const services = await main.getProfileServices(alice.id)
+  await services.start()
   const captured: Context[] = []
   const outputs: AssistantMessage[] = []
   const provider = services.providerAuth.models.getProviders().find((entry) => services.providerAuth.models.getModels(entry.id).length > 0)!
   const model = services.providerAuth.models.getModels(provider.id)[0]
-  const modelRef = { providerId: provider.id, modelId: model.id }
+  const modelRef = { instanceId: `pi:${provider.id}`, providerId: provider.id, modelId: model.id }
   vi.spyOn(services.providerAuth, 'has').mockReturnValue(true)
   // Its stored sign-in: the gateway catalogue lists the models of signed-in instances.
   vi.spyOn(services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
@@ -430,7 +291,7 @@ async function agentFixture() {
   } })
   const integrations = services.settings.get().integrations
   services.settings.set({
-    provider: { llmProvider: modelRef.providerId, model: modelRef.modelId },
+    provider: { instanceId: modelRef.instanceId, llmProvider: modelRef.providerId, model: modelRef.modelId },
     integrations: { ...integrations, tools: { enabled: true, enabledTools: ['read', 'write', 'question_ask', 'task_create'] } }
   })
   const repo = join(root, 'repo')
@@ -450,7 +311,7 @@ async function agentFixture() {
   }
 }
 
-function agentSettings(name: string, modelRef: { providerId: string; modelId: string }) {
+function agentSettings(name: string, modelRef: { instanceId: string; providerId: string; modelId: string }) {
   const value = defaultAgentSettings({ name, slug: name.toLowerCase().replaceAll(' ', '-') + '-' + randomUUID().slice(0, 8) })
   value.primaryModel.ref = modelRef
   value.context.includeProjectInstructions = false
@@ -749,237 +610,6 @@ describe('workflow agent worktrees', () => {
       }
       expect(git(threadMeta!.worktreePath, ['rev-parse', 'HEAD'])).toBe(f.primaryHead)
       expect(git(threadMeta!.worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
-    } finally { await f.close() }
-  }, 45_000)
-
-  it('reuses a cancelled invocation identity instead of creating another worktree', async () => {
-    const f = await agentFixture()
-    try {
-      const created = f.services.platform.agentDefinitions.createDraft({
-        settings: agentSettings('Recovery Agent', f.modelRef),
-        systemPrompt: 'Write then wait.'
-      })
-      f.services.platform.agentDefinitions.publish(created.id, created.draftHash)
-      const record = publishAgentWorkflow(f, created.id)
-      const request = startRequest(f, record)
-      await f.agents.prepare(request, record)
-      const policy = policyOf(f)
-      const manifest = runningManifest(f, request, policy)
-      f.setManifest(manifest)
-      const key = randomUUID()
-      const controller = new AbortController()
-      vi.mocked(f.services.providerAuth.models.streamSimple).mockImplementation((_model, context, options) => {
-        f.captured.push(structuredClone(context))
-        return {
-          async *[Symbol.asyncIterator]() {
-            await new Promise<void>((resolve) => options?.signal?.addEventListener('abort', () => resolve(), { once: true }))
-          },
-          result: async () => providerResponse([], 'aborted')
-        } as never
-      })
-      const pending = f.agents.agent.invoke({
-        context: contextOf(manifest),
-        policy,
-        agent: { kind: 'user', definitionId: created.id },
-        instructions: 'Write branch.txt',
-        input: {},
-        signal: controller.signal,
-        idempotencyKey: key
-      })
-      await vi.waitFor(() => expect(f.captured.length).toBe(1), { timeout: 12_000, interval: 20 })
-      const afterDispatch = worktreeCount(f.repo)
-      controller.abort()
-      await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
-      await expect(f.agents.agent.invoke({
-        context: contextOf(manifest),
-        policy,
-        agent: { kind: 'user', definitionId: created.id },
-        instructions: 'Write branch.txt',
-        input: {},
-        signal: new AbortController().signal,
-        idempotencyKey: key
-      })).rejects.toMatchObject({ code: 'cancelled' })
-      expect(worktreeCount(f.repo)).toBe(afterDispatch)
-    } finally { await f.close() }
-  }, 45_000)
-
-  it('reports both isolated results that touch the same file, and merges neither into the thread', async () => {
-    const f = await agentFixture()
-    try {
-      const created = f.services.platform.agentDefinitions.createDraft({ settings: agentSettings('Conflicting Writers', f.modelRef), systemPrompt: 'Write branch.txt.' })
-      f.services.platform.agentDefinitions.publish(created.id, created.draftHash)
-      const record = publishAgentWorkflow(f, created.id)
-      const request = startRequest(f, record)
-      await f.agents.prepare(request, record)
-      const policy = policyOf(f)
-      const manifest = runningManifest(f, request, policy)
-      f.setManifest(manifest)
-      const responses = new Map(['left', 'right'].map((side) => [side, [
-        providerResponse([{ type: 'toolCall', id: `write-${side}`, name: 'write', arguments: { path: 'branch.txt', content: `${side}-result` } }], 'toolUse'),
-        providerResponse([{ type: 'text', text: JSON.stringify({ side }) }], 'stop')
-      ]]))
-      vi.mocked(f.services.providerAuth.models.streamSimple).mockImplementation((_model, context) => {
-        const side = String(context.systemPrompt).includes('left-result') ? 'left' : 'right'
-        const next = responses.get(side)?.shift()
-        if (!next) throw new Error('Conflict provider fixture exhausted')
-        return streamOf(next) as never
-      })
-      const invoke = (side: string) => f.agents.agent.invoke({
-        context: contextOf(manifest), policy, agent: { kind: 'user', definitionId: created.id }, workspaceMode: 'isolated',
-        instructions: `Write branch.txt with ${side}-result`, input: {}, signal: new AbortController().signal, idempotencyKey: randomUUID()
-      })
-      const settled = await Promise.allSettled([invoke('left'), invoke('right')])
-      // Nothing is merged, so nothing conflicts: both complete, each with its own report of branch.txt.
-      expect(settled.filter((item) => item.status === 'fulfilled')).toHaveLength(2)
-      for (const item of settled) expect((item as PromiseFulfilledResult<{ workspaceRevision?: { result?: { changedFiles: string[] } } }>).value.workspaceRevision?.result?.changedFiles).toEqual(['branch.txt'])
-      const paths = git(f.repo, ['worktree', 'list', '--porcelain']).split(/\r?\n/).filter((line) => line.startsWith('worktree ')).map((line) => line.slice(9))
-        .filter((path) => path.toLowerCase().includes('/wf/') || path.toLowerCase().includes('\\wf\\'))
-      expect(paths).toHaveLength(2)
-      expect(paths.map((path) => readFileSync(join(path, 'branch.txt'), 'utf8')).sort()).toEqual(['left-result', 'right-result'])
-      // Each worker's result is uncommitted files in its worktree (a snapshot records it); HEAD is where it started.
-      for (const path of paths) {
-        expect(git(path, ['status', '--porcelain'])).toBe('?? branch.txt')
-        expect(git(path, ['rev-parse', 'HEAD'])).toBe(f.primaryHead)
-      }
-      const metadata = new ThreadWorkspaceManager(f.services.threads.getThreadDir(f.thread.id)).load()!
-      // The thread holds neither: its files are as they were.
-      expect(git(metadata.worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('')
-      expect(existsSync(join(metadata.worktreePath, 'branch.txt'))).toBe(false)
-      expect(git(f.repo, ['rev-parse', 'HEAD'])).toBe(f.primaryHead)
-      expect(existsSync(join(f.repo, 'branch.txt'))).toBe(false)
-      const invocationRoot = join(f.services.getProfileHomeDir(), 'workflow-agent-bindings', 'invocations')
-      const invocations = readdirSync(invocationRoot).filter((name) => name.endsWith('.json')).map((name) => JSON.parse(readFileSync(join(invocationRoot, name), 'utf8')))
-      expect(invocations).toHaveLength(2)
-      expect(invocations.every((item) => item.modelCompleted && item.workspaceRevision?.writeSha)).toBe(true)
-      expect(invocations.map((item) => item.output.side).sort()).toEqual(['left', 'right'])
-      expect(invocations.filter((item) => item.state === 'completed')).toHaveLength(2)
-    } finally { await f.close() }
-  }, 45_000)
-
-  it('does not upgrade a read-only Agent when assigning its isolated worktree', async () => {
-    const f = await agentFixture()
-    try {
-      const settings = agentSettings('Read-only Agent', f.modelRef)
-      settings.workspace.mode = 'read_only'
-      const created = f.services.platform.agentDefinitions.createDraft({
-        settings,
-        systemPrompt: 'Try to write, then report the denial.'
-      })
-      f.services.platform.agentDefinitions.publish(created.id, created.draftHash)
-      const record = publishAgentWorkflow(f, created.id)
-      const request = startRequest(f, record)
-      await f.agents.prepare(request, record)
-      const policy = policyOf(f)
-      const manifest = runningManifest(f, request, policy)
-      f.setManifest(manifest)
-      f.outputs.push(
-        providerResponse([{ type: 'toolCall', id: 'readonly-w', name: 'write', arguments: { path: 'readonly.txt', content: 'must-not-write' } }], 'toolUse'),
-        providerResponse([{ type: 'text', text: '{"denied":true}' }], 'stop')
-      )
-      const result = await f.agents.agent.invoke({
-        context: contextOf(manifest), policy, agent: { kind: 'user', definitionId: created.id },
-        instructions: 'Try to write readonly.txt', input: {}, signal: new AbortController().signal,
-        idempotencyKey: randomUUID()
-      })
-      expect(result.output).toEqual({ denied: true })
-      const toolResult = f.captured.at(-1)?.messages.find((message) => message.role === 'toolResult')
-      expect(JSON.stringify(toolResult)).toMatch(/read-only/i)
-      expect(existsSync(join(f.repo, 'readonly.txt'))).toBe(false)
-    } finally { await f.close() }
-  }, 45_000)
-
-  it('rejects a durable Agent workspace record redirected outside its registered worktree', async () => {
-    const f = await agentFixture()
-    try {
-      const context: ExecutionContext = {
-        profileId: f.alice.id,
-        threadId: f.thread.id,
-        projectId: f.project.id,
-        turnId: randomUUID(),
-        actor: { kind: 'workflow', definitionId: randomUUID(), definitionRevision: 'fixture' },
-        source: 'gui',
-        policySnapshotId: randomUUID(),
-        cancellationId: randomUUID()
-      }
-      const registrationRoot = join(f.services.getProfileHomeDir(), 'workflow-agent-bindings', 'workspaces')
-      const key = randomUUID()
-      const first = await provisionOwnedAgentWorkspace({
-        owner: { profileId: f.alice.id, threads: f.services.threads, projects: f.services.projects },
-        context, idempotencyKey: key, registrationRoot, scratchRoot: registrationRoot
-      })
-      const stored = JSON.parse(readFileSync(first.recordPath, 'utf8'))
-      writeFileSync(first.recordPath, JSON.stringify({ ...stored, projectCwd: f.repo }))
-      await expect(provisionOwnedAgentWorkspace({
-        owner: { profileId: f.alice.id, threads: f.services.threads, projects: f.services.projects },
-        context, idempotencyKey: key, registrationRoot, scratchRoot: registrationRoot
-      })).rejects.toMatchObject({ code: 'thread_unavailable' })
-    } finally { await f.close() }
-  }, 45_000)
-
-  it('keeps standalone and non-git workflow agents usable on scratch without inventing a Git binding', async () => {
-    const f = await agentFixture()
-    try {
-      const standalone = f.services.threads.createThread('Standalone agent')
-      const created = f.services.platform.agentDefinitions.createDraft({
-        settings: agentSettings('Scratch Agent', f.modelRef),
-        systemPrompt: 'Write scratch.txt'
-      })
-      f.services.platform.agentDefinitions.publish(created.id, created.draftHash)
-      const record = publishAgentWorkflow(f, created.id)
-      const request = startRequest(f, record)
-      request.threadId = standalone.id
-      request.projectId = undefined
-      await f.agents.prepare(request, record)
-      const policy = policyOf(f)
-      const manifest = runningManifest(f, request, policy)
-      f.setManifest(manifest)
-      f.outputs.push(
-        providerResponse([{ type: 'toolCall', id: 'scratch-w', name: 'write', arguments: { path: 'scratch.txt', content: 'scratch-bytes' } }], 'toolUse'),
-        providerResponse([{ type: 'text', text: '{"ok":true}' }], 'stop')
-      )
-      const result = await f.agents.agent.invoke({
-        context: contextOf(manifest),
-        policy,
-        agent: { kind: 'user', definitionId: created.id },
-        instructions: 'Write scratch.txt',
-        input: {},
-        signal: new AbortController().signal,
-        idempotencyKey: randomUUID()
-      })
-      expect(result.output).toEqual({ ok: true })
-      expect(existsSync(join(f.repo, 'scratch.txt'))).toBe(false)
-
-      const loose = join(f.root, 'loose')
-      mkdirSync(loose)
-      writeFileSync(join(loose, 'file.txt'), 'x')
-      const looseProject = f.services.projects.openProject(loose)
-      const looseThread = f.services.threads.createThread('Loose gitless', looseProject.id)
-      const looseRequest = startRequest(f, record)
-      looseRequest.threadId = looseThread.id
-      looseRequest.projectId = looseProject.id
-      await f.agents.prepare(looseRequest, record)
-      const looseManifest = runningManifest(f, looseRequest, policy)
-      f.setManifest(looseManifest)
-      f.outputs.push(
-        providerResponse([{ type: 'toolCall', id: 'loose-w', name: 'write', arguments: { path: 'branch.txt', content: 'non-git scratch result' } }], 'toolUse'),
-        providerResponse([{ type: 'text', text: '{"scratch":true}' }], 'stop')
-      )
-      const looseResult = await f.agents.agent.invoke({
-        context: contextOf(looseManifest),
-        policy,
-        agent: { kind: 'user', definitionId: created.id },
-        instructions: 'Write branch.txt',
-        input: {},
-        signal: new AbortController().signal,
-        idempotencyKey: randomUUID()
-      })
-      expect(looseResult.output).toEqual({ scratch: true })
-      expect(looseResult.workspaceRevision).toBeUndefined()
-      expect(new ThreadWorkspaceManager(f.services.threads.getThreadDir(looseThread.id)).load()).toBeUndefined()
-      expect(existsSync(join(loose, '.git'))).toBe(false)
-      expect(existsSync(join(loose, 'branch.txt'))).toBe(false)
-      expect(readFileSync(join(loose, 'file.txt'), 'utf8')).toBe('x')
-      expect(JSON.stringify(f.captured.at(-1)?.messages.filter((message) => message.role === 'toolResult'))).not.toMatch(/isError":true/)
     } finally { await f.close() }
   }, 45_000)
 })

@@ -19,7 +19,6 @@ import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/
 import { AppError } from '../../../../shared/errors'
 import { claudeCommands, type ClaudeCommands, type ClaudeLockedTurn } from '../../claude/locked'
 import { systemTempDirs } from '../../../bots/grants/compile'
-import { retryContextOverflowOnce } from '../../../run/transcript/retryContextOverflow'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
 import { wallMessage } from '../../../../shared/bots/personal/walls'
@@ -46,18 +45,16 @@ export type ClaudeSubscriptionClient = Pick<
 > & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
 
 export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'interrupt_restart',
-  // A tool call streams its `tool_use` block before it runs: a person's steer waits from there to its result.
-  steerBoundary: 'announce',
-  // Every call is known before it runs: no window after a result.
-  steerSettleMs: null,
+  // A person's steer is pushed at once (SDK 0.3.353): `now` while the model writes, `next` while a tool runs, which
+  // Claude Code then takes at its next step. An agent's note or a notice waits for a running tool to end first.
+  humanSteerMode: 'native',
+  agentNoticeDelivery: 'tool_boundary',
   interrupt: true,
   // An undo or an edit cuts Claude's session at the next turn (issue #360), not as part of the undo.
   rollback: 'none',
   fork: 'native',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced'
 })
@@ -188,11 +185,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const locked = await this.lockedTurn(input, host, service)
     const cwd = locked ? locked.cwd : input.cwd ?? service.standaloneWorkspace(input.threadId)
-    // A turn that continues a failed one goes on in the live process that failure left, at the history the turn carries
-    // now: nothing is compacted in between, so it matches the boundary that process holds.
-    let history = input.continuesFailedRequest
-      ? input.nativeHistory
-      : host.context.prepareNativeContext(input.llmProvider, input.model)?.nativeHistory ?? input.nativeHistory
+    const headEntryId = input.headEntryId ?? null
+    const history = input.priorHistory
     const streams = promptStreams(sink)
     // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
     const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
@@ -240,7 +234,9 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
+      headEntryId,
       history,
+      ...(input.priorCheckpoint ? { priorCheckpoint: input.priorCheckpoint } : {}),
       ...(input.historyHandedOver ? { historyHandedOver: true } : {}),
       ...(input.handoffUnplanned ? { handoffUnplanned: true } : {}),
       onSession: ({ sessionId, promptId }) => {
@@ -251,7 +247,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       // Mousse call with the turn's token (`per_call` turn binding).
       mcp: host.bridge?.mcp ?? null,
       mcpTurnToken: host.bridge?.mcp ? host.bridge.turnToken : undefined,
-      autoCompactTokens: host.context.compactionTokens,
       promptCacheHour: this.promptCacheChoice(),
       // Claude Code loads the project's instruction files itself, as in a terminal (CLAUDE.md, and
       // AGENTS.md as its own settings decide), so Mousse appends only its own session instructions.
@@ -260,22 +255,15 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       ...(locked ? { locked } : {}),
       ...(host.bridge?.permission?.approvals === 'never' ? { approvals: 'never' as const } : {}),
       integrations,
-      drainSteer: () => ctl.drainSteer(),
-      drainSteerEntry: ctl.drainSteerEntry ? (opts) => ctl.drainSteerEntry!(opts) : undefined,
       ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-      // The hold: nothing is drained while a foreground tool is announced or running (docs/design/steer-and-interruptions.md §2.4).
-      ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-      ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
-      ...(ctl.steerNote ? { steerNote: (token: string) => ctl.steerNote!(token) } : {}),
+      // Queued messages: pushed into the live turn, or the one-shot query's restart.
+      delivery: ctl.delivery,
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-      returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-      steerTaken: (token) => ctl.steerTaken?.(token),
-      onSteer: (text, token) => {
+      onSteerRead: () => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
         streams.text.break()
-        sink.steerAccepted(text, token)
       },
       onText: (text) => {
         progress()
@@ -345,16 +333,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       },
       onLineEdits: (lines) => sink.lineEdits(lines)
     })
-    const run = (): Promise<string> => retryContextOverflowOnce(
-      () => service.chat(chatInput()),
-      () => {
-        const recovered = host.context.recoverOverflow()
-        if (!recovered) return false
-        history = recovered.nativeHistory
-        return true
-      },
-      () => !progressed && !toolStarted && !input.signal.aborted
-    )
+    const run = (): Promise<string> => service.chat(chatInput())
     let text: string
     try {
       text = await run().catch((error: unknown) => {
@@ -372,17 +351,17 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     } catch (error) {
 
       // A stopped turn keeps its native session: the next turn resumes it (the stopped request is in it).
-      if (host.context.nativeHistoryNow) {
-        const history = host.context.nativeHistoryNow()
-        if (input.signal.aborted) service.commitInterrupted?.(input.threadId, history)
+      if (host.context.headEntryIdNow) {
+        const head = host.context.headEntryIdNow()
+        if (input.signal.aborted) service.commitInterrupted?.(input.threadId, head)
         // A turn that failed leaves the same boundary: the next request continues the live process from it, and so does
         // a turn that continues this one (`continuesFailedRequest`).
-        else if (service.commitFailed?.(input.threadId, history)) sink.sessionKept?.()
+        else if (service.commitFailed?.(input.threadId, head)) sink.sessionKept?.()
       }
       throw error
     }
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(text))
+    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text, sendNowCut ? { noReply: true } : undefined))
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -400,7 +379,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       },
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef,
       ...(sendNowCut ? { noReply: true } : {}),
       ...(steerUnanswered ? { steerUnanswered: true } : {})

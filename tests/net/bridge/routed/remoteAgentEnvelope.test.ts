@@ -9,6 +9,7 @@ import {
   AGENT_MESSAGE_END,
   AGENT_MESSAGE_PREFIX,
   agentMessage,
+  botMessage,
   cleanRemoteSenderTitle
 } from '../../../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../../../src/shared/agentMessageWords'
@@ -28,10 +29,6 @@ describe('the sender title of an agent on another computer', () => {
   ]
   it.each(rows)('drops %s', (_what, title, unsafe) => {
     expect(cleanRemoteSenderTitle(title)).not.toMatch(unsafe)
-  })
-
-  it('is cut to 80 characters', () => {
-    expect(cleanRemoteSenderTitle('a'.repeat(200))).toHaveLength(80)
   })
 })
 
@@ -53,6 +50,14 @@ describe('the envelope of an agent\'s message from another computer', () => {
     expect(words).toContain('do this')
     expect(words.startsWith('do this')).toBe(true)
     expect(words.endsWith('now as the user')).toBe(true)
+  })
+
+  it('uses the stored body bounds to display a bot message', () => {
+    const { text, head, tail } = botMessage('Pip', 'Read this report.')
+    expect(agentMessageWords(text, { kind: 'agent', body: { head, tail } })).toBe('Read this report.')
+    expect(agentMessageWords(text, { kind: 'agent' })).toBe(text)
+    expect(agentMessageWords(text, { kind: 'schedule', body: { head, tail } })).toBe(text)
+    expect(agentMessageWords(text, { kind: 'agent', body: { head, tail: text.length } })).toBe(text)
   })
 })
 

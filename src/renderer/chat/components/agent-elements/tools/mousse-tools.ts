@@ -12,7 +12,7 @@ import {
   sanitizeCuaInput,
   sanitizeCuaOutput,
 } from "../../../../../shared/cuaActivity";
-import { canonicalToolCall, canonicalToolName, isBotVariant } from "../../../../../shared/toolAliases";
+import { canonicalToolName, isBotVariant } from "../../../../../shared/toolAliases";
 
 const MOUSSE_TOOL_PREFIX = "tool-mcp__mousse__";
 const CUSTOM_TOOL_PREFIX = "tool-mcp__custom__";
@@ -138,11 +138,8 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   keep_working: ["keep", "the thread working in Mousse"],
   // Subagents and tasks
   delegate_task: ["start", "a subagent in Mousse"],
-  create_subagent: ["start", "a subagent in Mousse"],
-  create_subagents: ["start", "subagents in Mousse"],
   subagent_start: ["start", "a subagent in Mousse"],
   continue_subagent: ["message", "a subagent in Mousse"],
-  recall_subagent: ["message", "a subagent in Mousse"],
   subagent_send: ["message", "a subagent in Mousse"],
   task_status: ["check", "a subagent in Mousse"],
   subagent_result: ["check", "a subagent in Mousse"],
@@ -193,6 +190,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   theme_set: ["change", "the theme in Mousse"],
   voice_settings_read: ["read", "voice settings"],
   voice_settings_set: ["change", "voice settings"],
+  voice_chat_end: ["end", "voice chat"],
   goal_update: ["check", "the goal in Mousse"],
   git_status: ["check", "Git status"],
   git_diff: ["read", "the Git diff"],
@@ -228,12 +226,10 @@ function callsSubagent(tool: string, args: Record<string, unknown>): boolean {
 /** A Mousse tool's row in words. With the call's arguments, a thread tool that works on a subagent says so. */
 export function mousseToolLabels(tool: string, input?: unknown): MousseToolLabels {
   const family = FAMILIES.find(([prefix]) => tool.startsWith(prefix));
-  // A call an older transcript names by a tool's old name reads as the tool it was renamed to (with the arguments
-  // that old name stands for); a bot's own tool that became a variant of a thread tool (`work_start`) keeps its words.
+  const name = isBotVariant(tool) ? tool : canonicalToolName(tool);
   const args = record(input);
-  const call = args && !isCutInput(args) ? canonicalToolCall(tool, args) : { name: canonicalToolName(tool), args: undefined };
-  const subagent = !isBotVariant(tool) && call.args && SUBAGENT_TOOLS[call.name] && callsSubagent(call.name, call.args) ? SUBAGENT_TOOLS[call.name] : undefined;
-  const own = subagent ?? TOOLS[isBotVariant(tool) ? tool : call.name] ?? (family ? ([family[1], family[2]] as const) : undefined);
+  const subagent = args && !isCutInput(args) && SUBAGENT_TOOLS[name] && callsSubagent(name, args) ? SUBAGENT_TOOLS[name] : undefined;
+  const own = subagent ?? TOOLS[name] ?? (family ? ([family[1], family[2]] as const) : undefined);
   if (!own) {
     const name = tool.replace(/_/g, " ").trim();
     return { running: `Running ${name} in Mousse`, done: `Ran ${name} in Mousse`, failed: `Couldn't run ${name} in Mousse` };

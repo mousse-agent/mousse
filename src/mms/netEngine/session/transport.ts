@@ -44,6 +44,8 @@ export const SESSION_FEATURES = ['one-way', 'loopback-tunnel'] as const
  * one long-lived `mousse.hello` stream the calling side opens with `access.open`).
  */
 export const ACCESS_FEATURE = 'access-ask'
+/** A caller can watch for access invalidations on a long-lived `mousse.hello` stream. */
+export const ACCESS_CHANGES_FEATURE = 'access-changes'
 
 /**
  * One stream of a connection, as the helper hands it to the app: ordered bytes each way, a FIN, or a reset.
@@ -97,17 +99,23 @@ export type EngineRoute =
       class: 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'relay_bulk'
       /** A relay connection's destination, `relay://host:port`. */
       destination?: string
+      /** A relay connection's relay id (hex), where the helper names it (this computer's dials). */
+      relay?: string
       /** The exact route this computer dialled (`tcp://…`), when the helper names it. */
       address?: string
     }
   | { kind: 'quic'; class?: 'lan' | 'public' }
 
 export interface EngineConnection {
+  /** The local helper selected this path for a policy change or renewal. */
+  readonly selectedPath?: boolean
   readonly id: string
   readonly peer: NodeId
   readonly direction: 'inbound' | 'outbound'
   /** On an inbound connection, the grant `conn.up` reported for the caller. */
   readonly grant?: string
+  /** Role of the authenticated grant in this direction. */
+  readonly role?: string
   /** On an inbound connection, the endpoint of the caller. */
   readonly endpoint?: string
   /** The route the connection runs over (protocol 1.1 `conn.up.route`), when the helper said. */

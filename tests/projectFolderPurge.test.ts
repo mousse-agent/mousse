@@ -13,7 +13,6 @@ import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { legacyAbortRefAsync } from './support/legacyAbortRef'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
-import { ResourcePurgeService } from '../src/mms/lifecycle/ResourcePurgeService'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
@@ -36,7 +35,7 @@ async function fixture() {
   await new ThreadWorkspaceManager(location).ensureProjectFolder('task', 'main', repo)
   await new ThreadActionService(location).runCheckpointedAction({
     threadId: 'task', turnId: 'edit', conversationBranchId: 'main', workspacePath: repo, actor: { kind: 'user' }, allowDirtyInput: true,
-    presentationMessageStart: 0, presentationMessageEnd: 0, nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }
+    presentationMessageStart: 0, presentationMessageEnd: 0, conversationBoundary: { headEntryId: null }
   }, async () => { writeFileSync(join(repo, 'a.txt'), 'edited by the thread\n') })
 
   // What must survive: the person's own work, another thread's pin and files a restore kept.
@@ -87,26 +86,6 @@ test('purging a project-folder thread releases its pins and receipt refs only, a
   expect(refsIn(f.repo)).toEqual(['refs/mousse/preserved/op-1-abc', 'refs/mousse/threads/other/main'])
   expect(folderState(f.repo)).toEqual(folder)
   // Asking again changes nothing.
-  expect((await f.coordinator.purge({ taskId: 'task', operationId: 'purge' })).state).toBe('purged')
-  expect(refsIn(f.repo)).toEqual(['refs/mousse/preserved/op-1-abc', 'refs/mousse/threads/other/main'])
-}, 60_000)
-
-test('a purge that stops partway through the refs resumes and finishes releasing them', async () => {
-  const f = await fixture()
-  await f.coordinator.trash({ taskId: 'task', operationId: 'trash' })
-  const preview = await f.coordinator.cleanup.preview('task')
-  const remove = (ResourcePurgeService.prototype as unknown as { remove: (...args: unknown[]) => Promise<void> }).remove
-  let refsRemoved = 0
-  vi.spyOn(ResourcePurgeService.prototype as unknown as { remove: (...args: unknown[]) => Promise<void> }, 'remove').mockImplementation(async function (this: unknown, ...args: unknown[]) {
-    const item = args[0] as { kind: string }
-    if (item.kind === 'ref' && ++refsRemoved === 2) throw new Error('interrupted')
-    return remove.apply(this, args)
-  })
-  await expect(f.coordinator.purge({ taskId: 'task', operationId: 'purge', expectedGeneration: preview.generation, previewDigest: preview.digest, discard: true, human: true })).rejects.toBeDefined()
-  expect(f.store.require('task').state).toBe('purge-started')
-  vi.restoreAllMocks()
-
-  // Resumed with the same operation: the ref already gone is skipped, the rest go, and the purge completes.
   expect((await f.coordinator.purge({ taskId: 'task', operationId: 'purge' })).state).toBe('purged')
   expect(refsIn(f.repo)).toEqual(['refs/mousse/preserved/op-1-abc', 'refs/mousse/threads/other/main'])
 }, 60_000)

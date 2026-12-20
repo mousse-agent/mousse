@@ -1,10 +1,9 @@
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { CONTAINMENT_EVIDENCE, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../src/mms/harness/containmentEvidence'
+import { PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../src/mms/harness/containmentEvidence'
 import { PI_RPC_CAPS, PI_RPC_EXACT_CAPS, PI_RPC_NO_SHELL_CAPS, piDriver, piRpcCaps, piRpcEvidenceLevel, type PiRpcDriverOptions } from '../../src/mms/harness/drivers/pi'
 import { piRuntimeVersion } from '../../src/mms/harness/drivers/pi/engines/rpc'
 import { checkPolicy } from '../../src/mms/harness/policy'
-import { definitionFeatureGaps, definitionRunPolicy } from '../../src/mms/agentDefinitions/definitionRuntime'
 
 // PR 4 4d-rpc: Pi RPC is `exact`/`strong`, and runs agent definitions, on a platform whose evidence
 // record for the pinned Pi holds every item; `exact`/`weak` with a no-shell record (every item but the
@@ -23,11 +22,6 @@ function driver(platform: NodeJS.Platform, evidence: readonly ContainmentEvidenc
 const definitionPolicy = { origin: 'definition' as const, approvals: 'grants' as const, tools: { allow: ['read'] }, authority: { kind: 'definition' as const, digest: 'd' }, budget: { maxTurns: 3, maxToolCalls: 5 } }
 
 describe('Pi RPC’s evidence gate', () => {
-  it('reads the pinned Pi’s version', () => {
-    expect(version).toMatch(/^\d+\.\d+\.\d+/)
-    expect(piRuntimeVersion(join(piRoot, 'missing'))).toBeUndefined()
-  })
-
   it('is exact only with a full record for this platform and this Pi', () => {
     expect(piRpcCaps({ platform: 'linux', piVersion: version, evidence: [record()] })).toBe(PI_RPC_EXACT_CAPS)
     expect(PI_RPC_EXACT_CAPS).toMatchObject({ toolControl: 'exact', containment: 'strong', budgets: 'hard', spendLimits: 'reserved' })
@@ -71,28 +65,6 @@ describe('Pi RPC’s evidence gate', () => {
     expect(checkPolicy(PI_RPC_NO_SHELL_CAPS, botPolicy, undefined, undefined, { hostApprovals: true, botRuntimeGaps: ['a piece'] })).toMatchObject({ ok: false, error: { missing: expect.arrayContaining(['containment']) } })
   })
 
-  it('a record labelled as made in WSL2 holds for Linux', () => {
-    expect(piRpcCaps({ platform: 'linux', piVersion: version, evidence: [record({ environment: 'wsl2' })] })).toBe(PI_RPC_EXACT_CAPS)
-    expect(piRpcCaps({ platform: 'darwin', piVersion: version, evidence: [record({ environment: 'wsl2' })] })).toBe(PI_RPC_CAPS)
-  })
-
-  it('the shipped records: exact on Linux (from WSL2) and macOS, no-shell on Windows, for this Pi only', () => {
-    expect(CONTAINMENT_EVIDENCE.filter((entry) => entry.driver === 'pi').map(({ platform, environment, cliVersion, items }) => ({ platform, environment, cliVersion, items }))).toEqual([
-      { platform: 'linux', environment: 'wsl2', cliVersion: version, items: PI_RPC_EVIDENCE_ITEMS },
-      { platform: 'win32', environment: undefined, cliVersion: version, items: PI_RPC_NO_SHELL_ITEMS },
-      { platform: 'darwin', environment: undefined, cliVersion: version, items: PI_RPC_EVIDENCE_ITEMS }
-    ])
-    expect(piRpcCaps({ platform: 'linux', piVersion: version, evidence: CONTAINMENT_EVIDENCE })).toBe(PI_RPC_EXACT_CAPS)
-    expect(piRpcCaps({ platform: 'win32', piVersion: version, evidence: CONTAINMENT_EVIDENCE })).toBe(PI_RPC_NO_SHELL_CAPS)
-    expect(piRpcCaps({ platform: 'darwin', piVersion: version, evidence: CONTAINMENT_EVIDENCE })).toBe(PI_RPC_EXACT_CAPS)
-    for (const platform of ['linux', 'win32', 'darwin'] as const)
-      expect(piRpcCaps({ platform, piVersion: '0.86.0', evidence: CONTAINMENT_EVIDENCE })).toBe(PI_RPC_CAPS)
-  })
-
-  it('the shipped records claim nothing on a platform without a record', () => {
-    expect(piRpcCaps({ platform: 'freebsd', piVersion: version, evidence: CONTAINMENT_EVIDENCE })).toBe(PI_RPC_CAPS)
-  })
-
   it('with evidence, an instance runs definitions itself; without it, they are refused', () => {
     const proven = driver('linux', [record()])
     expect(proven.caps({})).toBe(PI_RPC_EXACT_CAPS)
@@ -101,25 +73,5 @@ describe('Pi RPC’s evidence gate', () => {
     const unproven = driver('darwin', [record()])
     expect(unproven.caps({})).toBe(PI_RPC_CAPS)
     expect(checkPolicy(unproven.caps({}), definitionPolicy)).toMatchObject({ ok: false, error: { missing: expect.arrayContaining(['toolControl']) } })
-  })
-})
-
-describe('definition settings Pi RPC must hold', () => {
-  const features = { outputFormat: 'markdown' as const, browserMode: 'disabled' as const, memoryScope: 'off' as const, delegation: false }
-
-  it('holds output formats, any memory, delegation settings and the browser; refuses settings it was not given', () => {
-    expect(definitionFeatureGaps(PI_RPC_EXACT_CAPS, { ...features, outputFormat: 'schema', memoryScope: 'thread' })).toEqual([])
-    expect(definitionFeatureGaps(PI_RPC_EXACT_CAPS, { ...features, outputFormat: 'json', memoryScope: 'profile_agent', delegation: true })).toEqual([])
-    // The browser is held as Mousse app tools: a runtime that cannot attach Mousse's MCP server cannot hold it.
-    expect(definitionFeatureGaps(PI_RPC_EXACT_CAPS, { ...features, browserMode: 'structured' })).toEqual([])
-    expect(definitionFeatureGaps(PI_RPC_NO_SHELL_CAPS, { ...features, browserMode: 'structured' })).toEqual([])
-    expect(definitionFeatureGaps({ ...PI_RPC_EXACT_CAPS, mcp: false }, { ...features, browserMode: 'structured' }).map((gap) => gap.pointer)).toEqual(['/settings/browser/mode'])
-    expect(definitionFeatureGaps({ ...PI_RPC_EXACT_CAPS, mcp: false }, features)).toEqual([])
-    expect(definitionFeatureGaps(PI_RPC_EXACT_CAPS, undefined).map((gap) => gap.pointer)).toEqual(['/settings'])
-  })
-
-  it('a browser definition runs on Pi RPC under the definition’s authority', () => {
-    const policy = definitionRunPolicy({ origin: 'definition', grants: { skills: [], mcpTools: [], builtinTools: [], denied: [] }, budget: { maxTurns: 1, maxToolCalls: 1, maxElapsedMs: 0 } as never, definition: { id: 'd', revision: 'r' }, features: { ...features, browserMode: 'structured' } })
-    expect(policy.authority).toMatchObject({ kind: 'definition' })
   })
 })

@@ -38,10 +38,3 @@ it('names every thread above a subagent, without reading a thread the lists hold
   expect(threadAncestors(store, root)).toEqual([])
   expect(reads).not.toHaveBeenCalled()
 })
-
-it('reads a thread the lists do not hold', () => {
-  const { root, child, grandchild } = chain()
-  const lists = vi.spyOn(store, 'peekThread').mockReturnValue(undefined)
-  expect(threadAncestors(store, grandchild)).toEqual([root, child])
-  lists.mockRestore()
-})

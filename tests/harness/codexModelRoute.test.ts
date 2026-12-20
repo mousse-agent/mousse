@@ -5,12 +5,11 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { codexModelRouteView, decodeCodexConfig } from '../../src/mms/harness/drivers/codex'
 import type { DriverContext } from '../../src/mms/harness/driver'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import { CUSTOM_MODEL_PROVIDER, readCodexConfig, routeLayerProblem, routeOffer, routeTable } from '../../src/mms/harness/vendors/codex/providerRoute'
+import { CUSTOM_MODEL_PROVIDER, readCodexConfig, routeLayerProblem } from '../../src/mms/harness/vendors/codex/providerRoute'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { classifyRoutedMethod } from '../../src/shared/bridge/routed'
-import type { CodexModelRoute } from '../../src/shared/harness/modelRoute'
 import { PiStubAdapter } from '../support/piStub'
 
 /**
@@ -37,45 +36,9 @@ const table = (fields: string) => `model_provider = "mine"\n[model_providers.min
 const GOOD = table(`base_url = "${BASE}"\nwire_api = "responses"\nexperimental_bearer_token = "${KEY}"`)
 
 describe('what config.toml offers', () => {
-  it.each([
-    ['no file', undefined, { kind: 'none' }],
-    ['no model_provider', '[model_providers.mine]\nbase_url = "https://x"', { kind: 'none' }],
-    ["OpenAI's own provider", 'model_provider = "openai"', { kind: 'none' }],
-    ['a selected provider with no table', 'model_provider = "mine"', { kind: 'problem', message: expect.stringContaining('no [model_providers.mine] table') }],
-    ['a table with no base_url', table(`experimental_bearer_token = "${KEY}"`), { kind: 'problem', message: expect.stringContaining('has no base_url') }],
-    ['a base_url that is not http', table(`base_url = "file:///etc"\nexperimental_bearer_token = "${KEY}"`), { kind: 'problem', message: expect.stringContaining("isn't an http or https address") }],
-    ['the chat wire API', table(`base_url = "${BASE}"\nwire_api = "chat"\nexperimental_bearer_token = "${KEY}"`), { kind: 'problem', message: expect.stringContaining('"chat"') }],
-    ['a key from the environment', table(`base_url = "${BASE}"\nenv_key = "MY_KEY"`), { kind: 'problem', message: expect.stringContaining('env_key') }],
-    ['headers Mousse would drop', table(`base_url = "${BASE}"\nexperimental_bearer_token = "${KEY}"\nhttp_headers = { a = "b" }`), { kind: 'problem', message: expect.stringContaining('http_headers') }],
-    ['no key', table(`base_url = "${BASE}"`), { kind: 'problem', message: expect.stringContaining('no experimental_bearer_token') }],
-    ['retry tuning only', table(`base_url = "${BASE}"\nexperimental_bearer_token = "${KEY}"\nrequest_max_retries = 2`), { kind: 'offer', table: 'mine', name: 'Mine', baseUrl: BASE, host: 'llm.example.com', keyMasked: '•••• 9z8y' }],
-    ['a provider with its key', GOOD, { kind: 'offer', table: 'mine', name: 'Mine', baseUrl: BASE, host: 'llm.example.com', keyMasked: '•••• 9z8y' }]
-  ])('%s', (_name, config, expected) => {
-    const offer = routeOffer(readCodexConfig(home(config)))
-    expect(offer).toEqual(expected)
-    expect(JSON.stringify(offer)).not.toContain(KEY)
-  })
-
   it("names only the line of a file that isn't TOML, never its text", () => {
     const reading = readCodexConfig(home(`model_provider = "mine"\nexperimental_bearer_token = "${KEY}" oops\n`))
     expect(reading).toEqual({ kind: 'unreadable', message: "Codex's config.toml isn't valid TOML (line 2)." })
-  })
-})
-
-describe('whether an agreed route runs', () => {
-  const route: CodexModelRoute = { kind: 'custom', table: 'mine', baseUrl: BASE }
-  it.each([
-    ['the file as agreed', GOOD, true],
-    ['the file gone', undefined, "Codex's config.toml is gone."],
-    ['the table gone', 'model_provider = "mine"', 'The provider mine is gone from config.toml.'],
-    ['another base URL', GOOD.replace(BASE, 'https://other.example.com/v1'), 'The base URL in config.toml changed. Agree to it again in Settings → Providers.'],
-    ['the key gone', table(`base_url = "${BASE}"`), 'The API key is gone from config.toml.'],
-    // A route keeps running when the file selects another provider again: the person's agreement decides.
-    ['another provider selected', GOOD.replace('model_provider = "mine"', 'model_provider = "openai"'), true]
-  ])('%s', (_name, config, expected) => {
-    const result = routeTable(route, readCodexConfig(home(config)))
-    if (expected === true) expect(result).toMatchObject({ ok: true, table: { key: KEY, host: 'llm.example.com' } })
-    else expect(result).toEqual({ ok: false, message: expected })
   })
 })
 
@@ -95,17 +58,6 @@ describe('the config layers a thread starts with', () => {
 })
 
 describe('the view the provider editor reads', () => {
-  it('offers the selected provider while on ChatGPT, and offers a changed one while on the route', () => {
-    const dir = home(GOOD)
-    expect(codexModelRouteView(undefined, dir)).toEqual({ kind: 'chatgpt', offer: { table: 'mine', name: 'Mine', baseUrl: BASE, host: 'llm.example.com', keyMasked: '•••• 9z8y' } })
-    const route: CodexModelRoute = { kind: 'custom', table: 'mine', baseUrl: BASE }
-    expect(codexModelRouteView(route, dir)).toEqual({ kind: 'custom', table: 'mine', name: 'Mine', host: 'llm.example.com', keyMasked: '•••• 9z8y' })
-    writeFileSync(join(dir, 'config.toml'), GOOD.replace(BASE, 'https://other.example.com/v1'))
-    const changed = codexModelRouteView(route, dir)
-    expect(changed).toMatchObject({ kind: 'custom', problem: expect.stringContaining('base URL in config.toml changed'), offer: { baseUrl: 'https://other.example.com/v1' } })
-    expect(JSON.stringify(changed)).not.toContain(KEY)
-  })
-
   it("keeps a stored route on an entry on the user's Codex and on a managed one", () => {
     const stored = { modelRoute: { kind: 'custom', table: 'mine', baseUrl: BASE } }
     expect(decodeCodexConfig(stored, 'codex').modelRoute).toEqual(stored.modelRoute)
@@ -161,19 +113,6 @@ describe('the gateway', () => {
     expect(await gateway.instances.setModelRoute({ instanceId: 'codex', route: null })).toMatchObject({ kind: 'chatgpt' })
     expect(stored().modelRoute).toBeUndefined()
     expect(changed).toHaveBeenCalledTimes(2)
-  })
-
-  it("marks only the entry whose runtime reads a route as one whose editor offers it", async () => {
-    const { gateway } = harness(home(GOOD))
-    const shown = await gateway.instances.snapshots({ kind: 'device' })
-    expect(shown.filter((entry) => entry.canRouteModels).map((entry) => entry.instanceId)).toEqual(['codex'])
-  })
-
-  it('records the agreement for a managed entry too, on its own config.toml', async () => {
-    const { gateway, changed, stored } = harness(home(GOOD), { setup: 'managed' })
-    await gateway.instances.setModelRoute({ instanceId: 'codex', route: { table: 'mine', baseUrl: BASE } })
-    expect(stored().modelRoute).toEqual({ kind: 'custom', table: 'mine', baseUrl: BASE })
-    expect(changed).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -19,8 +19,6 @@ import type {
 } from '../../shared/agents/types'
 import { normalizeOsPath } from '../orchestrator/toolPathSafety'
 import { gitMetadataRefusal, touchesGitMetadata } from '../agents/gitMetadata'
-import { BROWSER_READ_TOOLS, isBrowserAutomationTool } from '../orchestrator/browser/tools'
-import { browserRuntimeHostBindingMessage, readHostBrowserRuntime } from '../orchestrator/browser/binding'
 import { MOUSSE_TOOL_ALIASES } from '../../shared/toolAliases'
 
 /**
@@ -53,7 +51,6 @@ export function classifyTrustedTool(toolName: string, isMcp: boolean): AgentRunt
   if (SCRIPT_TOOLS.has(canonical)) return 'script'
   if (WRITE_FS_TOOLS.has(canonical)) return 'write'
   if (READ_FS_TOOLS.has(canonical)) return 'read'
-  if (isBrowserAutomationTool(canonical) && BROWSER_READ_TOOLS.has(canonical)) return 'read'
   return 'other'
 }
 
@@ -216,34 +213,11 @@ export function collectUnsupportedRuntimeSettings(
     })
   }
   if (settings.browser.mode !== 'disabled') {
-    if (!readHostBrowserRuntime(host)) {
-      unsupported.push({
-        pointer: '/settings/browser/mode',
-        reason: 'Browser mode requires an injected BrowserRuntimePort before provider dispatch.',
-        hostBinding: browserRuntimeHostBindingMessage()
-      })
-    } else if (settings.browser.mode !== 'structured') {
-      unsupported.push({
-        pointer: '/settings/browser/mode',
-        reason:
-          'This runtime implements the eight generic BROWSER_AUTOMATION_TOOLS for structured mode only. Native/hybrid computer-use and vision adapters are not bound.',
-        hostBinding: 'Root must keep /settings/browser/mode at "structured" for this generic tool loop, or bind a qualified computer-use adapter separately.'
-      })
-    }
-    if (settings.browser.workspaceId) {
-      unsupported.push({
-        pointer: '/settings/browser/workspaceId',
-        reason: 'Persistent browser workspaces are not implemented by this native runtime.',
-        hostBinding: 'Root must omit workspaceId; attached GUI tabs retain existing storage, and managed persistence is not claimed here.'
-      })
-    }
-    if (settings.browser.traceRetention !== 'none') {
-      unsupported.push({
-        pointer: '/settings/browser/traceRetention',
-        reason: 'Browser trace retention is not implemented by this native runtime.',
-        hostBinding: 'Keep /settings/browser/traceRetention at "none" until a profile-owned trace store is bound.'
-      })
-    }
+    unsupported.push({
+      pointer: '/settings/browser/mode',
+      reason: 'Browser automation is not available in this build.',
+      hostBinding: 'Keep /settings/browser/mode at "disabled".'
+    })
   }
   if (settings.delegation.maxConcurrentChildren > 0) {
     unsupported.push({
@@ -304,17 +278,6 @@ export function collectUnsupportedRuntimeSettings(
       pointer: '/settings/recovery/finalReportTemplate',
       reason: 'Recovery final-report templates are not implemented.',
       hostBinding: 'Root must bind a final-report renderer.'
-    })
-  }
-  if (
-    settings.fallbacks.enabled &&
-    resolved.model.fallbacks.length > 0 &&
-    !settings.fallbacks.allowHigherCost
-  ) {
-    unsupported.push({
-      pointer: '/settings/fallbacks/allowHigherCost',
-      reason: 'Resolved model capabilities do not include price data, so this runtime cannot prove that a fallback is no more expensive than the primary model.',
-      hostBinding: 'Root must supply cost-qualified fallback models or explicitly allow higher-cost fallbacks.'
     })
   }
   if (settings.workspace.mode === 'dedicated_child_worktree' && !host?.dedicatedWorktreeRoot?.trim()) {
@@ -500,7 +463,7 @@ export function prepareTrustedToolDispatch(input: {
     return deny('Sandboxed script execution is not implemented; refusing dispatch.')
   }
 
-  if (isFilesystemTool(classification) && !isBrowserAutomationTool(canonicalToolName)) {
+  if (isFilesystemTool(classification)) {
     const cwd = input.projectPath
     if (!cwd?.trim()) {
       return deny('No project root selected for workspace tools.')

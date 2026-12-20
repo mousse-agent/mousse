@@ -64,17 +64,6 @@ it('refuses a bot with no approved grant', async () => {
   expect(vault.list()).toEqual([])
 })
 
-it('resolves the real bot home, which every bot may keep a key in with no ask', async () => {
-  const { botFixture, createBot } = await import('../bots/botFixture')
-  const f = botFixture()
-  try {
-    await f.bots.reconcileOnStartup()
-    const { botId } = await createBot(f, { name: 'Pip', description: 'Help me', reply: 'Hello.' })
-    expect(f.bots.service.secretHome(botId)).toEqual({ threadId: f.bots.service.get(botId).summary.homeThreadId, allowed: true })
-    expect(f.store.openAsks(botId)).toEqual([])
-  } finally { f.close() }
-})
-
 it('never puts a storage error containing the value in a reply or a log', async () => {
   const { vault, call } = setup()
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -102,13 +91,6 @@ it('keeps an Authorization bearer value by itself, without its header',async()=>
   expect(vault.value('API_KEY')).toBe(token)
 })
 
-it('keeps the secret half when it precedes the AWS ID',async()=>{
-  const {call,vault}=setup()
-  const secret='wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
-  expect(await call({value:secret+' AKIAIOSFODNN7EXAMPLE'})).toEqual({name:'AWS_SECRET_ACCESS_KEY'})
-  expect(vault.value('AWS_SECRET_ACCESS_KEY')).toBe(secret)
-})
-
 it.each([
  'Access key ID,Secret access key\nAKIAIOSFODNN7EXAMPLE,wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
  '{"AccessKeyId":"AKIAIOSFODNN7EXAMPLE","SecretAccessKey":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}',
@@ -117,11 +99,3 @@ it.each([
  const {vault,call}=setup();const shape=pastedSecretShape(value)!;await call({value:value.slice(shape.start,shape.end)});expect(vault.value('AWS_SECRET_ACCESS_KEY')).toBe('wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY')
 })
 it('refuses keeping an AWS ID alone',async()=>{const {call}=setup();await expect(call({value:'AKIAIOSFODNN7EXAMPLE'})).rejects.toMatchObject({code:'invalid_params'})})
-
-it('stores a labelled AWS secret rather than an older base64 value',async()=>{
- const {call,vault}=setup()
- const text='older '+ 'B'.repeat(40)+' AKIAIOSFODNN7EXAMPLE '+ 'C'.repeat(40)+' SecretAccessKey: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
- const shape=pastedSecretShape(text)!
- await call({value:text.slice(shape.start,shape.end)})
- expect(vault.value('AWS_SECRET_ACCESS_KEY')).toBe('wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY')
-})

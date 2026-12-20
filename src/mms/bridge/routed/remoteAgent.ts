@@ -99,7 +99,7 @@ const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
   'orchestrator.abort': ['threadId', 'runId', 'clientRequestId'],
   'threads.archive': ['threadId', 'archived'],
-  'thread.fork': ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom'],
+  'thread.fork': ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId'],
   [ROUTED_HELD_SEND_METHOD]: ['threadId', 'clientRequestId']
 }
 
@@ -337,8 +337,6 @@ export class RemoteAgentCalls {
     if (at !== undefined && at !== 'latest_stable' && !(Number.isSafeInteger(at) && (at as number) >= 1))
       throw new DomainRpcError('invalid_params', "atRunOrdinal must be a run's number (1 or more) or 'latest_stable'.")
     if (params.title !== undefined && (typeof params.title !== 'string' || params.title.length > 256)) throw new DomainRpcError('invalid_params', 'title must be a string of 256 characters at most.')
-    if (params.seedFrom !== undefined && params.seedFrom !== 'checkpoint' && params.seedFrom !== 'current_head')
-      throw new DomainRpcError('invalid_params', "seedFrom must be 'checkpoint' or 'current_head'")
     let forked: Awaited<ReturnType<MmsProfileServices['runEngine']['forkThread']>>
     try {
       forked = await services.runEngine.forkThread({
@@ -346,7 +344,6 @@ export class RemoteAgentCalls {
         atRunOrdinal: (at as number | 'latest_stable' | undefined) ?? 'latest_stable',
         ...(typeof params.title === 'string' ? { title: params.title } : {}),
         clientRequestId: this.requestKey(call, params, 'clientRequestId'),
-        ...(params.seedFrom !== undefined ? { seedFrom: params.seedFrom as 'checkpoint' | 'current_head' } : {}),
         // The fork thread is written with its starter and its narrowed mode, before the fork is committed or shown, so no
         // fork of this agent's (a restart's recovery included) is ever without them. A retry replays the same fork.
         remoteAgent: { node: call.node, agent: { thread: call.mark.thread, title: cleanRemoteSenderTitle(call.mark.title) }, mode }

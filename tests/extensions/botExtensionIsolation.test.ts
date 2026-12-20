@@ -5,6 +5,7 @@
  * of a running turn while the grant and its digest stay as they were.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -24,7 +25,8 @@ import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import { ExtensionIntegrationBridge, isExtensionEnabledFor } from '../../src/mms/extensions/ExtensionIntegrationBridge'
-import { botTurnSkills, lineageBotSkills, OrchestratorService, skillExtensionOf } from '../../src/mms/orchestrator/OrchestratorService'
+import { botTurnSkills, lineageBotSkills, skillExtensionOf } from '../../src/mms/orchestrator/OrchestratorService'
+import { testOrchestrator } from '../run/testOrchestrator'
 import type { BotManifest } from '../../src/shared/bots/personal/definition'
 import {
   addedPermissions,
@@ -428,6 +430,49 @@ describe('a bot\'s extension connection end to end', () => {
     expect(seen[1]).toMatchObject({ session: { extensionId: EXT, ownerKind: 'bot', ownerId: a, sessionKey: `${EXT}/editor/bot:${a}` } })
     await finish(f, turn.payload)
   })
+
+  it('with asks first on, a connected extension\'s read-only tool runs at once and a write tool runs after its card is approved', async () => {
+    const settings = getDefaultSettings()
+    settings.experimental.botAsksFirstOff = false
+    f.host.settings = { get: () => settings, set: () => undefined } as never
+    const extension = {
+      installationId: EXT_SERVER, serverName: 'Render', identity: 'render-1', configDigest: 'config-1', failing: false, starting: false,
+      tools: [{ ...tool(EXT_SERVER, 'Render', 'peek'), readOnlyHint: true }, { ...tool(EXT_SERVER, 'Render', 'make'), readOnlyHint: false }]
+    }
+    const sent: string[] = []
+    const asking = new BotMcp({
+      catalog: { ensure: async () => undefined, listed: () => true, servers: () => [extension], listing: () => extension.tools.map((entry) => ({ name: `Render__${entry.toolName}`, description: '', inputSchema: {}, installationId: EXT_SERVER, serverName: 'Render', toolName: entry.toolName, providerName: entry.providerName })) },
+      manager: { callTool: async (providerName, _args, _project, _signal, _actor, pin) => { pin?.assertDispatchActive?.(); sent.push(providerName); return { content: [{ type: 'text', text: 'ok' }] } as never } },
+      enabled: () => true
+    })
+    asking.setExtensionConnectionChecker((botId, extensionId) => f.store.botExtensionConnected(botId, extensionId))
+    f.host.mcp = asking
+    const a = await connectedBot('Ava', [EXT])
+    const plain = await connectedBot('Ben')
+    // The bot's own view lists the extension; a bot it is not connected to still has nothing to bind or call.
+    expect(asking.binding({ server: EXT_SERVER, tool: 'make' } as never, a)).toBeDefined()
+    expect(asking.binding({ server: EXT_SERVER, tool: 'make' } as never, plain)).toBeUndefined()
+    expect(asking.binding({ server: EXT_SERVER, tool: 'make' } as never)).toBeUndefined()
+
+    // Work the owner's chat started, as a held call needs someone to answer it.
+    await f.bots.service.chatSend({ botId: a, text: 'Cut the video', clientRequestId: 'owner' })
+    const chat = f.store.laneActivations(a, 'chat', ['running'])[0]!
+    const talk = await start(f, chat.id)
+    const { workId } = await f.bots.tools.work.start(a, chat.id, { title: 'Video', brief: 'Cut the video', key: 'video' })
+    await finish(f, talk.payload)
+    const turn = await start(f, workId)
+    const call = (name: string) => callForBot({ bot: turn.prepared.authority, name, args: {}, toolCallId: `call-${name}`, signal: new AbortController().signal, mcp: asking })
+    expect((await call('Render__peek')).text).toMatch(/\nok$/)
+    expect(sent).toEqual(['mcp__Render__peek'])
+    expect((await call('Render__make')).text).toBe('This call is held for your owner. End your turn now.')
+    expect(sent).toEqual(['mcp__Render__peek'])
+    await finish(f, turn.payload)
+    const action = f.bots.actions.forWork(workId)!
+    expect(action.status).toBe('open')
+    await f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
+    expect(sent).toEqual(['mcp__Render__peek', 'mcp__Render__make'])
+    expect(f.bots.actions.get(action.id)!.status).toBe('done')
+  })
 })
 
 describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)', () => {
@@ -464,8 +509,8 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
     bridge.setBotExtensionChecker(connected)
     const root = mkdtempSync(join(tmpdir(), 'mousse-ext-policy-'))
     roots.push(root)
-    const orchestrator = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { getSettings: () => getDefaultSettings() } as never, { getConnectedProviders: () => [] } as never)
-    orchestrator.setThreadStore({ getThread: (id: string) => threads.get(id), setNameGuard: () => {}, setQueueJournal: () => {} } as never)
+    const { orchestrator } = testOrchestrator(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { get: () => getDefaultSettings() } as never, { getConnectedProviders: () => [] } as never)
+    orchestrator.setThreadStore({ getThread: (id: string) => threads.get(id), setNameGuard: () => {}, setMessageQueue: () => {} } as never)
     orchestrator.setBotExtensionChecker(connected)
     orchestrator.setThreadExtensionChecker((extensionId, subject) => bridge.isEnabledForNow(extensionId, subject))
     return { bridge, orchestrator }
@@ -504,7 +549,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
       value.integrations.mcp.enabledServers = ['inst-echo', EXT_SERVER]
     })
     const configs = [testServerConfig(), testServerConfig({ id: EXT_SERVER, installationId: EXT_SERVER, name: 'render' })]
-    const manager = new McpManager({ discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) } as never, settings as never, async () => {}, { clientFactory: injectedFactory() })
+    const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) }, settings as never, async () => {}, { clientFactory: injectedFactory() })
     const actors: unknown[] = []
     const base = userMcpProxy(manager)
     const proxy = { ...base, call: (...args: Parameters<typeof base.call>) => { actors.push(args[4]); return base.call(...args) } }
@@ -567,7 +612,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
         }
       }
     }
-    const manager = new McpManager({ discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) } as never, settings as never, async () => {}, { clientFactory })
+    const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) }, settings as never, async () => {}, { clientFactory })
     const turns = new AppToolTurns()
     const registry = new ToolRegistry({
       activeRunId: (threadId: string) => (threadId === 'own' ? 'r-own' : undefined),

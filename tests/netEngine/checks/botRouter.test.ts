@@ -26,7 +26,7 @@ import { NetError, newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { BOT_SHOWN_FILE_VERSION, botFileRef, shownFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
-import { BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
+import { BOT_CHAT_STOP_TURN_VERSION, BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
 import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
 import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
@@ -157,7 +157,7 @@ describe('a window’s calls about a bot of another computer', () => {
     const mine = (await viewer.mms.personalBots!.service.create({ look: { colour: 'red', accessory: 'hat' }, name: 'Local one', description: 'local', clientRequestId: 'router-local-1' })).bot.id
     const from = fabric.crossed.length
     expect((await viewer.dispatch('bots.get', { botId: mine })).summary).toMatchObject({ id: mine, name: 'Local one' })
-    expect(await refused(viewer.dispatch('bots.model.set', { botId: q, model: null }))).toMatchObject({ code: 'not_available_remotely' })
+    expect(await refused(viewer.dispatch('bots.devices.offers', { botId: q, open: false }))).toMatchObject({ code: 'not_available_remotely' })
     expect(sent(from)).toEqual([])
     // And a row the owner does offer goes there.
     expect((await viewer.dispatch('bots.get', { botId: q })).summary.id).toBe(q)
@@ -289,6 +289,62 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
+  it('carries a browser frame between two daemons and never resends a click after losing its reply', async () => {
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 10_000 })
+    const host = owner.mms.browserHost
+    const threadId = owner.mms.personalBots!.service.get(keeper).summary.homeThreadId!
+    const tabId = 'live-tab'
+    const documentVersion = 2
+    const data = png(120_000, 7).toString('base64')
+    const list = vi.spyOn(host, 'listTabs').mockResolvedValue([{
+      id: tabId, threadId, documentVersion, title: 'Local page', url: 'https://example.test/private',
+      loading: false, canGoBack: false, canGoForward: false
+    }])
+    const capture = vi.spyOn(host, 'captureFrame').mockResolvedValue({
+      tabId, threadId, documentVersion, data, width: 400, height: 300, mimeType: 'image/png'
+    })
+    const input = vi.spyOn(host, 'sendInput').mockResolvedValue({ tabId, threadId, documentVersion })
+    const view = () => viewer.dispatch('bots.remote.browserView', { botId: q })
+    const target = { botId: q, tabId, documentVersion }
+    try {
+      const initial = await view()
+      expect(initial.tabs).toEqual([{ id: tabId, title: 'Local page' }])
+      expect(initial.frame.data === data).toBe(true)
+      expect(initial.frame.control).toBeUndefined()
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'full' }, true)
+      const { frame } = await view()
+      const held = await viewer.dispatch('bots.remote.browserControl', { ...target, op: 'take', epoch: frame.control.epoch })
+      expect(held.held).toBe(true)
+      const from = fabric.crossed.length
+      let dropped = false
+      fabric.decide = row => {
+        if (row.from !== owner.endpoint || row.method !== 'bots.browser.control' || row.header.t !== 'result') return
+        fabric.decide = undefined
+        dropped = true
+        viewer.kill()
+        return 'drop'
+      }
+      const reply = refused(viewer.dispatch('bots.remote.browserControl', {
+        ...target, op: 'input', epoch: held.epoch, input: { kind: 'click', x: 0.25, y: 0.5 }
+      }))
+      await vi.waitFor(() => expect(dropped).toBe(true), { timeout: 10_000 })
+      await fabric.restartHelper(viewer)
+      await fabric.connect(viewer, ownerOnViewer)
+      expect(await reply).toMatchObject({ code: 'computer_offline' })
+      await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 10_000 })
+      expect((await view()).frame.control.held).toBe(false)
+      expect(sent(from).filter(method => method === 'bots.browser.control')).toHaveLength(1)
+      expect(input).toHaveBeenCalledTimes(1)
+    } finally {
+      fabric.decide = undefined
+      input.mockRestore()
+      capture.mockRestore()
+      list.mockRestore()
+      host.controls.reconcile([])
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'use' }, true)
+    }
+  }, 60_000)
+
   it('sends a write once when its reply is lost: asked for again by the same request id', async () => {
     const send = vi.spyOn(owner.mms.personalBots!.service, 'chatAccept')
     try {
@@ -343,6 +399,28 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(send.mock.lastCall![0]).not.toHaveProperty('spoken')
     } finally {
       send.mockRestore()
+    }
+  }, 60_000)
+
+  it("hands Stop's turn to the bot's computer, and sends one from before that word the Stop alone", async () => {
+    const stop = vi.spyOn(owner.mms.personalBots!.service, 'chatStop')
+    const client = viewer.mms.bridge.router.client
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    try {
+      await viewer.dispatch('bots.chat.stop', { botId: q, activationId: 'act_gone' })
+      expect(stop).toHaveBeenLastCalledWith(expect.any(String), 'act_gone')
+      const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+        const versions = await offered.apply(client, args)
+        return versions && { ...versions, 'bots.chat.stop': BOT_CHAT_STOP_TURN_VERSION - 1 }
+      })
+      try {
+        await viewer.dispatch('bots.chat.stop', { botId: q, activationId: 'act_gone' })
+      } finally {
+        older.mockRestore()
+      }
+      expect(stop.mock.lastCall![1]).toBeUndefined()
+    } finally {
+      stop.mockRestore()
     }
   }, 60_000)
 
@@ -508,8 +586,10 @@ describe('a window’s calls about a bot of another computer', () => {
     mkdirSync(mine, { recursive: true })
     const picture = png(70 * 1024, 1)
     writeFileSync(join(mine, 'pic.png'), picture)
+    // A reply with a picture keeps the message it answers.
+    const asked = owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Send me a picture.' })
     const from = fabric.crossed.length
-    const { message } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look', clientRequestId: 'router-pic-1', attachments: [{ name: 'pic.png', path: join(mine, 'pic.png') }] })
+    const { message } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look', clientRequestId: 'router-pic-1', attachments: [{ name: 'pic.png', path: join(mine, 'pic.png') }], replyTo: asked.id })
     // One send, with "Work on threads" off on the owner: the send opened, the file's bytes on the bulk lane (no file
     // ahead of the message), then the message naming it; the bot's computer has it in the bot's files.
     expect(sent(from)).toEqual(['bots.send.open', 'bots.chat.send'])
@@ -519,6 +599,8 @@ describe('a window’s calls about a bot of another computer', () => {
     const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Look')!
     expect(there.attachments).toEqual([{ name: 'pic.png', path: join(folder, message.attachments[0].path) }])
     expect(readFileSync(there.attachments![0]!.path).equals(picture)).toBe(true)
+    expect(message.replyTo).toMatchObject({ id: asked.id, text: 'Send me a picture.' })
+    expect(there.replyTo).toMatchObject({ id: asked.id })
     // The window shows it from a file of this computer, the same bytes.
     const shown = await viewer.dispatch('bots.remote.file', { botId: q, path: message.attachments[0].path })
     expect(shown).toMatchObject({ name: 'pic.png', size: picture.length })

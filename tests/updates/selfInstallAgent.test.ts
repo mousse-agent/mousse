@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { consumeInstalledResult, restoreFailedRequest, settleInterruptedSwitch, switchWatchTick } from '../../src/mms/updates/selfInstall'
 import { runHandoff } from '../../src/mms/updates/selfInstall/handoff'
 import { RemoteUpdates, type UpdateRequester } from '../../src/mms/updates/remoteUpdates'
-import { HeadlessUpdateAgent, SELF_INSTALLER } from '../../src/mms/updates/selfInstall/headlessAgent'
+import { HeadlessUpdateAgent } from '../../src/mms/updates/selfInstall/headlessAgent'
 import type { BaseInstaller, Outcome } from '../../src/mms/updates/selfInstall/installer'
 import { launcherTarget, readJournal, retargetLauncher, unitExecutable, writeJournal } from '../../src/mms/updates/selfInstall/linuxLayout'
 import { launcherContent } from '../../src/mms/net/ssh/scripts'
@@ -106,37 +106,6 @@ describe('the service as its own installer', () => {
     hub.install('laptop', job, 0)
     await flush()
     expect(hub.status('laptop', job)).toMatchObject({ phase: 'failed', error: 'install_failed', detail: expect.stringContaining('no user bus') })
-  })
-
-  it('rolls back only through its own installer, which checks the kept version first', async () => {
-    const { hub, agent, installer, handoffs, asker, finishPrepare } = setup()
-    // No installer of its own (a desktop app that has no kept version): a Roll back request is refused.
-    hub.attach('gui-connection')
-    expect(hub.prepare(asker, '0.0.9', undefined, { rollback: true })).toMatchObject({ phase: 'failed', error: 'version_unavailable' })
-    hub.detach('gui-connection')
-    agent.start()
-    const { job } = hub.prepare(asker, '0.0.9', undefined, { rollback: true })
-    await flush()
-    // The installer decides (only its kept version; checked, or downloaded again): see "the kept version" tests.
-    expect(installer.prepare).toHaveBeenCalledWith('0.0.9', expect.anything(), expect.anything(), { rollback: true })
-    finishPrepare()
-    await flush()
-    hub.install('laptop', job, 0)
-    await flush()
-    expect(installer.activate).toHaveBeenCalledWith('0.0.9', 'rollback', { id: job, node: 'laptop' })
-    expect(handoffs).toHaveBeenCalledWith({ from: '0.1.0', to: '0.0.9', kind: 'rollback' })
-  })
-
-  it('lets a desktop app that registers take the requests, and takes them back when it goes', () => {
-    const { hub, agent } = setup()
-    agent.start()
-    expect(hub.installs(SELF_INSTALLER)).toBe(true)
-    hub.attach('gui-connection')
-    expect(hub.installs(SELF_INSTALLER)).toBe(false)
-    hub.detach('gui-connection')
-    expect(hub.installs(SELF_INSTALLER)).toBe(true)
-    agent.stop()
-    expect(hub.accepts()).toBe(false)
   })
 })
 

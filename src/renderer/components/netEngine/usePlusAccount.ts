@@ -26,7 +26,7 @@ export function usePlusAccount(): {
  * turns Plus off. Sign in shows then, as it does with networking on.
  */
 export function plusWhenOn(status: NetEngineStatus | undefined): boolean {
-  if (!status || status.on || status.plusOff || status.helper.state === 'not_in_build') return false
+  if (!status || status.on || status.plusOff || status.helper?.state === 'not_in_build') return false
   const off = (value: string | undefined) => value?.trim().toLowerCase() === 'off'
   return !off(status.plusAddress?.setting) && !off(status.plusAddress?.environment)
 }
@@ -75,8 +75,14 @@ export async function signInTurningNetworkingOn(): Promise<void> {
   }
 }
 
-/** The name the account shows by: its email, or Mousse ID when Plus did not name it. */
-export const plusAccountName = (plus: NetEnginePlus | undefined): string => plus?.linkedAccount ?? 'Mousse ID'
+/**
+ * The name the account shows by in the open: Mousse ID. Its email is never shown in the clear, only scrambled until
+ * clicked (`HiddenEmail`, as provider account emails are), from `plusAccountEmail`.
+ */
+export const plusAccountName = (_plus?: NetEnginePlus): string => 'Mousse ID'
+
+/** The email Plus named for the linked account, for `HiddenEmail` only; undefined when it named none. */
+export const plusAccountEmail = (plus: NetEnginePlus | undefined): string | undefined => plus?.linkedAccount || undefined
 
 /** Opens a page in the system browser: only an https page (or http on loopback, for a local stand-in). */
 export function openPlusPage(url: string): void {

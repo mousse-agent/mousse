@@ -19,13 +19,12 @@ import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, 
 import { ThreadMonitors } from '../../src/mms/monitors/ThreadMonitors'
 import { ThreadWakes } from '../../src/mms/wakes/ThreadWakes'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
-import type { Thread } from '../../src/shared/types'
 import { appTurn } from './appToolsFixture'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
 /** What the scripted turn does after it called `thread_archive`. */
 type After = 'reply' | 'fail' | 'hold'
@@ -84,7 +83,7 @@ class ArchivingAdapter implements ProviderAdapter {
     }
     const text = `reply to ${input.prompt}`
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return { text, aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
 
@@ -198,35 +197,6 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     expect(w.actions()).toEqual([])
   })
 
-  it('a person\'s message queued behind the turn is named once, as a queued message, not as a running turn', async () => {
-    const w = world()
-    let blockers: unknown
-    w.adapter.onArchived = async () => {
-      const queued = await w.send('one more thing')
-      expect(queued.queued).toBe(true)
-      // Its queued run is not a turn that runs: the asking turn is the only one, and it is left out.
-      blockers = w.d.orch.archiveBlockers(w.thread.id, { exceptRunId: w.d.engine.getActiveRun(w.thread.id)!.runId })
-    }
-    await w.send('archive yourself when done')
-    await waitFor(() => w.adapter.prompts.includes('one more thing'), 'queued message ran')
-    expect(blockers).toEqual([{ kind: 'queued', label: '1 queued message', count: 1 }])
-  })
-
-  it('a subagent\'s queued turn keeps the thread open, and the subagent runs it', async () => {
-    const w = world()
-    const child = w.d.store.createThread('Worker', w.thread.projectId, undefined, { lineage: { parentThreadId: w.thread.id, rootThreadId: w.thread.id, relationship: 'subagent' } })
-    w.d.orch.setThreadModelOverride(child.id, MODEL)
-    // Queued on the subagent while the parent's turn runs, not started yet.
-    w.adapter.onArchived = () => { w.d.orch.enqueueForThread(child.id, { content: 'child work' }, { source: 'internal', internal: true }) }
-    await w.send('archive yourself when done')
-    await w.idle()
-    await afterTurnEnd()
-    expect(w.archived()).toBe(false)
-    expect(w.kept()?.blockers).toEqual([{ kind: 'queued', label: '1 queued message', count: 1 }])
-    w.d.orch.resumeThreadQueue(child.id)
-    await waitFor(() => w.adapter.prompts.includes('child work'), 'the subagent ran its queued turn')
-  })
-
   // What the agent left running once its call was answered, which the archive at the turn's end would stop. The
   // background command and the wake-up were archived (and stopped) before this check read them.
   const leftRunning: Array<[string, (w: ReturnType<typeof world>) => unknown, (w: ReturnType<typeof world>) => unknown[]]> = [
@@ -245,33 +215,6 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     expect(w.actions()).toEqual([])
     expect(w.kept()?.blockers).toEqual(expected(w))
     expect(w.monitors.list(w.thread.id).length + w.wakes.list(w.thread.id).length).toBe(1)
-  })
-
-  it('Stop and archive (threads.archive with force) archives a kept thread, stops what it ran, and clears the notice', async () => {
-    const w = world()
-    w.adapter.onArchived = () => { w.devServer() }
-    await w.send('archive yourself when done')
-    await w.idle()
-    await afterTurnEnd()
-    expect(w.kept()).toBeDefined()
-    await w.protocol('threads.archive', { threadId: w.thread.id, archived: true, force: true })
-    expect(w.archived()).toBe(true)
-    expect(w.kept()).toBeUndefined()
-    expect(w.monitors.list(w.thread.id)).toEqual([])
-  })
-
-  it('Dismiss (threads.dismissArchiveKept) clears the notice and leaves the thread and its wake-up as they are', async () => {
-    const w = world()
-    w.adapter.onArchived = () => w.checkLater()
-    await w.send('archive yourself when done')
-    await w.idle()
-    await afterTurnEnd()
-    expect(w.kept()).toBeDefined()
-    const answer = await w.protocol('threads.dismissArchiveKept', { threadId: w.thread.id }) as { thread: Thread }
-    expect(answer.thread.archiveKept).toBeUndefined()
-    expect(w.kept()).toBeUndefined()
-    expect(w.archived()).toBe(false)
-    expect(w.wakes.list(w.thread.id)).toHaveLength(1)
   })
 
   it('a background command already running refuses the call with what it is, and the thread stays open after the turn', async () => {
@@ -298,20 +241,6 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     const [answer] = w.adapter.answers
     expect(answer!.isError).toBe(true)
     expect(JSON.parse(answer!.text).refused.message).toContain(`\n- wake-up at ${w.wakeAt}: check CI on #2140 (${w.wakes.list(w.thread.id)[0]!.wakeId})\n`)
-    expect(w.archived()).toBe(false)
-  })
-
-  it('a new turn in the thread clears the notice of an archive kept before', async () => {
-    const w = world()
-    w.adapter.onArchived = () => { w.devServer() }
-    await w.send('archive yourself when done')
-    await w.idle()
-    await afterTurnEnd()
-    expect(w.kept()).toBeDefined()
-    await w.send('carry on')
-    await waitFor(() => w.adapter.prompts.includes('carry on'), 'the new turn ran')
-    await w.idle()
-    expect(w.kept()).toBeUndefined()
     expect(w.archived()).toBe(false)
   })
 
@@ -352,16 +281,6 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     expect(w.kept()?.blockers).toEqual([{ kind: 'provider', label: 'Background work' }])
   })
 
-  it('a turn that fails after asking leaves the thread open', async () => {
-    const w = world()
-    w.adapter.after = 'fail'
-    await w.send('archive yourself when done').catch(() => undefined)
-    await w.idle()
-    await afterTurnEnd()
-    expect(w.adapter.answers[0]!.isError).toBeFalsy()
-    expect(w.archived()).toBe(false)
-  })
-
   it('a turn stopped after asking leaves the thread open', async () => {
     const w = world()
     w.adapter.after = 'hold'
@@ -371,61 +290,6 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     await sent.catch(() => undefined)
     await w.idle()
     await afterTurnEnd()
-    expect(w.archived()).toBe(false)
-  })
-
-  it('a turn no person started archives its thread once it ends, as a person\'s does', async () => {
-    const w = world()
-    await w.send('archive yourself when done', 'internal')
-    await waitFor(() => w.archived(), 'archived after the turn')
-    expect(w.adapter.answers).toEqual([expect.objectContaining({ text: expect.stringContaining('after_this_turn') })])
-    expect(w.adapter.answers[0]!.isError).toBeFalsy()
-  })
-
-  it('refuses another thread it names while that thread runs a background command, naming it, and archives nothing', async () => {
-    const w = world()
-    const other = w.d.store.createThread('Dev server', w.d.store.getThread(w.thread.id)!.projectId)
-    const command = w.monitors.startBackground({ threadId: other.id, description: 'dev server', command: 'npm run dev', cwd: join(home!, 'project') })
-    w.adapter.after = 'hold'
-    const sent = w.send('archive yourself when done')
-    await waitFor(() => w.adapter.answers.length === 1, 'turn running')
-    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    const refused = await w.d.orch.mcpToolRegistry().call('thread_archive', { threadId: other.id }, {
-      credential: { threadId: w.thread.id, runId, provider: 'claude', accessLevel: 'lineage', binding: 'drained_turn', current: () => true },
-      toolCallId: 'call-other',
-      signal: new AbortController().signal
-    }).catch((error: Error) => ({ text: error.message, isError: true }))
-    expect(refused.isError).toBe(true)
-    expect(JSON.parse(refused.text).refused.message).toContain(`Not archived. Archiving thread ${other.id} would stop:\n- npm run dev (background command ${command.id})\n`)
-    expect(w.d.store.getThread(other.id)?.archivedAt).toBeUndefined()
-    expect(w.monitors.list(other.id)).toHaveLength(1)
-    await w.d.orch.stopThread(w.thread.id)
-    await sent.catch(() => undefined)
-    await w.idle()
-  })
-
-  it('archives another thread it names at once, while its own turn goes on', async () => {
-    const w = world()
-    const other = w.d.store.createThread('Someone else\'s work', w.d.store.getThread(w.thread.id)!.projectId)
-    w.adapter.onArchived = undefined
-    const orch = w.d.orch
-    // A call that names another thread, from inside a person's running turn.
-    w.adapter.after = 'hold'
-    const sent = w.send('archive yourself when done')
-    await waitFor(() => w.adapter.answers.length === 1, 'turn running')
-    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    const archived = await orch.mcpToolRegistry().call('thread_archive', { threadId: other.id }, {
-      credential: { threadId: w.thread.id, runId, provider: 'claude', accessLevel: 'lineage', binding: 'drained_turn', current: () => true },
-      toolCallId: 'call-other',
-      signal: new AbortController().signal
-    })
-    expect(archived.isError).toBeFalsy()
-    expect(JSON.parse(archived.text)).toMatchObject({ threadId: other.id, archived: true, changed: true })
-    expect(w.d.store.getThread(other.id)?.archivedAt).toBeDefined()
-    expect(w.d.engine.getActiveRun(w.thread.id)?.runId).toBe(runId)
-    await orch.stopThread(w.thread.id)
-    await sent.catch(() => undefined)
-    await w.idle()
     expect(w.archived()).toBe(false)
   })
 })

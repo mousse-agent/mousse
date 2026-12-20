@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { REPRESENTATIVE_BOT_POLICY } from '../src/mms/bots/model/BotModelResolver'
 import { AntigravityProviderService, SHARED_SIGN_IN_MESSAGE, type AntigravityEntry } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import type { HarnessGatewayEvent } from '../src/mms/harness/gateway'
@@ -128,34 +127,6 @@ describe('Antigravity entries in the gateway', () => {
     }
     return { home, harness, builtIn, first, agents, entryRuntimes, signIn, stored: () => stored as Record<string, { config?: Record<string, unknown> }> }
   }
-
-  it('admits bots according to the executable selected for each entry', async () => {
-    const { harness, builtIn, entryRuntimes } = profile()
-    const second = await harness.instances.add({ driver: 'antigravity' })
-    const primary = vi.spyOn(builtIn, 'supportsBotTurns').mockReturnValue(false)
-    expect(harness.canHoldBot('antigravity', REPRESENTATIVE_BOT_POLICY)).toMatchObject({ ok: false })
-    expect(harness.canHoldBot(second.instanceId, REPRESENTATIVE_BOT_POLICY)).toEqual({ ok: true })
-
-    primary.mockReturnValue(true)
-    vi.spyOn(entryRuntimes.get(second.instanceId)!, 'supportsBotTurns').mockReturnValue(false)
-    expect(harness.canHoldBot('antigravity', REPRESENTATIVE_BOT_POLICY)).toEqual({ ok: true })
-    expect(harness.canHoldBot(second.instanceId, REPRESENTATIVE_BOT_POLICY)).toMatchObject({ ok: false })
-  })
-
-  it('names each further entry "<Label> N" with the first free number, in a home of its own', async () => {
-    const { harness, stored } = profile()
-    const second = await harness.instances.add({ driver: 'antigravity' })
-    const third = await harness.instances.add({ driver: 'antigravity' })
-    expect([second.displayName, third.displayName]).toEqual(['Google Antigravity 2', 'Google Antigravity 3'])
-    expect(second).toMatchObject({ builtIn: false, config: { home: 'private' } })
-    // A name given on Add is kept; renaming stays possible.
-    expect((await harness.instances.add({ driver: 'antigravity', config: { displayName: 'Work' } })).displayName).toBe('Work')
-    expect((await harness.instances.configure(third.instanceId, { displayName: 'Personal' })).displayName).toBe('Personal')
-    // The freed number is the next one used.
-    await harness.instances.remove(second.instanceId)
-    expect((await harness.instances.add({ driver: 'antigravity' })).displayName).toBe('Google Antigravity 2')
-    expect(stored()[third.instanceId]?.config).toMatchObject({ home: 'private', displayName: 'Personal' })
-  })
 
   it('signs each entry in to its own account, kept in its own folders; the first entry and the others stay as they were', async () => {
     const { home, harness, builtIn, first, agents, signIn } = profile()

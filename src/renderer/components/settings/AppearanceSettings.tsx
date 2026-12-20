@@ -86,6 +86,10 @@ export interface AppearanceSettingsProps {
   onPreviewAcrylicIntensity: (value: number) => void
   /** Saves a glass intensity (debounced by the caller). */
   onCommitAcrylicIntensity: (value: number) => void
+  /** Applies an in-app glass intensity locally while the slider moves. */
+  onPreviewAppGlassIntensity: (value: number) => void
+  /** Saves an in-app glass intensity (debounced by the caller). */
+  onCommitAppGlassIntensity: (value: number) => void
 }
 
 /**
@@ -99,7 +103,9 @@ export function AppearanceSettings({
   restartRequired,
   onRestart,
   onPreviewAcrylicIntensity,
-  onCommitAcrylicIntensity
+  onCommitAcrylicIntensity,
+  onPreviewAppGlassIntensity,
+  onCommitAppGlassIntensity
 }: AppearanceSettingsProps) {
   const appearance = settings.appearance
   const userTheme = activeUserTheme(appearance)
@@ -360,10 +366,10 @@ export function AppearanceSettings({
           }
         />
         <SettingsRow
-          title="Acrylic glass"
+          title="Window transparency"
           anchor="appearance-acrylic"
           description={<>
-            <span title="The desktop shows blurred through the window on Windows, macOS and KDE Plasma.">Translucent window</span>
+            <span title="The desktop shows blurred through the window on Windows, macOS and KDE Plasma. On Linux Wayland, the window is transparent without the blur.">The desktop shows through</span>
             {restartRequired && (
               <>
                 {' · '}
@@ -375,17 +381,17 @@ export function AppearanceSettings({
           </>}
           control={
             <Switch
-              label="Acrylic glass"
+              label="Window transparency"
               checked={appearance.acrylic}
               onChange={(acrylic) => void onUpdate({ appearance: { ...appearance, acrylic } })}
             />
           }
         />
         <SettingsRow
-          title="Glass intensity"
+          title="Transparency amount"
           anchor="appearance-glass-intensity"
           htmlFor="acrylic-intensity"
-          description="Blur and opacity of the glass layers, from solid to glassy."
+          description="How much of the desktop shows through."
           disabled={!appearance.acrylic}
           control={
             <>
@@ -408,6 +414,47 @@ export function AppearanceSettings({
                 }}
               />
               <span className="acrylic-intensity-value">{appearance.acrylicIntensity}</span>
+            </>
+          }
+        />
+        <SettingsRow
+          title="In-app glass"
+          anchor="appearance-app-glass"
+          description="Menus and dialogs are frosted over the app."
+          control={
+            <Switch
+              label="In-app glass"
+              checked={appearance.appGlass}
+              onChange={(appGlass) => void onUpdate({ appearance: { ...appearance, appGlass } })}
+            />
+          }
+        />
+        <SettingsRow
+          title="Glass amount"
+          anchor="appearance-app-glass-intensity"
+          htmlFor="app-glass-intensity"
+          description="From nearly solid to clear frost."
+          disabled={!appearance.appGlass}
+          control={
+            <>
+              <input
+                id="app-glass-intensity"
+                type="range"
+                className="acrylic-intensity-dial"
+                min={0}
+                max={100}
+                step={1}
+                disabled={!appearance.appGlass}
+                value={appearance.appGlassIntensity}
+                style={{ '--fill': `${appearance.appGlassIntensity}%` } as CSSProperties}
+                onInput={(e) => {
+                  // onInput only, as for transparency amount: one preview and one save per move.
+                  const appGlassIntensity = Number(e.currentTarget.value)
+                  onPreviewAppGlassIntensity(appGlassIntensity)
+                  onCommitAppGlassIntensity(appGlassIntensity)
+                }}
+              />
+              <span className="acrylic-intensity-value">{appearance.appGlassIntensity}</span>
             </>
           }
         />

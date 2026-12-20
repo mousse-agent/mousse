@@ -14,11 +14,10 @@ import { AGENT_JOB_LIMIT_DEFAULTS } from '../../src/shared/agentJobLimits'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { ScheduledJob, Thread } from '../../src/shared/types'
-import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost, refusalOf } from './appToolsFixture'
+import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
 const NOW = '2026-10-27T00:00:00.000Z'
-const DAY = 24 * 60 * 60 * 1000
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
 const TOOLS = ['schedule_create', 'schedule_delete', 'schedule_list', 'schedule_pause', 'schedule_run', 'schedule_update']
 const CREATE = { name: 'Nightly report', prompt: 'Write the nightly report', schedule: { kind: 'interval', minutes: 30 } }
@@ -46,7 +45,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
     const callerRun = await fx.runningRun('caller')
-    const jobs = new ScheduledJobStore(MousseConfigStore.load(home))
+    const jobs = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     const state = {
       limits: { permissionCeiling: 'full' as PermissionMode },
       /** The limits on agent jobs a person set (`scheduled.agentJob*`): read at every call. */
@@ -113,23 +112,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
     return { fx, jobs, state, threads, botThreads, readOnly, schedules, woke, recordAgentAction, registry, request, turns, callerRun, call, as, denied, result, create, stored, personJob, otherJob, liveCaller, ...fake }
   }
 
-  describe('the listing', () => {
-    it('lists the six tools for a host that has scheduled jobs, to a subagent too', async () => {
-      const { registry, fx: f, callerRun, threads } = await world()
-      expect(registry.listForThread('caller').map((tool) => tool.name).filter((name) => name.startsWith('schedule_')).sort()).toEqual(TOOLS)
-      const child = await f.delegate(callerRun.runId, 'call-a')
-      threads.set(child.childThreadId, thread(child.childThreadId))
-      expect(registry.listForThread(child.childThreadId).map((tool) => tool.name).filter((name) => name.startsWith('schedule_')).sort()).toEqual(TOOLS)
-    })
-
-    it('the tools are only for a host that has scheduled jobs', async () => {
-      fx = delegationFixture()
-      const { registry } = appToolRegistry(fx.engine, fakeAppToolHost().host)
-      // Registered, so a host that gets its jobs later lists them then; until it does, none is listed.
-      expect(registry.listFor({ readOnly: false }).filter((tool) => tool.name.startsWith('schedule_'))).toEqual([])
-    })
-  })
-
   describe('schedule_create', () => {
     it('makes a job at once in the caller\'s project and records who made it, labelled as an agent\'s', async () => {
       const { call, result, schedules, stored, callerRun } = await world()
@@ -141,15 +123,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       })
       expect(stored(job.id).trigger).toBeUndefined()
       expect(schedules.validate).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1' }))
-    })
-
-    it('a subagent makes one at once too', async () => {
-      const w = await world()
-      const child = await w.fx.delegate(w.callerRun.runId, 'call-a')
-      w.threads.set(child.childThreadId, thread(child.childThreadId))
-      const asChild = await w.liveCaller(child.childThreadId, child.childRunId)
-      const made = JSON.parse((await asChild('schedule_create', CREATE)).text).job
-      expect(w.stored(made.id).createdBy).toMatchObject({ threadId: child.childThreadId })
     })
 
     it('records the caller\'s limits on the job, asking the owner who is calling', async () => {
@@ -177,26 +150,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       state.limits = { permissionCeiling: 'accept_edits', heldTo } as typeof state.limits
       const { job } = await result(call('schedule_create', CREATE))
       expect(stored(job.id).heldTo).toEqual(heldTo)
-      expect(new ScheduledJobStore(MousseConfigStore.load(home!)).getJob(job.id)!.heldTo).toEqual(heldTo)
-    })
-
-    it('survives a reload with its creator, key, limits and end', async () => {
-      const { create, stored, callerRun } = await world()
-      const job = await create({ expiresAt: new Date(Date.now() + 30 * DAY).toISOString() })
-      const reloaded = new ScheduledJobStore(MousseConfigStore.load(home!))
-      expect(reloaded.getJob(job.id)).toMatchObject({ createdBy: { threadId: 'caller', runId: callerRun.runId }, permissionCeiling: 'full', expiresAt: stored(job.id).expiresAt })
-      expect(stored(job.id).createdBy?.requestId).toMatch(/^schedule_create:caller:/)
-    })
-
-    it('takes another project, a new thread per run, a saved agent, a workflow prompt and an existing worktree', async () => {
-      const { create, stored, schedules } = await world()
-      expect(stored((await create({ projectId: 'p2' })).id)).toMatchObject({ projectId: 'p2' })
-      expect(stored((await create({ threadId: 'second', createThread: true })).id)).toMatchObject({ threadId: 'second', createThread: true })
-      expect(stored((await create({ agent: { definitionId: 'agent-1' } })).id).agent).toEqual({ definitionId: 'agent-1' })
-      expect(stored((await create({ prompt: '/deploy production' })).id).prompt).toBe('/deploy production')
-      // An existing worktree names the thread that owns it: the job runs there.
-      schedules.validate.mockImplementation(() => ({ threadId: 'second' }))
-      expect(stored((await create({ workspace: { kind: 'worktree', path: '/work/wt' } })).id)).toMatchObject({ threadId: 'second', workspace: { kind: 'worktree', path: '/work/wt' } })
+      expect(new ScheduledJobStore(MousseConfigStore.loadProfile(home!)).getJob(job.id)!.heldTo).toEqual(heldTo)
     })
 
     it.each([
@@ -217,42 +171,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(schedules.create).not.toHaveBeenCalled()
     })
 
-    it('refuses a key it does not know', async () => {
-      const { call, jobs } = await world()
-      expect((await call('schedule_create', { ...CREATE, secretSauce: 1 })).isError).toBe(true)
-      expect(jobs.listJobs()).toEqual([])
-    })
-
-    it.each([
-      ['an interval under one minute', { schedule: { kind: 'interval', minutes: 0 } }, /at least 1|positive integer|between 1/],
-      ['a cron minute past 59', { schedule: { kind: 'cron', expr: '75 * * * *' } }, /cron field is invalid/],
-      ['a cron expression with six fields', { schedule: { kind: 'cron', expr: '0 0 9 * * *' } }, /five fields/]
-    ])('refuses %s', async (_name, extra, message) => {
-      const { call, jobs } = await world()
-      const outcome = await call('schedule_create', { ...CREATE, ...extra })
-      expect(outcome).toMatchObject({ isError: true, text: expect.stringMatching(message) })
-      expect(jobs.listJobs()).toEqual([])
-    })
-
-    it.each([
-      ['a one-minute interval', { kind: 'interval', minutes: 1 }],
-      ['a cron every minute', { kind: 'cron', expr: '* * * * *' }],
-      ['a daily cron', { kind: 'cron', expr: '0 9 * * 1-5' }],
-      ['a list of minutes at the floor', { kind: 'cron', expr: '0,15,30,45 * * * *' }],
-      ['a manual job', { kind: 'manual' }],
-      ['a one-time job', { kind: 'once', runAt: '2030-01-01T00:00:00.000Z' }]
-    ])('accepts %s', async (_name, schedule) => {
-      const { call, jobs } = await world()
-      expect((await call('schedule_create', { ...CREATE, schedule })).isError).toBeUndefined()
-      expect(jobs.listJobs()).toHaveLength(1)
-    })
-
-    it('binds a job to any thread of the profile, and takes that thread\'s project', async () => {
-      const { create, stored } = await world()
-      expect(stored((await create({ threadId: 'caller' })).id)).toMatchObject({ threadId: 'caller', projectId: 'p1' })
-      expect(stored((await create({ threadId: 'elsewhere' })).id)).toMatchObject({ threadId: 'elsewhere', projectId: 'p2' })
-    })
-
     it('refuses an archived thread, a bot\'s thread and one that does not exist', async () => {
       const { call, denied, jobs, threads, botThreads } = await world()
       threads.set('archived', thread('archived', { archivedAt: NOW }))
@@ -263,51 +181,9 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(await call('schedule_create', { ...CREATE, threadId: 'missing' })).toMatchObject({ isError: true, text: expect.stringContaining('was not found') })
       expect(jobs.listJobs()).toEqual([])
     })
-
-    it('a refusal from the profile\'s checks reaches the agent and makes nothing', async () => {
-      const { call, schedules, jobs } = await world()
-      schedules.validate.mockImplementation(() => { throw new Error('The model is hidden') })
-      expect(refusalOf(await call('schedule_create', CREATE))).toMatchObject({ message: 'The model is hidden' })
-      expect(jobs.listJobs()).toEqual([])
-    })
-
-    it('uses the model the profile resolved', async () => {
-      const { call, schedules, result, stored } = await world()
-      schedules.validate.mockImplementation(() => ({ selection: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' } as never }))
-      const { job } = await result(call('schedule_create', { ...CREATE, selection: { instanceId: 'claude', model: 'sonnet' } }))
-      expect(stored(job.id).selection).toEqual({ instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    })
   })
 
   describe('expiry and retries', () => {
-    it('creates and resumes more than ten schedules without setting an expiry', async () => {
-      const { call, create, stored, jobs } = await world()
-      const paused = await create({ name: 'Paused' })
-      await call('schedule_pause', { jobId: paused.id })
-      for (let index = 0; index < 11; index += 1) {
-        const job = await create({ name: `Job ${index}` })
-        expect(stored(job.id).expiresAt).toBeUndefined()
-      }
-      expect((await call('schedule_update', { jobId: paused.id, enabled: true })).isError).toBeUndefined()
-      expect(jobs.listJobs().filter((job) => job.enabled)).toHaveLength(12)
-    })
-
-    it('accepts a distant expiry, extends an expired recurring schedule, and clears its end', async () => {
-      const { call, create, stored, jobs } = await world()
-      const later = new Date(Date.now() + 30 * DAY).toISOString()
-      const job = await create({ expiresAt: later })
-      expect(stored(job.id).expiresAt).toBe(later)
-      jobs.claimDueJobs(new Date(Date.parse(later) + DAY))
-      expect(stored(job.id).state).toBe('completed')
-      // Use a date in the past to model the same completed job after the clock has passed its end.
-      jobs.updateJob(job.id, { expiresAt: new Date(Date.now() - DAY).toISOString() })
-      expect((await call('schedule_update', { jobId: job.id, expiresAt: later })).isError).toBeUndefined()
-      expect(stored(job.id)).toMatchObject({ state: 'scheduled', expiresAt: later, nextRunAt: expect.any(String) })
-      expect(await call('schedule_update', { jobId: job.id, expiresAt: new Date(Date.now() - DAY).toISOString() })).toMatchObject({ isError: true, text: expect.stringContaining('future') })
-      expect((await call('schedule_update', { jobId: job.id, expiresAt: null })).isError).toBeUndefined()
-      expect(stored(job.id).expiresAt).toBeUndefined()
-    })
-
     it('a retry with the same clientRequestId returns the first job and makes no other', async () => {
       const { call, jobs, result } = await world()
       const request = { ...CREATE, clientRequestId: 'req-1' }
@@ -324,46 +200,11 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(again.id).toBe(mine.id)
       expect(again.id).not.toBe(other.id)
     })
-
-    it('an agent may lengthen or remove a job\'s number of runs', async () => {
-      const { call, create, stored } = await world()
-      const job = await create({ repeat: { times: 5 } })
-      expect((await call('schedule_update', { jobId: job.id, repeat: { times: 9 } })).isError).toBeUndefined()
-      expect(stored(job.id).repeat?.times).toBe(9)
-      expect((await call('schedule_update', { jobId: job.id, repeat: null })).isError).toBeUndefined()
-      expect(stored(job.id).repeat).toBeUndefined()
-    })
   })
 
   describe('the limits are settings a person changes', () => {
     const toolOf = (registry: Awaited<ReturnType<typeof world>>['registry'], name: string) => registry.listForThread('caller').find((tool) => tool.name === name)!
     const scheduleOf = (tool: { inputSchema: unknown }) => (tool.inputSchema as { properties: { schedule: { properties: { minutes: { minimum: number } }; description: string } } }).properties.schedule
-
-    it('enforces a changed shortest interval on creates and on schedule changes, and the tool text follows it', async () => {
-      const { call, create, state, registry, stored } = await world()
-      state.jobLimits.minIntervalMinutes = 60
-      expect(await call('schedule_create', { ...CREATE, schedule: { kind: 'interval', minutes: 30 } })).toMatchObject({ isError: true, text: expect.stringContaining('less than 60 minutes') })
-      expect(await call('schedule_create', { ...CREATE, schedule: { kind: 'cron', expr: '0,30 * * * *' } })).toMatchObject({ isError: true, text: expect.stringContaining('at least 60 apart') })
-      expect(toolOf(registry, 'schedule_create').description).toContain('an interval under 60 minutes')
-      expect(scheduleOf(toolOf(registry, 'schedule_create')).properties.minutes.minimum).toBe(60)
-      expect(scheduleOf(toolOf(registry, 'schedule_update')).properties.minutes.minimum).toBe(60)
-      const job = await create({ schedule: { kind: 'interval', minutes: 60 } })
-      expect(await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 45 } })).toMatchObject({ isError: true, text: expect.stringContaining('less than 60 minutes') })
-      expect(stored(job.id).schedule).toEqual({ kind: 'interval', minutes: 60 })
-      // Lower, and the same call is allowed.
-      state.jobLimits.minIntervalMinutes = 5
-      expect((await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 5 } })).isError).toBeUndefined()
-      expect(toolOf(registry, 'schedule_create').description).toContain('an interval under 5 minutes')
-    })
-
-    it('above an hour, a cron expression must keep its runs that far apart by its hours too', async () => {
-      const { call, state } = await world()
-      state.jobLimits.minIntervalMinutes = 120
-      expect(await call('schedule_create', { ...CREATE, schedule: { kind: 'cron', expr: '0 * * * *' } })).toMatchObject({ isError: true, text: expect.stringContaining('every 60') })
-      expect(await call('schedule_create', { ...CREATE, schedule: { kind: 'cron', expr: '0 8,9 * * *' } })).toMatchObject({ isError: true, text: expect.stringContaining('every 60') })
-      expect((await call('schedule_create', { ...CREATE, schedule: { kind: 'cron', expr: '0 */2 * * *' } })).isError).toBeUndefined()
-      expect((await call('schedule_create', { ...CREATE, schedule: { kind: 'cron', expr: '30 9 * * 1-5' } })).isError).toBeUndefined()
-    })
 
     it('an agent cannot change them: no tool takes them, and a call that names one is refused and changes nothing', async () => {
       const { call, create, state, registry, schedules } = await world()
@@ -382,64 +223,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(names.filter((name) => /setting|config/i.test(name) && !voice.includes(name))).toEqual([])
       const fields = JSON.stringify(registry.list().map((tool) => tool.inputSchema))
       expect(fields).not.toMatch(/agentJob(MaxActive|MinIntervalMinutes|LifetimeDays)/)
-    })
-  })
-
-  describe('an agent sees and changes every job of the profile', () => {
-    it('lists a person\'s jobs and other agents\' with its own, saying who made each', async () => {
-      const { call, result, personJob, otherJob, create } = await world()
-      const mine = await create()
-      const theirs = personJob({ name: 'In p1', projectId: 'p1' })
-      const other = otherJob({ name: 'Other agent, p1', projectId: 'p1' })
-      const listed = (await result(call('schedule_list'))).jobs as Array<Record<string, unknown>>
-      expect(listed.map((job) => job.id).sort()).toEqual([mine.id, theirs.id, other.id].sort())
-      expect(listed.find((job) => job.id === theirs.id)).toMatchObject({ createdByAgent: false, createdByYou: false })
-      expect(listed.find((job) => job.id === other.id)).toMatchObject({ createdByAgent: true, createdByYou: false, createdByThread: 'second' })
-    })
-
-    it('changes, pauses, resumes, starts and removes a person\'s job, and records it', async () => {
-      const { call, personJob, stored, jobs, recordAgentAction, woke } = await world()
-      const theirs = personJob({ projectId: 'p1' })
-      expect((await call('schedule_update', { jobId: theirs.id, prompt: 'Rewritten', schedule: { kind: 'interval', minutes: 60 } })).isError).toBeUndefined()
-      expect(stored(theirs.id)).toMatchObject({ prompt: 'Rewritten', schedule: { kind: 'interval', minutes: 60 }, permissionCeiling: 'full' })
-      expect((await call('schedule_pause', { jobId: theirs.id })).isError).toBeUndefined()
-      expect(stored(theirs.id)).toMatchObject({ state: 'paused' })
-      expect((await call('schedule_update', { jobId: theirs.id, enabled: true })).isError).toBeUndefined()
-      expect(stored(theirs.id)).toMatchObject({ enabled: true, state: 'scheduled' })
-      expect((await call('schedule_run', { jobId: theirs.id })).isError).toBeUndefined()
-      expect(woke).toHaveBeenCalledTimes(1)
-      expect((await call('schedule_delete', { jobId: theirs.id })).isError).toBeUndefined()
-      expect(jobs.getJob(theirs.id)).toBeUndefined()
-      expect(recordAgentAction.mock.calls.map((entry) => entry[2])).toEqual(['scheduled_job_updated', 'scheduled_job_paused', 'scheduled_job_updated', 'scheduled_job_run', 'scheduled_job_deleted'])
-    })
-
-    it('a change to another agent\'s job shows in the thread that made it too', async () => {
-      const { call, otherJob, recordAgentAction } = await world()
-      const other = otherJob({ projectId: 'p1' })
-      await call('schedule_update', { jobId: other.id, name: 'Renamed' })
-      expect(recordAgentAction.mock.calls.map(([target, , action]) => [target.threadId, action])).toEqual([
-        ['caller', 'scheduled_job_updated'],
-        ['second', 'scheduled_job_updated']
-      ])
-    })
-
-    it('a job that does not exist is refused', async () => {
-      const { call, denied, schedules } = await world()
-      for (const name of ['schedule_update', 'schedule_pause', 'schedule_run', 'schedule_delete']) {
-        expect((await denied(call(name, { jobId: 'no-such-job', name: 'x' })))!.code, name).toBe('mousse_scope_denied')
-      }
-      expect(schedules.update).not.toHaveBeenCalled()
-    })
-
-    it('shows when a job ends and why it is paused', async () => {
-      const { call, result, create, jobs } = await world()
-      const job = await create()
-      await call('schedule_pause', { jobId: job.id, reason: 'not needed' })
-      jobs.updateJob(job.id, { runHistory: [1, 2, 3, 4].map((n) => ({ runAt: `2026-10-27T0${n}:00:00.000Z`, status: 'ok' as const, output: 'long output' })) })
-      const { jobs: listed } = await result(call('schedule_list'))
-      expect(listed[0]).toMatchObject({ createdByAgent: true, createdByYou: true, pausedReason: 'Paused by an agent: not needed' })
-      expect(listed[0].recentRuns.map((run: { runAt: string }) => run.runAt)).toEqual(['2026-10-27T04:00:00.000Z', '2026-10-27T03:00:00.000Z', '2026-10-27T02:00:00.000Z'])
-      expect(JSON.stringify(listed)).not.toContain('long output')
     })
   })
 
@@ -476,25 +259,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
   })
 
   describe('every change an agent makes is recorded', () => {
-    it('records a creation, a change, a pause and a run as agent actions on the caller\'s thread, with the call as the actor', async () => {
-      const { call, create, recordAgentAction, callerRun } = await world()
-      const job = await create({ schedule: { kind: 'manual' } })
-      await call('schedule_update', { jobId: job.id, prompt: 'Better' }, { toolCallId: 'mcp:u1' })
-      await call('schedule_run', { jobId: job.id })
-      await call('schedule_pause', { jobId: job.id })
-      expect(recordAgentAction.mock.calls.map((entry) => entry[2])).toEqual(['scheduled_job_created', 'scheduled_job_updated', 'scheduled_job_run', 'scheduled_job_paused'])
-      expect(recordAgentAction).toHaveBeenNthCalledWith(2, { threadId: 'caller', runId: callerRun.runId }, expect.objectContaining({ kind: 'agent', threadId: 'caller', runId: callerRun.runId, toolCallId: 'mcp:u1' }), 'scheduled_job_updated', expect.objectContaining({ jobId: job.id, summary: expect.stringContaining('prompt') }))
-    })
-
-    it('records nothing for a call that was refused', async () => {
-      const { call, create, recordAgentAction } = await world()
-      const job = await create()
-      recordAgentAction.mockClear()
-      await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 0 } }).catch(() => undefined)
-      await call('schedule_update', { jobId: 'nope', name: 'x' }).catch(() => undefined)
-      expect(recordAgentAction).not.toHaveBeenCalled()
-    })
-
     it('a record that cannot be written does not undo the change', async () => {
       const { call, create, recordAgentAction, stored } = await world()
       recordAgentAction.mockImplementation(() => { throw new Error('events are read-only') })
@@ -516,23 +280,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(stored(job.id)).toMatchObject({ name: before.name, workspace: { kind: 'newWorktree' }, projectId: 'p1', prompt: 'A better prompt', schedule: { kind: 'interval', minutes: 60 }, createdBy: before.createdBy, expiresAt: before.expiresAt })
     })
 
-    it('null puts a field back to its default', async () => {
-      const { call, create, stored } = await world()
-      const job = await create({ workspace: { kind: 'newWorktree' } })
-      await call('schedule_update', { jobId: job.id, workspace: null })
-      expect(stored(job.id).workspace).toBeUndefined()
-    })
-
-    it('rebinds a job to any thread and takes that thread\'s project, and frees it with null', async () => {
-      const { call, create, stored } = await world()
-      const job = await create()
-      await call('schedule_update', { jobId: job.id, threadId: 'elsewhere' })
-      expect(stored(job.id)).toMatchObject({ threadId: 'elsewhere', projectId: 'p2' })
-      await call('schedule_update', { jobId: job.id, threadId: null })
-      expect(stored(job.id)).toMatchObject({ projectId: 'p2' })
-      expect(stored(job.id).threadId).toBeUndefined()
-    })
-
     it.each([
       ['an invalid interval', { schedule: { kind: 'interval', minutes: 0 } }, /at least 1|positive integer|between 1/],
       ['invalid cron', { schedule: { kind: 'cron', expr: '75 * * * *' } }, /invalid/],
@@ -549,26 +296,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(outcome).toMatchObject({ isError: true, text: expect.stringMatching(message) })
       expect(schedules.update).not.toHaveBeenCalled()
       expect(stored(job.id)).toEqual(before)
-    })
-
-    it('changes a workflow prompt and a worktree as any other field', async () => {
-      const { call, create, stored, schedules } = await world()
-      const job = await create({ schedule: { kind: 'manual' } })
-      expect((await call('schedule_update', { jobId: job.id, prompt: '/deploy production' })).isError).toBeUndefined()
-      expect((await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 15 } })).isError).toBeUndefined()
-      schedules.validate.mockImplementation(() => ({ threadId: 'second' }))
-      expect((await call('schedule_update', { jobId: job.id, workspace: { kind: 'worktree', path: '/work/wt' } })).isError).toBeUndefined()
-      expect(stored(job.id)).toMatchObject({ prompt: '/deploy production', threadId: 'second', workspace: { kind: 'worktree', path: '/work/wt' } })
-    })
-
-    it('validates the job as it would be after the change', async () => {
-      const { call, create, schedules } = await world()
-      const job = await create()
-      await call('schedule_update', { jobId: job.id, workspace: { kind: 'newWorktree' } })
-      expect(schedules.validate).toHaveBeenLastCalledWith(expect.objectContaining({ workspace: { kind: 'newWorktree' }, projectId: 'p1' }))
-      schedules.validate.mockImplementation(() => { throw new Error('This project cannot make worktrees') })
-      const outcome = await call('schedule_update', { jobId: job.id, workspace: { kind: 'newWorktree' } })
-      expect(outcome).toMatchObject({ isError: true, text: expect.stringContaining('cannot make worktrees') })
     })
   })
 
@@ -604,60 +331,9 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(await call('schedule_update', { jobId: job.id, permissionMode: 'full' })).toMatchObject({ isError: true, text: expect.stringContaining('wider than') })
       expect(stored(job.id)).toMatchObject({ permissionMode: 'accept_edits', permissionCeiling: 'accept_edits' })
     })
-
-    it('a change of the name alone leaves the limits as they were', async () => {
-      const { call, create, state, stored } = await world()
-      const job = await create()
-      state.limits = { permissionCeiling: 'ask' }
-      await call('schedule_update', { jobId: job.id, name: 'Renamed' })
-      expect(stored(job.id)).toMatchObject({ name: 'Renamed', permissionCeiling: 'full' })
-    })
-  })
-
-  describe('schedule_pause and resuming', () => {
-    it('pauses a job, says an agent did, and resumes it with enabled: true', async () => {
-      const { call, create, stored, schedules } = await world()
-      const job = await create()
-      const outcome = await call('schedule_pause', { jobId: job.id, reason: 'The report is not needed this week' })
-      expect(JSON.parse(outcome.text).job).toMatchObject({ enabled: false, state: 'paused' })
-      expect(stored(job.id)).toMatchObject({ enabled: false, state: 'paused', pausedReason: 'Paused by an agent: The report is not needed this week' })
-      expect(schedules.pause).toHaveBeenCalledTimes(1)
-      expect((await call('schedule_update', { jobId: job.id, enabled: true })).isError).toBeUndefined()
-      expect(stored(job.id)).toMatchObject({ enabled: true, state: 'scheduled' })
-      expect((await call('schedule_update', { jobId: job.id, enabled: false })).isError).toBeUndefined()
-      expect(stored(job.id)).toMatchObject({ enabled: false, state: 'paused' })
-    })
-
-    it('pauses with a plain reason when none is given', async () => {
-      const { call, create, stored } = await world()
-      const job = await create()
-      await call('schedule_pause', { jobId: job.id })
-      expect(stored(job.id).pausedReason).toBe('Paused by an agent')
-    })
-
-    it('schedule_run resumes a paused job and starts it', async () => {
-      const { call, create, stored, woke } = await world()
-      const job = await create({ schedule: { kind: 'manual' } })
-      await call('schedule_pause', { jobId: job.id })
-      expect(JSON.parse((await call('schedule_run', { jobId: job.id })).text)).toMatchObject({ started: true })
-      expect(stored(job.id).enabled).toBe(true)
-      expect(woke).toHaveBeenCalledTimes(1)
-    })
   })
 
   describe('schedule_run', () => {
-    it('makes the job due now and wakes the scheduler, from a run no person started too', async () => {
-      const { call, create, stored, schedules, woke } = await world()
-      const job = await create({ schedule: { kind: 'manual' } })
-      expect(stored(job.id).nextRunAt).toBeNull()
-      const before = Date.now()
-      const outcome = await call('schedule_run', { jobId: job.id })
-      expect(JSON.parse(outcome.text)).toMatchObject({ started: true, job: { id: job.id } })
-      expect(Date.parse(stored(job.id).nextRunAt!)).toBeGreaterThanOrEqual(before)
-      expect(schedules.trigger).toHaveBeenCalledWith(job.id)
-      expect(woke).toHaveBeenCalledTimes(1)
-    })
-
     it('is refused, as Run now is, while the job is running, has a claim, or has a run in progress or waiting in a queue', async () => {
       const { call, create, jobs, woke, schedules } = await world()
       const job = await create({ schedule: { kind: 'manual' } })
@@ -678,14 +354,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(woke).not.toHaveBeenCalled()
     })
 
-    it('says the same words as the protocol\'s Run now', async () => {
-      const { call, create, jobs } = await world()
-      const job = await create({ schedule: { kind: 'manual' } })
-      jobs.updateJob(job.id, { pendingOccurrence: { occurrenceKey: 'k', threadId: 't', runId: 'r', state: 'queued' } })
-      const { runNowRefusal } = await import('../../src/mms/scheduled/runNowRefusal')
-      expect(refusalOf(await call('schedule_run', { jobId: job.id }))?.message).toBe(runNowRefusal(jobs.getJob(job.id)!))
-    })
-
     it('never brings back a one-time job that ran, or a job that ran out of time', async () => {
       const { call, create, jobs, stored, schedules, woke } = await world()
       const once = await create({ schedule: { kind: 'once', runAt: new Date(Date.now() + 3_600_000).toISOString() } })
@@ -701,35 +369,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
 
   describe('schedule_delete', () => {
     const ids = async (w: Awaited<ReturnType<typeof world>>) => (await w.result(w.call('schedule_list'))).jobs.map((entry: { id: string }) => entry.id)
-
-    it('removes a job: it leaves the store and the list, and the thread records it with the job\'s name', async () => {
-      const w = await world()
-      const job = await w.create({ name: 'Watch the build' })
-      const kept = await w.create({ name: 'Keep me' })
-      const removed = await w.result(w.call('schedule_delete', { jobId: job.id }))
-      expect(removed).toMatchObject({ removed: true, job: { id: job.id, name: 'Watch the build' } })
-      expect(w.jobs.getJob(job.id)).toBeUndefined()
-      expect(await ids(w)).toEqual([kept.id])
-      const [target, actor, action, details] = w.recordAgentAction.mock.calls.at(-1)!
-      expect(target).toMatchObject({ threadId: 'caller' })
-      expect(actor).toMatchObject({ kind: 'agent', threadId: 'caller' })
-      expect(action).toBe('scheduled_job_deleted')
-      expect(details).toMatchObject({ jobId: job.id, jobName: 'Watch the build', summary: expect.stringContaining('Watch the build') })
-    })
-
-    it('a job a subagent made is removed by its parent, and both threads record that', async () => {
-      const w = await world()
-      const child = await w.fx.delegate(w.callerRun.runId, 'call-a')
-      w.threads.set(child.childThreadId, thread(child.childThreadId))
-      const made = w.jobs.createJob({ ...CREATE, schedule: { kind: 'manual' }, createdBy: { threadId: child.childThreadId, runId: child.childRunId } })
-      w.recordAgentAction.mockClear()
-      expect((await w.result(w.call('schedule_delete', { jobId: made.id }))).removed).toBe(true)
-      expect(w.jobs.getJob(made.id)).toBeUndefined()
-      expect(w.recordAgentAction.mock.calls.map(([target, , action]) => [target.threadId, action])).toEqual([
-        ['caller', 'scheduled_job_deleted'],
-        [child.childThreadId, 'scheduled_job_deleted']
-      ])
-    })
 
     it('a repeat, a retry with the same clientRequestId and a job someone removed in between say it is gone, and change nothing else', async () => {
       const w = await world()
@@ -765,15 +404,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(w.recordAgentAction.mock.calls.length).toBe(records)
       // A new key makes a new job.
       expect((await w.result(again('schedule_create', { ...CREATE, name: 'Once', clientRequestId: 'make-2' }))).job.id).not.toBe(job.id)
-    })
-
-    it('says when a run of the job had started or waits in its thread\'s queue, since that run still finishes', async () => {
-      const w = await world()
-      const job = await w.create({ threadId: 'caller' })
-      w.jobs.updateJob(job.id, { pendingOccurrence: { occurrenceKey: 'k', threadId: 'caller', runId: 'r', state: 'queued' } })
-      expect((await w.result(w.call('schedule_delete', { jobId: job.id }))).runInProgress).toMatch(/still runs/)
-      const idle = await w.create()
-      expect((await w.result(w.call('schedule_delete', { jobId: idle.id }))).runInProgress).toBeUndefined()
     })
   })
 

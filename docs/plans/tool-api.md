@@ -256,14 +256,14 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 | `request_answer` | `thread`, `requestId`, `revision`, a typed answer, `clientRequestId` | `answered`, `stale`, `already_answered`, or refused | `canAnswerApproval`: any agent, for any thread but its own, within its own mode (`mode_forbids`), never "always" (a standing rule outlives the turn, so the user makes it), never a request the provider keeps for a person (`person_only`). A plain question's text is labelled as the answering agent's. |
 
 **Old names map as follows.**
-- `delegate_task`, bot `subagent_start`, bot `work_start` and `create_subagent(s)` → `thread_create kind: subagent`. `create_subagent` keeps its reader default, and `create_subagents` returns per-child receipts.
-- `continue_subagent`, `subagent_send` and `recall_subagent` → `thread_send intent: work`.
+- `delegate_task`, bot `subagent_start` and bot `work_start` → `thread_create kind: subagent`.
+- `continue_subagent` and `subagent_send` → `thread_send intent: work`.
 - `thread_steer` and `work_note` → `thread_send intent: note` with `runId`.
 - `task_status`, `subagent_wait` and `subagent_result` → `thread_wait`.
 - `task_cancel`, `subagent_stop`, `work_stop` and `thread_interrupt` → `thread_stop`.
 - `list_subagents` and `work_list` → `thread_list`.
 - `list_delegations` → `thread_read view: delegations`.
-- `integrate_*` reads the frozen result and reports that nothing was merged.
+- Read a subagent’s frozen workspace result with `thread_wait`. The report includes the Git commits or snapshots the parent can apply.
 
 ### 2.2 Delivery
 
@@ -376,6 +376,7 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 - Each agent with `browser.act` holds a lease keyed by (root, agent thread). A lease may hold several tabs.
 - A missing lease opens a new tab. It never borrows a free tab, which `selectedTarget` does today (`MmsBrowserService.ts:316`).
 - A tab has one driver. Trying to drive another agent's tab is refused `browser_busy`, naming the owner.
+- A subagent may take a session of its direct parent (`browser_tabs` `take`) and drive it until it hands it back (`hand_back`) or its run ends, whatever the end, or pauses for a usage limit. Meanwhile the parent agent's calls on it are refused `browser_busy`, naming the subagent; the person's take-over and input hold the subagent off as they hold any agent. A reader, a subagent of another thread and a subagent of a bot's home thread cannot take one. Not for the host browser pilot's tabs.
 - A reader has no tab of its own. It observes tabs in its tree through a host-made session. If it needs its own page, it gets a `lacks` refusal and §2.4 applies.
 
 **Backend.**

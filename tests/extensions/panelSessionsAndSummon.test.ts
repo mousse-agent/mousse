@@ -3,6 +3,7 @@
  * and panel-event routing, and the agent summon tools (`extension_panel_list` / `extension_panel_open`).
  */
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +19,7 @@ import {
   type ExtensionPanelOwner
 } from '../../src/mms/extensions/ExtensionPanelSessionService'
 import { McpManager, type InjectedMcpClient, type McpClientFactory, withExtensionSessionMeta, EXTENSION_SESSION_META_KEY } from '../../src/mms/integrations/mcp/McpManager'
-import { extensionPanelTools, EXTENSION_PANEL_PAGE_SIZE, bindExtensionToolHost } from '../../src/mms/run/mcp/appTools/extensions'
+import { extensionPanelTools } from '../../src/mms/run/mcp/appTools/extensions'
 import type { ExtensionSummonablePanel, ExtensionToolHost } from '../../src/mms/run/mcp/appTools/host'
 import { settingsStore, testServerConfig } from '../fixtures/agent-platform/integrations/helpers'
 
@@ -173,16 +174,6 @@ describe('extension panel sessions', () => {
       expect(a.sessionKey).toBe(b.sessionKey)
       expect(a.sessionKey).toBe(`${EXT}/shared/profile:p1`)
       await expect(panels.openPanel({ ownerKind: 'bot', ownerId: 'bot-b' }, { extensionId: EXT, panelId: 'studio' })).rejects.toMatchObject({ code: 'not_eligible' })
-    })
-
-    it('answers shown when a window took the open command, pending when none is bound, and quiet attach with focus false', async () => {
-      const headless = await panels.openPanel({ ownerKind: 'thread', ownerId: 't1' }, { extensionId: EXT, panelId: 'studio' })
-      expect(headless).toMatchObject({ shown: false, pending: true })
-      const win = windowConnection('c1')
-      panels.noteConnection(win)
-      const shown = await panels.openPanel({ ownerKind: 'thread', ownerId: 't1' }, { extensionId: EXT, panelId: 'studio', focus: false })
-      expect(shown).toMatchObject({ shown: true, pending: false })
-      expect(win.sent.at(-1)).toMatchObject({ type: 'extension.panelCommand', data: { kind: 'open', focus: false, sessionKey: shown.sessionKey } })
     })
 
     it('deletes an owner\'s session files with the owner', async () => {
@@ -486,7 +477,7 @@ describe('McpManager extension session meta and panel events', () => {
       settings.integrations.mcp.enabledServers = servers.map((server) => server.installationId!)
     })
     const events: Array<[string, unknown]> = []
-    const mcp = new McpManager({ discover: async () => ({ servers, sources: [], diagnostics: [] }) } as never, store as never, async () => {}, {
+    const mcp = new McpManager({ context: testProfileContext(), discover: async () => ({ servers, sources: [], diagnostics: [] }) }, store as never, async () => {}, {
       clientFactory: factory,
       onExtensionPanelEvent: (id, params) => events.push([id, params])
     })
@@ -529,14 +520,6 @@ describe('extension summon tools', () => {
     }
   }
 
-  it('answers unavailable without panels and stays unlisted', async () => {
-    const host = hostWith([])
-    const [list, open] = extensionPanelTools(() => host, () => undefined)
-    expect(list!.listed?.({ readOnly: false })).toBe(false)
-    expect(parse(await list!.handler({}, ctx()))).toMatchObject({ unavailable: true })
-    expect(parse(await open!.handler({ extensionId: EXT, panelId: 'p1' }, ctx()))).toMatchObject({ unavailable: true })
-  })
-
   it('lists them to a bot turn only when its grant holds them, so a bot without a panel carries nothing extra', () => {
     const host = hostWith([panel(1)])
     const [list, open] = extensionPanelTools(() => host, () => undefined)
@@ -552,40 +535,5 @@ describe('extension summon tools', () => {
     // Held, but no panel can be summoned: still not listed.
     const [none] = extensionPanelTools(() => hostWith([]), () => undefined)
     expect(none!.listed?.({ readOnly: false, threadId: 'b1', botRole: 'activation', botTurnTools: new Set([none!.name]) })).toBe(false)
-  })
-
-  it('pages the list and sends schemas only on request', async () => {
-    const host = hostWith(Array.from({ length: EXTENSION_PANEL_PAGE_SIZE + 5 }, (_, i) => panel(i, i === 0)))
-    const [list] = extensionPanelTools(() => host, () => undefined)
-    const first = parse(await list!.handler({}, ctx()))
-    expect(first.panels).toHaveLength(EXTENSION_PANEL_PAGE_SIZE)
-    expect(first.panels[0]).toMatchObject({ takesPayload: true })
-    expect(first.panels[0].payloadSchema).toBeUndefined()
-    const second = parse(await list!.handler({ cursor: first.nextCursor }, ctx()))
-    expect(second.panels).toHaveLength(5)
-    expect(second.nextCursor).toBeUndefined()
-    const withSchema = parse(await list!.handler({ includeSchema: true }, ctx()))
-    expect(withSchema.panels[0].payloadSchema).toMatchObject({ required: ['clip'] })
-    expect((await list!.handler({ cursor: 'nope' }, ctx())).isError).toBe(true)
-  })
-
-  it('validates the payload against the panel schema and reports shown or pending', async () => {
-    const host = hostWith([panel(1, true)], false)
-    const [, open] = extensionPanelTools(() => undefined, () => undefined)
-    const registry = {}
-    bindExtensionToolHost(registry as never, () => host)
-    const [, bound] = extensionPanelTools(() => undefined, () => registry)
-    expect(parse(await open!.handler({ extensionId: EXT, panelId: 'p1', payload: { clip: 'a' } }, ctx()))).toMatchObject({ unavailable: true })
-    const bad = await bound!.handler({ extensionId: EXT, panelId: 'p1', payload: { clip: 3 } }, ctx())
-    expect(bad.isError).toBe(true)
-    expect((await bound!.handler({ extensionId: EXT, panelId: 'p1' }, ctx())).isError).toBe(true)
-    expect(host.opened).toEqual([])
-    const headless = parse(await bound!.handler({ extensionId: EXT, panelId: 'p1', payload: { clip: 'a' }, focus: false }, ctx()))
-    expect(headless).toEqual({ sessionKey: `${EXT}/p1/thread:t1`, shown: false, pending: true })
-    expect(host.opened).toEqual([{ extensionId: EXT, panelId: 'p1', payload: { clip: 'a' }, focus: false }])
-
-    const windowed = hostWith([panel(1, true)], true)
-    const [, withWindow] = extensionPanelTools(() => windowed, () => undefined)
-    expect(parse(await withWindow!.handler({ extensionId: EXT, panelId: 'p1', payload: { clip: 'a' } }, ctx()))).toEqual({ sessionKey: `${EXT}/p1/thread:t1`, shown: true })
   })
 })

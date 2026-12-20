@@ -76,7 +76,7 @@ export function prepareSecretFetch(
   if (!binding)
     return reject(`${name} isn't bound to a service; ask for it again with secret_request and for.`)
   if (binding.signIn)
-    return reject(`${name} is a password for signing in at ${new URL(binding.origin).host}: fill it into that site's password field with browser_act (type fill, secret ${name}).`)
+    return reject(`${name} is a password for signing in at ${new URL(binding.origin).host}: click that site's password field, then type it with browser_act (action type, secret ${name}).`)
   if (!binding.header || !binding.origin)
     return reject('The service binding is unavailable. Ask for the secret again.')
   const method = args.method ?? 'GET'

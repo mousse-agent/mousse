@@ -1,67 +1,124 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 /**
- * The Threads list and its Working section share the sidebar's height, and the one in use takes most of it: the
- * section of the thread the pointer rests on, or, with the pointer away, the section of the open thread. The other
- * shrinks to a faded peek (threads-sidebar.css, `data-section-focus`), so the part not in use takes little room.
+ * The Threads list and its Working section share the sidebar's height. At rest the Working section is a peek: its
+ * heading and two whole rows, the next row's top faded out under them (one row when the list needs the room), however
+ * much free space there is. It grows to show every thread only while the pointer rests on one of its threads or the
+ * keyboard is on one; the open thread never grows it, and when the open thread is in Working the peek scrolls to it.
+ * While the list is in use (the pointer on it, or with the pointer away the open thread in it), Working dims.
  *
- * Only a thread row counts, never empty space or the Working heading, and nothing switches near that heading (a band
- * of `KEEP_OUT_PX` above and below it), so the heading holds still while the pointer goes to it. The pointer must rest
- * `HOVER_REST_MS`, nothing switches while a resize still slides (`SETTLE_MS`) or while a button is held, so a boundary
- * moving under a still pointer cannot flip the sections back and forth and a press never lands on a row that moved.
- * A row reached with the keyboard (focus-visible) brings its section forward at once.
+ * Only a thread row counts, never empty space or the Working heading, and nothing switches in a band of `KEEP_OUT_PX`
+ * above that heading, where a list row sits as the heading slides. The pointer must rest `HOVER_REST_MS`, nothing
+ * switches while a resize still slides (`SETTLE_MS`) or while a button is held, so a boundary moving under a still
+ * pointer cannot flip the sections back and forth and a press never lands on a row that moved. A row reached with the
+ * keyboard (focus-visible) brings its section forward at once.
  */
 
 export type SidebarSection = 'working' | 'list'
-
-/** The open Working section's height at rest, as a share of the window (`max-height: 35vh`, threads-sidebar.css). */
-export const WORKING_REST_SHARE = 0.35
 
 export const HOVER_REST_MS = 140
 export const SETTLE_MS = 320
 export const KEEP_OUT_PX = 28
 
+/** Whole rows the Working section shows at rest when the list leaves it the room. */
+export const REST_ROWS = 2
+/** How much of the next row shows under the peek's faded foot, so the fade has a row to fade. */
+export const REST_SLIVER_PX = 20
+/** The least the list keeps while Working is grown (threads-sidebar.css, `min-height` of the list). */
+export const LIST_PEEK_PX = 72
+
 const ROW = '.threads-sidebar-thread[data-thread-id]'
+const ROW_BOX = '.threads-sidebar-thread-container'
 const HEADING = '.threads-sidebar-working .threads-sidebar-heading'
 
-/** The section of the thread row at `target`; null off a row or within the band around the Working heading. */
+/** The section of the thread row at `target`; null off a row or within the band above the Working heading. */
 export function sectionAt(target: Element | null, y: number, heading: Element | null): SidebarSection | null {
   const row = target?.closest(ROW)
   if (!row) return null
   if (heading) {
     const box = heading.getBoundingClientRect()
-    if (y >= box.top - KEEP_OUT_PX && y <= box.bottom + KEEP_OUT_PX) return null
+    if (y >= box.top - KEEP_OUT_PX && y <= box.bottom) return null
   }
   if (row.closest('.threads-sidebar-working')) return 'working'
   if (row.closest('.threads-sidebar-scroll')) return 'list'
   return null
 }
 
+export interface WorkingRestInput {
+  /** The heading and padding around the rows. */
+  chrome: number
+  /** Each row's bottom edge, from the top of the rows. */
+  rowBottoms: readonly number[]
+  /** The whole section: chrome and every row. */
+  full: number
+  /** The height the list and Working share, from the list's top to Working's foot. */
+  shared: number
+  /** The height of the list's own rows. */
+  listNeed: number
+}
+
 /**
- * The open Working section's full height in `aside` (heading, padding and every row), and whether it holds more
- * threads than it shows at rest. Only then is there anything to resize for: a Working section that already shows every
- * thread neither grows (nothing more to show) nor shrinks (it would cut a row in half to save a few pixels the list does
- * not need). Grown, it slides to exactly that full height (`--working-full`), so the slide ends where its rows end
- * instead of stopping short on the way to a cap above them. Null full height while Working is closed.
+ * How tall the Working section is at rest: its heading and `REST_ROWS` whole rows with `REST_SLIVER_PX` of the next
+ * under the fade, or one row when the list's rows need the room. Never more than the whole section, so one that shows
+ * every thread is not cut.
  */
-export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open: boolean): { crowded: boolean; full: number | null } {
-  const [room, setRoom] = useState<{ crowded: boolean; full: number | null }>({ crowded: false, full: null })
-  useEffect(() => {
+export function workingRestHeight({ chrome, rowBottoms, full, shared, listNeed }: WorkingRestInput): number {
+  const upTo = (rows: number) => (rowBottoms.length <= rows ? full : Math.min(full, chrome + rowBottoms[rows - 1]! + REST_SLIVER_PX))
+  const two = upTo(REST_ROWS)
+  return listNeed > shared - two ? upTo(1) : two
+}
+
+export interface WorkingRoom {
+  /** It hides threads at rest: only then does it grow, and its foot fades. */
+  crowded: boolean
+  /** Its height at rest (`workingRestHeight`). */
+  rest: number | null
+  /** Its whole height (heading, padding and every row): grown, it slides to exactly there. */
+  full: number | null
+  /** The most it takes grown, leaving the list its one-row peek; its slide aims there, so it eases out instead of
+   * hitting the list mid-slide. */
+  reach: number | null
+}
+
+const NO_ROOM: WorkingRoom = { crowded: false, rest: null, full: null, reach: null }
+
+/**
+ * Measures the open Working section in `aside`, from its rows and the list beside it. The values do not change as the
+ * two trade height (the rows, the span from the list's top to Working's foot and the list's rows hold still), so
+ * growing it never ends its own reason to grow. Nothing while Working is closed.
+ */
+export function useWorkingRoom(asideRef: RefObject<HTMLElement | null>, open: boolean): WorkingRoom {
+  const [room, setRoom] = useState<WorkingRoom>(NO_ROOM)
+  // Before the frame is drawn, so the section never shows a first frame at another height.
+  useLayoutEffect(() => {
     const aside = asideRef.current
     const section = aside?.querySelector<HTMLElement>('.threads-sidebar-working')
     const scroll = section?.querySelector<HTMLElement>('.threads-sidebar-working-scroll')
-    const keep = (crowded: boolean, full: number | null) =>
-      setRoom((last) => (last.crowded === crowded && last.full === full ? last : { crowded, full }))
-    if (!open || !section || !scroll) { keep(false, null); return }
-    // What sits around the rows (heading, padding) plus the rows' full height, which does not change with the
-    // section's cap, so growing it never ends its own reason to grow.
+    const list = aside?.querySelector<HTMLElement>('.threads-sidebar-scroll')
+    const keep = (next: WorkingRoom) =>
+      setRoom((last) => (last.crowded === next.crowded && last.rest === next.rest && last.full === next.full && last.reach === next.reach ? last : next))
+    if (!open || !aside || !section || !scroll) { keep(NO_ROOM); return }
     const measure = () => {
-      const full = Math.ceil(section.offsetHeight - scroll.clientHeight + scroll.scrollHeight)
-      keep(full > window.innerHeight * WORKING_REST_SHARE, full)
+      const box = section.getBoundingClientRect()
+      const scrollTop = scroll.getBoundingClientRect().top
+      // The heading above the rows, from the boxes: the rounded offsetHeight and clientHeight differ by 1px from frame
+      // to frame while the section slides, and a `full` that flips with them restarts the slide every frame.
+      const chrome = scrollTop - box.top
+      const full = Math.ceil(chrome + scroll.scrollHeight)
+      const top = scrollTop - scroll.scrollTop
+      const rowBottoms = Array.from(scroll.querySelectorAll<HTMLElement>(ROW_BOX), (row) => row.getBoundingClientRect().bottom - top)
+      const shared = list ? box.bottom - list.getBoundingClientRect().top : Number.POSITIVE_INFINITY
+      // A list stretched past its rows (while Working is grown) reports its box, which is still no more than it can
+      // spare, so the answer is the same as at rest.
+      const listNeed = list ? list.scrollHeight : 0
+      const rest = Math.ceil(workingRestHeight({ chrome, rowBottoms, full, shared, listNeed }))
+      keep({ crowded: full > rest + 1, rest, full, reach: list ? Math.floor(shared - LIST_PEEK_PX) : null })
     }
     measure()
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    observer?.observe(aside)
     for (const child of Array.from(scroll.children)) observer?.observe(child)
+    for (const child of Array.from(list?.children ?? [])) observer?.observe(child)
     window.addEventListener('resize', measure)
     return () => {
       observer?.disconnect()
@@ -71,56 +128,47 @@ export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open:
   return room
 }
 
-/** The least a shrunk Working section keeps: its heading and about one row (threads-sidebar.css, `--working-peek`). */
-export const WORKING_PEEK_PX = 116
-/** The least the list keeps while Working is grown (threads-sidebar.css, `min-height` of the list). */
-export const LIST_PEEK_PX = 72
-
 /**
- * How far the two sections may slide in `aside`, from the span from the list's top to Working's foot, which does not
- * change as they trade height (nor do the list's rows), so the values hold still while they slide:
- * - `peek`: how tall Working stays while the list is in use, only as short as the list needs. A list that shows all
- *   its threads leaves it at its resting height, and one that needs part of it takes only that part, so the shrink
- *   never opens an empty gap between the list's last thread and Working.
- * - `reach`: the most Working can take while grown, leaving the list its one-row peek. Its slide aims there, not past
- *   it, so it runs its whole length and eases out instead of hitting the list mid-slide.
- * Null while there is nothing to measure (`enabled` false).
+ * Keeps the open thread's row in view inside the resting Working peek, above its faded foot, instead of growing the
+ * section for it. `openId` is null while there is nothing to keep in view (the thread is elsewhere, or Working is grown).
+ * `rest` re-places it when the peek changes height.
  */
-export function useWorkingPeek(asideRef: RefObject<HTMLElement | null>, enabled: boolean): { peek: number | null; reach: number | null } {
-  const [room, setRoom] = useState<{ peek: number | null; reach: number | null }>({ peek: null, reach: null })
+export function useOpenRowInPeek(asideRef: RefObject<HTMLElement | null>, openId: string | null, rest: number | null): void {
   useEffect(() => {
-    const aside = asideRef.current
-    const section = aside?.querySelector<HTMLElement>('.threads-sidebar-working')
-    const list = aside?.querySelector<HTMLElement>('.threads-sidebar-scroll')
-    const keep = (peek: number | null, reach: number | null) =>
-      setRoom((last) => (last.peek === peek && last.reach === reach ? last : { peek, reach }))
-    if (!enabled || !aside || !section || !list) { keep(null, null); return }
-    const measure = () => {
-      const shared = section.getBoundingClientRect().bottom - list.getBoundingClientRect().top
-      const rest = window.innerHeight * WORKING_REST_SHARE
-      keep(Math.round(Math.min(rest, Math.max(WORKING_PEEK_PX, shared - list.scrollHeight))), Math.floor(shared - LIST_PEEK_PX))
+    const scroll = asideRef.current?.querySelector<HTMLElement>('.threads-sidebar-working-scroll')
+    const section = scroll?.closest<HTMLElement>('.threads-sidebar-working')
+    if (!openId || !scroll || !section) return
+    const place = () => {
+      const button = Array.from(scroll.querySelectorAll<HTMLElement>(ROW)).find((row) => row.dataset.threadId === openId)
+      const row = button?.closest<HTMLElement>(ROW_BOX) ?? button
+      if (!row) return
+      const box = row.getBoundingClientRect()
+      const top = box.top - scroll.getBoundingClientRect().top + scroll.scrollTop
+      const bottom = top + box.height
+      const view = scroll.clientHeight - REST_SLIVER_PX
+      if (top < scroll.scrollTop) scroll.scrollTop = top
+      else if (bottom > scroll.scrollTop + view) scroll.scrollTop = bottom - view
     }
-    measure()
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
-    observer?.observe(aside)
-    for (const child of Array.from(list.children)) observer?.observe(child)
-    window.addEventListener('resize', measure)
-    return () => {
-      observer?.disconnect()
-      window.removeEventListener('resize', measure)
+    place()
+    // While the section still slides down to its rest, its scroller is taller and clamps the scroll: place the row
+    // again once it lands.
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === section && event.propertyName === 'max-height') place()
     }
-  }, [asideRef, enabled])
-  return room
+    section.addEventListener('transitionend', onEnd)
+    return () => section.removeEventListener('transitionend', onEnd)
+  }, [asideRef, openId, rest])
 }
 
 /**
- * The section to bring forward in `aside`, or null while there is nothing to choose between (`enabled` false: no open
- * Working section beside the list). `opened` is the section of the open thread, kept while the pointer is away.
+ * The section to bring forward in `aside`, or null while there is nothing to choose between (`enabled` false: no
+ * crowded Working section beside the list). Only the pointer or the keyboard grows Working; with the pointer away, an
+ * open thread in the list keeps the list forward (`opened`), and one in Working leaves it at rest.
  */
 export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled: boolean, opened: SidebarSection | null): SidebarSection | null {
-  // The section the pointer chose; undefined while it is outside the sidebar.
+  // The section the pointer or the keyboard chose; undefined while neither is in the sidebar.
   const [pointed, setPointed] = useState<SidebarSection | undefined>(undefined)
-  const focus = enabled ? (pointed ?? opened) : null
+  const focus = enabled ? (pointed ?? (opened === 'list' ? 'list' : null)) : null
   const current = useRef(focus)
   const settleUntil = useRef(0)
   useEffect(() => {
@@ -128,8 +176,8 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
     current.current = focus
   }, [focus])
 
-  // Disabled (Working closed or empty), what the pointer chose is forgotten: enabled again, the open thread's section
-  // leads until the pointer chooses again.
+  // Disabled (Working closed, empty or showing every thread), what the pointer chose is forgotten: enabled again, it
+  // starts from rest until the pointer chooses again.
   useEffect(() => {
     if (!enabled) setPointed(undefined)
   }, [enabled])
@@ -163,7 +211,8 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
     const onLeave = () => {
       inside = false
       window.clearTimeout(timer)
-      setPointed(undefined)
+      // The keyboard's choice outlasts the pointer while a row of the sidebar keeps the focus.
+      if (!aside.contains(document.activeElement) || !document.activeElement?.matches(':focus-visible')) setPointed(undefined)
     }
     const onDown = () => { pressed = true }
     const onUp = () => {
@@ -181,10 +230,16 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
       window.clearTimeout(timer)
       setPointed(section)
     }
+    // The keyboard leaving the sidebar puts Working back to rest, unless the pointer is still in it.
+    const onBlur = (event: FocusEvent) => {
+      if (inside || (event.relatedTarget instanceof Node && aside.contains(event.relatedTarget))) return
+      setPointed(undefined)
+    }
     aside.addEventListener('pointermove', onMove)
     aside.addEventListener('pointerleave', onLeave)
     aside.addEventListener('pointerdown', onDown)
     aside.addEventListener('focusin', onFocus)
+    aside.addEventListener('focusout', onBlur)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
     return () => {
@@ -193,6 +248,7 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
       aside.removeEventListener('pointerleave', onLeave)
       aside.removeEventListener('pointerdown', onDown)
       aside.removeEventListener('focusin', onFocus)
+      aside.removeEventListener('focusout', onBlur)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     }

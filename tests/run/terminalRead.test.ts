@@ -37,6 +37,7 @@ describe('an agent reads its thread\'s terminals', () => {
   let home: string
   let fx: DelegationFixture
   let pty: PtyManager
+  let orch: OrchestratorService
   let read: (args: Record<string, unknown>) => Promise<{ isError: boolean; body: Record<string, any>; text: string }>
   let listed: () => string[]
 
@@ -46,7 +47,7 @@ describe('an agent reads its thread\'s terminals', () => {
     // The shells are ended by their own pid: the platform's process-tree addon is part of a built app, not of the tests.
     pty = new PtyManager({ treeSignaler: { signal: (pid, mode) => { try { process.kill(pid, mode === 'kill' ? 'SIGKILL' : 'SIGTERM') } catch { /* gone */ } } } })
     const settings = () => getDefaultSettings()
-    const orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), pty, { get: settings, getSettings: settings } as never, {} as never)
+    orch = new OrchestratorService(fx.engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), pty, { get: settings, getSettings: settings } as never, {} as never)
     orch.setThreadStore(new ThreadDataStore(new ProjectManager(), home))
     // A key the user saved in Settings: no thread was ever given it, and it is still hidden.
     writeProfileSecret(home, 'DEPLOY_TOKEN', TOKEN)
@@ -68,6 +69,7 @@ describe('an agent reads its thread\'s terminals', () => {
 
   afterEach(async () => {
     await pty.shutdown({ timeoutMs: 10_000 })
+    orch.detachRunEngine()
     fx.dispose()
     rmSync(home, { recursive: true, force: true })
   })
@@ -85,10 +87,6 @@ describe('an agent reads its thread\'s terminals', () => {
   const exited = (ptyId: string) => new Promise<void>((resolve) => {
     if (!pty.isAlive(ptyId)) return resolve()
     pty.on('exit', (event: { ptyId: string }) => { if (event.ptyId === ptyId) resolve() })
-  })
-
-  it('is listed to the thread\'s agent', () => {
-    expect(listed()).toContain('terminal_read')
   })
 
   it('quotes the error a failed command printed, without colors, with its exit code, after the shell exited, and hides a saved secret', async () => {
@@ -137,27 +135,6 @@ describe('an agent reads its thread\'s terminals', () => {
     expect(() => pty.write(server, 'echo hi\n')).not.toThrow()
   })
 
-  it('names the terminal with the newest output by default, and reads any other by id', async () => {
-    const older = await shell('t1', { sh: `printf 'old build failed\\n'; exit 1`, ps: `'old build failed'; exit 1` }, 'failed')
-    await exited(older)
-    await new Promise((resolve) => setTimeout(resolve, 15))
-    const newer = await shell('t1', { sh: `printf 'tests: 3 passed\\n'; sleep 30`, ps: `'tests: 3 passed'; Start-Sleep 30` }, 'passed')
-    expect((await read({})).body.output.terminalId).toBe(newer)
-    const picked = await read({ terminalId: older })
-    expect(picked.body.output.text).toContain('old build failed')
-    // The running one is numbered as the panel numbers its tabs; one that ended is numbered apart (its tab may run a new shell).
-    expect(picked.body.terminals.map((terminal: { terminalId: string; title: string }) => [terminal.terminalId, terminal.title])).toEqual([[newer, 'Terminal'], [older, 'Ended terminal']])
-  })
-
-  it('pages back through long output by line number', async () => {
-    const long = await shell('t1', { sh: `i=1; while [ $i -le 300 ]; do echo "row $i"; i=$((i+1)); done`, ps: '1..300 | ForEach-Object { "row $_" }' }, 'row 300')
-    const last = await read({ terminalId: long, lines: 100 })
-    expect(last.body.output).toMatchObject({ fromLine: 201, toLine: 300, more: expect.stringContaining('before 201') })
-    const back = await read({ terminalId: long, lines: 100, before: last.body.output.fromLine })
-    expect(back.body.output.text.split('\n')[0]).toBe('row 101')
-    expect(back.body.output.toLine).toBe(200)
-  })
-
   it('reads only the thread\'s own terminals', async () => {
     const theirs = await shell('t2', { sh: `printf 'other thread\\n'; sleep 30`, ps: `'other thread'; Start-Sleep 30` }, 'other')
     const { body } = await read({})
@@ -170,18 +147,9 @@ describe('an agent reads its thread\'s terminals', () => {
 
   it('a thread on another computer, with this one not connected to others, is refused and nothing here is read', async () => {
     await shell('t1', { sh: `printf 'local output\\n'; exit 0`, ps: `'local output'; exit 0` }, 'local output')
-    const { isError, text } = await read({ threadId: `nod_${'b'.repeat(26)}:t1` })
+    const { isError, body, text } = await read({ threadId: `nod_${'b'.repeat(26)}:t1` })
     expect(isError).toBe(true)
-    expect(text).toMatch(/connected to your other computers/)
+    expect(body).toMatchObject({ refused: { code: 'unavailable' } })
     expect(text).not.toContain('local output')
-  })
-
-  it('forgets a thread\'s terminals, ended ones too, when the thread goes away', async () => {
-    const done = await shell('t1', { sh: `printf 'x\\n'; exit 0`, ps: `'x'; exit 0` }, 'x')
-    await exited(done)
-    const live = await shell('t1', { sh: `printf 'y\\n'; sleep 30`, ps: `'y'; Start-Sleep 30` }, 'y')
-    pty.killByThreadId('t1')
-    await exited(live)
-    expect((await read({})).body.terminals).toEqual([])
   })
 })

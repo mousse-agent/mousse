@@ -1,14 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import type { ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { instanceEnv } from '../../src/mms/harness/env'
 import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
-import { PiRpcEngine, type PiRpcEngineOptions } from '../../src/mms/harness/pi/engine'
+import { PiRpcEngine } from '../../src/mms/harness/pi/engine'
 import type { AdapterHost, TurnControl, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import type { ProviderRef } from '../../src/mms/run/types'
-import type { Message } from '../../src/shared/transcript'
 import { cleanBase, piPackage, scratchDir, startRecorder, testExtension, type RecordedRequest, type Recorder } from './piRpcFixture'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // Pi sessions across threads with the real pinned Pi child and an OpenAI-compatible mock on
 // 127.0.0.1: native forks, and history handed to a new session (seeded, or as a preamble). Fake key
@@ -34,7 +34,7 @@ function replies(texts: string[]) {
   }
 }
 
-async function setup(options: Pick<PiRpcEngineOptions, 'onSeed'> = {}) {
+async function setup() {
   const scratch = scratchDir('mousse-pi-sessions-')
   cleanups.push(() => scratch.cleanup())
   const recorder: Recorder = await startRecorder()
@@ -63,8 +63,7 @@ async function setup(options: Pick<PiRpcEngineOptions, 'onSeed'> = {}) {
     apiKey: () => 'fake-mock-key',
     readyDeadlineMs: 15_000,
     settings: { retry: { enabled: false, maxRetries: 0, baseDelayMs: 10, provider: { maxRetries: 0 } } },
-    notice: (threadId, notice) => void notices.push({ threadId, ...notice }),
-    ...options
+    notice: (threadId, notice) => void notices.push({ threadId, ...notice })
   })
   cleanups.push(() => engine.stop())
   const project = join(scratch.dir, 'project')
@@ -81,12 +80,12 @@ function harness(project: string, overrides: Partial<TurnInput> = {}) {
   }
   const sink: TurnSink = {
     text: () => {}, thinking: () => {}, tool: () => {}, nativeMessages: () => {}, compaction: () => {}, retry: () => {}, progress: () => {},
-    usage: () => {}, providerRef: () => {}, steerAccepted: () => {}, providerMetrics: () => {}, lineEdits: () => {}
+    usage: () => {}, providerRef: () => {}, providerMetrics: () => {}, lineEdits: () => {}
   }
-  const ctl: TurnControl = { drainSteer: () => undefined, heartbeat: () => {} }
+  const ctl: TurnControl = { delivery: noDelivery(), heartbeat: () => {} }
   const host: AdapterHost = {
     tools: {},
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => `${input.nativeHistory ?? ''}\nuser: ${prompt}\nassistant: ${text}` }
+    context: { headEntryIdAfterTurn: (text) => `${input.headEntryId ?? ''}\nuser: ${prompt}\nassistant: ${text}` }
   }
   return { input, sink, ctl, host }
 }
@@ -123,7 +122,7 @@ describe('Pi RPC sessions with the real Pi child', () => {
     const { engine, recorder, project, stateDir, notices, scratch } = await setup()
     recorder.respond(replies(['First answer', 'Second answer', 'Fork of latest', 'Fork of first']))
     const first = await run(engine, harness(project))
-    const second = await run(engine, harness(project, { runId: 'r2', prompt: 'Second question', nativeHistory: `\nuser: Say hello\nassistant: First answer` }))
+    const second = await run(engine, harness(project, { runId: 'r2', prompt: 'Second question', headEntryId: `\nuser: Say hello\nassistant: First answer`, priorHistory: `\nuser: Say hello\nassistant: First answer` }))
     const source = second.providerRef as ProviderRef
     expect(source.sessionId).toBe(first.providerRef.sessionId)
 
@@ -160,9 +159,7 @@ describe('Pi RPC sessions with the real Pi child', () => {
     recorder.respond(replies(['First answer', 'Planned answer', 'Fork of first']))
     const first = await run(engine, harness(project))
     // A read-only turn offers no write tool, so the second turn's tool set differs from the first's.
-    const second = await run(engine, harness(project, { runId: 'r2', prompt: 'Plan it', child: { readOnly: true }, nativeHistory: `
-user: Say hello
-assistant: First answer` }))
+    const second = await run(engine, harness(project, { runId: 'r2', prompt: 'Plan it', child: { readOnly: true }, headEntryId: `\nuser: Say hello\nassistant: First answer`, priorHistory: `\nuser: Say hello\nassistant: First answer` }))
     const source = second.providerRef as ProviderRef
     expect(source.sessionId).toBe(first.providerRef.sessionId)
     const roles = (sessionMessages(stateDir, source.sessionId!) as Array<{ role: string }>).map((message) => message.role)
@@ -179,62 +176,21 @@ assistant: First answer` }))
     expect(notices).toEqual([])
   }, 120_000)
 
-  it('hands a pi-loop thread’s history to a seeded session: Pi sends the prior messages as messages, and the thread is told', async () => {
+  it('hands a thread’s prior history over in the prompt preamble when starting a fresh Pi session, and resumes it thereafter', async () => {
     const { engine, recorder, project, stateDir, notices } = await setup()
-    recorder.respond(replies(['Seeded reply', 'Resumed reply']))
-    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
-    const legacy: Message[] = [
-      { role: 'user', content: 'Earlier question', timestamp: 1 },
-      { role: 'assistant', content: [{ type: 'toolCall', id: 'call_legacy', name: 'read', arguments: { path: 'notes.txt' } }], api: 'openai-completions', provider: 'mock', model: 'mock-model', usage, stopReason: 'toolUse', timestamp: 2 },
-      { role: 'toolResult', toolCallId: 'call_legacy', toolName: 'read', content: [{ type: 'text', text: 'notes body' }], isError: false, timestamp: 3 },
-      { role: 'assistant', content: [{ type: 'text', text: 'Earlier answer' }], api: 'openai-completions', provider: 'mock', model: 'mock-model', usage, stopReason: 'stop', timestamp: 4 },
-      { role: 'user', content: 'Say hello', timestamp: 5 }
-    ]
-    const turn = harness(project, { threadId: 'legacy', messages: legacy, nativeHistory: 'pi-loop history' })
+    recorder.respond(replies(['Preamble reply', 'Resumed reply']))
+    const turn = harness(project, { threadId: 'legacy', headEntryId: 'user: Earlier question\nassistant: Earlier answer', priorHistory: 'user: Earlier question\nassistant: Earlier answer' })
     const result = await run(engine, turn)
-    expect(result.text).toBe('Seeded reply')
-    const messages = sent(recorder.requests.at(-1))
-    expect(messages).toEqual(['user: Earlier question', 'assistant: ', 'tool: notes body', 'assistant: Earlier answer', 'user: Say hello'])
-    expect(messages.join('\n')).not.toContain('Previous conversation')
-    expect(notices).toEqual([{ threadId: 'legacy', code: 'history_injected', message: expect.stringContaining('history handed over') }])
-    // The seeded session is the thread's from now on: the next turn resumes it with no notice.
-    expect(savedThreads(stateDir).legacy.sessionId).toBe(result.providerRef.sessionId)
-    await run(engine, harness(project, { threadId: 'legacy', runId: 'r2', prompt: 'And then?', nativeHistory: `pi-loop history\nuser: Say hello\nassistant: Seeded reply` }))
-    expect(sent(recorder.requests.at(-1)).slice(-3)).toEqual(['user: Say hello', 'assistant: Seeded reply', 'user: And then?'])
-    expect(notices).toHaveLength(1)
-    // Forking the seeded session at another thinking level leaves the source file as it was.
-    const sourceFile = join(stateDir, 'sessions', readdirSync(join(stateDir, 'sessions')).find((entry) => entry.endsWith(`_${result.providerRef.sessionId}.jsonl`))!)
-    const before = readFileSync(sourceFile, 'utf8')
-    const fork = await engine.forkSession({ ...(result.providerRef as ProviderRef), model: `${(result.providerRef as ProviderRef).model}:high` }, 1, { threadId: 'seed-fork' })
-    expect(fork?.sessionId).toBeTruthy()
-    expect(readFileSync(sourceFile, 'utf8')).toBe(before)
-  }, 120_000)
-
-  it('a seed Pi does not load as written falls back to the preamble', async () => {
-    const corrupted: string[] = []
-    const { engine, recorder, project, stateDir, notices } = await setup({
-      // Only the header, the model and thinking entries and the first message survive: Pi loads it,
-      // `get_messages` disagrees.
-      onSeed: (file) => {
-        corrupted.push(file)
-        writeFileSync(file, `${readFileSync(file, 'utf8').split('\n').slice(0, 4).join('\n')}\n`)
-      }
-    })
-    recorder.respond(replies(['Preamble reply']))
-    const legacy: Message[] = [
-      { role: 'user', content: 'Earlier question', timestamp: 1 },
-      { role: 'assistant', content: [{ type: 'text', text: 'Earlier answer' }], api: 'openai-completions', provider: 'mock', model: 'mock-model', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: 2 },
-      { role: 'user', content: 'Say hello', timestamp: 3 }
-    ]
-    const result = await run(engine, harness(project, { threadId: 'legacy', messages: legacy, nativeHistory: 'user: Earlier question\nassistant: Earlier answer' }))
     expect(result.text).toBe('Preamble reply')
-    expect(corrupted).toHaveLength(1)
-    expect(existsSync(corrupted[0])).toBe(false)
     const messages = sent(recorder.requests.at(-1))
     expect(messages).toHaveLength(1)
     expect(messages[0]).toContain('Previous conversation (context only; do not repeat earlier actions):\nuser: Earlier question\nassistant: Earlier answer')
     expect(messages[0]).toContain('Say hello')
-    expect(notices).toEqual([{ threadId: 'legacy', code: 'history_injected', message: expect.any(String) }])
-    expect(corrupted[0]).not.toContain(savedThreads(stateDir).legacy.sessionId)
+    expect(notices).toEqual([{ threadId: 'legacy', code: 'history_injected', message: expect.stringContaining('history handed over') }])
+    // The fresh session is the thread's from now on: the next turn resumes it with no notice.
+    expect(savedThreads(stateDir).legacy.sessionId).toBe(result.providerRef.sessionId)
+    await run(engine, harness(project, { threadId: 'legacy', runId: 'r2', prompt: 'And then?', headEntryId: `user: Earlier question\nassistant: Earlier answer\nuser: Say hello\nassistant: Preamble reply`, priorHistory: `user: Earlier question\nassistant: Earlier answer\nuser: Say hello\nassistant: Preamble reply` }))
+    expect(sent(recorder.requests.at(-1)).slice(-2)).toEqual(['assistant: Preamble reply', 'user: And then?'])
+    expect(notices).toHaveLength(1)
   }, 120_000)
 })

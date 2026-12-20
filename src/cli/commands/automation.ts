@@ -13,7 +13,6 @@ import { exitWithError, formatTable, writeOutput } from '../output'
 import { closeMmsContext, openMms } from '../mmsContext'
 import { AUTOMATION_HELP } from '../help'
 
-/** `mousse-cli automation …` (and its alias `schedule`): the profile's scheduled automations. */
 export async function runAutomation(args: ParsedArgs): Promise<void> {
   const { globals, subcommand, positional, flags } = args
 

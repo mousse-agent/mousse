@@ -16,6 +16,7 @@ import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService
 import type { CodexLaunch, CodexProcess } from '../src/mms/harness/vendors/codex/CodexAppServerClient'
 import { CodexProviderService } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import { codexFixtureAccessToken } from '../src/mms/run/testkit/codexAppServerReplay'
+import { fakeDelivery } from './support/deliveryControl'
 
 type Message = { id?: number | string; method?: string; params?: Record<string, unknown> }
 
@@ -139,7 +140,7 @@ function create(server: ReturnType<typeof sharedServer>): CodexProviderService {
   return service
 }
 
-it('delivers each thread its own events in its own context, after a steer was cut into the thread that started the process', async () => {
+it('delivers each thread its own events in its own context, after Interrupt & send cut a steer into the thread that started the process', async () => {
   const server = sharedServer()
   const service = create(server)
   const thread = new AsyncLocalStorage<string>()
@@ -148,23 +149,28 @@ it('delivers each thread its own events in its own context, after a steer was cu
   const callbacks = (chat: string) => ({
     onText: (text: string) => seen.push({ chat, context: thread.getStore(), scope: currentWorkScope(), what: text }),
     onTool: (event: { title?: string }) => seen.push({ chat, context: thread.getStore(), scope: currentWorkScope(), what: `tool ${event.title ?? ''}` }),
-    onSteer: (text: string) => seen.push({ chat, context: thread.getStore(), scope: currentWorkScope(), what: `steer ${text}` })
+    onSteerRead: () => seen.push({ chat, context: thread.getStore(), scope: currentWorkScope(), what: 'steer read' })
   })
   /** A chat run as a turn runs: in its thread's context and work scope. */
   const asThread = <T>(chat: string, work: () => T): T => thread.run(chat, () => runInWorkScope(threadScope(chat), work))
 
-  // Thread A starts the process with a long command; a person's message is cut into its turn.
+  // Thread A starts the process with a long command; a person's message is cut into its turn (Interrupt & send).
+  const delivery = fakeDelivery()
+  const ofA = callbacks('A')
   let steered = false
   const a = asThread('A', () => service.chat({
     threadId: 'A', cwd: home, model: 'gpt-x', prompt: 'LONG work in A',
-    ...callbacks('A'),
-    drainSteerEntry: () => {
-      if (steered || !server.requests.some((message) => message.method === 'turn/start')) return undefined
+    ...ofA,
+    onTool: (event) => {
+      ofA.onTool(event)
+      if (steered) return
       steered = true
-      return { text: 'STEER-A please also report the date', token: 'drain-1', cut: true }
-    }
+      delivery.offer('STEER-A please also report the date', 'interrupt')
+    },
+    delivery: delivery.port
   }))
   const resultA = await a
+  expect(delivery.reports).toEqual([['providerOwned', 'batch-1'], ['consumed', 'batch-1']])
   expect(server.requests.filter((message) => message.method === 'turn/interrupt')).toHaveLength(1)
   expect(resultA.text).toContain('STEER-A')
 

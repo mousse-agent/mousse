@@ -9,7 +9,7 @@ import type {
 } from '../../../shared/net'
 import type { AppendOutcome, BlobStore, EngineCaller, StreamStore } from '../../net/contracts'
 import type { DurableRpcDispatcher } from '../../net/sync/rpcDispatcher'
-import { engineControl, engineLimits } from '../limits'
+import { engineLimits } from '../limits'
 import { helloAbout, type HelloAbout } from './about'
 import type { HelloProofPort } from '../computerProof'
 import { HelloGate, type HeldStream } from './helloGate'
@@ -134,9 +134,9 @@ export interface EngineHostPort {
   /** A `mousse.botview` stream from a caller this connection serves: one live view of a bot's browser. */
   botview?(connection: EngineConnection, stream: EngineStream): void
   /**
-   * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread agent's browser, on the
-   * thread's own lane (`RemoteThreadBrowsers`). Answers the listener for the stream's messages, its first included;
-   * the caller is checked for each watch there. Without it the watch is `bad_request`, as from an older app.
+   * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread's browser, on the thread's
+   * own lane (`LegacyThreadBrowsers`). Answers the listener for the stream's messages, its first included; the caller is
+   * checked for each watch there. Without it the watch is `bad_request`, as from an older app.
    */
   threadview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void
   /**
@@ -200,6 +200,8 @@ export class EngineHost {
   private readonly subscriptions = new Set<HostSubscription>()
   /** The caller's `access.*` exchanges on this connection (opened with `access.open`). */
   private readonly accessChannels = new WeakSet<Channel>()
+  private accessWatch?: Channel
+  private readonly lifetime = new AbortController()
   private closed = false
   /** The connection's handshake (`HelloGate`): nothing but the hello is served until it opens. */
   private readonly gate: HelloGate
@@ -226,6 +228,16 @@ export class EngineHost {
     })
     connection.onStream((stream) => this.accept(stream))
     connection.onClose(() => this.close())
+  }
+
+  accessChanged(): void {
+    const watch = this.accessWatch
+    if (!watch?.isOpen()) return
+    try {
+      watch.send({ t: 'access.changed' })
+    } catch {
+      watch.reset('closed')
+    }
   }
 
   /** Sends what was added to a stream to each subscription that is caught up on it. */
@@ -256,7 +268,10 @@ export class EngineHost {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.lifetime.abort()
     for (const sub of [...this.subscriptions]) sub.drop()
+    this.accessWatch?.end()
+    this.accessWatch = undefined
     this.gate.close('closed')
   }
 
@@ -309,8 +324,8 @@ export class EngineHost {
       return
     }
     if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') {
-      // The tunnels and the browser views read their own stream; the caller is checked here first, and each one's own
-      // refusal as it opens (the editor's; the bot level and the bot's Devices).
+      // The tunnels and the bot browser views read their own stream; the caller is checked here first, and each one's
+      // own refusal as it opens (the editor's; the bot level and the bot's Devices).
       try {
         if (this.closed) throw new NetError('peer_offline')
         this.port.caller(this.connection)
@@ -358,7 +373,12 @@ export class EngineHost {
       // `access.open`, access messages and pairback before the gate opens: refused.
       if (stream.label === 'mousse.hello') return this.gate.message(channel, stream.role, message, (error) => refuse(error))
       // A caller refused now is refused at once, not held for a hello.
-      if (this.gate.state === 'closed' || !this.callerNow()) return refuse(new NetError('forbidden'))
+      if (this.gate.state === 'closed') return refuse(new NetError('forbidden'))
+      try {
+        this.port.caller(this.connection)
+      } catch (error) {
+        return refuse(error)
+      }
       let paused = false
       const entry: HeldStream = {
         bytes: sizeOf(message),
@@ -400,12 +420,7 @@ export class EngineHost {
         // Read for every message: a pairing removed or a grant replaced serves nothing more.
         const caller = this.port.caller(this.connection)
         phone = botLane && this.port.isPhone?.(caller) === true
-        if (
-          first &&
-          stream.label === 'mousse.rpc' &&
-          message.header.t === 'browser.watch' &&
-          this.port.threadview
-        ) {
+        if (first && stream.label === 'mousse.rpc' && message.header.t === 'browser.watch' && this.port.threadview) {
           view = this.port.threadview(caller, channel)
           return view(message)
         }
@@ -464,6 +479,17 @@ export class EngineHost {
       case 'mousse.hello':
         if (this.accessChannels.has(channel)) {
           this.port.access!.message(caller, channel, h)
+          return
+        }
+        if (h.t === 'access.watch') {
+          if (!first || Object.keys(h).length !== 1) throw new NetError('bad_request')
+          this.accessWatch?.end()
+          this.accessWatch = channel
+          channel.onEnd(() => {
+            if (this.accessWatch === channel) this.accessWatch = undefined
+            channel.end()
+          })
+          this.accessChanged()
           return
         }
         if (h.t === 'access.open') {
@@ -545,14 +571,7 @@ export class EngineHost {
     // A handler runs to its deadline: a lost connection does not stop it (the caller asks for its result on the
     // next one); only a revocation does.
     const deadline = AbortSignal.timeout(deadlineMs)
-    const signals = [deadline, this.port.revoked(caller)]
-    // The path-switch check's control: the old path closing (PATH_REPLACED) aborts what still runs on it.
-    if (engineControl('abort-on-path-replaced')) {
-      const replaced = new AbortController()
-      this.connection.onClose(() => replaced.abort(new NetError('peer_offline')))
-      signals.push(replaced.signal)
-    }
-    const signal = AbortSignal.any(signals)
+    const signal = AbortSignal.any([deadline, this.port.revoked(caller)])
     try {
       const result = await this.port.rpc.dispatch(
         h.method,
@@ -562,9 +581,12 @@ export class EngineHost {
           id,
           caller,
           signal,
+          connection: this.lifetime.signal,
           deadlineAt: this.port.now() + deadlineMs,
           progress: (data) => {
-            if (channel.isOpen()) channel.send({ t: 'progress', data })
+            if (!channel.isOpen()) return
+            channel.send({ t: 'progress', data })
+            return channel.drained()
           }
         }
       )

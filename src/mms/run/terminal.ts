@@ -4,18 +4,7 @@ import { Inbox } from './Inbox'
 import { stableStringify } from './json'
 import type { RunStore } from './RunStore'
 import { cancelApprovalRows } from './ThreadApprovals'
-import type { AttemptStatus, ChildResultPayload, InboxKind, InboxRecord, RunOutcome, RunRecord } from './types'
-
-/**
- * An inbox row the run owes its own thread, written in the run's terminal transaction before the
- * subagent's waiting tasks are judged (an integration run's outcome). The row is what keeps the
- * thread busy until its model has read the outcome, so the tasks waiting on it cannot publish an
- * answer that predates it.
- */
-export interface TerminalNotice {
-  kind: InboxKind
-  payload: unknown
-}
+import type { AttemptStatus, ChildResultPayload, InboxRecord, RunOutcome, RunRecord } from './types'
 
 export type RunTerminalStatus = 'completed' | 'interrupted' | 'failed' | 'cancelled' | 'uncertain'
 
@@ -42,7 +31,7 @@ export function writeTerminalRun(
   status: RunTerminalStatus,
   outcome: RunOutcome | undefined,
   completedAt: string,
-  options: { resultText?: string; notice?: TerminalNotice } = {}
+  options: { resultText?: string } = {}
 ): RunRecord {
   return store.db.transaction(() => {
     // A Stop an agent asked for ends the run as the agent's, and one that reached it from its launcher as the
@@ -77,56 +66,12 @@ export function writeTerminalRun(
     // requests whose answer continues the thread (SPEC §17.6).
     if (status !== 'uncertain' && outcome?.interruptedBy !== 'daemon_restart')
       cancelApprovalRows(store, 'run_id = ?', [next.runId], 'turn_ended')
-    // Before anything is acknowledged or judged, so every evaluation below sees the row.
-    const notice = options.notice ?? interruptedIntegrationNotice(store, next)
-    if (notice) new Inbox(store).append({ threadId: next.threadId, runId: next.runId, kind: notice.kind, payload: notice.payload })
     // Rows this run delivered are acknowledged first (inside, the thread is evaluated as they move)...
     acknowledgeDeliveredRows(store, next)
     // ...then, whatever moved or not, once more with the run's own end.
     store.settleHold(next.threadId)
     return next
   })
-}
-
-/**
- * An integration run that ended without its executor writing the outcome (boot ending active runs and
- * cancelling queued ones, reconciler rule 2 after a lost lease, a cancel) still owes its thread an outcome row, or the subagent whose last live work it was would publish an
- * answer that predates the integration. The merge may or may not have happened, so the row says
- * so. `delegationId` comes from the run's `turn.start` payload.
- *
- * A run the user stopped is left out on purpose: a user's Stop publishes right away (D2's rule for
- * every delivery the user stops), and the user already knows the integration did not finish. That
- * includes reconciler rule 3, which ends a Stop that did not land as `interruptedBy: 'user'`. A Stop an
- * agent asked for (`interruptedBy: 'agent'`) is not left out: the user may not know the integration was
- * cut off, so the thread still gets the row. A run
- * that completed has its outcome written by the executor. A run that already has an `integration_*`
- * row (the executor's own fallback wrote one before the run was ended) owes no second one.
- */
-function interruptedIntegrationNotice(store: RunStore, run: RunRecord): TerminalNotice | null {
-  if (run.source !== 'integration' || run.status === 'completed' || run.outcome?.interruptedBy === 'user') return null
-  const written = store.db
-    .statement("SELECT 1 FROM inbox WHERE thread_id = ? AND run_id = ? AND kind = 'reconcile_notice' AND json_extract(payload, '$.type') IN ('integration_completed', 'integration_failed') LIMIT 1")
-    .get(run.threadId, run.runId)
-  if (written) return null
-  const effect = store.db.statement("SELECT payload FROM effects WHERE run_id = ? AND kind = 'turn.start' ORDER BY rowid LIMIT 1").get(run.runId)
-  let delegationId: string | undefined
-  try {
-    const payload = JSON.parse(String(effect?.payload ?? 'null')) as { kind?: unknown; delegationId?: unknown } | null
-    if (payload?.kind === 'integration' && typeof payload.delegationId === 'string') delegationId = payload.delegationId
-  } catch {
-    /* no payload to read: the row names no task */
-  }
-  const task = delegationId ? `delegated task ${delegationId}` : 'a delegated task'
-  return {
-    kind: 'reconcile_notice',
-    payload: {
-      type: 'integration_failed',
-      // Marks the row as the terminal write's, so the executor can correct it if the merge did finish.
-      interrupted: true,
-      ...(delegationId ? { delegationId } : {}),
-      text: `Integration of ${task} was interrupted before its outcome was known; check the workspace.`
-    }
-  }
 }
 
 /**

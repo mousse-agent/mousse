@@ -289,9 +289,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...manifest.appTools.filter((tool) => !BOT_GROUP_PERMISSIONS.has(tool) && (tool !== BOT_AUTOMATION_ENABLE_TOOL || enablesAutomations)),
     ...(themes ? [...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS] : []),
     ...(profiler ? (own?.frontDesk ? BOT_PROFILER_CHAT_TOOLS : BOT_PROFILER_TOOLS) : []),
-    // Handing its browser to the owner asks them to act: a main turn's alone (never a subagent's, whose words go to its
-    // work, or a consult's), as asking for computer use is.
-    ...(browser ? BOT_BROWSER_TOOLS.filter((tool) => tool !== 'browser_request_human' || own?.owner === true) : []),
+    ...(browser ? BOT_BROWSER_TOOLS : []),
     ...(computer ? BOT_COMPUTER_TOOLS : []),
     // Asking the owner to set computer use up on this computer: any main turn of its work (never a subagent or a
     // consult, which have no `own`; the front desk holds no computer at all).

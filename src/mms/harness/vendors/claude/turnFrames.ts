@@ -460,7 +460,7 @@ export class TurnFrames {
     const kind = this.contexts.get(callId)?.kind
     const summary = taskEndSummary(frame.summary, kind)
     const usage = record(frame.usage)
-    const duration = typeof usage?.duration_ms === 'number' && (kind === 'subagent' || kind === 'command') ? usage.duration_ms : undefined
+    const duration = typeof usage?.duration_ms === 'number' && (kind === 'subagent' || kind === 'command' || kind === 'agent_workflow') ? usage.duration_ms : undefined
     const outcome =
       frame.status === 'failed'
         ? { status: 'failed' }

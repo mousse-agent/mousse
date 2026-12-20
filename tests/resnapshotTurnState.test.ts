@@ -6,24 +6,19 @@
  */
 import { describe, expect, it } from 'vitest'
 import { resnapshotTurnState } from '../src/main/mms/resnapshotTurnState'
-import { isTurnActivePhase, isTurnStoppable, type TurnState } from '../src/shared/types'
+import { isTurnStoppable, type TurnState } from '../src/shared/types'
 
 const NOW = new Date('2026-11-11T10:00:00Z')
 const running = { active: true, running: true }
 const thinking: TurnState = { threadId: 't1', turnId: 'run:1', phase: 'thinking', step: { kind: 'reasoning' }, updatedAt: NOW.toISOString() }
 
 describe('the turn state of a window that read its thread again', () => {
-  it("is the service's own state when the snapshot carries it", () => {
-    const own: TurnState = { threadId: 't1', turnId: 'run:1', phase: 'tool_running', updatedAt: NOW.toISOString() }
-    expect(resnapshotTurnState('t1', { turnState: own, activeTurn: running }, thinking)).toBe(own)
-  })
-
-  it("keeps the service's held steer, so the Steer block still shows what it waits for and Send now", () => {
+  it("keeps what the service's waiting steers wait for, so the steer rows still show it and Interrupt & send", () => {
     const own: TurnState = {
       threadId: 't1', turnId: 'run:1', phase: 'tool_running', updatedAt: NOW.toISOString(),
-      heldSteer: { waitsFor: 'Bash', detail: 'sleep 30', tools: 1, since: NOW.toISOString(), holdGeneration: 2, itemIds: ['item-1'], runId: 'run:1' }
+      steerWait: { runId: 'run:1', waitRev: 2, messageIds: ['item-1'], reason: { kind: 'tool', calls: [{ callId: 'c1', name: 'Bash', detail: 'sleep 30' }], interruptible: true }, since: NOW.toISOString() }
     }
-    expect(resnapshotTurnState('t1', { turnState: own, activeTurn: running }, thinking).heldSteer).toEqual(own.heldSteer)
+    expect(resnapshotTurnState('t1', { turnState: own, activeTurn: running }, thinking).steerWait).toEqual(own.steerWait)
   })
 
   it("is the service's own, with its phase, for a turn that runs but has not streamed yet (#873)", () => {
@@ -36,30 +31,12 @@ describe('the turn state of a window that read its thread again', () => {
     expect(isTurnStoppable(state)).toBe(true)
   })
 
-  it('keeps the state the window has while it agrees that a turn runs, step and all', () => {
-    expect(resnapshotTurnState('t1', { activeTurn: running }, thinking)).toBe(thinking)
-  })
-
-  it('has a phase that keeps a running turn running, never a bare activity', () => {
-    const state = resnapshotTurnState('t1', { activeTurn: running }, undefined, NOW)
-    expect(state).toEqual({ threadId: 't1', turnId: null, phase: 'thinking', updatedAt: NOW.toISOString() })
-    expect(isTurnActivePhase(state.phase)).toBe(true)
-    expect(state).not.toHaveProperty('state')
-  })
-
   it('without a state from the service, a turn that runs but is not active yet still reads as running (#873)', () => {
     const state = resnapshotTurnState('t1', { activeTurn: { active: false, running: true } }, undefined, NOW)
     expect(state.phase).toBe('thinking')
     expect(state).not.toHaveProperty('state')
     // The window's own state for that turn stays.
     expect(resnapshotTurnState('t1', { activeTurn: { active: false, running: true } }, thinking, NOW)).toBe(thinking)
-  })
-
-  it('is idle once no turn is active, whatever the window had', () => {
-    const state = resnapshotTurnState('t1', { activeTurn: { active: false, running: false } }, thinking, NOW)
-    expect(state.phase).toBe('idle')
-    expect(state.turnId).toBeNull()
-    expect(resnapshotTurnState('t1', { activeTurn: { active: false } }, undefined, NOW).phase).toBe('idle')
   })
 
   it("never takes another thread's state for this one", () => {

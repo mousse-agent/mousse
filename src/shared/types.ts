@@ -504,6 +504,8 @@ export interface ThreadSearchResult {
   matchType: 'thread' | 'project' | 'message'
   snippet?: string
   messageId?: string
+  /** On a result from a personal bot's chat: the bot's id on the computer that runs it. */
+  botId?: string
   /** On a result from another of the user's computers: the computer that runs the thread. */
   node?: string
   /** The thread is archived. */
@@ -584,8 +586,8 @@ export interface OrchestratorSendRequest {
   await?: 'ack'
   /**
    * Steer: the message is meant for the turn that runs or is being set up, not for after it. When the thread is busy
-   * the service queues it and sends it into that turn at once, or, while the turn is set up, keeps it first to join
-   * the turn as it runs (`QueuedMessage.steerOnStart`). Decided with the send's admission, so it holds whatever the
+   * the service queues it as a steer bound to that turn's run (`QueuedMessage.steerRunId`), which the turn takes once it
+   * runs. Decided with the send's admission, so it holds whatever the
    * window shows by the time the send answers. This computer's threads only.
    */
   steer?: boolean
@@ -932,6 +934,8 @@ export interface ThreadMessagesSnapshot {
 
 /** A model as a message records it: the provider, the model as listed, its level and its name. */
 export interface MessageModelSelection {
+  /** The instance that served this turn, when recorded. */
+  instanceId?: string
   provider: string
   model: string
   effort?: string
@@ -1046,11 +1050,6 @@ export interface ChatMessage {
    * Older transcripts do not carry it.
    */
   steered?: boolean
-  /**
-   * On a steered message that is the copy of a queued message sent now: that queue item's id. A turn that ends
-   * before it reads the steer hides exactly this copy, never another message with the same words.
-   */
-  steerItemId?: string
   /** Durable model-context input that is intentionally omitted from the user-facing transcript. */
   hidden?: boolean
   /** Original presentation visibility while a conversation-undo is active. */
@@ -1096,8 +1095,7 @@ export interface ChatMessage {
     | 'provider_retry'
   /** A `provider_retry` row's state. */
   providerRetry?: ProviderRetryState
-  /** Selection actually admitted for this user turn, independent of composer edits. */
-  /** The model the message's turn ran (older messages carry the level packed into `model`). */
+  /** The model and effort actually admitted for this user turn. */
   modelSelection?: MessageModelSelection
   /**
    * Set on a copy of the source thread's conversation that a fork shows above its own (SPEC §16.2): the thread it
@@ -1114,8 +1112,8 @@ export interface ChatMessage {
     /** "context rebuilt (N of M items)": N = selected, M = selected + omitted. */
     selectedItems?: number
     omittedItems?: number
-    /** Set when the handoff came from a thread transfer (SPEC §16.2). */
-    transfer?: 'fork' | 'merge_back'
+    /** Set when the handoff came from a thread transfer (SPEC §16.2), or a subagent's takeaway (issue #3456). */
+    transfer?: 'fork' | 'merge_back' | 'takeaway'
   }
   /**
    * A `context_compaction` row: `manual` when a person started it (`/compact`, Compact now), so it can be
@@ -1260,9 +1258,11 @@ export type QueuedMessageIntent = 'normal' | 'steer'
 
 /**
  * Lifecycle state of a durable thread message queue entry.
- * `claimed` means an owner has atomically reserved the item for execution without removing it.
+ * `claimed` means an owner has atomically reserved the item for execution without removing it (handed to a provider,
+ * or owned by one). `uncertain`: it was handed to a provider and whether the provider read it is unknown (the daemon
+ * stopped meanwhile); it is never sent again on its own, only when a person resends it, or dismissed.
  */
-export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'drained' | 'removed'
+export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'uncertain' | 'drained' | 'removed'
 
 /**
  * Minimal durable claim metadata for a normal queue item reserved by an execution owner.
@@ -1310,7 +1310,11 @@ export interface QueuedMessage {
    * that sent it can tell it from the copy it shows while the send is on its way.
    */
   clientRequestId?: string
-  /** Internal orchestration input: durable and executable, but hidden from queue/transcript UI. */
+  /**
+   * Internal Mousse-generated work (system notices, settle notices, pause/goal continuations): durable and executable,
+   * hidden from every user-facing queue surface and rejected by user queue mutations. Notice turns still write their
+   * structured notice row when they run; synthetic `resume`/`goal` continuations stay hidden.
+   */
   internal?: boolean
   /** Run Engine run this item executes when drained. */
   runId?: string
@@ -1371,30 +1375,10 @@ export interface QueuedMessage {
    */
   steerRunId?: string
   /**
-   * Set on a `steering` item this build promoted: every copy it writes of the steer into the turn names the item
-   * (`ChatMessage.steerItemId`), so a steered message with no item named is never this item's copy. Absent on an
-   * item an older build promoted, whose copy may carry no name; only those are matched to such copies by their words.
+   * On a steer that carries notices (`inboxIds`): the `turn.steer` effect that delivered its rows. While it waits its
+   * rows are the item's own (`queue:<id>`); once the turn reads it they go back to that effect, read by the run.
    */
-  promotedWithCopyId?: true
-  /**
-   * Send now on a held steer (docs/design/steer-and-interruptions.md §2.9): the run and hold the click was shown for,
-   * and its request. The run that holds the item forces the hold once, only for that run and that hold; every path
-   * that moves the item out of `steering` drops the field.
-   */
-  steerNow?: { runId: string; holdGeneration: number; requestId: string }
-  /**
-   * Steered (Steer, or Send now) while its run was still being set up: the item waits first in the queue and joins that
-   * run (`runId`) once, as soon as it runs. The saved target also identifies a steer returned unread to the queue.
-   * An explicit Send now into a different run clears it.
-   */
-  steerOnStart?: { runId: string }
-  /**
-   * Set only on the lists the service sends (never saved). `sendsNext`: the item waits to join the run being set up
-   * (`steerOnStart`). `steerMissed`: it was steered, but its run ended before it could join; it is an ordinary queued
-   * message again, first in the queue.
-   */
-  sendsNext?: true
-  steerMissed?: true
+  inboxEffectId?: string
   /**
    * Who the item is from when it is not a person. `schedule`: set on the occurrence of a scheduled job
    * that found its thread busy; the run drains with the job's model and origin, and the ids travel on to
@@ -1524,6 +1508,8 @@ export interface ContextUsageSnapshot {
    * Sent with `promptCache` so the composer can suggest compacting once it goes cold.
    */
   historyEstimate?: number
+  /** Whether the thread's selected provider runtime supports native manual compaction (`compactConversation`). */
+  canCompact?: boolean
 }
 
 export interface ContextPromptCache {
@@ -1789,6 +1775,8 @@ export interface ThreadAnsweredAsInput {
   kind: 'quick_chat' | 'meeting_notes'
 }
 
+export type { ThreadHide } from './threadHide'
+
 export interface Thread {
   id: string
   name: string
@@ -1841,6 +1829,16 @@ export interface Thread {
    * unless the person turned on `notifications.botThreads`; an agent's notifies like any thread.
    */
   hidden?: true
+  /**
+   * User-controlled mute: suppresses system banners, toasts, completion sounds, and attention badge counts.
+   * Running work and messages continue normally.
+   */
+  muted?: true
+  /**
+   * User-controlled hide (`threads.setHide`): keeps the thread out of the default sidebar view without stopping
+   * running work. Shown under the Hidden filter and in search results.
+   */
+  hide?: import('./threadHide').ThreadHide
   /** Set on a thread another of the user's devices created through Bridge. */
   startedFrom?: ThreadStartedFrom
   /**
@@ -2039,10 +2037,10 @@ export interface TurnState {
    */
   uncertain?: { runId: string; tools: string[] }
   /**
-   * A person's steer the turn holds until a foreground tool has its result (docs/design/steer-and-interruptions.md §2.9).
-   * In memory, like `step`; set only while the turn is active.
+   * The thread's queued steers the live turn has not read yet, and why they wait (`DeliveryController`). In memory,
+   * like `step`; set only while the turn is active and something waits.
    */
-  heldSteer?: HeldSteer
+  steerWait?: SteerWaitState
   /**
    * A chain of agent messages that started in this thread reached its budget, and its messages wait for the person's
    * Continue or Stop (issue #1443). Shown through every phase of the thread's own turns, and after a restart, until it
@@ -2067,29 +2065,40 @@ export interface ChainHoldView {
   between: Array<{ threadId: string; title: string | null }>
 }
 
-/** What a held steer waits for (`TurnState.heldSteer`). */
-export interface HeldSteer {
-  /** The oldest foreground tool's name (`Bash`), or `compaction`. Kept while the release window is open after the last result. */
-  waitsFor: string
-  /** That tool's first input line (its command, a path). */
+/** A call a steer waits for (`SteerWaitReason` `tool`). */
+export interface SteerToolRef {
+  callId: string
+  /** The tool's display name (`Bash`, an MCP tool's own name). */
+  name: string
+  /** Its first input line (a command, a path). */
   detail?: string
+  /** It only reads or only waits: a person's steer stops it to go in at once instead of waiting for it. */
+  safeToStop?: true
+}
+
+/**
+ * Why the live turn has not read a queued steer yet. `interruptible`: Interrupt & send may deliver it now
+ * (`queue.interrupt`); never while the turn waits for a person's answer or a compaction.
+ */
+export type SteerWaitReason =
+  | { kind: 'approval'; interruptible: false }
+  | { kind: 'compaction'; interruptible: false }
+  | { kind: 'tool'; calls: SteerToolRef[]; interruptible: boolean }
+  | { kind: 'turn_end'; interruptible: boolean }
+
+/** What a live turn's queued steers wait for (`TurnState.steerWait`). */
+export interface SteerWaitState {
+  runId: string
   /**
-   * No tool runs any more: strict release keeps the steer until the provider's turn ends (`waitsFor` is `turn`).
-   * The line says so instead of naming a tool that already finished.
+   * Rises whenever the reason's kind, the waiting messages or the calls waited for change. Interrupt & send names the
+   * revision it was shown for; any other is stale and refused.
    */
-  untilTurnEnd?: true
-  /** How many foreground tools run. */
-  tools: number
-  /** Every foreground tool, for the tooltip. */
-  toolList?: Array<{ name: string; detail?: string }>
-  /** When the hold began. */
+  waitRev: number
+  /** The queued messages that wait, oldest first. */
+  messageIds: string[]
+  reason: SteerWaitReason
+  /** When this wait began. */
   since: string
-  /** The hold a Send now click names; it rises when the held steers change. */
-  holdGeneration: number
-  /** The held queue items, a row another process promoted included. */
-  itemIds: string[]
-  /** The run the hold belongs to: Send now names it. */
-  runId?: string
 }
 
 export type TurnStateSnapshot = Record<string, TurnState>
@@ -2141,8 +2150,8 @@ export interface ThreadData {
   messages: ChatMessage[]
   agents: Agent[]
   tasks: Task[]
-  /** Canonical, serializable Pi transcript. UI messages are presentation-only. */
-  llmContext?: NativeLlmContext
+  /** Lightweight per-thread context measurement and prompt-cache observation (no duplicate transcript). */
+  contextState?: ThreadContextState
   /**
    * Durable in-app Mousse subagent conversations for this thread.
    * Omitted or empty on legacy threads; invalid entries are dropped on load.
@@ -2150,8 +2159,8 @@ export interface ThreadData {
   mousseAgentSessions?: MousseAgentSessionSnapshot[]
   /**
    * Pending/claimed user messages for this thread (FIFO). Omitted on legacy threads.
-   * Loaded from dedicated `queue.json` via the queue API. Callers must not rely on
-   * `saveThreadData` to persist this field — use `saveMessageQueue` / `mutateDurableQueue`.
+   * Read from the run database's queue (`MessageQueue`). Callers must not rely on
+   * `saveThreadData` to persist this field.
    */
   messageQueue?: QueuedMessage[]
 }
@@ -2185,7 +2194,7 @@ export interface MousseAgentSessionUsage {
  * never pollute model context on resume.
  */
 export interface MousseAgentSessionSnapshot {
-  version: 1 | 2
+  version: 2
   agentId: string
   worktreePath: string
   /** Managed episode authority; worktreePath remains the project cwd. */
@@ -2197,8 +2206,6 @@ export interface MousseAgentSessionSnapshot {
   messages: ChatMessage[]
   /** Pi-native transcript used for LLM resume (assistant + tool results). */
   history?: import('./transcript').Message[]
-  /** Version 2 preserves the archive and active compaction checkpoint. */
-  nativeContext?: NativeLlmContext
   runState: MousseAgentRunState
   usage?: MousseAgentSessionUsage
   warnings?: string[]
@@ -2206,109 +2213,47 @@ export interface MousseAgentSessionSnapshot {
   updatedAt: string
 }
 
-/**
- * Durable Pi-native conversation state. `messages` is the lossless archive; compaction
- * only changes which suffix is active. Legacy UI history cannot recover tool calls,
- * tool results, provider identities, signatures, or hidden reasoning that was never saved.
- */
-/** Last completed-turn provider prompt measurement, persisted with the native transcript. */
-export interface NativeLastTurnUsage {
-  input: number
-  cacheRead: number
-  cacheWrite: number
-  /** Context-input signature (system prompt + tool schemas) that produced this measurement. */
-  signature: string
-  /** Active-message length the measurement applied to (excludes the assistant reply it produced). */
-  measuredAtHistoryLength: number
-  /** Exact durable context revision sent for this measurement. */
-  contextRevision?: number
-  /** Resolved provider/model/API identity used for tokenization and capacity. */
-  modelKey?: string
-}
+/** Last authoritative provider context measurement for a thread. */
+export type ContextMeasurement =
+  | {
+      kind: 'reported'
+      /** Provider instance id that reported this measurement. */
+      instanceId?: string
+      provider: string
+      selectedModel: string
+      modelName: string
+      input: number
+      cacheRead: number
+      cacheWrite: number
+      contextWindow?: number
+      /** Immutable `ChatMessage.id` of the latest model-delivered entry when measured. */
+      headEntryId: string | null
+    }
+  | { kind: 'unknown' }
 
-export interface NativeCompactionDirective {
-  text: string
-  timestamp?: number
-  source: 'user' | 'user-steer' | 'host-notice'
-  /** Present when only a bounded verbatim head/tail excerpt is provider-visible. */
-  originalChars?: number
-}
+/** Last prompt-cache observation for a thread. */
+export type CacheObservation =
+  | { kind: 'unknown' }
+  | {
+      kind: 'last_request'
+      instanceId: string
+      modelKey: string
+      lastRequestAt: number
+      headEntryId: string | null
+    }
+  | {
+      kind: 'expiry'
+      instanceId: string
+      modelKey: string
+      lastRequestAt: number
+      ttlMs: number
+      headEntryId: string | null
+    }
 
-export interface NativeCompactionCheckpoint {
-  generation: number
-  /** Generated memory is data, never a user-authored message. */
-  summary: string
-  directives?: NativeCompactionDirective[]
-  tokensBefore: number
-  tokensAfter?: number
-  coveredThroughIndex?: number
-  createdAt: number
-}
-
-export interface NativeLlmContext {
-  version: 1 | 2
-  messages: import('./transcript').Message[]
-  /** Events removed from the active lineage by explicit undo; retained for audit. */
-  retiredMessages?: import('./transcript').Message[]
-  fidelity: 'native' | 'legacy-estimated'
-  activeStartIndex: number
-  /** Incremented whenever provider-visible history or its checkpoint changes. */
-  revision?: number
-  /** Durable admission evidence for queued turns; must agree with the transcript. */
-  acceptedQueueItemIds?: string[]
-  /** Steer queue IDs whose content has been checkpointed into native history. */
-  acceptedSteerItemIds?: string[]
-  compaction?: NativeCompactionCheckpoint
-  /**
-   * Where the last `/clear` started the context again: the messages before it are kept for the record
-   * and Undo, and compaction never reads them back.
-   */
-  clearedAtIndex?: number
-  /** Actual model capacity reported by a native provider, retained across compaction. */
-  nativeProviderModel?: {
-    /** `llmProvider` of the runtime that reported this capacity. */
-    provider: string
-    selectedModel: string
-    modelName: string
-    contextWindow?: number
-  }
-  /** Restored on session load so context usage stays measured after persist/reload. */
-  lastTurnUsage?: NativeLastTurnUsage
-  /** The provider's prompt cache after the last turn; it holds only while `revision` is unchanged. */
-  promptCache?: NativePromptCache
-  /**
-   * What the last measured request carried beyond the thread's messages: the runtime's system prompt and tools,
-   * the instructions it and Mousse add, and the gap between the messages' estimate and their real size. Unlike
-   * `lastTurnUsage`, it outlives a change of the history, so the gauge still counts it while a turn runs, after
-   * Stop, or after an undo, until the next measurement replaces it.
-   */
-  contextBase?: NativeContextBase
-}
-
-export interface NativeContextBase {
-  /** `${llmProvider}:${model}` it was measured on; another model has its own system prompt and tools. */
-  modelKey: string
-  tokens: number
-}
-
-/**
- * When the provider last read or wrote its prompt cache for this thread, and for how long. Any change
- * of the history (`NativeLlmContext.revision`) starts a fresh runtime session, so the record then no
- * longer applies (`promptCacheOf`).
- */
-export interface NativePromptCache {
-  lastRequestAt: number
-  /** Longest lifetime the provider reported writing; a turn that only read the cache keeps the previous one. */
-  ttlMs?: number
-  /** `NativeLlmContext.revision` after the turn that made the request. */
-  revision: number
-  /** `provider:model` the turn ran: another model has its own cache. */
-  modelKey?: string
-  /**
-   * The provider instance the turn ran on: two instances (two Claude accounts) share `provider`, and each has its
-   * own cache. A record without one (saved before it was kept) is taken as cold.
-   */
-  instanceId?: string
+/** Lightweight per-thread context state stored in `thread.db` `state` table. */
+export interface ThreadContextState {
+  measurement?: ContextMeasurement
+  cache?: CacheObservation
 }
 
 export interface FileEntry {
@@ -2492,8 +2437,6 @@ export interface GitHeadsRequest {
 }
 
 export interface GitHeadsResult {
-  /** The connected service needs Git reads to answer this batch. Skip background polling on such services. */
-  legacy?: true
   projects: Record<string, GitFolderHead>
   threads: Record<string, GitThreadHead>
 }
@@ -2823,58 +2766,6 @@ export interface EditorInfo {
   remote?: true
   /** The app's own icon; omitted when unavailable. */
   iconDataUrl?: string
-}
-
-export interface BrowserBounds {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-export interface BrowserElementAttachment {
-  id: string
-  url: string
-  tagName: string
-  selector: string
-  text: string
-  ariaLabel?: string
-  role?: string
-  outerHTML?: string
-}
-
-export interface BrowserTabState {
-  id: string
-  /** null means the tab is pinned and visible from every chat thread. */
-  ownerThreadId: string | null
-  url: string
-  title: string
-  zoomFactor: number
-  deviceToolbarOpen: boolean
-  devicePreset: string
-  /**
-   * Opened as this computer's tab in a thread of another computer ("Local browser"): it browses here, with this
-   * window's sign-ins, and is private to this window. No agent is offered it, here or on the thread's computer.
-   */
-  local?: true
-  /**
-   * A tab of a bot's own browser: `ownerThreadId` is the bot's home thread, and the page loads in the bot's partition
-   * (`botBrowserPartition`), where the sign-ins made for the bot live, never the profile's own.
-   */
-  bot?: true
-  /**
-   * Who has a bot's tab (`bot` set). `bot`: the bot drives it (it opened it, used it, or its owner shared it with the
-   * bot). `user`: its owner took it back, and the bot's runs leave it alone until it is shared again. Unset: the owner
-   * opened it and the bot has not used it; asked to browse, the bot may use it, as every tab of their shared list.
-   */
-  botHolder?: 'bot' | 'user'
-  /**
-   * The window opened it because its thread's agent (or its bot) asked for a tab: the only tabs an agent may close. Kept
-   * with the tab, so a reload of the window or the app still lets that agent close it.
-   */
-  agentOpened?: true
-  /** The tab whose page opened this one as a new tab (`target=_blank`, `window.open(url)`): closing this one shows it. */
-  openerTabId?: string
 }
 
 export interface BrowserState {

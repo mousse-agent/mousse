@@ -30,7 +30,8 @@ export const PHONE_SPEECH_CAPABILITIES = {
   [PHONE_SPEECH_METHODS.configure]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.transcribe]: { capability: 'chat', mutating: true },
-  [PHONE_SPEECH_METHODS.speak]: { capability: 'chat', mutating: true }
+  [PHONE_SPEECH_METHODS.speak]: { capability: 'chat', mutating: true },
+  [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: true }
 } as const satisfies Record<string, { capability: NodeCapability; mutating: boolean }>
 
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
@@ -98,6 +99,7 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
   const p = record(value)
   switch (method) {
     case PHONE_SPEECH_METHODS.options:
+    case PHONE_SPEECH_METHODS.warm:
       exactKeys(p, ['kind'])
       kind(p.kind)
       return p
@@ -154,13 +156,16 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
         bad()
       return p
     case PHONE_SPEECH_METHODS.speak:
-      exactKeys(p, ['text'])
+      exactKeys(p, ['text'], ['speed'])
       if (
         typeof p.text !== 'string' ||
         !p.text.trim() ||
         Buffer.byteLength(p.text, 'utf8') > PHONE_SPEECH_MAX_TEXT_BYTES
       )
         bad()
+      if (Object.hasOwn(p, 'speed')) {
+        if (typeof p.speed !== 'number' || !(SPEECH_SPEEDS as readonly number[]).includes(p.speed)) bad()
+      }
       return p
     default:
       bad()
@@ -223,7 +228,9 @@ async function handlePhoneSpeech(
       return result
     }
     case PHONE_SPEECH_METHODS.speak:
-      return submit('speak', 'readAloud', { text: params.text })
+      return submit('speak', 'readAloud', { text: params.text, ...(params.speed !== undefined ? { speed: params.speed } : {}) })
+    case PHONE_SPEECH_METHODS.warm:
+      return submit('warm', params.kind as PhoneSpeechKind, {})
     default:
       throw new NetError('forbidden')
   }

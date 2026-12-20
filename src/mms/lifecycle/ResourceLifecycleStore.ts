@@ -566,40 +566,6 @@ export class ResourceLifecycleStore {
     })
   }
 
-  /** Conservative import of an existing legacy trash-index entry; never moves or deletes data. */
-  adoptTrashedTask(input: { taskId: string; originalLocation: string; location: string }): TaskLifecycleRecord {
-    identity(input.taskId)
-    this.assertTaskLocation(input.originalLocation); this.assertTaskLocation(input.location)
-    const trashRoot = join(this.profileHome, 'trash', 'threads')
-    if (!contains(trashRoot, input.location) || pathsEqual(trashRoot, input.location)) throw new ResourceLifecycleError('ambiguous', 'Legacy trash is outside its owned container')
-    const adopt = () => this.withGate('_registry', () => {
-      this.initialize()
-      return this.withGate(input.taskId, () => {
-        const existing = this.get(input.taskId)
-        if (existing) {
-          if (existing.state !== 'trashed' || !pathsEqual(existing.originalLocation, input.originalLocation) || !pathsEqual(existing.location, input.location)) throw new ResourceLifecycleError('ambiguous', 'Legacy trash conflicts with lifecycle authority')
-          return existing
-        }
-        const indexPath = join(trashRoot, 'index.json')
-        assertLifecyclePath(trashRoot, indexPath)
-        const index = this.readJson(indexPath)
-        if (!Array.isArray(index)) throw new ResourceLifecycleError('ambiguous', 'Legacy trash index is not a collection')
-        const matches = index.filter((entry) => entry?.threadId === input.taskId && !entry.restoredAt && !entry.purgedAt)
-        const entry = matches[0]
-        if (matches.length !== 1 || typeof entry.originalPath !== 'string' || typeof entry.trashPath !== 'string' || !pathsEqual(entry.originalPath, input.originalLocation) || !pathsEqual(entry.trashPath, input.location)) throw new ResourceLifecycleError('ambiguous', 'Legacy trash has no unique source ownership')
-        if (existsSync(input.originalLocation) || this.findByLocation(input.originalLocation) || this.findByLocation(input.location)) throw new ResourceLifecycleError('ambiguous', 'Legacy trash original location is occupied or owned')
-        this.assertTaskIdentity(input.location, input.taskId)
-        const now = new Date().toISOString()
-        const record: TaskLifecycleRecord = { schemaVersion: 1, minimumWriterVersion: 1, profileId: this.profileId, taskId: input.taskId, generation: 1, state: 'trashed', originalLocation: resolve(input.originalLocation), location: resolve(input.location), locations: [resolve(input.originalLocation), resolve(input.location)], operations: [], createdAt: now, updatedAt: now }
-        this.writeLocationIndexes(record)
-        atomicWriteJsonSync(this.recordPath(input.taskId), record)
-        this.keepReadings(input.taskId, record)
-        return record
-      })
-    })
-    return this.get(input.taskId) ? adopt() : withCopiedUndoClaims(input.location, adopt)
-  }
-
   /**
    * Reads, so it takes no gate: records are replaced whole and a parent's state is checked as it is now, so a
    * capture sees each record before or after any change. A capture taken during a change only makes the later

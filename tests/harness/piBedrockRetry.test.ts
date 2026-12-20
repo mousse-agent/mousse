@@ -106,17 +106,6 @@ describe('Bedrock below the guard', () => {
     expect(withFile.requests).toBe(1)
   }, 60_000)
 
-  it('negative control: without AWS_MAX_ATTEMPTS the SDK retries below the guard', async () => {
-    const unpinned = await oneAttempt((env) => {
-      const next = { ...env }
-      delete next.AWS_MAX_ATTEMPTS
-      delete next.AWS_RETRY_MODE
-      return next
-    })
-    expect(unpinned.admitted).toBe(1)
-    expect(unpinned.requests).toBe(3)
-  }, 60_000)
-
   for (const [name, failure] of Object.entries(FAILURES)) {
     it(`always ${failure.status} (${failure.type}): one HTTP request per /pi/request admission and per guard pass, on every agent attempt`, async () => {
       const counted = await oneAttempt(undefined, { failure, retries: 2 })

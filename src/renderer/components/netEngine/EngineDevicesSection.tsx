@@ -1,3 +1,4 @@
+import { verifiedRoutes, commonAccess, routePriority } from '../../../shared/netEngine/verifiedRoutes'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, Laptop, Plus, RefreshCw, Smartphone, Undo2, X } from '../../lib/icons'
 import type {
@@ -41,7 +42,7 @@ import { Modal } from '../ui/Modal'
 import { AccessPanel, showsLevel } from './AccessPanel'
 import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
-import { EngineAccountPhonesGroup } from './EngineAccountPhonesGroup'
+import { accountPhonesShown } from './accountPhones'
 import { EnginePlusGroup, EnginePlusOffGroup, PlusSignInError } from './EnginePlusGroup'
 import { openPlusDevices, plusWhenOn } from './usePlusAccount'
 import { ActiveInvites } from './ActiveInvites'
@@ -64,6 +65,8 @@ import {
   relayLimitDetail,
   relayLimitLine,
   relayOfferLine,
+  relayTooltip,
+  stopRelayLabel,
   RELAY_STALE_DETAIL,
   RELAY_STALE_LINE,
   SHARED_ACCOUNT_DETAIL,
@@ -138,7 +141,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const v1 = legacy.status
   const v1On = legacyOn(v1)
   const v1Ready = v1On && !!v1?.self && v1?.keystore === 'unlocked'
-  const { devices: nodes } = useComputers(!!status?.on || v1Ready)
+  const { devices: nodes, listed } = useComputers(!!status?.on || v1Ready)
   const current = useUpdateStore((s) => s.currentVersion) || undefined
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -147,6 +150,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   // The device whose detail shows; the first one until one is chosen.
   const [selected, setSelected] = useState<string>()
   // A device asked for from elsewhere in the app, scrolled into view once its row is there.
+  const [editingRoute, setEditingRoute] = useState<string>()
   const [picked, setPicked] = useState<string>()
   // `side` ends one direction of a pairing both ways; without one, Remove ends the whole pairing.
   const [removing, setRemoving] = useState<{ device: NetEngineDevice; side?: EngineSide }>()
@@ -438,9 +442,14 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const block = (node: string) => (blocked: boolean) => void action('bridge.policy', { node, blocked })
 
   /** A pairing of the new networking: both its directions are one device. */
-  const engineEntry = (device: NetEngineDevice): PaneEntry => {
+  const engineEntry = (primary: NetEngineDevice): PaneEntry => {
+    const routes = grouped.get(primary.node) ?? [primary]
+    const device = routes.find(route => route.node === editingRoute) ?? primary
+    const policies = routes.flatMap(route => route.routePolicy ? [route.routePolicy] : [])
+    const common = policies.length === routes.length && policies.some(p => JSON.stringify(p) !== JSON.stringify(policies[0]))
+      ? commonAccess(policies) : undefined
     const sides = engineSides(device)
-    const node = nodes.find((item) => item.node === device.node)
+    const node = nodes.find((item) => item.node === device.node) ?? listed.find(item => item.node === device.node && item.alternateRoute)
     const views = sides.map((side) => ({ side, view: engineSideRow(device, side) }))
     const problem = views.find(({ view }) => view.warn)?.view
     const first = views[0]!.view
@@ -484,9 +493,11 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     if (sides.includes('out') && !removingNow)
       for (const destination of relay?.allowed ?? [])
         menu.push({
-          label: `Stop using relay ${relayText(destination)}`,
+          label: stopRelayLabel(relay?.kinds?.[destination]),
           action: 'engine-relay-disallow',
-          title: `${device.name} is no longer reached through this relay.`,
+          title: `${device.name} is no longer reached through ${
+            relay?.kinds?.[destination] === 'mousse' ? 'the Mousse relay' : `relay ${relayText(destination)}`
+          }.`,
           onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
         })
     // A phone let in from the Mousse ID account is removed from the account, not here (the helper refuses it).
@@ -567,7 +578,11 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.relay?.offered ?? []).map((destination) => (
         <SettingsRow
           key={`relay-${destination}`}
-          title={relayOfferLine(device.name, destination)}
+          title={
+            <span title={relayTooltip(destination, device.relay?.kinds?.[destination])}>
+              {relayOfferLine(device.name, device.relay?.kinds?.[destination])}
+            </span>
+          }
           control={
             <span className="engine-reach-control" data-mousse-decision="">
               <button
@@ -612,7 +627,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       )
     ]).filter(Boolean)
 
-    const relayNotes = sides.includes('out') && (relay?.stale || relay?.limit) && (
+    const relayNotes = (device.deviceKind === 'phone' || sides.includes('out')) && (relay?.stale || relay?.limit) && (
       <span className="engine-row-line">
         {relay?.stale && (
           <span className="settings-muted" title={RELAY_STALE_DETAIL(device.name)}>
@@ -633,7 +648,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.offered?.length ? [{ word: 'New route', line: `${device.name} offered new ways to reach it` }] : []),
       ...(device.relay?.offered ?? []).map((destination) => ({
         word: 'New relay',
-        line: relayOfferLine(device.name, destination)
+        line: relayOfferLine(device.name, device.relay?.kinds?.[destination])
       })),
       ...(asked && !asked.waiting
         ? [{ word: device.other?.asked === 'declined' ? 'Said Not now' : 'No answer', line: asked.line }]
@@ -682,14 +697,15 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         ? accessShort({ ...node, connection: undefined }, { workOnThreads: true })
         : undefined
     return {
-      node: device.node,
-      name: device.name,
+      node: primary.node,
+      deviceId: primary.deviceId,
+      name: primary.name,
       ...(device.realName ? { realName: device.realName } : {}),
       idTip: `Id ${device.shortId}`,
       icon: device.deviceKind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
-      about: aboutLine(node, device.deviceKind === 'phone'),
+      about: device.automaticComputer ? 'Your computer (Mousse ID)' : aboutLine(node, device.deviceKind === 'phone'),
       direction: directionOf(sides),
-      status: statusView,
+      status: routes.length > 1 && (primary.online || primary.state === 'connected') ? { short: 'Connected', line: 'Connected', tone: 'ok' } : statusView,
       how,
       howDetail: engineAddresses(device),
       ...(cutOff ? { quiet: true } : {}),
@@ -717,16 +733,30 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             : retired
               ? versionGroup(device.name, node, undefined)
               : versionGroup(device.name, node, updateView(device.name, node, undefined, sides.includes('out')))}
-          {sides.includes('out') && !removingNow && !quietNow && (
+          {!removingNow && (routes.length > 1 || device.deviceKind === 'phone' || (sides.includes('out') && !quietNow)) && (
             <SettingsGroup title="Routes" description={relayNotes || undefined} className="prov-editor-section">
-              <RoutesPanel device={device} busy={busy} action={action} onChanged={reloadAll} />
+              {routes.length > 1 && routes.map(route => (
+                <SettingsRow key={route.node} title={route.fromAccount ? 'Mousse ID' : 'Direct pairing'}
+                  description={route.state === 'connecting' ? 'Connecting' : route.online || route.state === 'connected' ? 'Online' : 'Offline'}
+                  control={route.node === device.node ? 'Selected' : (
+                    <button type="button" className="settings-btn" disabled={busy} onClick={() => setEditingRoute(route.node)}>
+                      Manage route
+                    </button>
+                  )} />
+              ))}
+              {common && <SettingsRow title="Access shared by these routes"
+                description={common.blocked ? 'Blocked on at least one route. Each route keeps its own settings.' :
+                  `Permission mode ${common.maxPermissionMode.replace('_', ' ')} \u00b7 Bots ${common.bots} \u00b7 Terminal ${common.terminal ? "on" : "off"} \u00b7 Editor ${common.editor ? "on" : "off"} \u00b7 Threads ${common.work ? "on" : "off"} \u00b7 Agents ${common.agentReach === 'launched' ? 'can change threads they start' : common.agentReach === 'all' ? 'can change any thread' : 'cannot change threads'}. Each route keeps its own settings.`} />}
+              {(device.deviceKind === 'phone' || (sides.includes('out') && !quietNow)) && <RoutesPanel device={device} host={device.deviceKind === 'phone' ? status : undefined} busy={busy} action={action} onChanged={reloadAll} />}
             </SettingsGroup>
           )}
           {showsAccess && (
             <SettingsGroup title="Access here" description={level} className="prov-editor-section">
               <AccessPanel
+                key={device.node}
                 name={device.name}
                 device={node}
+                automaticComputer={device.automaticComputer}
                 how={how}
                 busy={busy}
                 onChanged={reloadAll}
@@ -842,9 +872,51 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   }
 
   const engineDevices = status?.on ? status.devices : []
+  const grouped = verifiedRoutes(engineDevices, status?.computerConflicts,
+    device => device.online || device.state === 'connected',
+    device => device.online ? routePriority(device.route) : 4)
   const engineNodes = new Set(engineDevices.map((device) => device.node))
   const oldDevices = legacyListed(legacy.devices).filter((device) => !engineNodes.has(device.node))
-  const entries: PaneEntry[] = [...engineDevices.map(engineEntry), ...oldDevices.map(legacyEntry)]
+  const pendingPhones = (accountPhonesShown(status)?.phones ?? [])
+    .filter((phone) => phone.waiting || phone.blocked)
+    .map((phone): PaneEntry => {
+      const label = phone.blocked ? 'Blocked' : 'Waiting for Allow'
+      return {
+        node: phone.id,
+        deviceId: phone.deviceId,
+        canRename: false,
+        name: phone.name,
+        icon: <Smartphone size={16} aria-hidden="true" />,
+        direction: 'in',
+        status: { short: label, line: label, tone: 'warn' },
+        menu: [],
+        detail: (
+          <SettingsGroup className="prov-editor-section">
+            <SettingsRow
+              title={label}
+              control={
+                <button
+                  type="button"
+                  className="settings-btn"
+                  disabled={busy}
+                  onClick={() => phone.blocked
+                    ? void action('netEngine.account.unblock', { id: phone.id })
+                    : void action('netEngine.account.reopen', { request: phone.waiting })}
+                >
+                  {phone.blocked ? 'Unblock' : 'Allow…'}
+                </button>
+              }
+            />
+          </SettingsGroup>
+        )
+      }
+    })
+  const pendingKeys = new Set(pendingPhones.map((entry) => entry.deviceId).filter(Boolean))
+  const entries: PaneEntry[] = [
+    ...engineDevices.filter((device) => grouped.has(device.node) && !pendingKeys.has(device.deviceId)).map(engineEntry),
+    ...pendingPhones,
+    ...oldDevices.map(legacyEntry)
+  ]
   const held = heldDevices(legacy.devices).filter(({ device }) => !notNow.includes(device.node))
   const unfinishedJoin = v1 && !v1.self ? v1.unfinishedJoin : undefined
   const unfinishedSsh = legacy.ssh.filter((record) => record.phase !== 'done' && !record.node)
@@ -861,7 +933,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     v1?.computerIdentity === 'missing' && (
       <SettingsRow key="identity-missing" title="This computer’s identity file is missing" />
     ),
-    ...(status?.computerConflicts ?? []).map((conflict) => (
+    ...(status?.computerConflicts ?? []).filter(conflict =>
+      ![...grouped.values()].some(routes => routes.length > 1 && routes.some(route => route.node === conflict.refused))
+    ).map((conflict) => (
       <SettingsRow key={`conflict-${conflict.refused}`} title={`Two computers say they are ${conflict.name}`} />
     )),
     status?.keyReplaced && (
@@ -1035,7 +1109,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       {plusFirst && <EnginePlusGroup status={status} read={read} />}
       {plusWhenOn(status) && <EnginePlusOffGroup read={read} />}
       <PlusSignInError />
-      {plusFirst && <EngineAccountPhonesGroup status={status} read={read} />}
       {lapsedNote}
 
       <div className="prov-page engine-devices" data-settings-anchor="devices-list">
@@ -1165,7 +1238,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             if (done) close()
           }
           return (
-            <Modal open hideTitle title={`Let ${device.name} use this computer?`} onClose={close}>
+            <Modal open keepOnBackdrop hideTitle title={`Let ${device.name} use this computer?`} onClose={close}>
               <AllowPrompt
                 key={`let-${device.node}`}
                 approval={device}

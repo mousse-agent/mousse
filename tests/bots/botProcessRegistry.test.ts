@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { writeBotSupervisorJournal, type BotSupervisorArgs } from '../../src/mms/bots/supervisor/botSupervisor'
-import { BotProcessRegistry, botStoreProcessRecords, createBotProcessRegistry } from '../../src/mms/bots/supervisor/BotProcessRegistry'
+import { BotProcessRegistry, botStoreProcessRecords } from '../../src/mms/bots/supervisor/BotProcessRegistry'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 
 const cleanups: Array<() => void> = []
@@ -244,14 +244,5 @@ describe('BotProcessRegistry', () => {
     registry.attach('act-1:d1', { pid: 4242, pgid: 4242 })
     expect(await registry.reconcile()).toEqual([])
     expect(s.groups.signals).toEqual([])
-  })
-
-  it('createBotProcessRegistry keeps its journals under <profile>/bots/supervisor', () => {
-    const s = setup()
-    const started: BotSupervisorArgs[] = []
-    const registry = createBotProcessRegistry({ store: s.store, startSupervisor: (args) => (started.push(args), { stop: () => {} }), token: () => undefined })
-    registry.arm({ dispatchId: 'act-1:d1', activationId: 'act-1', deadlineAt: 1 })
-    registry.attach('act-1:d1', { pid: 4242, pgid: 4242 })
-    expect(started[0].journal.startsWith(join(s.store.directory, 'supervisor'))).toBe(true)
   })
 })

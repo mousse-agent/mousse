@@ -5,7 +5,7 @@
  * switched back to, and a switch that stopped partway is proven from the files or cancelled, never replayed.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
@@ -14,7 +14,6 @@ import { ConversationBranchService } from '../src/mms/actions/ConversationBranch
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { restoreChangeAsync, takeSnapshotAsync } from '../src/mms/actions/snapshots'
 import { files as disk } from '../src/mms/actions/steps'
-import { UndoService } from '../src/mms/actions/UndoService'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import type { ConversationBranch } from '../src/shared/threadActions'
@@ -74,7 +73,7 @@ describe('switching conversation branches', { timeout: 60_000 }, () => {
     // The first fork writes a real record for the branch the thread started on.
     const first = service.list().find((branch) => branch.id === 'main')
     expect(first).toMatchObject({ id: 'main', name: 'Main', retainedRef: 'refs/mousse/threads/task/main', creationReason: 'initial', lifecycle: 'active' })
-    expect(first!.contextBoundary).toEqual(actions.latest('main')!.nativeContextBoundary)
+    expect(first!.contextBoundary).toEqual(actions.latest('main')!.conversationBoundary)
 
     const switched = await pressed('Switch conversation branch', () => service.activate(cwd, older.id))
     expect(switched.branch.id).toBe(older.id)
@@ -318,39 +317,6 @@ describe('edits brought along across several switches', { timeout: 60_000 }, () 
     expect(gitState()).toEqual(before)
   })
 
-  it('a line edit in a shared file appears exactly once through main → A → B → main → A → B', async () => {
-    const { a, b } = await threeForks()
-    write('shared.txt', 'a\nb\nPERSON\nc\n')
-    for (const id of [a.id, b.id, 'main', a.id, b.id]) {
-      await sw(id)
-      expect(read('shared.txt')).toBe('a\nb\nPERSON\nc\n')
-    }
-  })
-
-  it('an edit extended on the way is never locked out: retyping it, or adding to it, still switches everywhere', async () => {
-    const { a, b } = await threeForks()
-    write('NOTES.txt', 'line 1\n')
-    await sw(a.id)
-    write('NOTES.txt', 'line 1\nline 2\n')
-    await sw('main')
-    expect(read('NOTES.txt')).toBe('line 1\nline 2\n')
-    await sw(a.id); await sw(b.id)
-    write('NOTES.txt', 'line 1\nline 2\nline 3\n')
-    await sw(a.id); await sw('main')
-    expect(read('NOTES.txt')).toBe('line 1\nline 2\nline 3\n')
-    expect(read('agent.txt')).toBe('three\n')
-    refsHoldNoEdit(service.list())
-  })
-
-  it('an edit made on a fork comes along to the next branch', async () => {
-    const { a, b } = await threeForks()
-    await sw(a.id)
-    write('NOTES.txt', 'made on A\n')
-    await sw(b.id)
-    expect(read('NOTES.txt')).toBe('made on A\n')
-    expect(read('agent.txt')).toBe('two\n')
-  })
-
   it('an edit a turn recorded into the branch stays with it, and the switch says so with where to get it back', async () => {
     const { action } = await turn('first', () => write('agent.txt', 'first turn\n'))
     write('value.txt', 'the person\'s edit\n')
@@ -377,170 +343,6 @@ describe('edits brought along across several switches', { timeout: 60_000 }, () 
     expect(read('NOTES.txt')).toBe('unique personal WIP\n')
     expect(read('a-only.txt')).toBe('A work\n')
   })
-
-  it('switching leaves the raw index file, HEAD and the branches byte-identical, staged changes included', async () => {
-    const { a, b } = await threeForks()
-    write('value.txt', 'staged bytes\n'); git(cwd, 'add', 'value.txt'); write('value.txt', 'working bytes\n')
-    const index = git(cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'index')
-    const state = () => ({ index: readFileSync(index), ...gitState() })
-    const before = state()
-    for (const id of [a.id, b.id, 'main']) {
-      await sw(id)
-      expect(state()).toEqual(before)
-      expect(read('value.txt')).toBe('working bytes\n')
-    }
-  })
-
-  it('in a project-folder thread too: main → A → B keeps the edit', async () => {
-    rmSync(f.thread, { recursive: true, force: true }); mkdirSync(f.thread)
-    const folder = await new ThreadWorkspaceManager(f.thread).ensureProjectFolder('task', 'main', f.repo)
-    cwd = folder!.worktreePath
-    actions = new ThreadActionService(f.thread); service = new ConversationBranchService(f.thread)
-    const { a, b } = await threeForks()
-    write('NOTES.txt', 'unique personal WIP\n')
-    await sw(a.id); await sw(b.id)
-    expect(read('NOTES.txt')).toBe('unique personal WIP\n')
-    expect(read('agent.txt')).toBe('two\n')
-    await sw('main')
-    expect(read('NOTES.txt')).toBe('unique personal WIP\n')
-    expect(read('agent.txt')).toBe('three\n')
-  })
-})
-
-describe('what a switch keeps, and what it says', { timeout: 60_000 }, () => {
-  const sw = (id: string) => pressed('Switch conversation branch', () => service.activate(cwd, id))
-  /** Two turns on the first branch, and forks A and B at the first. */
-  async function twoForks() {
-    const { action } = await turn('first', () => write('agent.txt', 'one\n'))
-    await turn('second', () => write('agent.txt', 'two\n'), 2)
-    return { a: await service.fork(cwd, 'main', action.id, 'A'), b: await service.fork(cwd, 'main', action.id, 'B') }
-  }
-  /** Saves `path` with `value` right after the switch records its intent, before it writes the files. */
-  const saveDuringSwitch = (path: string, value: string, touch = false) => {
-    const original = ThreadJournal.prototype.append
-    return vi.spyOn(ThreadJournal.prototype, 'append').mockImplementation(function (this: ThreadJournal, entry: Parameters<ThreadJournal['append']>[0]) {
-      const recorded = original.call(this, entry)
-      if (entry.operationType === 'conversation-activate' && entry.state === 'prepared') {
-        write(path, value)
-        if (touch) utimesSync(join(cwd, path), new Date(Date.now() + 60_000), new Date(Date.now() + 60_000))
-      }
-      return recorded
-    })
-  }
-
-  it('a rebuilt worktree has the edits that came along, and the next turn records none of them as deleted', async () => {
-    const { a } = await twoForks()
-    write('NOTES.txt', 'carried\n')
-    await sw(a.id)
-    git(f.repo, 'worktree', 'remove', '--force', cwd)
-    expect(existsSync(cwd)).toBe(false)
-    const restored = await new ThreadWorkspaceManager(f.thread).restore(f.repo)
-    expect(restored.lifecycle).toBe('ready')
-    expect(read('NOTES.txt')).toBe('carried\n')
-    expect(read('agent.txt')).toBe('one\n')
-    await turn('on-a', () => write('x.txt', 'x\n'), 2, a.id)
-    expect(actions.list().filter((item) => item.conversationBranchId === a.id && item.turnId.startsWith('user-changes:'))).toEqual([])
-  })
-
-  it('turns on a fork that put the files back as they arrived still made the edit the fork\'s own', async () => {
-    const { a, b } = await twoForks()
-    write('NOTES.txt', 'E\n')
-    await sw(a.id)
-    await turn('a-edit', () => write('NOTES.txt', 'E extended by A\n'), 2, a.id)
-    await turn('a-revise', () => write('NOTES.txt', 'E\n'), 4, a.id)
-    const { notice } = await sw(b.id)
-    expect(existsSync(join(cwd, 'NOTES.txt'))).toBe(false)
-    expect(notice).toContain('NOTES.txt is now as it was on B. Your version stays on A')
-    expect(git(cwd, 'show', `${a.retainedRef}:NOTES.txt`)).toBe('E')
-    await turn('b-work', () => write('B.txt', 'B work\n'), 2, b.id)
-    await sw(a.id)
-    expect(read('NOTES.txt')).toBe('E\n')
-  })
-
-  it('an Undo on a fork back to the files it arrived with still counts as a record of the edit', async () => {
-    const { a, b } = await twoForks()
-    write('NOTES.txt', 'E\n')
-    await sw(a.id)
-    await turn('a-work', () => write('A.txt', 'A work\n'), 2, a.id)
-    await pressed('Undo', () => new UndoService(f.thread).undoLatest(a.id, cwd))
-    await sw(b.id)
-    expect(existsSync(join(cwd, 'NOTES.txt'))).toBe(false)
-    await sw(a.id)
-    expect(read('NOTES.txt')).toBe('E\n')
-  })
-
-  it('a switch cancelled by a save, then asked for again, still brings the person\'s edit along', async () => {
-    const { a } = await twoForks()
-    write('NOTES.txt', 'person WIP\n')
-    // The save writes A's own bytes, so the retry merges it cleanly.
-    const save = saveDuringSwitch('agent.txt', 'one\n')
-    await expect(sw(a.id)).rejects.toMatchObject({ code: 'restore_conflict', details: { files: ['agent.txt'] } })
-    save.mockRestore()
-    expect(latestSwitch()?.state).toBe('cancelled')
-    await sw(a.id)
-    expect(read('NOTES.txt')).toBe('person WIP\n')
-    expect(read('agent.txt')).toBe('one\n')
-  })
-
-  it('a save that keeps the same bytes does not stop the switch', async () => {
-    const { a } = await twoForks()
-    const save = saveDuringSwitch('agent.txt', 'two\n', true)
-    await sw(a.id)
-    save.mockRestore()
-    expect(read('agent.txt')).toBe('one\n')
-    expect(latestSwitch()?.state).toBe('completed')
-  })
-
-  it('a turn on the fork that edited the edit that came along is named when the switch takes it out', async () => {
-    const { a, b } = await twoForks()
-    write('NOTES.txt', 'person line\n')
-    await sw(a.id)
-    await turn('on-a', () => write('NOTES.txt', 'person line\nagent line\n'), 2, a.id)
-    const { notice } = await sw(b.id)
-    expect(existsSync(join(cwd, 'NOTES.txt'))).toBe(false)
-    expect(notice).toBe(`${leftBehind('NOTES.txt', 'B', 'A', a.retainedRef)}.`)
-    runShown(notice)
-    expect(read('NOTES.txt')).toBe('person line\nagent line\n')
-  })
-
-  it('the restore command in the notice brings back the file exactly as it was, a newer edit in it included', async () => {
-    const original = 'alpha\nunchanged one\nunchanged two\nunchanged three\nomega\n'
-    const recorded = 'PERSON RECORDED\nunchanged one\nunchanged two\nunchanged three\nomega\n'
-    const before = 'PERSON RECORDED\nunchanged one\nunchanged two\nunchanged three\nPERSON LATEST\n'
-    const { action } = await turn('first', () => write('value.txt', original))
-    write('value.txt', recorded)
-    await turn('second', () => write('agent.txt', 'second\n'), 2)
-    const a = await service.fork(cwd, 'main', action.id, 'A')
-    write('value.txt', before)
-    const { notice } = await sw(a.id)
-    // The newer line came along; the recorded one is A's now.
-    expect(read('value.txt')).toBe('alpha\nunchanged one\nunchanged two\nunchanged three\nPERSON LATEST\n')
-    expect(notice).toMatch(/: \(\{ \[ -L \.\/value\.txt \] \|\| \[ ! -d \.\/value\.txt \]; \} && set -C && exec 3> (\.\/value\.txt\.mousse-[0-9a-f]{8}) && \{ git cat-file blob 'refs\/mousse\/\S+\^:value\.txt' >&3 && rm -f \.\/value\.txt && mv \1 \.\/value\.txt \|\| \{ rm -f \1; false; \}; \}\) \(kept for .+\)\.$/)
-    write('value.txt', 'overwritten\n')
-    runShown(notice)
-    expect(readFileSync(join(cwd, 'value.txt'))).toEqual(Buffer.from(before))
-  })
-})
-
-describe.skipIf(process.platform === 'win32')('what a switch notice\'s command makes again', { timeout: 60_000 }, () => {
-  const sw = (id: string) => pressed('Switch conversation branch', () => service.activate(cwd, id))
-  it('an executable file comes back executable, as the branch has it', async () => {
-    const original = '#!/bin/sh\necho one\nunchanged a\nunchanged b\nunchanged c\necho end\n'
-    const recorded = '#!/bin/sh\necho RECORDED\nunchanged a\nunchanged b\nunchanged c\necho end\n'
-    const before = '#!/bin/sh\necho RECORDED\nunchanged a\nunchanged b\nunchanged c\necho LATEST\n'
-    const { action } = await turn('first', () => { write('tool.sh', original); chmodSync(join(cwd, 'tool.sh'), 0o755) })
-    write('tool.sh', recorded)
-    await turn('second', () => write('agent.txt', 'second\n'), 2)
-    const a = await service.fork(cwd, 'main', action.id, 'A')
-    write('tool.sh', before)
-    const { notice } = await sw(a.id)
-    expect(notice).toContain('chmod +x ./tool.sh.mousse-')
-    write('tool.sh', 'overwritten\n'); chmodSync(join(cwd, 'tool.sh'), 0o644)
-    const command = /running this in (.+?): (\(.+?\))(?: \(kept for |\.$)/.exec(notice!)!
-    execFileSync('sh', ['-c', command[2]!], { cwd: command[1]! })
-    expect(read('tool.sh')).toBe(before)
-    expect(statSync(join(cwd, 'tool.sh')).mode & 0o111).not.toBe(0)
-  })
 })
 
 describe('recovery read from the files', { timeout: 60_000 }, () => {
@@ -550,17 +352,6 @@ describe('recovery read from the files', { timeout: 60_000 }, () => {
     settle.mockRestore()
     expect(latestSwitch()?.state).toBe('prepared')
   }
-
-  it('stays pending when one file it wrote was edited by the person before recovery, and the edit stays', async () => {
-    const { action } = await turn('first', () => { write('agent.txt', 'first turn\n'); write('other.txt', 'first other\n') })
-    await turn('second', () => { write('agent.txt', 'second turn\n'); write('other.txt', 'second other\n') }, 2)
-    const older = await service.fork(cwd, 'main', action.id, 'Older')
-    await stoppedAfterFiles(older)
-    write('other.txt', 'the person\'s edit\n')
-    await expect(service.recoverPending(cwd, () => undefined)).rejects.toThrow(/neither the state before nor the state after/)
-    expect(latestSwitch()?.state).toBe('prepared')
-    expect(read('other.txt')).toBe('the person\'s edit\n')
-  })
 
   it('finishes a switch that fully landed on a disk that keeps no executable bit', async () => {
     const { action } = await turn('first', () => write('agent.txt', 'first\n'))

@@ -16,14 +16,7 @@ import { openSecureChannel } from '../../../../src/mms/net/link/secureChannel'
 import { fingerprint } from '../../../../src/mms/net/link/selfSignedCert'
 import type { Clock, StreamStore } from '../../../../src/mms/net/contracts'
 import { systemClock } from '../../../../src/mms/net/clock'
-import {
-  RemoteApi,
-  MmsRemoteBackend,
-  MmsThreadSource,
-  ThreadStreamAdapter,
-  type ThreadSourceEvent,
-  type ThreadSourcePort
-} from '../../../../src/mms/bridge/remote'
+import { RemoteApi, MmsRemoteBackend, ThreadStreamAdapter, type ThreadSourcePort } from '../../../../src/mms/bridge/remote'
 import { NetError, newId, type NodeDelegation, type WireMessage } from '../../../../src/shared/net'
 import { memoryPair } from '../../harness/MemoryTransport'
 import { PeerDirectory } from '../../../../src/mms/bridge/peers'
@@ -158,52 +151,6 @@ function ledgerText(db: NetDatabase): string {
 }
 
 describe('secret requests answered from a phone', () => {
-  it('lists, answers, declines and uses saved, only for a request of the named thread', async () => {
-    const p = await setup(),
-      { b } = await p.connect(),
-      requests = p.mms.secretRequests,
-      thread = p.mms.threads.createThread('Needs a key'),
-      other = p.mms.threads.createThread('Other')
-    const first = requests.request(thread.id, { label: 'GitHub token', reason: 'push', name: 'GH_TOKEN' })
-    const { requests: listed } = (await b.rpc('secrets.requests.list', { threadId: thread.id }, rpc())) as { requests: Array<{ requestId: string; name: string }> }
-    expect(listed).toEqual([expect.objectContaining({ threadId: thread.id, name: 'GH_TOKEN' })])
-    expect(await b.rpc('secrets.requests.list', { threadId: other.id }, rpc())).toEqual({ requests: [] })
-    const requestId = listed[0].requestId
-
-    // Another thread's request is not found, and stays open.
-    for (const [method, params] of [
-      ['secrets.requests.answer', { threadId: other.id, requestId, value: VALUE, keep: 'thread' }],
-      ['secrets.requests.decline', { threadId: other.id, requestId }],
-      ['secrets.requests.useSaved', { threadId: other.id, requestId }]
-    ] as const)
-      expect(await b.rpc(method, params, rpc('wrong-' + method))).toMatchObject({ ok: false, code: 'not_found' })
-    expect(requests.list(thread.id)).toHaveLength(1)
-
-    // A bad keep is refused before anything runs; a first answer with no value is `invalid` from the service.
-    await expect(b.rpc('secrets.requests.answer', { threadId: thread.id, requestId, value: VALUE, keep: 'forever' }, rpc('bad-keep'))).rejects.toMatchObject({ code: 'bad_request' })
-    await expect(b.rpc('secrets.requests.answer', { threadId: thread.id, requestId, value: VALUE, keep: 'thread', extra: 1 }, rpc('bad-key'))).rejects.toMatchObject({ code: 'bad_request' })
-    expect(await b.rpc('secrets.requests.answer', { threadId: thread.id, requestId, keep: 'thread' }, rpc('no-value'))).toMatchObject({ ok: false, code: 'invalid' })
-    // No saved secret of that name yet.
-    expect(await b.rpc('secrets.requests.useSaved', { threadId: thread.id, requestId }, rpc('not-saved'))).toMatchObject({ ok: false, code: 'not_saved' })
-
-    expect(await b.rpc('secrets.requests.answer', { threadId: thread.id, requestId, value: VALUE, keep: 'saved' }, rpc('answer'))).toEqual({ ok: true, name: 'GH_TOKEN' })
-    await expect(first).resolves.toMatchObject({ kind: 'stored', name: 'GH_TOKEN', keep: 'saved' })
-    expect(p.mms.secretVault.value('GH_TOKEN')).toBe(VALUE)
-
-    // Use saved: the thread may use the saved secret; nothing new is stored.
-    const second = requests.request(thread.id, { label: 'GitHub token', reason: 'again', name: 'GH_TOKEN' })
-    const [again] = requests.list(thread.id)
-    expect(await b.rpc('secrets.requests.useSaved', { threadId: thread.id, requestId: again.requestId }, rpc('use-saved'))).toEqual({ ok: true, name: 'GH_TOKEN' })
-    await expect(second).resolves.toMatchObject({ kind: 'saved_reused', name: 'GH_TOKEN' })
-
-    const third = requests.request(thread.id, { label: 'Other', reason: 'r' })
-    const [last] = requests.list(thread.id)
-    expect(await b.rpc('secrets.requests.decline', { threadId: thread.id, requestId: last.requestId }, rpc('decline'))).toEqual({ ok: true })
-    await expect(third).resolves.toEqual({ kind: 'declined' })
-    // An ended request is not found.
-    expect(await b.rpc('secrets.requests.decline', { threadId: thread.id, requestId: last.requestId }, rpc('decline-again'))).toMatchObject({ ok: false, code: 'not_found' })
-  })
-
   it('answers a retry with the same key and no value with the first result, and keeps no trace of the value', async () => {
     const p = await setup(),
       { b } = await p.connect(),
@@ -249,70 +196,5 @@ describe('secret requests answered from a phone', () => {
     ] as const)
       await expect(b.rpc(method, params, rpc('read-only-' + method))).rejects.toMatchObject({ code: 'forbidden' })
     expect(p.mms.secretRequests.list(thread.id)).toHaveLength(1)
-  })
-
-  it('sends a phone reading the thread a note when its requests change', async () => {
-    const p = await setup(),
-      thread = p.mms.threads.createThread('Needs a key'),
-      source = new MmsThreadSource(p.mms)
-    const seen: unknown[] = []
-    const stop = source.onThread(thread.id, (event: ThreadSourceEvent) => void seen.push(event))
-    resources.push(() => stop())
-    void p.mms.secretRequests.request(thread.id, { label: 'Key', reason: 'r' })
-    expect(seen).toContainEqual(expect.objectContaining({ type: 'secrets.requests.changed', data: { threadId: thread.id, opened: true } }))
-  })
-})
-
-describe('a key pasted on a phone (secrets.keepPasted)', () => {
-  const KEY = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
-
-  it('is listed for phones and matched on retry without its value', async () => {
-    const { bridgeRemoteMethodNames, remoteLedgerMatch } = await import('../../../../src/mms/bridge/remote/capabilities')
-    expect(bridgeRemoteMethodNames()).toContain('secrets.keepPasted')
-    expect(remoteLedgerMatch('secrets.keepPasted')!({ threadId: 't', value: KEY, keep: 'day' })).toEqual({ threadId: 't', keep: 'day' })
-  })
-
-  it('keeps it for the thread named, answers its name, and leaves no trace of it in net.db, logs or refusals', async () => {
-    const p = await setup(),
-      { b } = await p.connect(),
-      thread = p.mms.threads.createThread('Got a key'),
-      other = p.mms.threads.createThread('Other')
-    const logged: string[] = []
-    for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const)
-      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')))
-    const params = { threadId: thread.id, value: KEY, keep: 'day' }
-    const first = await b.rpc('secrets.keepPasted', params, rpc('keep-once'))
-    expect(first).toEqual({ ok: true, name: 'OPENAI_API_KEY' })
-    expect(p.mms.secretVault.value('OPENAI_API_KEY')).toBe(KEY)
-    expect(p.mms.secretVault.usableIn('OPENAI_API_KEY', thread.id)).toBe(true)
-    expect(p.mms.secretVault.usableIn('OPENAI_API_KEY', other.id)).toBe(false)
-    // A retry, with or without the value, is the first call: nothing kept twice.
-    expect(await b.rpc('secrets.keepPasted', { threadId: thread.id, keep: 'day' }, rpc('keep-once'))).toEqual(first)
-    expect(p.mms.secretVault.list().map((entry) => entry.name)).toEqual(['OPENAI_API_KEY'])
-
-    const refusals = [
-      await b.rpc('secrets.keepPasted', { threadId: thread.id, value: `use ${KEY}`, keep: 'day' }, rpc('not-only-key')),
-      await b.rpc('secrets.keepPasted', { threadId: 'thread-gone', value: KEY, keep: 'day' }, rpc('no-thread')),
-      await b.rpc('secrets.keepPasted', { botId: 'bot-gone', value: KEY, keep: 'day' }, rpc('no-bot')), // This device may not reach the bots here.
-      await b.rpc('secrets.keepPasted', { threadId: thread.id, keep: 'day' }, rpc('no-value'))
-    ]
-    expect(refusals.map((reply) => (reply as { code: string }).code)).toEqual(['invalid', 'not_found', 'forbidden', 'invalid'])
-    for (const reply of refusals) expect(reply).toMatchObject({ ok: false, error: expect.any(String) })
-    await expect(b.rpc('secrets.keepPasted', { threadId: thread.id, botId: 'b', value: KEY, keep: 'day' }, rpc('both'))).rejects.toMatchObject({ code: 'bad_request' })
-    await expect(b.rpc('secrets.keepPasted', { threadId: thread.id, value: KEY, keep: 'forever' }, rpc('bad-keep'))).rejects.toMatchObject({ code: 'bad_request' })
-
-    const stored = ledgerText(p.aDb)
-    expect(stored).toContain('secrets.keepPasted')
-    expect(stored).not.toContain(KEY)
-    expect(JSON.stringify(refusals)).not.toContain(KEY)
-    expect(logged.join('\n')).not.toContain(KEY)
-  })
-
-  it('is refused to a device that may not send messages', async () => {
-    const p = await setup(['read']),
-      { b } = await p.connect(),
-      thread = p.mms.threads.createThread('Got a key')
-    await expect(b.rpc('secrets.keepPasted', { threadId: thread.id, value: KEY, keep: 'day' }, rpc('read-only'))).rejects.toMatchObject({ code: 'forbidden' })
-    expect(p.mms.secretVault.list()).toEqual([])
   })
 })

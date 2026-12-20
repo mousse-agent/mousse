@@ -17,6 +17,13 @@ export const SPEECH_THRESHOLD = 0.4
 export const MIN_SPEECH_MS = 64
 /** Audio kept on each side of the speech when a clip is trimmed for Whisper. */
 export const SPEECH_MARGIN_SECONDS = 0.5
+/**
+ * Audio kept on each side of the speech when a clip is trimmed for Moonshine. Wider margins leave
+ * enough leading or trailing silence/noise for Moonshine Tiny to return an empty transcript (15 of
+ * 84 short clips at 0.5 s, 5 at 0.3 s, 0 at 0.2 s), while 0.2 s covers Silero's late onset on
+ * quiet speech.
+ */
+export const MOONSHINE_SPEECH_MARGIN_SECONDS = 0.2
 
 export interface SpeechRange {
   startSample: number
@@ -150,9 +157,16 @@ async function defaultModel(): Promise<Uint8Array> {
 }
 
 /**
+ * What the speech gate decided for a clip: `speech`, `none` (the model was not run), or `off` (no
+ * gate for this model, or the detector could not run, so the whole clip went to the model).
+ */
+export type SpeechGateOutcome = 'speech' | 'none' | 'off'
+
+/**
  * Runs the speech gate before the model: a clip with no speech returns '' without reaching the
- * model (which would invent text for room noise), and Whisper gets the clip cut to the speech plus
- * half a second on each side. A gate that throws is ignored and the whole clip is transcribed.
+ * model (which would invent text for room noise), Whisper gets the clip cut to the speech plus
+ * half a second on each side, and Moonshine gets the clip cut to the speech plus 0.2 s on each
+ * side. A gate that throws is ignored and the whole clip is transcribed.
  */
 export async function gatedTranscribe(
   engine: Pick<SttEngine, 'transcribe'>,
@@ -161,18 +175,25 @@ export async function gatedTranscribe(
   samples: Float32Array,
   vocabulary: readonly DictationVocabularyTerm[],
   options: Parameters<SttEngine['transcribe']>[2]
-): Promise<string> {
+): Promise<{ text: string; gate: SpeechGateOutcome }> {
   let audio = samples
+  let outcome: SpeechGateOutcome = 'off'
   if (gate) {
     try {
       const result = await gate.analyze(samples, model.sampleRate)
-      if (!result.hasSpeech) return ''
-      if (model.runtime === 'whisper' && result.range) {
-        audio = trimSamplesToSpeech(samples, model.sampleRate, result.range, SPEECH_MARGIN_SECONDS)
+      if (!result.hasSpeech) return { text: '', gate: 'none' }
+      // A detector that could not run fails open without a range.
+      if (result.range) outcome = 'speech'
+      if (result.range) {
+        if (model.runtime === 'whisper') {
+          audio = trimSamplesToSpeech(samples, model.sampleRate, result.range, SPEECH_MARGIN_SECONDS)
+        } else if (model.runtime === 'moonshine') {
+          audio = trimSamplesToSpeech(samples, model.sampleRate, result.range, MOONSHINE_SPEECH_MARGIN_SECONDS)
+        }
       }
     } catch (error) {
       console.warn('Speech detection failed; transcribing the whole clip', error)
     }
   }
-  return engine.transcribe(audio, vocabulary, options)
+  return { text: await engine.transcribe(audio, vocabulary, options), gate: outcome }
 }

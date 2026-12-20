@@ -12,7 +12,7 @@ import { Writable } from 'node:stream'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { installFolderLockPath, takeInstallFolderLock, takeOverInstallFolderLock } from '../../src/main/updates/installFolderLock'
 import { downloadVerified, DownloadError } from '../../src/mms/updates/selfInstall/download'
-import { launchdPrintMatches, serviceArguments, supervisingTask, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
+import { launchdPrintMatches, supervisingTask, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
 import { lockFolderOf, runProgram } from '../../src/mms/updates/selfInstall/installer'
 import { readReleaseRecord, treeDigest, writeReleaseRecord } from '../../src/mms/updates/selfInstall/integrity'
 import { atomicExchange, checkBundle, cloneBundle, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
@@ -597,10 +597,5 @@ describe('what the handoff is told', () => {
     expect(parseSupervisor('{"kind":"systemd","unit":"my-mousse@1.service"}')).toEqual({ kind: 'systemd', unit: 'my-mousse@1.service' })
     expect(() => parseSupervisor('{"kind":"systemd","unit":"x; rm -rf ~"}')).toThrow()
     expect(parseSupervisor('{"kind":"process","args":["service","run","--home","/a b"]}')).toEqual({ kind: 'process', args: ['service', 'run', '--home', '/a b'] })
-  })
-
-  it("starts a service nobody supervises again with its own arguments, home included", () => {
-    expect(serviceArguments(['/x/mousse-cli', '--cli', 'service', 'run', '--home', '/srv/mousse home', '--disable-gpu'])).toEqual(['service', 'run', '--home', '/srv/mousse home'])
-    expect(serviceArguments(['/x/mousse-cli'])).toEqual(['service', 'run'])
   })
 })

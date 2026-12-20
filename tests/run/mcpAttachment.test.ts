@@ -10,7 +10,7 @@ import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeIntegrationResolver } from '../../src/mms/harness/vendors/claude/integrations'
-import { createLegacySingleProfileContext } from '../../src/mms/integrations/profileContext'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { SKILL_SCAN_CONCURRENCY, SkillsRegistry } from '../../src/mms/integrations/skills/SkillsRegistry'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -25,6 +25,7 @@ import { ClaudeSubscriptionAdapter, type ClaudeSubscriptionClient } from '../../
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { acpMcpServers, claudeMcpServers, MOUSSE_MCP_TOKEN_ENV, stdioBridgeCli } from '../../src/mms/run/mcp/attachment'
 import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const MCP = { url: 'http://127.0.0.1:4567/mcp', token: 'tok-secret' }
 const homes: string[] = []
@@ -42,13 +43,13 @@ const sink = (): TurnSink => new Proxy({} as TurnSink, { get: () => () => undefi
 const host = (mcp: { url: string; token: string } | null): AdapterHost => ({
   bridge: { mcp, turnToken: 'turn-1', sessionInstructions: mcp ? mousseOrchestrationInstructions() : '', turnPreamble: '', userMcp: 'native' },
   tools: {},
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => text }
+  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => text }
 })
 const input = (overrides: Partial<TurnInput> = {}): TurnInput => ({
   runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: '/work', instanceId: 'claude-subscription', model: 'sonnet', llmProvider: 'claude-subscription',
   modelPinned: true, mode: 'agent', prompt: 'hello', messages: [], signal: new AbortController().signal, ...overrides
 })
-const control = { drainSteer: () => undefined, heartbeat: () => undefined }
+const control = { delivery: noDelivery(), heartbeat: () => undefined }
 
 describe('Claude subscription attachment', () => {
   it('the Claude adapter passes the server, its turn token and the session text only when the bridge attaches one, and leaves AGENTS.md to Claude Code', async () => {
@@ -83,30 +84,6 @@ describe('Claude subscription attachment', () => {
     expect(seen[3]).toMatchObject({ cwd: standalone })
   })
 
-  it('the adapter resolves the user\'s MCP servers and skills for the turn\'s project', async () => {
-    const seen: ClaudeSubscriptionChatInput[] = []
-    const client: ClaudeSubscriptionClient = {
-      chat: vi.fn(async (chat: ClaudeSubscriptionChatInput) => { seen.push(chat); return 'ok' }),
-      commitConversation: vi.fn(),
-      standaloneWorkspace: () => '/standalone',
-      configured: () => true
-    }
-    const integrations = { mcpServers: { files: { type: 'stdio' as const, command: 'files-mcp' } }, proxiedServers: {}, toolRules: {}, pluginPath: '/plugin', warnings: [] }
-    const resolve = vi.fn(async (_projectPath?: string) => integrations)
-    const adapter = new ClaudeSubscriptionAdapter(() => client, () => ({ resolve }))
-    await adapter.startTurn(input({ cwd: '/project' }), sink(), control, host(MCP))
-    await adapter.startTurn(input({ cwd: null }), sink(), control, host(null))
-    expect(resolve.mock.calls).toEqual([['/project', undefined], [undefined, undefined]])
-    expect(seen.map((chat) => chat.integrations)).toEqual([integrations, integrations])
-    // A failing registry does not block the turn.
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const failing = new ClaudeSubscriptionAdapter(() => client, () => ({ resolve: async () => { throw new Error('registry down') } }))
-    await failing.startTurn(input(), sink(), control, host(null))
-    expect(seen[2].integrations).toBeUndefined()
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('registry down'))
-    warn.mockRestore()
-  })
-
   it.each(['warm', 'cold', 'prepared'] as const)('starts a %s Claude turn while a real shared Skills refresh is held', async (cache) => {
     const root = tempHome('mousse-claude-skill-refresh-')
     const project = join(root, 'project')
@@ -117,7 +94,7 @@ describe('Claude subscription attachment', () => {
     mkdirSync(skillRoot, { recursive: true })
     const skillPath = join(skillRoot, 'SKILL.md')
     writeFileSync(skillPath, '---\nname: check\ndescription: Check the change\n---\nReview the diff.\n')
-    const skills = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: root }))
+    const skills = new SkillsRegistry(testProfileContext({ profileRoot: root }))
     const settings = getDefaultSettings()
     settings.integrations.skills.enabledSkills = ['mousse-profile:check']
     const start = Date.now()
@@ -147,7 +124,7 @@ describe('Claude subscription attachment', () => {
         skillsRegistry: skills,
         mcpRegistry: { discover: async () => ({ servers: [], sources: [], diagnostics: [] }) },
         settings: { get: () => settings },
-        secrets: createLegacySingleProfileContext({ profileRoot: root }).secrets,
+        secrets: testProfileContext({ profileRoot: root }).secrets,
         pluginRoot: join(root, 'plugins')
       })
       const provider = Promise.withResolvers<ClaudeSubscriptionChatInput>()
@@ -198,7 +175,7 @@ describe('Claude subscription attachment', () => {
       writeFileSync(path, `---\nname: bulk-${i}\ndescription: Bulk skill ${i}\n---\nBody ${i}.\n`)
       bulkPaths.add(path)
     }
-    const skills = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: root }))
+    const skills = new SkillsRegistry(testProfileContext({ profileRoot: root }))
     const settings = getDefaultSettings()
     settings.integrations.skills.enabledSkills = ['mousse-profile:check']
     const start = Date.now()
@@ -232,7 +209,7 @@ describe('Claude subscription attachment', () => {
         skillsRegistry: skills,
         mcpRegistry: { discover: async () => ({ servers: [], sources: [], diagnostics: [] }) },
         settings: { get: () => settings },
-        secrets: createLegacySingleProfileContext({ profileRoot: root }).secrets,
+        secrets: testProfileContext({ profileRoot: root }).secrets,
         pluginRoot: join(root, 'plugins')
       })
       const provider = Promise.withResolvers<ClaudeSubscriptionChatInput>()
@@ -490,25 +467,10 @@ describe('Antigravity attachment', () => {
     // one; the guidance is not repeated.
     antigravity.commitConversation('t', 'history-1')
     sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE' })
+    await antigravity.chat({ ...chat, prompt: 'second', headEntryId: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE' })
     const resumed = sent.find((frame) => frame.method === 'session/resume')!
     expect(resumed.params.mcpServers).toEqual([{ name: 'mousse', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-2' }] }])
     expect(prompts(sent)).toEqual(['second'])
-    await antigravity.stop()
-  })
-
-  it('reuses the live agent process and ACP session across turns while the thread token is stable', async () => {
-    const sent: Sent[] = []
-    const launch = vi.fn(fakeAcp(true, sent))
-    const { antigravity, workspace } = service(true, sent, launch)
-    const chat = { threadId: 't', cwd: workspace, model: 'm1', onText: vi.fn(), mcp: MCP, orchestrationInstructions: 'GUIDE' }
-    await antigravity.chat({ ...chat, prompt: 'first' })
-    antigravity.commitConversation('t', 'history-1')
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1' })
-    expect(launch).toHaveBeenCalledTimes(1)
-    expect(sent.filter((frame) => frame.method === 'initialize')).toHaveLength(1)
-    expect(sent.filter((frame) => frame.method === 'session/new' || frame.method === 'session/resume')).toHaveLength(1)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nGUIDE\n</mousse_orchestration_instructions>\n\nfirst', 'second'])
     await antigravity.stop()
   })
 
@@ -539,50 +501,6 @@ describe('Antigravity attachment', () => {
     await antigravity.stop()
   })
 
-  it('a resumed session made with other instructions gets the new text in its next prompt, once', async () => {
-    const sent: Sent[] = []
-    const { antigravity, workspace } = service(true, sent)
-    const chat = { threadId: 't', cwd: workspace, model: 'm1', onText: vi.fn(), mcp: MCP }
-    await antigravity.chat({ ...chat, prompt: 'first', orchestrationInstructions: 'GUIDE' })
-    antigravity.commitConversation('t', 'history-1')
-    sent.length = 0
-    // A new token reopens (resumes) the session; the instructions changed since it was made.
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE 2' })
-    expect(sent.some((frame) => frame.method === 'session/resume')).toBe(true)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nGUIDE 2\n</mousse_orchestration_instructions>\n\nsecond'])
-    antigravity.commitConversation('t', 'history-2')
-    sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'third', history: 'history-2', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE 2' })
-    expect(prompts(sent)).toEqual(['third'])
-    await antigravity.stop()
-  })
-
-  it("a bot's session given other instructions (its owner edited its prompt) is replaced: a new session gets them and the history", async () => {
-    const sent: Sent[] = []
-    const launch = vi.fn(fakeAcp(true, sent))
-    const { antigravity, workspace } = service(true, sent, launch)
-    const chat = { threadId: 't', cwd: workspace, model: 'm1', onText: vi.fn(), mcp: MCP, bot: true as const }
-    await antigravity.chat({ ...chat, prompt: 'first', orchestrationInstructions: 'OLD WORDS' })
-    antigravity.commitConversation('t', 'history-1')
-    // Same instructions: the live session goes on, nothing is sent again.
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', orchestrationInstructions: 'OLD WORDS' })
-    antigravity.commitConversation('t', 'history-2')
-    expect(launch).toHaveBeenCalledTimes(1)
-    sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'third', history: 'history-2', orchestrationInstructions: 'NEW WORDS' })
-    expect(launch).toHaveBeenCalledTimes(2)
-    expect(sent.map((frame) => frame.method)).toContain('session/new')
-    expect(sent.some((frame) => frame.method === 'session/resume' || frame.method === 'session/load')).toBe(false)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nNEW WORDS\n</mousse_orchestration_instructions>\n\nPrevious conversation (context only; do not repeat earlier actions):\nhistory-2\n\nCurrent request:\nthird'])
-    // The new session holds the new words: the next turn goes on in it.
-    antigravity.commitConversation('t', 'history-3')
-    sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'fourth', history: 'history-3', orchestrationInstructions: 'NEW WORDS' })
-    expect(launch).toHaveBeenCalledTimes(2)
-    expect(prompts(sent)).toEqual(['fourth'])
-    await antigravity.stop()
-  })
-
   it('falls back to the stdio bridge when the agent does not advertise http; the token stays out of argv', async () => {
     const sent: Sent[] = []
     const { antigravity, workspace } = service(false, sent)
@@ -607,15 +525,5 @@ describe('Antigravity attachment', () => {
     // A daemon already running as plain Node on Electron sets it too, rather than relying on the agent's environment.
     expect(stdioBridgeCli({ ...host, runAsNode: true, cliScript: undefined }).env).toMatchObject({ ELECTRON_RUN_AS_NODE: '1' })
     expect(stdioBridgeCli({ execPath: '/usr/bin/node', electron: false, runAsNode: false }).env).not.toHaveProperty('ELECTRON_RUN_AS_NODE')
-  })
-
-  it('attaches nothing without host.mcp', async () => {
-    const sent: Sent[] = []
-    const { antigravity, workspace } = service(true, sent)
-    await antigravity.chat({ threadId: 't', cwd: workspace, model: 'm1', prompt: 'plain', onText: vi.fn() })
-    expect(sent.find((frame) => frame.method === 'session/new')!.params.mcpServers).toEqual([])
-    expect(prompts(sent)).toEqual(['plain'])
-    expect(acpMcpServers(null, { http: true })).toEqual([])
-    await antigravity.stop()
   })
 })

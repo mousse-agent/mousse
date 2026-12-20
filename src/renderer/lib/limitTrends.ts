@@ -29,27 +29,35 @@ export function trendBucketStarts(range: LimitTrendRange, now: number): number[]
 /**
  * One window's readings as one value per step: the 5-hour window's peak in it (a step long enough holds several
  * of its windows), the weekly window's last reading. A step without a reading keeps the one before; steps before
- * the first reading have none.
+ * the first reading have none. With `maxAge`, a reading older than that at a step's end is not kept: an account that
+ * stopped reporting (disabled, signed out) drops out instead of holding its last value forever.
  */
-export function trendValues(window: Pick<LimitTrendWindow, 'id' | 'points'>, starts: readonly number[], now: number): Array<number | null> {
+export function trendValues(window: Pick<LimitTrendWindow, 'id' | 'points'>, starts: readonly number[], now: number, maxAge?: number): Array<number | null> {
   const peak = window.id === 'five_hour'
   const values: Array<number | null> = []
   let carried: number | null = null
+  let carriedAt = -Infinity
   let p = 0
   for (let i = 0; i < starts.length; i++) {
     const end = i + 1 < starts.length ? starts[i + 1]! : now + 1
-    let value = carried
+    let value = maxAge !== undefined && end - carriedAt > maxAge ? null : carried
     while (p < window.points.length && window.points[p]![0] < end) {
       const used = window.points[p]![1]
       // Readings before the first step only set where the line starts.
       if (window.points[p]![0] >= starts[i]!) value = peak && value !== null ? Math.max(value, used) : used
       else value = used
       carried = used
+      carriedAt = window.points[p]![0]
       p++
     }
     values.push(value)
   }
   return values
+}
+
+/** How long an account's last reading still counts in an average across accounts: a day, or two steps when longer. */
+export function trendMaxAge(range: LimitTrendRange): number {
+  return Math.max(24 * HOUR, 2 * TREND_BUCKETS[range].ms)
 }
 
 /** A reply from another computer that is not a list of limit trends: shown as unreadable, never drawn. */

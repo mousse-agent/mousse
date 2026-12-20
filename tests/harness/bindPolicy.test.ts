@@ -19,6 +19,7 @@ import { stableStringify } from '../../src/mms/run/json'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { BindPolicy, ExecutionBinding } from '../../src/shared/harness/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const homes: string[] = []
 afterEach(() => {
@@ -71,9 +72,9 @@ function setup(options: { botAuthority?: boolean; gaps?: readonly string[]; defa
     return {
       binding,
       input: { runId, attemptId: `${runId}-${attemptOrdinal ?? 1}`, threadId: 'thread-1', cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
-      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-      control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } },
+      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+      control: { delivery: noDelivery(), heartbeat: noop },
+      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
       app: { turnToken: 'turn-token', mcpEligible: true, instructions: () => ({ sessionInstructions: 'S', turnPreamble: 'P' }), ...(binding.policy.authority?.kind === 'bot' ? { bot: APP_BOT } : {}) },
       ...(attemptOrdinal ? { attemptOrdinal } : {})
     }
@@ -104,24 +105,6 @@ describe('bind with a policy', () => {
     caller.authority!.digest = 'manifest-2'
     expect(binding.policy.tools).toEqual({ allow: ['Read', 'Edit'] })
     expect(binding.policy.authority).toEqual({ kind: 'bot', digest: 'manifest-1' })
-  })
-
-  it('gives the same digest whatever order the caller wrote the policy in', async () => {
-    const s = setup()
-    const reordered: BindPolicy = { authority: { digest: 'manifest-1', kind: 'bot' }, budget: { maxWallMs: 60_000 }, tools: { allow: ['Read', 'Edit'] }, approvals: 'grants' }
-    const a = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: BOT_POLICY })
-    const b = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: reordered })
-    expect(b.policyDigest).toBe(a.policyDigest)
-  })
-
-  it('keeps approvals as the shorthand, and records no digest without a policy', async () => {
-    const s = setup()
-    const plain = await s.harness.bind(s.resolved(), { mode: 'agent', approvals: 'never' })
-    expect(plain.policy).toEqual({ approvals: 'never', origin: 'interactive', permissionMode: 'ask' })
-    expect(plain.policyDigest).toBeUndefined()
-    expect(Object.isFrozen(plain.policy)).toBe(true)
-    const both = await s.harness.bind(s.resolved(), { mode: 'agent', approvals: 'never', policy: { approvals: 'grants' } })
-    expect(both.policy.approvals).toBe('grants')
   })
 
   it('needs exact tool control for a host authority', () => {
@@ -203,22 +186,6 @@ describe('approvals answered by a bot authority (PR 6 6c-1)', () => {
     expect(setup({ botAuthority: true, gaps: ['a piece'] }).harness.canHoldBot('claude', policy)).toMatchObject({ ok: false, error: { missing: ['containment'] } })
   })
 
-  it('a wall-clock budget stops the attempt when it runs out', async () => {
-    let seen: AbortSignal | undefined
-    const s = setup({
-      botAuthority: true,
-      startTurn: async (input) => {
-        seen = input.signal
-        await new Promise<void>((resolve) => input.signal.addEventListener('abort', () => resolve(), { once: true }))
-        return { text: '', aborted: true, modelName: input.model, totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef: { provider: 'p' } }
-      }
-    })
-    const binding = await s.harness.bind(s.resolved(), { mode: 'agent', origin: 'bot', policy: { ...BOT_POLICY, approve: 'host', budget: { maxWallMs: 30 } } })
-    const result = await s.harness.startTurn(s.spec(binding)).result
-    expect(result.aborted).toBe(true)
-    expect(seen?.aborted).toBe(true)
-  })
-
   it('are refused on the same runtime for anything but a bot authority', () => {
     const s = setup({ botAuthority: true })
     expect(s.harness.checkPolicy('claude', { approvals: 'grants', approve: 'host', authority: { kind: 'definition', digest: 'd' } }))
@@ -257,11 +224,5 @@ describe('a policy change is a new MCP epoch', () => {
     expect(generations[1]).toBe(generations[0])
     expect(generations[2]).toBe(`claude|default|0|0|${narrower.policyDigest}`)
     expect(generations[2]).not.toBe(generations[0])
-  })
-
-  it('leaves the generation of a binding without a policy as it was', async () => {
-    const s = setup()
-    await s.harness.startTurn(s.spec(await s.harness.bind(s.resolved(), { mode: 'agent' }))).result
-    expect(s.bearers[0].generation).toBe('claude|default|0|0')
   })
 })

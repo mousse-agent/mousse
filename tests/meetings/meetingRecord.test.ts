@@ -26,7 +26,7 @@ beforeEach(() => {
   profileHome = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-meetings-'))
   activeChanged.mockClear()
   store = new MeetingStore(profileHome, activeChanged)
-  settings = new SettingsStore(MousseConfigStore.load(profileHome))
+  settings = new SettingsStore(MousseConfigStore.loadProfile(profileHome))
 })
 afterEach(() => {
   if (!relative(realpathSync(tmpdir()), profileHome).startsWith('mousse-meetings-')) throw new Error('Unsafe fixture cleanup')

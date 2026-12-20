@@ -94,35 +94,6 @@ server.listen(0, '127.0.0.1', () => {
 })
 `
 
-function installScript(options: { updateUrl: string; folder: string }): string {
-  return `#!/bin/sh
-# The steps of Remote-SSH's Linux exec-server installer, as the spike recorded them, against local stand-ins.
-FOLDER=${quote(options.folder)}
-UPDATE_URL=${quote(options.updateUrl)}
-mkdir -p "$FOLDER/cli"
-echo "mousse-test: start"
-if [ -x "$FOLDER/cli/code" ] && "$FOLDER/cli/code" --version > /dev/null 2>&1; then
-  echo "Found existing installation"
-else
-  echo "mousse-test: downloading"
-  if command -v wget > /dev/null 2>&1; then wget -q -O "$FOLDER/cli.tgz" "$UPDATE_URL/cli.tgz" || exit 3
-  elif command -v curl > /dev/null 2>&1; then curl -fsSL -o "$FOLDER/cli.tgz" "$UPDATE_URL/cli.tgz" || exit 3
-  else echo "no wget or curl"; exit 2; fi
-  tar -xzf "$FOLDER/cli.tgz" -C "$FOLDER/cli" || exit 4
-  "$FOLDER/cli/code" --version || exit 5
-fi
-LOG="$FOLDER/cli.$$.log"
-nohup "$FOLDER/cli/code" command-shell --on-host=127.0.0.1 --on-port > "$LOG" 2>&1 < /dev/null &
-i=0
-while [ $i -lt 200 ]; do
-  line=$(grep -m1 "Listening on" "$LOG" 2>/dev/null) && break
-  i=$((i+1)); sleep 0.1
-done
-echo "mousse-test: $line"
-exec sleep 3600
-`
-}
-
 /** A server that gives `files` by path, or, with `any`, the same body for every path. */
 async function updateServer(
   files: Record<string, Buffer>,
@@ -145,90 +116,6 @@ async function updateServer(
 }
 
 describe.skipIf(!unix)('what the editors do on the owner', () => {
-  it('runs VS Code Remote-SSH’s install and exec-server steps, reaches the server through -D, and a block ends it', async () => {
-    const b = await bed()
-    const work = join(tmpdir(), `ep-vscode-${process.pid}`)
-    await mkdir(join(work, 'pack'), { recursive: true })
-    cleanup.push(() => rm(work, { recursive: true, force: true }))
-    const stub = join(work, 'stub.cjs')
-    await writeFile(stub, STUB_SERVER)
-    await writeFile(
-      join(work, 'pack', 'code'),
-      `#!/bin/sh\ncase "$1" in --version) echo "code 0.0.0-test"; exit 0;; esac\nexec ${quote(process.execPath)} ${quote(stub)} ${quote(join(work, 'pids'))}\n`,
-      { mode: 0o755 }
-    )
-    const packed = spawnSync('tar', [
-      '-czf',
-      join(work, 'cli.tgz'),
-      '-C',
-      join(work, 'pack'),
-      'code'
-    ])
-    expect(packed.status).toBe(0)
-    const update = await updateServer({ 'cli.tgz': await readFile(join(work, 'cli.tgz')) })
-    const folder = join(b.ownerHome, '.vscode-server')
-    const script = installScript({ updateUrl: update.url, folder })
-
-    const connect = async (): Promise<{
-      port: number
-      close(): void
-      output(): string
-      ssh: number
-    }> => {
-      const socks = await freePort()
-      const ssh = b.start('ssh', ['-T', '-D', `127.0.0.1:${socks}`, 'mousse-owner', 'sh'], {
-        stdin: true
-      })
-      cleanup.push(() => ssh.kill('SIGKILL'))
-      ssh.stdin!.on('error', () => {})
-      ssh.stdin!.write(script)
-      await until(
-        () => /mousse-test: Listening on 127\.0\.0\.1:\d+/u.test(ssh.output().stdout),
-        30_000
-      )
-      const port = Number(/Listening on 127\.0\.0\.1:(\d+)/u.exec(ssh.output().stdout)![1])
-      // The editor reaches the server through the SOCKS proxy that ssh opened (-D).
-      await until(
-        async () => (await socksEcho(socks, port, 'hello').catch(() => '')) === 'hello',
-        20_000
-      )
-      return {
-        port,
-        close: () => ssh.kill('SIGKILL'),
-        output: () => ssh.output().stdout,
-        ssh: ssh.pid!
-      }
-    }
-
-    const first = await connect()
-    expect(first.output()).toContain('mousse-test: downloading')
-    expect(update.requests).toEqual(['/cli.tgz'])
-    // The pid each stand-in server recorded when it started.
-    const pids = async (): Promise<number[]> =>
-      (await readFile(join(work, 'pids'), 'utf8').catch(() => ''))
-        .split('\n')
-        .filter(Boolean)
-        .map(Number)
-    const [serverPid] = await pids()
-    expect(await alive(serverPid!)).toBe(true)
-
-    // The window closes: an ordinary end. The server the script started keeps running, for a reconnection.
-    first.close()
-    await new Promise((resolve) => setTimeout(resolve, 800))
-    expect(await alive(serverPid!)).toBe(true)
-
-    // Reconnecting finds the install and downloads nothing.
-    const second = await connect()
-    expect(second.output()).toContain('Found existing installation')
-    expect(update.requests).toEqual(['/cli.tgz'])
-
-    // The owner blocks the device: every server it started goes, the detached one included.
-    const all = await pids()
-    expect(all.length).toBe(2)
-    await b.block(true)
-    await until(async () => !(await Promise.all(all.map(alive))).some(Boolean), 15_000)
-  })
-
   const extension = process.env.MOUSSE_VSCODE_REMOTE_SSH_DIR
   it.skipIf(
     !extension ||

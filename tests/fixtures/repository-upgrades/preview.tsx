@@ -90,7 +90,7 @@ Object.assign(window, { mousse: { threads: {
   configureTrash: async (policy: { graceDays: number; automaticPurge: boolean }) => { if (probes.actionFailure) throw probes.actionFailure; probes.savedGraceDays = policy.graceDays; probes.savedAutomaticPurge = policy.automaticPurge }
 } } })
 const unsubscribe = () => () => {}
-const fixturePolicy = { schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } }
+const fixturePolicy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } }
 Object.assign(window.mousse, {
   // Settings > Storage: policies, a saved usage measurement and cleanup, with nothing on disk behind them.
   storage: {
@@ -108,7 +108,7 @@ Object.assign(window.mousse, {
   queue: { list: async () => [], onUpdated: unsubscribe },
   actions: { list: async () => ({ actions: [], receipts: [], journalGeneration: 0 }) },
   orchestrator: {
-    onQuestionsPending: unsubscribe, onQuestionsCleared: unsubscribe, onConnectionFailed: unsubscribe, onTurnSteered: unsubscribe,
+    onQuestionsPending: unsubscribe, onQuestionsCleared: unsubscribe, onConnectionFailed: unsubscribe,
     isTurnActive: async () => false,
     getContextUsage: async () => ({ percent: 0, used: 0, limit: 100, modelName: null, source: 'estimated', categories: [] }),
     sendToThread: async () => {

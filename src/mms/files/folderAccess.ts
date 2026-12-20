@@ -32,6 +32,11 @@ import { commonDirFromFiles } from '../git/gitDirFiles'
  * marks its volume not answering: the call settles in the background, no new call starts there until it
  * does, and requests fail at once ({@link FolderNotAnsweringError}) while turns wait for the answer.
  *
+ * The system volume (every path not on another volume or in a protected folder) is never checked and its
+ * calls never wait their turn: macOS asks nothing there, and the daemon's own data is on it, so if it hangs
+ * the daemon hangs anyway. Queuing it only made each local folder wait behind all the others. A symlink on
+ * the system volume into another volume still waits on that volume.
+ *
  * This does not help a network drive that hangs on every call: it can answer the check and hang later.
  */
 
@@ -191,6 +196,11 @@ interface Target { at: number; real: string; common: string | null }
 
 const noop = (): void => undefined
 
+/** Whether `key` is the system volume, which is never checked or queued (see above). On Windows every drive is checked. */
+function onSystemVolume(key: string, platform: NodeJS.Platform): boolean {
+  return platform !== 'win32' && key === sep
+}
+
 export class FolderAccessGate {
   private deps: FolderAccessDeps
   private readonly volumes = new Map<string, Volume>()
@@ -298,6 +308,7 @@ export class FolderAccessGate {
   /** Reads a resolved folder unless its volume answered lately; callers waiting together share one read. */
   private async volume(real: string, ctx: Context): Promise<void> {
     const key = this.deps.keyOf(real)
+    if (onSystemVolume(key, this.deps.platform)) return
     const volume = this.volumeOf(key)
     if (this.fresh(volume.answeredAt)) return
     const seen = volume.checks
@@ -312,9 +323,14 @@ export class FolderAccessGate {
    * Runs `op` on the volume `key`, one call at a time per volume, so a stuck volume holds one background
    * thread at most and never delays another volume. A call still running after `stuckAfterMs`, or that every
    * caller stopped waiting for, marks the volume not answering: it settles in the background, and no new call
-   * starts on that volume until it does. `skip` is asked after waiting behind an earlier call.
+   * starts on that volume until it does. `skip` is asked after waiting behind an earlier call. On the system
+   * volume `op` runs at once.
    */
   private async call<T>(key: string, op: () => Promise<T>, ctx: Context, skip?: () => boolean): Promise<T | undefined> {
+    if (onSystemVolume(key, this.deps.platform)) {
+      ctx.signal.throwIfAborted()
+      return await this.until(op(), ctx)
+    }
     const volume = this.volumeOf(key)
     volume.waiters += 1
     try {

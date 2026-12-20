@@ -1,14 +1,33 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
-import { isGroupMessageText } from '../../shared/groups'
+import { GROUP_SEND_MENTIONS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCalls,
+  GroupCapabilities,
+  GroupCreationAdapter,
   GroupMethod,
   GroupSend,
   GroupsAdapter,
-  GroupSummary
+  GroupSummary,
+  GroupWatchEvent,
+  HostedGroupCalls,
+  HostedGroupMethod,
+  HostedGroupsState,
+  DevicesInput,
+  DevicesResult,
+  PendingTransferOffer,
+  TransferAcceptInput,
+  TransferAcceptResult,
+  TransferOfferInput,
+  TransferOfferResult,
+  TransferStatusInput
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
+import { offersServers, serverCreation } from './serverGroupCreation'
+import { hostedCreation } from './hostedGroupCreation'
+import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
+
+type Calls = GroupCalls & HostedGroupCalls & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
 
 type Attempt = { input: GroupSend; busy: boolean }
 // Each profile attachment owns its own store. Display names and revisions can change.
@@ -19,12 +38,19 @@ const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
 
 function conversation(
-  call: <M extends GroupMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>
+  call: <M extends GroupMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>,
+  includeMeta: () => boolean = () => false
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
     pending: new Map<string, Attempt>(),
-    revision: 0
+    // Live-arrived mention IDs per channel and message sequence, with the ID of the message they were verified
+    // against (bounded to 240 per channel).
+    liveMentions: new Map<string, Map<string, { messageId: string; mentions: readonly string[] }>>(),
+    revision: 0,
+    // Live updates of the open Group: `reconnecting` after its watch failed or ended unexpectedly.
+    // `full`: the client already watches as many Groups as it can.
+    live: 'off' as 'off' | 'on' | 'reconnecting' | 'full'
   }))
   function update(id: string, attempt?: Attempt) {
     const pending = new Map(store.getState().pending)
@@ -64,20 +90,49 @@ function conversation(
     },
     forgetDrafts(group?: GroupSummary, channelId?: string) {
       const drafts = new Map(store.getState().drafts)
-      if (!group) drafts.clear()
-      else if (channelId) drafts.delete(channelKey(group, channelId))
-      else for (const channel of group.channels) drafts.delete(channelKey(group, channel.channelId))
-      store.setState({ drafts })
+      const liveMentions = new Map(store.getState().liveMentions)
+      if (!group) {
+        drafts.clear()
+        liveMentions.clear()
+      } else if (channelId) {
+        const k = channelKey(group, channelId)
+        drafts.delete(k)
+        liveMentions.delete(k)
+      } else {
+        for (const channel of group.channels) {
+          const k = channelKey(group, channel.channelId)
+          drafts.delete(k)
+          liveMentions.delete(k)
+        }
+      }
+      store.setState({ drafts, liveMentions })
+    },
+    recordMentions(
+      group: GroupSummary,
+      channelId: string,
+      sequence: string,
+      messageId: string,
+      mentions: readonly string[]
+    ) {
+      if (!mentions.length) return
+      const id = channelKey(group, channelId)
+      const liveMentions = new Map(store.getState().liveMentions)
+      const entries = new Map(liveMentions.get(id))
+      entries.set(sequence, { messageId, mentions })
+      while (entries.size > 240) entries.delete(entries.keys().next().value!)
+      liveMentions.set(id, entries)
+      store.setState({ liveMentions })
     },
     reconcile(groups: GroupSummary[]) {
-      const { drafts, pending } = store.getState()
-      if (!drafts.size && !pending.size) return
+      const { drafts, pending, liveMentions } = store.getState()
+      if (!drafts.size && !pending.size && !liveMentions.size) return
       const allowed = new Set(
         groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId)))
       )
       store.setState({
         drafts: new Map([...drafts].filter(([id]) => allowed.has(id))),
-        pending: new Map([...pending].filter(([id]) => allowed.has(id)))
+        pending: new Map([...pending].filter(([id]) => allowed.has(id))),
+        liveMentions: new Map([...liveMentions].filter(([id]) => allowed.has(id)))
       })
     },
     interrupt() {
@@ -92,7 +147,8 @@ function conversation(
       const page = await call('groups.open', {
         groupId,
         channelId,
-        ...(after === undefined ? {} : { after })
+        ...(after === undefined ? {} : { after }),
+        ...(includeMeta() ? { includeMeta: true } : {})
       })
       if (!current(view) || page.groupId !== groupId || page.channelId !== channelId)
         throw offline()
@@ -117,18 +173,19 @@ function conversation(
       }
       return page
     },
-    async send(view: GroupView, text?: string) {
+    async send(view: GroupView, text?: string, mentions: readonly string[] = []) {
       const { group, channel } = view
       if (!current(view) || (channel.adminsOnly && group.role === 'member')) return
       const id = key(view)
       const previous = store.getState().pending.get(id)
       if (previous?.busy || (previous ? text !== undefined : !isGroupMessageText(text))) return
+      const normalized = [...new Set(mentions)].sort().slice(0, 32)
       const input: GroupSend = previous?.input ?? {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: crypto.randomUUID().replaceAll('-', ''),
         text: text!,
-        mentions: []
+        mentions: normalized
       }
       const attempt = { input, busy: true }
       update(id, attempt)
@@ -157,15 +214,63 @@ function conversation(
   }
 }
 export type ProfileChat = ReturnType<typeof conversation>
+/** The Group edits a chat Group client can advertise. Rename, removal, retention, posting and mute it cannot (yet). */
+// The adapter method the window calls, and the client operation that serves it.
+const CHAT_EDIT_OPS = {
+  'groups.channels.create': 'groups.channels.create',
+  'groups.channels.update': 'groups.channels.update',
+  'groups.permissions': 'groups.permissions',
+  'groups.policy.set': 'groups.retention',
+  'groups.channels.posting': 'groups.channels.posting',
+  'groups.channels.mute': 'groups.channels.mute',
+  'groups.leave': 'groups.leave',
+  'groups.delete': 'groups.delete'
+} as const satisfies Partial<Record<keyof GroupsAdapter, GroupMethod>>
+export const CHAT_EDIT_METHODS = Object.keys(CHAT_EDIT_OPS) as (keyof typeof CHAT_EDIT_OPS)[]
+export type ChatEdit = (typeof CHAT_EDIT_METHODS)[number]
+// Join request approvals need all three: read, decide, and read back a lost decision.
+const APPROVAL_METHODS = ['groups.pending.list', 'groups.pending.decide', 'groups.commands.status'] as const
+type ApprovalMethod = (typeof APPROVAL_METHODS)[number]
+export type TransferPort = {
+  offer(input: TransferOfferInput): Promise<TransferOfferResult>
+  pending(input: { groupId: string }): Promise<{ groupId: string; offers: PendingTransferOffer[] }>
+  accept(input: TransferAcceptInput): Promise<TransferAcceptResult>
+  status(input: TransferStatusInput): Promise<TransferOfferResult>
+}
+// Cross-member bot registration and owner approval (issue #3287). Only attached when advertised.
+export const MEMBER_BOT_METHODS = [
+  'groups.bots.prepare',
+  'groups.bots.register',
+  'groups.bots.approve',
+  'groups.bots.pending',
+  'groups.bots.remove'
+] as const
+type MemberBotMethod = (typeof MEMBER_BOT_METHODS)[number]
 export type ChatPort = Pick<
   GroupsAdapter,
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
-> & {
-  chat: ProfileChat
-  creation?: never
-  join?: never
-  'groups.invite'?: never
-}
+> &
+  Partial<
+    Pick<
+      GroupsAdapter,
+      ChatEdit | 'groups.invite' | 'join' | ApprovalMethod | MemberBotMethod | 'groups.bots.look'
+    >
+  > & {
+    chat: ProfileChat
+    creation?: GroupCreationAdapter
+    /** This member's devices in a Group on a private server, when the client offers them (D4). */
+    'groups.devices'?: (input: DevicesInput) => Promise<DevicesResult>
+    /** Ownership transfer ops when advertised by the client (Rule 7). */
+    transfer?: TransferPort
+    // Only what the client advertised in its hello (Rule 7). The rest stays absent.
+    edits: ReadonlySet<ChatEdit>
+    /** The client offers sending bot mention markers (`groups.send.mentions`). */
+    sendMentions?: boolean
+    /** The client offers a member's own bots: register, remove, list, and the status read for a lost one. */
+    botOps?: boolean
+    /** The client offers sharing bot looks (`groups.bots.look` and `includeLook` on `groups.info`). */
+    botLook?: boolean
+  }
 
 // One attachment per window binding. Discovery is lazy, and a failed probe
 // leaves local Chats (and older services without these calls) alone.
@@ -178,14 +283,14 @@ export function profileGroups(profile: string) {
   let notify: (() => void) | undefined
   let first: GroupCalls['groups.list'][1] | undefined
   const current = () => live && state().profile === profile
-  async function call<M extends GroupMethod>(
+  async function call<M extends keyof Calls>(
     method: M,
-    input: GroupCalls[M][0]
-  ): Promise<GroupCalls[M][1]> {
+    input: Calls[M][0]
+  ): Promise<Calls[M][1]> {
     const token = generation
     if (!current() || !ready) throw offline()
     const result = await window.mousse.platformRequest
-      .request<GroupCalls[M][1]>(method, input)
+      .request<Calls[M][1]>(method, input)
       .catch((error: unknown) => {
         const code = (error as { code?: string })?.code
         if (
@@ -199,7 +304,165 @@ export function profileGroups(profile: string) {
     if (!current() || token !== generation) throw offline()
     return result
   }
-  const chat = conversation(call)
+  let botLook = false
+  let messageMeta = false
+  const chat = conversation(call, () => messageMeta)
+  const WATCH_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000]
+  const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
+  let watchable = false
+  // The Group this window asked to watch; it stays set while reconnecting, until the window opens another Group.
+  let watching: string | null = null
+  // The channels its watch covers, once the watch answered. Another channel of the Group is read only when opened.
+  let covered: ReadonlySet<string> | null = null
+  let watchInFlight = false
+  let watchOpenedAt = 0
+  let watchRetryAttempt = 0
+  let watchRetryTimer: ReturnType<typeof setTimeout> | undefined
+  let pendingReconnect = false
+  const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
+  const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch', input: unknown) =>
+    window.mousse.platformRequest.request<unknown>(method, input)
+  function clearWatchRetry() {
+    if (watchRetryTimer !== undefined) {
+      clearTimeout(watchRetryTimer)
+      watchRetryTimer = undefined
+    }
+    pendingReconnect = false
+  }
+  function scheduleWatchRetry(target: string) {
+    if (watchRetryTimer !== undefined) {
+      clearTimeout(watchRetryTimer)
+      watchRetryTimer = undefined
+    }
+    if (!watchable || !current() || !ready || state().chat !== chat || watching !== target) return
+    if (pageHidden()) {
+      pendingReconnect = true
+      return
+    }
+    pendingReconnect = false
+    const delay = WATCH_RETRY_DELAYS_MS[Math.min(watchRetryAttempt, WATCH_RETRY_DELAYS_MS.length - 1)]!
+    watchRetryAttempt = Math.min(watchRetryAttempt + 1, WATCH_RETRY_DELAYS_MS.length - 1)
+    watchRetryTimer = setTimeout(() => {
+      watchRetryTimer = undefined
+      if (!watchable || !current() || !ready || state().chat !== chat || watching !== target) return
+      if (pageHidden()) {
+        pendingReconnect = true
+        return
+      }
+      if (state().view?.group.groupId === target) chat.invalidate()
+      openWatch(target)
+    }, delay)
+  }
+  function openWatch(target: string) {
+    if (watchInFlight || !watchable || !current() || !ready || state().chat !== chat || watching !== target) return
+    const view = state().view
+    if (view?.group.groupId !== target) return
+    watchInFlight = true
+    const open = view.channel.channelId
+    const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)].slice(0, 8)
+    const token = generation
+    request('groups.watch', { groupId: target, channelIds }).then(
+      (reply) => {
+        if (token !== generation || watching !== target) return
+        watchInFlight = false
+        watchOpenedAt = Date.now()
+        watchRetryAttempt = 0
+        clearWatchRetry()
+        const channels = (reply as { channels?: { channelId: string }[] } | null)?.channels
+        covered = new Set(Array.isArray(channels) ? channels.map((c) => c.channelId) : [])
+        const shown = state().view
+        chat.store.setState({ live: liveFor(shown?.group.groupId === target ? shown.channel.channelId : undefined) })
+        // Messages that arrived between the first read and the watch's start are read now, after the shown head.
+        if (shown?.group.groupId === target && covered.has(shown.channel.channelId)) chat.invalidate()
+      },
+      (error: unknown) => {
+        if (token !== generation || watching !== target) return
+        watchInFlight = false
+        covered = null
+        const full = (error as { code?: string } | null)?.code === 'limit'
+        chat.store.setState({ live: full ? 'full' : 'reconnecting' })
+        scheduleWatchRetry(target)
+      }
+    )
+  }
+  function unwatch() {
+    const groupId = watching
+    clearWatchRetry()
+    watchInFlight = false
+    watchOpenedAt = 0
+    watchRetryAttempt = 0
+    watching = null
+    covered = null
+    chat.store.setState({ live: 'off' })
+    if (groupId) void request('groups.unwatch', { groupId }).catch(() => {})
+  }
+  // Follows the Group the window shows. A refresh clears the view for a moment but keeps the target, so it keeps the watch.
+  function follow() {
+    if (!watchable || !current() || !ready || state().chat !== chat) return void (watching && unwatch())
+    const target = state().target?.groupId ?? null
+    if (target === watching) {
+      // Another channel of the watched Group: live only if the watch covers it.
+      const live = chat.store.getState().live
+      if (covered && (live === 'on' || live === 'off')) {
+        const next = liveFor(state().view?.channel.channelId)
+        if (next !== live) chat.store.setState({ live: next })
+      } else if (target && !covered && !watchInFlight && watchRetryTimer === undefined && !pendingReconnect && (live === 'reconnecting' || live === 'full')) {
+        openWatch(target)
+      }
+      return
+    }
+    if (watching) unwatch()
+    const view = state().view
+    if (!target || view?.group.groupId !== target) return
+    watching = target
+    openWatch(target)
+  }
+  function onVisibilityChange() {
+    if (pageHidden() || !pendingReconnect || !watching) return
+    if (!watchable || !current() || !ready || state().chat !== chat) return
+    pendingReconnect = false
+    const target = watching
+    if (state().view?.group.groupId === target) chat.invalidate()
+    openWatch(target)
+  }
+  function changed(event: GroupWatchEvent) {
+    if (!current() || !watchable || state().chat !== chat || event.groupId !== watching) return
+    const view = state().view
+    if (event.reason === 'message') {
+      if (event.mentions?.length && event.messageId) {
+        const group =
+          view?.group.groupId === event.groupId
+            ? view.group
+            : state().groups.find((g) => g.groupId === event.groupId)
+        if (group) chat.recordMentions(group, event.channelId, event.head, event.messageId, event.mentions)
+      }
+      if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
+      state().bumpTransferSignal()
+    } else if (event.reason === 'revision') void state().refresh()
+    else if (event.error === 'unwatched') {
+      clearWatchRetry()
+      covered = null
+      chat.store.setState({ live: 'off' })
+    } else if (event.error === 'access_denied') {
+      clearWatchRetry()
+      covered = null
+      chat.store.setState({ live: 'off' })
+      // A leave or delete of this Group is unconfirmed: losing access is expected, and its own receipt read,
+      // not this event, settles it. Keep the view and the Check again state.
+      if (state().departure?.view.group.groupId === event.groupId) return
+      // Removed from the Group: close it the way a denied read does.
+      const group = state().groups.find((g) => g.groupId === event.groupId)
+      if (group) chat.forgetDrafts(group)
+      if (state().target?.groupId === event.groupId) state().leave()
+      void state().refresh()
+    } else {
+      covered = null
+      if (watchOpenedAt && Date.now() - watchOpenedAt > 10_000) watchRetryAttempt = 0
+      chat.store.setState({ live: event.error === 'limit' ? 'full' : 'reconnecting' })
+      scheduleWatchRetry(event.groupId)
+    }
+  }
   const port: ChatPort = {
     chat,
     online: () => current() && ready,
@@ -214,23 +477,127 @@ export function profileGroups(profile: string) {
       first = undefined
       return cached ?? call('groups.list', input)
     },
-    'groups.info': (input) => call('groups.info', input),
-    'groups.channels.info': (input) => call('groups.channels.info', input)
+    'groups.info': (input) => call('groups.info', botLook ? { ...input, includeLook: true } : input),
+    'groups.channels.info': (input) => call('groups.channels.info', input),
+    edits: new Set()
   }
+  // Offer exactly what the client advertised. An older client or service (no `groups.capabilities`) offers none.
+  function attachCapabilities(capabilities: readonly string[]) {
+    const has = (method: string) => capabilities.includes(method)
+    const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
+    port.edits = edits
+    port.sendMentions = has(GROUP_SEND_MENTIONS)
+    port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.commands.status'].every(has)
+    botLook = has('groups.bots.look')
+    messageMeta = has('groups.messages.meta')
+    port.botLook = botLook && has('groups.commands.status')
+    if (port.botLook) port['groups.bots.look'] = (input) => call('groups.bots.look', input)
+    else delete port['groups.bots.look']
+    for (const method of CHAT_EDIT_METHODS)
+      if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
+      else delete port[method]
+    if (has('groups.commands.status'))
+      port['groups.commands.status'] = (input) => call('groups.commands.status', input)
+    else delete port['groups.commands.status']
+    // Approvals need the status read too, to settle a lost decision.
+    for (const method of ['groups.pending.list', 'groups.pending.decide'] as const)
+      if (APPROVAL_METHODS.every(has)) port[method] = ((input: never) => call(method, input)) as never
+      else delete port[method]
+    if (has('groups.invite')) port['groups.invite'] = (input) => call('groups.invite', input)
+    else delete port['groups.invite']
+    if (has('groups.devices')) port['groups.devices'] = (input) => call('groups.devices', input)
+    else delete port['groups.devices']
+    if (GROUP_TRANSFER_METHODS.every(has)) {
+      port.transfer = {
+        offer: (input) => call('groups.transfer.offer', input),
+        pending: (input) => call('groups.transfer.pending', input),
+        accept: (input) => call('groups.transfer.accept', input),
+        status: (input) => call('groups.transfer.status', input)
+      }
+    } else delete port.transfer
+    for (const method of MEMBER_BOT_METHODS)
+      if (has(method)) port[method] = ((input: never) => call(method, input)) as never
+      else delete port[method]
+    port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call, () => hostedBase) : undefined
+    if (!port.join) delete port.join
+    servers = offersServers(capabilities)
+    composeCreation()
+  }
+  // A signal while a hosted read or a discovery runs (networking turned on: the helper starts, then serves Plus) is
+  // read once more after it.
+  let again = false
   async function discover() {
     requested = true
-    if (probing || !current() || !ready || state().connected) return
+    // Asked again while discovering (networking came on meanwhile): the hosted state is read again once it ends.
+    if (probing) return void (again = true)
+    if (!current() || !ready || state().connected) return
     const token = generation
     probing = true
     try {
       const page = await call('groups.list', {})
       if (token !== generation || !current() || state().connected) return
+      // Hosted Groups need a helper that serves Plus Spaces: with an older one nothing changes.
+      const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
+      if (token !== generation || !current() || state().connected) return
+      attachCreation(hosted)
+      const advertised = await call('groups.capabilities', {}).catch(() => undefined)
+      if (token !== generation || !current() || state().connected) return
+      const listed: string[] = Array.isArray(advertised?.capabilities) ? advertised.capabilities : []
+      attachCapabilities(listed)
+      watchable = listed.includes('groups.watch')
       first = page
       await state().connect(profile, port)
     } catch {
       /* No provisioned chat capability. */
     } finally {
       if (token === generation) probing = false
+      if (again) void rehost()
+    }
+  }
+  let hostedKey = ''
+  let hostedState: HostedGroupsState | undefined
+  let servers = false
+  function attachCreation(hosted: HostedGroupsState | undefined) {
+    hostedKey = hosted?.available ? hosted.recoveryScope : ''
+    hostedState = hosted
+    composeCreation()
+  }
+  // Plus-hosted creation when the helper serves it, and the profile's own server when its client offers pairing.
+  // The Plus adapter alone: a Mousse Plus invitation signs in and checks Plus the same way before applying.
+  let hostedBase: GroupCreationAdapter | undefined
+  function composeCreation() {
+    const base = (hostedBase = hostedState?.available ? hostedCreation(hostedState, call) : undefined)
+    port.creation = servers && hostedState ? serverCreation(call, hostedState, base) : base
+  }
+  // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the
+  // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
+  let rereading = false
+  async function rehost() {
+    if (!current() || !ready || !requested) return
+    if (rereading) return void (again = true)
+    rereading = true
+    again = false
+    const token = generation
+    try {
+      const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
+      if (token !== generation || !current()) return
+      // A failed probe says nothing about the account or helper: keep the current session and list.
+      if (!hosted) return
+      const next = hosted.available ? hosted.recoveryScope : ''
+      if (next === hostedKey) return
+      if (state().chat === chat) {
+        const hadHosted = !!hostedKey
+        attachCreation(hosted)
+        // Becoming available adds creation without wiping open Groups; account changes or loss reconnect.
+        if (!hadHosted && next) {
+          useGroupsStore.setState({
+            creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null
+          })
+        } else await state().connect(profile, port)
+      } else if (!state().connected && next) void discover()
+    } finally {
+      rereading = false
+      if (again) void rehost()
     }
   }
   function connection(up: boolean) {
@@ -239,29 +606,53 @@ export function profileGroups(profile: string) {
     first = undefined
     probing = false
     ready = up
+    // The service or its client restarted: watch again once the Group shows.
+    if (watching) unwatch()
     chat.interrupt()
     if (notify) notify()
     else if (up && requested) void discover()
+    if (up && notify) void rehost()
   }
-  const { app, chats } = window.mousse
+  const { app, chats, netEngine } = window.mousse
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
   const off = [
+    () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+    },
+    netEngine?.onChanged?.((change) => {
+      if (!change.profileId || change.profileId === profile) void rehost()
+    }),
     app?.onServiceConnectionChanged?.((s) => connection(s === 'ready')),
     app?.onWindowReconnected?.(() => connection(true)),
+    chats?.onGroupWatch?.(changed),
+    useGroupsStore.subscribe(follow),
     chats?.onGroupsChanged?.((change) => {
       if (!current() || change.profileId !== profile || !notify) return
       if (change.reason === 'send') chat.invalidate()
       else {
         const wasReady = ready
-        connection(false)
-        ready = wasReady
+        // Only the client restarted: with live updates, read the Groups again once and watch again.
+        // Without live updates this stays as before: the view waits for Refresh Groups.
+        if (wasReady && watchable) {
+          generation++
+          first = undefined
+          probing = false
+          if (watching) unwatch()
+          chat.interrupt()
+          notify()
+        } else {
+          connection(false)
+          ready = wasReady
+        }
       }
     })
   ]
   return {
     discover,
     dispose() {
-      live = false
       off.forEach((stop) => stop?.())
+      unwatch()
+      live = false
       if (state().chat === chat) void state().connect(profile, null)
     }
   }

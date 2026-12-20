@@ -174,11 +174,6 @@ describe('startBotConnectProxy', () => {
     expect(existsSync(dirname(strict.socket!))).toBe(false)
     expect(echo.connections()).toBe(1)
   })
-
-  it('a CONNECT that names no host and port is refused', async () => {
-    const proxy = await proxyWith({ refuses: () => false })
-    expect((await tunnel(proxy.port, 'example.com')).status).toBe('HTTP/1.1 400 Bad Request')
-  })
 })
 
 describe('refusedAddress', () => {

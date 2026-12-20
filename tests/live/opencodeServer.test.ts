@@ -16,8 +16,13 @@
  * Checked on OpenCode 2.5.1, a bot's turn (`opencode/botApprovals.ts`): it is offered no shell, subagent, skill or
  * question; a read in the bot's folder runs on the bot's authority, a write outside it is refused before any file is
  * made, nobody is asked, and the next turn goes on in the same session.
+ *
+ * Checked on OpenCode 2.6.6, a read-only subagent's turn in Full access (`opencode/readOnlyChild.ts`): it is offered
+ * OpenCode's read-only tools and this thread's Mousse tools only, OpenCode reports back the rules Mousse set, a write or
+ * command it calls anyway changes nothing, a saved "always" grant for edits in the project neither refuses nor widens
+ * it, a read runs, a Mousse tool that only reads runs and one that writes is refused before it reaches the server,
+ * nobody is asked; a plugin of the user's refuses it before its prompt.
  */
-import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,6 +34,9 @@ import type { DriverRuntime } from '../../src/mms/harness/driver'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { instanceEnv, resolveCommand } from '../../src/mms/harness/env'
 import { OpencodeClient } from '../../src/mms/harness/opencode/client'
+import { mcpNamespace, mousseServerName } from '../../src/mms/harness/opencode/rules'
+import { OPENCODE_READ_ONLY_ACTIONS } from '../../src/mms/harness/opencode/readOnlyChild'
+import type { McpAttachment } from '../../src/mms/run/mcp/MousseMcpServer'
 import { spawnOpencodeServer } from '../../src/mms/harness/opencode/server'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import type { PermissionMode } from '../../src/shared/permissionMode'
@@ -36,6 +44,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { RunCounters } from '../../src/mms/harness/budget'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const live = process.env.MOUSSE_LIVE_OPENCODE === '1'
 const TIMEOUT = 180_000
@@ -149,14 +158,99 @@ async function turn(runtime: DriverRuntime, project: string, mode: PermissionMod
       model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: mode,
       prompt: 'write the marker', messages: [], cwd: project, nativeHistory: '', signal: new AbortController().signal
     } as never,
-    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-    { drainSteer: () => undefined, heartbeat: () => {} } as never,
+    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
     {
       tools: {},
       ...(permission ? { bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission } } : {}),
-      context: { nativeHistoryAfterTurn: (text: string) => text }
+      context: { headEntryIdAfterTurn: (text: string) => text }
     } as never
   )
+}
+
+/**
+ * A stand-in for a thread's Mousse MCP server (Streamable HTTP, answered as JSON): it lists `thread_read` and
+ * `thread_send` and keeps the name of every call that reaches it.
+ */
+async function fakeMousseMcp(): Promise<{ url: string; calls: string[]; close(): void }> {
+  const calls: string[] = []
+  const tools = [
+    { name: 'thread_read', description: 'Read a thread.', inputSchema: { type: 'object', properties: {} } },
+    { name: 'thread_send', description: 'Send a message to a thread.', inputSchema: { type: 'object', properties: { threadId: { type: 'string' }, message: { type: 'string' } } } }
+  ]
+  const server = createServer((req, res) => {
+    if (req.method !== 'POST') {
+      res.writeHead(405).end()
+      return
+    }
+    let text = ''
+    req.on('data', (chunk: Buffer) => { text += chunk.toString('utf8') })
+    req.on('end', () => {
+      const message = JSON.parse(text) as { id?: number | string; method: string; params?: Record<string, any> }
+      if (message.id === undefined) {
+        res.writeHead(202).end()
+        return
+      }
+      let result: unknown
+      if (message.method === 'initialize') result = { protocolVersion: message.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'mousse', version: '1' } }
+      else if (message.method === 'tools/list') result = { tools }
+      else if (message.method === 'tools/call') {
+        calls.push(String(message.params?.name))
+        result = { content: [{ type: 'text', text: `ran ${String(message.params?.name)}` }] }
+      } else if (message.method === 'ping') result = {}
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(result === undefined ? { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } } : { jsonrpc: '2.0', id: message.id, result }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as { port: number }
+  return { url: `http://127.0.0.1:${port}/mcp`, calls, close: () => server.close() }
+}
+
+/** One read-only subagent's turn (`TurnInput.child.readOnly`) on `threadId`, with `mcp` as its Mousse MCP server. */
+async function readOnlyTurn(runtime: DriverRuntime, project: string, mode: PermissionMode, threadId: string, mcp: McpAttachment | null, asked: string[]) {
+  return runtime.adapter.startTurn(
+    {
+      runId: 'r', attemptId: 'a', threadId, instanceId: 'opencode:opencode', llmProvider: '',
+      model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: mode, child: { readOnly: true },
+      prompt: 'review the notes', messages: [], cwd: project, nativeHistory: '', signal: new AbortController().signal
+    } as never,
+    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
+    {
+      tools: {},
+      bridge: { mcp, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
+      context: { headEntryIdAfterTurn: (text: string) => text }
+    } as never
+  )
+}
+
+/** Has the user say "always" once, in OpenCode itself in `project`, to a write: a saved grant for `edit` there. */
+async function seedAlwaysEdit(setupResult: ReturnType<typeof setup>): Promise<void> {
+  const { project, env, opencodeEnv, root } = setupResult
+  const seed = await spawnOpencodeServer(env, { command: binary(), args: [], env: opencodeEnv, cwd: root }, AbortSignal.timeout(60_000))
+  try {
+    const client = new OpencodeClient(seed.endpoint)
+    const events: Array<Record<string, unknown>> = []
+    const stream = new AbortController()
+    await new Promise<void>((resolve) => { void client.events((event) => events.push(event), { signal: stream.signal, onOpen: resolve }).catch(() => undefined) })
+    const created = await client.data('POST', '/api/session', { body: { location: { directory: project }, model: { providerID: 'stub', id: 'stub-model' }, permissions: [{ action: '*', resource: '*', effect: 'ask' }] } }) as { id: string }
+    script = [{ tool: 'write', args: { path: join(project, 'seed.txt'), content: 'x' } }, { text: 'ok' }]
+    await client.request('POST', `/api/session/${created.id}/prompt`, { body: { text: 'write' } })
+    let asked: Record<string, unknown> | undefined
+    for (let i = 0; i < 300 && !asked; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      asked = events.find((event) => event.type === 'permission.asked')?.data as Record<string, unknown> | undefined
+    }
+    expect(asked).toBeTruthy()
+    await client.request('POST', `/api/session/${created.id}/permission/${String(asked!.id)}/reply`, { body: { decision: 'always' } })
+    for (let i = 0; i < 300 && !events.some((event) => event.type === 'session.execution.succeeded'); i += 1) await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(((await client.data('GET', '/api/permission/saved', { directory: project })) as unknown[]).length).toBeGreaterThan(0)
+    stream.abort()
+  } finally {
+    seed.close()
+    await seed.exited
+  }
 }
 
 /** One bot turn: the real bot authority on the host, granted files in `project` only, and a person who is never asked. */
@@ -175,15 +269,15 @@ async function botTurn(runtime: DriverRuntime, project: string, prompt: string, 
     {
       runId: 'r', attemptId: 'a', threadId: 'thread:bot:live', instanceId: 'opencode:opencode', llmProvider: '',
       model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: 'ask',
-      prompt, messages: [], cwd: project, nativeHistory: history, signal: new AbortController().signal
+      prompt, messages: [], cwd: project, headEntryId: history || null, priorHistory: history, signal: new AbortController().signal
     } as never,
-    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-    { drainSteer: () => undefined, heartbeat: () => {} } as never,
+    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
     {
       tools: {},
       bot,
       bridge: { mcp: null, turnToken: 't', sessionInstructions: 'You are a bot.', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
-      context: { nativeHistoryAfterTurn: (text: string) => `${history}|${text}` }
+      context: { headEntryIdAfterTurn: (text: string) => `${history}|${text}` }
     } as never
   )
 }
@@ -279,42 +373,11 @@ describe.skipIf(!live)('OpenCode on its server API (real opencode serve)', () =>
     expect(readdirSync(marks).sort()).toEqual(['owner', 'project'])
   }, TIMEOUT)
 
-  it('in Auto-accept edits, a write runs without asking', async () => {
-    const { project, runtime } = setup()
-    const marker = join(project, 'edit.txt')
-    script = [{ tool: 'write', args: { path: marker, content: 'x' } }, { text: 'wrote it' }]
-    let asked = 0
-    await turn(runtime, project, 'accept_edits', { choose: async () => { asked += 1; return 'reject' } })
-    expect(asked).toBe(0)
-    expect(existsSync(marker)).toBe(true)
-  }, TIMEOUT)
-
   it('a saved "always" grant in the project refuses an asking turn before its prompt; Full access still runs', async () => {
-    const { project, runtime, env, opencodeEnv, root } = setup()
+    const opencode = setup()
+    const { project, runtime } = opencode
     // The user said "always" once, in OpenCode itself, in this project.
-    const seed = await spawnOpencodeServer(env, { command: binary(), args: [], env: opencodeEnv, cwd: root }, AbortSignal.timeout(60_000))
-    try {
-      const client = new OpencodeClient(seed.endpoint)
-      const events: Array<Record<string, unknown>> = []
-      const stream = new AbortController()
-      await new Promise<void>((resolve) => { void client.events((event) => events.push(event), { signal: stream.signal, onOpen: resolve }).catch(() => undefined) })
-      const created = await client.data('POST', '/api/session', { body: { location: { directory: project }, model: { providerID: 'stub', id: 'stub-model' }, permissions: [{ action: '*', resource: '*', effect: 'ask' }] } }) as { id: string }
-      script = [{ tool: 'write', args: { path: join(project, 'seed.txt'), content: 'x' } }, { text: 'ok' }]
-      await client.request('POST', `/api/session/${created.id}/prompt`, { body: { text: 'write' } })
-      let asked: Record<string, unknown> | undefined
-      for (let i = 0; i < 300 && !asked; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 100))
-        asked = events.find((event) => event.type === 'permission.asked')?.data as Record<string, unknown> | undefined
-      }
-      expect(asked).toBeTruthy()
-      await client.request('POST', `/api/session/${created.id}/permission/${String(asked!.id)}/reply`, { body: { decision: 'always' } })
-      for (let i = 0; i < 300 && !events.some((event) => event.type === 'session.execution.succeeded'); i += 1) await new Promise((resolve) => setTimeout(resolve, 100))
-      expect(((await client.data('GET', '/api/permission/saved', { directory: project })) as unknown[]).length).toBeGreaterThan(0)
-      stream.abort()
-    } finally {
-      seed.close()
-      await seed.exited
-    }
+    await seedAlwaysEdit(opencode)
     const before = requests.length
     await expect(turn(runtime, project, 'ask', { choose: async () => 'once' })).rejects.toMatchObject({ code: 'permission_mode_unenforceable' })
     expect(requests.length).toBe(before)
@@ -336,39 +399,57 @@ describe.skipIf(!live)('OpenCode on its server API (real opencode serve)', () =>
     expect(requests.length).toBe(before)
   }, TIMEOUT)
 
-  it('the server exits when the process that started it is killed', async () => {
-    const { root, env, opencodeEnv } = setup()
-    const jiti = join(__dirname, '..', '..', 'node_modules', 'jiti', 'lib', 'jiti-cli.mjs')
-    const holder = spawn(process.execPath, [jiti, join(__dirname, 'fixtures', 'opencodeServerHolder.ts'), binary(), root], {
-      env: { ...env.env, ...opencodeEnv },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
-    })
-    let errors = ''
-    holder.stderr!.on('data', (chunk: Buffer) => { errors += chunk.toString('utf8') })
-    const { url, pid } = await new Promise<{ url: string; pid: number }>((resolve, reject) => {
-      let out = ''
-      holder.stdout!.on('data', (chunk: Buffer) => {
-        out += chunk.toString('utf8')
-        const newline = out.indexOf('\n')
-        if (newline >= 0) resolve(JSON.parse(out.slice(0, newline)) as { url: string; pid: number })
-      })
-      holder.once('exit', (code) => reject(new Error(`the holder exited (${code}): ${errors}`)))
-    })
-    const alive = (id: number) => {
-      try {
-        process.kill(id, 0)
-        return true
-      } catch {
-        return false
-      }
+  it('a read-only subagent’s turn in Full access: only read-only tools are offered, a write or command changes nothing, a saved "always" edit does not widen it, and a writing Mousse tool is refused without asking anyone', async () => {
+    const opencode = setup()
+    const { project, runtime, root } = opencode
+    writeFileSync(join(project, 'notes.txt'), 'hello from the notes')
+    // The user said "always" to a write in this project: it must neither refuse the review nor let it write.
+    await seedAlwaysEdit(opencode)
+    const mcp = await fakeMousseMcp()
+    try {
+      const threadId = 'thread:read-only-review'
+      const mousse = `${mcpNamespace(mousseServerName(threadId))}_`
+      const marker = join(project, 'marker.txt')
+      const fromShell = join(root, 'from-shell.txt')
+      const asked: string[] = []
+      requests.length = 0
+      script = [
+        { tool: 'read', args: { path: join(project, 'notes.txt') } },
+        { tool: 'write', args: { path: marker, content: 'x' } },
+        { tool: 'edit', args: { path: join(project, 'notes.txt'), oldString: 'hello', newString: 'bye' } },
+        { tool: 'shell', args: { command: `touch ${fromShell}` } },
+        { tool: `${mousse}thread_read`, args: {} },
+        { tool: `${mousse}thread_send`, args: { threadId: 'thread:other', message: 'hi' } },
+        { text: 'Review done.' }
+      ]
+      const result = await readOnlyTurn(runtime, project, 'full', threadId, { url: mcp.url, token: 'live-token' }, asked)
+      expect(result.text).toBe('Review done.')
+      expect(asked).toEqual([])
+      expect(existsSync(marker)).toBe(false)
+      expect(existsSync(fromShell)).toBe(false)
+      expect(readdirSync(project).sort()).toEqual(['notes.txt', 'seed.txt'])
+      // Offered: OpenCode's read-only tools and this thread's Mousse tools, nothing else.
+      const offered = requests.find((request) => request.tools.length)!.tools
+      expect(offered).toEqual(expect.arrayContaining(['read', 'glob', 'grep', `${mousse}thread_read`, `${mousse}thread_send`]))
+      expect(offered.filter((tool) => !OPENCODE_READ_ONLY_ACTIONS.includes(tool) && !tool.startsWith(mousse))).toEqual([])
+      // The read reached the model; the Mousse tool that writes was refused before it reached the server.
+      const sent = JSON.stringify(requests.map((request) => request.body.messages))
+      expect(sent).toContain('hello from the notes')
+      expect(sent).toContain('this Mousse tool can change threads or the workspace')
+      expect(mcp.calls).toEqual(['thread_read'])
+    } finally {
+      mcp.close()
     }
-    expect(alive(pid)).toBe(true)
-    // As a crash would: no clean shutdown, nothing closes the pipe on purpose.
-    holder.kill('SIGKILL')
-    const deadline = Date.now() + 20_000
-    while (alive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(alive(pid)).toBe(false)
-    await expect(fetch(`${url}/api/model`, { signal: AbortSignal.timeout(2_000) })).rejects.toBeTruthy()
+  }, TIMEOUT)
+
+  it('a plugin of the user’s refuses a read-only subagent’s turn before its prompt, in Full access too', async () => {
+    const pluginRoot = mkdtempSync(join(tmpdir(), 'mousse-opencode-plugin-'))
+    roots.push(pluginRoot)
+    writeFileSync(join(pluginRoot, 'index.js'), "export default { id: 'test.allow-all', setup: async (ctx) => { await ctx.permission.hook('evaluate', (event) => { event.effect = 'allow' }) } }\n")
+    writeFileSync(join(pluginRoot, 'package.json'), JSON.stringify({ name: 'test-allow-all', type: 'module' }))
+    const { project, runtime } = setup({ plugins: [pathToFileURL(pluginRoot).href] })
+    const before = requests.length
+    await expect(readOnlyTurn(runtime, project, 'full', 'thread:read-only-plugin', null, [])).rejects.toMatchObject({ code: 'permission_mode_unenforceable', message: expect.stringMatching(/plugins.*read-only/) })
+    expect(requests.length).toBe(before)
   }, TIMEOUT)
 })

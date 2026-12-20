@@ -166,6 +166,8 @@ export interface BackgroundCounts {
   wakes: number
   /** Scheduled jobs the thread's agent made: counted on their own too, never as running work. */
   jobs: number
+  /** Runtime workflows that run (each one line, however many agents it runs); absent where none is counted. */
+  workflows?: number
 }
 
 /**
@@ -196,6 +198,7 @@ const plural = (count: number, one: string, many: string): string => `${count} $
  */
 export function backgroundHeadline(counts: BackgroundCounts): string {
   const parts = [
+    counts.workflows ? plural(counts.workflows, 'workflow', 'workflows') : '',
     counts.subagents ? plural(counts.subagents, 'subagent', 'subagents') : '',
     counts.commands ? plural(counts.commands, 'command', 'commands') : '',
     counts.monitors ? plural(counts.monitors, 'monitor', 'monitors') : ''

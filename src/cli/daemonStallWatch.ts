@@ -1,5 +1,6 @@
 import { url as inspectorUrl } from 'node:inspector'
 import { Worker } from 'node:worker_threads'
+import { mainThreadBeat, mainThreadBeatStopped } from '../mms/diagnostics/mainThreadHeld'
 
 /**
  * Names what holds the daemon's main thread when it stops answering. A window replaces a service that answers nothing
@@ -23,6 +24,13 @@ import { Worker } from 'node:worker_threads'
  * Lines go straight to `daemon.log` (`[warn:stall]`), from this thread: the main thread's own writes are buffered and
  * would wait out the stall. They hold function names and script paths below the app's folder (`out/cli/index.js:120:7`),
  * never values, arguments or the home folder. At most `maxPerHour` stalls are sampled an hour; the rest are counted.
+ *
+ * A shorter hold, from `noteMs` up to `thresholdMs`, gets one line when it ends, with its length and `busyMs` and no
+ * stack, so a freeze of a second or so in the service is in the log and is not taken for the network. At most
+ * `maxNotesPerHour` of those an hour; the rest are counted on the next one.
+ *
+ * Each stamp also adds how late it came to the process's held time (`mainThreadHeld.ts`), which a turn's boundary reads
+ * per phase (`turnBoundary.ts`).
  */
 
 export interface DaemonStallWatchOptions {
@@ -42,6 +50,10 @@ export interface DaemonStallWatchOptions {
   maxFrames?: number
   /** Stalls sampled in any hour, at most. */
   maxPerHour?: number
+  /** A main thread held this long, but less than `thresholdMs`, gets one line when it is back. */
+  noteMs?: number
+  /** Short holds logged in any hour, at most. */
+  maxNotesPerHour?: number
 }
 
 export interface DaemonStallWatch {
@@ -52,6 +64,8 @@ export const STALL_THRESHOLD_MS = 2_000
 export const STALL_RESAMPLE_MS = 10_000
 export const STALL_MAX_SAMPLES = 4
 export const STALL_MAX_PER_HOUR = 30
+export const STALL_NOTE_MS = 500
+export const STALL_MAX_NOTES_PER_HOUR = 60
 
 /**
  * Plain JavaScript run with `eval`, so it needs no bundle entry of its own, like the exit watchdog's. It never waits on
@@ -62,8 +76,10 @@ const { workerData } = require('node:worker_threads')
 const { Session } = require('node:inspector')
 const { appendFileSync, mkdirSync } = require('node:fs')
 const { dirname } = require('node:path')
-const { beatBuffer, logPath, thresholdMs, resampleMs, maxSamples, pollMs, maxFrames, maxPerHour } = workerData
+const { beatBuffer, logPath, thresholdMs, resampleMs, maxSamples, pollMs, maxFrames, maxPerHour, noteMs, maxNotesPerHour } = workerData
 const beat = new BigInt64Array(beatBuffer)
+// Milliseconds on the monotonic clock the main thread stamps with too: a wall-clock change is never read as a hold.
+const mono = () => Number(process.hrtime.bigint() / 1000000n)
 const lastBeat = () => Number(Atomics.load(beat, 0))
 // The main thread's own CPU time at its last stamp, in microseconds; -1 where the runtime cannot tell.
 const lastCpu = () => Number(Atomics.load(beat, 1))
@@ -95,13 +111,18 @@ let open = null
 let broken = false
 const sampledAt = []
 let skipped = 0
+// A short hold under way (from noteMs), and the short holds logged this hour and left out since the last one.
+let brief = null
+const notedAt = []
+let notesSkipped = 0
 
-const allowed = (now) => {
-  while (sampledAt.length && now - sampledAt[0] > 3600000) sampledAt.shift()
-  if (sampledAt.length >= maxPerHour) return false
-  sampledAt.push(now)
+const within = (times, max, now) => {
+  while (times.length && now - times[0] > 3600000) times.shift()
+  if (times.length >= max) return false
+  times.push(now)
   return true
 }
+const allowed = (now) => within(sampledAt, maxPerHour, now)
 
 const close = () => {
   if (!open) return
@@ -141,7 +162,7 @@ const connect = (current) => {
     const sampled = opened.stall
     // A pause this watch did not ask for (a debugger statement) is only let go.
     if (sampled.askedAt === null) return
-    const landed = Date.now()
+    const landed = mono()
     const asked = sampled.askedAt
     const stack = message.params.callFrames.slice(0, maxFrames).map((frame) =>
       (frame.functionName || '(anonymous)') + ' ' + shortUrl(scripts.get(frame.location.scriptId) || frame.url) +
@@ -163,15 +184,31 @@ const sample = (current) => {
   if (!open) open = connect(current)
   if (!open) return
   current.samples++
-  current.askedAt = Date.now()
+  current.askedAt = mono()
   // Right behind the enable, so the pause is set as soon as the main thread reads its messages.
   open.session.post('Debugger.pause', (error) => { if (error && open) fail(error) })
 }
 
 setInterval(() => {
-  const now = Date.now()
+  const now = mono()
   const since = lastBeat()
   const held = now - since
+  if (brief && since > brief.since) {
+    // Back before it was a stall: one line, no stack. One that became a stall has the stall's lines instead.
+    if (!(stall && stall.since === brief.since)) {
+      if (within(notedAt, maxNotesPerHour, now)) {
+        const cpu = lastCpu()
+        const fields = {}
+        if (cpu >= 0 && brief.cpuSince >= 0) fields.busyMs = Math.round((cpu - brief.cpuSince) / 1000)
+        if (notesSkipped) fields.unloggedShortHolds = notesSkipped
+        notesSkipped = 0
+        write('main thread was held ' + seconds(since - brief.since) +
+          (fields.busyMs === undefined ? '' : ', busy ' + seconds(fields.busyMs) + ' of it') + ' ' + JSON.stringify(fields))
+      } else notesSkipped++
+    }
+    brief = null
+  }
+  if (!brief && noteMs < thresholdMs && held >= noteMs) brief = { since, cpuSince: lastCpu() }
   if (stall && since > stall.since) {
     if (!stall.quiet) {
       // CPU the main thread spent between its last stamp before the stall and its first after: near the stall's length
@@ -222,14 +259,18 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
   const beatBuffer = new SharedArrayBuffer(2 * BigInt64Array.BYTES_PER_ELEMENT)
   const beat = new BigInt64Array(beatBuffer)
   const threadCpu = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage.bind(process) : null
+  const heartbeatMs = opts.heartbeatMs ?? 250
   const stamp = (): void => {
+    mainThreadBeat(heartbeatMs)
     const cpu = threadCpu?.()
     // The CPU time first: a thread that reads the new time then finds the CPU time of the same stamp.
     Atomics.store(beat, 1, cpu ? BigInt(cpu.user + cpu.system) : -1n)
-    Atomics.store(beat, 0, BigInt(Date.now()))
+    // Monotonic and the same clock in every thread (unlike performance.now(), whose origin is per thread): a wall-clock
+    // change is never read as a hold, nor does it move the hourly caps.
+    Atomics.store(beat, 0, process.hrtime.bigint() / 1_000_000n)
   }
   stamp()
-  const heartbeat = setInterval(stamp, opts.heartbeatMs ?? 250)
+  const heartbeat = setInterval(stamp, heartbeatMs)
   heartbeat.unref()
   const worker = new Worker(STALL_WATCH_SOURCE, {
     eval: true,
@@ -241,16 +282,24 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
       maxSamples: opts.maxSamples ?? STALL_MAX_SAMPLES,
       pollMs: opts.pollMs ?? 250,
       maxFrames: opts.maxFrames ?? 20,
-      maxPerHour: opts.maxPerHour ?? STALL_MAX_PER_HOUR
+      maxPerHour: opts.maxPerHour ?? STALL_MAX_PER_HOUR,
+      noteMs: opts.noteMs ?? STALL_NOTE_MS,
+      maxNotesPerHour: opts.maxNotesPerHour ?? STALL_MAX_NOTES_PER_HOUR
     },
     resourceLimits: { maxOldGenerationSizeMb: 64 }
   })
   // Never keeps the process alive by itself.
   worker.unref()
-  worker.on('error', () => undefined)
+  // A watch whose thread ended (or failed) stops stamping too: nothing is left running for it.
+  const end = (): void => {
+    clearInterval(heartbeat)
+    mainThreadBeatStopped()
+  }
+  worker.on('error', end)
+  worker.on('exit', end)
   return {
     stop: () => {
-      clearInterval(heartbeat)
+      end()
       void worker.terminate().catch(() => undefined)
     }
   }

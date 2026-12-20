@@ -5,9 +5,9 @@ import { tellMeOf, type ScheduledJob } from '../../src/shared/types'
  * (docs/plans/bot-architecture.md §7.1): the model resolver, the context packs and capture, the
  * journal, chips, memory, and the host's thread operations. Shared by the Bot Phase 1 engine tests.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { BotEngine, type BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
 import { BotDefinitionStore } from '../../src/mms/bots/definitions/BotDefinitionStore'
@@ -65,7 +65,7 @@ export interface BotFixture {
   /** A pick that can't run, and why (the resolver then answers `pick_unavailable` with `missed`). */
   pickMiss?: (pick: BotModelPick) => BotPickMiss | undefined
   /** The threads the bot's threads started that still work (`BotEngineHost.launchedThreads`); absent: none. */
-  launched?: (creators: ReadonlySet<string>) => BotLaunchedThread[]
+  launched?: (creators: ReadonlySet<string>, botId: string) => BotLaunchedThread[]
   journal: BotJournalInput[]
   /** Journal rows written outside a transaction (must stay empty). */
   outsideTx: BotJournalInput[]
@@ -89,17 +89,39 @@ export interface BotFixture {
    * (`reconcileOnBoot`, a new daemon epoch) and then the bot engine (`reconcileOnStartup`), as `MmsProfileServices` does.
    * `crashed`: the last process never shut down (its daemon epoch has no end, and its runs are cut off by the boot);
    * otherwise it shut down cleanly first. `down`: how long Mousse was down (the clock moves on by it before the boot).
-   * `whileDown`: runs while both databases are closed (an older build's files, say), given the paths of the run database
-   * and `bots.db`.
    */
-  restart(options?: { crashed?: boolean; down?: number; whileDown?: (paths: { runDb: string; botsDb: string }) => void }): Promise<void>
+  restart(options?: { crashed?: boolean; down?: number }): Promise<void>
   close(): void
+}
+
+/**
+ * `bots.db` and the run database as a new profile's migrations leave them, made once per test file. Each fixture starts
+ * from its own copy of these bytes rather than running every migration again, which took most of a fixture's setup.
+ */
+let migrated: Array<[file: string, bytes: Buffer]> | undefined
+function migratedDatabases(): Array<[file: string, bytes: Buffer]> {
+  if (migrated) return migrated
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-schema-')))
+  try {
+    new BotStore({ profileHome: home, clock: () => T0 }).close()
+    const runDb = new ProfileDatabase({ profileHome: home, clock: () => T0 })
+    new RunStore(runDb)
+    runDb.close()
+    migrated = ['bots/bots.db', 'run/run.db'].map((file) => [file, readFileSync(join(home, file))])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+  return migrated
 }
 
 export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
+  for (const [file, bytes] of migratedDatabases()) {
+    mkdirSync(dirname(join(profile, file)), { recursive: true, mode: 0o700 })
+    writeFileSync(join(profile, file), bytes, { mode: 0o600 })
+  }
   const clock = { now: T0 }
   let store = new BotStore({ profileHome: profile, clock: () => clock.now })
   let runDb = new ProfileDatabase({ profileHome: profile, clock: () => clock.now })
@@ -126,7 +148,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     definitions: new BotDefinitionStore(store.directory, (botId) => fixture.store.registry(botId)?.revision ?? null),
     threads: { ensureExecutionThread: (key) => ({ id: `thread:${key}` }), discardUnusedThread: () => {} },
     runs: () => runs,
-    launchedThreads: (creators) => fixture.launched?.(creators) ?? [],
+    launchedThreads: (creators, botId) => fixture.launched?.(creators, botId) ?? [],
     harness: {
       checkPolicy: () => ({ ok: true }),
       nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) }),
@@ -226,11 +248,10 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
       if (fixture.oneShot.fail) throw new Error('model failed')
       return fixture.oneShot.answer ?? 'Inbox Helper'
     },
-    scheduleLabel: (when) => (when.kind === 'cron' && when.expr === '0 9 * * 1-5' ? 'every weekday · 09:00' : when.kind === 'interval' ? `every ${when.minutes} minutes` : when.expr),
     providerLabel: (instanceId) => (instanceId.startsWith('claude') ? 'Claude' : 'OpenAI')
   }
   // The one scheduler: bots' schedules are jobs in the shared store, handed to the engine's run lane.
-  const jobStore = new ScheduledJobStore(MousseConfigStore.load(join(base, 'mousse-home')))
+  const jobStore = new ScheduledJobStore(MousseConfigStore.loadProfile(join(base, 'mousse-home')))
   const scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('bot tests run no agent jobs') } }, jobStore)
   scheduler.setClock(() => new Date(clock.now))
   const book = new BotScheduleBook({ jobs: scheduler, label: (when) => host.scheduleLabel!(when), now: () => new Date(clock.now) })
@@ -267,10 +288,8 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
         runs.markTerminal(run.runId, run.status === 'queued' ? 'cancelled' : 'interrupted', run.status === 'queued' ? { error: 'daemon_restart' } : { interruptedBy: 'daemon_restart' })
       runs.shutdown()
     }
-    const paths = { runDb: runDb.path, botsDb: store.db.path }
     store.close()
     runDb.close()
-    restart.whileDown?.(paths)
     clock.now += restart.down ?? 0
     pid += 1
     runDb = new ProfileDatabase({ profileHome: profile, clock: () => clock.now })

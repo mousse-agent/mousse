@@ -46,7 +46,7 @@ interface VoiceInputOptions {
 }
 
 export interface VoiceInput {
-  /** Used for mute and for playback when voice interruption is off. */
+  /** Used for mute. */
   setEnabled: (enabled: boolean) => void
   /** Whether audio that may be speech is being captured, including a turn not yet confirmed as speech. */
   capturing: () => boolean

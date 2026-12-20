@@ -1,21 +1,17 @@
 # Antigravity runtime
 
-Mousse runs Google Antigravity as Google's `agy` CLI, served as `agy acp`. Google's earlier 1.1.1
-ACP server (`agy_acp_server` beside its `localharness_external` helper) runs only from a manual path,
-or from an install an earlier Mousse made, until `agy` is installed.
+Mousse runs Google Antigravity through the `agy acp` command.
 
 ## Which executable runs
 
 In this order:
 
-1. **A manual path** in Settings → Providers → Antigravity. `agy` (or `antigravity`) runs as
-   `agy acp`; `agy_acp_server` runs as the 1.1.1 server and must sit beside its helper.
+1. **A manual path** in Settings → Providers → Antigravity. Select the `agy` or `antigravity` executable.
 2. **The user's own `agy`**, found on PATH or where Google's installer puts it
    (`%LOCALAPPDATA%\agy\bin` on Windows, `~/.local/bin` elsewhere). A copy whose `--version` is
    older than 1.5.0 is passed over. It updates itself, so Mousse only shows its version and offers
    no Update for it.
 3. **Mousse's own `agy`**, installed into the installation (shared by every profile).
-4. An earlier 1.1.1 install, until Mousse's `agy` replaces it (Update, or on its own once idle).
 
 ## Mousse's own install
 
@@ -49,11 +45,12 @@ profile share it. Mousse never reads the credentials itself.
 - Whether `agy` is already signed in is asked of `agy` itself: it opens a session without signing in.
   This runs on Sign in, and on an explicit check (Add, Check again, after an install), never at
   start-up. When it succeeds, the card shows Signed in with no Google flow. Otherwise Google's
-  sign-in runs as before, now on `agy`.
+  sign-in runs on `agy`: an `agy` with `acp --login` runs that terminal sign-in, whose link goes to
+  the browser and whose Google page shows a code to paste into Mousse, on this computer and from
+  another one. `agy` 1.6.0's ACP sign-in opens a blank onboarding page instead. An older `agy`
+  without `--login` keeps its browser sign-in on this computer.
 - Sign out signs `agy` out on this computer, which ends the sign-in for the user's own `agy` and every
   Mousse profile too. The button's tooltip says so.
-- The 1.1.1 server keeps its own sign-in in a file in the profile (`AGY_ACP_FORCE_FILE_STORAGE=1`).
-  After a switch between the two runtimes, the card reads the sign-in again.
 
 ## More than one account
 
@@ -101,14 +98,6 @@ turns, with the same folders, as `agy --gemini_dir … --app_data_dir antigravit
 - An `agy` older than 1.1.11 is never asked: it takes `/usage` as a prompt and runs a turn.
 - A reply that reports a turn (`num_turns` other than 0) stops all reading for that `agy` version,
   kept across restarts, and the page shows the error.
-- The 1.1.1 server reports no limits.
-
-## Threads across a switch
-
-Saved sessions are tagged with the runtime they were opened on. A session from the other runtime is
-not resumed: the thread hands its history over to a new session, and its history in Mousse is
-unchanged. The agent's own folder (`gemini-home/antigravity-acp`) is the same for both runtimes, so
-nothing in it is moved or deleted.
 
 ## Stopping
 
@@ -159,14 +148,9 @@ stops the request.
   once the saved conversation names this place. Ownership is read again from the files at removal,
   and the conversation that proves it goes last. Whatever can't be removed (a locked file, a tree
   not proven gone) stays with the place's record for the places sweep, which runs a minute after the
-  daemon is ready and every 30 minutes after. The same sweep removes the folders older versions left
-  in the entry's own folders (`one-shot/<id>`, `one-shot-homes/<id>`, `one-shot-<id>`) once they
-  are 30 minutes old and no recorded process of theirs runs.
-
-The 1.1.1 server keeps its ordinary launch for single requests, in a place; that launch is not checked.
+  daemon is ready and every 30 minutes after.
 
 ## Start-up time
 
-Measured on Windows 11 x64 on 20 November 2026: `agy acp` 1.5.13 answered `initialize` in about
-0.2 s and opened a session on an existing sign-in in about 3.5 s. The 1.1.1 server took 30 to 39 s
-to answer `initialize`, because it unpacks about 1.2 GB on every start.
+On Windows 11 x64 on 20 November 2026, `agy acp` 1.5.13 answered `initialize` in about
+0.2 s and opened a session on an existing sign-in in about 3.5 s.

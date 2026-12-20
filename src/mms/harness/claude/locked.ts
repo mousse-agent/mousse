@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { Options, SandboxSettings, Settings, SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
+import type { Options, Settings, SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
 import type { ToolCall } from '@earendil-works/pi-ai'
 import type { BotAuthority, BotMcpTool } from '../../../shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxPolicy } from '../../../shared/bots/personal/sandbox'
@@ -11,7 +11,6 @@ import { claudeSandboxStartFailure } from '../../bots/sandbox/claudeSupport'
 import { claudeHelperFolders } from '../../bots/sandbox/linuxHelpers'
 import { heldToolEnv } from '../../bots/sandbox/mousseRunner'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
-import { canonicalToolCall } from '../../../shared/toolAliases'
 import { runtimeExpandedPath } from '../../bots/authority/botAuthority'
 import { mousseTempEntries } from '../../data/closedPlaces'
 import { neutralToolIdempotent, neutralToolsOf, type NativeToolTable, type NeutralTool } from '../../../shared/harness/tools'
@@ -588,6 +587,9 @@ export function claudeCommandsRefusal(authority: Pick<BotAuthority, 'tools' | 'w
   }
 }
 
+/** The sandbox as Claude Code's settings file takes it (the SDK's own `SandboxSettings` is looser than `Settings['sandbox']`). */
+type ClaudeSandboxSettings = NonNullable<Settings['sandbox']>
+
 /**
  * The sandbox of a `shell` grant. `allowWrite` only adds to what the sandbox already allows (the
  * working directory and temporary storage), so the system temporary folders and, for a read-only
@@ -606,7 +608,7 @@ export function claudeCommandsRefusal(authority: Pick<BotAuthority, 'tools' | 'w
  * socat inside the sandbox from there. The folders Mousse keeps in the temporary folders when the turn starts
  * (`mousseTempEntries`) are unreadable too; everything else on that list is in the home folder or a top folder already closed.
  */
-export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority['workspace']>; temps: readonly string[]; home?: string; own?: readonly string[]; platform?: NodeJS.Platform; tops?: () => readonly string[]; sharedTemp?: readonly string[]; privateTemp?: string; commandFile?: string; exists?: (path: string) => boolean; user?: string; network?: ClaudeHeldNetwork; helpers?: readonly string[] }): SandboxSettings {
+export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority['workspace']>; temps: readonly string[]; home?: string; own?: readonly string[]; platform?: NodeJS.Platform; tops?: () => readonly string[]; sharedTemp?: readonly string[]; privateTemp?: string; commandFile?: string; exists?: (path: string) => boolean; user?: string; network?: ClaudeHeldNetwork; helpers?: readonly string[] }): ClaudeSandboxSettings {
   const network = input.network ?? { kind: 'blocked' }
   const sharedTemp = input.sharedTemp ?? []
   const platform = input.platform ?? process.platform
@@ -646,7 +648,7 @@ export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority
     filesystem,
     network: { allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, allowAllUnixSockets: false, ...(network.kind === 'open' ? { httpProxyPort: network.proxyPort } : {}) },
     credentials: { envVars: CLAUDE_KEY_VARIABLES.map((name) => ({ name, mode: 'deny' as const })) }
-  } as SandboxSettings
+  } as ClaudeSandboxSettings
 }
 
 /**
@@ -843,11 +845,10 @@ export class ClaudeLockedGate {
       case 'unknown':
         return { ok: false, reason: wallMessage({ kind: 'tool', tool: toolName }) }
       case 'app': {
-        // The call as Mousse's server will run it: an old name is its new tool with that variant's arguments, and a tool
-        // of variants (`request_answer`) is the variant its request is, which the bot's grant names.
+        // The registry resolves the call's authorization variant from its arguments.
         const resolved = this.turn.resolveAppCall?.(classified.tool, args)
         if (resolved && 'refused' in resolved) return { ok: false, reason: readRefusal(resolved.refused.text)?.message ?? resolved.refused.text }
-        const call = resolved ?? { ...canonicalToolCall(classified.tool, withoutTransportFields(args)), variant: undefined }
+        const call = resolved ?? { name: classified.tool, args, variant: undefined }
         const refusal = botAppToolRefusal(authority, call.variant ?? call.name, withoutTransportFields(call.args))
         return refusal ? { ok: false, reason: refusal } : { ok: true, classified }
       }

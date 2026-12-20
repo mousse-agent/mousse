@@ -10,6 +10,13 @@
  * - a client file write, allowed or not;
  * - a command (`execute`) with the bot's command sandbox off (runs) or on (Antigravity has none: refused with the words
  *   of the owner's card), while reads and edits go on as before.
+ *
+ * A read-only subagent on Antigravity (issue #3496) gets the same treatment from the read-only rule, in Full access:
+ * - each kind the agent reports: `read`, `search`, `think`, `fetch` (allowed); `edit`, `delete`, `move`, `execute`,
+ *   `other`, none (refused);
+ * - an MCP call, as agy's `call_mcp_tool` or by its exact name: a Mousse tool that reads, one that writes, the relay,
+ *   another server;
+ * - a client file write; a refusal the agent stops at.
  */
 import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,11 +30,10 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
-import { ANTIGRAVITY_CAPS, antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
+import { ANTIGRAVITY_CAPS } from '../../src/mms/harness/drivers/antigravity'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
-import { NEUTRAL_TOOLS } from '../../src/shared/harness/tools'
-import { botSandboxReasonText, botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
-import { holdControl } from '../support/steerHoldControl'
+import { botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
+import { deliveryControl } from '../support/deliveryControl'
 
 const cleanups: Array<() => void> = []
 afterEach(() => {
@@ -139,11 +145,40 @@ async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, 
     signInRequiredMessage: 'Sign in first'
   })
   cleanups.push(() => sessions.stop())
-  const hold = holdControl(ANTIGRAVITY_CAPS)
-  const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {} } as unknown as TurnSink)
+  const hold = deliveryControl(ANTIGRAVITY_CAPS)
+  cleanups.push(() => hold.close())
+  const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
   const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
   const input = { threadId: 'bot-thread', instanceId: 'antigravity', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd, permissionMode: 'ask', signal: new AbortController().signal } as unknown as TurnInput
-  const result = await adapter.startTurn(input, sink, hold.ctl, { bot, ...(withMcp ? { bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test' } } } : {}), context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const result = await adapter.startTurn(input, sink, hold.ctl, { bot, ...(withMcp ? { bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test' } } } : {}), context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  return { result, asked }
+}
+
+/** One read-only subagent turn on Antigravity's caps, in Full access, through the ACP adapter and the real session core. */
+async function readOnlyChildTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, cwd: string) {
+  const saved = new Map<string, SavedAcpSession>()
+  const questions = new UserQuestionService()
+  const asked = vi.spyOn(questions, 'requestAnswers')
+  const sessions = new AcpSessions({
+    label: 'Antigravity',
+    defaultInstanceId: 'antigravity',
+    questions,
+    connect: agent.connect,
+    quirks: { ...NO_QUIRKS, clientFs: true },
+    classifyOption: keepOption,
+    store: { saved: (id) => saved.get(id), setSaved: (id, value) => (value ? saved.set(id, value) : saved.delete(id)), models: () => [], setModels: () => {} },
+    launchGeneration: () => 0,
+    signInGeneration: () => 0,
+    markSignedOut: vi.fn(),
+    signInRequiredMessage: 'Sign in first'
+  })
+  cleanups.push(() => sessions.stop())
+  const hold = deliveryControl(ANTIGRAVITY_CAPS)
+  cleanups.push(() => hold.close())
+  const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
+  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
+  const input = { threadId: 'review-thread', instanceId: 'antigravity', llmProvider: '', model: 'default', mode: 'agent', prompt: 'review', cwd, permissionMode: 'full', child: { readOnly: true }, signal: new AbortController().signal } as unknown as TurnInput
+  const result = await adapter.startTurn(input, sink, hold.ctl, { bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test' } }, context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
   return { result, asked }
 }
 
@@ -154,13 +189,6 @@ function tempDir(): string {
 }
 
 describe('a bot on Antigravity', () => {
-  it('holds a bot through its approvals, with a name for every file, command and web tool', () => {
-    const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
-    expect(driver.botApprovals?.({})).toBe(true)
-    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
-    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
-  })
-
   it("answers each permission request with the bot's authority and never asks a person", async () => {
     const cwd = tempDir()
     const inside = join(cwd, 'notes.md')
@@ -185,14 +213,6 @@ describe('a bot on Antigravity', () => {
     expect(checked.map((call) => call.kind === 'builtin' ? `${call.tool}:${String(call.args.path ?? '')}` : call.kind)).toEqual([
       `edit:${existing}`, `read:${inside}`, `write:${outside}`, 'shell:', `write:${inside}`, `write:${outside}`
     ])
-  })
-
-  it("has no command sandbox anywhere: with the bot's sandbox on, its commands are unavailable", () => {
-    const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
-    const support = driver.botSandbox!({}, {} as never)
-    expect(support.runtime).toBe('antigravity')
-    const unsupported = support.unsupported!({ kind: 'open' })!
-    expect(botSandboxReasonText(unsupported)).toMatch(/^Antigravity has no command sandbox on (Windows|macOS|Linux)\.$/)
   })
 
   it("refuses a command while the bot's sandbox is on (it can't start here), with the owner's words; reads and edits go on", async () => {
@@ -277,12 +297,72 @@ describe('a bot on Antigravity', () => {
     expect(agent.prompts[1]).toContain('File secret.txt: Outside the bot folder.')
     expect(JSON.stringify(result)).toContain('Wrote what I could')
   })
+})
 
-  it('sends no follow-up when nothing was refused', async () => {
+describe('a read-only subagent on Antigravity', () => {
+  const mcpCall = (ServerName: string, ToolName: string): Ask => ({ kind: 'execute', name: 'call_mcp_tool', title: `MCP Tool ${ToolName}`, rawInput: { ServerName, ToolName, Arguments: {} } })
+
+  it('reads, searches, thinks and fetches in Full access, and is refused every edit, command and unnamed tool without anyone asked', async () => {
     const cwd = tempDir()
-    const agent = agentStoppingAtDenial({ kind: 'edit', path: join(cwd, 'notes.md') })
-    const { bot } = botAllowing(cwd)
-    await botTurn(agent, bot, cwd)
-    expect(agent.prompts).toHaveLength(1)
+    const file = join(cwd, 'notes.md')
+    writeFileSync(file, 'notes')
+    const agent = agentSending([
+      { kind: 'read', path: file },
+      { kind: 'search' },
+      { kind: 'think' },
+      { kind: 'fetch' },
+      { kind: 'edit', path: file },
+      { kind: 'delete', path: file },
+      { kind: 'move', paths: [file, join(cwd, 'moved.md')] },
+      { kind: 'execute' },
+      { kind: 'other' },
+      {}
+    ])
+    const { asked } = await readOnlyChildTurn(agent, cwd)
+    expect(agent.outcomes).toEqual(['yes', 'yes', 'yes', 'yes', 'no', 'no', 'no', 'no', 'no', 'no'])
+    expect(asked).not.toHaveBeenCalled()
+    expect(readFileSync(file, 'utf8')).toBe('notes')
+  })
+
+  it("calls Mousse's tools that only read, and no tool that writes, no relayed tool and no other server's", async () => {
+    const cwd = tempDir()
+    const agent = agentSending([
+      mcpCall('mousse', 'thread_read'),
+      mcpCall('mousse', 'git_diff'),
+      mcpCall('mousse', 'thread_send'),
+      mcpCall('mousse', 'queue_enqueue'),
+      mcpCall('mousse-relay', 'github__send'),
+      mcpCall('elsewhere', 'thread_read'),
+      { kind: 'other', name: 'mcp_mousse_thread_list' },
+      { kind: 'read', name: 'mcp_mousse-relay_github__read' },
+      // A relayed tool named as one of Mousse's read-only tools is still another server's.
+      mcpCall('mousse-relay', 'thread_read'),
+      { kind: 'other', name: 'mcp_mousse-relay_thread_read' },
+      // Another server's tool that says it reads is still another server's, in either spelling.
+      { kind: 'read', name: 'mcp_other_read' },
+      { kind: 'fetch', name: 'mcp__other__search' },
+      // A name on Mousse's server that is no Mousse tool.
+      { kind: 'read', name: 'mcp_mousse_Not_A_Tool' }
+    ])
+    await readOnlyChildTurn(agent, cwd)
+    expect(agent.outcomes).toEqual(['yes', 'yes', 'no', 'no', 'no', 'no', 'yes', 'no', 'no', 'no', 'no', 'no', 'no'])
+  })
+
+  it('is refused a client file write, and the file is not made', async () => {
+    const cwd = tempDir()
+    const target = join(cwd, 'out.txt')
+    const agent = agentSending([], [target])
+    await readOnlyChildTurn(agent, cwd)
+    expect(existsSync(target)).toBe(false)
+    expect(agent.writeErrors).toEqual([expect.stringContaining('read-only')])
+  })
+
+  it('tells the agent what was refused when it stops at a denial, so the review still answers', async () => {
+    const cwd = tempDir()
+    const agent = agentStoppingAtDenial({ kind: 'edit', path: join(cwd, 'secret.txt') })
+    const { result } = await readOnlyChildTurn(agent, cwd)
+    expect(agent.prompts).toHaveLength(2)
+    expect(agent.prompts[1]).toContain('this subagent is read-only')
+    expect(JSON.stringify(result)).toContain('Wrote what I could')
   })
 })

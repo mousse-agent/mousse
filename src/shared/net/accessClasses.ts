@@ -86,10 +86,10 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'threads.rename': 'work',
   'threads.pin': 'work',
   'threads.archive': 'work',
-  // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
-  'threads.settle': 'work',
   'threads.regenerateTitle': 'work',
   'threads.setExpiry': 'work',
+  'threads.setMute': 'work',
+  'threads.setHide': 'work',
   'threads.delete': 'work',
   'projects.setPath': 'work',
   'orchestrator.send': 'work',
@@ -115,6 +115,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'speech.upload': 'speech',
   'speech.transcribe': 'speech',
   'speech.speak': 'speech',
+  'speech.warm': 'speech',
 
   // ---------------------------------------------------------------- Bridge: streams, lists, agent chats, hub
   'bridge.thread.open': 'view',
@@ -137,7 +138,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // A terminal's stream is held to the terminal switch where it opens and on every record.
     'stream.open': 'view',
     'stream.close': 'view',
-    stage: 'work',
     // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
     'stage.open': 'work',
     'stage.part': 'work',
@@ -254,14 +254,12 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
     'pty.outputSince': 'terminal',
-    // A thread agent's browser: watching it is reading the thread; taking it and using it is work on it.
+    // A thread's browser: watching it is reading the thread; taking it and using it is work on it.
     'browser.view.get': 'view',
     'browser.view.hold': 'work',
+    'browser.view.resume': 'work',
     'browser.view.send': 'work',
     'browser.view.tab': 'work',
-    'browser.view.resume': 'work',
-    // Files for the page's file picker under the device's hold: work on the thread, as a message's files are.
-    'browser.view.files': 'work',
     'pty.bot.isAlive': 'terminal',
     'pty.bot.outputSince': 'terminal'
   }),
@@ -271,7 +269,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'orchestrator.send': 'work',
     'orchestrator.steer': 'work',
     'orchestrator.abort': 'work',
-    'orchestrator.steerNow': 'work',
     'orchestrator.retry': 'work',
     'orchestrator.retrySetup': 'work',
     'orchestrator.trustSetupFolder': 'work',
@@ -287,6 +284,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'queue.reorder': 'work',
     'queue.remove': 'work',
     'queue.promoteToSteer': 'work',
+    'queue.interrupt': 'work',
+    'queue.resolveUncertain': 'work',
     'threads.setModel': 'work',
     'threads.setPermissionMode': 'work',
     'threads.clearApprovalRules': 'work',
@@ -317,14 +316,14 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.rename': 'work',
     'threads.pin': 'work',
     'threads.archive': 'work',
-    // Legacy name of `threads.archive`, from a computer that runs an older Mousse.
-    'threads.settle': 'work',
     'threads.dismissArchiveKept': 'work',
     'threads.delete': 'work',
     'threads.regenerateTitle': 'work',
     'threads.setWorktreeEnabled': 'work',
     'threads.setExpiry': 'work',
     'threads.setHidden': 'work',
+    'threads.setMute': 'work',
+    'threads.setHide': 'work',
     'thread.fork': 'work',
     'thread.mergeBack': 'work',
     'actions.undoLatest': 'work',

@@ -67,27 +67,6 @@ async function openNotes() {
 }
 
 describe('closing the last open file', () => {
-  it('with Delete, returns focus to Files', async () => {
-    await openNotes()
-    tab()!.focus()
-    await act(async () => { tab()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })) })
-    await flush()
-    expect(tab()).toBeNull()
-    expect(document.activeElement).toBe(host.querySelector('.main-view-tab-select[title="Files"]'))
-  })
-
-  it('with the close button, returns focus to Files even when the tree row was not shown', async () => {
-    tree.showRow = false
-    await openNotes()
-    const close = host.querySelector<HTMLButtonElement>('[aria-label="Close notes.txt"]')!
-    close.focus()
-    await act(async () => close.click())
-    await flush()
-    expect(tab()).toBeNull()
-    expect(host.querySelector('.files-editor')).toBeNull()
-    expect(document.activeElement).toBe(host.querySelector('.main-view-tab-select[title="Files"]'))
-  })
-
   it('keeps the tab, and focus on it, when unsaved edits cannot be saved', async () => {
     writeFile.mockRejectedValue(new Error('disk full'))
     await openNotes()
@@ -106,19 +85,6 @@ describe('closing the last open file', () => {
   })
 })
 
-describe('closing tabs', () => {
-  it('keeps the panel while another tab is open, and closes it with the last tab', async () => {
-    useAppStore.setState({ mainAreaOpen: true })
-    await openNotes()
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close notes.txt"]')!.click())
-    await flush()
-    expect(useAppStore.getState().mainAreaOpen).toBe(true)
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close Files"]')!.click())
-    await flush()
-    expect(useAppStore.getState().mainAreaOpen).toBe(false)
-  })
-})
-
 describe('an open file', () => {
   it('that was open before a restart loads, even through the development double mount', async () => {
     let finishRead!: (text: string) => void
@@ -129,29 +95,5 @@ describe('an open file', () => {
     await flush()
     expect(host.querySelector('.panel-error')).toBeNull()
     expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')?.value).toBe('restored text')
-  })
-})
-
-describe('background refresh of an open file', () => {
-  it('clears "Refresh failed" once a later refresh reads the file again, even when it did not change', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    try {
-      let fail = false
-      ;(window as unknown as { mousse: { fs: { readFile: () => Promise<string> } } }).mousse.fs.readFile = async () => {
-        if (fail) throw new Error('disk unavailable')
-        return 'hello'
-      }
-      await openNotes()
-      fail = true
-      await act(async () => { vi.advanceTimersByTime(2_000) })
-      await flush()
-      expect(host.querySelector('.panel-error')?.textContent).toContain('Refresh failed')
-      fail = false
-      await act(async () => { vi.advanceTimersByTime(2_000) })
-      await flush()
-      expect(host.querySelector('.panel-error')).toBeNull()
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })

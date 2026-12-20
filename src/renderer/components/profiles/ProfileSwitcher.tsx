@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { Archive, Check, ChevronUp, ExternalLink, Logout, MoreHorizontal, Palette, Pencil, Plus, Settings, UserCircle } from '../../lib/icons'
 import type { ProfilePublicDto } from '../../../shared/profiles/types'
 import { confirmNavigation } from '../../services/navigationGuards'
-import { migrateLegacyProfilePreferences } from '../../lib/profilePreferences'
 import { nextProfileColor, profileColor } from '../../lib/profilePalette'
 import { beginProfileSwitch } from '../../lib/providerSnapshots'
 import { FloatingPortal, useFloatingPosition, usePinnedPopover } from '../../lib/floatingLayer'
@@ -11,11 +10,12 @@ import { openSettingsSection } from '../../lib/settingsNavigation'
 import { sidebarProfileShown } from '../../lib/railPages'
 import { runWithToast } from '../../lib/actionToast'
 import { planLine } from '../netEngine/plusRows'
-import { openPlusDashboard, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount, signInTurningNetworkingOn } from '../netEngine/usePlusAccount'
+import { openPlusDashboard, plusAccountEmail, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount, signInTurningNetworkingOn } from '../netEngine/usePlusAccount'
 import { PlusAvatar } from './PlusAvatar'
 import { showToast } from '../ui/Toast'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
 import { ProfileRowMenu } from './ProfileRowMenu'
+import { HiddenEmail } from '../ui/HiddenEmail'
 import './profile-switcher.css'
 import { errorText } from '../../lib/errorText'
 
@@ -105,7 +105,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     setError(null)
     const selected = result.profiles.find((profile) => profile.id === shown)
     if (selected) {
-      migrateLegacyProfilePreferences(selected)
       onSwitched?.(selected)
     }
   }
@@ -221,7 +220,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       switched = true
       if (epoch !== requestEpoch.current) return false
       setOpen(false)
-      migrateLegacyProfilePreferences(result.profile)
       onSwitched?.(result.profile)
       return true
     } catch (cause) {
@@ -233,7 +231,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       if (moved?.id === ref) {
         switched = true
         setOpen(false)
-        migrateLegacyProfilePreferences(moved)
         onSwitched?.(moved)
         return true
       }
@@ -373,7 +370,8 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       <PlusAvatar plus={plusAccount.plus} large />
       {plusLinked && <>
         <strong>{accountName}</strong>
-        <span>{plusPlan ? `Mousse ID · ${plusPlan}` : 'Mousse ID'}</span>
+        {plusPlan && <span>{plusPlan}</span>}
+        {plusAccountEmail(plusAccount.plus) && <HiddenEmail key={plusAccountEmail(plusAccount.plus)} email={plusAccountEmail(plusAccount.plus)!} className="profile-account-email" />}
         {/* Plus names the email only on a browser sign-in; an older sign-in on this computer never saved it. */}
         {!plusAccount.plus?.linkedAccount && <span id="profile-account-hint" className="profile-account-hint">Sign out and sign in again to show your email.</span>}
       </>}
@@ -443,7 +441,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {avatar(selected)}
     </button>
     : <button ref={triggerRef} className="profile-sidebar-trigger"
-        type="button" aria-label={withAccount ? `${signedIn ? `Mousse ID: ${accountName}` : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
+        type="button" aria-label={withAccount ? `${signedIn ? accountName : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
         title={withAccount ? (signedIn ? accountName : selected.displayName) : selected.displayName} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { if (!warmPending) setOpen((value) => !value) }}>
         {withAccount ? <>

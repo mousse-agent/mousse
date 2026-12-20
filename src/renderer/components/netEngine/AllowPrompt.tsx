@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ACCESS_PRESETS,
   accessPreset,
@@ -63,14 +63,11 @@ const SWITCHES: ReadonlyArray<{
 export function LevelPicker({
   fields,
   onChange,
-  busy,
-  presetsOnly = false
+  busy
 }: {
   fields: AccessPresetFields
   onChange: (fields: AccessPresetFields) => void
   busy: boolean
-  /** The three presets alone, without Customize: where only a preset can be kept (the auto-allow level). */
-  presetsOnly?: boolean
 }) {
   const [customize, setCustomize] = useState(false)
   const picked = shownPresetOf(fields)
@@ -94,7 +91,7 @@ export function LevelPicker({
           Custom
         </p>
       )}
-      {presetsOnly ? null : customize ? (
+      {customize ? (
         <div className="engine-allow-switches" role="group" aria-label="Customize">
           {SWITCHES.map((item) => (
             <label key={item.label} className="engine-allow-switch" title={item.detail}>
@@ -146,9 +143,10 @@ export function AllowPrompt({
   fields: held,
   onFields,
   question,
-  onBlock
+  onBlock,
+  children
 }: {
-  approval: Pick<NetEngineApproval, 'name'> & { device?: string }
+  approval: Pick<NetEngineApproval, 'name' | 'kind'> & { device?: string; identity?: string }
   busy: boolean
   onAnswer: (yes: boolean, access?: AccessPresetFields) => void
   /** One line under the question (a paired computer: how it connects). */
@@ -162,21 +160,32 @@ export function AllowPrompt({
   question?: string
   /** Block: it is refused here for good, until unblocked on its row (a phone on the Plus account). */
   onBlock?: () => void
+  /** Under the level, above the answers (a phone on the Plus account: "Also allow on"). */
+  children?: ReactNode
 }) {
   const [own, setOwn] = useState<AccessPresetFields>(defaultLevel)
   const fields = held ?? own
   const setFields = onFields ?? setOwn
   const name = approval.name || 'This device'
+  // For account phones the helper supplies a short id derived from the key fingerprint.
+  const keyId = approval.kind === 'account' ? approval.device : approval.identity
+  const keyIdFormat = approval.kind === 'account' ? /^[0-9a-f]{16}$/i : /^[0-9a-f]{64}$/i
+  const fingerprint = keyId && keyIdFormat.test(keyId) ? keyId.slice(0, 6).toUpperCase() : undefined
   return (
     <div className="engine-allow" role="group" aria-label="Pairing request" data-mousse-decision="">
       <p className="engine-allow-title">{question ?? `Let ${name} use this computer?`}</p>
-      {showDevice && approval.device && (
+      {fingerprint ? (
+        <p className="settings-muted engine-allow-device">
+          Identity fingerprint <span className="engine-device-id">{fingerprint}</span>
+        </p>
+      ) : showDevice && approval.device && (
         <p className="settings-muted engine-allow-device" title="The id the other computer shows">
           Device <span className="engine-device-id">{groupedId(approval.device)}</span>
         </p>
       )}
       {line && <p className="settings-muted">{line}</p>}
       <LevelPicker fields={fields} onChange={setFields} busy={busy} />
+      {children}
       <div className="devices-dialog-actions">
         {onBlock && (
           <button

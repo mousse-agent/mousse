@@ -1,11 +1,20 @@
 import { NetError } from '../../shared/net/errors'
+import { routePriority } from '../../shared/netEngine/verifiedRoutes'
 import type { NodeId, StreamId } from '../../shared/net'
 import { engineLimits } from './limits'
 import { EngineClient, type EngineClientPort } from './session/client'
 import { EngineHost, type EngineHostPort } from './session/host'
 import type { EngineConnection, EngineRoute } from './session/transport'
 
+/** Prefer a working LAN path, then a direct address, then a relay. */
+export function pathPriority(route?: EngineRoute): number {
+  if (route?.kind === 'relay' || route?.class === 'relay_bulk') return routePriority('relay')
+  return routePriority(route?.class ?? (route?.kind === 'quic' ? 'quic' : undefined))
+}
+
 export interface EngineSessionHooks {
+  /** Each pairing owns its access exchange even when several share one transport. */
+  onPairingPathReady?(connection: EngineConnection): void
   /** A client of this pairing answered `hello` and is the newest one: new calls use it. */
   onClientReady(node: NodeId): void
   /** The last open client of this pairing closed. */
@@ -76,6 +85,52 @@ export class EngineSessions {
     const node = connection.peer
     const client = new EngineClient(connection, this.options.client)
     this.generations.set(client, ++this.generation)
+    this.track(client)
+    this.options.hooks.onOutboundChanged?.(node)
+    const said = await client.hello(this.options.name())
+    if (client.state() !== 'open') throw new NetError('peer_offline')
+    this.handoffReady.set(client, said)
+    // Preparing subscription heads is asynchronous. Re-evaluate preference after the
+    // previous handoff commits, so a late completion cannot overwrite a better path.
+    const pending = this.handoffs.get(node) ?? Promise.resolve()
+    const handoff = pending.catch(() => undefined).then(() => this.select(client))
+    this.handoffs.set(node, handoff)
+    try {
+      await handoff
+    } finally {
+      if (this.handoffs.get(node) === handoff) this.handoffs.delete(node)
+    }
+  }
+
+  private readonly handoffs = new Map<NodeId, Promise<void>>()
+  /** path.reopened retires a physical transport, including every pairing using it.
+   * A client enters this map only after its subscriptions have moved and calls drained. */
+  private readonly pendingPaths = new Map<NodeId, EngineConnection>()
+  private readonly drainedPaths = new WeakSet<EngineConnection>()
+
+  private pathReady(connection: EngineConnection): void {
+    this.drainedPaths.add(connection)
+    this.pendingPaths.set(connection.peer, connection)
+    this.flushPaths()
+  }
+
+  private flushPaths(): void {
+    for (const [node, path] of this.pendingPaths) {
+      if (!path.isOpen() || this.ready.get(node)?.connection !== path) {
+        this.pendingPaths.delete(node)
+        continue
+      }
+      const owners = [...this.ready.values()].map(client => client.connection).filter(other =>
+        other === path || (path.endpoint && !path.reversed && !other.reversed &&
+          other.endpoint === path.endpoint && other.isOpen()))
+      if (owners.some(other => other.id !== path.id || !this.drainedPaths.has(other))) continue
+      for (const owner of owners) this.pendingPaths.delete(owner.peer)
+      this.options.hooks.onPathInUse?.(path)
+    }
+  }
+
+  private track(client: EngineClient): void {
+    const node = client.node
     const held = this.clients.get(node) ?? new Set<EngineClient>()
     held.add(client)
     this.clients.set(node, held)
@@ -83,38 +138,45 @@ export class EngineSessions {
     client.onClosed(() => {
       held.delete(client)
       if (this.ready.get(node) !== client) return void this.options.hooks.onOutboundChanged?.(node)
-      // The slot still holds this generation: hand it to the newest other open, handoff-ready one, if any.
+      // A standby only becomes eligible after its hello has succeeded.
       const next = [...held]
         .filter((other) => other.state() === 'open' && this.handoffReady.has(other))
-        .sort((a, b) => this.generationOf(b) - this.generationOf(a))[0]
-      if (next) this.ready.set(node, next)
-      else {
+        .sort((a, b) => this.comparePaths(a, b))[0]
+      if (next) {
+        this.ready.set(node, next)
+        this.publishHello(next)
+        this.pathReady(next.connection)
+      } else {
         this.ready.delete(node)
         this.options.hooks.onClientClosed(node)
+        this.flushPaths()
       }
       this.options.hooks.onOutboundChanged?.(node)
     })
-    this.options.hooks.onOutboundChanged?.(node)
-    const said = await client.hello(this.options.name())
+  }
+
+  private async select(client: EngineClient): Promise<void> {
     if (client.state() !== 'open') throw new NetError('peer_offline')
-    this.said.set(node, said.features)
-    if (said.role) this.options.hooks.onRoleThere?.(node, said.role)
-    this.handoffReady.add(client)
+    const node = client.node
     const current = this.ready.get(node)
+    if (current === client) return
     if (current && current !== client && current.state() === 'open') {
-      // An older generation whose hello answered later does not take over from a newer one.
-      if (this.generationOf(current) > this.generationOf(client)) return
+      if (this.comparePaths(current, client) < 0) return
       try {
         await this.switchPath(node, current, client)
       } catch (error) {
-        held.delete(client)
+        // The old client can close while preparing subscriptions. Its close listener
+        // may already have promoted this authenticated candidate. Keep it alive.
+        if (this.ready.get(node) === client && client.state() === 'open') return
+        this.clients.get(node)?.delete(client)
         throw error
       }
       return
     }
     this.ready.set(node, client)
+    this.publishHello(client)
     this.options.hooks.onClientReady(node)
-    this.options.hooks.onPathInUse?.(connection)
+    this.pathReady(client.connection)
   }
 
   /**
@@ -132,15 +194,37 @@ export class EngineSessions {
   ): Promise<void> {
     const limits = engineLimits()
     const old = await current.switchTo(candidate.connection, limits.pathSwitchDeadlineMs)
+    // A preference change can cancel the replacement before the helper accepts
+    // our acknowledgement. Keep the authenticated fallback until track sees it close.
+    const fallback = new EngineClient(old, this.options.client)
+    this.generations.set(fallback, this.generationOf(current))
+    this.handoffReady.set(fallback, this.handoffReady.get(current)!)
+    this.track(fallback)
     this.clients.get(node)?.delete(candidate)
     this.generations.set(current, this.generationOf(candidate))
+    this.handoffReady.set(current, this.handoffReady.get(candidate)!)
+    this.publishHello(current)
     const next = candidate.connection
     void current.drained(old, limits.pathDrainMs).then(() => {
-      if (next.isOpen()) this.options.hooks.onPathInUse?.(next)
+      if (next.isOpen() && current.connection === next) this.pathReady(next)
     })
   }
 
-  private readonly handoffReady = new WeakSet<EngineClient>()
+  private readonly handoffReady = new WeakMap<EngineClient, Awaited<ReturnType<EngineClient['hello']>>>()
+  private publishHello(client: EngineClient): void {
+    const said = this.handoffReady.get(client)!
+    this.said.set(client.node, said.features)
+    if (said.role) this.options.hooks.onRoleThere?.(client.node, said.role)
+    this.options.hooks.onPairingPathReady?.(client.connection)
+  }
+  private comparePaths(a: EngineClient, b: EngineClient): number {
+    if (a.connection.selectedPath || b.connection.selectedPath) {
+      if (!!a.connection.selectedPath !== !!b.connection.selectedPath) return a.connection.selectedPath ? -1 : 1
+      return this.generationOf(b) - this.generationOf(a)
+    }
+    return pathPriority(a.connection.route) - pathPriority(b.connection.route) ||
+      this.generationOf(b) - this.generationOf(a)
+  }
   private generationOf(client: EngineClient): number {
     return this.generations.get(client) ?? 0
   }
@@ -179,13 +263,38 @@ export class EngineSessions {
   }
 
   /** The connection `route` names: this computer's open client's first, else the other computer's open one here. */
-  inUse(node: NodeId): EngineConnection | undefined {
+  inUse(node: NodeId, direction?: EngineConnection['direction']): EngineConnection | undefined {
     const client = this.ready.get(node)
-    if (client?.state() === 'open' && client.connection.route) return client.connection
+    if (direction !== 'inbound' && client?.state() === 'open' && client.connection.route) return client.connection
     for (const host of this.hosts)
       if (host.connection.peer === node && host.connection.isOpen() && host.connection.route)
         return host.connection
     return undefined
+  }
+
+  /**
+   * The routes of every open connection, either way: which relays carry traffic now. `reversed`: the connection rides
+   * one dialled the other way (its direction is not the physical one).
+   */
+  openRoutes(): Array<{ node: NodeId; direction: 'inbound' | 'outbound'; reversed: boolean; route: EngineRoute }> {
+    const out: Array<{ node: NodeId; direction: 'inbound' | 'outbound'; reversed: boolean; route: EngineRoute }> = []
+    for (const [node, client] of this.ready)
+      if (client.state() === 'open' && client.connection.route)
+        out.push({
+          node,
+          direction: client.connection.direction,
+          reversed: !!client.connection.reversed,
+          route: client.connection.route
+        })
+    for (const host of this.hosts)
+      if (host.connection.isOpen() && host.connection.route)
+        out.push({
+          node: host.connection.peer,
+          direction: host.connection.direction,
+          reversed: !!host.connection.reversed,
+          route: host.connection.route
+        })
+    return out
   }
 
   /**
@@ -210,6 +319,11 @@ export class EngineSessions {
   publishDelta(stream: StreamId, data: unknown, key?: string): void {
     for (const host of this.hosts) host.publishDelta(stream, data, key)
   }
+  accessChanged(node?: NodeId): void {
+    for (const host of this.hosts)
+      if (node === undefined || host.connection.peer === node) host.accessChanged()
+  }
+
   fail(stream: StreamId, code: import('../../shared/net').NetErrorCode): void {
     for (const host of this.hosts) host.fail(stream, code)
   }

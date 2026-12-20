@@ -18,7 +18,7 @@ import { canonicalPathAsync, comparablePath, gitCommonDirAsync } from './canonic
 import { checkRepoPrograms } from '../git/repoPrograms'
 import { repositoryKeyOf } from '../git/RepositoryIdentity'
 import { findListedWorktreeAsync } from './worktreeRegistry'
-import { readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordFile, threadRecordPath } from '../data/threadRecords'
+import { DURABLE_SESSION_RECORD, prefetchThreadLifecycleRecords, readThreadLifecycleRecordsSync, readThreadRecordSync, threadLifecycleRecordsKept, threadRecordFile, threadRecordPath, type PrefetchedLifecycleRecords } from '../data/threadRecords'
 import { THREAD_DB_FILE } from '../data/threadDb/threadDbEngine'
 import { threadDbWriteCount } from '../data/threadDb/threadDbClient'
 
@@ -37,6 +37,26 @@ function noteThreadDatabase(location: string): void {
   noteLifecycleRead(join(location, `${THREAD_DB_FILE}-wal`))
   noteLifecycleValue(`thread-db-writes\0${resolve(location)}`, () => String(threadDbWriteCount(location)))
 }
+
+/**
+ * What a step of an ownership pass may hand its runner: a thread database whose lifecycle records it reads next. A
+ * runner that can wait (`runYielding`, {@link buildResourceInventory}) reads them on the read worker first
+ * ({@link LifecycleRecordsAhead.read}), and the step takes that read while the database is unchanged since. A runner
+ * that can't ignores it, and the step reads them itself on the write worker, waiting behind every write sent before.
+ */
+export class LifecycleRecordsAhead {
+  prefetched?: PrefetchedLifecycleRecords
+  /** Whether the runner waited for the read, letting anything else (a folder swapped for a link) run meanwhile. */
+  waited = false
+  constructor(readonly location: string) {}
+  async read(): Promise<void> {
+    this.waited = true
+    this.prefetched = await prefetchThreadLifecycleRecords(this.location).catch(() => undefined)
+  }
+}
+
+/** One step of an ownership pass: nothing, or records to read ahead (`LifecycleRecordsAhead`). */
+export type OwnershipStep = LifecycleRecordsAhead | void
 
 export interface ResourceInventoryOptions {
   /** Additional known source containers; never walk browser caches or repository files. */
@@ -442,11 +462,25 @@ async function scanLegacyFolder(root: string): Promise<LegacyScan> {
 export async function buildResourceInventory(store: ResourceLifecycleStore, record: TaskLifecycleRecord, options: ResourceInventoryOptions = {}, facts = new OwnershipFacts()): Promise<ResourceInventorySnapshot> {
   for (let round = 0; ; round++) {
     const needs: OwnershipNeed[] = []
-    const inventory = inventoryFrom(store, record, options, collectingReads(facts, needs))
+    const inventory = await inventoryReadingAhead(store, record, options, collectingReads(facts, needs))
     if (!needs.length) return inventory
     // Records that keep naming new checkouts: decide on what is known, and fail closed on the rest.
-    if (round >= 8) return inventoryFrom(store, record, options, finalReads(facts))
+    if (round >= 8) return inventoryReadingAhead(store, record, options, finalReads(facts))
     await readOwnershipFacts(needs, facts)
+  }
+}
+
+/**
+ * {@link inventoryFrom}, reading each thread database's records on the read worker before the step that uses them
+ * (`LifecycleRecordsAhead`); the steps in between run at once, as in the synchronous pass.
+ */
+async function inventoryReadingAhead(store: ResourceLifecycleStore, record: TaskLifecycleRecord, options: ResourceInventoryOptions, reads: OwnershipReads): Promise<ResourceInventorySnapshot> {
+  const steps = inventorySteps(store, record, options, reads)
+  const scope = currentLifecyclePassScope() ?? new LifecyclePassScope()
+  for (;;) {
+    const step = withLifecyclePassScope(scope, () => steps.next())
+    if (step.done) return step.value
+    if (step.value) await step.value.read()
   }
 }
 
@@ -508,7 +542,7 @@ export function inventoryFrom(store: ResourceLifecycleStore, record: TaskLifecyc
  * step per thread of the tree and per entry of a thread's journal, in the order the synchronous pass reads them. One tree
  * of a few hundred threads, or one thread with thousands of journal entries, held the main thread for seconds in one step.
  */
-export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifecycleRecord, options: ResourceInventoryOptions, reads: OwnershipReads, pass?: InventoryStorePass): Generator<void, ResourceInventorySnapshot, void> {
+export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifecycleRecord, options: ResourceInventoryOptions, reads: OwnershipReads, pass?: InventoryStorePass): Generator<OwnershipStep, ResourceInventorySnapshot, void> {
   const result: ResourceInventorySnapshot = { schemaVersion: 1, profileId: store.profileId, taskId: record.taskId, generation: record.generation, observedAt: new Date().toISOString(), sources: [], resources: [], blockers: [] }
   const resources = new Map<string, LifecycleResource>()
   const verifiedWorktrees = new Map<string, string | undefined>()
@@ -641,7 +675,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     if (failure) result.blockers.push(failure)
   }
 
-  const inventoryTask = function* (task: TaskLifecycleRecord): Generator<void, void, void> {
+  const inventoryTask = function* (task: TaskLifecycleRecord): Generator<OwnershipStep, void, void> {
     const authority = source(store.recordPath(task.taskId), true)
     if (authority) resource('runtime', store.recordPath(task.taskId), authority.source.id, 'recovery', 'Stable lifecycle mapping, operation receipts and tombstone remain authoritative', task.taskId)
     const meta = source(join(task.location, 'meta.json'), true)
@@ -671,16 +705,32 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     }
     // Load `agents.json`, `mousse-agent-sessions.json` and artifact-bearing `messages.json` in one database open when `thread.db` exists.
     const dbFile = join(task.location, THREAD_DB_FILE)
+    const checkDatabase = (): void => {
+      const stat = lstatSync(dbFile)
+      if (!relative(store.profileHome, dbFile).startsWith('..')) assertLifecyclePath(store.profileHome, dbFile)
+      if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Source is not a bounded regular record')
+    }
+    // Records not kept from an earlier read are read ahead, off the event loop, by a runner that can wait; only a
+    // database that passes the checks below is read, and they are made again once it has been.
+    let ahead: LifecycleRecordsAhead | undefined
+    try {
+      if (existsSync(dbFile)) {
+        checkDatabase()
+        if (!threadLifecycleRecordsKept(task.location)) ahead = new LifecycleRecordsAhead(task.location)
+      }
+    } catch { /* The checks below fail the same way and say why. */ }
+    if (ahead) yield ahead
+    // While the read was waited for, any folder this pass checked before may have been swapped for a link: from here
+    // every folder up to the profile is checked again, whichever kind of record the thread turns out to have.
+    if (ahead?.waited) currentLifecyclePassScope()?.verified.clear()
     noteThreadDatabase(task.location)
     if (existsSync(dbFile)) {
       const agentsPath = `${dbFile}#agents.json`
-      const sessionsPath = `${dbFile}#mousse-agent-sessions.json`
+      const sessionsPath = threadRecordPath(task.location, DURABLE_SESSION_RECORD)
       const messagesPath = `${dbFile}#messages.json`
       try {
-        const stat = lstatSync(dbFile)
-        if (!relative(store.profileHome, dbFile).startsWith('..')) assertLifecyclePath(store.profileHome, dbFile)
-        if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Source is not a bounded regular record')
-        const loaded = readThreadLifecycleRecordsSync(task.location)
+        checkDatabase()
+        const loaded = readThreadLifecycleRecordsSync(task.location, ahead?.prefetched)
         preloadedSources.set(agentsPath, loaded.agents)
         preloadedSources.set(sessionsPath, loaded.sessions)
         preloadedSources.set(messagesPath, loaded.messages)
@@ -690,8 +740,18 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
         preloadedSources.set(sessionsPath, { error: message })
         preloadedSources.set(messagesPath, { error: message })
       }
+    } else {
+      const standaloneSessions = join(task.location, DURABLE_SESSION_RECORD)
+      noteLifecycleRead(standaloneSessions)
+      try {
+        if (lstatSync(standaloneSessions, { throwIfNoEntry: false })) {
+          result.blockers.push(`Unsupported standalone session record: ${standaloneSessions}`)
+        }
+      } catch (error) {
+        result.blockers.push(`Cannot verify session ownership ${standaloneSessions}: ${(error as Error).message}`)
+      }
     }
-    for (const name of ['agents.json', 'mousse-agent-sessions.json']) {
+    for (const name of ['agents.json', DURABLE_SESSION_RECORD]) {
       const found = source(threadRecordPath(task.location, name))
       if (!found) continue
       if (!Array.isArray(found.data)) { result.blockers.push(`Invalid ${name} collection`); continue }

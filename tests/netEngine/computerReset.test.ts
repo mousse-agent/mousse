@@ -53,13 +53,16 @@ function newKeyOnNextStart(on: Computer, next: string): void {
   }
 }
 
+let resetAttempts = 0
 it('gives this computer a new network key: its pairings are retired, and the next pairing is a real one on both sides', async () => {
-  const owner = await computer('reset-owner'),
-    caller = await computer('reset-caller')
+  // Keep each vitest retry on distinct endpoints because `fabric` lives across tests in this file.
+  const suffix = resetAttempts++ ? `-${resetAttempts}` : ''
+  const owner = await computer(`reset-owner${suffix}`),
+    caller = await computer(`reset-caller${suffix}`)
   const first = await fabric.pair(owner, caller)
   const ownerPeers = peersOf(owner)
   await eventually(() => expect(new EngineComputers(ownerPeers).computerOf(first.callerOnOwner)).toMatch(/^cmp_/))
-  const next = Buffer.from('endpoint-reset-caller-new').toString('hex')
+  const next = Buffer.from(`endpoint-reset-caller${suffix}-new`).toString('hex')
   newKeyOnNextStart(caller, next)
 
   const fresh = (await caller.dispatch('net.computer.reset', {}, true)).computer as ComputerId

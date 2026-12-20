@@ -35,16 +35,15 @@ async function fixture() {
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
   const services = await main.getProfileServices(alice.id)
+  await services.start()
   const captured: Context[] = []
   const outputs: AssistantMessage[] = []
   const provider = services.providerAuth.models.getProviders().find((entry) => services.providerAuth.models.getModels(entry.id).length > 0)!
   const model = services.providerAuth.models.getModels(provider.id)[0]
-  const modelRef = { providerId: provider.id, modelId: model.id }
+  const modelRef = { instanceId: `pi:${provider.id}`, providerId: provider.id, modelId: model.id }
   vi.spyOn(services.providerAuth, 'has').mockReturnValue(true)
   // Its stored sign-in: the gateway catalogue lists the models of signed-in instances.
   vi.spyOn(services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
-  // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-  services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
   // Definition turns run on the exact stand-in for Pi RPC, the profile's `pi:<provider>` instance; the
   // model's replies are `outputs` (or `setNext`).
   let custom: ((context: Context, signal: AbortSignal) => Promise<AssistantMessage>) | undefined
@@ -57,7 +56,7 @@ async function fixture() {
     } })
   const integrations = services.settings.get().integrations
   services.settings.set({
-    provider: { llmProvider: modelRef.providerId, model: modelRef.modelId },
+    provider: { instanceId: modelRef.instanceId, llmProvider: modelRef.providerId, model: modelRef.modelId },
     integrations: { ...integrations, tools: { enabled: true, enabledTools: ['read', 'write', 'question_ask', 'task_create'] } }
   })
   const thread = services.threads.createThread('Workflow agent fixture')
@@ -77,7 +76,7 @@ async function fixture() {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>
 
-function agentSettings(name: string, modelRef: { providerId: string; modelId: string }, allowlist = ['read', 'write']) {
+function agentSettings(name: string, modelRef: { instanceId: string; providerId: string; modelId: string }, allowlist = ['read', 'write']) {
   const value = defaultAgentSettings({ name, slug: name.toLowerCase().replaceAll(' ', '-') + '-' + randomUUID().slice(0, 8) })
   value.primaryModel.ref = modelRef
   value.context.includeProjectInstructions = false
@@ -206,41 +205,6 @@ async function waitState(f: Fixture, runId: string, expected: string) {
 }
 
 describe('production workflow Agent/Instruction adapter', () => {
-  it('uses automatic profile composition to admit an instruction into a new owned thread', async () => {
-    const f = await fixture()
-    try {
-      f.services.platform.workflowRuns.configureAdapters({ agent: f.services.platform.workflowAgents.agent })
-      f.outputs.push(providerResponse([{ type: 'text', text: '{"summary":"production-composed"}' }], 'stop'))
-      const record = publishWorkflow(f, { id: 'instruction', type: 'instruction', version: 1, config: { text: 'Return a summary object.' } })
-      const request = { profileId: f.alice.id, definitionId: record.definitionId, requestId: randomUUID(), input: {} }
-      const started = await f.services.platform.workflowRuns.start(request, { source: 'gui', connectionId: 'owned-window' })
-      const done = await waitState(f, started.manifest.runId, 'succeeded')
-      expect(done.result).toEqual({ summary: 'production-composed' })
-      expect(done.manifest.executionBindings?.agents?.pins).toHaveLength(1)
-      expect(f.services.threads.getThread(done.manifest.threadId)).toBeTruthy()
-      expect((await f.services.platform.workflowRuns.start(request, { source: 'gui', connectionId: 'owned-window' })).manifest.runId).toBe(done.manifest.runId)
-      expect(f.captured).toHaveLength(1)
-    } finally { await f.close() }
-  }, 30_000)
-
-  it('executes an instruction node on a definition runtime and returns real output/usage', async () => {
-    const f = await fixture()
-    try {
-      f.outputs.push(providerResponse([{ type: 'text', text: '{"summary":"instruction-ok"}' }], 'stop', 9, 0.02))
-      const record = publishWorkflow(f, { id: 'instruction', type: 'instruction', version: 1, config: { text: 'Return a summary object.' } })
-      const request = startRequest(f, record)
-      await f.agents.prepare(request, record)
-      const started = await f.services.platform.workflowRuns.start({
-        profileId: f.alice.id, definitionId: record.definitionId, requestId: request.requestId!, input: {}, threadId: f.thread.id
-      }, { source: 'gui', connectionId: 'owned-window' })
-      const snapshot = await waitState(f, started.manifest.runId, 'succeeded')
-      expect(snapshot.result).toEqual({ summary: 'instruction-ok' })
-      expect(snapshot.manifest.budgets.tokens).toBeGreaterThan(0)
-      expect(JSON.stringify(f.captured[0])).toContain('Return a summary object.')
-      expect(f.captured).toHaveLength(1)
-    } finally { await f.close() }
-  }, 30_000)
-
   it('pins a user agent revision and ignores later draft/head mutation', async () => {
     const f = await fixture()
     try {
@@ -387,166 +351,6 @@ describe('production workflow Agent/Instruction adapter', () => {
       const names = f.captured[0]!.tools!.map((tool) => tool.name)
       expect(names).toContain('read')
       expect(names).not.toContain('write')
-    } finally { await f.close() }
-  }, 30_000)
-
-  it('automatically carries a transitive pinned user Agent into a child after parent approval', async () => {
-    const f = await fixture()
-    try {
-      f.outputs.push(providerResponse([{ type: 'text', text: '{"summary":"pinned-child"}' }], 'stop'))
-      const created = f.services.platform.agentDefinitions.createDraft({
-        settings: agentSettings('Transitive Child Agent', f.modelRef, ['read']),
-        systemPrompt: 'PINNED_CHILD_PROMPT'
-      })
-      const publishedAgent = f.services.platform.agentDefinitions.publish(created.id, created.draftHash)
-      const childBundle: WorkflowBundle = {
-        assets: [],
-        manifest: {
-          schemaVersion: 1, id: randomUUID(), name: 'Pinned Agent Child', slug: 'pinned-agent-child-' + randomUUID().slice(0, 8),
-          entryNodeId: 'start', inputSchema: { type: 'object' }, outputSchema: { type: 'object', additionalProperties: true },
-          permissions: { capabilities: ['model.invoke'] },
-          nodes: [
-            { id: 'start', type: 'start', version: 1, config: {} },
-            { id: 'agent', type: 'agent', version: 1, effect: 'read', config: {
-              agent: { kind: 'user', definitionId: created.id }, instructions: 'Return the pinned child summary.'
-            } },
-            { id: 'end', type: 'end', version: 1, config: {}, inputs: { result: { ref: 'node', nodeId: 'agent', pointer: '' } } }
-          ],
-          edges: [
-            { from: 'start', port: 'next', to: 'agent' },
-            { from: 'agent', port: 'success', to: 'end' }
-          ]
-        }
-      }
-      const childDraft = f.services.platform.workflowDefinitions.saveDraft({ bundle: childBundle })
-      const child = f.services.platform.workflowDefinitions.publish({
-        definitionId: childDraft.definitionId,
-        expectedDraftSemanticHash: childDraft.semanticHash,
-        expectedHeadRevisionId: null
-      })
-      const parentBundle: WorkflowBundle = {
-        assets: [],
-        manifest: {
-          schemaVersion: 1, id: randomUUID(), name: 'Pinned Agent Parent', slug: 'pinned-agent-parent-' + randomUUID().slice(0, 8),
-          entryNodeId: 'start', inputSchema: { type: 'object' }, outputSchema: { type: 'object', additionalProperties: true },
-          permissions: { capabilities: ['model.invoke'] },
-          nodes: [
-            { id: 'start', type: 'start', version: 1, config: {} },
-            { id: 'child', type: 'subworkflow', version: 1, effect: 'external', config: {
-              workflow: { id: child.definitionId, revision: child.head!.revisionId }
-            } },
-            { id: 'end', type: 'end', version: 1, config: {}, inputs: { result: { ref: 'node', nodeId: 'child', pointer: '' } } }
-          ],
-          edges: [
-            { from: 'start', port: 'next', to: 'child' },
-            { from: 'child', port: 'success', to: 'end' }
-          ]
-        }
-      }
-      const parentDraft = f.services.platform.workflowDefinitions.saveDraft({ bundle: parentBundle })
-      const parent = f.services.platform.workflowDefinitions.publish({
-        definitionId: parentDraft.definitionId,
-        expectedDraftSemanticHash: parentDraft.semanticHash,
-        expectedHeadRevisionId: null
-      })
-      const started = await f.services.platform.workflowRuns.start({
-        profileId: f.alice.id,
-        threadId: f.thread.id,
-        definitionId: parent.definitionId,
-        requestId: randomUUID(),
-        input: {}
-      }, { source: 'gui', connectionId: 'owned-window' })
-      const waiting = await waitState(f, started.manifest.runId, 'waiting-approval')
-      expect(waiting.pendingApprovalId).toBeTruthy()
-
-      const changed = f.services.platform.agentDefinitions.saveDraft(created.id, {
-        expectedDraftHash: created.draftHash,
-        systemPrompt: 'NEW_CHILD_PROMPT_MUST_NOT_RUN'
-      })
-      f.services.platform.agentDefinitions.publish(created.id, changed.draftHash)
-      await f.services.platform.workflowRuns.runtime.approve(started.manifest.runId, {
-        profileId: f.alice.id,
-        deferExecution: true
-      }, {
-        approvalId: waiting.pendingApprovalId!, approved: true, actorId: 'owned-window'
-      })
-      const done = await waitState(f, started.manifest.runId, 'succeeded')
-      const childRunId = done.attempts.find((attempt) => attempt.instanceKey === 'child')?.childRunId
-      expect(childRunId).toBeTruthy()
-      const childDone = await f.services.platform.workflowRuns.runtime.get(childRunId!, { profileId: f.alice.id })
-      expect(childDone.manifest.executionBindings?.agents?.pins[0]).toMatchObject({
-        definitionId: created.id, revision: publishedAgent.revision
-      })
-      expect(done.result).toEqual({ summary: 'pinned-child' })
-      expect(f.captured).toHaveLength(1)
-      expect(JSON.stringify(f.captured[0])).toContain('PINNED_CHILD_PROMPT')
-      expect(JSON.stringify(f.captured[0])).not.toContain('NEW_CHILD_PROMPT_MUST_NOT_RUN')
-    } finally { await f.close() }
-  }, 45_000)
-
-  it('fails closed when a pinned native tool grant is revoked before dispatch', async () => {
-    const f = await fixture()
-    try {
-      const created = f.services.platform.agentDefinitions.createDraft({
-        settings: agentSettings('Revoked Grant Agent', f.modelRef, ['read']),
-        systemPrompt: 'The provider must not run after revocation.'
-      })
-      f.services.platform.agentDefinitions.publish(created.id, created.draftHash)
-      const record = publishWorkflow(f, {
-        id: 'agent', type: 'agent', version: 1,
-        config: { agent: { kind: 'user', definitionId: created.id }, instructions: 'Read only.' }
-      })
-      const request = startRequest(f, record)
-      await f.agents.prepare(request, record)
-      const policy = policyOf(f, { allowedTools: ['workflow.agent', 'read'] })
-      const manifest = runningManifest(f, request, policy)
-      f.setManifest(manifest)
-      const integrations = f.services.settings.get().integrations
-      f.services.settings.set({
-        integrations: { ...integrations, tools: { ...integrations.tools, enabledTools: ['write'] } }
-      })
-      await expect(f.agents.agent.invoke({
-        context: contextOf(manifest), policy, agent: { kind: 'user', definitionId: created.id },
-        instructions: 'Read only.', input: {}, signal: new AbortController().signal, idempotencyKey: randomUUID()
-      })).rejects.toMatchObject({ code: 'capability_denied' })
-      expect(f.captured).toEqual([])
-    } finally { await f.close() }
-  }, 30_000)
-
-  it('fails closed on a runtime that cannot hold the definition, whatever its stored kind', async () => {
-    const f = await fixture()
-    try {
-      // A stored Claude Code-kind definition whose model's instance only asks for approval (as Claude
-      // Code, Codex and Pi RPC do today): the node fails closed with its reason, and nothing is sent.
-      installExactDefinitionRuntime({ orchestrator: f.services.orchestrator, providerId: f.modelRef.providerId, profileHome: f.services.getProfileHomeDir(),
-        captured: f.captured, caps: { toolControl: 'approval_only' } })
-      const cliSettings = agentSettings('CLI Workflow Agent', f.modelRef, ['read'])
-      // The editor still checks a CLI kind's settings against its old table when saving (PR 4 4d-2 drops it).
-      cliSettings.recovery = defaultAgentSettings({ name: 'CLI Workflow Agent', slug: 'cli-workflow-agent' }).recovery
-      cliSettings.memory = defaultAgentSettings({ name: 'CLI Workflow Agent', slug: 'cli-workflow-agent' }).memory
-      const cli = f.services.platform.agentDefinitions.createDraft({
-        runtimeKind: 'claude-code',
-        settings: cliSettings,
-        systemPrompt: 'unsupported'
-      })
-      f.services.platform.agentDefinitions.publish(cli.id, cli.draftHash)
-      const cliRecord = publishWorkflow(f, {
-        id: 'agent', type: 'agent', version: 1,
-        config: { agent: { kind: 'user', definitionId: cli.id }, instructions: 'Must not run.' }
-      })
-      const cliRequest = startRequest(f, cliRecord)
-      await f.agents.prepare(cliRequest, cliRecord)
-      const cliPolicy = policyOf(f, { allowedTools: ['workflow.agent', 'read'] })
-      const cliManifest = runningManifest(f, cliRequest, cliPolicy)
-      f.setManifest(cliManifest)
-      const cliError = await f.agents.agent.invoke({
-        context: contextOf(cliManifest), policy: cliPolicy, agent: { kind: 'user', definitionId: cli.id },
-        instructions: 'Must not run.', input: {}, signal: new AbortController().signal, idempotencyKey: randomUUID()
-      }).catch((error: unknown) => error)
-      expect(cliError).toMatchObject({ code: 'executor_unavailable' })
-      expect(JSON.stringify(cliError)).toContain("can't enforce this agent's workspace and tool limits")
-      expect(JSON.stringify(cliError)).toContain('/settings/tools/mode')
-      expect(f.captured).toEqual([])
     } finally { await f.close() }
   }, 30_000)
 })

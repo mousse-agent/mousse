@@ -1,0 +1,757 @@
+import { createHash, createPublicKey, randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { atomicWriteFileSync } from '../../data/AtomicFs'
+import type { CancelCreation, CreationResult, GroupCreateRequest } from '../../../shared/groups'
+import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
+import { MANAGED_OPS } from '../GroupService'
+import { groupProfileHasIssuers, provisionHostedProfile } from '../pipe'
+import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
+import {
+  SpacesTransportError,
+  type HostedAvailability,
+  type SpacesReply,
+  type SpacesTransport
+} from './HostedGroups'
+
+/** Helper features both needed before hosted Groups go through the chat Group client (issue #3287 D3). */
+export const MANAGED_FEATURES = ['plus-spaces-resolve', 'plus-spaces-issuers'] as const
+
+/** Plus's current pass issuer keys: `{1: generation, 2: [{1: keyId, 2: SEC1 key}], 3: expiresMs?}` (mousse-plus P6). */
+export type PlusIssuers = { generation: number; issuers: string[]; expires?: number }
+
+/** `plus.spaces` route `issuers` through the helper (mousse-net N3). Public keys only. */
+const safeCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 1
+const onlyKeys = (value: CborMap, keys: number[]) =>
+  [...value.keys()].every((key) => keys.includes(key))
+
+/** A 65-byte SEC1 uncompressed key that is a real P-256 point. */
+function p256(key: Uint8Array): boolean {
+  if (key.length !== 65 || key[0] !== 4) return false
+  try {
+    createPublicKey({
+      key: {
+        kty: 'EC',
+        crv: 'P-256',
+        x: Buffer.from(key.subarray(1, 33)).toString('base64url'),
+        y: Buffer.from(key.subarray(33)).toString('base64url')
+      },
+      format: 'jwk'
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** `plus.spaces` route `issuers` through the helper (mousse-net N3). Public keys only, checked strictly. */
+export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Promise<PlusIssuers> {
+  const bad = () => new SpacesTransportError('unavailable')
+  const reply = await transport.post('issuers', encodeCbor(new Map()))
+  const body = map(reply)
+  if (reply.status !== 200 || !body || !onlyKeys(body, [1, 2, 3])) throw bad()
+  const generation = body.get(1)
+  const list = body.get(2)
+  const expires = body.get(3)
+  if (!safeCount(generation) || !Array.isArray(list) || !list.length || list.length > 8) throw bad()
+  if (expires !== undefined && !safeCount(expires)) throw bad()
+  const issuers = list.map((entry) => {
+    if (!(entry instanceof Map) || entry.size !== 2 || !onlyKeys(entry, [1, 2])) throw bad()
+    const keyId = entry.get(1)
+    const key = entry.get(2)
+    if (
+      !(keyId instanceof Uint8Array) ||
+      keyId.length !== 8 ||
+      !(key instanceof Uint8Array) ||
+      !p256(key)
+    )
+      throw bad()
+    return Buffer.from(key).toString('hex')
+  })
+  if (new Set(issuers).size !== issuers.length) throw bad()
+  return { generation, issuers, ...(expires !== undefined ? { expires } : {}) }
+}
+
+/** What the broker needs from the chat Group client. */
+export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker'>
+
+/** One hosted creation. Only public values: the device key stays in the child. */
+type Reservation = { devicePublicKey: string; spaceId: string }
+type Creation = { name: string; displayName: string } & (
+  | { state: 'draft' }
+  | { state: 'reserving' | 'cancelling'; devicePublicKey: string }
+  | ({ state: 'reserved' } & Reservation)
+  | ({ state: 'created'; groupId: string; channelId: string } & Reservation)
+  | { state: 'failed'; errorCode: string }
+)
+/** `issuerGeneration`: the newest the child acknowledged. `reportedGeneration`: the newest Plus reported. */
+type Journal = {
+  v: 1
+  creations: Record<string, Creation>
+  issuerGeneration?: number
+  reportedGeneration?: number
+}
+
+const HEX = /^[0-9a-f]+$/u
+const bytes = (hex: string) => Buffer.from(hex, 'hex')
+const hex = (value: CborValue | undefined, length: number) =>
+  value instanceof Uint8Array && value.length === length
+    ? Buffer.from(value).toString('hex')
+    : undefined
+const map = (reply: SpacesReply): CborMap | undefined => {
+  try {
+    const value = decodeCbor(reply.body)
+    return value instanceof Map ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Plus's error body `{1: "not_found", 2: retryAfter?}` and nothing else. */
+function notFound(answer: CborMap | undefined): boolean {
+  if (!answer || answer.get(1) !== 'not_found') return false
+  return [...answer.keys()].every(
+    (key) => key === 1 || (key === 2 && typeof answer.get(2) === 'number')
+  )
+}
+
+/** Plus answers `wss://host[:port]`; the child takes the same node as `https://host[:port]`. */
+export function childOrigin(origin: string): string | undefined {
+  let url: URL
+  try {
+    url = new URL(origin)
+  } catch {
+    return undefined
+  }
+  if (
+    url.protocol !== 'wss:' ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/'
+  )
+    return undefined
+  // The child trusts hosted nodes by name (WebPKI); it refuses an IP literal, so MMS does too.
+  if (url.hostname.startsWith('[') || /^\d{1,3}(?:\.\d{1,3}){3}$/u.test(url.hostname))
+    return undefined
+  return `https://${url.host}`
+}
+
+/** A pass for the child: never logged, never returned to a window. */
+type Pass = { origin: string; serverKey: string; pass: string; expires: number }
+
+const PLUS_CREATE_CODES: Record<string, string> = {
+  quota: 'limit',
+  not_plus: 'not_plus',
+  no_capacity: 'no_capacity',
+  rate_limited: 'rate_limited',
+  unauthorized: 'unauthorized',
+  unlinked: 'unauthorized',
+  conflict: 'id_conflict'
+}
+const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
+const logCode = (value: unknown) =>
+  typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
+
+/**
+ * Hosted Groups through the chat Group client over WSS (issue #3287 D3, Rule 1). Plus only finds a Space's node and
+ * signs a short-lived pass (`/v1/spaces/resolve`, through the helper); the child holds the device key, checks the
+ * pass and talks to the node. This class answers the child's `pass.needed` events and runs a hosted create:
+ * child `groups.create` → Plus `reserve` with the child's device key → `initialize` pass → child `groups.create`.
+ * A lost reply is settled through `groups.create.status` and Plus `status`, never a blind resend (Rule 4).
+ */
+export class ManagedHosted {
+  private journal?: Journal
+  private readonly inflight = new Map<string, Promise<CreationResult>>()
+
+  constructor(
+    private readonly path: string,
+    private readonly transport: SpacesTransport,
+    private readonly child: ManagedChild,
+    /** The profile home, for a hosted-only `groups/profile.json`. */
+    private readonly home?: string,
+    /** Plus's current issuer public keys (SEC1 hex), through the helper. */
+    private readonly issuers?: () => Promise<PlusIssuers>
+  ) {
+    child.setPassBroker((events) => this.supplyAll(events))
+  }
+
+  /** On only when the helper can resolve passes and serve issuer keys, and the child has the managed operations. */
+  async on(): Promise<boolean> {
+    return (await this.availability()) === 'ready'
+  }
+
+  /**
+   * Whether a new hosted create can run now. `hosted_unsupported`: the helper or the client lacks the operations.
+   * `hosted_not_ready`: the client has not acknowledged Plus's current issuer keys yet.
+   */
+  async availability(): Promise<HostedAvailability> {
+    const features = this.transport.features?.() ?? []
+    if (!MANAGED_FEATURES.every((feature) => features.includes(feature)))
+      return 'hosted_unsupported'
+    if (!(await this.transport.available().catch(() => false))) return 'hosted_unsupported'
+    let current: PlusIssuers | undefined
+    if (this.issuers) {
+      try {
+        current = await this.issuers()
+        this.noteReported(current)
+        // A profile with no chat profile yet gets a hosted-only one; an existing one is never changed.
+        if (this.home) provisionHostedProfile(this.home, current.issuers)
+      } catch {
+        /* stays as it is until a later try */
+      }
+    }
+    const capabilities = await this.child.listed()
+    if (!MANAGED_OPS.every((op) => capabilities.includes(op))) return 'hosted_unsupported'
+    if (current && capabilities.includes('groups.issuers.set')) await this.pushIssuers(current)
+    // The client lists the managed operations even without issuer pins, then refuses them: say so before any opId
+    // is claimed here.
+    return this.issuersReady() ? 'ready' : 'hosted_not_ready'
+  }
+
+  /**
+   * Whether the client can check Plus's passes: its profile pins issuer keys, or it acknowledged a generation from
+   * `groups.issuers.set` (kept in its database across restarts). A failed fetch or push leaves it not ready.
+   */
+  private issuersReady(): boolean {
+    const { issuerGeneration: acked, reportedGeneration: reported } = this.load()
+    // Once Plus has reported a generation, only the child's acknowledgement of that one (or a newer one) counts:
+    // during a rotation Plus may already sign with a key the child does not pin yet. Both are saved, so this holds
+    // across a restart even when Plus cannot be reached.
+    if (reported !== undefined) return acked !== undefined && acked >= reported
+    return (!!this.home && groupProfileHasIssuers(this.home)) || acked !== undefined
+  }
+
+  /** Saves the newest issuer generation Plus has reported, before any push of it. */
+  private noteReported(current: PlusIssuers) {
+    const journal = this.load()
+    if ((journal.reportedGeneration ?? 0) >= current.generation) return
+    const next: Journal = { ...journal, reportedGeneration: current.generation }
+    mkdirSync(dirname(this.path), { recursive: true })
+    atomicWriteFileSync(this.path, JSON.stringify(next))
+    this.journal = next
+  }
+
+  private timer?: NodeJS.Timeout
+  private disposed = false
+  /** The wait before the next try after a failed scheduled fetch: 30 s, doubling, at most 10 minutes. */
+  private backoff = 0
+  dispose() {
+    this.disposed = true
+    clearTimeout(this.timer)
+    this.timer = undefined
+  }
+
+  /**
+   * `groups.issuers.set` under Plus's generation, once per generation. `stale_generation` means the child already
+   * has newer keys. Then a refresh is scheduled a minute before Plus's expiry.
+   */
+  private async pushIssuers(current: PlusIssuers): Promise<boolean> {
+    let pushed = false
+    if (current.generation > (this.load().issuerGeneration ?? 0)) {
+      try {
+        const ack = await this.call('groups.issuers.set', {
+          issuers: current.issuers,
+          generation: current.generation
+        })
+        // Only the exact acknowledgement of this generation records it.
+        if (Object.keys(ack).length !== 1 || ack.generation !== current.generation)
+          return this.retryLater()
+        pushed = true
+      } catch (error) {
+        const code = (error as { code?: unknown })?.code
+        if (code === 'id_conflict')
+          console.warn(
+            `hosted Groups: the chat Group client refused issuer keys for generation ${current.generation}`
+          )
+        if (code !== 'stale_generation') return this.retryLater()
+      }
+      const next: Journal = { ...this.load(), issuerGeneration: current.generation }
+      mkdirSync(dirname(this.path), { recursive: true })
+      atomicWriteFileSync(this.path, JSON.stringify(next))
+      this.journal = next
+    }
+    this.schedule(current.expires)
+    return pushed
+  }
+
+  private schedule(expires: number | undefined) {
+    if (expires === undefined) return this.arm(undefined)
+    this.backoff = 0
+    this.arm(Math.max(expires - Date.now() - 60_000, 30_000))
+  }
+
+  private arm(wait: number | undefined) {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    if (wait === undefined || this.disposed || !this.issuers) return
+    this.timer = setTimeout(() => void this.scheduledRefresh(), Math.min(wait, 2 ** 31 - 1))
+    this.timer.unref?.()
+  }
+
+  private retryLater(): false {
+    this.backoff = Math.min(this.backoff ? this.backoff * 2 : 30_000, 600_000)
+    this.arm(this.backoff)
+    return false
+  }
+
+  /** A failed fetch tries again with backoff; nothing re-arms after dispose, even when it ends mid-fetch. */
+  private async scheduledRefresh() {
+    this.timer = undefined
+    let current: PlusIssuers
+    try {
+      current = await this.issuers!()
+    } catch {
+      if (this.disposed) return
+      this.retryLater()
+      return
+    }
+    if (this.disposed) return
+    this.noteReported(current)
+    await this.pushIssuers(current).catch(() => false)
+  }
+
+  owns(opId: string): boolean {
+    return !!this.load().creations[opId]
+  }
+
+  /** Whether the chat Group client hosts this Group for a creation of this journal. Throws when it can't be read. */
+  hostsGroup(groupId: string): boolean {
+    return Object.values(this.load().creations).some(
+      (creation) => creation.state === 'created' && creation.groupId === groupId
+    )
+  }
+
+  private load(): Journal {
+    if (this.journal) return this.journal
+    try {
+      const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as Journal
+      if (parsed?.v === 1 && parsed.creations && typeof parsed.creations === 'object')
+        return (this.journal = parsed)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw new SpacesTransportError('storage_unavailable')
+    }
+    return (this.journal = { v: 1, creations: {} })
+  }
+
+  private save(opId: string, creation: Creation) {
+    const journal = this.load()
+    const next: Journal = { ...journal, creations: { ...journal.creations, [opId]: creation } }
+    mkdirSync(dirname(this.path), { recursive: true })
+    atomicWriteFileSync(this.path, JSON.stringify(next))
+    this.journal = next
+  }
+
+  private call(op: ManagedOp, input: Record<string, unknown>) {
+    return this.child.managed(op, input)
+  }
+
+  // ---- passes ----
+
+  /** Answers each event in order. A failure leaves the child's request to fail with `pass_required`. */
+  private async supplyAll(events: PassNeeded[]): Promise<void> {
+    for (const event of events) await this.supply(event)
+  }
+
+  private deviceFor(event: PassNeeded): {
+    spaceId: string
+    devicePublicKey: string
+    opId?: string
+  } {
+    const creations = Object.entries(this.load().creations)
+    const found = event.creationOpId
+      ? creations.find(([opId]) => opId === event.creationOpId)
+      : creations.find(([, c]) => 'spaceId' in c && c.spaceId === event.spaceId)
+    const [opId, creation] = found ?? []
+    if (!creation || !('spaceId' in creation)) throw new SpacesTransportError('not_found')
+    // An `open` event for a creation names the same Space the reservation returned.
+    if (event.spaceId && event.spaceId !== creation.spaceId)
+      throw new SpacesTransportError('not_found')
+    return { spaceId: creation.spaceId, devicePublicKey: creation.devicePublicKey, opId }
+  }
+
+  private async supply(event: PassNeeded): Promise<void> {
+    if (event.purpose === 'bot') {
+      const { spaceId, botKeyHash, botPublicKey } = event
+      if (!spaceId || !botKeyHash || !botPublicKey) throw new SpacesTransportError('invalid')
+      const actualHash = createHash('sha256').update(bytes(botPublicKey)).digest('hex')
+      if (actualHash !== botKeyHash) throw new SpacesTransportError('invalid')
+      const pass = await this.resolve(spaceId, botPublicKey, 'bot')
+      const supply = () =>
+        this.call('groups.pass.supply', {
+          spaceId,
+          purpose: 'bot',
+          botKeyHash,
+          origin: pass.origin,
+          serverKey: pass.serverKey,
+          pass: pass.pass,
+          expires: pass.expires
+        })
+      try {
+        await supply()
+      } catch (error) {
+        if (
+          (error as { code?: unknown })?.code !== 'pass_invalid' ||
+          !(await this.refreshIssuers())
+        )
+          throw error
+        await supply()
+      }
+      return
+    }
+    if (event.devicePublicKey) return this.supplyMember(event)
+    if (event.purpose === 'join') throw new SpacesTransportError('invalid')
+    const { spaceId, devicePublicKey, opId } = this.deviceFor(event)
+    let purpose = event.purpose
+    if (event.creationOpId && opId && purpose === 'open') {
+      const answer = await this.lookup(opId)
+      const body = map(answer)
+      if (answer.status !== 200 || hex(body?.get(1), 16) !== spaceId)
+        throw new SpacesTransportError('unavailable')
+      const state = body?.get(2)
+      if (state !== 'reserved' && state !== 'active') throw new SpacesTransportError('unavailable')
+      purpose = state === 'reserved' ? 'initialize' : 'open'
+    }
+    const pass = await this.resolve(
+      spaceId,
+      devicePublicKey,
+      purpose,
+      purpose === 'initialize' ? opId : undefined
+    )
+    const supply = () =>
+      this.call('groups.pass.supply', {
+        spaceId,
+        purpose,
+        origin: pass.origin,
+        serverKey: pass.serverKey,
+        pass: pass.pass,
+        expires: pass.expires,
+        ...(purpose === 'initialize' ? { creationOpId: opId } : {})
+      })
+    try {
+      await supply()
+    } catch (error) {
+      // The child may pin older issuer keys: refresh them once, then supply again.
+      if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers()))
+        throw error
+      await supply()
+    }
+  }
+
+  /**
+   * A pass for a joined or joining device: the child names its own key, which this journal does not hold. A join pass
+   * binds the invitation; an open pass for a joining operation proves an approval whose reply was lost. Plus and the
+   * node decide whether that key may join or open; the child checks the pass against its journaled operation.
+   */
+  private async supplyMember(event: PassNeeded): Promise<void> {
+    const { spaceId, devicePublicKey, joinOpId, inviteId } = event
+    let purpose = event.purpose
+    if (!spaceId || !devicePublicKey || (purpose !== 'open' && purpose !== 'join'))
+      throw new SpacesTransportError('invalid')
+    if (purpose === 'join' && (!joinOpId || !inviteId)) throw new SpacesTransportError('invalid')
+    let pass: Pass
+    try {
+      pass = await this.resolve(spaceId, devicePublicKey, purpose, undefined, purpose === 'join' ? inviteId : undefined)
+    } catch (error) {
+      // Plus answers `conflict` when the applicant already belongs (approval committed before a lost reply):
+      // an `open` pass proves that approval under the same join operation (mousse-spaces `managed.rs`).
+      if (purpose !== 'join' || (error as { code?: unknown })?.code !== 'conflict') throw error
+      purpose = 'open'
+      pass = await this.resolve(spaceId, devicePublicKey, 'open')
+    }
+    const supply = () =>
+      this.call('groups.pass.supply', {
+        spaceId,
+        purpose,
+        ...(joinOpId ? { joinOpId } : {}),
+        origin: pass.origin,
+        serverKey: pass.serverKey,
+        pass: pass.pass,
+        expires: pass.expires
+      })
+    try {
+      await supply()
+    } catch (error) {
+      if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers())) throw error
+      await supply()
+    }
+  }
+
+  /** Fetches Plus's keys and pushes them when their generation is new. True when the child got new keys. */
+  private async refreshIssuers(): Promise<boolean> {
+    if (!this.issuers) return false
+    try {
+      const current = await this.issuers()
+      this.noteReported(current)
+      return await this.pushIssuers(current)
+    } catch {
+      return false
+    }
+  }
+
+  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device (or bot) key. */
+  private async resolve(
+    spaceId: string,
+    devicePublicKey: string,
+    purpose: 'open' | 'initialize' | 'bot' | 'join',
+    creationOpId?: string,
+    /** `join` only: the invitation the pass binds. */
+    inviteId?: string
+  ): Promise<Pass> {
+    const request = new Map<number, CborValue>([
+      [1, randomBytes(16)],
+      [2, bytes(spaceId)],
+      [3, bytes(devicePublicKey)],
+      [4, purpose]
+    ])
+    if (creationOpId) request.set(5, bytes(creationOpId))
+    if (inviteId) request.set(7, bytes(inviteId))
+    const reply = await this.transport.post('resolve', encodeCbor(request))
+    const body = map(reply)
+    if (reply.status !== 200 || !body) {
+      const rawCode = body?.get(1)
+      console.warn('hosted Groups: Space resolve failed', {
+        purpose,
+        status: reply.status,
+        code: logCode(rawCode)
+      })
+      throw new SpacesTransportError(String(rawCode ?? 'unavailable'))
+    }
+    const origin = typeof body.get(1) === 'string' ? childOrigin(body.get(1) as string) : undefined
+    const serverKey = hex(body.get(2), 65)
+    const passBytes = body.get(4)
+    const expires = body.get(5)
+    if (
+      !origin ||
+      !serverKey ||
+      !(passBytes instanceof Uint8Array) ||
+      !passBytes.length ||
+      passBytes.length > 8192 ||
+      (typeof expires !== 'number' && typeof expires !== 'bigint')
+    )
+      throw new SpacesTransportError('unavailable')
+    return {
+      origin,
+      serverKey,
+      pass: Buffer.from(passBytes).toString('hex'),
+      expires: Number(expires)
+    }
+  }
+
+  // ---- creation ----
+
+  create(request: GroupCreateRequest): Promise<CreationResult> {
+    if (request.target !== 'hosted' || !/^[0-9a-f]{32}$/u.test(request.opId))
+      return Promise.resolve({ state: 'failed', errorCode: 'unsupported' })
+    const running = this.inflight.get(request.opId)
+    if (running) return running
+    const done = this.createOnce(request)
+      .catch((error: unknown): CreationResult => this.failed(error))
+      .finally(() => this.inflight.delete(request.opId))
+    this.inflight.set(request.opId, done)
+    return done
+  }
+
+  private failed(error: unknown): CreationResult {
+    const code = (error as { code?: unknown })?.code
+    if (code === 'id_conflict' || code === 'storage_unavailable' || code === 'unsupported')
+      return { state: 'failed', errorCode: code }
+    console.warn('hosted Groups: creation stayed pending', { code: logCode(code) })
+    // Anything else may have reached Plus or the node: only status can tell.
+    return { state: 'pending' }
+  }
+
+  async usage() {
+    const reply = await this.transport.post('list', encodeCbor(new Map([[2, 'usage']])))
+    const answer = map(reply)
+    const used = answer?.get(1),
+      limit = answer?.get(2)
+    if (reply.status === 200 && typeof used === 'number' && typeof limit === 'number')
+      return { used, limit }
+  }
+
+  private finish(opId: string, errorCode: string): CreationResult {
+    const { name, displayName } = this.load().creations[opId]
+    this.save(opId, { name, displayName, state: 'failed', errorCode })
+    return { state: 'failed', errorCode }
+  }
+
+  async cancel(opId: string): Promise<CancelCreation> {
+    await this.inflight.get(opId)
+    return this.cancelOnce(opId)
+  }
+
+  private async cancelOnce(opId: string): Promise<CancelCreation> {
+    const creation = this.load().creations[opId]
+    if (creation.state === 'created') return { state: 'active' }
+    if ('devicePublicKey' in creation) {
+      const { name, displayName, devicePublicKey } = creation
+      this.save(opId, { name, displayName, devicePublicKey, state: 'cancelling' })
+      const reply = await this.transport.post(
+        'reserve',
+        encodeCbor(
+          new Map<number, CborValue>([
+            [1, bytes(opId)],
+            [2, 'cancel']
+          ])
+        )
+      ).catch(() => undefined)
+      if (!reply) return { state: 'cancelling' }
+      const answer = map(reply)
+      const state = answer?.get(2)
+      if (reply.status === 404 && notFound(answer)) {
+        this.finish(opId, 'cancelled')
+        return { state: 'cancelled' }
+      }
+      const spaceId = hex(answer?.get(1), 16)
+      if (reply.status === 200 && state === 'active' && spaceId) {
+        this.save(opId, { name, displayName, devicePublicKey, state: 'reserved', spaceId })
+        return { state: 'active' }
+      }
+      if (reply.status !== 200 || !['cancelled', 'expired', 'deleted'].includes(String(state)))
+        return { state: 'cancelling' }
+    }
+    this.finish(opId, 'cancelled')
+    return { state: 'cancelled' }
+  }
+
+  private async createOnce({
+    opId,
+    name,
+    displayName
+  }: GroupCreateRequest): Promise<CreationResult> {
+    if (!this.transport.linked()) return { state: 'failed', errorCode: 'unauthorized' }
+    const prior = this.load().creations[opId]
+    if (prior && prior.name !== name) return { state: 'failed', errorCode: 'id_conflict' }
+    if (prior?.state === 'created' || prior?.state === 'failed') return this.status(opId)
+    if (prior?.state === 'cancelling') {
+      const result = await this.cancelOnce(opId)
+      return result.state === 'cancelling' ? { state: 'pending' } : this.status(opId)
+    }
+    const draft = { name, displayName: prior?.displayName ?? displayName }
+    const input = { target: 'hosted', opId, ...draft }
+    if (!prior) this.save(opId, { ...draft, state: 'draft' })
+    let devicePublicKey = prior && 'devicePublicKey' in prior ? prior.devicePublicKey : undefined
+    if (!devicePublicKey) {
+      const first = await this.call('groups.create', input)
+      const key = first.devicePublicKey
+      if (typeof key !== 'string' || key.length !== 130 || !HEX.test(key))
+        return { state: 'pending' }
+      devicePublicKey = key
+      this.save(opId, { ...draft, state: 'reserving', devicePublicKey })
+    }
+    // Every retry uses the same operation and key. Only an authoritative
+    // missing receipt permits resending a reservation.
+    const reserveBody = encodeCbor(
+      new Map<number, CborValue>([
+        [1, bytes(opId)],
+        [2, bytes(devicePublicKey)]
+      ])
+    )
+    const sendReserve = async (): Promise<{ reply: SpacesReply; checkedStatus: boolean }> => {
+      try {
+        return { reply: await this.transport.post('reserve', reserveBody), checkedStatus: false }
+      } catch (error) {
+        console.warn('hosted Groups: reserve transport failed', {
+          code: logCode((error as { code?: unknown })?.code)
+        })
+        return { reply: await this.lookup(opId), checkedStatus: true }
+      }
+    }
+    const missing = (res: SpacesReply) => res.status === 404 && notFound(map(res))
+    const lookup = prior && prior.state !== 'draft'
+    let reply = lookup ? await this.lookup(opId) : undefined
+    if (!reply || missing(reply)) {
+      const first = await sendReserve()
+      reply = first.reply
+      // A lost reserve confirmed missing by Plus never created a receipt; resend once with identical bytes.
+      if (first.checkedStatus && missing(reply)) reply = (await sendReserve()).reply
+    }
+    const answer = map(reply)
+    const spaceId = hex(answer?.get(1), 16)
+    const state = answer?.get(2)
+    if (reply.status !== 200) {
+      const rawCode = answer?.get(1)
+      const code = PLUS_CREATE_CODES[String(rawCode)]
+      console.warn('hosted Groups: reserve failed', {
+        status: reply.status,
+        code: logCode(rawCode)
+      })
+      if (code === 'rate_limited') return { state: 'retry' }
+      return code && (reply.status < 500 || code === 'no_capacity')
+        ? this.finish(opId, code)
+        : { state: 'pending' }
+    }
+    if (!spaceId || (prior?.state === 'reserved' && spaceId !== prior.spaceId)) {
+      console.warn('hosted Groups: reserve answer missing matching spaceId', { status: reply.status })
+      return { state: 'pending' }
+    }
+    if (state === 'expired' || state === 'cancelled' || state === 'deleted')
+      return this.finish(opId, state)
+    if (state !== 'reserved' && state !== 'active') {
+      console.warn('hosted Groups: reserve answer had unexpected state', {
+        status: reply.status,
+        state: logCode(state)
+      })
+      return { state: 'pending' }
+    }
+    this.save(opId, { ...draft, state: 'reserved', devicePublicKey, spaceId })
+    for (const delay of [0, 250, 750, 1500]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+      try {
+        await this.supply({
+          purpose: state === 'active' ? 'open' : 'initialize',
+          creationOpId: opId,
+          spaceId
+        })
+        const result = this.created(opId, await this.call('groups.create', input))
+        if (result) return result
+      } catch (error) {
+        const code = (error as { code?: string })?.code
+        if (state === 'reserved' && (code === 'conflict' || code === 'pass_required'))
+          continue
+        throw error
+      }
+    }
+    return { state: 'pending' }
+  }
+
+  private lookup(opId: string) {
+    return this.transport.post('status', encodeCbor(new Map([[1, bytes(opId)]])))
+  }
+
+  private created(opId: string, reply: Record<string, unknown>): CreationResult | undefined {
+    const creation = this.load().creations[opId]
+    const { groupId, channelId, spaceId } = reply
+    if (
+      creation.state !== 'reserved' ||
+      reply.state !== 'created' ||
+      spaceId !== creation.spaceId ||
+      typeof groupId !== 'string' ||
+      typeof channelId !== 'string'
+    )
+      return
+    this.save(opId, { ...creation, state: 'created', groupId, channelId })
+    return { state: 'created', groupId, channelId }
+  }
+
+  async status(opId: string): Promise<CreationResult> {
+    const creation = this.load().creations[opId]
+    if (!creation) return { state: 'failed', errorCode: 'not_found' }
+    if (creation.state === 'created')
+      return { state: 'created', groupId: creation.groupId, channelId: creation.channelId }
+    if (creation.state === 'failed') return { state: 'failed', errorCode: creation.errorCode }
+    if (creation.state === 'reserved') {
+      try {
+        const done = this.created(opId, await this.call('groups.create.status', { opId }))
+        if (done) return done
+      } catch {
+        /* Plus can still settle a failed reservation. */
+      }
+    }
+    return { state: 'retry' }
+  }
+}

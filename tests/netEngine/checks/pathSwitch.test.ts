@@ -1,16 +1,14 @@
 /**
  * Owner check `phase1a.path-switch`: a multi-minute call and a terminal survive a path switch with no gap in
- * output. Both helpers run on a manual clock moved to the moment the caller's path is due for renewal; the
+ * output. Both helpers run on a manual clock moved into the caller's renewal window; the
  * helper opens a renewed path (`path.reopen`), the app moves its subscriptions there and new calls with them,
  * keeps the old path for the call still running on it (here only `MOUSSE_NET_ENGINE_PATH_DRAIN_MS`, so the call is
  * cut off), then says `path.reopened` and the old path closes with `PATH_REPLACED`. The cut-off call is collected
  * on the new path; the terminal reads on without a reset.
  *
  * It needs the real helper (`MOUSSE_NET_HELPER`, a debug build: the manual clock is debug-only); without it, a
- * check run fails with `no_helper` and a plain test run skips it. Its control
- * (`MOUSSE_NET_ENGINE_CONTROL=abort-on-path-replaced`) aborts the handlers still running on the old path when it
- * closes, and fails it with `false_outcome`. `scripts/net-engine-check.mjs phase1a.path-switch` runs it and prints
- * the marker.
+ * check run fails with `no_helper` and a plain test run skips it.
+ * `scripts/net-engine-check.mjs phase1a.path-switch` runs it and prints the marker.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'
@@ -43,8 +41,12 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
   let threadId: string, projectId: string, ptyId: string
   const callerEvents: Array<Record<string, unknown>> = []
   beforeAll(async () => {
-    pair = await pairProfiles()
-    pair.callerComputer.engine.onEvent((event) => callerEvents.push(event))
+    pair = await pairProfiles({ back: false })
+    const { fabric, callerComputer, ownerOnCaller } = pair
+    // Use a fresh dial from the saved pairing so the join's path handoff has finished before the test starts.
+    await fabric.restartEngine(callerComputer)
+    callerComputer.engine.onEvent((event) => callerEvents.push(event))
+    await fabric.connect(callerComputer, ownerOnCaller)
     await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, terminal: true })
     const node = pair.ownerOnCaller
     const project = await pair.dispatch('projects.open', { node, path: pair.folder() })
@@ -71,7 +73,23 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
       const shell = pair.shells[before]!
       await step(undefined, () => eventually(() => expect(attached()).toBe(true), 20_000))
 
+      const callerEngine = pair.callerComputer.engine
+      const connectionId = () => {
+        const client = pair.caller.netEngine.client(pair.ownerOnCaller) as unknown as {
+          connection: { id: string }
+        }
+        return Number(client.connection.id)
+      }
+      await eventually(() => expect(upsOf(callerEngine).get(connectionId())?.dir).toBe('out'))
+      const oldConn = connectionId()
+      const deadline = Number(upsOf(callerEngine).get(oldConn)?.deadline)
+      expect(Number.isFinite(deadline)).toBe(true)
+
       // The terminal prints a numbered line every 50 ms through the switch; the window must see each once, in order.
+      const shownLines = () =>
+        terminalOutput(pair.events, ptyId)
+          .split('\r\n')
+          .filter((text) => text.startsWith('line '))
       let line = 0
       const printer = setInterval(() => shell.pty.say(`line ${++line}\r\n`), 50)
       // A reset of the terminal's stream (detached, or read again from a snapshot) is a gap, even if filled later.
@@ -82,31 +100,35 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
 
       // The owner's push runs for minutes, and counts how often it ran.
       let runs = 0
+      let pushFinished = false
+      let finishPush: (() => void) | undefined
       const push = vi.spyOn(pair.owner.gitService, 'push').mockImplementation((async () => {
         runs += 1
-        await new Promise((resolve) => setTimeout(resolve, CALL_MS))
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, CALL_MS)
+          finishPush = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        pushFinished = true
       }) as never)
       try {
-        const node = pair.ownerOnCaller
-        const client = () =>
-          pair.caller.netEngine.client(node) as unknown as { connection: { id: string } }
-        const oldConn = Number(client().connection.id)
+        await step('gap', () => eventually(() => expect(shownLines()).toContain('line 1')))
         const call = pair.dispatch('git.push', { projectId }).then(
           () => 'done',
           (error: unknown) => `failed ${codeOf(error) ?? String(error)}`
         )
         await step(undefined, () => eventually(() => expect(runs).toBe(1), 30_000))
 
-        // Both clocks go to the moment the caller's path is due for renewal. The owner's goes first: the caller
-        // renews within a second of its own move, and an owner still on the old time refuses the renewed path's
-        // certificate as not yet valid. The manual clock then never reaches the retry, so the switch never comes.
-        const up = upsOf(pair.callerComputer.engine).get(oldConn)
-        expect(up?.dir).toBe('out')
-        const deadline = Number(up!.deadline)
-        const now = Number((await pair.callerComputer.engine.request('test.clock', {})).now)
-        const advance = deadline - SKEW_SECS - LEAD_SECS - now
-        for (const computer of [pair.ownerComputer, pair.callerComputer])
-          await computer.engine.request('test.clock', { advance_secs: advance })
+        // Put both clocks just inside the renewal window. The owner must move first so it accepts the
+        // renewed path's certificate when the caller starts renewal.
+        expect(connectionId()).toBe(oldConn)
+        const renewAt = deadline - SKEW_SECS - LEAD_SECS + 10
+        for (const engine of [pair.ownerComputer.engine, callerEngine]) {
+          const now = Number((await engine.request('test.clock', {})).now)
+          await engine.request('test.clock', { advance_secs: renewAt - now })
+        }
 
         // The renewed path is in use, and the old one closed as replaced once the app said so.
         await step('not_switched', () =>
@@ -115,7 +137,7 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
               (event) => event.ev === 'path.reopen' && event.from === oldConn
             )
             expect(reopen).toBeDefined()
-            expect(Number(client().connection.id)).toBe(Number(reopen!.conn))
+            expect(connectionId()).toBe(Number(reopen!.conn))
             expect(
               callerEvents.some(
                 (event) =>
@@ -126,6 +148,12 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
             ).toBe(true)
           }, 60_000)
         )
+        expect(pushFinished).toBe(false)
+
+        const firstLineAfterSwitch = line + 1
+        await step('gap', () =>
+          eventually(() => expect(shownLines()).toContain(`line ${firstLineAfterSwitch}`))
+        )
 
         // The call cut off with the old path is collected on the new one: it ran once and its result is the real one.
         const outcome = await step(undefined, () => call)
@@ -134,6 +162,7 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
           expect(runs).toBe(1)
         })
       } finally {
+        finishPush?.()
         push.mockRestore()
         clearInterval(printer)
         clearInterval(watch)
@@ -142,10 +171,7 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
       const last = line
       await step('gap', () =>
         eventually(() => {
-          const shown = terminalOutput(pair.events, ptyId)
-            .split('\r\n')
-            .filter((text) => text.startsWith('line '))
-          expect(shown).toEqual(Array.from({ length: last }, (_, index) => `line ${index + 1}`))
+          expect(shownLines()).toEqual(Array.from({ length: last }, (_, index) => `line ${index + 1}`))
         }, 30_000)
       )
       await step('gap', () => expect(detached).toBe(0))

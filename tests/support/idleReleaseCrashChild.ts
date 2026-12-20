@@ -12,14 +12,12 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import type { ChatMessage } from '../../src/shared/types'
 import { claudeAdapter, phase6Daemon } from '../run/phase6Fixture'
 
 const [mode, home, variant] = process.argv.slice(2) as ['first' | 'restart', string, 'before' | 'after' | undefined]
 process.env.MOUSSE_HOME = home
-process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
 const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): Promise<void> => {
   const start = Date.now()
@@ -37,10 +35,9 @@ const daemon = (pid: number) => {
     return `reply to ${input.prompt}`
   })
   const d = phase6Daemon(home, [adapter], { pid })
-  d.store.setSqliteStoreEnabled(true)
   d.orch.setPersistCallback((threadId) => {
     if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
-    d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], llmContext: d.orch.getNativeContext(threadId) }))
+    d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], contextState: d.orch.getContextStateForSave(threadId) ?? null }))
   })
   return d
 }
@@ -60,7 +57,7 @@ async function first(): Promise<void> {
   void d.orch.send('hold-b', false, { threadId: b.id, clientRequestId: 'b-1' })
   await waitFor(() => d.orch.isActiveTurnRunning(b.id), 'B turn')
   const queued = await d.orch.send('b-queued', false, { threadId: b.id, clientRequestId: 'b-2' })
-  if (!queued.queued || readDurableQueue(d.store, b.id).length !== 1) throw new Error('B has no queued message')
+  if (!queued.queued || d.engine.queue.list(b.id).length !== 1) throw new Error('B has no queued message')
 
   // A owes a save: something only memory has.
   d.orch.getOrCreateSession(a.id).messages.push({ id: 'a-owed', role: 'user', content: 'a-owed', timestamp: new Date().toISOString() } as ChatMessage)
@@ -95,13 +92,13 @@ async function restart(): Promise<void> {
   const d = daemon(2)
   const { a, b } = JSON.parse((await import('node:fs')).readFileSync(join(home, 'threads.json'), 'utf-8')) as { a: string; b: string }
   d.orch.recoverAndDrainPendingQueues()
-  await waitFor(() => readDurableQueue(d.store, b).length === 0 && d.engine.getActiveRun(b) === null && !d.orch.isActiveTurnRunning(b), 'B drained')
+  await waitFor(() => d.engine.queue.list(b).length === 0 && d.engine.getActiveRun(b) === null && !d.orch.isActiveTurnRunning(b), 'B drained')
   // Nothing more starts.
   await new Promise((resolve) => setTimeout(resolve, 500))
   writeFileSync(join(home, 'result.json'), JSON.stringify({
     a: d.store.loadThreadData(a).messages.map((message) => message.content),
     b: d.store.loadThreadData(b).messages.filter((message) => message.role === 'user').map((message) => message.content),
-    bQueue: readDurableQueue(d.store, b).length,
+    bQueue: d.engine.queue.list(b).length,
     bRuns: d.engine.listRuns(b).map((run) => ({ clientRequestId: run.clientRequestId, status: run.status })),
     bActive: d.engine.getActiveRun(b) !== null
   }))

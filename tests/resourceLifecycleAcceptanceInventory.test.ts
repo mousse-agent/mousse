@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { Agent, Thread } from '../src/shared/types'
-import type { LifecycleOperationResult, ResourceInventorySnapshot, TaskLifecycleRecord } from '../src/shared/resourceLifecycle'
+import type { ResourceInventorySnapshot, TaskLifecycleRecord } from '../src/shared/resourceLifecycle'
 import type { WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { providerResponse, streamOf } from './fixtures/agent-platform/agent-runtime-policy/helpers'
@@ -16,70 +16,6 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 describe('public inventory and request identity', () => {
-  it('reports an unverifiable legacy child location without treating a user directory as owned cleanup material', async () => {
-    const f = await lifecycleHarness()
-    // Legacy ownership records are JSON files: this thread is made on JSON storage.
-    f.services.threads.setSqliteStoreEnabled(false)
-    try {
-      const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'legacy unknown child' })
-      const path = f.services.threads.getThreadDir(thread.id)
-      const foreign = join(f.root, 'user-owned-folder'); mkdirSync(foreign)
-      writeFileSync(join(foreign, 'sole-copy.txt'), 'not a verified Mousse checkout')
-      writeFileSync(join(path, 'agents.json'), JSON.stringify([{ id: 'legacy-child', cliType: 'mousse', status: 'ready',
-        executionMode: 'gui', task: 'legacy task', createdAt: new Date().toISOString(), worktreePath: foreign, branch: 'user-branch' }]))
-      const { inventory } = await f.rpc.request<{ inventory: ResourceInventorySnapshot }>('threads.inventory', { threadId: thread.id })
-      const legacy = inventory.resources.find((resource) => resource.identity === foreign)
-      expect(legacy, 'unknown resources must remain visible in the inventory').toBeDefined()
-      expect(inventory.blockers.length > 0 || inventory.sources.some((source) => source.status === 'unknown') || legacy?.materialization === 'unknown'
-        || legacy?.ownership === 'unknown' || legacy?.ownership === 'source-associated',
-        'a parsed legacy path alone is not physical ownership proof').toBe(true)
-      await f.services.trashThread(thread.id).catch(() => undefined)
-      await expect(f.services.lifecycle.purge({ taskId: thread.id })).rejects.toThrow()
-      expect(readFileSync(join(foreign, 'sole-copy.txt'), 'utf8')).toBe('not a verified Mousse checkout')
-    } finally { await f.close() }
-  })
-
-  it('includes and preserves a real browser artifact retained outside the thread directory', async () => {
-    const f = await lifecycleHarness()
-    try {
-      const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'browser artifact owner' })
-      const scope = { profileId: f.alice.id, threadId: thread.id, sessionId: 'resource-lifecycle-browser-session' }
-      const bytes = new Uint8Array([137, 80, 78, 71, 0, 255])
-      const artifact = await f.services.platform.browserArtifacts.put(scope, { bytes, mediaType: 'image/png', displayName: 'retained screenshot' }, 1024)
-      const { inventory } = await f.rpc.request<{ inventory: ResourceInventorySnapshot }>('threads.inventory', { threadId: thread.id })
-      expect(inventory.resources.some((resource) => resource.kind === 'artifact' && resource.identity === artifact.id)).toBe(true)
-      expect(inventory.sources.some((source) => source.path.includes('artifact-index'))).toBe(true)
-      await f.services.trashThread(thread.id)
-      await expect(f.services.lifecycle.purge({ taskId: thread.id })).rejects.toThrow()
-      await f.services.restoreThread(thread.id)
-      const restored = await f.services.platform.browserArtifacts.read(scope, artifact.id, 1024)
-      expect(Buffer.from(restored.bytes)).toEqual(Buffer.from(bytes))
-    } finally { await f.close() }
-  })
-
-  it('carries expectedGeneration and operationId through the trash: an exact replay returns the first receipt, a stale generation is refused', async () => {
-    const f = await lifecycleHarness()
-    try {
-      const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'generation contract' })
-      const before = await f.rpc.request<{ lifecycle: TaskLifecycleRecord; inventory: ResourceInventorySnapshot }>('threads.inventory', { threadId: thread.id })
-      const path = f.services.threads.getThreadDir(thread.id)
-      const operationId = randomUUID()
-      const generation = before.lifecycle.generation
-      await f.services.trashThread(thread.id, operationId, generation)
-      const first = f.services.lifecycle.getOperationResult(thread.id, operationId) as LifecycleOperationResult
-      expect(first).toMatchObject({ operationId, kind: 'trash', state: 'trashed' })
-      // A replay returns its original immutable receipt and never appends a second operation.
-      await f.services.trashThread(thread.id, operationId, generation)
-      expect(f.services.lifecycle.getOperationResult(thread.id, operationId)).toEqual(first)
-      const trashed = await f.rpc.request<{ lifecycle: TaskLifecycleRecord }>('threads.inventory', { threadId: thread.id })
-      expect(trashed.lifecycle.operations.filter((operation) => operation.id === operationId)).toHaveLength(1)
-      // A request built from the old generation is refused; the rule and the replay-after-restore
-      // behaviour are decided in ResourceLifecycleCoordinator (resourceLifecycleCoordinator.test.ts).
-      await expect(f.services.restoreThread(thread.id, randomUUID(), generation)).rejects.toThrow(/stale|generation/i)
-      expect(existsSync(join(path, 'meta.json'))).toBe(false)
-    } finally { await f.close() }
-  })
-
   it('retains dirty isolated child bytes, refs and the clean task checkout through trash and restore', async () => {
     const f = await lifecycleHarness()
     let workflowRunId: string | undefined
@@ -96,10 +32,7 @@ describe('public inventory and request identity', () => {
       const { project } = await f.rpc.request<{ project: { id: string } }>('projects.open', { path: repo })
       const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'inventory owner', projectId: project.id })
 
-      // `agents.spawn` is retired (SPEC §14.5) and answers `deprecated`. Isolated children that
-      // earlier versions spawned still exist on disk, so the legacy child is seeded the way the
-      // spawn path created it: a sparse worktree from the owned task checkout plus its registry row.
-      await expect(f.rpc.request('agents.spawn', { threadId: thread.id, cliType: 'mousse', task: 'Inspect PRIMARY.txt' })).rejects.toThrow(/retired|deprecated/)
+      // Seed an isolated child worktree and register it under the owning thread.
       const owner = f.services.orchestrator as unknown as {
         getOrCreateSession(threadId: string): { workspace: { workspacePath: string } | null; agents: { create(input: Omit<Agent, 'id' | 'createdAt' | 'updatedAt'>, id?: string): Agent } }
         withTaskWriter<T>(session: unknown, work: () => Promise<T>): Promise<T>
@@ -137,8 +70,6 @@ describe('public inventory and request identity', () => {
       const signedIn = vi.spyOn(f.services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
       const getAuth = vi.spyOn(f.services.providerAuth.models, 'getAuth').mockResolvedValue({ apiKey: 'fixture' } as never)
       const stream = vi.spyOn(f.services.providerAuth.models, 'streamSimple').mockImplementation(() => streamOf(providerResponse([{ type: 'text', text: '{"summary":"shared workflow result"}' }], 'stop')) as never)
-      // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-      f.services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
       // A workflow instruction runs only on a runtime that enforces its tool limits. The profile's first provider
       // is not one, so the instruction was refused before it ran; the exact stand-in runs the turn, and the
       // model's reply still comes from the stream mocked above.
@@ -147,7 +78,8 @@ describe('public inventory and request identity', () => {
         for await (const ignored of reply) void ignored
         return await reply.result()
       } })
-      f.services.settings.set({ provider: { llmProvider: provider.id, model: model.id } })
+      f.services.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
+      await f.services.start()
       const id = randomUUID()
       const draft = await f.rpc.request<{ id: string; semanticHash: string }>('workflows.create', { profileId: f.alice.id, bundle: {
         assets: [], manifest: { schemaVersion: 1, id, name: 'Shared lifecycle instruction', slug: `lifecycle-${id.slice(0, 8)}`,

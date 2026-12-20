@@ -278,6 +278,21 @@ html[data-theme='light'] {
 .an-message-list {
   overflow-anchor: auto;
 }
+/* A thread opened at its newest page while older messages sit above it (`earlierByThread`): anchor a short initial
+   page to the bottom so auto-fetched earlier pages fill in above without pushing visible turns down. Once content
+   fills the viewport, margin-top: auto collapses to 0 and normal scrolling takes over. */
+.an-message-list[data-tail-anchored] {
+  display: flex;
+  flex-direction: column;
+}
+.an-message-list[data-tail-anchored] > :first-child {
+  width: 100%;
+  margin-top: auto;
+  flex-shrink: 0;
+}
+.an-message-list[data-tail-anchored] > [data-end-reserve] {
+  flex-shrink: 0;
+}
 .an-message-list[data-windowed="true"],
 .an-message-list [aria-hidden][data-spacer],
 .an-message-list > [data-end-reserve] {
@@ -298,7 +313,7 @@ html[data-theme='light'] {
    data-streaming, so opening a finished thread replays nothing. */
 .an-markdown[data-streaming] > div > *,
 .an-markdown[data-streaming] li {
-  transition: opacity calc(320ms * var(--ui-motion-scale, 1)) ease-out;
+  transition: opacity calc(160ms * var(--ui-motion-scale, 1)) steps(4, end);
 }
 @starting-style {
   .an-markdown[data-streaming] > div > *,
@@ -319,6 +334,11 @@ html[data-theme='light'] {
     opacity: 0;
     filter: blur(2px);
   }
+}
+
+/* New text behind a blurred dialog should appear without redrawing the blur for every fade step. */
+body[data-motion-foreground-active] .an-markdown:not([data-motion-foreground] *) {
+  &[data-streaming] > div > *, &[data-streaming] li, &[data-reveal-words] .an-word { transition: none; }
 }
 
 /* Universal reset lives in `base` (with Tailwind preflight) so `utilities`
@@ -737,6 +757,10 @@ html.platform-darwin .overlay-titlebar {
 }
 
 /* A prompt: 12px padding, at most 80% of the column, text at 14px on a 22.75px line. */
+/* A prompt on its way: a small clock where its time shows on hover (the toolbar row under it), gone once it is saved. */
+.chat-user-sending { position: absolute; right: 4px; bottom: 9px; display: inline-flex; color: var(--text-secondary); opacity: .8; pointer-events: none; transition: opacity .12s; }
+[data-prompt-id]:hover > .chat-user-sending { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .chat-user-sending { transition: none; } }
 .chat-user-bubble {
   min-width: 0;
   display: flex;
@@ -758,11 +782,17 @@ html.platform-darwin .overlay-titlebar {
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
 }
-/* The monochrome site mark before a web link, in every chat surface (link-label-view.tsx). */
+/* The site mark or fetched origin favicon before a web link, in every chat surface (link-label-view.tsx). */
 .chat-link-mark {
   display: inline-block;
   margin-right: 0.25em;
   vertical-align: -0.15em;
+}
+.chat-link-favicon {
+  width: 1em;
+  height: 1em;
+  border-radius: 2px;
+  object-fit: contain;
 }
 .chat-link-unbroken {
   white-space: nowrap;
