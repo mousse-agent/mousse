@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a phone or another computer picks a model this computer refuses, it now shows the reason instead of "couldn't confirm".
 - A bot that hands your request off to work now always says what it is doing, and a longer reply it writes then is no longer cut to nothing.
 - When you message a bot while it is still answering, the reply it already wrote now shows instead of being dropped.
 - Read aloud and voice chat now softly highlight the sentence being spoken without shifting text or covering find matches.
