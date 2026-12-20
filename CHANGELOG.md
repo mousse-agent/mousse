@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot that hands your request off to work now always says what it is doing, and a longer reply it writes then is no longer cut to nothing.
 - When you message a bot while it is still answering, the reply it already wrote now shows instead of being dropped.
 - Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
 - Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.

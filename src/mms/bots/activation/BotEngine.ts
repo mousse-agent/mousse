@@ -3004,20 +3004,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     await Promise.all(started)
   }
 
-  /** A single request fully assigned to local work gets its answer with that work's findings. */
-  private onlyManagedHandoff(row: BotActivationRow): boolean {
-    const ownerRows = this.store.all(
-      "SELECT id FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' LIMIT 2", row.botId, row.id
-    )
-    if (ownerRows.length !== 1) return false
-    const asks = this.store.all('SELECT ask_id FROM bot_owner_asks WHERE bot_id = ? AND message_id = ? LIMIT 2', row.botId, String(ownerRows[0]!.id))
-    if (asks.length !== 1) return false
-    return Boolean(this.store.get(`SELECT 1 FROM bot_memory_state m JOIN bot_activations w
-        ON w.bot_id = m.bot_id AND w.id = substr(m.key, 14)
-      WHERE m.bot_id = ? AND m.key GLOB 'managed-work:*' AND m.value = ?
-        AND json_extract(w.trigger_json, '$.from') = ? LIMIT 1`, row.botId, String(asks[0]!.ask_id), row.id))
-  }
-
   private workReplyKey(work: BotActivationRow, dispatch: number): string {
     const cleared = this.store.get("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = 'cursor:work-reply-clear'", work.botId)?.value
     return `job:work-reply:${work.id}:${dispatch}${cleared ? ':clear:' + cleared : ''}`
@@ -4213,15 +4199,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const workSource = managedReply ? this.workReplySource(row) : undefined
     const workerText = managedWorkFinding(workSource?.result)
     const workTrigger = workSource?.trigger.kind === 'work' ? workSource.trigger : undefined
-    const originalDraft = workTrigger && this.store.activation(workTrigger.from)?.result?.trim()
     const askItem = workTrigger?.managedAsk && this.ownerAsks.item(row.botId, workTrigger.managedAsk)
     const askText = askItem && this.host.ownerAskMemory && botItem(this.host.ownerAskMemory, row.botId, askItem)?.text
     const input = managedReply ? `${dispatch.prompt.text}\n\n${mousseNotice({ kind: 'job_update' }, [
       ...(askText ? [quoted('owner request', askText)] : []),
       workerText ? quoted('worker findings', workerText.slice(0, NOTICE_BATCH_MAX_CHARS)) : 'The work supplied no answer. Recover its findings before answering, or ask for the information or permission you need.',
-      ...(originalDraft && !isSilentOutput(originalDraft) ? [
-        quoted('your earlier draft, for any findings not already in the worker report', originalDraft.slice(0, 2_000))
-      ] : []),
       ...(workSource?.threadId ? [`Read the work thread ${workSource.threadId} for any findings that are missing.`] : []),
       'Lead with the answer in your own words. You own this reply, so speak as yourself and omit the work handoff and routine status.',
       `If your reply fully resolves the owner request, end it with ${ASK_COMPLETE_MARKER} on its own line. Leave that line out if work remains or you need anything further from the owner.`
@@ -8219,12 +8201,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (silent && !asks.length && !waiting && !cards && !questions.length) return
     const lateReport = report && row.trigger.kind === 'schedule' && row.trigger.missed && this.now() - Date.parse(row.trigger.occurrenceAt) > 15 * 60_000
       ? `(Due ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}, this computer was off or asleep) ` : ''
-    const handedOffOnly = handedOff && row.status === 'done' && !asks.length && !questions.length && !cards &&
-      !hasToolImages(row.id) && !replyMayCarryPicture(written) && !extractAppletParts(written, true).some(part => part.type !== 'text') &&
-      chips.every(chip => WORK_STARTED_CHIPS.has(chip.text)) && this.onlyManagedHandoff(row)
-    // A turn that only handed its owner's request to work keeps one short line of what it is doing ("On it, checking
-    // signups."), said for work that takes a while; anything longer waits for the work's report.
-    const spoken = silent ? '' : handedOffOnly ? handoffLine(written) : lateReport ? `${lateReport}${written || 'Done.'}` : written
+    const spoken = silent ? '' : lateReport ? `${lateReport}${written || 'Done.'}` : written
     // What to call the owner (docs/plans/what-bots-call-you.md): the one chat turn that holds the ask posts its name
     // question as a message of its own after its reply, the line the bot marked or, when it marked none, Mousse's. A
     // reply without words (a card or a question alone) or at a wall carries no unmarked one; a later reply of the turn
@@ -17176,18 +17153,6 @@ export function sayOnce(text: string): string {
   if (parts.length !== 2 || parts.some((part) => part.length > 240 || part.includes('\n'))) return text
   const opening = (part: string) => part.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).slice(0, 3).join(' ')
   return opening(parts[0]!) && opening(parts[0]!) === opening(parts[1]!) ? parts[1]! : text
-}
-
-/** The longest line a chat turn that only handed work off posts. */
-export const MAX_HANDOFF_LINE_CHARS = 200
-
-/**
- * What a chat turn that only handed work off posts: its one short line ("On it, checking signups in the database."),
- * or nothing when it wrote none, or more than one line: the work's report says the rest.
- */
-export function handoffLine(text: string): string {
-  const line = text.trim()
-  return line && !/[\r\n]/.test(line) && line.length <= MAX_HANDOFF_LINE_CHARS ? line : ''
 }
 
 /** `text` cut to `max` characters at most, with an ellipsis when cut. */
