@@ -157,10 +157,23 @@ await execute('qa.scroll(1500)')
     await settle()
     const followedAfterFailed = await view()
 
+    // Typing three lines in the composer while at the end keeps the chat at its end, without Go to latest.
+    await click('.bot-input-area textarea')
+    for (let index = 0; index < 20 && (await execute<number>('qa.composerHeight()')) < 88; index++) {
+      await input.sendCommand('Input.insertText', { text: 'a'.repeat(40) })
+      await execute('qa.frames(3)')
+    }
+    await settle()
+    const typedWrap = await view()
+    const typedWrapHeight = await execute<number>('qa.composerHeight()')
+    await input.sendCommand('Input.insertText', { text: 'a'.repeat(12) })
+    await settle()
+    const typedOnThreeLines = await view()
+
     const pageErrors = await execute<string[]>('qa.errors()')
     const landing = { jumping, lit }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, typedWrap, typedWrapHeight, typedOnThreeLines, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

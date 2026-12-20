@@ -663,6 +663,14 @@ export function ChatComposer({
     const voiceWords = inputElement.dataset.voiceWords !== undefined ? inputElement.placeholder : ''
     const next = { value: inputElement.value || voiceWords, width: inputElement.clientWidth }
     const last = draftSizeRef.current
+    // A field sized by CSS (`field-sizing: content`, as the bot composer is) follows its text on its own. Collapsing it
+    // to 0px to measure scrollHeight shrinks the composer for one layout pass and makes Chromium clamp the transcript's
+    // scrollTop upward.
+    if (getComputedStyle(inputElement).getPropertyValue('field-sizing') === 'content') {
+      draftSizeRef.current = { ...next, height: last?.height ?? DRAFT_MIN_HEIGHT }
+      if (backdropRef.current) backdropRef.current.scrollTop = inputElement.scrollTop
+      return
+    }
     if (last && draftHeightUnchanged(last, next)) {
       draftSizeRef.current = { ...next, height: last.height }
       if (backdropRef.current) backdropRef.current.scrollTop = inputElement.scrollTop
