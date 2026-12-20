@@ -4,7 +4,7 @@ import type { StorageCleanupRule } from '../../shared/storage'
  * The words next to each cleanup rule. A rule row shows its title, one short line and its control; what it
  * deletes and never deletes is in the tooltip. Kept in one place so the page and its tests read the same text.
  */
-export type StorageRuleId = 'inactive' | 'merged' | 'captures'
+export type StorageRuleId = 'trim' | 'subagents' | 'inactive' | 'merged' | 'captures'
 
 export interface StorageRuleCopy {
   title: string
@@ -19,6 +19,18 @@ export interface StorageRuleCopy {
 }
 
 export const STORAGE_RULE_COPY: Record<StorageRuleId, StorageRuleCopy> = {
+  trim: {
+    title: 'Trim dependency folders of unused worktrees',
+    line: 'The worktree stays; the next build installs them again.',
+    deletes: 'node_modules, and out, dist, build or target next to their package.json or Cargo.toml, when Git ignores all of the folder and nothing is using the worktree.',
+    never: 'tracked files, other ignored files, or anything through a link or on another drive.'
+  },
+  subagents: {
+    title: 'Subagent worktrees',
+    line: 'Their dependency folders are trimmed after this long unused.',
+    deletes: 'the same dependency folders from a subagent’s worktree once it has been unused this long.',
+    never: 'tracked files, other ignored files, or anything through a link or on another drive.'
+  },
   inactive: {
     title: 'Remove worktrees inactive for',
     line: 'Restored when you use the thread again.',
@@ -66,6 +78,7 @@ export const STORAGE_RULE_LABELS: Record<StorageCleanupRule, string> = {
   'worktree-deleted': 'Deleted thread',
   'worktree-inactive': 'Inactive worktree',
   'worktree-merged': 'Merged worktree',
+  'worktree-trim': 'Dependency folders',
   'worktree-orphan': 'Unused worktree',
   'dispatch-worktree': 'Dispatch worktree',
   'browser-capture': 'Browser capture',
@@ -74,7 +87,7 @@ export const STORAGE_RULE_LABELS: Record<StorageCleanupRule, string> = {
 
 /** The name of the rule in front of an item. A kept worktree is just a worktree: the rule that looked at it did not act. */
 export function ruleLabel(rule: StorageCleanupRule, outcome: 'removed' | 'kept' | 'failed' | 'keep' | 'remove'): string {
-  if ((rule === 'worktree-inactive' || rule === 'worktree-merged') && (outcome === 'kept' || outcome === 'keep')) return 'Worktree'
+  if ((rule === 'worktree-inactive' || rule === 'worktree-merged' || rule === 'worktree-trim') && (outcome === 'kept' || outcome === 'keep')) return 'Worktree'
   return STORAGE_RULE_LABELS[rule]
 }
 

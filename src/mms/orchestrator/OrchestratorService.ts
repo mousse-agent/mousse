@@ -341,6 +341,7 @@ import type { SessionSnapshot, ThreadDataStore } from '../data/ThreadDataStore'
 import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { waitForFolderAccess, type WaitOptions } from '../files/folderAccess'
 import { disconnectedWorktreeFolder, driveNotConnectedText, waitForWorktreeFolder } from '../worktree/worktreeLayout'
+import { takeTrimNote } from '../worktree/dependencyTrim'
 import { resolveProjectWorkingDirectory } from '../data/projectWorkingDirectory'
 import { assertProjectFolderPresent, ProjectFolderMissingError } from '../data/projectFolderMissing'
 import { lineageForChild } from '../data/subagentLineage'
@@ -17674,7 +17675,8 @@ export class OrchestratorService extends EventEmitter {
             await this.seedSubagentWorkspace(session.threadId, projectPath, threadDir, setupSignal, session.executionLease, acceptedNameFrom, setupStep)
             // A fork or subagent worktree made just now is read afresh (`repositoryFacts.ts`).
             forgetRepositoryFacts()
-            session.workspace = await new WorkspaceResolver(threadDir, session.threadId, projectPath, this.placementOf(session.threadId), this.restoreNotifier(session.threadId))
+            const lifecycleRoot = this.threadStore?.lifecycleStore.root
+            session.workspace = await new WorkspaceResolver(threadDir, session.threadId, projectPath, this.placementOf(session.threadId), this.restoreNotifier(session.threadId), lifecycleRoot ? () => takeTrimNote(lifecycleRoot, session.threadId) : undefined)
               .resolve(request.mode, 'main', setupSignal, session.executionLease ?? undefined, acceptedNameFrom, setupStep)
           } catch (error) {
             // Never a silent blank thread: the chat, the sidebar row and whoever sent it are told why (`Thread.setupFailure`).

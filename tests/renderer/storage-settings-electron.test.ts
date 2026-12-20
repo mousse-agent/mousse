@@ -37,6 +37,8 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     // A profile that was already in use keeps its own rules and sees a notice; nothing new is on until it says so.
     const review = report.review
     expect(review.legacy).toMatchObject({ inactive: 'off', captures: 'off', merged: 'false', configureCalls: 0 })
+    // Trimming, which removes only what a build makes again, is on for it too.
+    expect(review.legacy).toMatchObject({ trim: '3', subagents: '1' })
     expect(review.legacy.notice).toContain('Recommended cleanup rules')
     expect(review.legacy.notice).toContain('Off for now; only worktrees of deleted threads are removed.')
     // The notice comes first; then disk usage and cleanup, before the rules.
@@ -46,11 +48,11 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     expect(review.dialog).not.toContain('Never deletes')
     for (const text of ['Never deletes', 'A download saved by an older version with a .png name']) expect(review.dialogTooltips, text).toContain(text)
     expect(review.notNow).toEqual({ configureCalls: 0, notice: true })
-    expect(review.turnedOn).toEqual({ saved: { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } }, noticeGone: true })
+    expect(review.turnedOn).toEqual({ saved: { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: true, trimDays: 3, subagentDays: 1 }, browser: { captureDays: 30 } }, noticeGone: true })
     expect(review.dismissed).toEqual({ dismissCalls: 1, configureCallsAdded: 0, inactive: '30' })
 
     // The saved values reach the controls, and every rule is a title and one short line.
-    expect(report.initial).toMatchObject({ inactive: '30', captures: '30', merged: 'true', groups: [true, true, true, true], noTrashRules: true, machineSelect: true, measuredAt: 'Measured 5m ago', order: ['storage-usage', 'storage-cleanup', 'storage-worktrees', 'storage-browser'] })
+    expect(report.initial).toMatchObject({ inactive: '30', captures: '30', merged: 'true', trim: '3', subagents: '1', groups: [true, true, true, true], noTrashRules: true, machineSelect: true, measuredAt: 'Measured 5m ago', order: ['storage-usage', 'storage-cleanup', 'storage-worktrees', 'storage-browser'] })
     for (const row of report.initial.ruleRows) {
       expect(row.text, row.id).not.toContain('Never deletes')
     }
@@ -83,7 +85,9 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     expect(policy.inactive7).toBe(7)
     expect(policy.mergedOff).toBe(false)
     expect(policy.captures90).toBe(90)
-    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: 7, removeMerged: false }, browser: { captureDays: 90 } })
+    expect(policy.trim7).toBe(7)
+    expect(policy.subagentsOff).toBeNull()
+    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: 7, removeMerged: false, trimDays: 7, subagentDays: null }, browser: { captureDays: 90 } })
 
     // Preview cleanup: the plan first, nothing removed until it is confirmed, then the report.
     const cleanup = report.cleanup
@@ -165,7 +169,7 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     // With every rule off, Preview cleanup says why it is disabled and asks for nothing.
     expect(report.noRule.disabled).toBe(true)
     expect(report.noRule.text).toContain('Turn on a cleanup rule to use this.')
-    expect(report.noRule.policy).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false }, browser: { captureDays: null } })
+    expect(report.noRule.policy).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false, trimDays: null, subagentDays: null }, browser: { captureDays: null } })
     expect(report.noRule.planCallsAdded).toBe(0)
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited?.catch(() => undefined) }

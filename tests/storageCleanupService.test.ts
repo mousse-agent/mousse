@@ -15,6 +15,8 @@ import { cleanupMarkerPath, findNestedRepository, readCleanupMarker, StorageClea
 import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
 import { StorageSweepClock } from '../src/mms/lifecycle/sweepClock'
 import { WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
+import { takeTrimNote, trimJournalPath } from '../src/mms/worktree/dependencyTrim'
+import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
 import { acquireExecutionLease, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner, releaseExecutionLeaseHandle, tryAcquireExecutionLease, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
@@ -93,7 +95,8 @@ function age(f: Fixture) {
 function setPolicy(f: Fixture, patch: { worktrees?: Partial<StoragePolicy['worktrees']>; browser?: Partial<StoragePolicy['browser']> } = {}): StoragePolicy {
   const policy: StoragePolicy = {
     schemaVersion: 1,
-    worktrees: { inactiveDays: null, removeMerged: false, ...patch.worktrees },
+    // Trimming is off unless a test turns it on, so the removal rules' tests see only their own rows.
+    worktrees: { inactiveDays: null, removeMerged: false, trimDays: null, subagentDays: null, ...patch.worktrees },
     browser: { captureDays: null, ...patch.browser }
   }
   return f.policy.configure(policy, true)
@@ -1081,7 +1084,7 @@ describe('a confirmed plan bounds the run', () => {
 describe('profiles that were already in use keep what they had', () => {
   it('a scheduled run on an existing profile removes nothing that the old defaults kept', async () => {
     const f = fixture(); expect(f.policy.initialize(() => true)).toBe('existing')
-    expect(f.policy.policy()).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false }, browser: { captureDays: null } })
+    expect(f.policy.policy()).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false, trimDays: 3, subagentDays: 1 }, browser: { captureDays: null } })
     // Idle for 90 days, and merged: both new rules would remove it.
     addRemote(f); const head = commit(f); git(f.repo, ['update-ref', `refs/remotes/origin/${defaultName(f)}`, head])
     const report = await f.service.run('schedule')
@@ -1195,5 +1198,86 @@ describe('what keeps a worktree under the live rules', () => {
     if (reason) expect(item(report)).toMatchObject({ outcome: 'kept', reason })
     else expect(item(report)).toBeUndefined()
     expect((await f.service.plan()).filter((entry) => entry.threadId === 'task').map((entry) => entry.reason)).toEqual(reason ? [reason] : [])
+  }, 60_000)
+})
+
+describe('trim rule', () => {
+  // The inputs: how long the worktree has been unused, either side of the thread's and the subagent's number of days; the
+  // thread busy, or other work in its folder; the rule off. What a folder is (ignored whole, tracked, a link, another
+  // drive or mount, an open file) is decided by `checkTrimFolders` and tested in dependencyTrim.test.ts.
+  const trim = (worktrees: Partial<StoragePolicy['worktrees']> = {}) => ({ worktrees: { trimDays: 3, subagentDays: 1, ...worktrees } })
+  /** An ignored node_modules with one package in it, and an ignored `.env` that is not on the drop list. */
+  function dependencies(worktree: string, repo: string) {
+    appendFileSync(join(repo, '.git', 'info', 'exclude'), 'node_modules/\n.env\n')
+    mkdirSync(join(worktree, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(worktree, 'node_modules', 'pkg', 'index.js'), 'x'.repeat(10_000))
+    writeFileSync(join(worktree, '.env'), 'TOKEN=1\n')
+  }
+  const state = (worktree: string) => ({ head: git(worktree, ['rev-parse', 'HEAD']), index: git(worktree, ['ls-files', '-s']), status: git(worktree, ['status', '--porcelain']), file: readFileSync(join(worktree, 'a.txt'), 'utf8'), env: readFileSync(join(worktree, '.env'), 'utf8') })
+
+  it('trims node_modules of a worktree unused for 3 days, leaves everything else, and tells the next turn once', async () => {
+    const f = fixture(); setPolicy(f, trim()); dependencies(f.worktree, f.repo)
+    const before = state(f.worktree)
+    // What a run that stopped after renaming a folder aside left behind.
+    const leftover = join(f.worktree, 'node_modules.mousse-trim-0123456789ab')
+    mkdirSync(join(leftover, 'old'), { recursive: true }); writeFileSync(join(leftover, 'old', 'index.js'), 'old')
+    mkdirSync(dirname(trimJournalPath(f.store.root)), { recursive: true }); writeFileSync(trimJournalPath(f.store.root), JSON.stringify({ schemaVersion: 1, pending: [leftover] }))
+
+    const plan = (await f.service.plan()).filter((entry) => entry.rule === 'worktree-trim')
+    expect(plan).toEqual([expect.objectContaining({ threadId: 'task', key: 'worktree-trim:task', action: 'remove', reason: 'Unused for 90 days: node_modules' })])
+    expect(plan[0]!.bytes).toBeGreaterThanOrEqual(10_000)
+    expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'))).toBe(true)
+
+    const report = await f.service.run('schedule')
+    expect(item(report, 'worktree-trim')).toMatchObject({ outcome: 'removed', label: 'Task one', reason: 'Unused for 90 days: node_modules' })
+    expect(item(report, 'worktree-trim')!.bytes).toBeGreaterThanOrEqual(10_000)
+    expect(existsSync(join(f.worktree, 'node_modules'))).toBe(false)
+    expect(existsSync(leftover)).toBe(false)
+    expect(existsSync(trimJournalPath(f.store.root))).toBe(false)
+    expect(state(f.worktree)).toEqual(before)
+
+    // The turn's own view of the worktree, which the fixture's record leaves out.
+    updateWorkspace(f, (workspace) => { workspace.projectRelativeSubdirectory = '.'; workspace.conversationBranchId = 'main' })
+    const resolver = (take: () => string | undefined) => new WorkspaceResolver(f.location, 'task', f.repo, 'worktree', undefined, take).resolve('agent', 'main')
+    const day = new Date(f.now()).toISOString().slice(0, 10)
+    expect((await resolver(() => takeTrimNote(f.store.root, 'task'))).workspaceNote).toBe(`Storage cleanup removed node_modules from this worktree on ${day} because it was unused for 3 days; reinstall dependencies before building.`)
+    expect((await resolver(() => takeTrimNote(f.store.root, 'task'))).workspaceNote).toBeUndefined()
+    // Nothing is left to trim, and the worktree was just used: the next run has nothing to say about it.
+    expect(item(await f.service.run('schedule'), 'worktree-trim')).toBeUndefined()
+  }, 60_000)
+
+  it.each([
+    ['the thread is busy', { idle: () => 'A run is waiting to start' }, () => undefined, { outcome: 'kept', reason: 'A run is waiting to start' }],
+    ['another thread works in the folder', { otherWork: () => 'Another thread is working in this worktree' }, () => undefined, { outcome: 'kept', reason: 'Another thread is working in this worktree' }],
+    ['it was used 2 days ago', {}, (f: Fixture) => { const at = new Date(f.now() - 2 * DAY); utimesSync(join(f.location, 'messages.json'), at, at) }, undefined],
+    ['the rule is off', {}, (f: Fixture) => { setPolicy(f, trim({ trimDays: null })) }, undefined]
+  ])('keeps node_modules when %s', async (_name, options, change, row) => {
+    const f = fixture(options as FixtureOptions); setPolicy(f, trim()); dependencies(f.worktree, f.repo); change(f)
+    const report = await f.service.run('schedule')
+    if (row) expect(item(report, 'worktree-trim')).toMatchObject(row)
+    else expect(item(report, 'worktree-trim')).toBeUndefined()
+    expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'))).toBe(true)
+  }, 60_000)
+
+  it.each([
+    ['trims a subagent worktree unused for 2 days under a 1 day rule, not its thread under 3 days', 1, true],
+    ['keeps a subagent worktree unused for 2 days under a 3 day rule', 3, false]
+  ])('%s', async (_name, subagentDays, trimmed) => {
+    const f = fixture(); setPolicy(f, trim({ subagentDays }))
+    // A subagent of the thread, with a worktree of its own where Mousse makes one.
+    const location = join(f.home, 'thread-data', 'sub'); mkdirSync(location, { recursive: true })
+    writeFileSync(join(location, 'meta.json'), JSON.stringify({ id: 'sub', name: 'Subagent' })); writeFileSync(join(location, 'messages.json'), '[]')
+    f.store.registerTask({ taskId: 'sub', location, parentTaskId: 'task' })
+    const worktree = join(f.home, 'repositories', f.repositoryId, 'worktrees', 'threads', 'sub', 'main')
+    git(f.repo, ['worktree', 'add', '-q', '-b', 'mousse/thread/sub/main', worktree])
+    writeFileSync(join(location, 'workspace.json'), JSON.stringify({ schemaVersion: 1, threadId: 'sub', worktreePath: worktree, branch: 'mousse/thread/sub/main', repositoryId: f.repositoryId, retainedRef: 'refs/mousse/threads/sub/main', baseSha: f.sha, headSha: f.sha, lifecycle: 'ready' }))
+    dependencies(worktree, f.repo); dependencies(f.worktree, f.repo)
+    // Both last used now, as the clock sees it two days later.
+    const now = new Date()
+    for (const at of [f.location, location]) for (const name of ['messages.json', 'workspace.json']) utimesSync(join(at, name), now, now)
+    f.clockState.offset = 2 * DAY
+    const report = await f.service.run('schedule')
+    expect(existsSync(join(worktree, 'node_modules'))).toBe(!trimmed)
+    expect(existsSync(join(f.worktree, 'node_modules'))).toBe(true)
+    expect(report.items.filter((entry) => entry.rule === 'worktree-trim').map((entry) => [entry.threadId, entry.outcome])).toEqual(trimmed ? [['sub', 'removed']] : [])
   }, 60_000)
 })

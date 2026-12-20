@@ -82,7 +82,12 @@ export class WorkspaceResolver {
     private readonly projectPath: string,
     private readonly placement: ThreadPlacement,
     /** Tells the thread about a restore (`ThreadWorkspaceManager.restore`'s `onNotice`): a line in it, made once per `id`. */
-    private readonly notify?: (notice: { id: string; text: string }) => unknown
+    private readonly notify?: (notice: { id: string; text: string }) => unknown,
+    /**
+     * Takes the note storage cleanup left for the next turn in the worktree (`takeTrimNote`), which is then gone. Given
+     * only where the turn tells the agent its `workspaceNote`, so nothing else uses the note up.
+     */
+    private readonly takeStorageNote?: () => string | undefined
   ) {}
 
   async resolve(
@@ -163,7 +168,8 @@ export class WorkspaceResolver {
         return isProjectFolderWorkspace(existing) ? context : { ...context, workspaceNote: worktreeGoneNote(existing.worktreePath, verified.lifecycle, this.projectPath) }
       }
       const context = await manager.executionContext(this.projectPath, verified)
-      return claimNote ? { ...context, startNote: claimNote } : context
+      const storageNote = this.takeStorageNote?.()
+      return { ...context, ...(claimNote ? { startNote: claimNote } : {}), ...(storageNote ? { workspaceNote: storageNote } : {}) }
     }
     if (!mutating) {
       const repository = await manager.resolveRepositoryAsync(this.projectPath)
