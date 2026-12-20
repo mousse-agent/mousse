@@ -1,5 +1,7 @@
 import { useEffect, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User } from '../../lib/icons'
+import { foldText } from '../../commands/paletteRank'
+import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
 import { canApprove, canCreate, offers, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
 import { GroupDeparture } from './GroupDeparture'
@@ -37,7 +39,7 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
   event.stopPropagation()
 }
 
-export function GroupsTree({ active }: { active: boolean }) {
+export function GroupsTree({ active, searchQuery = '' }: { active: boolean; searchQuery?: string }) {
   const {
     groups,
     expanded,
@@ -61,12 +63,26 @@ export function GroupsTree({ active }: { active: boolean }) {
         void loadRequests(group.groupId)
   }, [approvals, online, groups, loadRequests])
   const open = useChatsStore((s) => s.openGroup)
+  const words = queryWords(searchQuery)
+  const filtering = words.length > 0
+  const filteredGroups = filtering
+    ? groups.flatMap((group) => {
+        const groupName = foldText(group.name)
+        const groupMatches = words.every((w) => groupName.includes(w))
+        const matchingChannels = group.channels.filter((c) => {
+          const hay = foldText(`${group.name} ${c.name}`)
+          return words.every((w) => hay.includes(w))
+        })
+        if (!groupMatches && !matchingChannels.length) return []
+        return [{ group, channels: groupMatches ? orderedChannels(group) : orderedChannels({ ...group, channels: matchingChannels }) }]
+      })
+    : groups.map((group) => ({ group, channels: orderedChannels(group) }))
   return (
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
       <GroupDeparture />
-      {groups.map((group) => {
+      {filteredGroups.map(({ group, channels }) => {
         const { groupId, name } = group
-        const unfolded = expanded.has(groupId)
+        const unfolded = filtering || expanded.has(groupId)
         const Toggle = unfolded ? ChevronDown : ChevronRight
         const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
         const waiting = canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
@@ -110,7 +126,7 @@ export function GroupsTree({ active }: { active: boolean }) {
             </div>
             {unfolded && (
               <div className="group-branches">
-                {orderedChannels(group).map((c) => {
+                {channels.map((c) => {
                   const selected =
                     active && target?.groupId === groupId && target.channelId === c.channelId
                   const Icon = c.isGeneral ? Hash : Lock

@@ -429,6 +429,28 @@ describe('Search everything', () => {
     ])
     expect(flattenGroups(groups).some((item) => item.kind === 'thread' && (item.id === 'home' || item.id === 'chat-thread'))).toBe(false)
   })
+
+  it('resolves bot chat hits carrying botId directly (including without homeThreadId) and highlights multi-word matches', () => {
+    const botHit: ThreadSearchResult = {
+      threadId: 'bot:b3',
+      threadName: 'Garden',
+      botId: 'b3',
+      matchType: 'message',
+      messageId: 'bm_1',
+      snippet: 'Planning a skydiving trip in Dubai'
+    }
+    const groups = build('skydiving dubai', [botHit])
+    expect(group(groups, 'Messages')).toMatchObject([
+      { kind: 'bot', id: 'b3', title: 'Garden', detail: 'Bot chat' },
+      { kind: 'message', id: 'bm_1', threadId: 'bot:b3', place: { kind: 'bot', id: 'b3' } }
+    ])
+    expect(markMatches('Planning a skydiving trip in Dubai', 'skydiving dubai')).toEqual([
+      { text: 'Planning a ', match: false },
+      { text: 'skydiving', match: true },
+      { text: ' trip in ', match: false },
+      { text: 'Dubai', match: true }
+    ])
+  })
 })
 
 describe('palette keys', () => {

@@ -7,6 +7,7 @@ import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { BotWorkLevel } from '../../../../shared/bots/personal/definition'
+import type { BotChatSearchEntry, BotChatTranscript } from '../../../../shared/bots/personal/authority'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
 import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
 import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
@@ -577,6 +578,10 @@ export interface AppToolHost extends DelegationToolsHost {
    * transcript is read.
    */
   searchThreads?(query: string, limit: number, options?: Pick<ThreadSearchOptions, 'allow' | 'titlesOnly' | 'maxMessageThreads' | 'hideSubagents'>): ThreadSearchHit[] | Promise<ThreadSearchHit[]>
+  /** Searches active personal bots and their owner-visible chat messages (`thread_search`). */
+  searchBotChats?(query: string, limit: number, options?: { titlesOnly?: boolean }): BotChatSearchEntry[]
+  /** Reads an active personal bot's owner-visible chat by `bot:<id>`, `bot:<name>`, or `mousse://bot/<id>` (`thread_read`). */
+  readBotChat?(ref: string): BotChatTranscript | undefined
   /** The thread's visible transcript. */
   threadMessages?(threadId: string): ChatMessage[]
   /** This computer's node, once it has one: an id qualified with it names something of this computer. */

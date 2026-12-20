@@ -1,6 +1,7 @@
 import type { Thread } from '../../shared/types'
 import { qualifyId } from '../../shared/threadRef'
 import { isThreadHiddenAny, isThreadUserHidden } from '../../shared/threadHide'
+import { foldText } from '../commands/paletteRank'
 
 /**
  * The sidebar's thread filter (`ThreadFilterBar`): which threads its Projects and Threads tabs list.
@@ -49,9 +50,9 @@ export interface ThreadFilterContext {
   messageMatches?: ReadonlySet<string>
 }
 
-/** The query's words, lower case. */
+/** The query's words, folded (lower case, accents removed). */
 export function queryWords(query: string): string[] {
-  return query.toLowerCase().split(/\s+/).filter(Boolean)
+  return foldText(query).split(/\s+/).filter(Boolean)
 }
 
 /**
@@ -107,13 +108,13 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
     if (!filter.computerIds.includes(computer)) return false
   }
   if (!words.length) return true
-  const haystack = [
+  const haystack = foldText([
     thread.name,
     thread.projectId ? context.projectName(thread.projectId) : undefined,
     bot ? ((botId && context.botName(botId)) || bot.name) : undefined,
     answered ? ((answeredBotId && context.botName(answeredBotId)) || answered.name) : undefined,
     context.computerName?.(thread.node)
-  ].filter(Boolean).join('\n').toLowerCase()
+  ].filter(Boolean).join('\n'))
   return words.every((word) => haystack.includes(word)) || context.messageMatches?.has(thread.id) === true
 }
 
