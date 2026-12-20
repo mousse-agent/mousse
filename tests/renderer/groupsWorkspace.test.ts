@@ -1916,6 +1916,9 @@ it('finishes a pending-invite revoke even when a new invite link starts while it
 
 it.each([
   ['existing', 'already a member', false],
+  ['already_member', 'already a member', false],
+  ['forbidden', 'not allowed to join', false],
+  ['not_allowed', 'not allowed to join', false],
   ['closed', 'cancelled or denied', false],
   ['hosted_not_ready', 'still getting ready', true],
   ['not_plus', 'Mousse Plus plan', true],
@@ -1934,6 +1937,24 @@ it.each([
   await click('Join')
   expect(document.body.textContent).toContain(expected)
   expect(!!useGroupsStore.getState().pendingJoin).toBe(keepsPending)
+})
+
+it('opens Join Group from the Create a new Group dialog and joins with a pasted code', async () => {
+  enableCreation(api)
+  enableJoin(api, 'join-returning')
+  await mount()
+  await click('Create a new Group')
+  expect(document.body.querySelector('.group-creation')).toBeTruthy()
+  await click('Join a Group')
+  expect(document.body.querySelector('.group-creation')).toBeNull()
+  expect(document.body.querySelector('.group-join')).toBeTruthy()
+  await type('Group invitation', exampleInvite)
+  await click('Review invitation')
+  await click('Continue')
+  await type('Display name', 'Jo')
+  await click('Join')
+  expect(useGroupsStore.getState().target).toEqual(joinedTarget)
+  expect(document.body.querySelector('.group-join')).toBeNull()
 })
 
 it('does not invite into another Group selected during agent consent', async () => {
