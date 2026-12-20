@@ -2747,14 +2747,16 @@ export class NetEngineService implements EngineDirectoryPort {
         onRoleThere: (node, role) => void roles.recordThere(node, role),
         // This computer's own connection is saying hello, or one closed: its status follows at once.
         onOutboundChanged: (node) => void this.syncStatuses(node),
-        // The helper keeps a newer outbound path (renewed, or dialled while one was up) waiting until told.
-        onPathInUse: (connection) => {
+        onPairingPathReady: (connection) => {
           const route = connection.route
           console.info('[netEngine] route in use', connection.peer, route?.kind ?? 'unknown', route?.class ?? 'unknown')
           // The access exchange follows the client to the path it uses now.
           access.ensure(connection.peer)
           // The row names the route in use, which may have changed (to the same network, say).
           this.changed()
+        },
+        // A shared transport retires once, after all pairing-specific exchanges have moved.
+        onPathInUse: (connection) => {
           const conn = Number(connection.id)
           if (!Number.isSafeInteger(conn) || !this.helper || connection.reversed) return
           void this.helper.request('path.reopened', { conn }).catch(() => {

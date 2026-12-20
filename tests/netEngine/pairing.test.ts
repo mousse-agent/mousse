@@ -80,6 +80,7 @@ describe('client selection', () => {
   function linked(delays: number[], callMs = 0) {
     const ready: string[] = []
     const inUse: string[] = []
+    const exchanges: EngineConnection[] = []
     const sessions = new EngineSessions({
       host: {} as never,
       client: {} as never,
@@ -87,6 +88,7 @@ describe('client selection', () => {
       hooks: {
         onClientReady: (id) => ready.push(id),
         onClientClosed: (id) => ready.push(`closed ${id}`),
+        onPairingPathReady: (connection) => exchanges.push(connection),
         onPathInUse: (connection) => inUse.push(connection.id)
       }
     })
@@ -111,12 +113,12 @@ describe('client selection', () => {
       })
       return link
     })
-    return { sessions, links, ready, inUse }
+    return { sessions, links, ready, inUse, exchanges }
   }
   const current = (sessions: EngineSessions): EngineConnection => sessions.client(node).connection
 
   it('acknowledges a shared renewal once, after the last pairing finishes its handoff and drains', async () => {
-    const { sessions, links, inUse } = linked([1, 1, 1, 1], 250)
+    const { sessions, links, inUse, exchanges } = linked([1, 1, 1, 1], 250)
     const account = newId('node') as NodeId
     const [oldDirect, oldAccount, direct, alternate] = links.map((link, index) => Object.assign(link.outbound, {
       id: index < 2 ? '10' : '11', peer: index % 2 ? account : node, endpoint: 'a'.repeat(64)
@@ -124,6 +126,7 @@ describe('client selection', () => {
     await sessions.attach(oldDirect!)
     await sessions.attach(oldAccount!)
     inUse.length = 0
+    exchanges.length = 0
     const client = sessions.client(account)
     const move = client.switchTo.bind(client)
     let release!: () => void
@@ -136,9 +139,11 @@ describe('client selection', () => {
     await vi.waitFor(() => expect(switching).toHaveBeenCalledOnce())
     const call = client.rpc('net.info', {}, { id: 'rpc_shared' as never, deadlineMs: 5000 })
     await sessions.attach(direct!)
+    expect(exchanges.map(c => c.peer)).toEqual([node])
     expect(inUse).toEqual([])
     release()
     await pending
+    expect(exchanges.map(c => [c.peer, c.id])).toEqual([[node, '11'], [account, '11']])
     expect(inUse).toEqual([])
     expect(await call).toEqual({ on: '10' })
     await vi.waitFor(() => expect(inUse).toEqual(['11']))

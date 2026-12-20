@@ -13,6 +13,8 @@ export function pathPriority(route?: EngineRoute): number {
 }
 
 export interface EngineSessionHooks {
+  /** Each pairing owns its access exchange even when several share one transport. */
+  onPairingPathReady?(connection: EngineConnection): void
   /** A client of this pairing answered `hello` and is the newest one: new calls use it. */
   onClientReady(node: NodeId): void
   /** The last open client of this pairing closed. */
@@ -220,6 +222,7 @@ export class EngineSessions {
     const said = this.handoffReady.get(client)!
     this.said.set(client.node, said.features)
     if (said.role) this.options.hooks.onRoleThere?.(client.node, said.role)
+    this.options.hooks.onPairingPathReady?.(client.connection)
   }
   private comparePaths(a: EngineClient, b: EngineClient): number {
     return pathPriority(a.connection.route) - pathPriority(b.connection.route) ||
