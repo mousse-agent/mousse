@@ -255,7 +255,7 @@ export const GROUP_BOT_BINDING_METHODS = [
   'groups.bots.own.remove'
 ] as const satisfies readonly (keyof GroupBotBindingCalls)[]
 /**
- * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS
+ * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2). MMS
  * keeps the client's watch and sends its changes only to the local windows that asked for them.
  */
 export type TransferReceipt = Revision & { successorMemberId: string }
