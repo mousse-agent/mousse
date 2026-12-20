@@ -8,12 +8,14 @@ import {
   looksEnglish,
   markdownToSpeechSentences,
   speechCapabilitiesFor,
+  type SpeechHighlightSpan,
   type SpeechPiece
 } from '../readAloud/speechText'
 import { speakPiecesOnRemoteComputer } from '../speech/remoteSpeechClient'
 
 export interface StreamingSpeaker {
-  append: (markdown: string, kind?: 'text' | 'tool') => void
+  append: (markdown: string, kind?: 'text' | 'tool' | 'synthetic') => void
+  setHighlightKey?: (key: string | null) => void
   finish: () => void
   abort: () => void
   setPaused: (paused: boolean) => void
@@ -220,16 +222,32 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   let sentenceSpoken = false
   let lastPieceChars = 0
   let lockedEnglish: boolean | undefined
+  /** Session-scoped monotonic sentence ID so repeated sentences never collide across re-parses or blocks. */
+  let nextSentenceId = 1
+  /** Sentence ID reused when an `earlyOpening` clause finishes its opening sentence. */
+  let openOpeningId: number | null = null
+  let openOpeningLen = 0
+  /** Number of complete sentences already emitted from the current block. */
+  let emittedSentenceCount = 0
+  /** Target DOM highlight key captured into spans as each block emits. */
+  let activeHighlightKey: string | null = lifecycle?.highlightKey ?? null
+
+  const resetBlockTracking = (): void => {
+    emittedText = ''
+    openOpeningId = null
+    openOpeningLen = 0
+    emittedSentenceCount = 0
+  }
 
   const restart = (): void => {
     markdown = ''
     blockStart = 0
-    emittedText = ''
     parsedTo = 0
     spokenAny = false
     sentenceSpoken = false
     lastPieceChars = 0
     lockedEnglish = undefined
+    resetBlockTracking()
   }
 
   session.signal.addEventListener('abort', () => {
@@ -275,7 +293,29 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       sentenceSpoken = true
       lastPieceChars = piece.length
       emittedText = text
-      output.enqueue({ text: piece, pauseAfter: sentence.pauseAfter })
+      const spans: SpeechHighlightSpan[] = []
+      for (let j = emittedSentenceCount; j <= index; j += 1) {
+        const s = sentences[j]!
+        let id: number
+        let weight: number
+        if (j === 0 && openOpeningId !== null) {
+          id = openOpeningId
+          weight = Math.max(1, s.text.length - openOpeningLen)
+          openOpeningId = null
+          openOpeningLen = 0
+        } else {
+          id = nextSentenceId++
+          weight = Math.max(1, s.text.length)
+        }
+        spans.push({
+          id,
+          text: s.synthetic ? null : (s.displayText ?? s.text),
+          weight,
+          ...(activeHighlightKey ? { targetKey: activeHighlightKey } : {})
+        })
+      }
+      emittedSentenceCount = index + 1
+      output.enqueue({ text: piece, pauseAfter: sentence.pauseAfter, spans })
     }
     if (flush && latestHumanProse) lastHumanProse = latestHumanProse
     if (!spokenAny && !isProvider && !sentences[0]?.synthetic) {
@@ -283,7 +323,21 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       if (opening) {
         spokenAny = true
         emittedText = emittedText ? `${emittedText} ${opening}` : opening
-        output.enqueue({ text: opening, continues: true })
+        openOpeningId = nextSentenceId++
+        openOpeningLen = opening.length
+        const openingDisplay = sentences[0]?.displayText
+          ? sentences[0].displayText.split(/\s+/).slice(0, opening.trim().split(/\s+/).length).join(' ')
+          : opening
+        output.enqueue({
+          text: opening,
+          continues: true,
+          spans: [{
+            id: openOpeningId,
+            text: openingDisplay || opening,
+            weight: Math.max(1, opening.length),
+            ...(activeHighlightKey ? { targetKey: activeHighlightKey } : {})
+          }]
+        })
       }
     }
   }
@@ -304,7 +358,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         if (onlySynthetic) return
         emitFrom(blockRaw, true)
         blockStart += boundary
-        emittedText = ''
+        resetBlockTracking()
       }
     }
     // Until audio starts every delta may complete the opening; after that, parse again only when a
@@ -323,8 +377,28 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         restart()
         return
       }
+      if (kind === 'synthetic') {
+        emitFrom(markdown.slice(blockStart), true)
+        restart()
+        const refText = delta.trim()
+        if (!refText) return
+        output.enqueue({
+          text: refText,
+          pauseAfter: 0.75,
+          spans: [{
+            id: nextSentenceId++,
+            text: null,
+            weight: Math.max(1, refText.length),
+            ...(activeHighlightKey ? { targetKey: activeHighlightKey } : {})
+          }]
+        })
+        return
+      }
       markdown += delta
       read(delta)
+    },
+    setHighlightKey: (nextKey) => {
+      activeHighlightKey = nextKey
     },
     finish: () => {
       if (finished || session.signal.aborted) return

@@ -323,4 +323,88 @@ describe('reading a streamed reply with another computer\'s voice', () => {
     expect(cancelled).toEqual([asked[1]!.requestId])
     expect(contexts[0]!.close).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps highlight cues alive across multiple clips of one streamed piece and clears only after the last clip', async () => {
+    const cues: Array<{ id: number; text: string } | null> = []
+    const clipControls: Array<{ end: () => void }> = []
+    const multiRequest = vi.fn((method: string, params: Record<string, unknown>) => {
+      if (method !== 'speech.remote.call') return Promise.resolve({ ok: true })
+      const requestId = String(params.requestId)
+      const text = String((params.params as { text: string }).text)
+      const clipBytes = text.startsWith('Single') ? [100, 120, 140] : [100, 120]
+      for (const data of partsFor(clipBytes, 30 * 1024)) progress?.({ requestId, node: NODE, data })
+      return Promise.resolve({ ok: true, clips: clipBytes.length })
+    })
+    request.mockImplementation(multiRequest)
+
+    vi.stubGlobal('Audio', class {
+      preservesPitch = true
+      playbackRate = 1
+      paused = true
+      ended = false
+      duration = 1
+      currentTime = 0
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      private readonly listeners = new Map<string, Set<() => void>>()
+      pause = vi.fn(() => { this.paused = true })
+      removeAttribute = vi.fn()
+      load = vi.fn()
+      addEventListener(event: string, fn: () => void) {
+        const set = this.listeners.get(event) ?? new Set()
+        set.add(fn)
+        this.listeners.set(event, set)
+      }
+      removeEventListener(event: string, fn: () => void) {
+        this.listeners.get(event)?.delete(fn)
+      }
+      private emit(event: string) {
+        for (const fn of this.listeners.get(event) ?? []) fn()
+      }
+      play() {
+        this.paused = false
+        this.emit('play')
+        clipControls.push({
+          end: () => {
+            this.ended = true
+            this.emit('ended')
+            this.onended?.()
+          }
+        })
+        return Promise.resolve()
+      }
+    })
+
+    const speakOpts: SpeakOptions = {
+      ...options(),
+      onActiveCue: (cue) => cues.push(cue ? { id: cue.id, text: cue.text } : null)
+    }
+
+    const reading = speakPiecesOnRemoteComputer(NODE, stream([
+      { text: 'Single long sentence split across three clips.', spans: [{ id: 1, text: 'Single long sentence split across three clips.', weight: 46 }] },
+      { text: 'First. Second.', spans: [{ id: 2, text: 'First.', weight: 6 }, { id: 3, text: 'Second.', weight: 7 }] }
+    ]), speakOpts)
+
+    // Single-span piece across 3 clips stays highlighted without clearing between clips.
+    await vi.waitFor(() => expect(clipControls).toHaveLength(1))
+    expect(cues.at(-1)).toEqual({ id: 1, text: 'Single long sentence split across three clips.' })
+    clipControls.shift()!.end()
+    await vi.waitFor(() => expect(clipControls).toHaveLength(1))
+    expect(cues.at(-1)).toEqual({ id: 1, text: 'Single long sentence split across three clips.' })
+    clipControls.shift()!.end()
+    await vi.waitFor(() => expect(clipControls).toHaveLength(1))
+    expect(cues.at(-1)).toEqual({ id: 1, text: 'Single long sentence split across three clips.' })
+    clipControls.shift()!.end()
+
+    // Multi-span piece does not prematurely race sentence 2 across clip 0; stays cleanly unhighlighted.
+    await vi.waitFor(() => expect(clipControls).toHaveLength(1))
+    expect(cues.at(-1)).toBeNull()
+    expect(cues.some((cue) => cue?.id === 2 || cue?.id === 3)).toBe(false)
+    clipControls.shift()!.end()
+    await vi.waitFor(() => expect(clipControls).toHaveLength(1))
+    expect(cues.some((cue) => cue?.id === 2 || cue?.id === 3)).toBe(false)
+    clipControls.shift()!.end()
+    await reading
+    expect(cues.at(-1)).toBeNull()
+  })
 })
