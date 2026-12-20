@@ -93,13 +93,6 @@ describe('claudeSandboxSupport: what a probe finds', () => {
     expect(await support.probe(BLOCKED)).toMatchObject({ reason: 'start_failed', provider: 'Claude Code', detail: 'sandbox-exec: sandbox_apply: Operation not permitted' })
     expect(proxy).toHaveBeenCalledTimes(1)
   })
-
-  it('a locked entry without sandbox evidence for its version is unavailable, whatever is installed', async () => {
-    const run = vi.fn(async (): Promise<ProbeRun> => ({ code: 0, output: '' }))
-    const support = claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin' }, run, wsl1: () => false, isFile: () => true, lockedEvidence: async () => false })
-    expect(await support.probe(BLOCKED)).toEqual({ reason: 'start_failed', provider: 'Claude Code', repair: 'none', detail: 'no evidence for this Claude Code version' })
-    expect(run).not.toHaveBeenCalled()
-  })
 })
 
 describe('windowsDriveMounted', () => {

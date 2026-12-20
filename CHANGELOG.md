@@ -6,9 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Your Mousse ID now shows its picture and username in the sidebar and in Settings.
+- Personal bots can now use local models and API-key providers again, and providers that cannot run bots show up in the bot model picker with the reason why.
 - Read aloud and voice chat now briefly point to code, diagrams, large tables, applets, images, files, formulas, and links instead of skipping them, keep supported voice expression tags, and speak with smoother pauses.
-
 - Local file links and inline code chips in chat now look quieter so replies are easier to read, and web links show each site's own favicon when available with the monochrome icon as a fallback.
 - Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
 - Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.
@@ -254,6 +253,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
 - The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
+- Your Mousse ID now shows its picture and username in the sidebar and in Settings.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

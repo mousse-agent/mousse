@@ -36,6 +36,8 @@ import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
+import type { Enforceability, RunPolicy } from '../../../shared/harness/types'
+import { REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
@@ -356,7 +358,7 @@ export class BotChatService {
     modelOptions?(): Promise<BotModelOption[]>
     /** The app's model listing, narrowed to `modelOptions` for the model picker Runs on shows. */
     modelListing?(): Promise<LlmProviderOption[]>
-    unavailableModelReason?(instanceId: string): string | undefined
+    canHoldBot?(instanceId: string, policy: RunPolicy, model?: string): Enforceability
     /** Runs on's Images row (#1088). Absent: no Images row. */
     images?: BotChatImages
     /** This computer's name, as the rest of the app shows it. */
@@ -1883,7 +1885,9 @@ export class BotChatService {
     const selectable = new Set(providers.map((provider) => provider.instanceId))
     const unavailableProviders = listing.flatMap(({ instanceId, label }) => {
       if (!instanceId || selectable.has(instanceId)) return []
-      const reason = this.options.unavailableModelReason?.(instanceId)
+      const res = this.options.canHoldBot?.(instanceId, REPRESENTATIVE_BOT_POLICY)
+      if (!res || res.ok) return []
+      const reason = res.error.reason ?? res.error.message
       return reason ? [{ instanceId, label, reason }] : []
     })
     return {

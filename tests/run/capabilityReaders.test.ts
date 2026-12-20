@@ -26,6 +26,7 @@ const READERS = {
   childPolicy: ['subagentTargetRefusal'],
   contextUsage: ['contextGauge'],
   toolControl: ['toolControlLevel'],
+  botControl: ['botControlLevel'],
   autoPermissionMode: ['autoPermissionModeAvailable'],
   budgets: ['budgetsLevel'],
   spendLimits: ['spendLimitLevel']

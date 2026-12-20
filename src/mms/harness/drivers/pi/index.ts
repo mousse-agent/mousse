@@ -6,7 +6,7 @@ import { decodeInstanceConfig, type DriverAddOption, type DriverContext, type Dr
 import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from './instance'
 import { PI_WORKER_APIS, piModelApi } from './oneShot'
 import { defaultPiWorkerScript, piWorkerRoute } from './workerOneShot'
-import { createRpcRuntime, PI_RPC_CAPS, piRpcCaps, piRpcEvidenceOf, type PiRpcDriverOptions } from './engines/rpc'
+import { createRpcRuntime, PI_NO_RUNTIME_CAPS, piRpcCaps, type PiRpcDriverOptions } from './engines/rpc'
 import { PI_NATIVE_TOOLS } from '../../pi/nativeTools'
 import { piChatFolder } from '../../pi/engine'
 import { EXCLUDED_PI_PROVIDER_IDS } from './supportedProviders'
@@ -14,7 +14,7 @@ import { PI_DIRECT_FACTS, PI_LOCAL_FACTS } from '../../oneShot/routes'
 import { mousseRunnerSupport } from '../../../bots/sandbox/runnerSupport'
 
 export type { PiCredentials } from './instance'
-export { PI_RPC_CAPS, PI_RPC_EXACT_CAPS, PI_RPC_NO_SHELL_CAPS, piRpcCaps, piRpcEvidenceLevel, piRpcHasEvidence, type PiRpcDriverOptions, type PiRpcEvidenceLevel } from './engines/rpc'
+export { PI_NO_RUNTIME_CAPS, PI_RPC_CAPS, piRpcCaps, type PiRpcDriverOptions } from './engines/rpc'
 export { PI_NATIVE_TOOLS } from '../../pi/nativeTools'
 
 /**
@@ -25,15 +25,15 @@ function noRuntimeAdapter(): ProviderAdapter {
   return {
     driver: 'pi',
     capabilities: {
-      humanSteerMode: PI_RPC_CAPS.humanSteerMode,
-      agentNoticeDelivery: PI_RPC_CAPS.agentNoticeDelivery,
-      interrupt: PI_RPC_CAPS.interrupt,
-      rollback: PI_RPC_CAPS.rollback,
-      fork: PI_RPC_CAPS.fork,
-      events: PI_RPC_CAPS.events,
-      containment: PI_RPC_CAPS.containment,
-      mcp: PI_RPC_CAPS.mcp,
-      childPolicy: PI_RPC_CAPS.childPolicy
+      humanSteerMode: PI_NO_RUNTIME_CAPS.humanSteerMode,
+      agentNoticeDelivery: PI_NO_RUNTIME_CAPS.agentNoticeDelivery,
+      interrupt: PI_NO_RUNTIME_CAPS.interrupt,
+      rollback: PI_NO_RUNTIME_CAPS.rollback,
+      fork: PI_NO_RUNTIME_CAPS.fork,
+      events: PI_NO_RUNTIME_CAPS.events,
+      containment: PI_NO_RUNTIME_CAPS.containment,
+      mcp: PI_NO_RUNTIME_CAPS.mcp,
+      childPolicy: PI_NO_RUNTIME_CAPS.childPolicy
     },
     startTurn: async (input) => {
       throw harnessAppError({ code: 'unsupported', message: 'This build of Mousse has no Pi runtime, so it cannot run this model. Install a build that includes it.', instanceId: input.instanceId })
@@ -116,7 +116,7 @@ export function piDriver(options: { credentials?: () => PiCredentials | undefine
       return undefined
     }
   }
-  const caps = () => (options.rpc ? piRpcCaps(piRpcEvidenceOf(options.rpc)) : PI_RPC_CAPS)
+  const caps = () => (options.rpc ? piRpcCaps(options.rpc.platform) : PI_NO_RUNTIME_CAPS)
   return {
     kind: 'pi',
     label: 'Mousse agent',
@@ -166,13 +166,8 @@ export function piDriver(options: { credentials?: () => PiCredentials | undefine
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     // Also for an entry this build cannot run (no Pi runtime, a provider it does not know): its folders stay otherwise.
     standaloneWorkspaces: ({ stateDir }, threadId) => [piChatFolder(stateDir, threadId)],
-    // Where the evidence suite passed for this platform and Pi version, `exact` tool control (with or
-    // without the contained shell); elsewhere `approval_only`, so agent definitions are refused there
-    // with a typed reason. With a no-shell record, a definition's shell asks a person first and an
-    // unattended one runs none (`PiRpcEngine.gate`).
+    // `exact` tool and bot control when the packaged RPC runtime is present; `weak`/`approval_only`/`none` without it.
     caps,
-    // The engine's gate holds Pi's built-ins to a bot turn's authority (`/pi/gate`).
-    botAuthority: () => Boolean(options.rpc),
     // A bot's `bash` runs on Mousse's own runner (the extension's `botBashOperations`): bubblewrap on Linux,
     // `sandbox-exec` on macOS, none on Windows. Probed with the entry's PATH, which the bot's commands search. It has no
     // web of its own.

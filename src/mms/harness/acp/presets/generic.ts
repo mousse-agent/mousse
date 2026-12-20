@@ -13,6 +13,7 @@ export const GENERIC_ACP_CAPS: HarnessCaps = Object.freeze({
   ...ACP_BASE_CAPABILITIES,
   contextUsage: 'none',
   toolControl: 'uncontrolled',
+  botControl: 'none',
   autoPermissionMode: false,
   budgets: 'unsupported',
   spendLimits: 'unsupported'
