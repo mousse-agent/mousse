@@ -101,7 +101,7 @@ describe('read aloud on another computer', () => {
     expect(played).toEqual(clips)
   })
 
-  it('sends the requested speed and falls back cleanly when an older remote host rejects speed', async () => {
+  it('sends the requested speed and falls back cleanly when an older remote host rejects speed with bad_request', async () => {
     const clips = [40_000]
     const sentParams: Array<Record<string, unknown>> = []
     request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
@@ -109,9 +109,8 @@ describe('read aloud on another computer', () => {
       const p = params.params as Record<string, unknown>
       sentParams.push({ ...p })
       if ('speed' in p) {
-        const err = new Error('invalid') as Error & { code?: string }
-        err.code = 'invalid'
-        throw err
+        // Real PlatformRequestError shape from src/preload/index.ts (plain object, not Error instance).
+        throw { name: 'PlatformRequestError', code: 'bad_request', message: 'The request is malformed.' }
       }
       for (const data of partsFor(clips, 30 * 1024)) progress?.({ requestId: String(params.requestId), node: NODE, data })
       return { ok: true, clips: 1 }

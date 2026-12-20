@@ -540,15 +540,23 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
       case 'speak': {
         // Each piece of audio goes on to the phone in order; a phone that stopped listening stops the reading there.
         let sending: Promise<void> = Promise.resolve()
-        const speakParams: Record<string, unknown> = { text: String(job.params.text ?? '') }
-        if (typeof job.params.speed === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(job.params.speed)) {
-          speakParams.speed = job.params.speed
-        }
-        answer = await call(PHONE_SPEECH_METHODS.speak, speakParams, (data) => {
+        let forwardedAny = false
+        const onAudio = (data: unknown): void => {
+          forwardedAny = true
           sending = sending.then(async () => {
             if (!stop.signal.aborted && !(await io.progress(data))) stop.abort()
           })
-        })
+        }
+        const text = String(job.params.text ?? '')
+        const hasSpeed = typeof job.params.speed === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(job.params.speed)
+        const speakParams: Record<string, unknown> = hasSpeed ? { text, speed: job.params.speed } : { text }
+        try {
+          answer = await call(PHONE_SPEECH_METHODS.speak, speakParams, onAudio)
+        } catch (error) {
+          const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+          if (!hasSpeed || forwardedAny || stop.signal.aborted || (code !== 'bad_request' && code !== 'invalid')) throw error
+          answer = await call(PHONE_SPEECH_METHODS.speak, { text }, onAudio)
+        }
         await sending
         break
       }

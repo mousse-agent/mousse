@@ -473,6 +473,15 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * comes back with clips missing is tried again after a short wait; the clips already kept are not sent to the
  * speakers twice.
  */
+function isSpeedParamRejected(error: unknown): boolean {
+  if (error instanceof RemoteSpeechError) return error.code === 'invalid'
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (code === 'bad_request' || code === 'invalid') return true
+  }
+  return false
+}
+
 function fetchSegment(
   node: string,
   text: string,
@@ -519,8 +528,8 @@ function fetchSegment(
         return null
       } catch (error) {
         if (signal.aborted) return null
-        // Older remote builds validate `speech.speak` with `exactKeys(['text'])` and reject `speed` as invalid.
-        if (sendSpeed && kept === 0 && (error instanceof RemoteSpeechError ? error.code === 'invalid' : /invalid/i.test(String(error)))) {
+        // Older remote builds validate `speech.speak` with `exactKeys(['text'])` and reject `speed` with `bad_request`.
+        if (sendSpeed && kept === 0 && isSpeedParamRejected(error)) {
           speedState.unsupported = true
           attempt -= 1
           continue

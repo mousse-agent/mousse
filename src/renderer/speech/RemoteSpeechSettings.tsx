@@ -322,7 +322,7 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
   const voice = readAloudSelection ? (voiceFor(remotePreferences, readAloudSelection) ?? snapshot.readAloud.voice) : undefined
   const dictationModelDescription = `Turns speech into text using ${computer.name}.`
 
-  const playSample = (): void => togglePreview(previewKey, PREVIEW_TEXT, { inThread: false, node: computer.node })
+  const playSample = (): void => togglePreview(previewKey, PREVIEW_TEXT, { inThread: false, node: computer.node, speed: remoteSpeed })
 
   const selectReadAloud = (next: ReadAloudSelection): void => {
     setActionError(null)

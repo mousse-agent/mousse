@@ -213,8 +213,9 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
       }, () => {})
     },
     setSpeed: (speed) => {
-      speedRevision += 1
       update({ speed })
+      // Bumped after update so any syncProfile settings.get() kicked off inside update cannot overwrite this speed.
+      speedRevision += 1
       // Saved in the profile's settings too: every window follows it, and the voice settings tools read it.
       if (isSpeechSpeed(speed)) void window.mousse?.settings?.set({ speech: { speed } })?.catch(() => {})
     },

@@ -646,6 +646,28 @@ describe('phone speech host loop', () => {
       fake.deps.setReadAloudSelection({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS 1' })
       await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hello.', speed: 3 }), fake.deps, providerChannel.io)
       expect(providerChannel.sent[0]).toMatchObject({ type: 'audio', rate: 3 })
+
+      // Forwarding speak with speed retries once without speed if the target computer rejects speed with bad_request.
+      const forwardedParams: Array<Record<string, unknown>> = []
+      const routedFake = fakeDeps({
+        route: {
+          call: vi.fn(async (_node, _method, params: Record<string, unknown>) => {
+            forwardedParams.push({ ...params })
+            if ('speed' in params) throw { name: 'PlatformRequestError', code: 'bad_request', message: 'The request is malformed.' }
+            return { ok: true, clips: 1 }
+          }),
+          transcribe: vi.fn(async () => ''),
+          name: () => 'Mac'
+        }
+      })
+      routedFake.setPreferences({ readAloudNode: 'nod_mac' })
+      const fwdResult = await runPhoneSpeechJob(
+        { ...job('speak', 'readAloud', { text: 'Hello.', speed: 2.5 }), from: { node: 'nod_phone', computer: false } },
+        routedFake.deps,
+        io().io
+      )
+      expect(fwdResult).toEqual({ ok: true, clips: 1 })
+      expect(forwardedParams).toEqual([{ text: 'Hello.', speed: 2.5 }, { text: 'Hello.' }])
     })
   })
 })

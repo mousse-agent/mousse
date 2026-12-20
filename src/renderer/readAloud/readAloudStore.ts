@@ -25,6 +25,8 @@ export interface ReadAloudOptions {
   inThread?: boolean
   node?: string | null
   botId?: string
+  /** Overrides this window's saved speed (e.g. previewing another computer's configured speed). */
+  speed?: number
 }
 
 export interface StreamingReadOptions {
@@ -110,7 +112,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     botId: string | null,
     route: ReadAloudRoute,
     run: (options: SpeakOptions) => Promise<void>,
-    lifecycle?: StreamingReadOptions
+    lifecycle?: StreamingReadOptions,
+    speedOverride?: number
   ) => {
     endSession()
     const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
@@ -119,7 +122,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     const options: SpeakOptions = {
       signal: mine.controller.signal,
       voice: route.source === 'remote' ? undefined : voiceFor(currentSpeechPreferences(), route),
-      speed: () => currentSpeechPreferences().speed,
+      speed: speedOverride !== undefined ? () => speedOverride : () => currentSpeechPreferences().speed,
       pause: mine.pause,
       onPlaying: () => {
         if (session !== mine) return
@@ -184,7 +187,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
       if (targetNode) {
         const route: ReadAloudRoute = { source: 'remote', node: targetNode }
-        beginSession(key, threadId, botId, route, (speakOpts) => speakOnRemoteComputer(targetNode, markdown, speakOpts))
+        beginSession(key, threadId, botId, route, (speakOpts) => speakOnRemoteComputer(targetNode, markdown, speakOpts), undefined, options?.speed)
         return
       }
       const { selection } = get()
@@ -196,7 +199,9 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       beginSession(key, threadId, botId, selection, (speakOpts) =>
         selection.source === 'local'
           ? speakWithLocalModel(selection.modelId, markdown, speakOpts)
-          : speakWithProvider(selection.providerId, selection.modelId, text, speakOpts)
+          : speakWithProvider(selection.providerId, selection.modelId, text, speakOpts),
+        undefined,
+        options?.speed
       )
     },
 

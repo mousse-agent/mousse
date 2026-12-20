@@ -290,7 +290,7 @@ function ReadAloudSpeechSettings({
             ) : !remoteComputer ? (
               'This computer is no longer available. Switch back to this computer or pick another.'
             ) : (
-              `Uses ${remoteComputer.name}'s read aloud model, voice and speed.`
+              `Uses ${remoteComputer.name}'s read aloud model and voice, at this computer's speed.`
             )
           }
           control={
