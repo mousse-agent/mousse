@@ -3,12 +3,16 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GroupBots } from '../../src/renderer/components/groups/GroupBots'
-import { GroupConversation } from '../../src/renderer/components/groups/GroupConversation'
 import { useSyncGroupBotLooks, wireBotLook } from '../../src/renderer/components/groups/groupBotLooks'
 import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
 import { createStore } from 'zustand/vanilla'
 
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+const { GroupConversation } = await import('../../src/renderer/components/groups/GroupConversation')
+
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+// ChatComposer sizes its textarea with a ResizeObserver, which jsdom does not have.
+;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
 const groupId = 'a'.repeat(32)
 const otherGroupId = '1'.repeat(32)
 const me = 'e'.repeat(32)
@@ -507,6 +511,29 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     botWithMetaRow!.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click()
   })
   expect(edit).toHaveBeenCalledWith(localView, '> Helper: Bot reply with metadata\n\n')
+
+  // Uses the shared bot chat composer: Emoji, Dictation, and Send shown; Attach and Voice chat hidden.
+  expect(host.querySelector('.group-input-area .composer .composer-footer')).not.toBeNull()
+  expect(host.querySelector('button[aria-label="Emoji"]')).not.toBeNull()
+  expect(host.querySelector('button[aria-label="Dictate"]')).not.toBeNull()
+  expect(host.querySelector('button[aria-label="Send message"]')).not.toBeNull()
+  expect(host.querySelector('button[aria-label="Attach files"]')).toBeNull()
+  expect(host.querySelector('input[type="file"]')).toBeNull()
+  expect(host.querySelector('button[aria-label="Voice chat"]')).toBeNull()
+
+  // Pending unconfirmed send freezes the textarea read-only and hides Emoji/Dictation while offering Dismiss + Retry send.
+  await act(async () => {
+    chatStore.setState({
+      pending: new Map([['k', { input: { groupId, channelId: 'c'.repeat(32), clientMessageId: '9'.repeat(32), text: 'Held text', mentions: [] }, busy: false }]])
+    })
+  })
+  const ta = host.querySelector<HTMLTextAreaElement>('textarea')!
+  expect(ta.readOnly).toBe(true)
+  expect(ta.value).toBe('Held text')
+  expect(host.querySelector('button[aria-label="Emoji"]')).toBeNull()
+  expect(host.querySelector('button[aria-label="Dictate"]')).toBeNull()
+  expect(button('Retry send')).toBeTruthy()
+  expect(button('Dismiss')).toBeTruthy()
 })
 
 it('syncs multiple bot looks sequentially per profile, retries stale revisions, and cancels on unmount', async () => {
