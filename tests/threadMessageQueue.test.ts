@@ -463,8 +463,9 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(() => editQueuedMessage(internal.items, internal.item.id, { content: 'x' })).toThrow(QueueValidationError)
       const workflow = [{ ...first, workflowInvocationId: '123e4567-e89b-42d3-a456-426614174000' }]
       expect(() => editQueuedMessage(workflow, first.id, { content: 'x' })).toThrow(/workflow command/)
-      const notice = [{ ...first, inboxIds: ['inbox-1'] }]
-      expect(() => editQueuedMessage(notice, first.id, { content: 'x' })).toThrow(/subagent result/)
+      const notice = enqueueMessage([], { threadId: 't1', content: 'result notice', inboxIds: ['inbox-1'] })
+      expect(notice.item.internal).toBe(true)
+      expect(() => editQueuedMessage(notice.items, notice.item.id, { content: 'x' })).toThrow(/internal/)
       expect(() => editQueuedMessage(items, first.id, { content: '   ' })).toThrow(/content is required/)
       // An item with images may lose its text.
       expect(editQueuedMessage(items, items[1].id, { content: ' ' }).item.content).toBe('')

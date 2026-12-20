@@ -330,6 +330,10 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
     const state: QueuedMessageState = recognizedState ?? 'pending'
     const claim = state === 'claimed' ? normalizeClaim(item.claim) : undefined
     const origin = normalizeOrigin(item.origin)
+    const inboxIds = Array.isArray(item.inboxIds) && item.inboxIds.length && item.inboxIds.every((id) => typeof id === 'string') ? item.inboxIds : undefined
+    const subagentNotice = Array.isArray(item.subagentNotice) && item.subagentNotice.length ? item.subagentNotice : undefined
+    const settleNotice = readSettleNotice(item.settleNotice)
+    const internal = item.internal === true || Boolean(inboxIds || subagentNotice || settleNotice)
     out.push({
       id: item.id,
       threadId: item.threadId,
@@ -347,12 +351,12 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       claim,
       source: typeof item.source === 'string' ? item.source : undefined,
       ...(typeof item.clientRequestId === 'string' && item.clientRequestId ? { clientRequestId: item.clientRequestId } : {}),
-      internal: item.internal === true ? true : undefined,
+      internal: internal ? true : undefined,
       ...(typeof item.runId === 'string' && item.runId ? { runId: item.runId } : {}),
       ...(typeof item.continuationOfRunId === 'string' && item.continuationOfRunId ? { continuationOfRunId: item.continuationOfRunId } : {}),
-      ...(Array.isArray(item.inboxIds) && item.inboxIds.length && item.inboxIds.every((id) => typeof id === 'string') ? { inboxIds: item.inboxIds } : {}),
-      ...(Array.isArray(item.subagentNotice) && item.subagentNotice.length ? { subagentNotice: item.subagentNotice } : {}),
-      ...(readSettleNotice(item.settleNotice) ? { settleNotice: readSettleNotice(item.settleNotice) } : {}),
+      ...(inboxIds ? { inboxIds } : {}),
+      ...(subagentNotice ? { subagentNotice } : {}),
+      ...(settleNotice ? { settleNotice } : {}),
       ...(typeof item.settleHops === 'number' && Number.isSafeInteger(item.settleHops) && item.settleHops >= 0 ? { settleHops: item.settleHops } : {}),
       ...(typeof item.settleChain === 'string' && item.settleChain ? { settleChain: item.settleChain } : {}),
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
@@ -440,7 +444,7 @@ export function enqueueMessage(
     ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
     ...(input.intent === 'steer' && input.steerRunId ? { steerRunId: input.steerRunId } : {}),
     ...(input.intent === 'steer' && input.inboxEffectId ? { inboxEffectId: input.inboxEffectId } : {}),
-    internal: input.internal === true ? true : undefined,
+    internal: input.internal === true || Boolean(input.inboxIds?.length || input.subagentNotice?.length || input.settleNotice?.length) ? true : undefined,
     ...(input.runId ? { runId: input.runId } : {}),
     ...(input.continuationOfRunId ? { continuationOfRunId: input.continuationOfRunId } : {}),
     ...(input.inboxIds?.length ? { inboxIds: input.inboxIds } : {}),
@@ -546,7 +550,6 @@ export interface QueuedMessagePatch {
 export function editRefusal(item: QueuedMessage): string | undefined {
   if (item.internal) return `Queue item ${item.id} is internal.`
   if (item.workflowInvocationId) return 'A workflow command cannot be edited.'
-  if (item.inboxIds?.length) return 'A queued subagent result is rebuilt when it runs; it cannot be edited.'
   if (item.state === 'claimed') return `Queue item ${item.id} already started and can no longer be edited.`
   if (item.state !== 'pending' && item.state !== 'steering') return `Queue item ${item.id} is not pending.`
   return undefined
