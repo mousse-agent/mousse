@@ -345,6 +345,7 @@ class ConnectionSlots {
 
 /** One connection the helper reported up (`conn.up`), as the engine session uses it. */
 export class HelperConnection implements EngineConnection {
+  selectedPath = false
   private readonly streamListeners: Array<(stream: EngineStream) => void> = []
   private readonly closeListeners: Array<(reason: string) => void> = []
   private readonly early: EngineStream[] = []
@@ -510,7 +511,7 @@ export class EngineHelper {
   private readonly unclaimed = new Map<number, Record<string, unknown>>()
   /** A dial reply and conn.up may arrive in either order. Only the connection number binds them. */
   private readonly dialing = new Map<string, number>()
-  private readonly requested = new Map<number, { identity: string; node: NodeId }>()
+  private readonly requested = new Map<number, { identity: string; node: NodeId; selected?: boolean }>()
   private readonly awaitingDial = new Set<number>()
   /** Outbound sessions on a reused transport share stream credit, never grant state. */
   private readonly sharedClients = new Map<number, Map<NodeId, HelperConnection>>()
@@ -574,19 +575,28 @@ export class EngineHelper {
    * Asks the helper to connect to a pairing; its `conn.up` attaches the connection. A connection the helper holds
    * up already (`already`) whose use here ended (its hello was refused) is attached again.
    */
-  async dial(identity: string, node?: NodeId): Promise<{ conn?: number; already: boolean }> {
-    if (node && this.options.peers.hasAlternates?.(identity) === false) node = undefined
+  async dial(
+    identity: string,
+    node?: NodeId,
+    target?: { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string } | 'automatic'
+  ): Promise<{ conn?: number; already: boolean }> {
+    if (target) {
+      const peer = node && this.options.peers.byIdentity(identity, undefined, node)
+      if (!peer || peer.node !== node || peer.uses === false) throw new NetError('peer_offline')
+    } else if (node && this.options.peers.hasAlternates?.(identity) === false) node = undefined
     // A connection the other computer dialled that carries calls both ways is this computer's way to it: no dial back.
-    const both = this.callBack(identity, node)
+    const both = target ? undefined : this.callBack(identity, node)
     if (both !== undefined) return { conn: both, already: true }
     if (node) this.dialing.set(identity, (this.dialing.get(identity) ?? 0) + 1)
     let answer
     try {
-      answer = await this.channel.request('dial', { identity })
+      answer = target && target !== 'automatic'
+        ? await this.channel.request('path.try', { ...target, identity, activate: true })
+        : await this.channel.request('dial', { identity })
       if (node && typeof answer.conn === 'number') {
         const connection = this.connections.get(answer.conn)
         if (connection?.isOpen()) await this.shareOutbound(connection, identity, node)
-        else this.requested.set(answer.conn, { identity, node })
+        else this.requested.set(answer.conn, { identity, node, selected: !!target && target !== 'automatic' })
       }
     } finally {
       if (node) {
@@ -617,6 +627,7 @@ export class EngineHelper {
     if (clients.get(node)?.isOpen()) return
     const client = new HelperConnection(this.channel, transport.conn, node, 'outbound', undefined,
       identity, transport.role, transport.route, false, transport.slots)
+    client.selectedPath = transport.selectedPath
     clients.set(node, client)
     this.sharedClients.set(transport.conn, clients)
     try {
@@ -706,7 +717,9 @@ export class EngineHelper {
     const peer = this.options.peers.byIdentity(String(event.identity), grant, requested)
     if (!peer) return undefined
     if (direction === 'outbound') this.clearAttachRetry(conn)
-    this.reverse.get(conn)?.resetStreams('cancelled')
+    const previous = this.reverse.get(conn)
+    previous?.close('cancelled')
+    previous?.resetStreams('cancelled')
     const connection = new HelperConnection(
       this.channel,
       conn,
@@ -722,7 +735,18 @@ export class EngineHelper {
     this.reverse.set(conn, connection)
     void this.options.attach(connection).then(
       () => {
-        if (direction === 'outbound') this.clearAttachRetry(conn)
+        if (direction === 'outbound') {
+          this.clearAttachRetry(conn)
+          // Wire support alone doesn't prove that the peer accepts calls back.
+          if (this.has('path-callback') && connection.isOpen() && this.reverse.get(conn) === connection &&
+              isDirectClient(connection)) {
+            const signal = (ready: boolean) => {
+              if (this.channel.isOpen() && this.ups.has(conn)) void this.channel.request('path.callback', { conn, ready }).catch(() => undefined)
+            }
+            signal(true)
+            connection.onClose(() => signal(false))
+          }
+        }
         settled?.(true)
       },
       () => {
@@ -949,6 +973,7 @@ export class EngineHelper {
       role,
       readRoute(event.route)
     )
+    connection.selectedPath = !!this.requested.get(conn)?.selected || event.selectedPath === true
     this.connections.set(conn, connection)
     // An explicit fresh dial can also replace the current path, without a
     // path.reopen event. Move every existing owner of this endpoint onto it.
@@ -982,6 +1007,14 @@ export class EngineHelper {
     if (event.ev === 'path.reopen' && typeof event.from === 'number' && typeof event.conn === 'number') {
       const old = this.connections.get(event.from)
       const next = this.connections.get(event.conn)
+      if (old && this.has('path-choice')) {
+        const up = this.ups.get(event.conn)
+        if (up?.identity === old.endpoint && up?.dir === 'out') {
+          up.selectedPath = true
+          if (next) next.selectedPath = true
+          for (const client of this.sharedClients.get(event.conn)?.values() ?? []) client.selectedPath = true
+        }
+      }
       if (old && next) this.moveOwners(old, next)
       return
     }
@@ -1167,4 +1200,11 @@ export function deviceRoute(route: EngineRoute | undefined): NetEngineDevice['ro
   if (!route) return undefined
   if (route.kind === 'relay' || route.kind === 'quic') return route.kind
   return route.class === 'relay_bulk' || route.class === 'relay' ? 'relay' : route.class
+}
+
+/** Only a ready client can carry our calls. Match the helper's path.callback classes. */
+export function isDirectClient(path?: Pick<EngineConnection, 'direction' | 'route'>): boolean {
+  if (path?.direction !== 'outbound') return false
+  const route = deviceRoute(path.route)
+  return route === 'lan' || route === 'tailnet' || route === 'public' || route === 'quic'
 }

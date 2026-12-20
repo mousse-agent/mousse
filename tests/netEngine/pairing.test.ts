@@ -207,6 +207,49 @@ describe('client selection', () => {
     expect(current(sessions)).toBe(relay)
   })
 
+  it('returns to live outbound LAN when a cancelled relay closes after the handoff acknowledgement', async () => {
+    const { sessions, links, inUse } = linked([0, 0])
+    const [lan, relay] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(relay!, { selectedPath: true, route: { kind: 'relay', class: 'relay' } })
+    await sessions.attach(lan!)
+    await sessions.attach(relay!)
+    await vi.waitFor(() => expect(inUse).toContain(relay!.id))
+    // Automatic cancelled the pending relay before the helper received the ACK.
+    // Only the relay goes down. The original LAN transport is still current.
+    links[1]!.cut()
+    await vi.waitFor(() => expect(current(sessions)).toBe(lan))
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_restore' as never, deadlineMs: 5000 })
+    expect(await call).toEqual({ on: lan!.id })
+  })
+
+  it('can call over the inbound relay after LAN finishes draining and then drops', async () => {
+    const { sessions, links, inUse } = linked([0, 0])
+    const [relay, lan] = links.map(link => link.outbound)
+    Object.assign(relay!, { reversed: true, route: { kind: 'relay', class: 'relay' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(relay!)
+    await sessions.attach(lan!)
+    await vi.waitFor(() => expect(inUse).toContain(lan!.id))
+    lan!.close('peer_offline')
+    await vi.waitFor(() => expect(current(sessions)).toBe(relay))
+    const call = sessions.client(node).rpc('net.info', {}, { id: 'rpc_callback' as never, deadlineMs: 5000 })
+    expect(await call).toEqual({ on: relay!.id })
+  })
+
+  it('hands off to the helper-selected relay and then back to LAN on policy renewal', async () => {
+    const { sessions, links } = linked([0, 0, 0])
+    const [lan, relay, renewed] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' }, selectedPath: true })
+    Object.assign(renewed!, { route: { kind: 'tcp', class: 'lan' }, selectedPath: true })
+    await sessions.attach(lan!)
+    await sessions.attach(relay!)
+    expect(current(sessions)).toBe(relay)
+    await sessions.attach(renewed!)
+    expect(current(sessions)).toBe(renewed)
+  })
+
   it('keeps LAN over newer direct and relay paths, promoting ready alternatives on loss', async () => {
     const { sessions, links, inUse } = linked([1, 1, 1])
     const [lan, direct, relay] = links.map(link => link.outbound)

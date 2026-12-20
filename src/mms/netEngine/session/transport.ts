@@ -107,6 +107,8 @@ export type EngineRoute =
   | { kind: 'quic'; class?: 'lan' | 'public' }
 
 export interface EngineConnection {
+  /** The local helper selected this path for a policy change or renewal. */
+  readonly selectedPath?: boolean
   readonly id: string
   readonly peer: NodeId
   readonly direction: 'inbound' | 'outbound'

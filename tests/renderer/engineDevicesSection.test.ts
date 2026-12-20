@@ -1760,6 +1760,57 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(rows.filter((row) => row.includes('In use'))).toHaveLength(1)
   })
 
+  it('keeps a disconnected route failed even with a cached LAN measurement', async () => {
+    daemon({ devices: [device({
+      node: 'n1', state: 'offline', online: false,
+      routeChoice: { checks: [{ key: 'local', ms: 4 }] }
+    })] })
+    await mount()
+    expect(document.querySelector('[data-route-key="local"]')?.getAttribute('data-route-state')).toBe('failed')
+    expect(routeRows().join(' ')).not.toContain('4 ms')
+  })
+
+  it('shows live QUIC timing without offering a direct address dial for it', async () => {
+    daemon({ devices: [device({
+      node: 'n1', state: 'connected', online: true, route: 'quic', transport: 'quic', rttMs: 7,
+      addresses: ['quic://direct'], routeChoice: { checks: [{ key: 'local', ms: 4 }] }
+    })] })
+    await mount()
+    expect(routeRows().join(' ')).toContain('In use · QUIC · 7 ms · Automatic only')
+    expect(document.querySelector('[data-route-key="quic"]')?.textContent).not.toContain('Use')
+  })
+
+  it('keeps the LAN preference in use when its active address has a named row', async () => {
+    const address = 'tcp://192.168.1.20:47100'
+    const d = daemon({ devices: [device({
+      node: 'n1', state: 'connected', online: true, route: 'lan', routeAddress: address,
+      addresses: [address], routeChoice: { preferred: 'local', checks: [{ key: 'local' }, { key: address }] }
+    })] })
+    await mount()
+    expect(document.body.textContent).toContain('Using the route you chose')
+    expect(document.body.textContent).not.toContain('Your route is unavailable')
+    await click(button('Use'))
+    expect(d.called('netEngine.route.choose')).toEqual([{ node: 'n1', key: address }])
+  })
+
+  it('measures LAN beside an inbound relay and lets the owner choose and clear it after fallback', async () => {
+    const peer = device({ node: 'n1', state: 'connected', online: true, route: 'relay',
+      dialledThere: true, transport: 'tcp', rttMs: 565,
+      routeChoice: { checks: [{ key: 'local', ms: 4 }] } })
+    const d = daemon({ devices: [peer] })
+    await mount()
+    expect(routeRows().join(' ')).toContain('Available · 4 ms')
+    await click(button('Use'))
+    await d.change({ devices: [{ ...peer, routeChoice: {
+      preferred: 'local', checks: [{ key: 'local', failed: true }]
+    } }] })
+    expect(document.body.textContent).toContain('Your route is unavailable')
+    await click(button('Automatic'))
+    expect(d.called('netEngine.route.choose')).toEqual([
+      { node: 'n1', key: 'local' }, { node: 'n1', key: 'automatic' }
+    ])
+  })
+
   it('shows the transport of a connection only the other computer made', async () => {
     daemon({
       devices: [

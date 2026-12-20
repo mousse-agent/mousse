@@ -105,18 +105,17 @@ export class EngineSessions {
   private readonly handoffs = new Map<NodeId, Promise<void>>()
   /** path.reopened retires a physical transport, including every pairing using it.
    * A client enters this map only after its subscriptions have moved and calls drained. */
-  private readonly pendingPaths = new Map<NodeId, { connection: EngineConnection; fallback?: EngineClient }>()
+  private readonly pendingPaths = new Map<NodeId, EngineConnection>()
   private readonly drainedPaths = new WeakSet<EngineConnection>()
 
-  private pathReady(connection: EngineConnection, fallback?: EngineClient): void {
+  private pathReady(connection: EngineConnection): void {
     this.drainedPaths.add(connection)
-    this.pendingPaths.set(connection.peer, { connection, fallback })
+    this.pendingPaths.set(connection.peer, connection)
     this.flushPaths()
   }
 
   private flushPaths(): void {
-    for (const [node, pending] of this.pendingPaths) {
-      const path = pending.connection
+    for (const [node, path] of this.pendingPaths) {
       if (!path.isOpen() || this.ready.get(node)?.connection !== path) {
         this.pendingPaths.delete(node)
         continue
@@ -125,12 +124,7 @@ export class EngineSessions {
         other === path || (path.endpoint && !path.reversed && !other.reversed &&
           other.endpoint === path.endpoint && other.isOpen()))
       if (owners.some(other => other.id !== path.id || !this.drainedPaths.has(other))) continue
-      for (const owner of owners) {
-        const waiting = this.pendingPaths.get(owner.peer)
-        if (waiting?.fallback && this.ready.get(owner.peer) !== waiting.fallback)
-          this.clients.get(owner.peer)?.delete(waiting.fallback)
-        this.pendingPaths.delete(owner.peer)
-      }
+      for (const owner of owners) this.pendingPaths.delete(owner.peer)
       this.options.hooks.onPathInUse?.(path)
     }
   }
@@ -200,8 +194,8 @@ export class EngineSessions {
   ): Promise<void> {
     const limits = engineLimits()
     const old = await current.switchTo(candidate.connection, limits.pathSwitchDeadlineMs)
-    // During drain the old session is still authenticated and can carry new calls
-    // if the replacement drops. Do not run another hello on the draining transport.
+    // A preference change can cancel the replacement before the helper accepts
+    // our acknowledgement. Keep the authenticated fallback until track sees it close.
     const fallback = new EngineClient(old, this.options.client)
     this.generations.set(fallback, this.generationOf(current))
     this.handoffReady.set(fallback, this.handoffReady.get(current)!)
@@ -212,8 +206,7 @@ export class EngineSessions {
     this.publishHello(current)
     const next = candidate.connection
     void current.drained(old, limits.pathDrainMs).then(() => {
-      if (next.isOpen() && current.connection === next) this.pathReady(next, fallback)
-      else if (this.ready.get(node) !== fallback) this.clients.get(node)?.delete(fallback)
+      if (next.isOpen() && current.connection === next) this.pathReady(next)
     })
   }
 
@@ -225,6 +218,10 @@ export class EngineSessions {
     this.options.hooks.onPairingPathReady?.(client.connection)
   }
   private comparePaths(a: EngineClient, b: EngineClient): number {
+    if (a.connection.selectedPath || b.connection.selectedPath) {
+      if (!!a.connection.selectedPath !== !!b.connection.selectedPath) return a.connection.selectedPath ? -1 : 1
+      return this.generationOf(b) - this.generationOf(a)
+    }
     return pathPriority(a.connection.route) - pathPriority(b.connection.route) ||
       this.generationOf(b) - this.generationOf(a)
   }

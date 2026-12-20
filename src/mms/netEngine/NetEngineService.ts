@@ -72,7 +72,7 @@ import { LOOPBACK_TUNNEL_FEATURE } from '../../shared/net/tunnel'
 import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import { ACCESS_CHANGES_FEATURE, type EngineConnection, type EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
-import { EngineHelper, deviceRoute } from './helper/connections'
+import { EngineHelper, deviceRoute, isDirectClient } from './helper/connections'
 import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
@@ -2410,6 +2410,32 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(cutOff ? { needsUpdate: cutOff } : {})
         }
       })
+    const eligible = new Set<NodeId>()
+    if (this.helper?.has('path-choice')) {
+      for (const device of devices) {
+        const node = device.node as NodeId
+        const row = started.peers.serving(node)
+        if (!row || device.direction === 'in' || row.phoneBots || !started.pairing.accepted(node) ||
+            started.rt.policy.get(node).blocked || this.cutOff(node)) continue
+        eligible.add(node)
+        const targets = this.routeTargets(device)
+        const cached = this.routeChecks.get(node)
+        const standby = isDirectClient(started.sessions.inUse(node))
+        const signature = JSON.stringify([standby, ...targets])
+        if (!cached || cached.identity !== row.endpoint || cached.helper !== this.helper ||
+            cached.signature !== signature || cached.until <= Date.now()) {
+          const entry = {
+            identity: row.endpoint, helper: this.helper, signature,
+            failures: cached?.helper === this.helper && cached.identity === row.endpoint ? cached.failures : 0,
+            until: Infinity, view: { checks: [...targets].map(([key, target]) => standby && target.way === 'relay' ? { key, standby: true } : { key }) }
+          }
+          this.routeChecks.set(node, entry)
+          void this.checkRoutes(node, entry, targets)
+        }
+        device.routeChoice = this.routeChecks.get(node)?.view
+      }
+    }
+    for (const node of this.routeChecks.keys()) if (!eligible.has(node)) this.routeChecks.delete(node)
     for (const key of [...this.since.keys()]) if (!seen.has(key)) this.since.delete(key)
     // A pairing's relay info going stale shows then too.
     const stale = this.relayView ? nextStale(this.relayView, now) : undefined
@@ -2423,6 +2449,10 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   private wakeWhenStuck(now: number, stuckMs: number, also?: number): void {
     const due = [...this.since.values()].map((at) => at + stuckMs).filter((at) => at > now)
+    for (const check of this.routeChecks.values()) {
+      if (Number.isFinite(check.until) && (check.failures || check.view.checks.some(result => result.busy)))
+        due.push(Math.max(now, check.until))
+    }
     if (also !== undefined && also > now) due.push(also)
     if (this.stuckTimer) clearTimeout(this.stuckTimer)
     this.stuckTimer = undefined
@@ -2719,6 +2749,12 @@ export class NetEngineService implements EngineDirectoryPort {
           // A: its first live connection to B confirms an SSH add (1b §3.4 step 6).
           // Stopping: the store is closed, and nothing is written.
           const row = liveRow(node)
+          const path = sessions.inUse(node)
+          if (row && path?.reversed && this.helper?.has('path-choice') &&
+              (!isDirectClient(path) || this.routeChecks.get(node)?.view.preferred) &&
+              row.ways !== 'in' && !row.phoneBots && !rt.policy.get(node).blocked && pairing.accepted(node) && !this.cutOff(node)) {
+            void this.helper.dial(row.endpoint, node, 'automatic').catch(() => undefined)
+          }
           if (row?.source === 'ssh' && row.state === 'ssh_granted') this.sshAdd().connected(row)
           this.changed()
         },
@@ -3454,6 +3490,97 @@ export class NetEngineService implements EngineDirectoryPort {
     await front.attach(helper, info)
   }
 
+  private readonly routeChecks = new Map<NodeId, RouteCheck>()
+
+  private routeTargets(device: NetEngineDevice): Map<string, RouteTarget> {
+    const targets = new Map<string, RouteTarget>()
+    targets.set('local', { way: 'lan' })
+    for (const address of storedRoutes([...(device.addresses ?? []), ...(device.approvedAddresses ?? [])])) {
+      // QUIC hole punching needs a relay rendezvous, not an address dial.
+      if (address === QUIC_ROUTE) continue
+      const parsed = parseRoute(address)
+      const way = parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct'
+      targets.set(address, { way, address })
+    }
+    if (device.sshRoute) targets.set('ssh', { way: 'direct', address: device.sshRoute })
+    for (const key of device.relay?.allowed ?? []) {
+      const destination = key.startsWith(HIDDEN_RELAY_PREFIX)
+        ? this.relayView?.peers.get(this.require().peers.serving(device.node as NodeId)!.endpoint.toLowerCase())
+          ?.routes.find(route => this.hiddenRelay(route.destination) === key)?.destination
+        : key
+      if (destination) targets.set(key, { way: 'relay', destination })
+    }
+    return targets
+  }
+
+  private async checkRoutes(node: NodeId, entry: RouteCheck, targets: Map<string, RouteTarget>): Promise<void> {
+    const { helper, identity, view } = entry
+    const current = () => this.helper === helper && this.routeChecks.get(node) === entry &&
+      this.started?.peers.serving(node)?.endpoint === identity && !this.started.rt.policy.get(node).blocked
+    try {
+      const { preference } = await helper.request('path.preference', { identity })
+      entry.failures = 0
+      if (preference && typeof preference === 'object') {
+        const saved = preference as RouteTarget
+        view.preferred = [...targets].find(([, t]) => t.way === saved.way &&
+          t.address === saved.address && t.destination === saved.destination)?.[0] ?? 'unavailable'
+        // The preference read and the callback hello can finish in either order.
+        const path = this.started?.sessions.inUse(node)
+        if (current() && path?.reversed && isDirectClient(path) && !helper.holds(identity, 'out')) {
+          void helper.dial(identity, node, 'automatic').catch(() => undefined)
+        }
+      }
+      for (const check of view.checks) {
+        if (!current()) return
+        if (check.standby) continue
+        try {
+          const { ms } = await helper.request('path.try', { identity, ...targets.get(check.key), activate: false })
+          if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) check.ms = Math.round(ms)
+          else check.failed = true
+        } catch (error) {
+          if (helperCode(error) === 'busy') check.busy = true
+          else check.failed = true
+        }
+        if (current()) this.changed()
+      }
+    } catch {
+      // Pairing can publish the device before the helper has stored its peer.
+      // Wake the open panel even if no more connection events arrive.
+      if (!current()) return
+      entry.failures = Math.min(8, entry.failures + 1)
+      for (const check of view.checks) check.busy = true
+    } finally {
+      entry.until = Date.now() + (entry.failures ? Math.min(60_000, 250 * 2 ** entry.failures) : 60_000)
+      if ((entry.failures || view.checks.some(check => check.busy)) && current()) this.changed()
+    }
+  }
+
+  async chooseRoute(node: NodeId, key: string): Promise<void> {
+    const helper = this.featured('path-choice')
+    this.refuseCutOff(node)
+    const device = this.devices().find(d => d.node === node)
+    const row = this.require().peers.serving(node)
+    if (!device?.routeChoice || !row) throw new NetError('forbidden')
+    const target = key === 'automatic' ? 'automatic' : this.routeTargets(device).get(key)
+    if (!target) throw new NetError('bad_request')
+    try {
+      if (target === 'automatic') await helper.request('path.preference', { identity: row.endpoint, preference: null })
+      try {
+        await helper.dial(row.endpoint, node, target)
+      } catch (error) {
+        // A handoff already owns the candidate slot. Save the choice and let
+        // the selector reconcile it when the current handoff settles.
+        if (target === 'automatic' || helperCode(error) !== 'busy' || this.helper !== helper ||
+            this.require().peers.serving(node)?.endpoint !== row.endpoint) throw error
+        await helper.request('path.preference', { identity: row.endpoint, preference: target })
+      }
+    } finally {
+      // Preferences belong to the endpoint, including any second pairing.
+      for (const [id, entry] of this.routeChecks) if (entry.identity === row.endpoint) this.routeChecks.delete(id)
+      this.changed()
+    }
+  }
+
   /** Asks the helper to connect to a pairing; its client attaches when the connection comes up. */
   async dial(node: NodeId): Promise<void> {
     const row = this.require().peers.serving(node)
@@ -4051,3 +4178,14 @@ function reachError(error: unknown): unknown {
   return error
 }
 
+
+
+type RouteTarget = { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string }
+interface RouteCheck {
+  failures: number
+  identity: string
+  helper: EngineHelper
+  signature: string
+  until: number
+  view: NonNullable<NetEngineDevice['routeChoice']>
+}

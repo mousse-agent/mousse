@@ -35,6 +35,11 @@ export function RoutesPanel({
   const [adding, setAdding] = useState<Adding>()
   const [text, setText] = useState('')
   const routes = deviceRoutes(device)
+  const choice = host ? undefined : device.routeChoice
+  const selected = (choice?.preferred === 'local' && !device.dialledThere
+    ? routes.find(row => row.cls === 'lan' && row.state === 'in use')
+    : undefined) ?? routes.find(row => row.key === choice?.preferred)
+  const choose = (key: string) => void action('netEngine.route.choose', { node: device.node, key })
   for (const tunnel of host?.reach?.tunnels ?? []) {
     routes.push({
       key: `host-${tunnel}`,
@@ -78,6 +83,22 @@ export function RoutesPanel({
 
   return (
     <div className="engine-routes" role="group" aria-label={host ? `Routes used by ${device.name}` : `Routes to ${device.name}`}>
+      {choice && (
+        <SettingsRow
+          indent
+          title="Route selection"
+          description={!choice.preferred ? 'Automatic' : selected?.state === 'in use'
+            ? 'Using the route you chose'
+            : selected?.state === 'failed' || choice.checks.find(check => check.key === choice.preferred)?.failed || !selected
+              ? 'Your route is unavailable. Using automatic selection until it reconnects.'
+              : 'Waiting for your chosen route. Automatic selection is active.'}
+          control={choice.preferred && (
+            <button type="button" className="settings-btn" disabled={busy} onClick={() => choose('automatic')}>
+              Automatic
+            </button>
+          )}
+        />
+      )}
       {directNote && (
         <SettingsRow
           indent
@@ -113,10 +134,18 @@ export function RoutesPanel({
               </span>
               {route.state !== 'failed' && route.why && <span title={route.reason}>{` · ${route.why}`}</span>}
               {route.link && <span>{` · ${route.link}`}</span>}
+              {choice && route.cls === 'quic' && <span> · Automatic only</span>}
             </span>
           }
           control={
-            route.remove ? (
+            <>
+            {choice?.checks.some(check => check.key === route.key) && (
+              <button type="button" className="settings-btn" disabled={busy || choice.preferred === route.key}
+                onClick={() => choose(route.key)}>
+                {choice.preferred === route.key ? 'Chosen' : 'Use'}
+              </button>
+            )}
+            {route.remove ? (
               <RowMenu
                 label={`Actions for ${ROUTE_KIND[route.cls]} ${route.address ?? ''}`.trim()}
                 disabled={busy}
@@ -129,7 +158,8 @@ export function RoutesPanel({
                   }
                 ]}
               />
-            ) : undefined
+            ) : undefined}
+            </>
           }
         />
       ))}
