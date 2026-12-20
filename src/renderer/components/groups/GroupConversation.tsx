@@ -470,7 +470,7 @@ export function GroupConversation({
   useEffect(() => {
     let live = true
     const after = head.current
-    setStatus('loading')
+    setStatus((previous) => (after === undefined || previous === 'error' ? 'loading' : previous))
     void chat.open(view, after).then(
       (page) => {
         if (!live) return
@@ -575,9 +575,9 @@ export function GroupConversation({
         )}
         {status === 'error' && <span role="alert">{errorMessage}</span>}
         {status === 'loading' && <span role="status">Loading messages…</span>}
-        {live === 'paused' && status !== 'loading' && <span role="status">Live updates paused.</span>}
+        {live === 'reconnecting' && status !== 'loading' && <span role="status">Reconnecting…</span>}
         {live === 'full' && status !== 'loading' && (
-          <span role="status">Too many Groups open for live updates. Refresh to see new messages.</span>
+          <span role="status">Too many Groups open for live updates. Checking for new messages…</span>
         )}
         <button
           className="settings-btn"
