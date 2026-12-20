@@ -38,8 +38,21 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
 }
 
 export function GroupsTree({ active }: { active: boolean }) {
-  const { groups, expanded, toggle, target, error, online, refresh, edits, requests, approvals, loadRequests } =
-    useGroupsStore()
+  const {
+    groups,
+    expanded,
+    toggle,
+    target,
+    error,
+    listError,
+    online,
+    refresh,
+    edits,
+    requests,
+    approvals,
+    loadRequests
+  } = useGroupsStore()
+  const listAlert = listError ?? (error && !target ? error : null)
   // Read each Group's join requests once per connection, so a waiting one shows a count here without asking again.
   useEffect(() => {
     if (!approvals || !online) return
@@ -146,9 +159,9 @@ export function GroupsTree({ active }: { active: boolean }) {
           </section>
         )
       })}
-      {error && !target && (
-        <p role="alert">
-          {error}{' '}
+      {listAlert && (
+        <p role={groups.length ? 'status' : 'alert'}>
+          {listAlert}{' '}
           <button className="settings-btn" onClick={() => void refresh()}>
             Retry
           </button>

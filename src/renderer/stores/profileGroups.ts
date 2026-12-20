@@ -484,11 +484,19 @@ export function profileGroups(profile: string) {
     try {
       const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
       if (token !== generation || !current()) return
-      const next = hosted?.available ? hosted.recoveryScope : ''
+      // A failed probe says nothing about the account or helper: keep the current session and list.
+      if (!hosted) return
+      const next = hosted.available ? hosted.recoveryScope : ''
       if (next === hostedKey) return
       if (state().chat === chat) {
+        const hadHosted = !!hostedKey
         attachCreation(hosted)
-        await state().connect(profile, port)
+        // Becoming available adds creation without wiping open Groups; account changes or loss reconnect.
+        if (!hadHosted && next) {
+          useGroupsStore.setState({
+            creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null
+          })
+        } else await state().connect(profile, port)
       } else if (!state().connected && next) void discover()
     } finally {
       rereading = false

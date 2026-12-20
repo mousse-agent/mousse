@@ -27,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Group settings now lay out your bots with full-width names and descriptions, clear mention summaries, themed Add and Who can mention dialogs, and a confirmation before removing a bot.
 
+- Groups stay listed across refreshes and connection blips, new Groups show up right away, and a channel that cannot open says why and retries.
 - A note Mousse sends the agent while it works, such as your answer to its question or a subagent's result, no longer shows as raw markup in the Steer block.
 - A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
 - Creating a Group no longer warns you to check its status when setup just takes a little longer.

@@ -153,7 +153,39 @@ const settled = (code?: string) =>
   ].includes(code)
 const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
 const PARTIAL_GROUPS = 'Some Groups could not be loaded. Try again.'
+const REFRESH_FAILED = 'Could not refresh Groups. Try again.'
+const RETRY_DELAYS_MS = [1500, 3000, 6000, 12000, 24000]
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
+
+/** Plain-word explanation for why a channel could not open, and whether automatic retry makes sense. */
+function channelFailure(code: string | undefined, readingDetails: boolean) {
+  if (!readingDetails)
+    return { message: 'This Group returned unexpected details. Try again.', retryable: false, denied: false, malformed: true }
+  if (code === 'access_denied' || code === 'forbidden')
+    return { message: 'You no longer have access to this Group.', retryable: false, denied: true, malformed: false }
+  if (code === 'offline' || code === 'disconnected')
+    return { message: 'You are offline. Reconnect to open this channel.', retryable: true, denied: false, malformed: false }
+  if (code === 'unavailable' || code === 'timeout')
+    return { message: "Could not reach this Group's server right now.", retryable: true, denied: false, malformed: false }
+  if (code === 'busy' || code === 'rate_limited')
+    return { message: 'The Group server is busy right now.', retryable: true, denied: false, malformed: false }
+  if (code === 'trust_failed')
+    return {
+      message: "Could not verify this Group's server. Check that your computer's clock is accurate.",
+      retryable: true,
+      denied: false,
+      malformed: false
+    }
+  if (code === 'pass_required' || code === 'pass_expired' || code === 'pass_invalid')
+    return { message: 'Could not confirm access to this Group right now.', retryable: true, denied: false, malformed: false }
+  if (code === 'stale_revision' || code === 'revision_conflict')
+    return { message: 'This Group changed while opening.', retryable: true, denied: false, malformed: false }
+  if (code === 'storage_unavailable')
+    return { message: 'Local Group storage is unavailable right now.', retryable: true, denied: false, malformed: false }
+  if (code === 'update_required')
+    return { message: 'This Group needs a newer version of Mousse.', retryable: false, denied: false, malformed: false }
+  return { message: 'Could not open this channel.', retryable: false, denied: false, malformed: false }
+}
 
 function uniqueIds(ids: string[]) {
   const set = new Set(ids)
@@ -461,6 +493,10 @@ interface GroupsState {
   panel: Panel
   view: GroupView | null
   busy: boolean
+  refreshing: boolean
+  listError: string | null
+  channelError: { message: string; retryable: boolean } | null
+  channelRetrying: boolean
   error: string | null
   activate(profile: string | null): void
   connect(profile: string, session: GroupsAdapter | ChatPort | null): Promise<void>
@@ -500,6 +536,10 @@ const initial = {
   panel: null,
   view: null,
   busy: false,
+  refreshing: false,
+  listError: null,
+  channelError: null,
+  channelRetrying: false,
   error: null
 }
 
@@ -554,9 +594,39 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // restore the two IDs, and only after reading fresh, authorized details.
   let pendingTarget: Target | null = null
   let listing: number | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryAttempt = 0
   let session = 0,
     navigation = 0,
     read = 0
+  function clearRetry() {
+    if (retryTimer !== undefined) clearTimeout(retryTimer)
+    retryTimer = undefined
+  }
+  function resetRetry() {
+    clearRetry()
+    retryAttempt = 0
+  }
+  function scheduleRetry(target: Target, list: boolean) {
+    clearRetry()
+    if (retryAttempt >= RETRY_DELAYS_MS.length || !api?.online()) {
+      set({ channelRetrying: false })
+      return
+    }
+    const delay = RETRY_DELAYS_MS[retryAttempt++]
+    const owner = session
+    const nav = navigation
+    set({ channelRetrying: true })
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      if (owner !== session || nav !== navigation || !api) return
+      if (!api.online()) {
+        set({ channelRetrying: false })
+        return
+      }
+      void load(target, list, true, true)
+    }, delay)
+  }
   // Remember only opaque navigation IDs, never rosters or messages.
   const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
   function panelAllowed(panel: Panel, groupId = get().target?.groupId) {
@@ -587,6 +657,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     pendingTarget = null
     navigation++
     read++
+    resetRetry()
     stop?.()
     stop = undefined
     api = null
@@ -600,11 +671,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // arrive before the create reply that selects the new channel.
   function redirect(target: Target | null, groups: GroupSummary[], error: string | null = null) {
     navigation++
+    resetRetry()
     if (pendingTarget) pendingTarget = target
     set({
       target: pendingTarget ? null : target,
       groups,
       busy: false,
+      refreshing: false,
+      channelError: null,
+      channelRetrying: false,
       panel: null,
       view: null,
       error
@@ -665,8 +740,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     return rows
   }
 
-  async function load(target: Target | null, list: boolean, retry = true): Promise<void> {
+  async function load(target: Target | null, list: boolean, retry = true, fromRetry = false): Promise<void> {
     if (!api) return
+    if (!fromRetry) resetRetry()
     const port = api,
       token = ++read
     const current = () => token === read && target === (get().target ?? pendingTarget)
@@ -677,18 +753,23 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       code === 'timeout' ||
       (!code && (!get().online || !port.online()))
     const lostAccess = (code?: string) =>
-      code === 'access_denied' || code === 'forbidden' || code === 'trust_failed'
-    function failedRead(restore: boolean) {
+      code === 'access_denied' || code === 'forbidden'
+    function failedRead(restore: boolean, clearGroups: boolean) {
       pendingTarget = restore && current() ? target : null
       navigation++
+      resetRetry()
       set({
         online: port.online(),
-        groups: [],
+        groups: clearGroups ? [] : get().groups,
         view: null,
         target: null,
         panel: null,
         busy: false,
-        error: 'Could not refresh Groups. Try again.'
+        refreshing: false,
+        channelError: null,
+        channelRetrying: false,
+        listError: REFRESH_FAILED,
+        error: REFRESH_FAILED
       })
     }
     let groups = get().groups
@@ -696,24 +777,35 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       try {
         const rows = await collectGroups(port, () => token === read, token)
         if (!rows || token !== read) return
-        groups = rows
-        get().chat?.reconcile(groups)
+        if (partialList) {
+          // Keep previously listed Groups when the local chat client did not answer; update any that came back.
+          const returned = new Map(rows.map((g) => [g.groupId, g]))
+          const merged = groups.map((g) => returned.get(g.groupId) ?? g)
+          for (const row of rows) if (!merged.some((g) => g.groupId === row.groupId)) merged.push(row)
+          groups = merged
+        } else {
+          groups = rows
+          get().chat?.reconcile(groups)
+        }
         set({
           groups,
+          refreshing: false,
           invitationOps: retainedInvitations(groups),
-          issuedInvites: retainedIssuedInvites(groups)
+          issuedInvites: retainedIssuedInvites(groups),
+          ...(partialList
+            ? { listError: PARTIAL_GROUPS, error: PARTIAL_GROUPS }
+            : get().listError === PARTIAL_GROUPS || get().error === PARTIAL_GROUPS
+              ? { listError: null, error: null }
+              : { listError: null })
         })
-        if (partialList) set({ error: PARTIAL_GROUPS })
-        else if (get().error === PARTIAL_GROUPS) set({ error: null })
       } catch (error) {
         if (token !== read) return
         const code = codeOf(error)
         const transportFailed = listing === token
         listing = undefined
         if (lostAccess(code)) get().chat?.forgetDrafts()
-        if (code === 'access_denied' || code === 'forbidden')
-          set({ invitationOps: new Map(), issuedInvites: new Map() })
-        failedRead(transportFailed && interrupted(code))
+        if (lostAccess(code)) set({ invitationOps: new Map(), issuedInvites: new Map() })
+        failedRead(transportFailed && interrupted(code), lostAccess(code))
         return
       }
     }
@@ -757,16 +849,24 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId)
       prefs().last.set(group.groupId, channel.channelId)
       pendingTarget = null
-      set({ target, view })
+      resetRetry()
+      const prevChannelError = get().channelError
+      set({
+        target,
+        view,
+        channelError: null,
+        channelRetrying: false,
+        ...(prevChannelError && get().error === prevChannelError.message ? { error: null } : {})
+      })
     } catch (error) {
       if (!current()) return
       const code = codeOf(error)
-      if (readingDetails && interrupted(code)) return failedRead(true)
+      if (readingDetails && interrupted(code) && !port.online()) return failedRead(true, false)
       // A newer revision (an invitation issued a moment ago commits one) only means the list was behind: read again
       // and keep the panel the person asked for. Its editor checks the fresh details before anything is saved.
       if (retry && (code === 'stale_revision' || code === 'revision_conflict')) {
         set({ view: null })
-        return load(target, true, false)
+        return load(target, true, false, fromRetry)
       }
       set({ view: null, panel: null })
       if (retry && !channel.isGeneral && (code === 'access_denied' || code === 'forbidden')) {
@@ -774,10 +874,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const general = group.channels.find((c) => c.isGeneral)
         if (general) {
           const fallback = { groupId, channelId: general.channelId }
-          redirect(
-            fallback,
-            groups.filter((g) => g.groupId !== groupId)
-          )
+          redirect(fallback, groups)
           return load(fallback, true, false)
         }
       }
@@ -787,12 +884,29 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const issuedInvites = new Map(get().issuedInvites)
         issuedInvites.delete(groupId)
         set({ invitationOps, issuedInvites })
+        redirect(null, groups, 'You no longer have access to this Group.')
+        return load(null, true, false)
       }
-      redirect(
-        null,
-        groups.filter((g) => g.groupId !== groupId),
-        'Could not open this channel. Refresh Groups.'
-      )
+      const failure = channelFailure(code, readingDetails)
+      if (failure.malformed) {
+        pendingTarget = null
+        redirect(null, groups, failure.message)
+        return
+      }
+      // Keep the Group listed and the target selected so the workspace explains why and retries.
+      pendingTarget = null
+      navigation++
+      set({
+        view: null,
+        panel: null,
+        busy: false,
+        refreshing: false,
+        target,
+        channelError: failure,
+        channelRetrying: false,
+        error: failure.message
+      })
+      if (failure.retryable) scheduleRetry(target, false)
     }
   }
   return {
@@ -1243,13 +1357,14 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     async refresh() {
       if (!api) return
+      resetRetry()
       const { join } = get()
       if (join && !join.current()) set({ join: null, pendingJoin: null })
       const online = api.online()
       if (pendingTarget && !online) {
         // A second disconnect can race a still-pending restoration.
         read++
-        set({ online: false, groups: [], error: 'Could not refresh Groups. Try again.' })
+        set({ online: false, refreshing: false, listError: REFRESH_FAILED, error: REFRESH_FAILED })
         return
       }
       const { target, panel, busy } = get()
@@ -1258,7 +1373,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({
         online,
         busy: online && busy,
-        groups: [],
+        refreshing: true,
+        listError: null,
+        channelError: null,
+        channelRetrying: false,
         view: null,
         panel: editing || panel === 'invite' ? null : panel,
         error:
@@ -1272,30 +1390,42 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     async openReceipt(groupId, channelId, current, joinedMemberId) {
       const port = api
       if (!port || !current() || !groupId) return false
-      const token = read
-      const valid = () => token === read && current() && port.online()
-      const groups = await collectGroups(port, valid)
-      if (!groups || !valid()) return false
-      const group = groups.find((g) => g.groupId === groupId)
-      const general = group?.channels.find((c) => c.isGeneral)
+      const owner = session
+      const valid = () => owner === session && api === port && current() && port.online()
+      const info = await port['groups.info']({ groupId })
+      if (!valid() || info.groupId !== groupId) return false
+      const general = info.channels.find((c) => c.isGeneral)
       if (
-        !group ||
         (joinedMemberId === undefined
-          ? group.role !== 'owner'
-          : !joinedMemberId || group.myMemberId !== joinedMemberId) ||
+          ? info.role !== 'owner'
+          : !joinedMemberId || info.myMemberId !== joinedMemberId) ||
         !general ||
         (channelId !== undefined && channelId !== general.channelId)
       )
         return false
-
-      // Commit navigation only after both fresh reads agree with the receipt.
-      const [info, detail] = await Promise.all([
-        port['groups.info']({ groupId }),
-        port['groups.channels.info']({ groupId, channelId: general.channelId })
-      ])
+      const summary: GroupSummary = {
+        groupId: info.groupId,
+        name: info.name,
+        revision: info.revision,
+        myMemberId: info.myMemberId,
+        role: info.role,
+        membersCanAddChannels: info.membersCanAddChannels,
+        membersCanInvite: info.membersCanInvite,
+        channels: info.channels
+      }
+      checkSummary(summary)
+      const detail = await port['groups.channels.info']({ groupId, channelId: general.channelId })
       if (!valid()) return false
-      const view = checkDetails(group, general.channelId, info, detail)
+      const upsert = (list: GroupSummary[]) => {
+        const existing = list.find((g) => g.groupId === groupId)
+        const next: GroupSummary = existing?.hosted ? { ...summary, hosted: true } : summary
+        return existing ? list.map((g) => (g.groupId === groupId ? next : g)) : [...list, next]
+      }
+      const groups = upsert(get().groups)
+      const currentSummary = groups.find((g) => g.groupId === groupId)!
+      const view = checkDetails(currentSummary, general.channelId, info, detail)
       const target = { groupId, channelId: general.channelId }
+      resetRetry()
       pendingTarget = null
       navigation++
       read++
@@ -1309,6 +1439,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         target,
         panel: null,
         busy: false,
+        refreshing: false,
+        listError: null,
+        channelError: null,
+        channelRetrying: false,
         error: null,
         online: true
       })
@@ -1324,11 +1458,20 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         group.channels.find((c) => c.channelId === remembered)?.channelId ??
         group.channels.find((c) => c.isGeneral)?.channelId
       if (!id) return
+      resetRetry()
       navigation++
       pendingTarget = null
       expand(groupId, true)
       const target = { groupId, channelId: id }
-      set({ target, panel, view: null, error: null, busy: false })
+      set({
+        target,
+        panel,
+        view: null,
+        channelError: null,
+        channelRetrying: false,
+        error: null,
+        busy: false
+      })
       await load(target, false)
     },
     startDeparture(view, kind) {
@@ -1348,10 +1491,19 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     leave() {
       if (!get().target && !pendingTarget) return
       pendingTarget = null
+      resetRetry()
       navigation++
       // A pending list must still finish after leaving Chats. Its detail read
       // is fenced by the target as well as the read generation.
-      set({ view: null, target: null, panel: null, error: null, busy: false })
+      set({
+        view: null,
+        target: null,
+        panel: null,
+        channelError: null,
+        channelRetrying: false,
+        error: null,
+        busy: false
+      })
     },
     connectDevices(devices, status) {
       deviceStatus = status
@@ -1638,7 +1790,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (code === 'access_denied' || code === 'forbidden') {
           // A pending list will request fresh details. Otherwise restart the
           // read so even a successful pre-denial response cannot restore access.
-          set({ groups: [], view: null, panel: null, error: 'Could not save changes.' })
+          set({ view: null, panel: null, error: 'Could not save changes.' })
           if (listing !== read) await load(get().target, true)
           return
         }
@@ -1666,15 +1818,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                 : 'Check your changes and try again.'
           })
         } else {
-          const id = view.group.groupId
           set({
             view: null,
-            target: null,
             panel: null,
-            groups: get().groups.filter((g) => g.groupId !== id),
             error: 'Could not save changes. Refresh Groups.'
           })
-          await load(null, true)
+          await load(get().target, true)
         }
       } finally {
         if (owner === navigation) set({ busy: false })

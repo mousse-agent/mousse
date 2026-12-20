@@ -331,3 +331,61 @@ it.each(['a hosted read', 'a discovery'] as const)('a networking signal during %
   await hosted.settle()
   expect(useGroupsStore.getState().creation?.scope).toBe('scope')
 })
+
+it('keeps open Groups and creation when a transient groups.hosted.state probe fails', async () => {
+  const sampleGroup = {
+    groupId: 'g1',
+    name: 'Atlas',
+    revision: '1',
+    myMemberId: 'm1',
+    role: 'owner' as const,
+    membersCanAddChannels: true,
+    membersCanInvite: true,
+    channels: [{ channelId: 'c1', name: 'general', isGeneral: true, unread: 0 }]
+  }
+  let failHosted = false
+  await mount(state(true), async (method) => {
+    if (method === 'groups.list') return { groups: [sampleGroup] }
+    if (method === 'groups.hosted.state') {
+      if (failHosted) throw Object.assign(new Error('helper busy'), { code: 'unavailable' })
+      return state(true)
+    }
+    throw new Error('Unexpected ' + method)
+  })
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['g1'])
+  expect(useGroupsStore.getState().creation?.scope).toBe('scope')
+
+  failHosted = true
+  await fire('engine')
+  await act(async () => undefined)
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['g1'])
+  expect(useGroupsStore.getState().creation?.scope).toBe('scope')
+})
+
+it('attaches hosted creation without wiping already-listed Groups when the helper becomes ready later', async () => {
+  const sampleGroup = {
+    groupId: 'g1',
+    name: 'Atlas',
+    revision: '1',
+    myMemberId: 'm1',
+    role: 'owner' as const,
+    membersCanAddChannels: true,
+    membersCanInvite: true,
+    channels: [{ channelId: 'c1', name: 'general', isGeneral: true, unread: 0 }]
+  }
+  let ready = false
+  await mount(state(false), async (method) => {
+    if (method === 'groups.list') return { groups: [sampleGroup] }
+    if (method === 'groups.hosted.state') return state(ready)
+    throw new Error('Unexpected ' + method)
+  })
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['g1'])
+  expect(useGroupsStore.getState().creation).toBeNull()
+
+  ready = true
+  const listCallsBefore = useGroupsStore.getState().groups
+  await fire('engine')
+  await act(async () => undefined)
+  expect(useGroupsStore.getState().creation?.scope).toBe('scope')
+  expect(useGroupsStore.getState().groups).toBe(listCallsBefore)
+})

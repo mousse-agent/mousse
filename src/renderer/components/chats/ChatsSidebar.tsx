@@ -250,6 +250,8 @@ export function ChatsSidebar() {
     else useChatsStore.setState({ newChatOpen: true, newChatKind: creation ? 'createGroup' : 'group' })
   }
   const groupCount = useGroupsStore((s) => s.groups.length)
+  const groupsRefreshing = useGroupsStore((s) => s.refreshing)
+  const groupsError = useGroupsStore((s) => s.listError ?? (s.target ? null : s.error))
   const [groupsOpen, toggleGroups] = useSectionOpen('groups')
   const [recentOpen, toggleRecent] = useSectionOpen('recent')
   // Recent: direct chats, the latest first. Bots are listed once, in the Bots list above, with their faces and unread counts.
@@ -283,7 +285,7 @@ export function ChatsSidebar() {
         {networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
         {groupSession && <GroupsTree active={chatsWorkspace} />}
         {groups.map(row)}
-        {!groups.length && !groupCount && <p className="chat-empty-hint">No groups</p>}
+        {!groups.length && !groupCount && !groupsRefreshing && !groupsError && !pendingCreation && <p className="chat-empty-hint">No groups</p>}
       </Collapse>
     </section>
     {!!recent.length && <section className="chat-recent-section" aria-label="Recent chats"><SectionHeading title="Recent" open={recentOpen} onToggle={toggleRecent} />
