@@ -137,6 +137,9 @@ export class EngineSessions {
       try {
         await this.switchPath(node, current, client)
       } catch (error) {
+        // The old client can close while preparing subscriptions. Its close listener
+        // may already have promoted this authenticated candidate. Keep it alive.
+        if (this.ready.get(node) === client && client.state() === 'open') return
         this.clients.get(node)?.delete(client)
         throw error
       }

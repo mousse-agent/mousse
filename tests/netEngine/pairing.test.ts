@@ -115,6 +115,24 @@ describe('client selection', () => {
   }
   const current = (sessions: EngineSessions): EngineConnection => sessions.client(node).connection
 
+  it('does not reject a LAN attachment promoted while the old path was preparing a switch', async () => {
+    const { sessions, links } = linked([1, 1])
+    const [direct, lan] = links.map(link => link.outbound)
+    Object.assign(direct!, { route: { kind: 'tcp', class: 'public' } })
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    await sessions.attach(direct!)
+    const client = sessions.client(node)
+    const move = client.switchTo.bind(client)
+    vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      links[0]!.cut()
+      await vi.waitFor(() => expect(current(sessions)).toBe(lan))
+      return move(...args)
+    })
+    await sessions.attach(lan!)
+    expect(current(sessions)).toBe(lan)
+    expect(lan!.isOpen()).toBe(true)
+  })
+
   it('serializes a slow direct handoff and a racing LAN upgrade', async () => {
     const { sessions, links } = linked([1, 1, 1])
     const [relay, direct, lan] = links.map(link => link.outbound)
