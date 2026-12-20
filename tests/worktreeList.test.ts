@@ -4,7 +4,7 @@
  * Inputs that change the outcome:
  * - who made the worktree: a thread's provision, a subagent's provision; adopted from a thread's or subagent's
  *   `workspace.json`, or a workflow agent's record; a project-folder thread (no worktree, never adopted)
- * - its folder: there, deleted by hand, back again
+ * - its folder: there, gone before the list knew it (no record), deleted by hand since (lost), back again
  * - where the folder is: Mousse's own folder (on the home's drive), a chosen worktree folder that is connected, one that
  *   is not (its drive gone), a folder no open profile names whose parent is there or gone
  * - last used: the stamp, the index, the HEAD log, a changed tracked file, an untracked file; reading it must not
@@ -70,14 +70,15 @@ test('a thread and a subagent each record the worktree their provision makes, un
   expect(JSON.parse(readFileSync(join(f.home, WORKTREE_LIST_FOLDER, `${own!.id}.json`), 'utf8')).path).toBe(parent.worktreePath)
 })
 
-test('the start-up check adds worktrees an older version made, marks the hand-deleted ones lost, and a folder that comes back live', async () => {
+test('the start-up check adds the worktrees an older version made that are still there, and marks one deleted by hand since lost', async () => {
   const f = installation()
   const own = (id: string) => join(f.home, 'repositories', f.key, 'worktrees', 'threads', id, 'main')
   const workspace = (location: string, id: string, extra: Record<string, unknown> = {}) =>
     writeFileSync(join(location, 'workspace.json'), JSON.stringify({ schemaVersion: 1, threadId: id, repositoryId: f.key, branch: `mousse/${id}`, worktreePath: own(id), lifecycle: 'ready', ...extra }))
   workspace(f.thread('kept', { updatedAt: '2026-12-01T10:00:00.000Z' }), 'kept')
   mkdirSync(own('kept'), { recursive: true })
-  workspace(f.thread('deleted-by-hand'), 'deleted-by-hand')
+  // Its folder was gone before the list existed: nothing on disk to manage, so no record.
+  workspace(f.thread('gone-long-ago'), 'gone-long-ago')
   workspace(f.thread('helper', { lineage: { parentThreadId: 'kept', rootThreadId: 'kept', relationship: 'subagent' } }), 'helper')
   mkdirSync(own('helper'), { recursive: true })
   // A thread in its project's own folder: the person's folder, never a worktree of Mousse's.
@@ -88,21 +89,21 @@ test('the start-up check adds worktrees an older version made, marks the hand-de
   writeFileSync(join(f.profile, 'workflow-agent-bindings', 'workspaces', 'a.json'), JSON.stringify({ version: 1, kind: 'git-worktree', profileId: 'p1', threadId: 'kept', idempotencyKey: 'k', repositoryId: f.key, worktreePath: agentPath, branch: 'mousse/agent/agent-1' }))
 
   const list = new WorktreeList(f.home)
-  expect(await list.check({ adopt: true })).toMatchObject({ records: 4, adopted: 4, live: 3, lost: 1, unchanged: 0 })
+  expect(await list.check({ adopt: true })).toMatchObject({ records: 3, adopted: 3, goneBeforeAdoption: 1, live: 3, lost: 0, unchanged: 0 })
   expect(await list.atPath(own('kept'))).toMatchObject({ branch: 'mousse/kept', owner: { kind: 'thread', profileId: 'p1', threadId: 'kept' }, lastUsedAt: '2026-12-01T10:00:00.000Z', state: { kind: 'live' } })
   expect(await list.atPath(own('helper'))).toMatchObject({ owner: { kind: 'subagent', threadId: 'helper', parentThreadId: 'kept' } })
   expect(await list.atPath(agentPath)).toMatchObject({ owner: { kind: 'workflow', profileId: 'p1', threadId: 'kept', agentId: 'agent-1' } })
-  expect(await stateOf(list, own('deleted-by-hand'))).toBe('lost')
+  expect(await list.atPath(own('gone-long-ago'))).toBeUndefined()
   expect(await list.atPath(f.repo)).toBeUndefined()
 
   // Once each: the next start adds nothing and changes nothing.
-  expect(await new WorktreeList(f.home).check({ adopt: true })).toMatchObject({ records: 4, adopted: 0, changed: 0 })
-  // A folder deleted by hand since is lost; one that came back is live again.
+  expect(await new WorktreeList(f.home).check({ adopt: true })).toMatchObject({ records: 3, adopted: 0, changed: 0 })
+  // A recorded folder deleted by hand since is lost; a folder an older record names that is back now is added, live.
   rmSync(own('kept'), { recursive: true })
-  mkdirSync(own('deleted-by-hand'), { recursive: true })
-  expect(await list.check()).toMatchObject({ changed: 2, lost: 1, live: 3 })
+  mkdirSync(own('gone-long-ago'), { recursive: true })
+  expect(await list.check({ adopt: true })).toMatchObject({ records: 4, adopted: 1, changed: 1, lost: 1, live: 3 })
   expect(await stateOf(list, own('kept'))).toBe('lost')
-  expect(await stateOf(list, own('deleted-by-hand'))).toBe('live')
+  expect(await stateOf(list, own('gone-long-ago'))).toBe('live')
 })
 
 test('a record whose folder is gone becomes lost only when its drive and folder root are there', async () => {

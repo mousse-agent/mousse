@@ -14,8 +14,8 @@ import { chosenFolderHolding, disconnectedWorktreeFolder, worktreeRegistrationOf
  * Every place that makes a worktree records it here as part of making it (`register`): a thread's or a subagent's
  * (`ThreadWorkspaceManager`, which pull request starts, drafts and forks go through too), a dispatch job's
  * (`WorktreeManager`) and a workflow agent's (`WorkflowWorkspace`). At start, the list is compared with the disk once
- * (`check`): worktrees an older version made are added from their thread's `workspace.json` and the workflow agents'
- * records, and a record whose folder is gone becomes lost, unless the folder's drive is not there.
+ * (`check`): worktrees an older version made whose folder is there are added from their thread's `workspace.json` and the
+ * workflow agents' records, and a record whose folder has gone since becomes lost, unless the folder's drive is not there.
  *
  * Nothing decides anything from the list yet: later steps move trimming, removal, bringing back and delete onto it.
  *
@@ -75,6 +75,8 @@ export interface WorktreeCheckReport {
   records: number
   /** Worktrees older versions made that got a record now. */
   adopted: number
+  /** Worktrees older versions made whose folder was already gone: there is nothing on disk to manage, so no record. */
+  goneBeforeAdoption: number
   live: number
   trimmed: number
   lost: number
@@ -244,8 +246,9 @@ export class WorktreeList {
   /**
    * Compares every record with the disk once, a slice at a time so the service keeps answering. `adopt` first adds the
    * worktrees older versions made that have no record: every thread's and subagent's named by a `workspace.json` in any
-   * profile, and every workflow agent's named by its record. That reads each thread's folder once, so it runs at start;
-   * without it the work follows the worktrees only.
+   * profile, and every workflow agent's named by its record. Only those whose folder is there, or whose drive or folder
+   * root is not (rule 6), get one: a folder already gone leaves nothing to manage. That reads each thread's folder once,
+   * so it runs at start; without it the work follows the worktrees only.
    *
    * A record whose folder is there is live (a trimmed one stays trimmed). One whose folder is gone becomes lost, unless
    * its drive or its worktree folder root is not there: then it is left as it is.
@@ -256,7 +259,7 @@ export class WorktreeList {
     const now = options.now ?? Date.now
     await this.ready()
     const pace = pacer()
-    const report: WorktreeCheckReport = { records: 0, adopted: 0, live: 0, trimmed: 0, lost: 0, unchanged: 0, changed: 0, ms: 0 }
+    const report: WorktreeCheckReport = { records: 0, adopted: 0, goneBeforeAdoption: 0, live: 0, trimmed: 0, lost: 0, unchanged: 0, changed: 0, ms: 0 }
     const disk = new DiskView(this.home)
     const seen = new Set<string>()
     const count = (state: WorktreeState | undefined): void => { if (state) report[state.kind]++; else report.unchanged++ }
@@ -271,6 +274,7 @@ export class WorktreeList {
           continue
         }
         const state = await disk.stateOf(found.path, { kind: 'live' }, now())
+        if (state?.kind === 'lost') { report.goneBeforeAdoption++; await pace(); continue }
         const record: WorktreeRecord = {
           schemaVersion: 1,
           id: randomUUID(),
