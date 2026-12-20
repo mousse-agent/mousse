@@ -1,6 +1,6 @@
 import { usePastedBotSecret } from './usePastedBotSecret'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
-import { ArrowDown, Brain, ChevronRight, CircleAlert, Clock, Image as ImageIcon, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
+import { ArrowDown, Brain, ChevronRight, CircleAlert, Image as ImageIcon, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
 import { findSentChips } from '../../../shared/inlineAttachments'
 import { isImageFile } from '../../../shared/replyImages'
 import { ChatWallpaper } from '../ChatWallpaper'
@@ -26,6 +26,7 @@ import { useMotionScale } from '../../lib/motion'
 import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
+import { BubbleTime, clampBotTools, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
 import { BotSteps } from './BotSteps'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
@@ -87,7 +88,6 @@ import { beginBotNavigation, holdBotNavigation } from './botMessageNavigation'
 import { botCommandSuggestions } from './botCommands'
 import { slotModels, submitBotChat } from './runBotCommand'
 import type { BotLocalNote } from '../../stores/botsStore'
-import { formatDurationLong, formatWorkedFor } from '../../utils/responseTimeline'
 import { WithSentQuotes } from '../QuotePill'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
@@ -394,20 +394,6 @@ function PinnedLine({ botId, item }: { botId: string; item: BotPinned }) {
   </button>
 }
 
-/** Reply, beside a bubble on hover. */
-function ReplyButton({ onReply }: { onReply(): void }) {
-  return <button type="button" className="bot-reply-button" aria-label="Reply" title="Reply" onClick={onReply}><Reply size={14} aria-hidden /></button>
-}
-
-/** The time in a bubble's corner; while the message is on its way, a small clock beside it, as in a messaging app. */
-function BubbleTime({ message, pending = false }: { message: BotChatMessage; pending?: boolean }) {
-  const at = message.action?.askedAt ?? message.at
-  return <time className="bot-bubble-time" dateTime={at}>
-    {message.action?.status === 'open' && 'Asked · '}{botGroupTime(at)}
-    {pending && <Clock size={10} strokeWidth={1.5} className="bot-bubble-sending" role="img" aria-label="Sending" />}
-  </time>
-}
-
 /** Under a bubble whose send failed on its way, after its quiet retries: "Not sent · Retry". */
 function NotSentLine({ onRetry }: { onRetry(): void }) {
   return <p className="bot-not-sent" role="status">Not sent · <button type="button" onClick={onRetry}>Retry</button></p>
@@ -421,14 +407,6 @@ export function workedMs(message: Pick<BotChatMessage, 'at'>, asked: Pick<BotCha
   if (!asked) return undefined
   const ms = Date.parse(message.at) - Date.parse(asked.at)
   return Number.isFinite(ms) && ms >= 0 ? ms : undefined
-}
-
-/** "Worked for 32s ›", as under a thread's prompt: the steps of the reply's work fold behind it. */
-function WorkedToggle({ ms, open, onToggle }: { ms?: number; open: boolean; onToggle(): void }) {
-  return <button type="button" className="bot-worked" aria-expanded={open} title={ms === undefined ? 'What I did' : `Worked for ${formatDurationLong(ms)}`} onClick={onToggle}>
-    {ms === undefined ? 'Steps' : formatWorkedFor(ms)}
-    <ChevronRight size={13} className="bot-worked-chevron" data-open={open || undefined} aria-hidden />
-  </button>
 }
 
 /**
@@ -452,7 +430,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
         {!!message.attachments?.length && <BotImageFiles files={message.attachments} pictures={message.pictures} />}
         {message.text && <div data-mousse="user-message" className="bot-you-bubble">
           <BotMessageFold id={message.id} measureKey={message.text} expanded={expanded} onToggle={onToggleExpand}
-            foot={(time || pending) ? <BubbleTime message={message} pending={pending && !unsent} /> : undefined}>
+            foot={(time || pending) ? <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
               <WithSentQuotes text={message.text} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
             </div>
@@ -460,7 +438,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
         </div>}
         {!!message.attachments?.length && <BotFilePreviews files={previewFiles([], message.attachments)} messageId={message.id} />}
-        {!message.text && (time || pending) && <BubbleTime message={message} pending={pending && !unsent} />}
+        {!message.text && (time || pending) && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} pending={pending && !unsent} />}
       </div>
     </div>
     {unsent && onRetrySend && <NotSentLine onRetry={() => onRetrySend(message.id)} />}
@@ -492,61 +470,6 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
  * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
  */
 interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
-
-/**
- * A reply's tools hang off its bubble's right edge. Beside a bubble too wide for them (a table, long words in a narrow
- * chat) they move into the bubble's lower right corner instead, marked `data-inside`: there they sit on the bubble's
- * own fill and its time steps aside while they show (bots.css), so the two are never drawn over each other; a Steps
- * button there keeps its place, the tools left of it. Measured by
- * their contents, which sit where they will show even while the box is still folded (its fold or open can lag the
- * pointer by a frame).
- */
-function clampBotTools(element: HTMLElement) {
-  const lane = element.closest('.chat-transcript')
-  if (!lane || !lane.clientWidth) return
-  element.style.removeProperty('--bot-tools-shift')
-  delete element.dataset.inside
-  const boxes = Array.from(element.children, (child) => child.getBoundingClientRect())
-  const right = Math.max(...boxes.map((box) => box.right))
-  if (!Number.isFinite(right)) return
-  const edge = lane.getBoundingClientRect().left + lane.clientWidth - 8
-  if (right <= edge) return
-  const bubble = element.parentElement?.querySelector(':scope > .bot-bubble')
-  // Inside the bubble's corner, clear of its rounded edge; never past the transcript's edge either.
-  let target = bubble ? Math.min(edge, bubble.getBoundingClientRect().right - 8) : edge
-  // A reply's Steps button sits in that corner when it has no time beside it: the tools then sit left of it, so it stays
-  // in sight and in reach.
-  const steps = bubble?.querySelector(':scope > .bot-bubble-foot > .bot-worked')?.getBoundingClientRect()
-  const width = right - Math.min(...boxes.map((box) => box.left))
-  if (steps && steps.right > target - width - 4) target = Math.min(target, steps.left - 8)
-  element.style.setProperty('--bot-tools-shift', `${-Math.ceil(right - target)}px`)
-  element.dataset.inside = ''
-}
-
-/**
- * Tools left open while the transcript changes width (the pointer still on the reply, the focus in them, the emoji grid
- * open, a reply read aloud) move again, so they never hang past it. Hidden tools take no width and are skipped. They
- * move in the next frame: moving them inside the observer's callback changes the layout it is reporting.
- */
-function useReclampOpenTools(transcript: RefObject<HTMLDivElement | null>) {
-  useEffect(() => {
-    const lane = transcript.current
-    if (!lane || typeof ResizeObserver === 'undefined') return
-    let width = lane.clientWidth
-    let pending = 0
-    const observer = new ResizeObserver(() => {
-      if (lane.clientWidth === width || pending) return
-      pending = requestAnimationFrame(() => {
-        pending = 0
-        width = lane.clientWidth
-        const open = Array.from(lane.querySelectorAll<HTMLElement>('.bot-message-tools')).filter((tools) => tools.getBoundingClientRect().width > 0)
-        open.forEach(clampBotTools)
-      })
-    })
-    observer.observe(lane)
-    return () => { observer.disconnect(); cancelAnimationFrame(pending) }
-  }, [transcript])
-}
 
 /** Who wrote a message, for its groups: the owner, the bot, or another of the owner's bots that sent it a message. */
 function senderOf(message: BotChatMessage): string {
@@ -689,7 +612,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {hasSteps && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
-        {time && (!message.action || message.action.status === 'open') && <BubbleTime message={message} />}
+        {time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
       </div>}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}
     </div>
