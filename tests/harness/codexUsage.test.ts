@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Harness } from '../../src/mms/harness/gateway'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import type { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
-import { useUserCodexReset, userCodexLimits } from '../../src/mms/harness/vendors/codex/managedRuntime'
+import { managedCodexUsage, useUserCodexReset, userCodexLimits, userCodexLimitsWithReason } from '../../src/mms/harness/vendors/codex/managedRuntime'
+import { reportedUsageWindows } from '../../src/mms/harness/vendors/codex/rateLimits'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { CODEX_CAPABILITIES } from '../../src/mms/harness/drivers/codex/adapter'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
@@ -44,6 +45,10 @@ describe("using a limit reset through the user's own Codex CLI", () => {
     const other = cli('chatgpt:other@example.com')
     await expect(useUserCodexReset(other, 'me@example.com', 'rc_1')).rejects.toThrow('another account')
     expect(other.consumeResetCredit).not.toHaveBeenCalled()
+    // Workspace-scoped file credential tuple matches by normalized email.
+    const workspaceTuple = cli(JSON.stringify(['chatgpt:terminal-workspace:ws_123', 'me@example.com']))
+    expect(await useUserCodexReset(workspaceTuple, 'Me@Example.com', 'rc_2')).toEqual({ outcome: 'reset' })
+    expect(workspaceTuple.consumeResetCredit).toHaveBeenCalledWith('rc_2', undefined)
     await expect(useUserCodexReset(undefined, 'me@example.com', undefined)).rejects.toThrow()
     await expect(useUserCodexReset(cli(undefined), null, undefined)).rejects.toThrow()
   })
@@ -62,6 +67,21 @@ describe("the plan's limits read now through the user's own Codex CLI", () => {
     expect(await userCodexLimits(cli(undefined, async () => ({ snapshot, at: 5, live: true })), 'me@example.com')).toBeUndefined()
     expect(await userCodexLimits(cli('chatgpt:me@example.com', async () => ({ snapshot, at: 5, live: true })), null)).toBeUndefined()
     expect(await userCodexLimits(undefined, 'me@example.com')).toBeUndefined()
+    // Workspace tuple matches by email and returns explicit stale reasons on miss.
+    const tuple = JSON.stringify(['chatgpt:terminal-workspace:ws_123', 'me@example.com'])
+    expect(await userCodexLimitsWithReason(cli(tuple, async () => ({ snapshot, at: 9, live: true })), 'Me@Example.com')).toEqual({ ok: true, snapshot, at: 9 })
+    expect(await userCodexLimitsWithReason(cli('chatgpt:other@example.com', async () => ({ snapshot, at: 5, live: true })), 'me@example.com')).toEqual({ ok: false, reason: 'other_account' })
+    expect(await userCodexLimitsWithReason(undefined, 'me@example.com')).toEqual({ ok: false, reason: 'cli_missing' })
+    expect(await userCodexLimitsWithReason(cli('chatgpt:me@example.com', async () => ({ snapshot, at: 5, live: false })), 'me@example.com')).toEqual({ ok: false, reason: 'read_failed' })
+    expect(managedCodexUsage(true, { snapshot, at: 1000 }, 2000, { staleReason: 'other_account' })).toMatchObject({ staleReason: 'other_account', message: 'Codex CLI is signed in to another account.' })
+  })
+
+  it('does not rewrite expired reset windows to 100% left', () => {
+    const past = Math.floor(Date.parse('2026-12-01T00:00:00.000Z') / 1000)
+    const windows = reportedUsageWindows({ primary: window(85, 300, past), secondary: null }, Date.parse('2026-12-20T00:00:00.000Z'))
+    expect(windows).toEqual([
+      { id: 'five_hour', label: '5-hour limit', remainingPercent: 15, resetsAt: '2026-12-01T00:00:00.000Z' }
+    ])
   })
 })
 

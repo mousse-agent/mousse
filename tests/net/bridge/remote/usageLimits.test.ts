@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { BRIDGE_REMOTE_METHODS, validateRemoteParams } from '../../../../src/mms/bridge/remote'
-import { deviceAccountKey, deviceUsageOf } from '../../../../src/mms/bridge/remote/deviceUsageLimits'
+import { deviceAccountKey, deviceUsageLimits, deviceUsageOf } from '../../../../src/mms/bridge/remote/deviceUsageLimits'
 import { METHOD_ACCESS } from '../../../../src/shared/net/accessClasses'
 import type { ProviderUsage } from '../../../../src/shared/providerAuth'
 import { cleanup } from '../hub/fixture'
@@ -95,5 +95,31 @@ describe('usage.limits', () => {
       { email: 'expired@example.com', limits: [], problem: 'read_failed' }
     ])
     expect(strings(told).join('\n')).not.toMatch(/cred-|Sign-in expired|Backup sign-in/)
+  })
+
+  it('triggers ensureFresh for onRequestOnly providers, waits briefly only when cold, omits expired windows, and forwards staleReason', async () => {
+    const fresh: ProviderUsage = reading({ readAt: iso(0) })
+    const calls: string[] = []
+    const cache = new Map<string, ProviderUsage>()
+    const reply = await deviceUsageLimits({
+      slots: () => [{ id: 'antigravity', label: 'Antigravity', onRequestOnly: true }],
+      listing: () => [],
+      cached: (id) => cache.get(id),
+      watch: () => true,
+      ensureFresh: async (id, opts) => {
+        calls.push(`${id}:${String(opts?.allowOnRequestOnly)}`)
+        cache.set(id, { ...fresh, staleReason: 'read_failed' })
+      },
+      coldWaitMs: 500,
+      clock: () => NOW
+    })
+    expect(calls).toEqual(['antigravity:true'])
+    expect(reply.providers[0]).toMatchObject({ state: 'shown', staleReason: 'read_failed' })
+
+    const expired = deviceUsageOf({ id: 'codex', label: 'Codex' }, 'codex', reading({
+      credit: undefined,
+      windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 10, resetsAt: iso(-60_000) }]
+    }), NOW)
+    expect(expired.state).toBe('no_info')
   })
 })

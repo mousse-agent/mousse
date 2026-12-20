@@ -1,6 +1,7 @@
 import { dirname, join } from 'path'
 import type { ApiKeyCredential, Credential, MutableModels } from '@earendil-works/pi-ai'
 import { readVercelGatewayCredits } from './vercelGatewayCredits'
+import { readOpenRouterCredits } from './openRouterCredits'
 import { planReplyProblem, UsageProblemError, usageProblemOf } from './planReplies'
 import { getEnvApiKey, getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { getModelEffortLevels } from '../../shared/modelEfforts'
@@ -92,7 +93,8 @@ export class ProviderAuthService {
   private static readonly PI_USAGE_READERS: Readonly<Record<string, (service: ProviderAuthService, provider: ConfiguredProvider) => Promise<ProviderUsage>>> = {
     xai: (service, provider) => service.fetchXaiUsage(provider),
     'opencode-go': (service, provider) => service.fetchOpenCodeGoUsage(provider),
-    'vercel-ai-gateway': (service, provider) => service.fetchVercelGatewayUsage(provider)
+    'vercel-ai-gateway': (service, provider) => service.fetchVercelGatewayUsage(provider),
+    openrouter: (service, provider) => service.fetchOpenRouterUsage(provider)
   }
 
   private static usageReaderFor(providerId: string): ((service: ProviderAuthService, provider: ConfiguredProvider) => Promise<ProviderUsage>) | undefined {
@@ -106,6 +108,7 @@ export class ProviderAuthService {
   private readonly modelsStore: FileModelsStore
   private readonly catalogOverlay: PiCatalogOverlay
   private readonly catalogListeners = new Set<() => void>()
+  private readonly credentialListeners = new Set<(providerId: string) => void>()
   private catalogSignature = ''
   private activeSessions = new Map<string, LoginSession>()
   private initPromise: Promise<void> | null = null
@@ -117,7 +120,11 @@ export class ProviderAuthService {
 
   constructor(authPath = join(getMousseHomeDir(), 'auth.json')) {
     const home = dirname(authPath)
-    this.credentials = new FileCredentialStore(authPath)
+    this.credentials = new FileCredentialStore(authPath, undefined, (providerId) => {
+      for (const listener of this.credentialListeners) {
+        try { listener(providerId) } catch { /* a listener must not break credential persistence */ }
+      }
+    })
     this.modelsStore = new FileModelsStore(join(home, 'models-cache.json'))
     this.models = builtinModels({ credentials: this.credentials, modelsStore: this.modelsStore })
     for (const id of EXCLUDED_PI_PROVIDER_IDS) this.models.deleteProvider(id)
@@ -555,6 +562,12 @@ export class ProviderAuthService {
     await this.credentials.delete(providerId)
   }
 
+  /** Fires when a stored provider credential identity/key changes or is deleted. */
+  onCredentialsChanged(listener: (providerId: string) => void): () => void {
+    this.credentialListeners.add(listener)
+    return () => { this.credentialListeners.delete(listener) }
+  }
+
   /**
    * Fetch subscription limits daemon-side; credentials never cross the protocol boundary. `include`
    * leaves providers out before anything is fetched (a profile's removed providers: `providerAccess`).
@@ -565,6 +578,13 @@ export class ProviderAuthService {
     const configuredProviders = this.getConfiguredProviders().filter((provider) => include(provider.id))
     const providers = await Promise.all(
       configuredProviders.map(async (provider) => {
+        if (this.local.has(provider.id) || provider.id.startsWith('local-')) return {
+          ...provider,
+          status: 'unavailable' as const,
+          windows: [],
+          problem: 'local' as const,
+          message: 'Local server (no quota).'
+        }
         if (provider.id === 'anthropic') return {
           ...provider,
           status: 'unavailable' as const,
@@ -741,6 +761,13 @@ export class ProviderAuthService {
     const apiKey = this.getStoredApiKey(provider.id)
     if (!apiKey) return { ...provider, status: 'error', windows: [], message: 'No API key' }
     return { ...provider, ...(await readVercelGatewayCredits(apiKey)) }
+  }
+
+  /** OpenRouter's account balance (or per-key cap when configured), read with the stored API key. */
+  private async fetchOpenRouterUsage(provider: ConfiguredProvider): Promise<ProviderUsage> {
+    const apiKey = this.getStoredApiKey(provider.id)
+    if (!apiKey) return { ...provider, status: 'error', windows: [], message: 'No API key' }
+    return { ...provider, ...(await readOpenRouterCredits(apiKey)) }
   }
 
   private async fetchOpenCodeGoUsage(provider: ConfiguredProvider) {

@@ -237,7 +237,7 @@ import { SpeechRelay } from './speech/SpeechRelay'
 import { BrowserHostTransport } from './browser/BrowserHostTransport'
 import { AgentBrowser } from './browser/AgentBrowser'
 import { systemClock } from './net/clock'
-import { LimitPoller } from './usageHistory/limitPoller'
+import { usageStore } from './usage/UsageStore'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
 import { onThreadBranchChanged } from './workspace/threadHeads'
@@ -662,8 +662,8 @@ export class MmsProfileServices {
   private readonly botStore: BotStore | null
   /** The daily purge of deleted bots past their 30 days, also while the schedulers are off. */
   private botSweepTimer: ReturnType<typeof setInterval> | null = null
-  /** The background read of the usage limits, for their trends (`limitPoller.ts`). */
-  private readonly limitPoller = new LimitPoller(this)
+  private usageInvalidatedUnsubscribe?: () => void
+  private credentialsChangedUnsubscribe?: () => void
   /** Phase 5 (SPEC §15.1): durable bearer credentials of the Mousse MCP server. */
   readonly mcpCredentials: McpCredentials
   /** Phase 5: Mousse's tools for vendor runtimes over MCP Streamable HTTP on 127.0.0.1. */
@@ -975,6 +975,9 @@ export class MmsProfileServices {
     this.harness = this.harnessImpl
     // A background catalogue refresh reaches the pickers as a snapshots event.
     this.catalogUnsubscribe = this.providerAuth.onCatalogChanged?.(() => this.harnessImpl?.catalogChanged())
+    // Account/credential changes immediately drop cached limits and fence stale in-flight writes.
+    this.usageInvalidatedUnsubscribe = this.harnessImpl.instances.onUsageInvalidated?.((instanceId) => usageStore(this).invalidate(instanceId))
+    this.credentialsChangedUnsubscribe = this.providerAuth.onCredentialsChanged?.((providerId) => usageStore(this).invalidate(providerId))
     this.harnessImpl.startModelRefreshSchedule()
     this.orchestrator.setHarness(this.harnessImpl)
     // Personal bots (PR 6): their own database under `<profileHome>/bots/`, which older builds never open.
@@ -3412,7 +3415,9 @@ export class MmsProfileServices {
     this.scheduled.beginShutdown()
     if (this.botSweepTimer) clearInterval(this.botSweepTimer)
     this.botSweepTimer = null
-    this.limitPoller.stop()
+    this.usageInvalidatedUnsubscribe?.()
+    this.credentialsChangedUnsubscribe?.()
+    usageStore(this).stop()
     if (this.secretSweepTimer) clearInterval(this.secretSweepTimer)
     this.secretSweepTimer = null
     this.secretRequests?.dispose()
@@ -4047,7 +4052,7 @@ export class MmsProfileServices {
       this.botSweepTimer.unref?.()
     }
     // Reads the usage limits every 15 minutes, its first read a full interval after start.
-    this.limitPoller.start()
+    usageStore(this).startPolling()
     // A profile started after the daemon is ready (created, restored) runs its deferred passes now.
     if (this.daemonReady()) this.startAfterReadyWork()
   }

@@ -10,7 +10,7 @@ import { CodexAdapter } from '../../drivers/codex/adapter'
 import { ChatGptAuth, type ChatGptAuthOptions, type ChatGptStatus } from '../../chatgpt/chatgptAuth'
 import type { ChatGptModel } from '../../chatgpt/models'
 import type { AuthReading, DriverContext, DriverRuntime, RuntimeUsage } from '../../driver'
-import type { UseLimitResetResponse } from '../../../../shared/providerAuth'
+import type { UseLimitResetResponse, UsageStaleReason } from '../../../../shared/providerAuth'
 import type { RateLimitSnapshot } from './protocol'
 import { reportedUsageWindows, snapshotPlan, snapshotResets } from './rateLimits'
 import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
@@ -110,16 +110,61 @@ export function managedAuthReading(status: ChatGptStatus, subject: string | unde
 /**
  * A managed entry's usage: the windows of a snapshot of the plan's limits, with ChatGPT's own page
  * beside it. A snapshot read just now (`live`) is undated; one Codex sent on an earlier turn
- * (`account/rateLimits/updated`) says when.
+ * (`account/rateLimits/updated`) says when and, when known, why it could not be refreshed.
  */
-export function managedCodexUsage(signedIn: boolean, reported: { snapshot: RateLimitSnapshot; at: number } | undefined, nowMs: number, options: { live?: boolean } = {}): RuntimeUsage {
+export function managedCodexUsage(
+  signedIn: boolean,
+  reported: { snapshot: RateLimitSnapshot; at: number } | undefined,
+  nowMs: number,
+  options: { live?: boolean; staleReason?: UsageStaleReason } = {}
+): RuntimeUsage {
   const link = { manageUrl: CHATGPT_USAGE_URL }
   if (!signedIn) return { status: 'unavailable', windows: [], message: 'Sign in with ChatGPT to see limits.', ...link }
   const windows = reportedUsageWindows(reported?.snapshot, nowMs)
   if (!reported || !windows.length) return { status: 'unavailable', windows: [], message: 'For current limits, open ChatGPT Usage.', ...link }
   const plan = snapshotPlan(reported.snapshot)
   const resets = snapshotResets(reported.snapshot)
-  return { status: 'available', windows, ...(plan ? { plan } : {}), ...(resets ? { resets } : {}), ...(options.live ? {} : { readAt: new Date(reported.at).toISOString() }), ...link }
+  const staleNote =
+    options.staleReason === 'other_account' ? 'Codex CLI is signed in to another account.'
+      : options.staleReason === 'cli_missing' ? 'Codex CLI not found.'
+        : options.staleReason === 'read_failed' ? "Couldn't refresh limits."
+          : undefined
+  return {
+    status: 'available',
+    windows,
+    ...(plan ? { plan } : {}),
+    ...(resets ? { resets } : {}),
+    ...(options.live ? {} : { readAt: new Date(reported.at).toISOString() }),
+    ...(options.staleReason ? { staleReason: options.staleReason } : {}),
+    ...(staleNote ? { message: staleNote } : {}),
+    ...link
+  }
+}
+
+/** Extracts the normalized email from a Codex account reading (including terminal-workspace JSON tuples). */
+function codexAccountEmail(account: { email?: string; subject?: string } | undefined): string | undefined {
+  if (!account) return undefined
+  if (account.email) {
+    const email = account.email.trim().toLowerCase()
+    if (email.includes('@')) return email
+  }
+  const subject = account.subject
+  if (!subject) return undefined
+  if (subject.startsWith('chatgpt:')) {
+    const email = subject.slice('chatgpt:'.length).trim().toLowerCase()
+    return email.includes('@') ? email : undefined
+  }
+  if (subject.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(subject) as unknown
+      if (Array.isArray(parsed) && typeof parsed[1] === 'string' && parsed[1].includes('@')) {
+        return parsed[1].trim().toLowerCase()
+      }
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
 }
 
 /** An email a sign-in reports, when it is one: trimmed, bounded, with no spaces or control characters. */
@@ -143,27 +188,39 @@ export async function useUserCodexReset(userCodex: UserCodexLimits | undefined, 
   if (!userCodex || !wanted) throw new Error('Codex CLI is not available to use a reset.')
   // Read the CLI's sign-in now, not a cached one: a credit must never be spent for an account that just changed.
   await userCodex.status({ force: true })
-  if (userCodex.account()?.subject !== `chatgpt:${wanted}`) throw new Error('Codex CLI is signed in to another account.')
+  if (codexAccountEmail(userCodex.account()) !== wanted) throw new Error('Codex CLI is signed in to another account.')
   return userCodex.consumeResetCredit(creditId, signal)
 }
+
+export type UserCodexLimitsResult =
+  | { ok: true; snapshot: RateLimitSnapshot; at: number }
+  | { ok: false; reason: UsageStaleReason }
 
 /**
  * The plan's limits read now through the user's own Codex CLI and its stored sign-in
  * (`account/rateLimits/read`: Codex asks its own backend; Mousse calls nothing itself), only when
- * that sign-in is the same ChatGPT account as the managed one (by email). Undefined otherwise or
- * when the read fails, so another account's limits are never shown here.
+ * that sign-in is the same ChatGPT account as the managed one (by normalized email, including
+ * file-stored workspace tuples). Returns why it was skipped or failed so another account's limits
+ * are never shown here.
  */
-export async function userCodexLimits(userCodex: UserCodexLimits | undefined, email: string | null | undefined, signal?: AbortSignal): Promise<{ snapshot: RateLimitSnapshot; at: number } | undefined> {
+export async function userCodexLimitsWithReason(userCodex: UserCodexLimits | undefined, email: string | null | undefined, signal?: AbortSignal): Promise<UserCodexLimitsResult> {
   const wanted = email?.trim().toLowerCase()
-  if (!userCodex || !wanted) return undefined
+  if (!userCodex) return { ok: false, reason: 'cli_missing' }
+  if (!wanted) return { ok: false, reason: 'other_account' }
   try {
     await userCodex.status()
-    if (signal?.aborted || userCodex.account()?.subject !== `chatgpt:${wanted}`) return undefined
+    if (signal?.aborted) return { ok: false, reason: 'read_failed' }
+    if (codexAccountEmail(userCodex.account()) !== wanted) return { ok: false, reason: 'other_account' }
     const read = await userCodex.rateLimits(signal)
-    return read.live ? { snapshot: read.snapshot, at: read.at } : undefined
+    return read.live ? { ok: true, snapshot: read.snapshot, at: read.at } : { ok: false, reason: 'read_failed' }
   } catch {
-    return undefined
+    return { ok: false, reason: 'read_failed' }
   }
+}
+
+export async function userCodexLimits(userCodex: UserCodexLimits | undefined, email: string | null | undefined, signal?: AbortSignal): Promise<{ snapshot: RateLimitSnapshot; at: number } | undefined> {
+  const result = await userCodexLimitsWithReason(userCodex, email, signal)
+  return result.ok ? { snapshot: result.snapshot, at: result.at } : undefined
 }
 
 const MANAGED_EFFORTS: ReadonlySet<string> = new Set(REASONING_LEVELS)
@@ -439,8 +496,8 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
       }
       const reported = codex.reportedRateLimits(identity)
       if (reported && Date.now() - reported.at < REPORTED_LIMITS_FRESH_MS) return owned(managedCodexUsage(true, reported, Date.now()))
-      const live = await userCodexLimits(deps.userCodex?.(), status.email, signal)
-      if (!live) return owned(managedCodexUsage(true, reported, Date.now()))
+      const live = await userCodexLimitsWithReason(deps.userCodex?.(), status.email, signal)
+      if (!live.ok) return owned(managedCodexUsage(true, reported, Date.now(), { staleReason: live.reason }))
       codex.keepRateLimits(live.snapshot, identity)
       return owned(managedCodexUsage(true, live, Date.now(), { live: true }))
     },
