@@ -3,15 +3,16 @@ import { narrowPermissionMode } from '../permissionMode'
 import type { NetEngineStatus } from './local'
 
 /** Only hello proofs that verified but collided with a live pin enter this list. */
-export function verifiedRoutes<T extends { node: string }>(
+export function verifiedRoutes<T extends { node: string; deviceId?: string }>(
   rows: readonly T[],
   conflicts: NetEngineStatus['computerConflicts'],
   online: (row: T) => boolean
 ): Map<string, T[]> {
-  const present = new Set(rows.map(row => row.node))
+  // Copied profiles can prove the same computer key from different endpoints.
+  const endpoints = new Map(rows.map(row => [row.node, row.deviceId]))
   const holders = new Map<string, string>()
   for (const { holder, refused } of conflicts ?? []) {
-    if (holder && present.has(holder)) holders.set(refused, holder)
+    if (holder && endpoints.get(holder) && endpoints.get(holder) === endpoints.get(refused)) holders.set(refused, holder)
   }
   const groups = new Map<string, T[]>()
   for (const row of rows) {

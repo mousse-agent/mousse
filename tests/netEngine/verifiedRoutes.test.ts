@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { commonAccess, verifiedRoutes } from '../../src/shared/netEngine/verifiedRoutes'
 
 const proof = { computer: 'cmp_1', name: 'AEONIX', holder: 'direct', refused: 'account', at: 1 }
-const rows = ['account', 'direct', 'other'].map(node => ({ node, name: 'AEONIX' }))
+const rows = ['account', 'direct', 'other'].map(node => ({ node, name: 'AEONIX', deviceId: 'same-endpoint' }))
 
 test('only a verified collision groups two routes, with the live route as the list source', () => {
   for (const live of ['direct', 'account']) {
@@ -10,6 +10,7 @@ test('only a verified collision groups two routes, with the live route as the li
     expect([...groups.keys()]).toEqual([live, 'other'])
     expect(groups.get(live)?.map(row => row.node)).toEqual(['direct', 'account'])
   }
+  expect(verifiedRoutes(rows.map(row => ({ ...row, deviceId: row.node })), [proof], () => true).size).toBe(3)
   expect(verifiedRoutes(rows, [], () => false).size).toBe(3)
   expect(verifiedRoutes(rows.slice(0, 1), [proof], () => false).has('account')).toBe(true)
   expect(verifiedRoutes(rows, [proof], () => false).has('direct')).toBe(true)

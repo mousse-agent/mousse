@@ -3516,17 +3516,18 @@ export class NetEngineService implements EngineDirectoryPort {
 
   // ---------------------------------------------------------------- the peer directory's engine half
 
-  rows(): PeerRow[] {
+  rows(displayOnly = false): PeerRow[] {
     const started = this.started
     if (!started) return []
     const current = mousseVersion()
     const serving = started.peers.all().filter(row => isServingState(row.state))
-    const primary = verifiedRoutes(
-      serving.map(row => ({ node: row.localId })),
-      this.computerConflicts(),
+    const conflicts = displayOnly ? this.computerConflicts() : []
+    const primary = conflicts.length > 0 && verifiedRoutes(
+      serving.map(row => ({ node: row.localId, deviceId: DeviceRegistry.keyOf(row.endpoint) })),
+      conflicts,
       row => started.sessions.online(row.node)
     )
-    return serving.filter(row => primary.has(row.localId))
+    return serving.filter(row => !primary || primary.has(row.localId))
       .map((row) => {
         // Online and last seen are the computer's one status (`docs/plans/online-status.md`).
         const status = this.computerStatus(row.localId)

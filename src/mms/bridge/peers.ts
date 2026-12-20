@@ -51,7 +51,7 @@ export interface EngineDirectoryPort {
   on(): boolean
   /** The engine's switch is off, or it has started: what it lists is known. */
   settled(): boolean
-  rows(): PeerRow[]
+  rows(displayOnly?: boolean): PeerRow[]
   /** Whether `node` is one of this profile's engine pairings (in any state). */
   isEngine(node: NodeId): boolean
   serving(node: NodeId): boolean
@@ -202,7 +202,7 @@ export class PeerDirectory {
     const v1 = this.options.net.v1On()
       ? ((await this.options.net.nodesView()) as { nodes: PeerRow[] }).nodes
       : []
-    return { nodes: [...v1, ...(engine?.rows() ?? [])].map((row) => this.named(row)) }
+    return { nodes: [...v1, ...(engine?.rows(true) ?? [])].map((row) => this.named(row)) }
   }
 
   /**
@@ -217,7 +217,7 @@ export class PeerDirectory {
     const v1 = this.options.net.v1On() ? v1Computers(this.options.net) : []
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
-    const paired = (engine?.rows() ?? [])
+    const paired = (engine?.rows(true) ?? [])
       .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && (options.notUsed || !this.notUsed(row.node)))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return [...(v1 ?? []), ...paired].map((row) => this.named(row))
@@ -237,7 +237,7 @@ export class PeerDirectory {
     const v1 = this.options.net.v1On() ? v1Computers(this.options.net, { away: true }) : []
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
-    const paired = (engine?.rows() ?? [])
+    const paired = (engine?.rows(true) ?? [])
       .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false && !this.notUsed(row.node))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return { computers: [...(v1 ?? []), ...paired].map((row) => this.named(row)), v1Unknown: !v1 }
