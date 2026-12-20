@@ -331,3 +331,79 @@ describe('the Mousse ID profile', () => {
     expect(plus.view().plus?.profile).toBeUndefined()
   })
 })
+
+describe('choosing the Mousse ID picture', () => {
+  const PROFILE = { username: 'ada', avatarUrl: 'https://plus.test/v1/avatars/lilac.webp', revision: 7 }
+  const EMBER = 'https://plus.test/v1/avatars/ember.webp'
+  /** `netEngine.plus.pictures` and `netEngine.plus.setPicture` as a window calls them, over a signed-in helper. */
+  async function picker(replies: Record<string, Json | Error>) {
+    const methods = new Map<string, { validate: (p: unknown) => unknown; handle: (...args: unknown[]) => Promise<unknown> }>()
+    const registry = { register: (m: { method: string }) => methods.set(m.method, m as never) }
+    const h = helper({ 'plus.status': { ...LINKED, profile: PROFILE }, ...replies })
+    let changes = 0
+    const plus = new EnginePlus(() => { changes++ })
+    plus.attach(h.stub)
+    await settle()
+    registerNetEngineMethods(registry as unknown as DomainHandlerRegistry, () => ({ plus, status: () => plus.view() }) as never)
+    const call = async (method: string, params: Json) => {
+      const m = methods.get(method)!
+      return m.handle({}, m.validate(params), { profileId: 'p1' }) as Promise<{ plus?: { profile?: unknown }; pictures?: unknown }>
+    }
+    return { h, plus, call, changes: () => changes }
+  }
+
+  it('saves the chosen default by its id and shows the new picture at once', async () => {
+    const { h, call, changes } = await picker({ 'plus.profile.set': { profile: { username: 'ada', avatarUrl: EMBER, revision: 8 } } })
+    const before = changes()
+    const status = await call('netEngine.plus.setPicture', { id: 'ember' })
+    expect(h.sent('plus.profile.set')).toEqual([{ avatar: 'ember' }])
+    expect(status.plus?.profile).toEqual({ username: 'ada', avatarUrl: EMBER, revision: 8 })
+    expect(changes()).toBeGreaterThan(before)
+  })
+
+  it('never rolls back a newer profile that arrived while the choice was saved', async () => {
+    // The dashboard changed the picture again (revision 9) before this computer's answer (revision 8) came back.
+    const { h, call } = await picker({ 'plus.profile.set': { profile: { username: 'ada', avatarUrl: EMBER, revision: 8 } } })
+    h.emit({ ev: 'plus.profile', username: 'ada', avatarUrl: 'https://plus.test/v1/avatars/tide.webp', revision: 9 })
+    const status = await call('netEngine.plus.setPicture', { id: 'ember' })
+    expect(status.plus?.profile).toMatchObject({ avatarUrl: 'https://plus.test/v1/avatars/tide.webp', revision: 9 })
+  })
+
+  it('sends Plus only a default picture id', async () => {
+    const { h, call } = await picker({})
+    for (const id of [undefined, 5, '', 'Ember', '../avatars/x', 'ember\n', 'a'.repeat(65), 'https://plus.test/x.webp']) {
+      await expect(call('netEngine.plus.setPicture', { id })).rejects.toMatchObject({ code: 'bad_request' })
+    }
+    expect(h.sent('plus.profile.set')).toHaveLength(0)
+  })
+
+  it('offers only defaults with an id and an address the window may load, in Plus order', async () => {
+    const defaults = [
+      { id: 'lilac', url: 'https://plus.test/v1/avatars/lilac.webp' },
+      { id: 'sorbet', url: 'http://plus.test/v1/avatars/sorbet.webp' },
+      { id: 'lagoon', url: 'javascript:alert(1)' },
+      { id: 'honey', url: 'https://u:p@plus.test/v1/avatars/honey.webp' },
+      { id: 'Cosmos', url: 'https://plus.test/v1/avatars/cosmos.webp' },
+      { id: 'lilac', url: 'https://plus.test/v1/avatars/lilac-2.webp' },
+      'tide',
+      { id: 'ember', url: 'http://127.0.0.1:18788/v1/avatars/ember.webp' }
+    ]
+    const { call } = await picker({ 'plus.profile.defaults': { defaults } })
+    expect((await call('netEngine.plus.pictures', {})).pictures).toEqual([
+      { id: 'lilac', url: 'https://plus.test/v1/avatars/lilac.webp' },
+      { id: 'ember', url: 'http://127.0.0.1:18788/v1/avatars/ember.webp' }
+    ])
+  })
+
+  it('shows a refused choice as a plain line, never the words the helper or Plus used', async () => {
+    for (const code of ['rate_limited', 'unavailable', 'forbidden', 'invalid', 'unreachable', 'not_linked', 'plus_error', 'bad_answer']) {
+      const reason = `Plus answered ${code} (503) internal detail`
+      const { call, plus } = await picker({ 'plus.profile.set': new NetError('internal', reason, { details: { helper: code, reason } }) })
+      const refused = await call('netEngine.plus.setPicture', { id: 'ember' }).then(() => undefined, (error: Error) => error)
+      expect(refused).toBeInstanceOf(Error)
+      expect(refused!.message).not.toContain('internal detail')
+      expect(refused!.message.length).toBeGreaterThan(0)
+      expect(plus.view().plus?.profile).toEqual(PROFILE)
+    }
+  })
+})

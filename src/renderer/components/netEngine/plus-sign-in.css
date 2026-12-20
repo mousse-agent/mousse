@@ -114,3 +114,72 @@ html[data-theme='light'] .plus-signin-hero .plus-signin-btn.primary {
 .plus-signin-alt:hover {
   color: var(--text-primary);
 }
+
+/* The Mousse ID picture picker, under the Mousse ID row (Change picture): the default pictures in one wrapping
+   line, aligned with the row's text, and one muted line under them. A picture is its own colour, so the current
+   one takes the same ring as a profile colour swatch, and focus grows it a little instead of filling it. */
+.plus-picture-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-8) 0 var(--space-4) calc(28px + var(--space-12));
+}
+
+.plus-picture-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-12);
+}
+
+.plus-picture-option,
+.plus-picture-place {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+
+.plus-picture-option {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  transition: transform calc(120ms * var(--ui-motion-scale, 1));
+}
+
+.plus-picture-option img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+
+.plus-picture-option[aria-checked='true'] {
+  box-shadow: 0 0 0 2px var(--surface-base), 0 0 0 3.5px var(--text-primary);
+  cursor: default;
+}
+
+.plus-picture-option:hover:not(:disabled),
+.plus-picture-option:focus-visible {
+  outline: none;
+  transform: scale(1.12);
+}
+
+/* While one is saved the others wait, dimmed; the one being saved stays as it is. */
+.plus-picture-option:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.plus-picture-place {
+  background: var(--ui-hover);
+}
+
+.plus-picture-note {
+  margin: 0;
+  font-size: var(--settings-fs-small, 12.5px);
+}
+
+html[data-theme='high-contrast'] .plus-picture-option[aria-checked='true'] {
+  box-shadow: 0 0 0 2px var(--surface-base), 0 0 0 4px Highlight;
+}

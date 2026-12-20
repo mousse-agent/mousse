@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
 - A bot's header now names the work it is doing, not work held for hours, and its work list shows each task's status in full with tooltips beside the list.
 - A bot's automation run that was cut off and left waiting for you now ends when the automation runs again, so it no longer sits held for hours.
 - When a thread a bot started asks you several questions at once, the bot can show them as one card in its chat, and one Send passes all your answers to the thread as yours.

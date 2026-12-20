@@ -2,6 +2,7 @@ import { NetError } from '../../shared/net'
 import type {
   NetEngineAccount,
   NetEnginePlus,
+  NetEnginePlusPicture,
   NetEnginePlusProfile,
   NetEngineLinkState,
   NetEngineRelayClass,
@@ -33,6 +34,18 @@ const PLUS_TEXT: Record<string, string> = {
   bad_code: "That isn't a sign-in code. Copy it from the Mousse ID page and try again.",
   no_link: 'No sign-in is waiting for a code. Sign in again.',
   code_rejected: PLUS_CODE_REJECTED
+}
+
+/**
+ * What a refused picture change (`plus.profile.set`) reads as, beside `PLUS_TEXT`: Plus's own refusals of a default
+ * picture (docs in mousse-plus `profile-api.md`). The helper does not pass Plus's wait on, so a busy Plus reads as
+ * a few seconds.
+ */
+const PICTURE_TEXT: Record<string, string> = {
+  ...PLUS_TEXT,
+  unavailable: 'Mousse ID is busy. Try again in a few seconds.',
+  forbidden: "This Mousse ID is closing, so its picture can't change.",
+  invalid: "That picture isn't offered any more. Pick another."
 }
 
 /** What a helper failure on this computer (`error: "local"`) reads as, by its `local` reason code. */
@@ -114,6 +127,25 @@ export function safeAvatarUrl(value: unknown): string | undefined {
   }
 }
 
+/** A default picture's id as Plus names them (`lilac`, `sorbet`, ...): what the window may send back. */
+export function isPlusPictureId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(value)
+}
+
+/**
+ * The default pictures from `plus.profile.defaults` `defaults`, in Plus's order: each with an id the window may send
+ * back and an address it may load (`safeAvatarUrl`); anything else, and a repeated id, is left out.
+ */
+export function picturesOf(value: unknown): NetEnginePlusPicture[] {
+  const pictures: NetEnginePlusPicture[] = []
+  for (const entry of Array.isArray(value) ? value.slice(0, 64) : []) {
+    const raw = entry && typeof entry === 'object' ? (entry as Json) : {}
+    const url = safeAvatarUrl(raw.url)
+    if (isPlusPictureId(raw.id) && url && !pictures.some((p) => p.id === raw.id)) pictures.push({ id: raw.id, url })
+  }
+  return pictures
+}
+
 /** `{username, avatarUrl, revision}` from `plus.status` `profile` or a `plus.profile` event; undefined when unusable. */
 export function profileOf(value: unknown): NetEnginePlusProfile | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -188,11 +220,11 @@ function localCode(error: unknown): string | undefined {
  * A helper failure as the window shows it; its code stays in `details.reason`, and a failure on this computer
  * keeps what failed in `details.local`.
  */
-function plusError(error: unknown): NetError {
+function plusError(error: unknown, texts: Record<string, string> = PLUS_TEXT): NetError {
   const code = helperCode(error)
   if (!code) return error instanceof NetError ? error : new NetError('internal', PLUS_FAILED)
   const local = localCode(error)
-  const text = (local && PLUS_LOCAL_TEXT[local]) || PLUS_TEXT[code]
+  const text = (local && PLUS_LOCAL_TEXT[local]) || texts[code]
   const kind = code === 'unreachable' ? 'route_unreachable' : code === 'unlinked' ? 'revoked' : text && !local ? 'forbidden' : 'internal'
   return new NetError(kind, text ?? PLUS_FAILED, { details: { reason: code, ...(local ? { local } : {}) } })
 }
@@ -346,6 +378,14 @@ export class EnginePlus {
     this.changed()
   }
 
+  /** A new revision of the Mousse ID profile shows; an older one, or one while signed out, is dropped. */
+  private showProfile(value: unknown): void {
+    const profile = profileOf(value)
+    if (!this.plus?.linked || !profile || (this.plus.profile && this.plus.profile.revision > profile.revision)) return
+    this.plus = { ...this.plus, profile }
+    this.changed()
+  }
+
   private list(reply: Json): void {
     this.removals = new Map()
     for (const r of Array.isArray(reply.removals) ? reply.removals : []) {
@@ -375,14 +415,8 @@ export class EnginePlus {
         // is signed out, with nothing to show as an error.
         void this.refreshStatus()
         return
-      case 'plus.profile': {
-        // A new revision of the Mousse ID profile. An older one, or one while signed out, is dropped.
-        const profile = profileOf(event)
-        if (!this.plus?.linked || !profile || (this.plus.profile && this.plus.profile.revision > profile.revision)) return
-        this.plus = { ...this.plus, profile }
-        this.changed()
-        return
-      }
+      case 'plus.profile':
+        return this.showProfile(event)
       case 'plus.reach': {
         if (!this.plus) return
         const since = num(event.since)
@@ -494,12 +528,12 @@ export class EnginePlus {
     }
   }
 
-  private async call(op: string, fields: Json = {}): Promise<Json> {
+  private async call(op: string, fields: Json = {}, texts?: Record<string, string>): Promise<Json> {
     if (op.startsWith('plus.') && !enginePlusOn()) throw new NetError('forbidden', PLUS_TEXT.plus_off!)
     try {
       return await this.require().request(op, fields)
     } catch (error) {
-      throw plusError(error)
+      throw plusError(error, texts)
     }
   }
 
@@ -545,6 +579,20 @@ export class EnginePlus {
     const revision = this.statusRevision
     const reply = await this.call('plus.refresh')
     if (this.statusRevision === revision) this.status(reply)
+  }
+
+  /** The default pictures Plus offers, for the picker. */
+  async pictures(): Promise<NetEnginePlusPicture[]> {
+    return picturesOf((await this.call('plus.profile.defaults')).defaults)
+  }
+
+  /**
+   * Choose default picture `id`. Plus answers the profile as it is now, which shows at once, under the same revision
+   * rule as the `plus.profile` event the helper also sends.
+   */
+  async setPicture(id: string): Promise<void> {
+    const reply = await this.call('plus.profile.set', { avatar: id }, PICTURE_TEXT)
+    this.showProfile(reply.profile)
   }
 
   async signOut(): Promise<void> {

@@ -24,6 +24,9 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.plus.code',
   'netEngine.plus.refresh',
   'netEngine.plus.signOut',
+  // The Mousse ID picture: the default pictures Plus offers, and choosing one of them
+  'netEngine.plus.pictures',
+  'netEngine.plus.setPicture',
   'netEngine.removeEverywhere.plan',
   'netEngine.removeEverywhere',
   'netEngine.removeEverywhere.answer',
@@ -739,6 +742,12 @@ export interface NetEnginePlusProfile {
   avatarUrl?: string
   /** Plus's revision of the profile; a newer one replaces an older one. */
   revision: number
+}
+
+/** One of the default pictures Plus offers (`plus.profile.defaults`): its id and where Plus serves it. */
+export interface NetEnginePlusPicture {
+  id: string
+  url: string
 }
 
 export interface NetEnginePlus {
