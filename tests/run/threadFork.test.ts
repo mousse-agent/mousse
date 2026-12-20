@@ -623,4 +623,59 @@ describe('fork point seeding (M5)', () => {
       await stop()
     }
   }, 180_000)
+
+  it('does not carry forward an undone code action into a later conversation turn fork', async () => {
+    const { f, service, stop } = await bootWithRepo((input) => {
+      if (input.prompt.includes('Write v1')) writeFileSync(join(input.cwd!, 'value.txt'), 'v1\n')
+      if (input.prompt.includes('Write v2')) writeFileSync(join(input.cwd!, 'value.txt'), 'v2\n')
+      return 'done'
+    })
+    try {
+      const project = service.projects.openProject(f.repo)
+      const source = service.threads.createThread('Source', project.id)
+      service.orchestrator.setThreadModelOverride(source.id, PI)
+      await service.orchestrator.send({ content: 'Write v1', mode: 'agent' }, false, { threadId: source.id, clientRequestId: 'undo-cf-1' })
+      await service.orchestrator.send({ content: 'Write v2', mode: 'agent' }, false, { threadId: source.id, clientRequestId: 'undo-cf-2' })
+
+      const sourceDir = service.threads.getThreadDir(source.id)
+      const actionsPath = join(sourceDir, 'actions.json')
+      const actions = JSON.parse(readFileSync(actionsPath, 'utf8')) as Array<Record<string, unknown>>
+      const run2Action = actions.find((action) => action.turnId === `run:thread:${source.id}:ordinal:2`)!
+      // Simulate Undo of run 2: action2 is marked undone while its endSha (v2) remains recorded.
+      run2Action.state = 'undone'
+      const run3 = await service.runEngine.dispatch({ kind: 'send', threadId: source.id, clientRequestId: 'undo-cf-3', source: 'gui' })
+      if (run3.status !== 'accepted') throw new Error('run3 not accepted')
+      service.runEngine.markStarting(run3.runId)
+      service.runEngine.markRunning(run3.runId)
+      service.runEngine.markTerminal(run3.runId, 'completed')
+      actions.push({
+        scope: 'conversation',
+        id: 'conv-after-undo',
+        turnId: run3.runId,
+        conversationBranchId: 'main',
+        presentationMessageStart: 0,
+        presentationMessageEnd: 2,
+        startSha: '',
+        endSha: '',
+        commits: [],
+        changedPaths: [],
+        childIntegrations: [],
+        externalEffects: [],
+        reversible: true,
+        state: 'completed',
+        createdAt: new Date().toISOString()
+      })
+      writeFileSync(actionsPath, JSON.stringify(actions, null, 2))
+
+      const forked = await service.runEngine.forkThread({
+        sourceThreadId: source.id,
+        atRunOrdinal: 3,
+        clientRequestId: 'undo-cf-fork'
+      })
+      // Must NOT pin the undone run 2 checkpoint.
+      expect(service.runEngine.transfers.get(forked.transferId)!.payload.pinnedCheckpoint).toBeUndefined()
+    } finally {
+      await stop()
+    }
+  }, 180_000)
 })

@@ -10543,22 +10543,23 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * SPEC §16.2: a fork's first turn provisions the fork's own worktree at the source's code
-   * checkpoint for the fork run, or at the source worktree's current HEAD when that run has none.
-   * The seed is recorded on the fork transfer; failures are recorded and the fork provisions as usual.
-   */
-  /**
    * The code checkpoint representing the source's files right after `sourceRunId`: its own
-   * finished non-conversation action, or the nearest preceding one across pure conversation turns
-   * and runs without an action. Stops at an uncheckpointed tool turn or running code action.
+   * latest finished, non-undone code action, or the nearest preceding one across pure conversation
+   * turns and runs without an action. Stops at an uncheckpointed tool turn or a running/undone code action.
    */
   private forkCheckpoint(sourceThreadId: string, sourceDir: string, sourceRunId: string) {
     const actions = new ThreadActionService(sourceDir).list()
+    const liveCheckpointOf = (list: readonly ThreadAction[]) =>
+      [...list].reverse().find((action) => action.scope !== 'conversation' && action.state !== 'running' && action.state !== 'undone' && action.endSha)
+    const blocksCarryForward = (list: readonly ThreadAction[]) =>
+      list.some((action) =>
+        (action.scope === 'conversation' && (action.externalEffects?.length ?? 0) > 0) ||
+        (action.scope !== 'conversation' && (action.state === 'running' || action.state === 'undone'))
+      )
     const ownActions = actions.filter((action) => action.turnId === sourceRunId)
-    const ownCheckpoint = ownActions.find((action) => action.scope !== 'conversation' && action.state !== 'running' && action.endSha)
+    const ownCheckpoint = liveCheckpointOf(ownActions)
     if (ownCheckpoint) return ownCheckpoint
-    if (ownActions.some((action) => action.scope === 'conversation' && (action.externalEffects?.length ?? 0) > 0)) return undefined
-    if (ownActions.some((action) => action.scope !== 'conversation' && action.state === 'running')) return undefined
+    if (blocksCarryForward(ownActions)) return undefined
     const runs = this.runEngine.listRuns(sourceThreadId)
     const sourceRun = runs.find((run) => run.runId === sourceRunId)
     if (!sourceRun) return undefined
@@ -10566,10 +10567,9 @@ export class OrchestratorService extends EventEmitter {
       if (run.ordinal >= sourceRun.ordinal) continue
       const runActions = actions.filter((action) => action.turnId === run.runId)
       if (!runActions.length) continue
-      const checkpoint = runActions.find((action) => action.scope !== 'conversation' && action.state !== 'running' && action.endSha)
+      const checkpoint = liveCheckpointOf(runActions)
       if (checkpoint) return checkpoint
-      if (runActions.some((action) => action.scope === 'conversation' && (action.externalEffects?.length ?? 0) > 0)) return undefined
-      if (runActions.some((action) => action.scope !== 'conversation' && action.state === 'running')) return undefined
+      if (blocksCarryForward(runActions)) return undefined
     }
     return undefined
   }
