@@ -250,7 +250,7 @@ class Session {
   async watch(
     input: GroupWatchInput,
     signal?: AbortSignal
-  ): Promise<{ channels: GroupWatchReply['channels']; watchId?: string; mentions: boolean }> {
+  ): Promise<{ channels: GroupWatchReply['channels']; watchId?: string; mentions: boolean; events: PassNeeded[] }> {
     const {
       result: { capabilities }
     } = await this.ready
@@ -261,9 +261,9 @@ class Session {
     // Opt into live mention markers only when the child advertised `groups.watch.mentions`.
     const mentions = (capabilities as string[]).includes('groups.watch.mentions')
     const request = mentions ? { ...input, mentions: true } : input
-    const { result: ack } = await this.exchange(GROUP_WATCH, request, (value) => validWatchAck(input, value), signal)
+    const { result: ack, events } = await this.exchange(GROUP_WATCH, request, (value) => validWatchAck(input, value), signal)
     if (this.stopped) throw failure()
-    return { channels: ack.channels, ...(ack.watchId ? { watchId: ack.watchId } : {}), mentions }
+    return { channels: ack.channels, ...(ack.watchId ? { watchId: ack.watchId } : {}), mentions, events }
   }
 
   /**
@@ -544,13 +544,39 @@ export class GroupService {
     if (!watch) {
       if (this.watches.size >= WATCHES) throw failure('limit')
       const cancel = new AbortController()
+      const startWatch = async () => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const ack = await session.watch(structuredClone(input), cancel.signal)
+            if (ack.events.length && this.broker) void this.broker(ack.events).catch(() => undefined)
+            return ack
+          } catch (error) {
+            if (
+              error instanceof Refused &&
+              error.code === 'pass_required' &&
+              attempt === 0 &&
+              error.events.length &&
+              this.broker
+            ) {
+              try {
+                await this.broker(error.events)
+              } catch {
+                throw failure('pass_required')
+              }
+              if (cancel.signal.aborted || this.disposed || this.session !== session) throw failure()
+              continue
+            }
+            throw error instanceof Refused ? failure(error.code) : error
+          }
+        }
+      }
       const created: Watch = {
         session,
         cancel,
         waiting: 0,
         channels: input.channelIds.map((channelId) => ({ channelId, head: '0' })),
         windows: new Map(),
-        ready: session.watch(structuredClone(input), cancel.signal).then(
+        ready: startWatch().then(
           (ack) => {
             created.channels = ack.channels
             created.watchId = ack.watchId
