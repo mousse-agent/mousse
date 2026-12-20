@@ -326,6 +326,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.bots.approve',
   'groups.bots.pending',
   'groups.bots.remove',
+  'groups.bots.look',
   'groups.watch',
   'groups.unwatch',
   ...HOSTED_GROUP_METHODS,

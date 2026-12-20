@@ -8,6 +8,7 @@ import {
   type PendingMemberBot
 } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { RosterAvatar } from './GroupEditors'
 
 const HEX_ID = /^[a-f0-9]{32}$/
 const HEX_PUBKEY = /^[a-f0-9]{130}$/
@@ -206,6 +207,7 @@ export function GroupMemberBotApproval({ view }: { view: GroupView }) {
           {pendingBots.map((b) => (
             <SettingsRow
               key={b.botId}
+              leading={<RosterAvatar name={b.name} bot />}
               title={b.name}
               description={
                 (group.members.find((m) => m.memberId === b.ownerMemberId)?.name ?? b.ownerMemberId) +

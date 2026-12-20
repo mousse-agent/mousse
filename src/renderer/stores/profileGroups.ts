@@ -38,7 +38,8 @@ const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
 
 function conversation(
-  call: <M extends GroupMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>
+  call: <M extends GroupMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>,
+  includeMeta: () => boolean = () => false
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
@@ -146,7 +147,8 @@ function conversation(
       const page = await call('groups.open', {
         groupId,
         channelId,
-        ...(after === undefined ? {} : { after })
+        ...(after === undefined ? {} : { after }),
+        ...(includeMeta() ? { includeMeta: true } : {})
       })
       if (!current(view) || page.groupId !== groupId || page.channelId !== channelId)
         throw offline()
@@ -247,7 +249,12 @@ export type ChatPort = Pick<
   GroupsAdapter,
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
 > &
-  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | ApprovalMethod | MemberBotMethod>> & {
+  Partial<
+    Pick<
+      GroupsAdapter,
+      ChatEdit | 'groups.invite' | 'join' | ApprovalMethod | MemberBotMethod | 'groups.bots.look'
+    >
+  > & {
     chat: ProfileChat
     creation?: GroupCreationAdapter
     /** This member's devices in a Group on a private server, when the client offers them (D4). */
@@ -258,6 +265,8 @@ export type ChatPort = Pick<
     edits: ReadonlySet<ChatEdit>
     /** The client offers a member's own bots: register, remove, list, and the status read for a lost one. */
     botOps?: boolean
+    /** The client offers sharing bot looks (`groups.bots.look` and `includeLook` on `groups.info`). */
+    botLook?: boolean
   }
 
 // One attachment per window binding. Discovery is lazy, and a failed probe
@@ -292,7 +301,9 @@ export function profileGroups(profile: string) {
     if (!current() || token !== generation) throw offline()
     return result
   }
-  const chat = conversation(call)
+  let botLook = false
+  let messageMeta = false
+  const chat = conversation(call, () => messageMeta)
   // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
   let watchable = false
   // The Group this window asked to watch; it stays set after its watch ended, until the window opens another Group.
@@ -386,7 +397,7 @@ export function profileGroups(profile: string) {
       first = undefined
       return cached ?? call('groups.list', input)
     },
-    'groups.info': (input) => call('groups.info', input),
+    'groups.info': (input) => call('groups.info', botLook ? { ...input, includeLook: true } : input),
     'groups.channels.info': (input) => call('groups.channels.info', input),
     edits: new Set()
   }
@@ -396,6 +407,11 @@ export function profileGroups(profile: string) {
     const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
     port.edits = edits
     port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.commands.status'].every(has)
+    botLook = has('groups.bots.look')
+    messageMeta = has('groups.messages.meta')
+    port.botLook = botLook && has('groups.commands.status')
+    if (port.botLook) port['groups.bots.look'] = (input) => call('groups.bots.look', input)
+    else delete port['groups.bots.look']
     for (const method of CHAT_EDIT_METHODS)
       if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
       else delete port[method]

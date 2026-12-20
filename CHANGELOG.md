@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Bots in a Group now show their own picture in lists, replies and mentions.
 - The subagents list beside a thread on another computer keeps up again: running subagents show, rows no longer stick on Starting, and finished ones stay listed.
 - Groups now show an Invite people button in the header and settings, list pending invites you can copy or revoke in the session, and explain invite and join errors in plain words.
 - You can mute a thread to silence its notifications and badge count, or hide it for a set time, until it replies, or forever, and bring it back from the Hidden filter or search.

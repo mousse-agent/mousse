@@ -71,8 +71,13 @@ const summary = {
   channels: list(exact(channelSummary), 'channelId')
 }
 const member = exact({ memberId: id, name, role })
-const bot = exact({ botId: id, name, ownerMemberId: id, online: flag })
-const message = exact({ messageId: id, sequence, memberId: id, text })
+const look: Rule = (v) =>
+  typeof v === 'string' && v.length <= 64 && /^v1(?:\|[a-z0-9_]{1,16}){5}$/.test(v)
+const bot = exact({ botId: id, name, ownerMemberId: id, online: flag }, { look })
+const message = exact(
+  { messageId: id, sequence, memberId: id, text },
+  { botId: id, mentions: list(id, undefined, 32) }
+)
 // Client operation tokens: 1-128 ASCII letters, digits or `-_:.` (the child's journal key).
 const token: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(v)
 // An opaque Join locator the user pasted. Printable ASCII only; the child parses it.
@@ -112,7 +117,7 @@ const editInputs = {
   'groups.commands.status': exact({ ...group, ...op }),
   'groups.channels.create': exact({ ...edit, ...roster }),
   'groups.channels.update': exact({ ...edit, ...roster, channelId: id }),
-  'groups.history': exact({ ...channel, before: sequence }),
+  'groups.history': exact({ ...channel, before: sequence }, { includeMeta: (v) => v === true }),
   'groups.permissions': exact({ ...edit, membersCanAddChannels: flag, membersCanInvite: flag }),
   'groups.retention': exact({ ...edit, retentionDays: (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 36500 }),
   'groups.channels.posting': exact({ ...edit, channelId: id, adminsOnly: flag }),
@@ -166,6 +171,7 @@ const botInputs = {
     exact({ ...edit, name })(v) || exact({ ...edit, name, ownerMemberId: id, publicKey })(v),
   'groups.bots.approve': exact({ ...edit, botId: id, publicKey }),
   'groups.bots.remove': exact({ ...edit, botId: id }),
+  'groups.bots.look': exact({ ...edit, botId: id, look }),
   'groups.bots.list': exact(group),
   'groups.bots.pending': exact(group),
   'groups.bots.mentions': exact(ownBot, { after: count }),
@@ -182,6 +188,7 @@ const botOutputs = {
   'groups.bots.register': registered,
   'groups.bots.approve': revision,
   'groups.bots.remove': revision,
+  'groups.bots.look': revision,
   // The client's limits: at most 256 bots per Group (`MAX_BOTS`) and 256 bot keys per profile.
   'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', 256) }),
   'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', 256) }),
@@ -311,9 +318,9 @@ const inputs: Record<GroupMethod, Rule> = {
   ...serverInputs,
   ...transferInputs,
   'groups.list': exact({}, { cursor }),
-  'groups.info': exact(group),
+  'groups.info': exact(group, { includeLook: (v) => v === true }),
   'groups.channels.info': exact(channel),
-  'groups.open': exact(channel, { after: count }),
+  'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true }),
   'groups.send': exact({
     ...channel,
     clientMessageId: id,

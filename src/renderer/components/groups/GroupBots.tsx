@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import type { BotLook } from '../../../shared/bots/personal/look'
 import type { GroupBotBindingRecord } from '../../../shared/groups'
 import { Plus, Search, X } from '../../lib/icons'
 import { useGroupsStore, type GroupBotWrite, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
+import { buildGroupBotLooks } from './groupBotLooks'
 import { RosterAvatar } from './GroupEditors'
 
 type Request = (method: string, input: unknown) => Promise<unknown>
@@ -83,7 +85,7 @@ export function GroupBots({
   request = defaultRequest
 }: {
   view: GroupView
-  localBots: readonly { id: string; name: string }[]
+  localBots: readonly { id: string; name: string; look?: BotLook }[]
   onChanged: () => void
   online?: boolean
   request?: Request
@@ -91,6 +93,7 @@ export function GroupBots({
   const { group } = view
   const runs = group.bots.filter((b) => b.ownerMemberId === group.myMemberId)
   const [bindings, setBindings] = useState<GroupBotBindingRecord[]>([])
+  const looks = buildGroupBotLooks(group.bots, bindings, localBots)
   const [loaded, setLoaded] = useState(false)
   const [form, setForm] = useState<BotForm | null>(null)
   const [confirmRemove, setConfirmRemove] = useState<GroupBot | null>(null)
@@ -423,7 +426,7 @@ export function GroupBots({
             <SettingsRow
               key={entry.botId}
               className="group-bot-row"
-              leading={<RosterAvatar name={entry.name} bot />}
+              leading={<RosterAvatar name={entry.name} bot look={looks.get(entry.botId)} />}
               title={entry.name}
               description={description}
             >

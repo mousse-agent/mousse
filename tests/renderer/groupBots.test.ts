@@ -3,7 +3,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GroupBots } from '../../src/renderer/components/groups/GroupBots'
+import { GroupConversation } from '../../src/renderer/components/groups/GroupConversation'
+import { useSyncGroupBotLooks, wireBotLook } from '../../src/renderer/components/groups/groupBotLooks'
 import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
+import { createStore } from 'zustand/vanilla'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const groupId = 'a'.repeat(32)
@@ -28,7 +31,7 @@ const fresh = (id = groupId) => ({
   channel: { channelId: 'c'.repeat(32) }
 })
 let view = fresh()
-const localBots = [{ id: 'mousse-bot-1', name: 'Helper' }]
+const localBots = [{ id: 'mousse-bot-1', name: 'Helper', look: { colour: 'teal', accessory: 'glasses', kind: 'mousse' } }]
 
 let host: HTMLElement
 let root: Root
@@ -109,6 +112,30 @@ const toggle = (name: string) =>
 const click = (name: string) => act(async () => button(name).click())
 const clickSwitch = (name: string) => act(async () => toggle(name).click())
 const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+
+it('publishes a previously used picture again after changing it', async () => {
+  const request = vi.fn(async (_method: string, _input: unknown) => ({ revision: '5' }))
+  const bindings = [{ groupId, botId, mousseBotId: localBots[0].id, allowed: [me] }]
+  const original = localBots[0].look
+  const changed = { ...original, colour: 'coral' }
+  function Harness({ step }: { step: number }) {
+    const current = fresh()
+    current.group.revision = String(4 + step)
+    const look = step === 0 ? undefined : wireBotLook(step === 1 ? original : changed)
+    const bot = { botId, name: 'Helper', ownerMemberId: me, online: true, look }
+    current.group.bots.push(bot)
+    const local = [{ ...localBots[0], look: step === 1 ? changed : original }]
+    useSyncGroupBotLooks('restore', current as never, bindings, local, true, () => {}, request)
+    return null
+  }
+  for (const step of [0, 1, 2]) {
+    await act(async () => root.render(createElement(Harness, { step })))
+    await flush()
+  }
+  expect(request.mock.calls.map(([, input]) => (input as { look: string }).look)).toEqual([
+    wireBotLook(original), wireBotLook(changed), wireBotLook(original)
+  ])
+})
 
 async function mount(
   request: ReturnType<typeof server>['request'],
@@ -266,4 +293,185 @@ it('resets open dialogs when switching Groups', async () => {
   view = fresh(otherGroupId)
   await mount(s.request)
   expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+})
+
+it('shows the bound bot face picture, a shared directory look, or falls back to an initial', async () => {
+  const s = server()
+  const otherBot = 'd'.repeat(32)
+  const bareBot = '1'.repeat(32)
+  s.runs.push({ botId, name: 'Helper' })
+  ;(view.group.bots as Record<string, unknown>[]).push(
+    { botId: otherBot, name: 'Notes', ownerMemberId: me, online: false, look: 'v1|blue|crown|mouse|star|black' },
+    { botId: bareBot, name: 'Blank', ownerMemberId: me, online: false }
+  )
+  s.bindings.push({ groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me] })
+  await mount(s.request)
+  const faces = [...host.querySelectorAll('.bot-face')]
+  expect(faces).toHaveLength(2)
+  expect(faces[0]!.getAttribute('data-colour')).toBe('teal')
+  expect(faces[0]!.getAttribute('data-kind')).toBe('mousse')
+  expect(faces[1]!.getAttribute('data-colour')).toBe('blue')
+  expect(faces[1]!.getAttribute('data-accessory')).toBe('crown')
+  const fallback = host.querySelector('.group-initial')
+  expect(fallback?.textContent).toBe('B')
+  expect(fallback?.querySelector('svg')).toBeNull()
+})
+
+it('shows the bot face and name for bot replies and mention chips from message history', async () => {
+  const otherBot = 'd'.repeat(32)
+  const localView = {
+    group: {
+      groupId,
+      name: 'Atlas',
+      revision: '4',
+      myMemberId: me,
+      role: 'member',
+      members: [
+        { memberId: me, name: 'Mina', role: 'member' },
+        { memberId: jo, name: 'Jo', role: 'member' }
+      ],
+      bots: [
+        { botId, name: 'Helper', ownerMemberId: jo, online: true, look: 'v1|teal|glasses|mousse|round|white' },
+        { botId: otherBot, name: 'Plain', ownerMemberId: jo, online: false }
+      ],
+      channels: []
+    },
+    channel: { channelId: 'c'.repeat(32), name: 'general', adminsOnly: false }
+  }
+  const chatStore = createStore(() => ({
+    drafts: new Map<string, string>(),
+    pending: new Map(),
+    liveMentions: new Map(),
+    revision: 0,
+    live: 'off' as const
+  }))
+  const chat = {
+    store: chatStore,
+    key: () => 'k',
+    invalidate: vi.fn(),
+    open: vi.fn(async () => ({
+      groupId,
+      channelId: 'c'.repeat(32),
+      head: '2',
+      messages: [
+        { messageId: '1'.repeat(32), sequence: '1', memberId: me, text: 'ping', mentions: [botId, otherBot] },
+        { messageId: '2'.repeat(32), sequence: '2', memberId: jo, botId, text: 'on it' }
+      ]
+    })),
+    forgetDrafts: vi.fn(),
+    edit: vi.fn(),
+    send: vi.fn(),
+    discard: vi.fn()
+  }
+  await act(async () => {
+    root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
+  })
+  await flush()
+  const articles = [...host.querySelectorAll('article.chat-participant-message')]
+  expect(articles).toHaveLength(2)
+  // First message: human sender with ChatAvatar, two mention entries (BotFace chip + plain fallback).
+  expect(articles[0]!.querySelector('strong')?.textContent).toBe('Mina')
+  expect(articles[0]!.querySelector('.chat-avatar')?.textContent).toBe('M')
+  const mentionChip = articles[0]!.querySelector('.bot-tag.is-group')
+  expect(mentionChip?.querySelector('.bot-tag-name')?.textContent).toBe('Helper')
+  expect(mentionChip?.querySelector('.bot-face')?.getAttribute('data-colour')).toBe('teal')
+  expect(articles[0]!.querySelector('.bot-tag.is-gone')?.textContent).toBe('Plain')
+  // Second message: bot reply shows bot name and BotFace instead of owner Jo's ChatAvatar.
+  expect(articles[1]!.querySelector('strong')?.textContent).toBe('Helper')
+  expect(articles[1]!.querySelector('.chat-avatar')).toBeNull()
+  expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-colour')).toBe('teal')
+  expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-kind')).toBe('mousse')
+})
+
+it('syncs multiple bot looks sequentially per profile, retries stale revisions, and cancels on unmount', async () => {
+  const secondBot = '2'.repeat(32)
+  const syncView = {
+    group: {
+      groupId,
+      name: 'Atlas',
+      revision: '4',
+      myMemberId: me,
+      role: 'member',
+      members: [{ memberId: me, name: 'Mina', role: 'member' }],
+      bots: [
+        { botId, name: 'Helper', ownerMemberId: me, online: false },
+        { botId: secondBot, name: 'Scout', ownerMemberId: me, online: false }
+      ],
+      channels: []
+    },
+    channel: { channelId: 'c'.repeat(32) }
+  }
+  const syncBindings = [
+    { groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me] },
+    { groupId, botId: secondBot, mousseBotId: 'mousse-bot-2', allowed: [me] }
+  ]
+  const syncLocal = [
+    { id: 'mousse-bot-1', look: { colour: 'teal', accessory: 'glasses', kind: 'mousse' } },
+    { id: 'mousse-bot-2', look: { colour: 'coral', accessory: 'none', kind: 'mouse' } }
+  ]
+  function Harness({ profileId, onSynced, req }: { profileId: string; onSynced: () => void; req: Request }) {
+    useSyncGroupBotLooks(profileId, syncView as never, syncBindings, syncLocal, true, onSynced, req)
+    return null
+  }
+  type Request = (method: string, input: unknown) => Promise<unknown>
+  // 1. Sequential sync advances expectedRevision across multiple bots.
+  const synced1 = vi.fn()
+  const req1 = vi.fn(async (_m: string, input: unknown) => {
+    const rev = (input as { expectedRevision: string }).expectedRevision
+    return { revision: String(Number(rev) + 1) }
+  })
+  await act(async () => root.render(createElement(Harness, { profileId: 'p1', onSynced: synced1, req: req1 })))
+  await flush()
+  expect(req1.mock.calls.map(([, i]) => [(i as { botId: string }).botId, (i as { expectedRevision: string }).expectedRevision])).toEqual([
+    [botId, '4'],
+    [secondBot, '5']
+  ])
+  expect(synced1).toHaveBeenCalledTimes(1)
+
+  // 2. Permanent refusal is remembered for that profile, while another profile tries independently.
+  const req2 = vi.fn(async () => {
+    throw Object.assign(new Error('unsupported'), { code: 'unsupported' })
+  })
+  const synced2 = vi.fn()
+  await act(async () => root.render(createElement(Harness, { profileId: 'p2', onSynced: synced2, req: req2 })))
+  await flush()
+  expect(req2).toHaveBeenCalledTimes(2)
+  expect(synced2).not.toHaveBeenCalled()
+  // Re-mounting same profile does not retry permanent refusals.
+  await act(async () => root.render(createElement(Harness, { profileId: 'p2', onSynced: synced2, req: req2 })))
+  await flush()
+  expect(req2).toHaveBeenCalledTimes(2)
+
+  // 3. Stale revision stops the batch without permanently suppressing retry.
+  let calls = 0
+  const req3 = vi.fn(async () => {
+    calls++
+    if (calls === 1) throw Object.assign(new Error('stale'), { code: 'stale_revision' })
+    return { revision: '6' }
+  })
+  const synced3 = vi.fn()
+  await act(async () => root.render(createElement(Harness, { profileId: 'p3', onSynced: synced3, req: req3 })))
+  await flush()
+  expect(req3).toHaveBeenCalledTimes(1)
+  expect(synced3).not.toHaveBeenCalled()
+  // Re-mounting retries cleanly after stale_revision.
+  act(() => root.unmount())
+  root = createRoot(host)
+  await act(async () => root.render(createElement(Harness, { profileId: 'p3', onSynced: synced3, req: req3 })))
+  await flush()
+  expect(req3).toHaveBeenCalledTimes(3)
+  expect(synced3).toHaveBeenCalledTimes(1)
+
+  // 4. Unmounting mid-flight cancels onSynced().
+  let resolveReq!: (v: unknown) => void
+  const req4 = vi.fn(() => new Promise((resolve) => (resolveReq = resolve)))
+  const synced4 = vi.fn()
+  act(() => root.unmount())
+  root = createRoot(host)
+  await act(async () => root.render(createElement(Harness, { profileId: 'p4', onSynced: synced4, req: req4 })))
+  act(() => root.unmount())
+  root = createRoot(host)
+  resolveReq({ revision: '5' })
+  await flush()
+  expect(synced4).not.toHaveBeenCalled()
 })

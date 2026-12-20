@@ -19,7 +19,7 @@ export type GroupSummary = {
 export type GroupInfo = GroupSummary & {
   retentionDays: number
   members: { memberId: string; name: string; role: GroupSummary['role'] }[]
-  bots: { botId: string; name: string; ownerMemberId: string; online: boolean }[]
+  bots: { botId: string; name: string; ownerMemberId: string; online: boolean; look?: string }[]
 }
 export type ChannelInfo = ChannelSummary & {
   groupId: string
@@ -38,7 +38,14 @@ export type GroupPage = Channel & {
   head: string
   /** Retention removed messages up to this sequence. Absent when none were removed (or from an older client). */
   floor?: string
-  messages: { messageId: string; sequence: string; memberId: string; text: string }[]
+  messages: {
+    messageId: string
+    sequence: string
+    memberId: string
+    text: string
+    botId?: string
+    mentions?: string[]
+  }[]
 }
 const maxGroupMessageBytes = 16 * 1024
 const groupTextEncoder = new TextEncoder()
@@ -65,9 +72,9 @@ export type GroupReceipt = Channel & {
 export type GroupCalls = {
   // `chatUnavailable`: only hosted Groups are listed because the local chat client did not answer.
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true }]
-  'groups.info': [Group, GroupInfo]
+  'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
-  'groups.open': [Channel & { after?: string }, GroupPage]
+  'groups.open': [Channel & { after?: string; includeMeta?: true }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
 } & GroupEditCalls &
   GroupBotCalls &
@@ -128,7 +135,7 @@ export type GroupEditCalls = {
   ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
-  'groups.history': [Channel & { before: string }, GroupPage]
+  'groups.history': [Channel & { before: string; includeMeta?: true }, GroupPage]
   'groups.permissions': [PermissionsInput, Revision]
   // Group management (mousse-spaces #62, #63). A leave or delete revokes this device once it commits.
   'groups.retention': [Edit & { retentionDays: number }, Revision]
@@ -191,6 +198,7 @@ export type GroupBotCalls = {
   ]
   'groups.bots.approve': [Group & Operation & { expectedRevision: string; botId: string; publicKey: string }, Revision]
   'groups.bots.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
+  'groups.bots.look': [Group & Operation & { expectedRevision: string; botId: string; look: string }, Revision]
   'groups.bots.list': [Group, Group & { bots: { botId: string; name: string }[] }]
   'groups.bots.pending': [Group, Group & { bots: { botId: string; name: string; ownerMemberId: string }[] }]
   /**
@@ -213,6 +221,7 @@ export const GROUP_BOT_METHODS = [
   'groups.bots.register',
   'groups.bots.approve',
   'groups.bots.remove',
+  'groups.bots.look',
   'groups.bots.list',
   'groups.bots.pending',
   'groups.bots.mentions',
@@ -307,7 +316,7 @@ export const GROUP_TRANSFER_METHODS = [
 ] as const satisfies readonly (keyof GroupTransferCalls)[]
 
 export const GROUP_WATCH = 'groups.watch'
-export type GroupCapability = GroupMethod | typeof GROUP_WATCH
+export type GroupCapability = GroupMethod | typeof GROUP_WATCH | 'groups.messages.meta'
 export type GroupWatchInput = Group & { channelIds: string[] }
 /**
  * The channels the watch covers, each with the head it was watched from: every later message is pushed. A Group
@@ -405,13 +414,14 @@ export interface GroupsAdapter {
   'groups.bots.approve'?: Method<GroupBotCalls['groups.bots.approve'][0], GroupBotCalls['groups.bots.approve'][1]>
   'groups.bots.pending'?: Method<GroupBotCalls['groups.bots.pending'][0], GroupBotCalls['groups.bots.pending'][1]>
   'groups.bots.remove'?: Method<GroupBotCalls['groups.bots.remove'][0], GroupBotCalls['groups.bots.remove'][1]>
+  'groups.bots.look'?: Method<GroupBotCalls['groups.bots.look'][0], GroupBotCalls['groups.bots.look'][1]>
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<
     { cursor?: string },
     { groups: GroupSummary[]; next?: string; chatUnavailable?: true }
   >
-  'groups.info': Method<Group, GroupInfo>
+  'groups.info': Method<Group & { includeLook?: true }, GroupInfo>
   'groups.channels.info': Method<Channel, ChannelInfo>
   'groups.channels.create': Method<ChannelEdit, SavedChannel>
   'groups.channels.update': Method<ChannelEdit & Channel, SavedChannel>
