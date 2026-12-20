@@ -255,6 +255,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
 - The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
+- Your Mousse ID now shows its picture and username in the sidebar and in Settings.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
