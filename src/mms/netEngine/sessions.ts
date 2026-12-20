@@ -101,6 +101,37 @@ export class EngineSessions {
   }
 
   private readonly handoffs = new Map<NodeId, Promise<void>>()
+  /** path.reopened retires a physical transport, including every pairing using it.
+   * A client enters this map only after its subscriptions have moved and calls drained. */
+  private readonly pendingPaths = new Map<NodeId, { connection: EngineConnection; fallback?: EngineClient }>()
+  private readonly drainedPaths = new WeakSet<EngineConnection>()
+
+  private pathReady(connection: EngineConnection, fallback?: EngineClient): void {
+    this.drainedPaths.add(connection)
+    this.pendingPaths.set(connection.peer, { connection, fallback })
+    this.flushPaths()
+  }
+
+  private flushPaths(): void {
+    for (const [node, pending] of this.pendingPaths) {
+      const path = pending.connection
+      if (!path.isOpen() || this.ready.get(node)?.connection !== path) {
+        this.pendingPaths.delete(node)
+        continue
+      }
+      const owners = [...this.ready.values()].map(client => client.connection).filter(other =>
+        other === path || (path.endpoint && !path.reversed && !other.reversed &&
+          other.endpoint === path.endpoint && other.isOpen()))
+      if (owners.some(other => other.id !== path.id || !this.drainedPaths.has(other))) continue
+      for (const owner of owners) {
+        const waiting = this.pendingPaths.get(owner.peer)
+        if (waiting?.fallback && this.ready.get(owner.peer) !== waiting.fallback)
+          this.clients.get(owner.peer)?.delete(waiting.fallback)
+        this.pendingPaths.delete(owner.peer)
+      }
+      this.options.hooks.onPathInUse?.(path)
+    }
+  }
 
   private track(client: EngineClient): void {
     const node = client.node
@@ -118,10 +149,11 @@ export class EngineSessions {
       if (next) {
         this.ready.set(node, next)
         this.publishHello(next)
-        this.options.hooks.onPathInUse?.(next.connection)
+        this.pathReady(next.connection)
       } else {
         this.ready.delete(node)
         this.options.hooks.onClientClosed(node)
+        this.flushPaths()
       }
       this.options.hooks.onOutboundChanged?.(node)
     })
@@ -148,7 +180,7 @@ export class EngineSessions {
     this.ready.set(node, client)
     this.publishHello(client)
     this.options.hooks.onClientReady(node)
-    this.options.hooks.onPathInUse?.(client.connection)
+    this.pathReady(client.connection)
   }
 
   /**
@@ -178,8 +210,8 @@ export class EngineSessions {
     this.publishHello(current)
     const next = candidate.connection
     void current.drained(old, limits.pathDrainMs).then(() => {
-      if (this.ready.get(node) !== fallback) this.clients.get(node)?.delete(fallback)
-      if (next.isOpen() && current.connection === next) this.options.hooks.onPathInUse?.(next)
+      if (next.isOpen() && current.connection === next) this.pathReady(next, fallback)
+      else if (this.ready.get(node) !== fallback) this.clients.get(node)?.delete(fallback)
     })
   }
 

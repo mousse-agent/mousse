@@ -115,6 +115,37 @@ describe('client selection', () => {
   }
   const current = (sessions: EngineSessions): EngineConnection => sessions.client(node).connection
 
+  it('acknowledges a shared renewal once, after the last pairing finishes its handoff and drains', async () => {
+    const { sessions, links, inUse } = linked([1, 1, 1, 1], 250)
+    const account = newId('node') as NodeId
+    const [oldDirect, oldAccount, direct, alternate] = links.map((link, index) => Object.assign(link.outbound, {
+      id: index < 2 ? '10' : '11', peer: index % 2 ? account : node, endpoint: 'a'.repeat(64)
+    }))
+    await sessions.attach(oldDirect!)
+    await sessions.attach(oldAccount!)
+    inUse.length = 0
+    const client = sessions.client(account)
+    const move = client.switchTo.bind(client)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const switching = vi.spyOn(client, 'switchTo').mockImplementationOnce(async (...args) => {
+      await gate
+      return move(...args)
+    })
+    const pending = sessions.attach(alternate!)
+    await vi.waitFor(() => expect(switching).toHaveBeenCalledOnce())
+    const call = client.rpc('net.info', {}, { id: 'rpc_shared' as never, deadlineMs: 5000 })
+    await sessions.attach(direct!)
+    expect(inUse).toEqual([])
+    release()
+    await pending
+    expect(inUse).toEqual([])
+    expect(await call).toEqual({ on: '10' })
+    await vi.waitFor(() => expect(inUse).toEqual(['11']))
+    expect(sessions.client(account).connection).toBe(alternate)
+    expect(current(sessions)).toBe(direct)
+  })
+
   it('does not reject a LAN attachment promoted while the old path was preparing a switch', async () => {
     const { sessions, links } = linked([1, 1])
     const [direct, lan] = links.map(link => link.outbound)
