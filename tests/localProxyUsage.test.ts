@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cappedFetch, checkProxyKey, claudeProxyAccounts, detectCliProxy, isLocalHost, localProxyOrigin, LOCAL_PROXY_SOURCE, proxyApiCallBody, readLocalProxyClaudeUsage, readLocalProxyCodexUsage, useLocalProxyCodexReset, resetLocalProxyDetection, type ProxyFetch } from '../src/mms/harness/vendors/claude/localProxyUsage'
+import { cappedFetch, checkProxyKey, claudeProxyAccounts, detectCliProxy, isLocalHost, LIMIT_REACHED, localProxyOrigin, LOCAL_PROXY_SOURCE, observedClaudeLimits, proxyApiCallBody, proxyClaudeAccount, readLocalProxyClaudeUsage, readLocalProxyCodexUsage, useLocalProxyCodexReset, resetLocalProxyDetection, type ProxyFetch } from '../src/mms/harness/vendors/claude/localProxyUsage'
 
 /**
  * Claude limits through a local CLI-to-API proxy (CLIProxyAPI): found only on this computer or the
@@ -420,5 +420,23 @@ describe("a ChatGPT plan's credits and banked resets through the proxy", () => {
     expect(several.calls).toHaveLength(0)
     resetLocalProxyDetection()
     await expect(useLocalProxyCodexReset({ baseUrl: origin, managementKey: undefined, fetch: proxyFor({}).fetch }, undefined)).rejects.toThrow('Enter the proxy key first')
+  })
+
+  it('keeps limits readable on rate_limit_error and preserves expired observed resets without guessing 0%', () => {
+    const accounts = claudeProxyAccounts({
+      files: [
+        { id: 'c1', provider: 'claude', email: 'hit@example.com', auth_index: '1', status: 'error', status_message: '429 {"type":"error","error":{"type":"rate_limit_error"}}' },
+        { id: 'c2', provider: 'claude', email: 'bad@example.com', auth_index: '2', status: 'error', status_message: 'invalid_grant: token revoked' }
+      ]
+    })
+    expect(accounts[0]).toMatchObject({ limitReached: true })
+    expect(accounts[0]?.failure).toBeUndefined()
+    expect(accounts[1]?.limitReached).toBeUndefined()
+    expect(accounts[1]?.failure).toContain('invalid_grant')
+    expect(proxyClaudeAccount(accounts[0]!, 0, undefined)).toMatchObject({ problem: LIMIT_REACHED })
+
+    const pastSec = String(Math.floor(Date.parse('2026-11-01T00:00:00.000Z') / 1000))
+    const observed = observedClaudeLimits({ at: Date.parse('2026-11-01T00:00:00.000Z'), signals: { '5h-utilization': '0.82', '5h-reset': pastSec } }, Date.parse('2026-12-20T00:00:00.000Z'))
+    expect(observed?.five_hour).toEqual({ utilization: 82, resets_at: '2026-11-01T00:00:00.000Z' })
   })
 })

@@ -172,7 +172,8 @@ import type { TurnDeliveryPort } from '../harness/adapter'
 import { piDriver } from '../harness/drivers/pi'
 import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
 import type { BotThreads, OwnerReplyState } from '../../shared/bots/personal/authority'
-import { ownerRelayLine, type OwnerRelayRow, type OwnerRelaySource } from '../../shared/ownerRelay'
+import { ownerRelayLine, type OwnerRelayPart, type OwnerRelayRow } from '../../shared/ownerRelay'
+import { MAX_RELAY_CARD_QUESTIONS, type ThreadRelayQuestions } from '../../shared/bots/personal/questions'
 import { BOT_COMPACTION_HOLD_MS, isBotRoomAbort, isBotWallAbort, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from '../bots/activation/dispatcher'
 import { harnessAppError, isProviderTurnCap, isRetriesExhausted, PROVIDER_TURN_CAP, providerFailureText, type BindPolicy, type ExecutionBinding, type HarnessCaps, type HarnessDriverKind, type ProviderScope, type ProviderSelection, type RunPolicy, type TurnOrigin } from '../../shared/harness/types'
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
@@ -341,6 +342,7 @@ import type { SessionSnapshot, ThreadDataStore } from '../data/ThreadDataStore'
 import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { waitForFolderAccess, type WaitOptions } from '../files/folderAccess'
 import { disconnectedWorktreeFolder, driveNotConnectedText, waitForWorktreeFolder } from '../worktree/worktreeLayout'
+import { takeTrimNote } from '../worktree/dependencyTrim'
 import { resolveProjectWorkingDirectory } from '../data/projectWorkingDirectory'
 import { assertProjectFolderPresent, ProjectFolderMissingError } from '../data/projectFolderMissing'
 import { lineageForChild } from '../data/subagentLineage'
@@ -955,17 +957,15 @@ export function botSenderHops(actor: AgentActor): AgentActor {
   return { ...actor, hops: 1 }
 }
 
-/** A thread's question a bot may show its owner to answer through it (`ownerRelayQuestion`), as the thread asked it. */
-export interface OwnerRelayQuestion {
-  threadId: string
-  title: string
-  requestId: string
-  questionId: string
-  prompt: string
-  options: Array<{ id: string; label: string }>
-}
+/**
+ * A thread's question a bot may show its owner to answer through it (`ownerRelayQuestion`), as the thread asked it: one
+ * question, or a card of up to `MAX_RELAY_CARD_QUESTIONS`.
+ */
+export type OwnerRelayQuestion = ThreadRelayQuestions
 
-const OWNER_RELAY_NOT_RELAYABLE = 'That request is not a question your owner can answer through you: only a waiting question (question_ask) of a thread you started, with one question. Answer it with answers, as yours, or leave it to your owner.'
+const OWNER_RELAY_NOT_RELAYABLE = `That request is not a question your owner can answer through you: only a waiting question (question_ask) of a thread you started, with at most ${MAX_RELAY_CARD_QUESTIONS} questions. Answer it with answers, as yours, or leave it to your owner.`
+/** A card with more questions than one bubble shows: the owner answers it in the thread. */
+const ownerRelayTooMany = (count: number) => `That card asks ${count} questions, and your owner can answer at most ${MAX_RELAY_CARD_QUESTIONS} through you at once. Leave it to your owner in the thread, or answer it with answers, as yours.`
 const OWNER_RELAY_NOT_SUPERVISED = 'Only a question of a thread you started, while you answer for it ("use your threads").'
 const OWNER_RELAY_GONE = 'The question no longer waits: someone answered it first, or it was closed. Nothing was sent.'
 
@@ -3315,7 +3315,8 @@ export class OrchestratorService extends EventEmitter {
         return taken
       },
       accepted: (token) => {
-        bot.accepted(token)
+        const reply = assembler.replyBeforeSteer()
+        bot.accepted(token, reply?.content.trim() ? { messageId: reply.id, text: stripActionBlocks(reply.content) } : undefined)
         if (spokenBotSteers.delete(token)) this.appToolTurns.advanceSpokenTurn(runId)
       },
       handedBack: (token) => {
@@ -6291,20 +6292,25 @@ export class OrchestratorService extends EventEmitter {
   /**
    * The question of `requestId` bot `botId` may show its owner to answer through it (docs/plans/owner-answer-relay.md),
    * as the thread asked it: a waiting question of a thread the bot started and answers for now, asked by an origin that
-   * takes a relay (`UserQuestionService.ownerRelayable`), with one question.
+   * takes a relay (`UserQuestionService.ownerRelayable`), with one question or a card of up to `MAX_RELAY_CARD_QUESTIONS`.
    */
   ownerRelayQuestion(botId: string, requestId: string): OwnerRelayQuestion | { refused: string } {
     const relayable = this.questions.ownerRelayable(requestId)
-    if (!relayable) return { refused: OWNER_RELAY_NOT_RELAYABLE }
+    if (!relayable) {
+      // Only the refusal's words read the public view: what may be relayed is the request's own (`ownerRelayable`).
+      const asked = this.questions.getRequest(requestId)?.questions.length ?? 0
+      return { refused: asked > MAX_RELAY_CARD_QUESTIONS ? ownerRelayTooMany(asked) : OWNER_RELAY_NOT_RELAYABLE }
+    }
     if (this.supervisorOf(relayable.threadId, requestId)?.botId !== botId) return { refused: OWNER_RELAY_NOT_SUPERVISED }
-    const { question } = relayable
     return {
       threadId: relayable.threadId,
       title: this.titleOf(relayable.threadId) ?? 'Untitled thread',
       requestId,
-      questionId: question.id,
-      prompt: question.prompt,
-      options: question.options.map((option) => ({ id: option.id, label: option.label }))
+      questions: relayable.questions.map((question) => ({
+        questionId: question.id,
+        prompt: question.prompt,
+        options: question.options.map((option) => ({ id: option.id, label: option.label }))
+      }))
     }
   }
 
@@ -6320,8 +6326,9 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * `request_answer` with `ownerReply` (docs/plans/owner-answer-relay.md): the bot's chat turn passes on its owner's saved
-   * answer to the question of a thread the bot started, which it showed them. The bot is the actor, under the same grant
-   * and reach as `approval_respond` (checked by the tool); the question is settled only by `settleOwnerRelay`, which takes
+   * answer to the question of a thread the bot started, which it showed them (or their answers to every question of a
+   * card, settled at once). The bot is the actor, under the same grant and reach as `approval_respond` (checked by the
+   * tool); the question is settled only by `settleOwnerRelay`, which takes
    * an allowlisted plain question and nothing else. The binding is reserved before the answer and recorded after it, so it
    * is delivered at most once under any key; a call that finds it reserved and unrecorded (Mousse stopped in between)
    * says the outcome is uncertain and sends nothing. The target receipt is written once the answer is settled.
@@ -6358,11 +6365,11 @@ export class OrchestratorService extends EventEmitter {
     const rowId = uuidv4()
     const reserved = bindings.reserve(bot.botId, ownerReply, key, { threadId, requestId, rowId })
     if (!reserved.fresh) return this.ownerReplyWas(reserved.was, key, threadId, requestId)
-    const source: OwnerRelaySource = { kind: binding.answer.kind, botId: bot.botId, botName: bot.name, messageId: binding.messageId }
-    const answer: OwnerRelayAnswer = binding.answer.kind === 'typed'
-      ? { questionId: binding.target.questionId, kind: 'typed', text: binding.answer.text }
-      : { questionId: binding.target.questionId, kind: 'option', optionId: binding.answer.optionId }
-    const settled = this.questions.settleOwnerRelay(requestId, threadId, answer, source)
+    const source = { botId: bot.botId, botName: bot.name, messageId: binding.messageId }
+    const answers: OwnerRelayAnswer[] = binding.answers.map(({ questionId, answer }) => answer.kind === 'typed'
+      ? { questionId, kind: 'typed', text: answer.text }
+      : { questionId, kind: 'option', optionId: answer.optionId })
+    const settled = this.questions.settleOwnerRelay(requestId, threadId, answers, source)
     if (!settled.ok) {
       bindings.record(bot.botId, ownerReply, { closed: settled.reason })
       return settled.reason === 'unknown'
@@ -6370,11 +6377,17 @@ export class OrchestratorService extends EventEmitter {
         : { ok: false, reason: settled.reason, message: OWNER_RELAY_NOT_RELAYABLE }
     }
     try {
-      this.addOwnerRelayRow(threadId, rowId, {
-        ...source,
-        prompt: relayable.question.prompt,
-        ...(binding.answer.kind === 'typed' ? { text: binding.answer.text } : { option: { id: binding.answer.optionId, label: binding.answer.label } })
-      })
+      // Each question as the thread asked it, with the owner's answer to it: one row for the binding, whatever it answers.
+      const parts: OwnerRelayPart[] = binding.answers.map(({ questionId, answer }) => ({
+        questionId,
+        prompt: relayable.questions.find((question) => question.id === questionId)?.prompt ?? '',
+        kind: answer.kind,
+        ...(answer.kind === 'typed' ? { text: answer.text } : { option: { id: answer.optionId, label: answer.label } })
+      }))
+      const [first] = parts
+      this.addOwnerRelayRow(threadId, rowId, parts.length === 1
+        ? { ...source, kind: first!.kind, prompt: first!.prompt, ...(first!.text !== undefined ? { text: first!.text } : {}), ...(first!.option ? { option: first!.option } : {}) }
+        : { ...source, kind: first!.kind, prompt: first!.prompt, parts })
     } catch (error) {
       // The row may still be saved later with the thread: the binding keeps its id all the same, so Forget finds it.
       console.warn('the transcript row of a relayed owner answer could not be written', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -6433,8 +6446,9 @@ export class OrchestratorService extends EventEmitter {
         const relay = message?.ownerRelay
         if (message && relay) {
           if (!relay.forgotten) {
-            const { text: _text, option: _option, ...kept } = relay
-            message.ownerRelay = { ...kept, forgotten: true }
+            const { text: _text, option: _option, parts, ...kept } = relay
+            // A card's row loses the words of every question it answered, and keeps each question and how it was answered.
+            message.ownerRelay = { ...kept, ...(parts ? { parts: parts.map(({ text: _words, option: _tapped, ...part }) => part) } : {}), forgotten: true }
           }
           // Saved now, not on the timer, and every time (a row blanked here before may not have been saved): the binding
           // is marked done once this returns. A save that fails puts the row back as it was and leaves it to do.
@@ -17674,7 +17688,8 @@ export class OrchestratorService extends EventEmitter {
             await this.seedSubagentWorkspace(session.threadId, projectPath, threadDir, setupSignal, session.executionLease, acceptedNameFrom, setupStep)
             // A fork or subagent worktree made just now is read afresh (`repositoryFacts.ts`).
             forgetRepositoryFacts()
-            session.workspace = await new WorkspaceResolver(threadDir, session.threadId, projectPath, this.placementOf(session.threadId), this.restoreNotifier(session.threadId))
+            const lifecycleRoot = this.threadStore?.lifecycleStore.root
+            session.workspace = await new WorkspaceResolver(threadDir, session.threadId, projectPath, this.placementOf(session.threadId), this.restoreNotifier(session.threadId), lifecycleRoot ? () => takeTrimNote(lifecycleRoot, session.threadId) : undefined)
               .resolve(request.mode, 'main', setupSignal, session.executionLease ?? undefined, acceptedNameFrom, setupStep)
           } catch (error) {
             // Never a silent blank thread: the chat, the sidebar row and whoever sent it are told why (`Thread.setupFailure`).

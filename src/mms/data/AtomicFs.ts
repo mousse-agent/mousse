@@ -10,6 +10,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs'
+import { mkdir, open, rename, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
@@ -88,6 +89,42 @@ function atomicWriteFileUnlocked(
 
 export function atomicWriteJsonSync(filePath: string, value: unknown, options?: AtomicWriteOptions): void {
   atomicWriteFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, options)
+}
+
+/**
+ * {@link atomicWriteJsonSync} without blocking: the same write, file fsync, rename and parent fsync, each step off the
+ * event loop. Only for files outside thread folders: a thread's lifecycle gate is held for synchronous work only, so it
+ * is not taken here.
+ */
+export async function atomicWriteJsonAsync(filePath: string, value: unknown, options: AtomicWriteOptions = {}): Promise<void> {
+  const directory = dirname(filePath)
+  await mkdir(directory, { recursive: true })
+  const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    const handle = await open(temporary, 'wx', options.mode)
+    try {
+      await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    const attempts = process.platform === 'win32' ? Math.max(1, options.maxAttempts ?? 6) : 1
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(temporary, filePath)
+        break
+      } catch (error) {
+        if (!retryable(error) || attempt + 1 >= attempts) throw error
+        await new Promise((settle) => setTimeout(settle, Math.max(1, options.initialDelayMs ?? 8) * 2 ** attempt))
+      }
+    }
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined)
+    throw error
+  }
+  const handle = await open(directory, 'r').catch(() => undefined)
+  // Directory fsync is unsupported on some Windows/filesystem combinations.
+  if (handle) await handle.sync().catch(() => undefined).finally(() => handle.close())
 }
 
 /** Create an immutable file and fsync both it and its parent directory. */

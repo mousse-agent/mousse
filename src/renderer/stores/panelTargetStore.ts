@@ -79,10 +79,12 @@ export const usePanelTargetStore = create<PanelTargetState>((set, get) => ({
 
 /**
  * Whether a bound bot is the panel's target: its chat is on screen in Chats, not a thread it started (that thread's
- * panel serves it), and not a run's thread from Automations. One rule for App, the panel and every action.
+ * panel serves it), and not a run's thread on the Automations page. One rule for App, the panel and every action.
+ * `inboxThread` is the run the Automations inbox has open (`inboxShowsThread`), which it keeps after its page closes:
+ * it counts only while that page is on screen (`scheduledOpen`), as App's own check does.
  */
-export function botPanelTargetShown(binding: BotPanelBinding | null, app: { sidebarMode: string }, botThreadShown: boolean, inboxThread: boolean): binding is BotPanelBinding {
-  return binding !== null && app.sidebarMode === 'chats' && !botThreadShown && !inboxThread
+export function botPanelTargetShown(binding: BotPanelBinding | null, app: { sidebarMode: string; scheduledOpen: boolean }, botThreadShown: boolean, inboxThread: boolean): binding is BotPanelBinding {
+  return binding !== null && app.sidebarMode === 'chats' && !botThreadShown && !(app.scheduledOpen && inboxThread)
 }
 
 /** The panel's target now: the bot on screen, else the active thread. */
@@ -103,9 +105,10 @@ export function panelTargetKey(target: PanelTarget): string {
 export function useBotPanelTarget(): BotPanelBinding | null {
   const binding = usePanelTargetStore((s) => s.bot)
   const sidebarMode = useAppStore((s) => s.sidebarMode)
+  const scheduledOpen = useAppStore((s) => s.scheduledOpen)
   const botThread = useShownBotThread() !== null
   const inboxThread = useInboxShowsThread()
-  return botPanelTargetShown(binding, { sidebarMode }, botThread, inboxThread) ? binding : null
+  return botPanelTargetShown(binding, { sidebarMode, scheduledOpen }, botThread, inboxThread) ? binding : null
 }
 
 // ---------------------------------------------------------------------------------------------------------------

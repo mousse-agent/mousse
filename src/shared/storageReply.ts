@@ -1,6 +1,7 @@
 import type { TrashRetentionPolicy } from './resourceLifecycle'
 import {
   STORAGE_POLICY_MAX_DAYS,
+  STORAGE_TRIM_DEFAULTS,
   STORAGE_USAGE_KINDS,
   type StorageCleanupItem,
   type StorageCleanupPlanItem,
@@ -26,7 +27,7 @@ export class StorageReplyError extends Error {
 
 const MAX_ROWS = 20_000
 const MAX_TEXT = 2_000
-const RULES: readonly StorageCleanupRule[] = ['worktree-deleted', 'worktree-inactive', 'worktree-merged', 'worktree-orphan', 'dispatch-worktree', 'browser-capture', 'trash']
+const RULES: readonly StorageCleanupRule[] = ['worktree-deleted', 'worktree-inactive', 'worktree-merged', 'worktree-trim', 'worktree-orphan', 'dispatch-worktree', 'browser-capture', 'trash']
 const OUTCOMES: readonly StorageCleanupItem['outcome'][] = ['removed', 'kept', 'failed']
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -220,7 +221,10 @@ export function parseStoragePolicy(value: unknown): StoragePolicy {
     schemaVersion: 1,
     worktrees: {
       inactiveDays: days(worktrees.inactiveDays, 'inactiveDays'),
-      removeMerged: bool(worktrees.removeMerged, 'removeMerged')
+      removeMerged: bool(worktrees.removeMerged, 'removeMerged'),
+      // A policy saved before the trim rules existed has the defaults.
+      trimDays: worktrees.trimDays === undefined ? STORAGE_TRIM_DEFAULTS.trimDays : days(worktrees.trimDays, 'trimDays'),
+      subagentDays: worktrees.subagentDays === undefined ? STORAGE_TRIM_DEFAULTS.subagentDays : days(worktrees.subagentDays, 'subagentDays')
     },
     browser: { captureDays: days(browser.captureDays, 'captureDays') }
   }

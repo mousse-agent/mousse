@@ -64,6 +64,12 @@ export interface HarnessCaps {
    */
   toolControl: 'exact' | 'approval_only' | 'uncontrolled'
   /**
+   * How a runtime holds a personal bot to its grant: `exact` (Mousse gates every call before it
+   * runs; requires `toolControl: 'exact'`), `approvals` (the runtime runs in Ask mode and Mousse
+   * answers every approval it raises), or `none` (cannot hold a bot).
+   */
+  botControl: 'exact' | 'approvals' | 'none'
+  /**
    * The agent has an auto mode of its own that decides which actions are safe to run and asks about the
    * rest (Claude Code's `auto` permission mode), so a thread set to Auto runs in it. Without it a thread
    * set to Auto runs as Auto-accept edits. Caps from before the key existed read as `false`.
@@ -94,7 +100,7 @@ export type RunCapabilities = Pick<
 >
 
 export const HARNESS_CAP_KEYS = [
-  'humanSteerMode', 'agentNoticeDelivery', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
+  'humanSteerMode', 'agentNoticeDelivery', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'botControl', 'autoPermissionMode', 'budgets', 'spendLimits'
 ] as const satisfies ReadonlyArray<keyof HarnessCaps>
 
 /** What a caller picks to run an agent. */

@@ -214,8 +214,7 @@ import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '.
 import type { DomainConnectionContext } from './domainRegistry'
 import { DomainRpcError } from './domainRegistry'
 import { refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../scheduled/deviceLimit'
-import { cachedUsage, CLAUDE_USAGE_ID, readClaudeAccount, readClaudeAccountsPreview, readProviderUsage, recordLimitReading, usageSlotList, usageSlots } from './usageReads'
-import { usageWatch } from './usageWatch'
+import { cachedUsage, CLAUDE_USAGE_ID, recordLimitReading, usageSlotList, usageStore } from '../usage/UsageStore'
 import { limitReadings } from '../usageHistory/limitReadings'
 import { LIMIT_TREND_RANGES, accountTrendProviders } from '../../shared/limitTrends'
 import { WORKFLOW_RUN_CAPABILITY } from '../../shared/workflowRunPlatform'
@@ -5330,20 +5329,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       for (const provider of providers) recordLimitReading(ctx.mms, provider)
       return { ...usage, providers, fetchedAt: new Date().toISOString() }
     }
-    // The usage page's progressive reads (`usageReads.ts`): every provider it shows first, with its
+    // The usage page's progressive reads (`UsageStore`): every provider it shows first, with its
     // last reading; then one provider (or one proxy sign-in) at a time, each within its own deadline.
     // Both answer only a window or the CLI on this computer, like the proxy key methods below.
     case 'providers.usageSlots': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
-      return { slots: usageSlots(ctx.mms, usageSlotList(ctx.mms)) }
+      return { slots: usageStore(ctx.mms).slotsWithCache(usageSlotList(ctx.mms)) }
     }
     // A window shows a bot header's usage ring for this provider: it is read every 5 minutes while some window asks
-    // (`usageWatch.ts`), and each reading reaches every window as `providers.usage`. Answers with the last reading.
+    // (`UsageStore`), and each reading reaches every window as `providers.usage`. Answers with the last reading.
     case 'providers.watchUsage': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
-      const watched = usageWatch(ctx.mms).watch(providerId)
+      const watched = usageStore(ctx.mms).watch(providerId)
       const cached = watched ? cachedUsage(ctx.mms, providerId) : undefined
       return { watched, ...(cached ? { cached } : {}) }
     }
@@ -5391,13 +5390,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const preview = p.preview === true
       if (providerId === CLAUDE_USAGE_ID && (accountId !== undefined || preview)) {
         if (accountId !== undefined) {
-          const account = await readClaudeAccount(ctx.mms, accountId)
+          const account = await usageStore(ctx.mms).readClaudeAccount(accountId)
           return { ...(account ? { account } : {}) }
         }
-        const provider = await readClaudeAccountsPreview(ctx.mms)
+        const provider = await usageStore(ctx.mms).readClaudePreview()
         return { ...(provider ? { provider } : {}) }
       }
-      const provider = await readProviderUsage(ctx.mms, providerId)
+      const provider = await usageStore(ctx.mms).readProvider(providerId)
       return { ...(provider ? { provider } : {}) }
     }
     // Uses one of a provider's limit-reset credits (Codex), asked for by the usage page on this computer only.
@@ -5418,9 +5417,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
       const key = asString(p.key, 'key', 1024)
-      if (providerId === CLAUDE_USAGE_ID) return ctx.mms.claudeSubscription.setUsageProxyKey(key)
+      if (providerId === CLAUDE_USAGE_ID) {
+        const result = await ctx.mms.claudeSubscription.setUsageProxyKey(key)
+        if (result.ok) usageStore(ctx.mms).invalidate(providerId)
+        return result
+      }
       if (!ctx.mms.harness) throw new Error('Providers are not ready yet')
-      return ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
+      const result = await ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
+      if (result.ok) usageStore(ctx.mms).invalidate(providerId)
+      return result
     }
     case 'providers.clearUsageProxyKey': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'A usage proxy key is cleared on its own computer')
@@ -5428,6 +5433,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const providerId = asString(p.providerId, 'providerId', 128)
       if (providerId === CLAUDE_USAGE_ID) ctx.mms.claudeSubscription.clearUsageProxyKey()
       else ctx.mms.harness?.instances.clearUsageProxyKey({ kind: 'device' }, providerId)
+      usageStore(ctx.mms).invalidate(providerId)
       return { ok: true }
     }
     case 'providers.getSubscriptionUsage': {
