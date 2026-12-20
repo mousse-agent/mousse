@@ -22,6 +22,7 @@ import { useComputersStore } from '../../lib/computers'
 import { showToast } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
+import type { SpeechAttachments } from '../../readAloud/speechText'
 import { useMotionScale } from '../../lib/motion'
 import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
@@ -588,6 +589,17 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
   const words = from ? from.message : media.text
+  const readAloudAttachments = useMemo((): SpeechAttachments | undefined => {
+    const appletTitles = applets?.map((entry) => entry.reference.title) ?? []
+    const imageCount = shownImages.length
+    const fileCount = shownFiles.length
+    if (!appletTitles.length && !imageCount && !fileCount) return undefined
+    return {
+      ...(appletTitles.length ? { applets: appletTitles } : {}),
+      ...(imageCount ? { images: imageCount } : {}),
+      ...(fileCount ? { files: fileCount } : {})
+    }
+  }, [applets, shownImages.length, shownFiles.length])
   const line = <div className="bot-message-line">
     <div ref={bubble} tabIndex={-1} data-mousse="assistant-message" className={`bot-bubble${pictures ? ' has-media' : ''}${pictures && !words && !lostChips.length && !cards ? ' is-media-only' : ''}`}>
       {from && <span className="bot-from-name">
@@ -599,7 +611,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       </div>}
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} source={asked} />}
       <BotReplyMedia images={shownImages} pictures={message.pictures} onMenuOpen={setMenuOpen} />
-      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={followHere} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
+      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} activationId={message.activationId} onSize={resize} follow={followHere} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0" data-read-aloud-key={`bot:${message.id}`} data-read-aloud-alias={message.activationId ? `bot-voice:${bot.id}:${message.activationId}` : undefined}><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
@@ -618,7 +630,9 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
     {!live && <span ref={tools} className="bot-message-tools">
       {!away && <BotReactionBar current={message.reaction} onReact={react} onPicked={picked} onFocus={() => setReacted(false)} />}
       <span className="bot-message-actions">
-        {(from ? from.message : message.text) && <ReadAloudButton speechKey={`bot:${message.id}`} markdown={from ? from.message : message.text} botId={bot.id} />}
+        {(words || readAloudAttachments) && (
+          <ReadAloudButton speechKey={`bot:${message.id}`} markdown={words} botId={bot.id} attachments={readAloudAttachments} />
+        )}
         {/* Copy takes its cards too, as text. */}
         {(from ? from.message : cards ? row.text : message.text) && <CopyButton text={from ? from.message : cards ? row.text : message.text} />}
         {!away && <ReplyButton onReply={() => onReply(message)} />}
@@ -871,7 +885,7 @@ export const BOT_HANDOFF_MS = 180
  *   (`BOT_HANDOFF_MS`; at once with motion off), then stays there unseen and still, keeping the bubble at least as tall
  *   and as wide as it was. The reply's first line is as tall as the typing row (a paragraph's line, `.bot-turn-typing`).
  */
-function BotTurnBody({ botId, botName, live, onSize, follow }: { botId: string; botName: string; live: BotLive; onSize: () => void; follow?: () => void }) {
+function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { botId: string; botName: string; live: BotLive; activationId?: string; onSize: () => void; follow?: () => void }) {
   const { offline, doing } = live
   // Work's bubble writes nothing: the chat turn's reply streams into the chat's own bubble only.
   const streamed = useBotLiveReply(botId)
@@ -913,7 +927,7 @@ function BotTurnBody({ botId, botName, live, onSize, follow }: { botId: string; 
     {...(writing ? { 'aria-busy': true } : { role: 'status', 'aria-label': offline ? OFFLINE_TEXT : doing ? `${botName}: ${doing}` : `${botName} is typing` })}>
     {/* A paragraph's line box, as the reply's own first line has: the typing row is as tall as one line of it. */}
     <div className="an-markdown bot-markdown bot-turn-place">{typing}</div>
-    {writing && <BotMarkdown text={shown} className={`bot-markdown bot-turn-reply${leaving ? ' is-arriving' : ''}`} streaming />}
+    {writing && <div className={`bot-turn-reply${leaving ? ' is-arriving' : ''}`} data-read-aloud-alias={activationId ? `bot-voice:${botId}:${activationId}` : undefined}><BotMarkdown text={shown} className="bot-markdown" streaming /></div>}
   </div>
 }
 

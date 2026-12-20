@@ -44,7 +44,7 @@ it.each(['empty', 'text', 'thinking', 'tool', 'throw'] as const)('N2 confirms de
       expect(modelOutput).toHaveBeenCalledTimes(kind === 'empty' ? 0 : 1)
       throw new Error('network_error')
     }
-    orch.setHarness(testHarness({ drivers: [{ ...adapterDriver(adapter), botAuthority: () => true }], profileHome: home }))
+    orch.setHarness(testHarness({ drivers: [adapterDriver(adapter, { botControl: 'exact' })], profileHome: home }))
     const bot = {
       activationId: 'work', dispatchN: 2, prompt: 'Continue the work', modelOutput,
       selection: { instanceId: 'openai', model: 'gpt-replay' },

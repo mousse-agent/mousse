@@ -16,6 +16,7 @@ import { useRenderMath } from '../../markdown/math/renderMathSetting'
 export interface MarkdownPreviewProps {
   value: string
   className?: string
+  readAloudKey?: string
   /** When true, relative image paths are left as-is. Default false to avoid origin fetches. */
   allowRelativeImages?: boolean
   /**
@@ -151,6 +152,7 @@ const mathComponents: Components = {
 export const MarkdownPreview = memo(function MarkdownPreview({
   value,
   className = 'files-text-preview chat-markdown',
+  readAloudKey,
   allowRelativeImages = false,
   renderImage: RenderImage
 }: MarkdownPreviewProps) {
@@ -165,7 +167,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
   }
 
   return (
-    <article className={className}>
+    <article className={className} data-read-aloud-key={readAloudKey}>
       <ReactMarkdown
         skipHtml
         remarkPlugins={math ? remarkPluginsWithMath : remarkPlugins}

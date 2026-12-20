@@ -139,13 +139,9 @@ export function isUsageLimitFailure(info: CodexErrorInfo | null | undefined, mes
 }
 
 /**
- * The usage page's windows for a snapshot Codex sent at some earlier time. A window whose reset
- * has passed since then has started over: it reads as all left, with no reset time.
+ * The usage page's windows for a snapshot Codex sent at some earlier time. Keeps the reported
+ * values and `resetsAt` intact so `remainingNow` marks expired windows unknown instead of guessing 100%.
  */
-export function reportedUsageWindows(snapshot: RateLimitSnapshot | null | undefined, nowMs: number): ProviderUsageWindow[] {
-  return usageWindows(snapshot).map((window) => {
-    if (!window.resetsAt || Date.parse(window.resetsAt) > nowMs) return window
-    const { resetsAt: _passed, ...rest } = window
-    return { ...rest, remainingPercent: 100 }
-  })
+export function reportedUsageWindows(snapshot: RateLimitSnapshot | null | undefined, _nowMs: number): ProviderUsageWindow[] {
+  return usageWindows(snapshot)
 }

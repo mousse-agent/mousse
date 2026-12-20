@@ -473,8 +473,7 @@ export interface BotEngineHost {
       promptImages?(instanceId: string, modelId: string, mimeType?: string): boolean
     }
     checkPolicy(instanceId: string, policy: RunPolicy, model?: string): Enforceability
-    /** Reads the instance's policy facts again (`HarnessGateway.refreshPolicyFacts`). */
-    refreshPolicyFacts?(instanceId: string): Promise<void>
+    canHoldBot?(instanceId: string, policy: RunPolicy, model?: string): Enforceability
     nativeToolNames(instanceId: string, tools: readonly NeutralTool[]): { ok: true; names: string[] } | { ok: false; error: HarnessError & { code: 'policy_unenforceable' } }
     /** The granted tools a bot turn on the instance would not be offered now (`HarnessGateway.botWithheldTools`). */
     botWithheldTools?(instanceId: string): readonly NeutralTool[]
@@ -624,7 +623,6 @@ export interface BotEngineHost {
   modelOptions?(): Promise<BotModelOption[]>
   /** The app's model listing (`harness.llmProviders`), which Runs on narrows to `modelOptions` for the model picker. */
   modelListing?(): Promise<LlmProviderOption[]>
-  unavailableModelReason?(instanceId: string): string | undefined
   /** Runs on's Images row (#1088): the image models on offer, and a bot's pictures today (`BotImageMaker`). */
   images?: BotChatImages
   /** This computer's name, the one computer a bot runs on for now. */
@@ -1434,7 +1432,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       now: () => this.now(),
       ...(host.modelOptions ? { modelOptions: host.modelOptions } : {}),
       ...(host.modelListing ? { modelListing: host.modelListing } : {}),
-      ...(host.unavailableModelReason ? { unavailableModelReason: host.unavailableModelReason } : {}),
+      ...(host.harness.canHoldBot ? { canHoldBot: (instanceId, policy, model) => host.harness.canHoldBot!(instanceId, policy, model) } : {}),
       ...(host.images ? { images: host.images } : {}),
       ...(host.computerName ? { computerName: host.computerName } : {}),
       ...(host.otherComputers ? { otherComputers: host.otherComputers } : {}),
@@ -2085,18 +2083,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Reads again the policy facts of the runtime the bot last ran on, so `approval` and `approve`
    * decide on a fresh reading. Never throws.
    */
-  async refreshRuntimes(botId: string): Promise<void> {
-    const instanceId = this.store.registry(botId)?.model?.selection.instanceId
-    if (instanceId) await this.refreshInstance(instanceId)
-  }
-
-  private async refreshInstance(instanceId: string): Promise<void> {
-    try {
-      await this.host.harness.refreshPolicyFacts?.(instanceId)
-    } catch {
-      // Unread facts claim nothing: the check that follows refuses.
-    }
-  }
+  async refreshRuntimes(_botId: string): Promise<void> {}
 
   /**
    * The owner approves the published revision's permissions, once, by their digest. When the new grant holds everything
@@ -3999,7 +3986,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (mcpOn && current?.lane === 'chat') void mcpOn.warm()
     const mcp = current?.lane === 'chat' ? undefined : mcpOn
     await Promise.all([
-      selection ? this.refreshInstance(selection.instanceId) : undefined,
       mcp ? mcp.warm() : undefined,
       // The turn's command sandbox is started once here (kept while it starts), so the turn reads a tested policy; one that
       // starts now carries on work that waited for it (docs/plans/bot-sandbox-setting.md, "Detection").

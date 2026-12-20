@@ -1,4 +1,4 @@
-import type { ProviderUsageWindow, UsageAccount } from '../../shared/providerAuth'
+import type { ProviderUsageWindow, UsageAccount, UsageStaleReason } from '../../shared/providerAuth'
 import type { AccountUsage, ComputerUsage } from './subscriptionUsage'
 
 /**
@@ -14,6 +14,11 @@ export class RemoteUsageReplyError extends Error {
 const MAX_PROVIDERS = 24
 const MAX_ACCOUNTS = 12
 const MAX_LIMITS = 8
+const STALE_REASONS = new Set<UsageStaleReason>(['other_account', 'cli_missing', 'read_failed'])
+const READING_MESSAGE = 'Reading its limits'
+
+/** Backoff between fast re-polls while a remote computer still has a provider in `state: 'reading'`. */
+export const REMOTE_READING_BACKOFF_MS = [3_000, 6_000, 12_000] as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const text = (value: unknown, max: number): string | undefined =>
@@ -24,6 +29,8 @@ const time = (value: unknown): string | undefined => {
 }
 const share = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : undefined
+const staleReasonOf = (value: unknown): UsageStaleReason | undefined =>
+  typeof value === 'string' && STALE_REASONS.has(value as UsageStaleReason) ? (value as UsageStaleReason) : undefined
 const list = (value: unknown, max: number): unknown[] => (Array.isArray(value) ? value.slice(0, max) : [])
 
 function windowsOf(value: unknown): ProviderUsageWindow[] {
@@ -51,7 +58,8 @@ function providerOf(value: unknown): AccountUsage | undefined {
   const id = text(value.id, 128), label = text(value.label, 80)
   if (!id || !label) return undefined
   const readAt = time(value.readAt)
-  const base = { id, label, ...(readAt ? { readAt } : {}) }
+  const staleReason = staleReasonOf(value.staleReason)
+  const base = { id, label, ...(readAt ? { readAt } : {}), ...(staleReason ? { staleReason } : {}) }
   const accounts = list(value.accounts, MAX_ACCOUNTS).map(accountOf).filter((account): account is RemoteAccount => !!account)
   switch (value.state) {
     case 'shown': {
@@ -84,7 +92,7 @@ function providerOf(value: unknown): AccountUsage | undefined {
     case 'read_failed':
       return { ...base, status: 'error', windows: [], message: 'Couldn’t read its limits' }
     case 'reading':
-      return { ...base, status: 'unavailable', windows: [], message: 'Reading its limits' }
+      return { ...base, status: 'unavailable', windows: [], message: READING_MESSAGE }
     case 'no_info':
       return { ...base, status: 'unavailable', windows: [], message: 'Reports no limits' }
     default:
@@ -97,6 +105,11 @@ export function parseRemoteUsageLimits(value: unknown, computer: { id: string; n
   if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.providers)) throw new RemoteUsageReplyError('Not a usage.limits reply')
   const providers = list(value.providers, MAX_PROVIDERS).map(providerOf).filter((provider): provider is AccountUsage => !!provider)
   return { id: computer.id, name: computer.name, providers }
+}
+
+/** Whether any provider in a parsed remote reply is still being read (`state: 'reading'`). */
+export function remoteUsageReading(reading: Pick<ComputerUsage, 'providers'>): boolean {
+  return reading.providers.some((provider) => provider.status === 'unavailable' && provider.windows.length === 0 && provider.message === READING_MESSAGE)
 }
 
 /** Codes that mean the other computer's Mousse is older than this read. */

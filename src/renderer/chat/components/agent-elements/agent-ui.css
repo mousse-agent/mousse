@@ -565,9 +565,9 @@
   font-weight: 600;
 }
 
-/* Links are not underlined at rest; hover or focus shows it. */
+/* Web links stay accented with no underline at rest; hover or focus shows it. */
 .an-markdown .an-md-link {
-  color: var(--an-md-link, var(--an-primary-color));
+  color: color-mix(in srgb, var(--an-md-link, var(--an-primary-color)) 88%, var(--an-foreground));
   text-decoration: none;
   text-underline-offset: 2px;
 }
@@ -587,7 +587,25 @@ html[data-theme='light'] .chat-user-bubble {
 
 .an-markdown .an-md-link:hover,
 .an-markdown .an-md-link:focus-visible {
+  color: var(--an-md-link, var(--an-primary-color));
   text-decoration: underline;
+}
+
+/* Local file links sit quietly with the prose (dotted underline keeps WCAG 1.4.1 clear) and brighten on hover. */
+.an-markdown .an-md-file-link {
+  color: color-mix(in srgb, var(--an-foreground) 80%, transparent);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--an-foreground) 28%, transparent);
+}
+
+.an-markdown .an-md-file-link:hover,
+.an-markdown .an-md-file-link:focus-visible {
+  color: var(--an-md-link, var(--an-primary-color));
+  text-decoration-style: solid;
+  text-decoration-color: currentColor;
 }
 
 /* Quotes stay upright in the prose colour, with a 2px bar in that colour. */
@@ -786,23 +804,24 @@ html[data-theme='light'] .chat-user-bubble {
   color: var(--an-md-text);
 }
 
-/* Inline `code`: the code font at 0.85em on a light tint, with no border and no token colours.
+/* Inline `code`: the code font at 0.86em on a soft tint, with no border and no token colours.
    Ligatures are off so `->` and `<p` keep their characters. */
 .an-markdown .an-md-code {
-  padding: 0.1em 0.35em;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--an-foreground) 10%, transparent);
-  color: var(--an-foreground);
+  padding: 0.04em 0.22em;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--an-foreground) 4.5%, transparent);
+  color: color-mix(in srgb, var(--an-foreground) 88%, transparent);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.85em;
+  font-size: 0.86em;
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
 }
 
-/* Inline code inside a link (including linkified file paths) keeps the link colour so it reads as clickable. */
+/* Inline code inside a link (including linkified file paths) inherits the link colour without a pill. */
 .an-markdown .an-md-link .an-md-code {
   color: inherit;
-  background: color-mix(in srgb, currentColor 10%, transparent);
+  background: transparent;
+  padding: 0;
 }
 
 /* A nested list lives inside its parent item: the item gap above it, no
@@ -823,6 +842,12 @@ html[data-theme='light'] .chat-user-bubble {
    is the stronger fill. */
 ::highlight(mousse-find) {
   background-color: rgba(var(--accent-rgb), 0.28);
+  color: inherit;
+}
+
+/* Active sentence while Read Aloud speaks: very dim accent wash, quieter than find/quote. */
+::highlight(mousse-read-aloud) {
+  background-color: rgba(var(--accent-rgb), 0.12);
   color: inherit;
 }
 

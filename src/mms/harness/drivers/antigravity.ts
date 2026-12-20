@@ -30,6 +30,7 @@ export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
   contextUsage: 'window',
   // The agent asks Mousse for every tool permission and file write.
   toolControl: 'approval_only',
+  botControl: 'approvals',
   autoPermissionMode: false,
   budgets: 'unsupported',
   spendLimits: 'unsupported'
@@ -117,7 +118,6 @@ export function antigravityDriver(options: {
     // Thread titles, branch names, pull request drafts, commit messages: `acpOneShot` with this preset's launch
     // (`service.oneShotTransport`), best-effort as any ACP agent (`ANTIGRAVITY_FACTS`).
     oneShotRoute: () => ANTIGRAVITY_ROUTE,
-    botApprovals: () => true,
     botSandbox: () => antigravityBotSandbox(),
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
@@ -138,8 +138,6 @@ export function antigravityDriver(options: {
       service.useAgyFinder(() => context.findBinary())
       return {
         adapter: antigravityAdapter(() => service),
-        // Only this entry's native agy launch can switch off its customizations on a bot turn.
-        botAuthority: () => service.supportsBotTurns(),
         configured: () => service.configured(),
         configuredProvider: () => service.configuredProvider(),
         llmProvider: () => service.llmProvider(),

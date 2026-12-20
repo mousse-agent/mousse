@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
-import { ClaudeLockedGate, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { ClaudeBotGate, type ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
@@ -54,7 +54,7 @@ function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?:
     commit: (id) => { rows.find((row) => row.id === id)!.status = 'committed' },
     failed: (id) => { rows.find((row) => row.id === id)!.status = 'failed' }
   }
-  const turn: ClaudeLockedTurn = {
+  const turn: ClaudeBotTurn = {
     authority,
     ...(options.ledger === false ? {} : { ledger }),
     cwd: scratch,
@@ -62,7 +62,7 @@ function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?:
     temps: [],
     systemPrompt: ''
   }
-  return { gate: new ClaudeLockedGate(turn, true), rows, charge, root, scratch }
+  return { gate: new ClaudeBotGate(turn, true), rows, charge, root, scratch }
 }
 
 describe('locked Claude Code: built-in ledger rows', () => {
@@ -134,7 +134,7 @@ describe('locked Claude Code: a command allowed once', () => {
 describe('locked Claude Code: the gate fails closed (PR 6 review M2)', () => {
   it('a check that throws denies the call in both hooks, and writes no row', () => {
     const { gate, rows, root } = fixture()
-    const authority = (gate as unknown as { turn: ClaudeLockedTurn }).turn.authority
+    const authority = (gate as unknown as { turn: ClaudeBotTurn }).turn.authority
     authority.check = () => { throw new Error('bots.db is busy') }
     expect(gate.preToolUse('Read', { file_path: join(root, 'a') }).ok).toBe(false)
     expect(gate.canUse('Read', { file_path: join(root, 'a') }, 'tu-1')).toEqual({ ok: false, reason: expect.stringContaining('could not be checked') })
@@ -144,7 +144,7 @@ describe('locked Claude Code: the gate fails closed (PR 6 review M2)', () => {
 
   it('a ledger that throws denies the call', () => {
     const { gate, root } = fixture()
-    const turn = (gate as unknown as { turn: ClaudeLockedTurn }).turn
+    const turn = (gate as unknown as { turn: ClaudeBotTurn }).turn
     turn.ledger = { start: () => { throw new Error('disk full') }, commit: () => {}, failed: () => {} }
     expect(gate.canUse('Read', { file_path: join(root, 'a') }, 'tu-1').ok).toBe(false)
   })

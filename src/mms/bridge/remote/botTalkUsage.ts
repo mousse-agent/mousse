@@ -3,17 +3,16 @@ import type { ProviderUsage } from '../../../shared/providerAuth'
 import type { LlmProviderOption } from '../../../shared/settings'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { isPinned } from '../../../shared/bots/personal/modelSlots'
-import { botTalkUsageOf, nextReading, talkPickOf, type BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
+import { botTalkUsageOf, talkPickOf, type BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { cachedUsage, onUsageKept, usageSlotList } from '../../protocol/usageReads'
-import { usageWatch } from '../../protocol/usageWatch'
+import { cachedUsage, onUsageKept, usageSlotList, usageStore } from '../../usage/UsageStore'
 import type { ModelListRevisionPort } from './modelListRevision'
 
 /**
  * The usage a bot's chat stream tells another device (its row's `talk`): of the provider entry the bot talks on, from
- * the readings this computer keeps for its own windows. While a device shows the chat it is read every 5 minutes through
- * the same watch a window's ring uses (`usageWatch.ts`), so the provider's cadence, cache and backoff hold and a device
- * adds no reads of its own. Only `BotTalkUsage` leaves: never the reading.
+ * the readings this computer keeps in its unified `UsageStore`. While a device shows the chat it is read every 5
+ * minutes through `UsageStore.watch`, so the provider's cadence, cache and backoff hold and a device adds no reads of
+ * its own. Only `BotTalkUsage` leaves: never the reading.
  */
 
 export interface BotTalkUsageDeps {
@@ -52,8 +51,6 @@ export class BotTalkUsages {
   private listing: LlmProviderOption[] | undefined
   private listingAt = 0
   private listingRead: Promise<void> | undefined
-  /** The reading shown of each provider: a failed read keeps the numbers before it (`nextReading`). */
-  private readonly shown = new Map<string, ProviderUsage>()
   /** Makes `rows` opaque: the same rows give the same revision in this run, and it can't be matched to any rows. */
   private readonly salt = randomBytes(16)
 
@@ -77,14 +74,6 @@ export class BotTalkUsages {
     return this.deps.usageSlots().find((slot) => slot.instanceId === pick.instanceId || slot.id === pick.instanceId)?.id
   }
 
-  private reading(id: string): ProviderUsage | undefined {
-    const kept = this.deps.cached(id)
-    if (!kept) return this.shown.get(id)
-    const next = nextReading(this.shown.get(id), kept)
-    this.shown.set(id, next)
-    return next
-  }
-
   /** What the stream tells now; `reading` while the offered entries have not been read yet. */
   usage(botId: string): BotTalkUsage {
     const pick = this.talk(botId)
@@ -94,7 +83,7 @@ export class BotTalkUsages {
     if (!listing?.models.some((model) => model.id === pick.model)) return { state: 'no_model' }
     const slot = this.slotOf(pick)
     if (!slot) return { state: 'no_info', provider: listing.id }
-    return botTalkUsageOf(this.reading(slot), pick.model, this.now(), listing.id)
+    return botTalkUsageOf(this.deps.cached(slot), pick.model, this.now(), listing.id)
   }
 
   /**
@@ -197,7 +186,7 @@ export function botTalkUsages(mms: MmsProfileServices, models?: ModelListRevisio
       listing: async () => (await mms.harness?.llmProviders({ kind: 'device' })) ?? [],
       usageSlots: () => usageSlotList(mms),
       cached: (id) => cachedUsage(mms, id),
-      watch: (id) => usageWatch(mms).watch(id),
+      watch: (id) => usageStore(mms).watch(id),
       onKept: (listener) => onUsageKept(mms, listener),
       onBotChanged: (listener) => {
         const heard = (event: { botId?: unknown }): void => {
