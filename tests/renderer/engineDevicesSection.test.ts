@@ -410,8 +410,8 @@ describe('Settings → Devices, new networking', () => {
     daemon({
       computerConflicts: [{ computer: 'cmp_1', name: 'Studio', holder: 'n1', refused: 'n2', at: 1 }],
       devices: [
-        device({ node: 'n2', fromAccount: true, online: false, state: 'offline', routePolicy: { ...policy, bots: 'off' } }),
-        device({ node: 'n1', online: true, routePolicy: { ...policy, bots: 'use' } })
+        device({ node: 'n2', deviceId: 'same', fromAccount: true, online: false, state: 'offline', routePolicy: { ...policy, bots: 'off' } }),
+        device({ node: 'n1', deviceId: 'same', online: true, routePolicy: { ...policy, bots: 'use' } })
       ]
     })
     await mount()

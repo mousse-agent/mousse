@@ -731,7 +731,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             : retired
               ? versionGroup(device.name, node, undefined)
               : versionGroup(device.name, node, updateView(device.name, node, undefined, sides.includes('out')))}
-          {!removingNow && (device.deviceKind === 'phone' || (sides.includes('out') && !quietNow)) && (
+          {!removingNow && (routes.length > 1 || device.deviceKind === 'phone' || (sides.includes('out') && !quietNow)) && (
             <SettingsGroup title="Routes" description={relayNotes || undefined} className="prov-editor-section">
               {routes.length > 1 && routes.map(route => (
                 <SettingsRow key={route.node} title={route.fromAccount ? 'Mousse ID' : 'Direct pairing'}
@@ -739,8 +739,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
               ))}
               {common && <SettingsRow title="Access shared by these routes"
                 description={common.blocked ? 'Blocked on at least one route. Each route keeps its own settings.' :
-                  `Permission mode ${common.maxPermissionMode} ? Bots ${common.bots}. Each route keeps its own settings.`} />}
-              <RoutesPanel device={device} host={device.deviceKind === 'phone' ? status : undefined} busy={busy} action={action} onChanged={reloadAll} />
+                  `Permission mode ${common.maxPermissionMode.replace('_', ' ')} ? Bots ${common.bots} ? Terminal ${common.terminal ? "on" : "off"} ? Editor ${common.editor ? "on" : "off"} ? Threads ${common.work ? "on" : "off"} ? Agents ${common.agentReach === 'launched' ? 'can change threads they start' : common.agentReach === 'all' ? 'can change any thread' : 'can?t change threads'}. Each route keeps its own settings.`} />}
+              {(device.deviceKind === 'phone' || (sides.includes('out') && !quietNow)) && <RoutesPanel device={device} host={device.deviceKind === 'phone' ? status : undefined} busy={busy} action={action} onChanged={reloadAll} />}
             </SettingsGroup>
           )}
           {showsAccess && (
@@ -923,7 +923,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     v1?.computerIdentity === 'missing' && (
       <SettingsRow key="identity-missing" title="This computer’s identity file is missing" />
     ),
-    ...(status?.computerConflicts ?? []).map((conflict) => (
+    ...(status?.computerConflicts ?? []).filter(conflict =>
+      ![...grouped.values()].some(routes => routes.length > 1 && routes.some(route => route.node === conflict.refused))
+    ).map((conflict) => (
       <SettingsRow key={`conflict-${conflict.refused}`} title={`Two computers say they are ${conflict.name}`} />
     )),
     status?.keyReplaced && (
