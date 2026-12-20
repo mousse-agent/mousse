@@ -4,8 +4,8 @@
  * helper at the grant's current revision. A route the helper refuses for one device (`route_not_allowed`) never reads
  * as that computer refusing this one.
  *
- * Inputs: an invitation's grant (its one way); a pairback grant offering only the same network, and one also sharing a
- * Tailscale address; a change of ways, one made while another change moved the revision, and an empty set; the
+ * Inputs: an invitation's grant (its one way); a pairback grant offering only the same network, one also sharing a
+ * Tailscale address, and one from a computer with a relay of its own; a change of ways, one made while another change moved the revision, and an empty set; the
  * refusals a helper reports on a dial or a closed connection.
  */
 import { afterAll, describe, expect, it } from 'vitest'
@@ -39,7 +39,14 @@ describe('a grant names its ways', { timeout: 120_000 }, () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 60_000)
 
-  it('an invitation lets its device in over its way, and the joiner lets the host in over what its pairback offers', async () => {
+  it('an invitation lets its device in over its way, and the joiner lets the host in over what it offers', async () => {
+    // The caller has a relay of its own, which its helper offers the owner (and the owner dials) apart from pairback.
+    fabric.network.relays.set(Buffer.from('endpoint-gw-caller').toString('hex'), {
+      available: true,
+      relays: [{ id: 'ab'.repeat(32), endpoint: 'relay.example.net:443', state: 'registered', callers: 0 }],
+      peers: new Map(),
+      grants: new Map()
+    })
     const owner = await computer(fabric, 'gw-owner'),
       caller = await computer(fabric, 'gw-caller', 'tcp://100.101.7.2:47100')
     const invite = await owner.dispatch('netEngine.invite', { way: 'tunnel' }, true)
@@ -63,19 +70,20 @@ describe('a grant names its ways', { timeout: 120_000 }, () => {
     expect((await listedWays(owner, caller)).ways).toEqual(['tunnel'])
     const callerOnOwner = rowFor(owner, caller)!.localId
     await eventually(() => expect(device(owner, callerOnOwner)?.inbound?.ways).toEqual(['tunnel']))
-    // The caller's grant for the owner: the same network, which it finds by itself, and the Tailscale route it offered.
+    // The caller's grant for the owner: the same network, which it finds by itself, the Tailscale route it offered, and
+    // its relay, with the Direct QUIC punched through it.
     const added = fabric.network.grantRequests.filter((request) => request.host === caller.endpoint && request.op === 'grant.add')
-    expect(added.map((request) => request.fields.ways)).toEqual([['lan', 'tailnet']])
-    expect((await listedWays(caller, owner)).ways).toEqual(['lan', 'tailnet'])
+    expect(added.map((request) => request.fields.ways)).toEqual([['lan', 'tailnet', 'quic', 'relay']])
+    expect((await listedWays(caller, owner)).ways).toEqual(['lan', 'tailnet', 'quic', 'relay'])
   })
 
   it.each([
-    ['only the same network', ['tcp://192.168.1.4:47100'], ['lan']],
-    ['nothing offered: it still finds this computer nearby', [], ['lan']],
-    ['a port forward and a tunnel', ['tcp://93.184.216.34:47100', 'wss://box.example/mousse-net/1'], ['lan', 'public', 'tunnel']],
-    ['a relay, which Direct QUIC needs', ['relay://relay.example:443'], ['lan', 'quic', 'relay']]
-  ])('a pairback offering %s lets the host in over the ways it offers', (_row, routes, ways) => {
-    expect(pairbackWays(routes)).toEqual(ways)
+    ['only the same network', ['tcp://192.168.1.4:47100'], false, ['lan']],
+    ['nothing offered: it still finds this computer nearby', [], false, ['lan']],
+    ['a port forward and a tunnel', ['tcp://93.184.216.34:47100', 'wss://box.example/mousse-net/1'], false, ['lan', 'public', 'tunnel']],
+    ['a relay this computer offers, which Direct QUIC needs', [], true, ['lan', 'quic', 'relay']]
+  ])('a pairback grant from a computer offering %s lets the host in over those ways', (_row, routes, relay, ways) => {
+    expect(pairbackWays(routes, relay)).toEqual(ways)
   })
 })
 
