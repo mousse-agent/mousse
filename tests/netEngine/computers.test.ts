@@ -6,6 +6,7 @@ import { computerIdOf } from '../../src/mms/identity/computer'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
+import { verifiedRoutes } from '../../src/shared/netEngine/verifiedRoutes'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import type { NodeId } from '../../src/shared/net'
 
@@ -164,6 +165,24 @@ describe('replace in one write', () => {
     expect(port.proven(fresh.localId, computer(1))).toBeUndefined()
     expect(retired).toEqual([holder.localId])
     expect(computers.pairingOf(computer(1))).toBe(fresh.localId)
+  })
+
+  it('projects saved account and direct grants for a proven endpoint together without retiring either', () => {
+    const peers = new EnginePeerStore(database(profile()))
+    const computers = new EngineComputers(peers)
+    const endpoint = 'a'.repeat(64)
+    const direct = peers.add(row(endpoint))
+    const account = peers.add({ ...row(endpoint), source: 'account', computerBinding: 'c'.repeat(64), grant: 'account' })
+    const port = helloProofPort({ identity: {} as never, peers, endpoint: () => undefined })
+    expect(port.proven(direct.localId, computer(1))).toBeUndefined()
+    expect(port.proven(account.localId, computer(1))).toBe('computer_taken')
+    port.refused(account.localId, 'computer_taken', computer(1))
+    const rows = peers.all().map(r => ({ node: r.localId, deviceId: peers.deviceKey(r.localId) }))
+    const groups = verifiedRoutes(rows, computers.conflicts(), r => r.node === direct.localId)
+    expect(groups.size).toBe(1)
+    expect(groups.get(direct.localId)?.map(r => r.node)).toEqual([direct.localId, account.localId])
+    expect(peers.serving(account.localId)?.grant).toBe('account')
+    expect(peers.serving(direct.localId)?.grant).toBe(direct.grant)
   })
 
   it('a connected holder keeps the computer: the newer hello is refused and nothing is fenced', () => {

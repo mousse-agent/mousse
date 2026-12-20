@@ -17,6 +17,7 @@ export type { BridgeClient }
 
 /** One `bridge.nodes` row. v1 rows come from `NetService.nodesView()`; engine rows carry `source: 'engine'`. */
 export interface PeerRow {
+  alternateRoute?: true
   node: NodeId
   name?: string
   caps: string[]
@@ -52,6 +53,7 @@ export interface EngineDirectoryPort {
   /** The engine's switch is off, or it has started: what it lists is known. */
   settled(): boolean
   rows(): PeerRow[]
+  alternateRoutes?(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId>
   /** Whether `node` is one of this profile's engine pairings (in any state). */
   isEngine(node: NodeId): boolean
   serving(node: NodeId): boolean
@@ -195,6 +197,11 @@ export class PeerDirectory {
     }
   }
 
+  /** Display only. An alternate route still owns its policy and cached data. */
+  alternateRoutes(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId> {
+    return this.engine()?.alternateRoutes?.(eligible) ?? new Set()
+  }
+
   /** The `bridge.nodes` view: v1's rows while v1 is on, then the engine's pairings. */
   async nodes(): Promise<{ nodes: PeerRow[] }> {
     const engine = this.engine()
@@ -202,7 +209,9 @@ export class PeerDirectory {
     const v1 = this.options.net.v1On()
       ? ((await this.options.net.nodesView()) as { nodes: PeerRow[] }).nodes
       : []
-    return { nodes: [...v1, ...(engine?.rows() ?? [])].map((row) => this.named(row)) }
+    const rows = engine?.rows() ?? []
+    const hidden = this.alternateRoutes(new Set(rows.map(row => row.node)))
+    return { nodes: [...v1, ...rows.map(row => hidden.has(row.node) ? { ...row, alternateRoute: true as const } : row)].map((row) => this.named(row)) }
   }
 
   /**

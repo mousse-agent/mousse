@@ -103,6 +103,7 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
     }),
     dropCopy: vi.fn(async (_ref: { nodeId: NodeId; entityId: string }, _options: unknown) => true)
   }
+  const alternate = new Set<NodeId>()
   const stores: SqliteRemoteBots[] = []
   /** What this computer marks on bots: a bot lost here takes its marks with it. */
   const marks = new BotMarksStore(join(dir, 'bots'))
@@ -112,6 +113,7 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
     const store = new SqliteRemoteBots(path, Date, options.limits)
     stores.push(store)
     const registry = new RemoteBotRegistry({
+      alternateRoutes: () => alternate,
       hub: hub as never,
       client: routed,
       store,
@@ -161,7 +163,7 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
   }
   /** The Bridge's copies of streams dropped so far, by subject. */
   const droppedCopies = () => h.hub.dropCopy.mock.calls.map(([ref]) => ref.entityId)
-  const h = { node, roster, online, bridge, hub, client, setStatus, refuse, access, open, disk, feed, chat, listed, away, back, path, droppedCopies, marks, files, dir, store: () => stores.at(-1)! }
+  const h = { alternate, node, roster, online, bridge, hub, client, setStatus, refuse, access, open, disk, feed, chat, listed, away, back, path, droppedCopies, marks, files, dir, store: () => stores.at(-1)! }
   return h
 }
 
@@ -169,6 +171,23 @@ const BOTS_OFF = new NetError('forbidden', 'Bots are off for this device.', { de
 const GONE = new NetError('stream_unknown', 'This bot is gone.')
 
 describe('the bots of another computer', () => {
+  it('hides an alternate route without forgetting its feed, marks or chat', async () => {
+    const h = harness()
+    const registry = h.open()
+    await h.listed(registry)
+    const saved = h.disk()
+    h.alternate.add(h.node)
+    await registry.reconcile()
+    expect(registry.displayRows()).toEqual([])
+    expect(registry.rows().map(bot => bot.botId)).toEqual([KEEPER, WRITER])
+    expect(registry.row(h.node, KEEPER)?.botId).toBe(KEEPER)
+    expect(registry.computers()).toEqual([])
+    expect(h.disk()).toEqual(saved)
+    expect(h.hub.dropCopy).not.toHaveBeenCalled()
+    h.alternate.clear()
+    expect(registry.displayRows().map(bot => bot.botId)).toEqual([KEEPER, WRITER])
+  })
+
   it('stay listed from the copy, marked offline, while their computer is away; the chat copy stays readable', async () => {
     const h = harness()
     const registry = h.open()

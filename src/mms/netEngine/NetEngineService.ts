@@ -1,3 +1,4 @@
+import { verifiedRoutes } from '../../shared/netEngine/verifiedRoutes'
 import {
   existsSync,
   mkdirSync,
@@ -2254,6 +2255,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const known = this.relayKnown()
     // A pairing made with this computer's old key stays until removed, unless that computer was paired again.
     const pairedAgain = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
+    const shared = new Set(this.computerConflicts().flatMap(c => [c.holder, c.refused]))
     const devices = rows
       // A replaced row is on its way out (`replace`): its newer pairing is the one shown.
       .filter(
@@ -2346,6 +2348,7 @@ export class NetEngineService implements EngineDirectoryPort {
         return {
           node,
           deviceId: DeviceRegistry.deviceKey(row),
+          ...(shared.has(node) ? { routePolicy: policyView(started.rt.policy.get(node)) } : {}),
           name: nickname ?? row.name,
           ...(nickname && nickname !== row.name ? { realName: row.name } : {}),
           shortId: row.endpoint.slice(0, 8),
@@ -3512,6 +3515,19 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   // ---------------------------------------------------------------- the peer directory's engine half
+
+  alternateRoutes(eligible: ReadonlySet<NodeId>): Set<NodeId> {
+    const started = this.started
+    const conflicts = this.computerConflicts()
+    if (!started || !conflicts.length) return new Set()
+    const serving = started.peers.all().filter(row => eligible.has(row.localId) && isServingState(row.state))
+    const primary = verifiedRoutes(
+      serving.map(row => ({ node: row.localId, deviceId: DeviceRegistry.keyOf(row.endpoint) })),
+      conflicts,
+      row => started.sessions.online(row.node)
+    )
+    return new Set(serving.filter(row => !primary.has(row.localId)).map(row => row.localId))
+  }
 
   rows(): PeerRow[] {
     const started = this.started
