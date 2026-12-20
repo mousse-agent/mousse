@@ -39,7 +39,7 @@ function daemon(
       approvals: [],
       sendLink: true,
       reach: { lan: true, tailnet: false, public: [], tunnels: [] } as unknown as NetEngineStatus['reach'],
-      features: ['invite-way', 'route-readiness', 'pair-with-ip'],
+      features: ['route-readiness', 'pair-with-ip'],
       ...initial
     }
   }
@@ -180,7 +180,7 @@ describe('the tabs', () => {
   }
 
   it('show no Pair with IP, and SSH keeps its name, when the helper does not list pair-with-ip', async () => {
-    const d = daemon({ features: ['invite-way', 'route-readiness'] })
+    const d = daemon({ features: ['route-readiness'] })
     await dialog(d, 'in')
     // The link alone: no tabs to pick from.
     expect(tabNames()).toEqual([])
@@ -244,7 +244,7 @@ describe('Let a device in → Pair with IP', () => {
 })
 
 describe('Use another computer → Pair with IP, with computer names', () => {
-  const NAMES = ['invite-way', 'route-readiness', 'pair-with-ip', 'pair-with-ip-names'] as NetEngineStatus['features']
+  const NAMES = ['route-readiness', 'pair-with-ip', 'pair-with-ip-names'] as NetEngineStatus['features']
 
   it('sends an IPv6 address in brackets, typed with or without them', async () => {
     const d = daemon({ features: NAMES })

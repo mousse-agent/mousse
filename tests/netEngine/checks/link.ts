@@ -308,7 +308,7 @@ export function hostSide(
     invite: async ({ name }: { name: string }) => {
       const computer = get(name)
       stops.push(approveAll(computer))
-      return (await computer.dispatch('netEngine.invite', {}, true)).uri
+      return (await computer.dispatch('netEngine.invite', { way: 'lan' }, true)).uri
     },
     /** What `name`'s Devices list shows for `endpoint` (`none` without a row). */
     /** The row `name` keeps for `endpoint`: its pairing state and what its Devices list shows. */

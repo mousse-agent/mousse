@@ -132,7 +132,7 @@ describe('phase1a.pair-both-ways', () => {
           hit = true
           return true
         }
-        const invite = await owner.dispatch('netEngine.invite', {}, true)
+        const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
         const stopApproving = approveAll(owner)
         try {
           // The join itself may end with the stop.

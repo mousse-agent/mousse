@@ -24,8 +24,7 @@ import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
-import { OWNER_ROLE } from './roles'
-import { approvedHints, loopbackClass, pairbackRoutes, privateRoute, splitPairback } from './routes'
+import { approvedHints, loopbackClass, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
 import {
   computerReservation,
@@ -431,11 +430,6 @@ export class EnginePairing {
   linkUnfinished(node: NodeId): boolean {
     return this.unfinished.has(node)
   }
-  /** A join cut short of a pasted link, waiting at a start for networking that takes its confirmed id. */
-  waitsForConfirmedLink(row: EnginePeerRow): boolean {
-    const helper = this.port.helper()
-    return row.state === 'consented' && !row.link && row.arrival === 'link' && !!helper && !helper.has('confirmed-link')
-  }
   accepted(node: NodeId): boolean {
     return !this.notAccepted.has(node)
   }
@@ -465,9 +459,9 @@ export class EnginePairing {
    * checked), and the code this computer shows, to be read out another way.
    */
   async invite(
-    name?: string,
-    kind?: 'link',
-    way?: NetEngineWay,
+    name: string | undefined,
+    kind: 'link' | undefined,
+    way: NetEngineWay,
     access?: AccessPresetFields
   ): Promise<{
     invitation: string
@@ -477,32 +471,25 @@ export class EnginePairing {
     attemptsLeft?: number
     ways?: NetEngineWay[]
   }> {
-    // A way is sent only to a helper that lists `invite-way`: the caller checked, and a code is never made without it.
-    if (way && !this.helper().has('invite-way'))
-      throw new NetError('bad_request', 'Update networking to pick a way.', {
-        details: { reason: 'not_supported' }
-      })
     // The role is fixed in the invitation (§8.1): for a link, at the level picked with it, since it has no Allow; in
-    // person, at the default level until the Allow names its own.
-    // A helper without roles makes an in-person invitation without one: its Allow refuses a level below Full control.
-    const role =
-      kind === 'link' || this.helper().has('grant-roles') ? this.roleOf(undefined, kind === 'link' ? access : undefined) : undefined
-    const wayFields = { ...(way ? { way } : {}), ...(role ? { role } : {}) }
-    const ways = (answer: Record<string, unknown>): { ways?: NetEngineWay[] } => {
+    // person, at the default level until the Allow names its own. The way is the one the device may use to reach
+    // this computer: its grant allows that way only, until the owner changes it in its Routes.
+    const role = this.roleOf(undefined, kind === 'link' ? access : undefined)
+    const wayFields = { way, ...(role ? { role } : {}) }
+    const ways = (answer: Record<string, unknown>): { ways: NetEngineWay[] } => {
       const listed = Array.isArray(answer.ways) ? answer.ways.filter(isNetEngineWay) : []
-      return listed.length ? { ways: listed } : way ? { ways: [way] } : {}
+      return { ways: listed.length ? listed : [way] }
     }
-    return this.inSlot(() => this.make(name, kind, way, access, role, wayFields, ways))
+    return this.inSlot(() => this.make(name, kind, way, access, wayFields, ways))
   }
 
   private async make(
     name: string | undefined,
     kind: 'link' | undefined,
-    way: NetEngineWay | undefined,
+    way: NetEngineWay,
     access: AccessPresetFields | undefined,
-    role: string | undefined,
     wayFields: Record<string, unknown>,
-    ways: (answer: Record<string, unknown>) => { ways?: NetEngineWay[] }
+    ways: (answer: Record<string, unknown>) => { ways: NetEngineWay[] }
   ): Promise<{
     invitation: string
     uri: string
@@ -535,10 +522,7 @@ export class EnginePairing {
       this.port.changed()
       return { ...shown, uri: sendLink(ticket.slice(ticket.lastIndexOf('#') + 1)), ...ways(answer) }
     }
-    const answer =
-      way || role
-        ? await this.helper().request('invite.create', wayFields)
-        : await this.helper().request('invite.create')
+    const answer = await this.helper().request('invite.create', wayFields)
     const ticket = String(answer.uri)
     const made = {
       invitation: String(answer.invitation),
@@ -549,7 +533,7 @@ export class EnginePairing {
     // Open until used, expired or revoked, whatever happens to the window that showed it (Active invites).
     this.openLinks.set(made.invitation, {
       uri: made.uri,
-      ...(way ? { way } : made.ways?.length === 1 ? { way: made.ways[0] } : {}),
+      way,
       ...(made.expiresAt !== undefined ? { expiresAt: made.expiresAt } : {})
     })
     this.expireInvites()
@@ -569,7 +553,7 @@ export class EnginePairing {
       throw new NetError('bad_request', 'Update networking to pair with an IP address.', {
         details: { reason: 'not_supported' }
       })
-    const role = helper.has('grant-roles') ? this.roleOf(undefined) : undefined
+    const role = this.roleOf(undefined)
     return this.inSlot(async () => {
       const answer = await helper.request('invite.create', { kind: 'direct', way, ...(role ? { role } : {}) })
       const shown: NetEngineDirectInvite = {
@@ -770,10 +754,6 @@ export class EnginePairing {
         came.confirmed ? 'That isn’t the id of the computer in this link.' : 'Confirm the other computer’s id first.',
         { details: { reason: 'pairing_failed' } }
       )
-    if (came && !helper.has('confirmed-link'))
-      throw new NetError('bad_request', 'Update networking to pair from a pasted link, or scan its QR code.', {
-        details: { reason: 'not_supported' }
-      })
     const { peers } = this.port
     // Connect approves the ticket's destinations (§1.3); the ticked routes of this computer go in pairback.
     const approved = approvedHints(facts.routes)
@@ -1056,11 +1036,13 @@ export class EnginePairing {
     for (const old of this.port.peers.inState('replaced'))
       if (old.endpoint === row.endpoint) await this.finishReplaced(old)
     const role = this.roleOf(row.localId)
+    // The host may reach this computer over the ways the pairback offers it (sent once this grant is made).
     const fields = {
       identity: row.endpoint,
       name: row.name,
       ...(row.receipt ? { receipt: row.receipt } : {}),
-      ...(role ? { role } : {})
+      ...(role ? { role } : {}),
+      ways: pairbackWays(pairbackRoutes(this.helper().info, row.share ?? []))
     }
     let answer: Record<string, unknown>
     try {
@@ -1084,15 +1066,11 @@ export class EnginePairing {
     const facts = readTicket(row.ticket)
     let joined: Record<string, unknown>
     // Repeated as it came: a pasted ticket with the id the person confirmed, a scan as a scan. A pasted one is never
-    // repeated as a scan; while the helper can't take a confirmed link, the join waits (`waitsForConfirmedLink`).
+    // repeated as a scan.
     const came =
       row.arrival === 'link'
         ? { arrival: 'link' as const, ...(row.confirmed ? { confirmed: row.confirmed } : {}) }
         : undefined
-    if (came && !this.helper().has('confirmed-link')) {
-      this.port.changed()
-      return
-    }
     try {
       joined = await this.helper().request(
         'join',
@@ -1890,18 +1868,9 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  /**
-   * The role a grant made now takes, when the helper takes roles (`grant-roles`). A helper without them makes every
-   * grant `owner`: it lets a device in at Full control only, and below that this refuses.
-   */
+  /** The role a grant made now takes: its device's level's. */
   private roleOf(node: NodeId | undefined, access?: AccessPresetFields): string | undefined {
-    const role = this.port.grantRole?.(node, access)
-    if (this.helper().has('grant-roles')) return role
-    if (role !== undefined && role !== OWNER_ROLE)
-      throw new NetError('bad_request', 'Update networking to let it in below Full control.', {
-        details: { reason: 'role_unsupported' }
-      })
-    return undefined
+    return this.port.grantRole?.(node, access)
   }
 
   /**
@@ -2027,9 +1996,6 @@ export class EnginePairing {
     if (row.phoneBots) throw new NetError('bad_request', 'A phone can only use this computer.')
     // A row only let in has no client of its own: the pairback is the other computer letting this one in too.
     if (row.state === 'connected' && row.ways !== 'in' && this.port.sessions.online(row.localId)) return
-    // An app without one-way pairing sends pairback whatever its owner chose: it is answered (nothing waits on it),
-    // and this computer uses it only once its own owner adds it from here.
-    if (row.ways === 'in' && this.callerSays(row.localId, 'one-way') !== true) return
     this.at('pairback')
     // LAN routes are dialled at once; the others wait on the row until the owner taps Use (§1.3).
     const split = splitPairback(request.routes)
@@ -2756,8 +2722,11 @@ function joinWays(
   return { oneWay: true, stoppedUsing: null, ...(!row.ways && row.grant === '' ? { ways: 'out' as const } : {}) }
 }
 
-/** The other computer refuses this one (it removed it, or never let it in). */
-function isRefusal(error: unknown): boolean {
+/**
+ * The other computer refuses this one (it removed it, or never let it in). A route it refuses for this computer
+ * (`route_not_allowed`) is not that: the next route may work.
+ */
+export function isRefusal(error: unknown): boolean {
   const code = helperCode(error)
   return code === 'not_authorized' || code === 'grant_revoked' || code === 'pairing_declined'
 }

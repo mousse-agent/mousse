@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 - A phone's routes in Settings → Devices no longer list this computer's tunnels and relays, so removing one there can't turn them off for every device. Manage them in Reach this computer.
 - Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
 - Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.

@@ -631,7 +631,8 @@ export class Fabric {
   async fixtureGrant(computer: Computer, endpoint: string, name: string): Promise<NodeId> {
     // The helper running now: an invitation may have restarted it (the `route-leak` control turns LAN on).
     computer.engine = computer.mms.netEngine.currentHelper() ?? computer.engine
-    const answer = await computer.engine.request('grant.add', { identity: endpoint, name })
+    // Over whichever route the cell runs.
+    const answer = await computer.engine.request('grant.add', { identity: endpoint, name, ways: ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] })
     const row = fixtureRow(computer, { endpoint, name, grant: String(answer.grant) })
     computer.engine.claim(endpoint)
     return row.localId
@@ -812,8 +813,9 @@ export class Fabric {
    * The grants the helper of `identity` holds, as the fake network lists them: a computer's default profile or a
    * profile an SSH add made there.
    */
-  async grantsAt(identity: string): Promise<Array<{ caller: string; grant: number | string }>> {
-    if (!REAL_HELPER) return this.network.grantsAt(identity)
+  async grantsAt(identity: string): Promise<Array<{ caller: string; grant: number | string; ways: string[] }>> {
+    if (!REAL_HELPER)
+      return this.network.grantsAt(identity).map((one) => ({ ...one, ways: this.network.waysOf(one.grant) }))
     for (const computer of this.all) {
       const host = computer.mms.getInstallationHost()
       const ids = host ? host.manager.list().map((record) => record.id) : [computer.mms.profileId]
@@ -821,10 +823,11 @@ export class Fabric {
         const helper = (await computer.mms.getProfileServices(id)).netEngine.currentHelper()
         if (String(helper?.info.identity ?? '') !== identity) continue
         const answer = await helper!.request('grants.list')
-        return (answer.grants as Array<{ identity: string; grant: number | string }>).map(
+        return (answer.grants as Array<{ identity: string; grant: number | string; ways: string[] }>).map(
           (one) => ({
             caller: one.identity,
-            grant: one.grant
+            grant: one.grant,
+            ways: one.ways
           })
         )
       }
@@ -917,7 +920,7 @@ export class Fabric {
     { back = true } = {}
   ): Promise<{ callerOnOwner: NodeId; ownerOnCaller: NodeId; grant: string }> {
     if (ONE_WAY) return this.sshPair(owner, caller)
-    const invite = await owner.dispatch('netEngine.invite', {}, true)
+    const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
     const stopApproving = approveAll(owner)
     let joined: { node: NodeId }
     try {

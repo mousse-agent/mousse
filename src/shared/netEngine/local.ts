@@ -17,6 +17,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.join.code',
   'netEngine.retry',
   'netEngine.route.choose',
+  // Which ways one device may use to reach this computer (its grant's ways)
+  'netEngine.grant.setWays',
   'netEngine.remove',
   'netEngine.address.add',
   'netEngine.plus.signIn',
@@ -404,26 +406,31 @@ export interface NetEngineDevice {
    */
   direction?: 'out' | 'in'
   /**
-   * Its Mousse is older than one-way pairing. Used one way from here: its own row keeps waiting for this computer to
-   * let it in, until it is updated. Only let in here: its pairback adds nothing, so this computer uses it only once
-   * it is added from here.
+   * How it may reach this computer, while it holds a grant here (it uses this computer): kept apart from the routes
+   * this computer dials it on (`addresses`, `routeChoice`, `route`).
    */
-  olderApp?: boolean
+  inbound?: NetEngineInbound
   /** A Send link it consented to did not finish (no code confirmed, or the outcome was lost): Retry or Remove. */
   unfinished?: boolean
   /** That link is still valid, so Retry may ask for the code again. */
   linkValid?: boolean
-  /**
-   * Its pairing from a pasted link stopped before it finished, and networking here can't send the id that was
-   * confirmed: it waits, never sent as a scan, until networking is updated (or its QR code is scanned).
-   */
-  waitsForConfirmedLink?: true
   /** Its relays (Phase 3), when anything about them needs showing. */
   relay?: NetEngineDeviceRelay
   /** The missing direction of a pairing made one way, when its row may offer it. */
   other?: NetEngineOtherWay
   /** Its last connection was refused for version: one of the two computers needs a Mousse update. */
   needsUpdate?: NetEngineNeedsUpdate
+}
+
+/**
+ * The ways a device may use to reach this computer (`grants.list[].ways`), and the way it came in on now. Only the
+ * helper enforces them: a connection that arrives another way is refused (`route_not_allowed`).
+ */
+export interface NetEngineInbound {
+  /** Its grant's ways, in `GRANT_WAYS` order; never empty. Undefined until the helper has listed them. */
+  ways?: GrantWay[]
+  /** The way of the connection it dialled to this computer, while one is up. */
+  route?: GrantWay
 }
 
 /**
@@ -602,13 +609,10 @@ export const isInviteApproval = (approval: NetEngineApproval): approval is NetEn
  * helper lists the feature that covers it; without it, that part works as it did with protocol 1.1.
  */
 export const ENGINE_FEATURES = [
-  'invite-way',
   'route-readiness',
   'join-probe',
   'grant-revoke-local',
-  'grant-roles',
   'grant-add-connected',
-  'managed-tunnel',
   'version-refusals',
   'pair-with-ip',
   // Pair with IP dials a typed computer name (`join.direct {address: "<name>:<port>"}`, `not_found`) and the host gives
@@ -616,8 +620,6 @@ export const ENGINE_FEATURES = [
   'pair-with-ip-names',
   // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
   'front',
-  // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
-  'confirmed-link',
   // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
   'direct-status',
   'path-choice',
@@ -666,6 +668,21 @@ export type NetEngineWay = (typeof NET_ENGINE_WAYS)[number]
 export const isNetEngineWay = (value: unknown): value is NetEngineWay =>
   (NET_ENGINE_WAYS as readonly unknown[]).includes(value)
 
+/**
+ * The ways a grant may let its device reach this computer (`grants.list[].ways`, `grant.set_ways`), in the helper's
+ * order. `quic` is punched through a relay connection, so it works only with `relay`.
+ */
+export const GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
+export type GrantWay = (typeof GRANT_WAYS)[number]
+export const isGrantWay = (value: unknown): value is GrantWay => (GRANT_WAYS as readonly unknown[]).includes(value)
+
+/** `ways` read as a grant's ways: known ones only, each once, in `GRANT_WAYS` order; undefined when none is left. */
+export function grantWays(ways: unknown): GrantWay[] | undefined {
+  if (!Array.isArray(ways)) return undefined
+  const listed = GRANT_WAYS.filter((way) => ways.includes(way))
+  return listed.length ? listed : undefined
+}
+
 /** Whether this computer can make a code for one way now (`routes.available`, pairing flow §3). */
 export interface NetEngineWayReadiness {
   way: NetEngineWay
@@ -696,8 +713,8 @@ export interface NetEngineJoinCheck {
   /** An in-person link not confirmed yet: Connect pairs only once the person says its device id matches. */
   needsConfirm?: boolean
   /**
-   * The id as the helper read it off the ticket (`host_device`): given only by networking that pairs a pasted link
-   * with its id confirmed. A pasted in-person link is joined only once a check gave it.
+   * The id as the helper read it off the ticket (`host_device`). A pasted in-person link is joined only once a check
+   * gave it, with that id confirmed.
    */
   hostDevice?: string
   hints: NetEngineJoinHint[]

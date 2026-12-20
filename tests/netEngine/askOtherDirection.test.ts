@@ -73,7 +73,7 @@ function crashOnce(on: Computer, step: string): () => boolean {
  * id for the other once the exchange is up (the owner's row offers "Use <caller> from here…").
  */
 async function oneWay(fabric: Fabric, owner: Computer, caller: Computer, options: { exchange?: boolean } = {}) {
-  const invite = await owner.dispatch('netEngine.invite', {}, true)
+  const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
   const stop = approveAll(owner)
   let joined: { node: NodeId }
   try {

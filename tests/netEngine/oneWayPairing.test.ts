@@ -39,7 +39,7 @@ function sent(computer: Computer, op: string): Array<Record<string, unknown>> {
 }
 
 async function joinOneWay(owner: Computer, caller: Computer, approve?: (request: string) => Promise<void>) {
-  const invite = await owner.dispatch('netEngine.invite', {}, true)
+  const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
   let stop = (): void => undefined
   if (approve) {
     const answered = new Set<string>()
@@ -243,7 +243,7 @@ describe('pairing one way', () => {
   it('keeps a Send link joined one way one way when the joiner restarts mid-join', async () => {
     const owner = await computer(fabric, 'link-stop-owner'),
       caller = await computer(fabric, 'link-stop-caller')
-    const link = await owner.dispatch('netEngine.invite', { kind: 'link' }, true)
+    const link = await owner.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
     // The join answered PAIRED and the app stopped before writing it: the restart reads the saved link back.
     const stopped = crashOnce(caller, 'join-replied')
     await joinLink(owner, caller, link, false).catch(() => undefined)
@@ -285,72 +285,28 @@ describe('pairing one way', () => {
     await fabric.connect(caller, ownerOnCaller)
     expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ work: false })
   }, 60_000)
-
-  it('answers an older Mousse’s pairback without using it from here', async () => {
-    const owner = await computer(fabric, 'older-owner'),
-      caller = await computer(fabric, 'older-caller')
-    // An app from before one-way pairing: its hello says no features, and it always pairs back.
-    const hello = vi.spyOn(EngineClient.prototype, 'hello').mockImplementation(async function (
-      this: EngineClient,
-      name: string
-    ) {
-      const reply = await (this as unknown as { exchange: (...args: unknown[]) => Promise<{ header: { name?: unknown } }> }).exchange(
-        'mousse.hello',
-        { t: 'hello', proto: 1, name, deviceKind: 'tablet' },
-        [],
-        { deadlineMs: 10_000, until: 'hello', keepOpen: true }
-      )
-      return { name: String(reply.header.name ?? ''), features: [] }
-    })
-    try {
-      const invite = await owner.dispatch('netEngine.invite', {}, true)
-      const stop = approveAll(owner)
-      try {
-        await caller.dispatch('netEngine.join', { ticket: invite.uri, back: true }, true)
-      } finally {
-        stop()
-      }
-      // Its pairback was answered: its ceremony ends.
-      await eventually(() => expect(rowFor(caller, owner)?.state).toBe('connected'))
-      const onOwner = rowFor(owner, caller)!
-      expect(onOwner).toMatchObject({ state: 'connected', ways: 'in' })
-      expect(sent(owner, 'peer.add')).toEqual([])
-      expect(sent(owner, 'dial').filter((message) => message.identity === caller.endpoint)).toEqual([])
-      expect(device(owner, onOwner.localId)).toMatchObject({ direction: 'in', olderApp: true })
-      expect(device(owner, onOwner.localId)?.deviceKind).toBeUndefined()
-      // A device that does not say it is a phone stays at the default for computers.
-      expect(owner.mms.net.runtime().policy.get(onOwner.localId).maxPermissionMode).toBe('accept_edits')
-    } finally {
-      hello.mockRestore()
-    }
-  }, 60_000)
 })
 
 describe('a 1.2 operation is sent only when the helper lists its feature', () => {
   const fabric = new Fabric()
   fabric.network.minor = 2
-  // Roles only, so its devices can be let in below Full control.
-  fabric.network.features = ['grant-roles']
+  fabric.network.features = []
   afterAll(() => fabric.close(), 60_000)
 
-  it('refuses the way picker, the link check and removing one direction, and sends the helper nothing new', async () => {
+  it('refuses the way list, the link check and removing one direction, and sends the helper nothing new', async () => {
     const owner = await computer(fabric, 'old-owner'),
       caller = await computer(fabric, 'old-caller')
-    expect(owner.mms.netEngine.status().features).toEqual(['grant-roles'])
+    expect(owner.mms.netEngine.status().features ?? []).toEqual([])
     await expect(owner.dispatch('netEngine.routes.available', {}, true)).rejects.toMatchObject({
       details: { reason: 'not_supported' }
     })
-    await expect(owner.dispatch('netEngine.invite', { way: 'lan' }, true)).rejects.toMatchObject({
-      details: { reason: 'not_supported' }
-    })
-    const invite = await owner.dispatch('netEngine.invite', {}, true)
+    const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
     await expect(caller.dispatch('netEngine.join.check', { ticket: invite.uri }, true)).rejects.toMatchObject({
       details: { reason: 'not_supported' }
     })
     await expect(caller.dispatch('netEngine.join.probe', { ticket: invite.uri }, true)).rejects.toMatchObject({
       details: { reason: 'not_supported' }
     })
-    expect(sent(owner, 'invite.create').some((message) => 'way' in message)).toBe(false)
     for (const op of ['routes.available', 'join.check', 'join.probe'])
       expect([...sent(owner, op), ...sent(caller, op)]).toEqual([])
 

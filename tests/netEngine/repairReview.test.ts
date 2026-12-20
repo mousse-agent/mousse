@@ -30,7 +30,7 @@ describe('the review of #3232', () => {
 
   /** The caller joins the owner's Send link, its code typed as the owner shows it. */
   async function joinLink(owner: Computer, caller: Computer, back: boolean): Promise<void> {
-    const link = await owner.dispatch('netEngine.invite', { kind: 'link' }, true)
+    const link = await owner.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
     const joined = caller.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link', back }, true)
     await eventually(() =>
       expect(caller.mms.netEngine.status().joins?.find((item) => item.invitation === link.invitation)?.needsCode).toBe(true)
@@ -56,7 +56,7 @@ describe('the review of #3232', () => {
     await ownerForgets(owner, caller)
     // The old grant's removal fails once (a timeout): the grant step waits for it instead of taking the old grant.
     caller.fake!.refuse('grant.remove', 'timeout')
-    const invite = await owner.dispatch('netEngine.invite', {}, true)
+    const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
     const stopApproving = approveAll(owner)
     try {
       await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)

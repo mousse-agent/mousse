@@ -47,7 +47,7 @@ describe('net-engine command lines', () => {
   it.each([
     [['status'], { kind: 'status' }],
     [['devices'], { kind: 'devices' }],
-    [['invite'], { kind: 'invite' }],
+    [['invite', '--way', 'tunnel'], { kind: 'invite', way: 'tunnel' }],
     [['join', LINK, '--yes'], { kind: 'join', ticket: LINK, yes: true, both: false }],
     [['join', '--both', LINK], { kind: 'join', ticket: LINK, yes: false, both: true }],
     // A code-free link (kind 1), as invite and Let a device in make it: joined after its id is compared.
@@ -73,6 +73,9 @@ describe('net-engine command lines', () => {
     [['join'], /one link/],
     [['join', 'not a link'], /damaged/],
     [['remove'], /one device/],
+    // The one way the device may come in over is never guessed.
+    [['invite'], /needs --way, one of lan, tailnet, public, tunnel, relay/],
+    [['invite', '--way', 'ssh'], /needs --way/],
     [['routes', '--lan', 'maybe'], /on or off/],
     [['routes', '--port', '70000'], /port number/],
     [['routes', '--tunnel', 'http://box.example'], /https:\/\//],
@@ -123,7 +126,7 @@ describe('net-engine through a profile\'s local methods', () => {
 
   it('invite shows a code, asks at the terminal when a computer asks to join, and ends once it joined', async () => {
     const term = terminal(['y'])
-    const inviting = executeNetEngineCommand({ kind: 'invite', link: false }, cli(owner), term.io)
+    const inviting = executeNetEngineCommand({ kind: 'invite', way: 'lan' }, cli(owner), term.io)
     await eventually(() => expect(term.emitted).toHaveLength(1))
     const { uri } = term.emitted[0]!.value
     // The other computer scans it with Use another computer.
@@ -137,7 +140,7 @@ describe('net-engine through a profile\'s local methods', () => {
   it('a No at the terminal lets nobody in', async () => {
     const third = await fabric.computer('third')
     const term = terminal(['n'])
-    const inviting = executeNetEngineCommand({ kind: 'invite', link: false }, cli(owner), term.io)
+    const inviting = executeNetEngineCommand({ kind: 'invite', way: 'lan' }, cli(owner), term.io)
     await eventually(() => expect(term.emitted).toHaveLength(1))
     const joining = third.dispatch('netEngine.join', { ticket: term.emitted[0]!.value.uri }, true)
     await expect(joining).rejects.toBeTruthy()
@@ -209,7 +212,7 @@ describe('net-engine invite and join, through two profiles', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 120_000)
 
-  it('makes no link with a code: invite --link is refused, and invite asks for a QR code with no kind', async () => {
+  it('makes no link with a code: invite --link is refused, and invite asks for a QR code over its way, with no kind', async () => {
     expect(() => prepare('invite', '--link')).toThrow(/no longer makes a link with a code/)
     const calls: Array<[string, unknown]> = []
     const client: NetEngineCliClient = {
@@ -222,8 +225,8 @@ describe('net-engine invite and join, through two profiles', () => {
     }
     const term = terminal()
     // Gone from the open invitations with nobody allowed: it ended.
-    expect(await executeNetEngineCommand(prepare('invite'), client, term.io)).toBe(1)
-    expect(calls.find(([method]) => method === 'netEngine.invite')![1]).toEqual({})
+    expect(await executeNetEngineCommand(prepare('invite', '--way', 'relay'), client, term.io)).toBe(1)
+    expect(calls.find(([method]) => method === 'netEngine.invite')![1]).toEqual({ way: 'relay' })
     expect(term.emitted[0]!.value).toEqual({ invitation: 'i1', uri: 'mousse://pair?n=Box#abc', expiresAt: 1 })
     expect(term.said).toContain('The invitation ended.')
   })
@@ -233,7 +236,7 @@ describe('net-engine invite and join, through two profiles', () => {
     const joiner = await fabric.computer('cli-joiner')
     const cli = (on: Computer): NetEngineCliClient => ({ request: (method, params, ms) => on.dispatch(method, params ?? {}, true) })
     // Made as an older version made it: the service still answers it, the CLI no longer asks for one.
-    const made = (await host.dispatch('netEngine.invite', { kind: 'link' }, true)) as { invitation: string; uri: string; code: string }
+    const made = (await host.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)) as { invitation: string; uri: string; code: string }
     expect(made.code).toMatch(/^[0-9]{6}$/)
     expect(made.uri).not.toContain(made.code)
     // The code is never in the status: only the helper and the person who reads it out have it.
@@ -252,7 +255,7 @@ describe('net-engine invite and join, through two profiles', () => {
 describe('net-engine join of the code-free link invite makes, through two profiles', () => {
   const fabric = new Fabric()
   fabric.network.minor = 2
-  fabric.network.features = ['invite-way', 'route-readiness', 'join-probe', 'grant-roles', 'confirmed-link']
+  fabric.network.features = ['route-readiness', 'join-probe']
   afterAll(() => fabric.close(), 120_000)
 
   it('shows the name from the link and the grouped id, asks to compare it, then joins with that id', async () => {
@@ -268,7 +271,7 @@ describe('net-engine join of the code-free link invite makes, through two profil
     const joiner = await on('cl-cli-joiner')
     const cli = (on: Computer): NetEngineCliClient => ({ request: (method, params) => on.dispatch(method, params ?? {}, true) })
     const inviting = terminal(['y'])
-    const invited = executeNetEngineCommand(prepare('invite'), cli(host), inviting.io)
+    const invited = executeNetEngineCommand(prepare('invite', '--way', 'lan'), cli(host), inviting.io)
     await eventually(() => expect(inviting.emitted).toHaveLength(1))
     const { uri } = inviting.emitted[0]!.value as { uri: string }
     const id = host.mms.netEngine.status().me!.device

@@ -467,6 +467,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     // Paired with this computer's old key: only Remove is left, and pairing again.
     const retired = !removingNow && !!device.keyReplaced
     const quietNow = !!cutOff || retired
+    // It uses this computer: its Routes show which ways it may reach this computer over.
+    const waysIn = !quietNow && !removingNow && !!device.inbound
+    const showsRoutes = device.deviceKind === 'phone' || waysIn || (sides.includes('out') && !quietNow)
     const relay = quietNow ? undefined : device.relay
 
     // The menu: the missing direction first, then Retry, relays, and the ways to remove it.
@@ -529,31 +532,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     else if (removable.length)
       menu.push({ label: 'Remove…', danger: true, action: 'engine-remove', onSelect: () => setRemoving({ device }) })
 
-    // Notes that need this owner: an older Mousse, offered routes and relays, an ask for the other direction.
+    // Notes that need this owner: offered routes and relays, an ask for the other direction.
     const asked = quietNow ? undefined : askedLine(device)
     const notes = (quietNow ? [] : [
-      device.olderApp && sides.includes('out') && (
-        <SettingsRow
-          key="older-out"
-          title={<span className="settings-status-warn">{device.name} runs an older Mousse</span>}
-          description={
-            <span title={`Its own list keeps waiting for this computer. Update Mousse on ${device.name}, or remove it and connect again with “Also let ${device.name} use this computer” ticked.`}>
-              Update it, or connect again with “Also let” ticked.
-            </span>
-          }
-        />
-      ),
-      device.olderApp && device.direction === 'in' && (
-        <SettingsRow
-          key="older-in"
-          title={<span className="settings-status-warn">{device.name} runs an older Mousse</span>}
-          description={
-            <span title={`It asks to be used from here as well, but only this computer decides that. To use ${device.name} from here, add it with Use another computer.`}>
-              To use it from here, add it from this computer.
-            </span>
-          }
-        />
-      ),
       !!device.offered?.length && (
         <SettingsRow
           key="offered"
@@ -653,9 +634,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(asked && !asked.waiting
         ? [{ word: device.other?.asked === 'declined' ? 'Said Not now' : 'No answer', line: asked.line }]
         : []),
-      ...(device.olderApp && (sides.includes('out') || device.direction === 'in')
-        ? [{ word: 'Older Mousse', line: `${device.name} runs an older Mousse` }]
-        : []),
       ...(device.phoneBotsPending ? [{ word: 'Bot access', line: 'Choose whether this phone can use your bots' }] : []),
       ...behindNeed(device.name, node)
     ]
@@ -733,7 +711,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             : retired
               ? versionGroup(device.name, node, undefined)
               : versionGroup(device.name, node, updateView(device.name, node, undefined, sides.includes('out')))}
-          {!removingNow && (routes.length > 1 || device.deviceKind === 'phone' || (sides.includes('out') && !quietNow)) && (
+          {!removingNow && (routes.length > 1 || showsRoutes) && (
             <SettingsGroup title="Routes" description={relayNotes || undefined} className="prov-editor-section">
               {routes.length > 1 && routes.map(route => (
                 <SettingsRow key={route.node} title={route.fromAccount ? 'Mousse ID' : 'Direct pairing'}
@@ -747,7 +725,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
               {common && <SettingsRow title="Access shared by these routes"
                 description={common.blocked ? 'Blocked on at least one route. Each route keeps its own settings.' :
                   `Permission mode ${common.maxPermissionMode.replace('_', ' ')} \u00b7 Bots ${common.bots} \u00b7 Terminal ${common.terminal ? "on" : "off"} \u00b7 Editor ${common.editor ? "on" : "off"} \u00b7 Threads ${common.work ? "on" : "off"} \u00b7 Agents ${common.agentReach === 'launched' ? 'can change threads they start' : common.agentReach === 'all' ? 'can change any thread' : 'cannot change threads'}. Each route keeps its own settings.`} />}
-              {(device.deviceKind === 'phone' || (sides.includes('out') && !quietNow)) && <RoutesPanel device={device} busy={busy} action={action} onChanged={reloadAll} />}
+              {showsRoutes && <RoutesPanel device={device} busy={busy} action={action} onChanged={reloadAll} />}
             </SettingsGroup>
           )}
           {showsAccess && (

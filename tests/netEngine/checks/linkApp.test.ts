@@ -39,7 +39,7 @@ interface Link {
 
 /** The host's window shows a Send link. */
 const sendLink = (host: Computer): Promise<Link> =>
-  host.dispatch('netEngine.invite', { kind: 'link' }, true)
+  host.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
 
 /** What the host's window shows for its link now: the code, the tries left, how it ended. */
 const shown = (host: Computer, invitation: string) =>
@@ -100,7 +100,7 @@ async function pin(joiner: Computer, host: Computer): Promise<void> {
 
 /** What a one-way SSH add leaves (A uses B): `host` grants `user`, and `user` pins `host`. Answers the grant. */
 async function oneWay(host: Computer, user: Computer): Promise<string> {
-  const answer = await host.engine.request('grant.add', { identity: user.endpoint, name: user.name })
+  const answer = await host.engine.request('grant.add', { identity: user.endpoint, name: user.name, ways: ['ssh'] })
   await pin(user, host)
   return String(answer.grant)
 }

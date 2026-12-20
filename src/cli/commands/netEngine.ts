@@ -12,7 +12,10 @@ import { engineLimits } from '../../mms/netEngine/limits'
 import { readTicket } from '../../mms/netEngine/ticket'
 import {
   groupedId,
+  isNetEngineWay,
+  NET_ENGINE_WAYS,
   type NetEngineDevice,
+  type NetEngineWay,
   type NetEngineJoinCheck,
   type NetEngineJoinPreview,
   type NetEngineReach,
@@ -24,7 +27,8 @@ import { NET_ENGINE_HELP } from '../help'
 export type NetEngineCliRequest =
   | { kind: 'status' }
   | { kind: 'devices' }
-  | { kind: 'invite' }
+  /** `way`: the one way the device may use to reach this computer. */
+  | { kind: 'invite'; way: NetEngineWay }
   /** `both`: the other computer may use this one too (Connect's "Also let"); unset pairs one way. */
   | { kind: 'join'; ticket: string; yes: boolean; both: boolean }
   | { kind: 'remove'; device: string }
@@ -103,7 +107,10 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
       none()
       // A link with a six-digit code is no longer made: the code belongs only to Pair with IP.
       if (args.flags.has('link')) invalid('net-engine invite no longer makes a link with a code. Run it without --link.')
-      return { kind: 'invite' }
+      // The device may reach this computer over this way only, until its Routes in Settings allow more.
+      const way = args.flags.get('way')
+      if (!isNetEngineWay(way)) invalid(`net-engine invite needs --way, one of ${NET_ENGINE_WAYS.join(', ')}.`)
+      return { kind: 'invite', way }
     }
     case 'join': {
       if (!first || rest.length) invalid('net-engine join takes one link.')
@@ -347,7 +354,7 @@ export async function executeNetEngineCommand(
     case 'routes':
       return routes(request, client, io)
     case 'invite':
-      return invite(client, io)
+      return invite(client, io, request.way)
     case 'join':
       return join(request, client, io)
     case 'ssh-add':
@@ -456,11 +463,11 @@ async function routes(
  * a device in, and ends when one joins, it is refused, it expires or Ctrl+C. Links with a six-digit code (kind 2) are
  * no longer made; `join` still opens one made before.
  */
-async function invite(client: NetEngineCliClient, io: NetEngineCliIO): Promise<number> {
+async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEngineWay): Promise<number> {
   const before = new Set((await status(client)).devices.map((device) => device.node))
   const created = await client.request<{ invitation: string; uri: string; expiresAt?: number }>(
     NET_ENGINE_CLI_METHODS.invite,
-    {}
+    { way }
   )
   io.emit(
     {

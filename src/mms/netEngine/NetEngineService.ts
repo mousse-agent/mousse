@@ -20,9 +20,12 @@ import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
 import { isBotStreamKind, THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
 import {
+  GRANT_WAYS,
   isNetEngineWay,
   type EngineFeature,
+  type GrantWay,
   type NetEngineDevice,
+  type NetEngineInbound,
   type NetEngineJoinCheck,
   type NetEngineJoinHint,
   type NetEngineJoinPreview,
@@ -74,6 +77,7 @@ import { ACCESS_CHANGES_FEATURE, type EngineConnection, type EngineStream } from
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper, deviceRoute, isDirectClient } from './helper/connections'
 import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
+import { EngineGrantWays } from './grantWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
 import {
@@ -101,7 +105,7 @@ import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
 import { EngineAccess } from './access'
-import { DEFAULT_LEVEL, EngineRoles, levelAfter, roleForLevel, ROLES_UNSUPPORTED } from './roles'
+import { DEFAULT_LEVEL, EngineRoles, levelAfter, roleForLevel } from './roles'
 import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type EngineEditorTestOptions } from './editor'
 import { TunnelError } from '../net/editor/tunnel'
 import { createHmac, randomBytes } from 'node:crypto'
@@ -324,6 +328,8 @@ export class NetEngineService implements EngineDirectoryPort {
    * refused `relay.list`).
    */
   private relayView?: RelayView | null
+  /** Which ways each device that uses this computer may reach it over (its grant's ways). */
+  private readonly grantWays = new EngineGrantWays({ helper: () => this.helper, changed: () => this.changed() })
   /** Why relayed hosts stay relayed, and round trips (helper feature `direct-status`). */
   private readonly direct = new DirectStatus({
     measure: async (conn) => {
@@ -1563,7 +1569,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const answer = await helper.request('join.check', {
       ticket: facts.fragment,
       arrival,
-      ...(confirmed && helper.has('confirmed-link') ? { confirmed } : {})
+      ...(confirmed ? { confirmed } : {})
     })
     const hints = (Array.isArray(answer.hints) ? answer.hints : []).flatMap(
       (entry: unknown): NetEngineJoinHint[] => {
@@ -1595,7 +1601,7 @@ export class NetEngineService implements EngineDirectoryPort {
       // The helper's reading of the ticket's host, else the same derivation here.
       device: typeof answer.host_device === 'string' ? answer.host_device : shortDeviceId(facts.host),
       ...(answer.needs_confirm === true ? { needsConfirm: true } : {}),
-      ...(typeof answer.host_device === 'string' && helper.has('confirmed-link') ? { hostDevice: answer.host_device } : {}),
+      ...(typeof answer.host_device === 'string' ? { hostDevice: answer.host_device } : {}),
       hints
     }
   }
@@ -1627,7 +1633,7 @@ export class NetEngineService implements EngineDirectoryPort {
       const answer = await helper.requestWithId(
         'join.probe',
         // Nothing approved yet: Connect approves the ticket's destinations, so a check dials private ones only.
-        { ticket: facts.fragment, arrival, ...(confirmed && helper.has('confirmed-link') ? { confirmed } : {}) },
+        { ticket: facts.fragment, arrival, ...(confirmed ? { confirmed } : {}) },
         engineLimits().joinProbeDeadlineMs,
         (sent) => {
           id = sent
@@ -1789,10 +1795,12 @@ export class NetEngineService implements EngineDirectoryPort {
         return row.localId
       },
       grantAdd: async (request) => {
+        // The computer that added this one over SSH reaches it over its SSH route only.
         const answer = await helper().request('grant.add', {
           identity: request.joiner,
           name: request.joinerName,
-          receipt: request.requestId
+          receipt: request.requestId,
+          ways: ['ssh']
         })
         if (typeof answer.grant !== 'number' && typeof answer.grant !== 'string')
           throw new NetError('internal', 'The helper named no grant.')
@@ -2370,6 +2378,8 @@ export class NetEngineService implements EngineDirectoryPort {
         const refusal = this.refusals?.get(identity)
         const cutOff = needsUpdate(refusal, refusal !== undefined && this.told().get(identity) === refusal.since)
         const nickname = this.options.nickname?.(node)
+        // How it may reach this computer: its grant's ways, apart from the routes this computer dials it on.
+        const inbound = row.grant ? this.inbound(node, row.grant) : undefined
         return {
           node,
           deviceId: DeviceRegistry.deviceKey(row),
@@ -2380,13 +2390,6 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(row.state === 'key_replaced' ? { keyReplaced: true } : {}),
           ...(started.pairing.accepted(node) && !row.ssh?.removed ? {} : { notAccepted: true }),
           ...(direction ? { direction } : {}),
-          // Its app does not know one-way pairing. Used one way: its own row waits to be let in here. Only let in:
-          // its pairback adds nothing, so this computer uses it once it is added from here.
-          ...(!row.phoneBots && !ssh &&
-          ((row.ways === 'out' && started.sessions.says(node, 'one-way') === false) ||
-            (row.ways === 'in' && started.pairing.callerSays(node, 'one-way') === false))
-            ? { olderApp: true }
-            : {}),
           state,
           online,
           ...(row.source === 'account' ? { fromAccount: true as const } : {}),
@@ -2429,10 +2432,10 @@ export class NetEngineService implements EngineDirectoryPort {
                   : {})
               }
             : {}),
-          ...(started.pairing.waitsForConfirmedLink(row) ? { waitsForConfirmedLink: true as const } : {}),
           ...(relay ? { relay } : {}),
           ...(other ? { other } : {}),
-          ...(cutOff ? { needsUpdate: cutOff } : {})
+          ...(cutOff ? { needsUpdate: cutOff } : {}),
+          ...(inbound ? { inbound } : {})
         }
       })
     const eligible = new Set<NodeId>()
@@ -3253,6 +3256,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.relayTimer = undefined
     this.relayWanted.clear()
     this.dropRefusals()
+    this.grantWays.reset()
     clearInterval(started.timer)
     this.options.net.setEngineAuthorizer(undefined)
     started.sessions.closeAll('stopped')
@@ -3342,13 +3346,9 @@ export class NetEngineService implements EngineDirectoryPort {
       afterReply
     )
     if (!applied)
-      throw started.roles.reason(node) === ROLES_UNSUPPORTED
-        ? new NetError('peer_offline', 'Saved, but networking needs an update to apply it.', {
-            details: { reason: 'role_unsupported' }
-          })
-        : new NetError('peer_offline', "Saved, but networking hasn't applied it yet. Retrying.", {
-            details: { reason: 'role_pending' }
-          })
+      throw new NetError('peer_offline', "Saved, but networking hasn't applied it yet. Retrying.", {
+        details: { reason: 'role_pending' }
+      })
     return { policy: policyView(saved!) }
   }
 
@@ -3392,6 +3392,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.relayWanted.clear()
     this.autoAllowed.clear()
     this.dropRefusals()
+    this.grantWays.reset()
     helper.onEvent((event) => {
       started.pairing.event(event)
       if (event.ev === 'account' || (event.ev === 'plus.link' && event.state === 'unlinked') ||
@@ -3402,6 +3403,9 @@ export class NetEngineService implements EngineDirectoryPort {
     helper.onEvent((event) => this.relayEvent(helper, event))
     helper.onEvent((event) => {
       if (this.helper === helper && refusalMayChange(event)) this.rereadRefusals()
+    })
+    helper.onEvent((event) => {
+      if (this.helper === helper) this.grantWays.heard(event)
     })
     helper.onEvent((event) => {
       if (this.helper !== helper) return
@@ -3417,6 +3421,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.relayView = undefined
       this.direct.clear()
       this.dropRefusals()
+      this.grantWays.reset()
       started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)
     })
@@ -3453,12 +3458,14 @@ export class NetEngineService implements EngineDirectoryPort {
     if (this.helper === helper) this.rereadRelays()
     // Which devices are cut off for their version, as this helper recorded them (kept across its restarts).
     if (this.helper === helper) this.rereadRefusals()
+    // Which ways each device that uses this computer may reach it over.
+    if (this.helper === helper) this.grantWays.reread()
     // A device refused coming in again within the helper's hour between notices raises no event: read on a timer too.
     if (this.helper === helper) this.tickRefusals(helper)
     if (this.helper === helper) await this.keepShownReach(helper).catch(() => undefined)
-    // A helper that takes a managed tunnel lists `managed-tunnel`; `managed_tunnel` in its hello says its local
-    // origin runs now (false when the port could not bind).
-    if (this.helper === helper && helper.has('managed-tunnel') && helper.info.managed_tunnel === true &&
+    // `managed_tunnel` in the helper's hello says its local origin for a managed tunnel runs now (false when the port
+    // could not bind).
+    if (this.helper === helper && helper.info.managed_tunnel === true &&
         typeof helper.info.ws_port === 'number' && helper.info.ws_port > 0 && helper.info.ws_port <= 65535) {
       void this.cloudflare.useOrigin({
         port: helper.info.ws_port,
@@ -3589,6 +3596,29 @@ export class NetEngineService implements EngineDirectoryPort {
       entry.until = Date.now() + (entry.failures ? Math.min(60_000, 250 * 2 ** entry.failures) : 60_000)
       if ((entry.failures || view.checks.some(check => check.busy)) && current()) this.changed()
     }
+  }
+
+  /**
+   * The ways `node` may use to reach this computer (`grants.list[].ways`), and the way of the connection it dialled
+   * here now (one that rides this computer's own dial came over no way of its).
+   */
+  private inbound(node: NodeId, grant: string): NetEngineInbound {
+    const ways = this.grantWays.of(grant)
+    const dialled = this.require()
+      .sessions.openRoutes()
+      .find((open) => open.node === node && (open.direction === 'inbound') !== open.reversed)
+    const route = deviceRoute(dialled?.route)
+    return { ...(ways ? { ways } : {}), ...(route ? { route } : {}) }
+  }
+
+  /**
+   * Lets a device that uses this computer reach it over `ways` only (Routes in Settings → Devices): its grant's ways
+   * at the helper, which closes its live connections over a way turned off. Its Direct QUIC needs its relay.
+   */
+  async setGrantWays(node: NodeId, ways: GrantWay[]): Promise<void> {
+    const row = this.require().peers.serving(node)
+    if (!row?.grant) throw new NetError('bad_request', "It doesn't use this computer.", { details: { reason: 'no_grant' } })
+    await this.grantWays.set(row.grant, GRANT_WAYS.filter((way) => ways.includes(way)))
   }
 
   async chooseRoute(node: NodeId, key: string): Promise<void> {

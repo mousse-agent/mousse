@@ -1,6 +1,8 @@
+import { GRANT_WAYS, type GrantWay } from '../../shared/netEngine/local'
 import {
   automaticRoute,
   isLoopbackIp,
+  parseRelayDestination,
   parseRoute,
   routeClass,
   ticketDestinations
@@ -90,6 +92,27 @@ export function pairbackRoutes(info: Record<string, unknown>, share: readonly st
     if (parsed && (parsed.kind === 'tcp' || parsed.kind === 'wss')) push(route)
   }
   return out.slice(0, PAIRBACK_MAX_ROUTES)
+}
+
+/**
+ * The ways the computer this one pairs back with may use to reach it (its grant's ways): the class of each route the
+ * pairback offers, and the same network, where it finds this computer by itself. Direct QUIC is punched through a
+ * relay connection, so it comes only with a relay.
+ */
+export function pairbackWays(routes: readonly string[]): GrantWay[] {
+  const ways = new Set<GrantWay>(['lan'])
+  for (const route of routes) {
+    if (parseRelayDestination(route)) {
+      ways.add('relay')
+      continue
+    }
+    const parsed = parseRoute(route)
+    if (!parsed) continue
+    const cls = automatic(route) ? 'lan' : (loopbackClass(route) ?? routeClass(parsed))
+    if (cls !== 'forbidden') ways.add(cls)
+  }
+  if (ways.has('relay')) ways.add('quic')
+  return GRANT_WAYS.filter((way) => ways.has(way))
 }
 
 /**

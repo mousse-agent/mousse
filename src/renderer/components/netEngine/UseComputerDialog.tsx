@@ -289,7 +289,7 @@ export function CheckStep({
   const kind = preview?.kind ?? check?.kind
   const confirming = arrival === 'link' && kind === 1
   const device = check?.hostDevice
-  const unsupported = confirming && !!status && (!hasFeatures(status, 'confirmed-link') || !checks)
+  const unsupported = confirming && !!status && !checks
   const unread = confirming && !check && !!checker.error && !checker.busy
   const blocked = unsupported
     ? { why: 'This link works only when scanned.', todo: 'Scan its QR code, or update networking here.' }
