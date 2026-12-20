@@ -345,6 +345,7 @@ class ConnectionSlots {
 
 /** One connection the helper reported up (`conn.up`), as the engine session uses it. */
 export class HelperConnection implements EngineConnection {
+  selectedPath = false
   private readonly streamListeners: Array<(stream: EngineStream) => void> = []
   private readonly closeListeners: Array<(reason: string) => void> = []
   private readonly early: EngineStream[] = []
@@ -510,7 +511,7 @@ export class EngineHelper {
   private readonly unclaimed = new Map<number, Record<string, unknown>>()
   /** A dial reply and conn.up may arrive in either order. Only the connection number binds them. */
   private readonly dialing = new Map<string, number>()
-  private readonly requested = new Map<number, { identity: string; node: NodeId }>()
+  private readonly requested = new Map<number, { identity: string; node: NodeId; selected?: boolean }>()
   private readonly awaitingDial = new Set<number>()
   /** Outbound sessions on a reused transport share stream credit, never grant state. */
   private readonly sharedClients = new Map<number, Map<NodeId, HelperConnection>>()
@@ -595,7 +596,7 @@ export class EngineHelper {
       if (node && typeof answer.conn === 'number') {
         const connection = this.connections.get(answer.conn)
         if (connection?.isOpen()) await this.shareOutbound(connection, identity, node)
-        else this.requested.set(answer.conn, { identity, node })
+        else this.requested.set(answer.conn, { identity, node, selected: !!target && target !== 'automatic' })
       }
     } finally {
       if (node) {
@@ -626,6 +627,7 @@ export class EngineHelper {
     if (clients.get(node)?.isOpen()) return
     const client = new HelperConnection(this.channel, transport.conn, node, 'outbound', undefined,
       identity, transport.role, transport.route, false, transport.slots)
+    client.selectedPath = transport.selectedPath
     clients.set(node, client)
     this.sharedClients.set(transport.conn, clients)
     try {
@@ -958,6 +960,7 @@ export class EngineHelper {
       role,
       readRoute(event.route)
     )
+    connection.selectedPath = !!this.requested.get(conn)?.selected || event.selectedPath === true
     this.connections.set(conn, connection)
     // An explicit fresh dial can also replace the current path, without a
     // path.reopen event. Move every existing owner of this endpoint onto it.
@@ -991,6 +994,14 @@ export class EngineHelper {
     if (event.ev === 'path.reopen' && typeof event.from === 'number' && typeof event.conn === 'number') {
       const old = this.connections.get(event.from)
       const next = this.connections.get(event.conn)
+      if (old && this.has('path-choice')) {
+        const up = this.ups.get(event.conn)
+        if (up?.identity === old.endpoint && up?.dir === 'out') {
+          up.selectedPath = true
+          if (next) next.selectedPath = true
+          for (const client of this.sharedClients.get(event.conn)?.values() ?? []) client.selectedPath = true
+        }
+      }
       if (old && next) this.moveOwners(old, next)
       return
     }

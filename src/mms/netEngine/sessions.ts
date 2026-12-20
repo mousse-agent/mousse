@@ -225,6 +225,10 @@ export class EngineSessions {
     this.options.hooks.onPairingPathReady?.(client.connection)
   }
   private comparePaths(a: EngineClient, b: EngineClient): number {
+    if (a.connection.selectedPath || b.connection.selectedPath) {
+      if (!!a.connection.selectedPath !== !!b.connection.selectedPath) return a.connection.selectedPath ? -1 : 1
+      return this.generationOf(b) - this.generationOf(a)
+    }
     return pathPriority(a.connection.route) - pathPriority(b.connection.route) ||
       this.generationOf(b) - this.generationOf(a)
   }

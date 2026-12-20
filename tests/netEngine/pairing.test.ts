@@ -207,6 +207,19 @@ describe('client selection', () => {
     expect(current(sessions)).toBe(relay)
   })
 
+  it('hands off to the helper-selected relay and then back to LAN on policy renewal', async () => {
+    const { sessions, links } = linked([0, 0, 0])
+    const [lan, relay, renewed] = links.map(link => link.outbound)
+    Object.assign(lan!, { route: { kind: 'tcp', class: 'lan' } })
+    Object.assign(relay!, { route: { kind: 'relay', class: 'relay' }, selectedPath: true })
+    Object.assign(renewed!, { route: { kind: 'tcp', class: 'lan' }, selectedPath: true })
+    await sessions.attach(lan!)
+    await sessions.attach(relay!)
+    expect(current(sessions)).toBe(relay)
+    await sessions.attach(renewed!)
+    expect(current(sessions)).toBe(renewed)
+  })
+
   it('keeps LAN over newer direct and relay paths, promoting ready alternatives on loss', async () => {
     const { sessions, links, inUse } = linked([1, 1, 1])
     const [lan, direct, relay] = links.map(link => link.outbound)
