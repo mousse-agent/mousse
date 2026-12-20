@@ -133,6 +133,26 @@ describe('what the app queues for the helper', () => {
 })
 
 describe('the helper, as the app sees it', () => {
+  it('passes a restored preference to the first outbound session without a reopen event', async () => {
+    const p = pipe()
+    const attached: EngineConnection[] = []
+    const node = 'account' as NodeId
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: endpoint => ({ node, endpoint, grant: '2' }) },
+      attach: async connection => { attached.push(connection) },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 2, both: true }))
+    expect(helper.callBack('ab', node)).toBe(2)
+    const restoring = helper.dial('ab', node, 'automatic')
+    const request = JSON.parse(p.written[0]!.body.toString('utf8'))
+    expect(request.op).toBe('dial')
+    p.push(jsonFrame({ ev: 'conn.up', conn: 3, identity: 'ab', dir: 'out', selectedPath: true }))
+    p.push(jsonFrame({ re: request.id, conn: 3 }))
+    await restoring
+    expect(attached.find(connection => connection.id === '3')).toMatchObject({ peer: node, selectedPath: true })
+  })
+
   it.each([true, false])('selects LAN for the callback pairing with conn.up first %s', async early => {
     const p = pipe()
     const account = 'account' as NodeId
