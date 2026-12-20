@@ -17,26 +17,13 @@ import type {
 } from '../../adapter'
 import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/promptRuntime'
 import { AppError } from '../../../../shared/errors'
-import { claudeCommands, type ClaudeCommands, type ClaudeLockedTurn } from '../../claude/locked'
+import { claudeCommands, type ClaudeBotTurn, type ClaudeCommands } from '../../claude/botTurn'
 import { systemTempDirs } from '../../../bots/grants/compile'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
 import { wallMessage } from '../../../../shared/bots/personal/walls'
-import { CLAUDE_NO_SANDBOX_EVIDENCE, CLAUDE_SANDBOX_PROVIDER, claudeSandboxStartFailure } from '../../../bots/sandbox/claudeSupport'
+import { CLAUDE_SANDBOX_PROVIDER, claudeSandboxStartFailure } from '../../../bots/sandbox/claudeSupport'
 import { sharedBotConnectProxy } from '../../../bots/sandbox/connectProxy'
-
-/**
- * A locked instance (PR 6 §3): it runs bot turns only, each under the locked profile. `admit` is read
- * as each turn starts: refused under an organisation's policy or without gate-and-ledger evidence for
- * the CLI version in use; otherwise whether Claude Code's sandbox has evidence for this version on this platform
- * (`sandboxEvidence`), without which a held turn's commands are unavailable. `onProcess` gets each Claude Code process.
- */
-export interface ClaudeLockedProfile {
-  admit(): Promise<{ ok: true; sandboxEvidence: boolean } | { ok: false; reason: string }>
-  /** An organisation policy arrived while the turn runs (`ClaudeLockedTurn.policyAppeared`). */
-  policyAppeared?(): boolean
-  onProcess?(pid: number, threadId: string): void
-}
 
 /** The slice of the provider service a turn drives. */
 export type ClaudeSubscriptionClient = Pick<
@@ -80,8 +67,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     private readonly service: () => ClaudeSubscriptionClient | null,
     /** The user's Mousse MCP servers and skills; read per turn, like the service. */
     private readonly integrations: () => ClaudeIntegrationSource | null = () => null,
-    /** Set for a locked instance, which runs bot turns only. */
-    private readonly locked?: ClaudeLockedProfile,
     /** Mousse's proxy for a held turn's commands with the network open (`sharedBotConnectProxy`). */
     private readonly sandboxProxy: () => Promise<{ port: number }> = () => sharedBotConnectProxy(),
     /** The user's choice to keep this entry's prompt cache for an hour; undefined: the automatic default. */
@@ -90,11 +75,10 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
 
   /**
    * How a bot turn's Bash runs (`claudeCommands`), from its sandbox policy alone (`authority.sandbox.policy`): open,
-   * held, or unavailable. A held turn whose sandbox can't be given here (a locked entry with no sandbox evidence for
-   * its Claude Code, Mousse's proxy not starting for an open network) is unavailable, and the engine is told
+   * held, or unavailable. A held turn whose proxy can't start for an open network is unavailable, and the engine is told
    * (`startFailed`: the owner's card). A turn without "Run commands" starts nothing for them.
    */
-  private async commandsOf(bot: BotAuthority, sandboxEvidence: boolean): Promise<ClaudeCommands> {
+  private async commandsOf(bot: BotAuthority): Promise<ClaudeCommands> {
     const { policy, computer } = bot.sandbox
     if (policy.kind !== 'held') return claudeCommands(policy, computer)!
     if (!bot.tools.has('shell')) return { kind: 'unavailable', refusal: wallMessage({ kind: 'tool', tool: 'Bash' }) }
@@ -102,7 +86,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       bot.sandbox.startFailed?.(unavailable)
       return { kind: 'unavailable', refusal: botSandboxRefusal(unavailable, computer) }
     }
-    if (!sandboxEvidence) return failed({ reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_NO_SANDBOX_EVIDENCE })
     // The sandbox is built over the bot's folders: a bot with none has nothing for its commands to run in.
     if (!bot.workspace) return { kind: 'unavailable', refusal: wallMessage({ kind: 'policy_unenforceable', tool: 'Bash', missing: ['containment'] }) }
     if (policy.network.kind === 'blocked') return claudeCommands(policy, computer)!
@@ -114,46 +97,21 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
   }
 
   /**
-   * A bot turn's profile. On the owner's own entry it runs with their sign-in and environment, every
-   * call through the grant gate, in the bot's files folder (`ownerEntry`). A locked instance runs
-   * nothing but bots, each under the locked profile: anything else is refused before it starts.
+   * A bot turn's profile: runs on the owner's entry with their sign-in and environment, every call
+   * through the grant gate, in the bot's files folder.
    */
-  private async lockedTurn(input: TurnInput, host: AdapterHost, service: ClaudeSubscriptionClient): Promise<ClaudeLockedTurn | undefined> {
-    const refuse = (message: string) => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
-    if (!this.locked) {
-      const bot = host.bot
-      if (!bot) return undefined
-      return {
-        authority: bot,
-        ...(host.tools.resolveAppCall ? { resolveAppCall: host.tools.resolveAppCall } : {}),
-        ownerEntry: true,
-        ...(host.tools.toolLedger ? { ledger: host.tools.toolLedger } : {}),
-        // The bot's files folder: what Claude Code would touch without asking stays the bot's own.
-        cwd: bot.workspace?.files ?? bot.workspace?.scratch ?? service.standaloneWorkspace(input.threadId),
-        commands: await this.commandsOf(bot, true),
-        temps: systemTempDirs(),
-        systemPrompt: host.bridge?.sessionInstructions ?? ''
-      }
-    }
+  private async botTurn(input: TurnInput, host: AdapterHost, service: ClaudeSubscriptionClient): Promise<ClaudeBotTurn | undefined> {
     const bot = host.bot
-    if (!bot) throw refuse('This Claude Code runtime is locked for bots, so it runs only bot turns.')
-    const admitted = await this.locked.admit()
-    if (!admitted.ok) throw refuse(admitted.reason)
-    const onProcess = this.locked.onProcess
-    const policyAppeared = this.locked.policyAppeared?.bind(this.locked)
+    if (!bot) return undefined
     return {
       authority: bot,
       ...(host.tools.resolveAppCall ? { resolveAppCall: host.tools.resolveAppCall } : {}),
       ...(host.tools.toolLedger ? { ledger: host.tools.toolLedger } : {}),
-      // Never a root and never the thread's project folder: the activation's scratch folder, or, for
-      // a bot with no folder at all, an empty folder of Mousse's own.
-      cwd: bot.workspace?.scratch ?? service.standaloneWorkspace(input.threadId),
-      // Never open unless the owner turned the sandbox off; held only with evidence for this Claude Code here.
-      commands: await this.commandsOf(bot, admitted.sandboxEvidence),
+      // The bot's files folder: what Claude Code would touch without asking stays the bot's own.
+      cwd: bot.workspace?.files ?? bot.workspace?.scratch ?? service.standaloneWorkspace(input.threadId),
+      commands: await this.commandsOf(bot),
       temps: systemTempDirs(),
-      systemPrompt: host.bridge?.sessionInstructions ?? '',
-      ...(onProcess ? { onProcess: (pid: number) => onProcess(pid, input.threadId) } : {}),
-      ...(policyAppeared ? { policyAppeared } : {})
+      systemPrompt: host.bridge?.sessionInstructions ?? ''
     }
   }
 
@@ -166,9 +124,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     return this.service()?.configured() ?? false
   }
 
-  /** A locked runtime runs bot turns in their own folders, never in a thread's. */
   standaloneWorkspace(threadId: string): string | undefined {
-    return this.locked ? undefined : this.service()?.standaloneWorkspace(threadId)
+    return this.service()?.standaloneWorkspace(threadId)
   }
 
   async startTurn(
@@ -183,7 +140,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     // Once the turn succeeded the ref names Claude's session and the turn's prompt: a fork cuts there.
     let providerRef: ProviderRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    const locked = await this.lockedTurn(input, host, service)
+    const locked = await this.botTurn(input, host, service)
     const cwd = locked ? locked.cwd : input.cwd ?? service.standaloneWorkspace(input.threadId)
     const headEntryId = input.headEntryId ?? null
     const history = input.priorHistory
@@ -423,12 +380,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
   /**
    * Native fork (SPEC §16.2, issue #360): Claude's session cut after the turn `ref` names (its prompt,
    * `nativeTurnId`; Mousse's run ordinals do not count Claude's turns), bound to the fork's thread,
-   * whose first turn makes the branch. Null (a portable `full_summary` handoff) without a target, on a
-   * locked instance, for a turn Claude started itself or one recorded before, or when the service
-   * cannot read the cut.
+   * whose first turn makes the branch. Null (a portable `full_summary` handoff) without a target,
+   * for a turn Claude started itself or one recorded before, or when the service cannot read the cut.
    */
   async forkSession(ref: ProviderRef, _atTurnOrdinal: number, target?: { threadId: string }): Promise<ProviderRef | null> {
-    if (!target || this.locked || !ref.sessionId || !ref.nativeTurnId) return null
+    if (!target || !ref.sessionId || !ref.nativeTurnId) return null
     const sessionId = this.service()?.forkConversation?.({ prompt: ref.nativeTurnId, instanceId: ref.instanceId }, target.threadId)
     return sessionId ? { provider: ref.provider, ...(ref.instanceId ? { instanceId: ref.instanceId } : {}), ...(ref.model ? { model: ref.model } : {}), sessionId } : null
   }

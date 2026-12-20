@@ -419,7 +419,7 @@ export function prepareTrustedToolDispatch(input: {
   isMcp: boolean
   projectPath?: string
   /**
-   * The call runs a shell the runtime cannot contain (`PI_RPC_NO_SHELL_CAPS`): it always needs a
+   * The call runs a shell the runtime cannot contain (Windows Pi RPC): it always needs a
    * person's approval, and an unattended run (`AgentRuntimePolicy.unattended`) refuses it.
    */
   uncontainedShell?: boolean

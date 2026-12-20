@@ -1141,7 +1141,7 @@ describe('a paired-device picture reaches the host bot’s model', () => {
       })
       const harness = testHarness({
         profileHome: mms.config.getHomeDir(),
-        drivers: [{ ...adapterDriver(adapter, { toolControl: 'exact' }), botAuthority: () => true }],
+        drivers: [adapterDriver(adapter, { toolControl: 'exact', botControl: 'exact' })],
         instances
       })
       mms.harness = harness

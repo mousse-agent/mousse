@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Personal bots can now use local models and API-key providers again, and providers that cannot run bots show up in the bot model picker with the reason why.
 - Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
 - Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.
 - A bot's browser tabs now show even when the thread right panel is closed.

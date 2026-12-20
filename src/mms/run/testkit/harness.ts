@@ -48,7 +48,7 @@ export function adapterDriver(adapter: ProviderAdapter, extra: Partial<HarnessCa
     ...(SETTINGS_FILES[adapter.driver] ? { settingsFile: SETTINGS_FILES[adapter.driver] } : {}),
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     // Mousse-run tools (strong containment) are exact; the vendor-like test runtimes ask first.
-    caps: () => ({ ...adapter.capabilities, contextUsage, toolControl: adapter.capabilities.containment === 'strong' ? 'exact' : 'approval_only', autoPermissionMode: false, budgets: 'unsupported', spendLimits: 'unsupported', ...caps }),
+    caps: () => ({ ...adapter.capabilities, contextUsage, toolControl: adapter.capabilities.containment === 'strong' ? 'exact' : 'approval_only', botControl: 'none', autoPermissionMode: false, budgets: 'unsupported', spendLimits: 'unsupported', ...caps }),
     create: () => ({
       adapter,
       configured: () => adapter.configured?.() ?? false,
