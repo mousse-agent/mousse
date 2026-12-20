@@ -189,6 +189,31 @@ function signedProof(
 }
 
 describe('a proven hello', () => {
+  it.each([false, true])('accepts the other route after a signed hello, automatic first %s', async (automatic) => {
+    const { caller, owner } = pair({ automatic })
+    const first = connect(caller, owner)
+    const dial = (connection: EngineConnection) =>
+      new EngineClient(connection, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const original = dial(first.link.outbound)
+    await original.hello('Caller')
+    const add = (side: Computer, endpoint: string) => side.peers.add({
+      ...(!automatic ? { source: 'account' as const, computerBinding: 'c'.repeat(64) } : {}),
+      endpoint, fingerprint: 'f', grant: '2', name: 'other', state: 'connected', pairedAt: 2
+    }).localId
+    const callerRoute = add(caller, OWNER_ENDPOINT)
+    const ownerRoute = add(owner, CALLER_ENDPOINT)
+    const link = fakeLink({ ownerOnCaller: callerRoute, callerOnOwner: ownerRoute, grant: '2',
+      endpoint: CALLER_ENDPOINT, ownerEndpoint: OWNER_ENDPOINT })
+    serve({ ...owner, row: ownerRoute }, link.inbound, owner.proof)
+    const second = dial(link.outbound)
+    await second.hello('Caller')
+    await expect(call(second)).resolves.toEqual({ ok: 'pullRequests.list' })
+    await expect(call(original)).resolves.toEqual({ ok: 'pullRequests.list' })
+    expect(caller.proof.row(callerRoute)?.pinned).toBe(owner.identity.id())
+    expect(owner.computers.pairingOf(caller.identity.id()!)).toBe(owner.row)
+    expect(owner.peers.serving(ownerRoute)?.grant).toBe('2')
+  })
+
   it('proves both computers to each other, pins both rows and records the aliases', async () => {
     const { caller, owner } = pair()
     const { link, dispatched } = connect(caller, owner)

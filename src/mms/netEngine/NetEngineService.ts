@@ -62,7 +62,7 @@ import {
   engineLimits,
   packagedBuild
 } from './limits'
-import { EngineSessions } from './sessions'
+import { EngineSessions, pathPriority } from './sessions'
 import { ComputerStatusBook, type ComputerStatus } from './computerStatus'
 import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
@@ -2093,7 +2093,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.changed()
     // A pairback waiting on this computer's dial back goes on now.
     if (!started.sessions.online(node))
-      void this.helper?.dial(row.endpoint).catch(() => undefined)
+      void this.helper?.dial(row.endpoint, row.localId).catch(() => undefined)
   }
 
   /**
@@ -2232,7 +2232,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (!started.sessions.online(node) && this.helper && row.state !== 'consented') {
       // Also Check again on a device cut off for its version: a dial refused for version records the refusal (it
       // raises no event), one that agrees a version clears it.
-      await this.helper.dial(row.endpoint).catch(() => undefined)
+      await this.helper.dial(row.endpoint, row.localId).catch(() => undefined)
       this.rereadRefusals()
     }
   }
@@ -2747,12 +2747,16 @@ export class NetEngineService implements EngineDirectoryPort {
         onRoleThere: (node, role) => void roles.recordThere(node, role),
         // This computer's own connection is saying hello, or one closed: its status follows at once.
         onOutboundChanged: (node) => void this.syncStatuses(node),
-        // The helper keeps a newer outbound path (renewed, or dialled while one was up) waiting until told.
-        onPathInUse: (connection) => {
+        onPairingPathReady: (connection) => {
+          const route = connection.route
+          console.info('[netEngine] route in use', connection.peer, route?.kind ?? 'unknown', route?.class ?? 'unknown')
           // The access exchange follows the client to the path it uses now.
           access.ensure(connection.peer)
           // The row names the route in use, which may have changed (to the same network, say).
           this.changed()
+        },
+        // A shared transport retires once, after all pairing-specific exchanges have moved.
+        onPathInUse: (connection) => {
           const conn = Number(connection.id)
           if (!Number.isSafeInteger(conn) || !this.helper || connection.reversed) return
           void this.helper.request('path.reopened', { conn }).catch(() => {
@@ -2893,11 +2897,11 @@ export class NetEngineService implements EngineDirectoryPort {
       // Over the other computer's own connection: this computer holds no address of it.
       dial: async (node) => {
         const row = peers.serving(node)
-        if (row && this.helper && !sessions.online(node)) await this.helper.dial(row.endpoint)
+        if (row && this.helper && !sessions.online(node)) await this.helper.dial(row.endpoint, row.localId)
       },
       served: async (node) => {
         const row = peers.serving(node)
-        return !!row && !!this.helper && (await this.helper.served(row.endpoint))
+        return !!row && !!this.helper && (await this.helper.served(row.endpoint, row.localId))
       },
       release: (node) => {
         const row = peers.serving(node)
@@ -3299,8 +3303,9 @@ export class NetEngineService implements EngineDirectoryPort {
     this.helper?.close()
     const helper = new EngineHelper(new AppChannel(pipe), {
       peers: {
-        byIdentity: (identity, grant) => {
-          const row = started.peers.byEndpoint(identity)
+        hasAlternates: identity => started.peers.all().filter(row => row.endpoint === identity && isServingState(row.state)).length > 1,
+        byIdentity: (identity, grant, requested) => {
+          const row = started.peers.connectionPeer(identity, grant, requested)
           // A joiner's connection waits until `join` answered and `joined` is written (§5.1 step 4).
           if (!row || row.state === 'consented' || (grant !== undefined && grant !== row.grant)) return undefined
           // A computer only let in is not used from here: no client of it rides its connections.
@@ -3453,7 +3458,7 @@ export class NetEngineService implements EngineDirectoryPort {
   async dial(node: NodeId): Promise<void> {
     const row = this.require().peers.serving(node)
     if (!row || row.phoneBots || !this.helper) throw new NetError('peer_offline')
-    await this.helper.dial(row.endpoint)
+    await this.helper.dial(row.endpoint, row.localId)
   }
 
   /** A connection the helper reports up for one of this profile's pairings. */
@@ -3524,7 +3529,8 @@ export class NetEngineService implements EngineDirectoryPort {
     const primary = verifiedRoutes(
       serving.map(row => ({ node: row.localId, deviceId: DeviceRegistry.keyOf(row.endpoint) })),
       conflicts,
-      row => started.sessions.online(row.node)
+      row => started.sessions.online(row.node),
+      row => pathPriority(started.sessions.route(row.node))
     )
     return new Set(serving.filter(row => !primary.has(row.localId)).map(row => row.localId))
   }

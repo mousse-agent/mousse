@@ -1107,7 +1107,7 @@ export class EnginePairing {
       // The host was removed here while the join ran: the removal stands, and nothing dials it.
       if (isForgotten(error)) throw removedWhileJoining()
       // The host may hold this computer's grant already: a dial it admits proves it.
-      await this.helper().dial(row.endpoint)
+      await this.helper().dial(row.endpoint, row.localId)
       joined = { identity: row.endpoint, name: row.name }
     }
     this.alive()
@@ -2660,7 +2660,7 @@ export class EnginePairing {
 
   private async dial(row: EnginePeerRow): Promise<void> {
     if (this.port.sessions.online(row.localId)) return
-    await this.helper().dial(row.endpoint)
+    await this.helper().dial(row.endpoint, row.localId)
   }
 
   /** Waits until a client of `node` is ready, at most `ms`, asking `connect` now and after each retry wait. */

@@ -36,21 +36,45 @@ export function helloProofPort(options: {
     row: (pairing) => {
       const row = options.peers.serving(pairing)
       if (!row) return undefined
-      const pinned = computers.computerOf(pairing)
+      // Both directions must keep proving the pinned key, including a direct pairing
+      // that arrived after the automatic one. Never downgrade it to a plain hello.
+      const pinned = computers.computerOf(pairing) ?? options.peers.all()
+        .filter(other => other.localId !== pairing && other.endpoint === row.endpoint &&
+          !!other.computerBinding !== !!row.computerBinding && options.peers.serving(other.localId))
+        .map(other => computers.computerOf(other.localId)).find(Boolean)
       return { ownEnrollment: row.ownEnrollment, ...(row.computerBinding ? { required: true } : {}), ...(pinned ? { pinned } : {}) }
     },
     proven: (pairing, computer, name) => {
       const seen = { name: name ?? '', at: options.now?.() ?? Date.now() }
       // That computer paired again from a new endpoint (its network key was lost): the new pairing retires the old
       // row, which is not connected now, and takes the computer, in one write.
-      const holder = options.peers.serving(pairing)?.computerBinding ? undefined : options.holder
+      const candidate = options.peers.serving(pairing)
+      const owner = computers.pairingOf(computer)
+      const pinned = owner && owner !== pairing ? options.peers.serving(owner) : undefined
+      // Only a signed hello for the very same authenticated endpoint can share a pin.
+      // Keep both grants and both policies, even when the original route is temporarily down.
+      const alternate = candidate && pinned &&
+        candidate.state === 'connected' && pinned.state === 'connected' &&
+        !candidate.phoneBots && !pinned.phoneBots &&
+        !!candidate.computerBinding !== !!pinned.computerBinding &&
+        candidate.endpoint === pinned.endpoint && /^[a-f0-9]{64}$/.test(candidate.endpoint)
+      const holder = candidate?.computerBinding || alternate ? undefined : options.holder
       const outcome = computers.pin(
         pairing,
         computer,
         seen,
         holder ? { may: (node) => holder.mayRetire(node), done: (row) => holder.retired(row) } : undefined
       )
-      if (outcome === 'taken') return 'computer_taken'
+      if (outcome === 'taken') {
+        if (!alternate || pinned.proofRefused) return 'computer_taken'
+        // The unique pin still belongs to the original pairing. Keep the pin collision for
+        // the route projection, while allowing this hello under its own authenticated grant.
+        if (candidate.proofRefused?.reason !== 'computer_taken' || candidate.proofRefused.computer !== computer) {
+          options.peers.update(pairing, { proofRefused: { reason: 'computer_taken', computer, at: seen.at } })
+          options.changed?.()
+        }
+        return undefined
+      }
       if (outcome === 'changed' || outcome === 'not_serving') return 'computer_changed'
       const row = options.peers.get(pairing)
       if (row) {

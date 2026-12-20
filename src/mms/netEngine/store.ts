@@ -469,6 +469,18 @@ export class DeviceRegistry {
     return this.all().find((row) => row.endpoint === endpoint && isServingState(row.state))
   }
 
+  /** A helper's inbound grant identifies exactly one pairing. Outbound dials carry only the endpoint. */
+  connectionPeer(endpoint: string, grant?: string, requested?: NodeId): EnginePeerRow | undefined {
+    const rows = this.all().filter(row => row.endpoint === endpoint && isServingState(row.state))
+    if (grant !== undefined) {
+      const matches = rows.filter(row => row.grant === grant)
+      return matches.length === 1 ? matches[0] : undefined
+    }
+    if (requested) return rows.find(row => row.localId === requested)
+    return rows.find(row => row.state === 'connected' && !row.phoneBots && row.ways !== 'in' &&
+      this.computerColumn(row.localId)) ?? rows[0]
+  }
+
   /** Saves the addresses the user added for a pairing (empty: none). */
   setAddresses(localId: NodeId, addresses: string[]): EnginePeerRow | undefined {
     this.db.transaction(() => {

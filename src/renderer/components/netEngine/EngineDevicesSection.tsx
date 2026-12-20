@@ -1,4 +1,4 @@
-import { verifiedRoutes, commonAccess } from '../../../shared/netEngine/verifiedRoutes'
+import { verifiedRoutes, commonAccess, routePriority } from '../../../shared/netEngine/verifiedRoutes'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, Laptop, Plus, RefreshCw, Smartphone, Undo2, X } from '../../lib/icons'
 import type {
@@ -872,7 +872,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   }
 
   const engineDevices = status?.on ? status.devices : []
-  const grouped = verifiedRoutes(engineDevices, status?.computerConflicts, device => device.online || device.state === 'connected')
+  const grouped = verifiedRoutes(engineDevices, status?.computerConflicts,
+    device => device.online || device.state === 'connected',
+    device => device.online ? routePriority(device.route) : 4)
   const engineNodes = new Set(engineDevices.map((device) => device.node))
   const oldDevices = legacyListed(legacy.devices).filter((device) => !engineNodes.has(device.node))
   const pendingPhones = (accountPhonesShown(status)?.phones ?? [])
