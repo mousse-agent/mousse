@@ -8,7 +8,7 @@
 //
 //   node scripts/nightly-release-assets.mjs upload --tag v<ver> --version <ver> --dir <dir> [--skip-feeds|--only-feeds] [--require-assets a,b]
 //   node scripts/nightly-release-assets.mjs sync-checksums --tag v<ver> --version <ver>
-//   node scripts/nightly-release-assets.mjs mark-tests-failed --tag v<ver> --version <ver>
+//   node scripts/nightly-release-assets.mjs delete-release --tag v<ver> --version <ver>
 import { execFileSync } from 'node:child_process'
 import { createHash, randomInt } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -20,13 +20,61 @@ const SHA256_HEX = /^[0-9a-f]{64}$/
 const DIGEST_PREFIX = /^sha256:([0-9a-fA-F]{64})$/
 const SUM_LINE = /^([0-9a-fA-F]{64}) [ *](.+)$/
 const NIGHTLY_FEED = /^nightly.*\.yml$/
-export const TESTS_FAILED_BANNER = '> **Tests failed — not offered as an update.**'
+const NIGHTLY_VERSION = /^\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/
+const RELEASE_NOT_FOUND = /release not found|HTTP 404\b|status 404\b/i
 
-/** Prepends the failed-tests warning to release notes once (idempotent on reruns). */
-export function prependTestsFailedBanner(body) {
-  const trimmed = typeof body === 'string' ? body.trimStart() : ''
-  if (trimmed.toLowerCase().includes('tests failed — not offered as an update')) return trimmed
-  return trimmed ? `${TESTS_FAILED_BANNER}\n\n${trimmed}` : `${TESTS_FAILED_BANNER}\n`
+export class ReleaseGoneError extends Error {
+  constructor(tag) {
+    super(`Release ${tag} no longer exists`)
+    this.name = 'ReleaseGoneError'
+  }
+}
+
+export function isReleaseNotFound(error) {
+  const message = `${error instanceof Error ? error.message : String(error)}\n${error?.stderr ?? ''}`
+  return RELEASE_NOT_FOUND.test(message)
+}
+
+/**
+ * Verifies a release belongs to this exact nightly run before deleting it so a cleanup job can
+ * never touch a stable release or another nightly.
+ */
+export function assertReleaseOwnedByRun({ tag, version, release, runNumber, sha }) {
+  if (!NIGHTLY_VERSION.test(version)) throw new Error(`Refusing to delete non-nightly version: ${version}`)
+  if (tag !== `v${version}`) throw new Error(`Tag ${tag} does not match version v${version}`)
+  if (runNumber && !version.endsWith(`.${runNumber}`)) {
+    throw new Error(`Version ${version} does not belong to run number ${runNumber}`)
+  }
+  if (!release || release.tagName !== tag) {
+    throw new Error(`Release tag mismatch: expected ${tag}, got ${String(release?.tagName)}`)
+  }
+  if (release.isPrerelease !== true) {
+    throw new Error(`Refusing to delete ${tag}: it is not a prerelease`)
+  }
+  if (sha && release.targetCommitish !== sha) {
+    throw new Error(`Refusing to delete ${tag}: target ${String(release.targetCommitish)} does not match ${sha}`)
+  }
+}
+
+/** Deletes a failed nightly's release and git tag only when verified to belong to this run. */
+export async function deleteReleaseIfOwned({ tag, version, runNumber, sha, getRelease, deleteRelease }) {
+  if (!NIGHTLY_VERSION.test(version)) throw new Error(`Refusing to delete non-nightly version: ${version}`)
+  if (tag !== `v${version}`) throw new Error(`Tag ${tag} does not match version v${version}`)
+  if (runNumber && !version.endsWith(`.${runNumber}`)) {
+    throw new Error(`Version ${version} does not belong to run number ${runNumber}`)
+  }
+  const release = await getRelease()
+  if (!release) return { deleted: false, reason: 'not_found' }
+  assertReleaseOwnedByRun({ tag, version, release, runNumber, sha })
+  try {
+    await deleteRelease()
+    return { deleted: true }
+  } catch (error) {
+    if (error instanceof ReleaseGoneError || isReleaseNotFound(error)) {
+      return { deleted: false, reason: 'not_found' }
+    }
+    throw error
+  }
 }
 
 export function checksumsFileName(version) {
@@ -136,7 +184,15 @@ export async function reconcileChecksums({
 }) {
   let lastError
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const assets = await listAssets()
+    let assets
+    try {
+      assets = await listAssets()
+    } catch (error) {
+      if (error instanceof ReleaseGoneError) {
+        return { attempts: attempt, updated: false, skipped: true, reason: 'release_deleted', text: '' }
+      }
+      throw error
+    }
     const problems = findChecksumProblems(assets, expectedHashes)
     if (problems.length > 0) {
       lastError = new Error(problems.join('; '))
@@ -146,13 +202,28 @@ export async function reconcileChecksums({
     const desired = buildChecksums(assets, sumsName)
     const current = await readRemoteSums()
     if (current !== desired) {
-      await uploadSums(desired)
+      try {
+        await uploadSums(desired)
+      } catch (error) {
+        if (error instanceof ReleaseGoneError) {
+          return { attempts: attempt, updated: false, skipped: true, reason: 'release_deleted', text: '' }
+        }
+        throw error
+      }
       await wait(jitterMs())
     }
-    const verifiedAssets = await listAssets()
+    let verifiedAssets
+    try {
+      verifiedAssets = await listAssets()
+    } catch (error) {
+      if (error instanceof ReleaseGoneError) {
+        return { attempts: attempt, updated: false, skipped: true, reason: 'release_deleted', text: '' }
+      }
+      throw error
+    }
     const verifiedDesired = buildChecksums(verifiedAssets, sumsName)
     const verifiedSums = await readRemoteSums()
-    if (verifiedSums === verifiedDesired) return { attempts: attempt, updated: current !== desired, text: verifiedDesired }
+    if (verifiedSums === verifiedDesired) return { attempts: attempt, updated: current !== desired, skipped: false, text: verifiedDesired }
     lastError = new Error(`${sumsName} changed during verification; retrying`)
   }
   throw lastError ?? new Error(`Failed to reconcile ${sumsName}`)
@@ -160,7 +231,8 @@ export async function reconcileChecksums({
 
 /**
  * Uploads payload files, reconciles their checksums, then uploads any update feeds and reconciles
- * checksums again so the feeds themselves appear in SHA256SUMS-<version>.txt.
+ * checksums again so the feeds themselves appear in SHA256SUMS-<version>.txt. If the release was
+ * deleted (for example because checks failed), skips cleanly without throwing or recreating it.
  */
 export async function uploadWithFeedOrdering({
   fileNames,
@@ -171,8 +243,14 @@ export async function uploadWithFeedOrdering({
   uploadFiles,
   reconcile
 }) {
+  let assets
+  try {
+    assets = await listAssets()
+  } catch (error) {
+    if (error instanceof ReleaseGoneError) return { payload: [], feeds: [], skipped: true }
+    throw error
+  }
   if (requireAssets.length > 0) {
-    const assets = await listAssets()
     const missing = missingAssets(assets, requireAssets)
     if (missing.length > 0) throw new Error(`Required release assets are not uploaded yet: ${missing.join(', ')}`)
   }
@@ -181,19 +259,26 @@ export async function uploadWithFeedOrdering({
   const wantFeeds = mode === 'both' || mode === 'feeds-only'
   const uploadedPayload = wantPayload ? payload : []
   const uploadedFeeds = wantFeeds ? feeds : []
-  if (uploadedPayload.length > 0) {
-    const payloadHashes = {}
-    for (const name of uploadedPayload) payloadHashes[name] = await hashFile(name)
-    await uploadFiles(uploadedPayload)
-    await reconcile(payloadHashes)
+  try {
+    if (uploadedPayload.length > 0) {
+      const payloadHashes = {}
+      for (const name of uploadedPayload) payloadHashes[name] = await hashFile(name)
+      await uploadFiles(uploadedPayload)
+      const result = await reconcile(payloadHashes)
+      if (result?.skipped) return { payload: [], feeds: [], skipped: true }
+    }
+    if (uploadedFeeds.length > 0) {
+      const feedHashes = {}
+      for (const name of uploadedFeeds) feedHashes[name] = await hashFile(name)
+      await uploadFiles(uploadedFeeds)
+      const result = await reconcile(feedHashes)
+      if (result?.skipped) return { payload: [], feeds: [], skipped: true }
+    }
+  } catch (error) {
+    if (error instanceof ReleaseGoneError) return { payload: [], feeds: [], skipped: true }
+    throw error
   }
-  if (uploadedFeeds.length > 0) {
-    const feedHashes = {}
-    for (const name of uploadedFeeds) feedHashes[name] = await hashFile(name)
-    await uploadFiles(uploadedFeeds)
-    await reconcile(feedHashes)
-  }
-  return { payload: uploadedPayload, feeds: uploadedFeeds }
+  return { payload: uploadedPayload, feeds: uploadedFeeds, skipped: false }
 }
 
 function sha256File(filePath) {
@@ -203,16 +288,26 @@ function sha256File(filePath) {
 }
 
 function runGh(args, options = {}) {
-  return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options })
+  try {
+    return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options })
+  } catch (error) {
+    const stderr = typeof error?.stderr === 'string' ? error.stderr.trim() : ''
+    const detail = stderr || (error instanceof Error ? error.message : String(error))
+    const wrapped = new Error(`gh ${args[0]} ${args[1] ?? ''} failed: ${detail}`)
+    wrapped.stderr = stderr
+    throw wrapped
+  }
 }
 
-async function retryGh(label, fn, attempts = 3) {
+async function retryGh(label, fn, { attempts = 3, tag } = {}) {
   let lastError
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       return fn()
     } catch (error) {
+      if (tag && isReleaseNotFound(error)) throw new ReleaseGoneError(tag)
       lastError = error
+      if (error?.stderr) process.stderr.write(`${error.stderr}\n`)
       if (attempt === attempts) break
       const delayMs = attempt * 2000
       console.error(`[nightly-release-assets] ${label} failed (attempt ${attempt}/${attempts}); retrying in ${delayMs}ms`)
@@ -246,7 +341,7 @@ function makeGitHubOps(tag, sumsName, dir) {
   const tempDir = mkdtempSync(join(tmpdir(), 'mousse-sums-'))
   const cleanup = () => rmSync(tempDir, { recursive: true, force: true })
   const listAssets = async () =>
-    retryGh('list release assets', () => JSON.parse(runGh(['release', 'view', tag, '--json', 'assets'])).assets ?? [])
+    retryGh('list release assets', () => JSON.parse(runGh(['release', 'view', tag, '--json', 'assets'])).assets ?? [], { tag })
   const readRemoteSums = async () => {
     const target = join(tempDir, sumsName)
     rmSync(target, { force: true })
@@ -259,12 +354,12 @@ function makeGitHubOps(tag, sumsName, dir) {
   }
   const uploadFiles = async (names) => {
     const paths = names.map((name) => join(dir, name))
-    await retryGh(`upload ${names.join(', ')}`, () => runGh(['release', 'upload', tag, '--clobber', ...paths]))
+    await retryGh(`upload ${names.join(', ')}`, () => runGh(['release', 'upload', tag, '--clobber', ...paths]), { tag })
   }
   const uploadSums = async (content) => {
     const target = join(tempDir, sumsName)
     writeFileSync(target, content, 'utf8')
-    await retryGh(`upload ${sumsName}`, () => runGh(['release', 'upload', tag, '--clobber', target]))
+    await retryGh(`upload ${sumsName}`, () => runGh(['release', 'upload', tag, '--clobber', target]), { tag })
   }
   return { listAssets, readRemoteSums, uploadFiles, uploadSums, cleanup }
 }
@@ -285,6 +380,10 @@ async function main(argv) {
         readRemoteSums: ops.readRemoteSums,
         uploadSums: ops.uploadSums
       })
+      if (result.skipped) {
+        console.log(`[nightly-release-assets] release ${tag} no longer exists; skipping checksum sync`)
+        return
+      }
       console.log(`[nightly-release-assets] ${sumsName} synced (updated=${result.updated}, attempts=${result.attempts})`)
       process.stdout.write(result.text)
     } finally {
@@ -293,24 +392,37 @@ async function main(argv) {
     return
   }
 
-  if (command === 'mark-tests-failed') {
-    const tempDir = mkdtempSync(join(tmpdir(), 'mousse-notes-'))
-    try {
-      const current = await retryGh('read release notes', () =>
-        JSON.parse(runGh(['release', 'view', tag, '--json', 'body'])).body ?? ''
-      )
-      const next = prependTestsFailedBanner(current)
-      if (next !== current) {
-        const notesPath = join(tempDir, 'notes.md')
-        writeFileSync(notesPath, next, 'utf8')
-        await retryGh('edit release notes', () => runGh(['release', 'edit', tag, '--notes-file', notesPath]))
-        console.log(`[nightly-release-assets] marked ${tag} as tests failed`)
-      } else {
-        console.log(`[nightly-release-assets] ${tag} already marked as tests failed`)
+  if (command === 'delete-release') {
+    const result = await deleteReleaseIfOwned({
+      tag,
+      version,
+      runNumber: process.env.GITHUB_RUN_NUMBER?.trim() || undefined,
+      sha: process.env.GITHUB_SHA?.trim() || undefined,
+      getRelease: async () => {
+        try {
+          return await retryGh(
+            'view release metadata',
+            () => JSON.parse(runGh(['release', 'view', tag, '--json', 'tagName,isPrerelease,targetCommitish'])),
+            { tag }
+          )
+        } catch (error) {
+          if (error instanceof ReleaseGoneError) return null
+          throw error
+        }
+      },
+      deleteRelease: async () => {
+        await retryGh(
+          `delete release ${tag}`,
+          () => runGh(['release', 'delete', tag, '--cleanup-tag', '--yes']),
+          { tag }
+        )
       }
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true })
-    }
+    })
+    console.log(
+      result.deleted
+        ? `[nightly-release-assets] deleted release and tag ${tag}`
+        : `[nightly-release-assets] release ${tag} already absent; nothing to delete`
+    )
     return
   }
 
@@ -346,6 +458,10 @@ async function main(argv) {
             uploadSums: ops.uploadSums
           })
       })
+      if (uploaded.skipped) {
+        console.log(`[nightly-release-assets] release ${tag} no longer exists; skipping upload`)
+        return
+      }
       console.log(
         `[nightly-release-assets] uploaded payload=[${uploaded.payload.join(', ')}] feeds=[${uploaded.feeds.join(', ')}]`
       )
@@ -355,7 +471,7 @@ async function main(argv) {
     return
   }
 
-  throw new Error('Usage: nightly-release-assets.mjs upload|sync-checksums|mark-tests-failed --tag <tag> --version <version> [--dir <dir>] [--skip-feeds|--only-feeds] [--require-assets a,b]')
+  throw new Error('Usage: nightly-release-assets.mjs upload|sync-checksums|delete-release --tag <tag> --version <version> [--dir <dir>] [--skip-feeds|--only-feeds] [--require-assets a,b]')
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

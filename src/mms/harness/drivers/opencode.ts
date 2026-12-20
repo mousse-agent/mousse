@@ -183,8 +183,10 @@ export interface OpencodeDriverOptions {
 /**
  * OpenCode's turns run on its own server API, where each session carries the permission rules of the thread's mode and
  * every ask reaches Mousse before the tool runs (`opencode/rules.ts`): Ask and Auto-accept edits hold, and so do the
- * unattended uses (delegation, workflows, schedules). A steer goes into the running run (`delivery: 'steer'`, 2.6),
- * held in the session's inbox until its loop reads it; an agent's note waits for a running tool to end first.
+ * unattended uses (delegation, workflows, schedules). A read-only subagent's session denies everything but OpenCode's
+ * read-only tools and this thread's Mousse tools, in every mode (`opencode/readOnlyChild.ts`), so its child policy is
+ * enforced. A steer goes into the running run (`delivery: 'steer'`, 2.6), held in the session's inbox until its loop
+ * reads it; an agent's note waits for a running tool to end first.
  */
 export const OPENCODE_CAPS: HarnessCaps = Object.freeze({
   humanSteerMode: 'native',
@@ -195,7 +197,7 @@ export const OPENCODE_CAPS: HarnessCaps = Object.freeze({
   events: 'rich',
   containment: 'weak',
   mcp: true,
-  childPolicy: 'isolated_only',
+  childPolicy: 'enforced',
   contextUsage: 'none',
   toolControl: 'approval_only',
   autoPermissionMode: false,

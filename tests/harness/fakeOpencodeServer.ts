@@ -42,6 +42,8 @@ export interface FakeOpencode {
   onInboxCancel: (session: FakeSession, inboxId: string) => void
   /** What happens when a permission request is answered. */
   onReply: (session: FakeSession, requestId: string, body: Record<string, unknown>) => void
+  /** The rules a session's info reports (`permissions`), from the ones it was given (default: those, as OpenCode 2.6 does). */
+  reportedPermissions: (permissions: unknown) => unknown
   models: Array<Record<string, unknown>>
   saved: Array<Record<string, unknown>>
   plugins: Array<Record<string, unknown>>
@@ -80,6 +82,7 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
     },
     onPrompt: (session) => fake.reply(session.id, 'ok'),
     onReply: () => {},
+    reportedPermissions: (permissions) => permissions,
     // The inbox item, under the id the client gave it (`id`) or one of the server's.
     promptAnswer: (session, body) => ({ status: 200, value: { data: { id: typeof body.id === 'string' ? body.id : `msg_server_${++next}`, sessionID: session.id, type: 'user' } } }),
     onInterrupt: (session) => fake.emit('session.execution.interrupted', { sessionID: session.id, reason: 'user' }),
@@ -139,14 +142,14 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
       const id = `ses_${++next}`
       const session: FakeSession = { id, body: body ?? {}, permissions: body?.permissions }
       sessions.set(id, session)
-      return json(200, { data: { id, projectID: 'prj_fake' } })
+      return json(200, { data: { id, projectID: 'prj_fake', permissions: fake.reportedPermissions(session.permissions) } })
     }
     const match = /^\/api\/session\/([^/]+)(?:\/(.*))?$/.exec(path)
     const session = match ? sessions.get(decodeURIComponent(match[1]!)) : undefined
     if (match && (!session || session.deleted)) return json(404, { _tag: 'SessionNotFoundError', message: 'Session not found' })
     if (session) {
       const rest = match![2] ?? ''
-      if (req.method === 'GET' && !rest) return json(200, { data: { id: session.id, projectID: 'prj_fake' } })
+      if (req.method === 'GET' && !rest) return json(200, { data: { id: session.id, projectID: 'prj_fake', permissions: fake.reportedPermissions(session.permissions) } })
       if (req.method === 'PATCH' && !rest) {
         if (body?.permissions) session.permissions = body.permissions
         return json(204)
