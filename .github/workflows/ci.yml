@@ -38,7 +38,7 @@ jobs:
         with:
           node-version: '24.20.0'
           package-manager-cache: false
-      - run: node --test scripts/team-status.test.mjs scripts/team-cleanup.test.mjs scripts/release-version.test.mjs
+      - run: node --test scripts/team-status.test.mjs scripts/team-cleanup.test.mjs scripts/release-version.test.mjs scripts/nightly-release-assets.test.mjs
 
   static:
     name: Static checks
