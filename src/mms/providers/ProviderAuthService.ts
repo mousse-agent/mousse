@@ -22,7 +22,7 @@ import {
   type ProviderTranscriptionRequest,
   type ProviderTranscriptionResult
 } from '../../shared/dictation'
-import { isTtsModelId, resolveProviderTtsVoice, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
+import { isTtsModelId, providerTtsFormat, resolveProviderTtsVoice, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { getMousseHomeDir } from '../data/paths'
 import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
 import {
@@ -613,7 +613,16 @@ export class ProviderAuthService {
     if (!baseUrl) throw new Error(`${label} has no known API address for text-to-speech`)
     const apiKey = this.getStoredApiKey(providerId)
     if (!apiKey) throw new Error(`${label} is not signed in. Add its API key in Settings.`)
-    return requestOpenAiSpeech({ baseUrl, apiKey, model: modelId, voice, text, providerLabel: label, fetchImpl })
+    return requestOpenAiSpeech({
+      baseUrl,
+      apiKey,
+      model: modelId,
+      voice,
+      text,
+      providerLabel: label,
+      responseFormat: providerTtsFormat(providerId, modelId),
+      fetchImpl
+    })
   }
 
   /** Transcribes a recording with a provider's OpenAI-compatible speech-to-text model. */
