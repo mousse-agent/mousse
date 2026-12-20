@@ -285,7 +285,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       const { thread } = await this.createThread(params, caller)
       return mmsJson({ thread })
     }
-    if (method === 'threads.regenerateTitle' || method === 'threads.setExpiry' || method === 'threads.delete') {
+    if (method === 'threads.regenerateTitle' || method === 'threads.setExpiry' || method === 'threads.setMute' || method === 'threads.setHide' || method === 'threads.delete') {
       // An expected refusal (no title came back, an expired thread, a time out of range, a thread not archived) reaches
       // the phone in words, as `{ ok: false, error }`: a mutating call that throws reports only that it may have happened.
       try {

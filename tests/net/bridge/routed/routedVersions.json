@@ -269,15 +269,15 @@
     "digest": "a2dd348075261274",
     "security": "23c8269058d1b9db"
   },
-  "git.checkout": {
-    "version": 1,
-    "digest": "f53d0aa6063bfdc2",
-    "security": "6f012c3ca58ce7c5"
-  },
   "git.checkUpstream": {
     "version": 1,
     "digest": "be5c180f1cc0b52d",
     "security": "23c8269058d1b9db"
+  },
+  "git.checkout": {
+    "version": 1,
+    "digest": "f53d0aa6063bfdc2",
+    "security": "6f012c3ca58ce7c5"
   },
   "git.commit": {
     "version": 2,
@@ -1269,10 +1269,20 @@
     "digest": "c62eaffc5e2fa19f",
     "security": "ceacd93869361a7a"
   },
+  "threads.setHide": {
+    "version": 1,
+    "digest": "075c5ee495d22ba4",
+    "security": "ceacd93869361a7a"
+  },
   "threads.setModel": {
     "version": 4,
     "digest": "5133a625fa703d05",
     "security": "926c4af141d1208d"
+  },
+  "threads.setMute": {
+    "version": 1,
+    "digest": "02002d946d9ae691",
+    "security": "ceacd93869361a7a"
   },
   "threads.setPermissionMode": {
     "version": 4,

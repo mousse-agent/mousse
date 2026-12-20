@@ -98,6 +98,10 @@ interface ThreadMeta {
   answeredAsJournaled?: true
   /** See `Thread.hidden`. */
   hidden?: true
+  /** See `Thread.muted`. */
+  muted?: true
+  /** See `Thread.hide`. */
+  hide?: Thread['hide']
   startedFrom?: ThreadStartedFrom
   /** See `Thread.sentFrom`. */
   sentFrom?: ThreadSentFrom
@@ -1837,6 +1841,58 @@ export class ThreadDataStore extends EventEmitter {
       const next: Thread = { ...base }
       if (hidden) next.hidden = true
       else delete next.hidden
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+    return updated
+  }
+
+  /**
+   * Mutes or unmutes a thread (`Thread.muted`). Keeps `updatedAt` so the sidebar order stays unchanged.
+   */
+  setThreadMuted(id: string, muted: boolean): Thread {
+    const thread = this.getThread(id)
+    if (!thread) {
+      throw new Error(`Thread not found: ${id}`)
+    }
+    if (Boolean(thread.muted) === muted) return thread
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (muted) next.muted = true
+      else delete next.muted
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+    return updated
+  }
+
+  /**
+   * Sets or clears a user hide (`Thread.hide`). When clearing, `clearBotHidden` also removes bot `Thread.hidden`.
+   * Keeps `updatedAt` so hiding does not reorder the sidebar.
+   */
+  setThreadHide(id: string, hide: Thread['hide'] | null, opts: { clearBotHidden?: boolean } = {}): Thread {
+    const thread = this.getThread(id)
+    if (!thread) {
+      throw new Error(`Thread not found: ${id}`)
+    }
+    const clearBot = hide === null && opts.clearBotHidden === true
+    const sameHide =
+      hide === null
+        ? thread.hide === undefined
+        : JSON.stringify(thread.hide) === JSON.stringify(hide)
+    if (sameHide && (!clearBot || !thread.hidden)) return thread
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (hide === null) {
+        delete next.hide
+        if (clearBot) delete next.hidden
+      } else {
+        next.hide = hide
+      }
       return next
     })
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)

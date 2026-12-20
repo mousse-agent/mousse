@@ -48,7 +48,7 @@ describe('the Threads tab\'s projects', () => {
 })
 
 describe('which threads the projects keep', () => {
-  const base: ThreadFilter = { query: '', show: 'mine', projectIds: null, botIds: [], computerIds: [], archived: false }
+  const base: ThreadFilter = { query: '', show: 'mine', projectIds: null, botIds: [], computerIds: [], archived: false, hidden: false }
   // p1b is a checkout grouped under p1.
   const context = { groupOf: (id: string) => (id === 'p1b' ? 'p1' : id), projectName: () => undefined, botName: () => undefined }
   const thread = (id: string, projectId?: string) => ({ id, name: id, createdAt: '', updatedAt: '', order: 0, projectId }) as Thread
@@ -64,5 +64,21 @@ describe('which threads the projects keep', () => {
   ])('$projectIds keeps $kept', ({ projectIds, kept: expected, narrows }) => {
     expect(kept(projectIds)).toEqual(expected)
     expect(filterNarrows({ ...base, projectIds })).toBe(narrows)
+  })
+
+  it('excludes user-hidden threads by default, shows them under Hidden or search', () => {
+    const sample: Thread[] = [
+      { id: 'normal', name: 'Normal chat', createdAt: '', updatedAt: '', order: 0 },
+      { id: 'hidden-forever', name: 'Quiet forever', createdAt: '', updatedAt: '', order: 0, hide: { mode: 'forever' } },
+      { id: 'hidden-reply', name: 'Wait reply', createdAt: '', updatedAt: '', order: 0, hide: { mode: 'until_reply' } },
+      { id: 'hidden-expired', name: 'Woke up', createdAt: '', updatedAt: '', order: 0, hide: { mode: 'until', until: '2020-01-01T00:00:00.000Z' } },
+      { id: 'bot-hidden', name: 'Bot job', createdAt: '', updatedAt: '', order: 0, hidden: true, startedByBot: { botId: 'b1', name: 'Alpha' } }
+    ]
+    const ids = (f: ThreadFilter) => sample.filter((entry) => threadInFilter(entry, f, context)).map((entry) => entry.id)
+    expect(ids(base)).toEqual(['normal', 'hidden-expired'])
+    expect(ids({ ...base, hidden: true })).toEqual(['hidden-forever', 'hidden-reply', 'bot-hidden'])
+    expect(ids({ ...base, query: 'quiet' })).toEqual(['hidden-forever'])
+    expect(ids({ ...base, query: 'bot' })).toEqual(['bot-hidden'])
+    expect(filterNarrows({ ...base, hidden: true })).toBe(true)
   })
 })

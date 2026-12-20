@@ -48,7 +48,7 @@ export type PlatformRequestMethod = ChatMethod | GroupMethod | 'groups.capabilit
   | 'skills.importPackage' | 'skills.exportPackage'
   | 'mcp.create' | 'mcp.update' | 'mcp.read' | 'mcp.enable' | 'mcp.delete'
   | 'mcp.testConnection' | 'mcp.beginAuth' | 'mcp.cancelAuth' | 'mcp.revokeAuth'
-  | 'orchestrator.sendAccepted' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.chainHold'
+  | 'orchestrator.sendAccepted' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.setMute' | 'threads.setHide' | 'threads.chainHold'
   | 'threads.dismissArchiveKept'
   | 'ownerAddress.set' | 'ownerAddress.shown'
 

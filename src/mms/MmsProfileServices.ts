@@ -181,6 +181,7 @@ import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
+import { ThreadHideService } from './lifecycle/ThreadHideService'
 import { IncognitoThreadReaper, type IncognitoRootState } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
 import { threadFolderExpired, threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
@@ -396,6 +397,8 @@ export class MmsProfileServices {
   readonly storageUsage: StorageUsageService
   /** Deletes threads whose expiry passed (`Thread.expiresAt`). */
   readonly threadExpiry: ThreadExpiryService
+  /** Clears expired `{ mode: 'until', until }` hides (`Thread.hide`). */
+  readonly threadHide: ThreadHideService
   /** Deletes incognito chats no window shows (`Thread.incognito`). */
   readonly incognitoReaper: IncognitoThreadReaper
   readonly orchestrator: OrchestratorService
@@ -2155,6 +2158,14 @@ export class MmsProfileServices {
       },
       log: (message, details) => console.warn(message, details)
     })
+    this.threadHide = new ThreadHideService({
+      listThreads: () => this.threads.listAllThreads(),
+      unhide: (threadId) => { this.threads.setThreadHide(threadId, null) },
+      onWoke: () => {
+        const { threads } = this.threads.listAllThreadsVersioned()
+        this.events.emit({ channel: 'protocol:event', data: { type: 'threads.updated', data: { threads } } })
+      }
+    })
     this.incognitoReaper = new IncognitoThreadReaper({
       scanRoots: () => this.incognitoRoots(),
       rootState: (rootId) => this.incognitoRootState(rootId),
@@ -3376,6 +3387,7 @@ export class MmsProfileServices {
     this.finishStartupLifecycle()
     void this.undoRetention.stop()
     void this.threadExpiry.stop()
+    this.threadHide.stop()
     void this.incognitoReaper.stop()
     void this.pullRequestWatch.stop()
     this.stopProjectFolderWatch?.()
@@ -4018,6 +4030,7 @@ export class MmsProfileServices {
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
+    this.threadHide.start()
     // Incognito chats left behind (a crash, a power loss, a forced quit) are deleted unless a window shows them again
     // within the grace windows get to reconnect.
     this.incognitoReaper.start()

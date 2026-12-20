@@ -129,7 +129,7 @@ export interface ListsSnapshot {
       settledAt?: string
     } &
       /** Out of the sidebar, and the bot that started it ("a bot" for a reader that may not see that bot). */
-      Partial<Pick<Thread, 'hidden' | 'startedByBot' | 'answeredAs' | 'openSecretRequests'>> &
+      Partial<Pick<Thread, 'hidden' | 'muted' | 'hide' | 'startedByBot' | 'answeredAs' | 'openSecretRequests'>> &
       /**
        * Only in a private lists stream: the subagent rows' place in the tree, what the thread runs with, and who started
        * it, so another computer lists, nests and links it as this one does.
@@ -529,6 +529,8 @@ export class MmsListsSource {
           // Out of the sidebar there as here (`Thread.hidden`): its My threads leaves it out, All lists it. A reader that
           // runs an older Mousse reads no such key and lists it with the rest.
           ...(thread.hidden ? { hidden: true } : {}),
+          ...(thread.muted ? { muted: true } : {}),
+          ...(thread.hide ? { hide: thread.hide } : {}),
           // The Bot threads filter, the bot's face and its Started-by bar there read the bot (`Thread.startedByBot`).
           // A bot of another computer (`node`) goes as "a bot" (`withHiddenBots`).
           ...(thread.startedByBot ? { startedByBot: { botId: thread.startedByBot.botId, name: thread.startedByBot.name, ...(thread.startedByBot.node ? { node: thread.startedByBot.node } : {}) } } : {}),

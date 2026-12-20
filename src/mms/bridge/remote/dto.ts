@@ -211,6 +211,30 @@ export function validateRemoteParams(
       if (p.expiresAt !== null) text('expiresAt', 64)
       boolean('stopsRun', true)
       break
+    case 'threads.setMute':
+      keys(['threadId', 'muted'])
+      text('threadId')
+      boolean('muted')
+      break
+    case 'threads.setHide': {
+      keys(['threadId', 'hide'])
+      text('threadId')
+      if (p.hide !== null) {
+        if (!p.hide || typeof p.hide !== 'object' || Array.isArray(p.hide)) throw new NetError('bad_request')
+        const h = p.hide as Record<string, unknown>
+        if (h.mode === 'until') {
+          const hk = Object.keys(h)
+          if (hk.length !== 2 || !hk.includes('until') || typeof h.until !== 'string' || h.until.length > 64) {
+            throw new NetError('bad_request')
+          }
+        } else if (h.mode === 'until_reply' || h.mode === 'forever') {
+          if (Object.keys(h).length !== 1) throw new NetError('bad_request')
+        } else {
+          throw new NetError('bad_request')
+        }
+      }
+      break
+    }
     case 'orchestrator.send':
     case 'queue.enqueue':
       keys(['threadId', 'content'], ['mode', 'attachments', 'spoken'])

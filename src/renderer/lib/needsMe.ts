@@ -76,6 +76,7 @@ export function needsMeThreads(
   return visibleThreads(threads)
     .filter((thread) =>
       !thread.archivedAt &&
+      !thread.muted &&
       isThreadStarted(thread) &&
       !hidden.has(thread.id) &&
       (notifyBotThreads || !hiddenFromOwner(thread.id, (id) => byId.get(id))) &&

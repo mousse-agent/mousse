@@ -1769,6 +1769,8 @@ export interface ThreadAnsweredAsInput {
   kind: 'quick_chat' | 'meeting_notes'
 }
 
+export type { ThreadHide } from './threadHide'
+
 export interface Thread {
   id: string
   name: string
@@ -1821,6 +1823,16 @@ export interface Thread {
    * unless the person turned on `notifications.botThreads`; an agent's notifies like any thread.
    */
   hidden?: true
+  /**
+   * User-controlled mute: suppresses system banners, toasts, completion sounds, and attention badge counts.
+   * Running work and messages continue normally.
+   */
+  muted?: true
+  /**
+   * User-controlled hide (`threads.setHide`): keeps the thread out of the default sidebar view without stopping
+   * running work. Shown under the Hidden filter and in search results.
+   */
+  hide?: import('./threadHide').ThreadHide
   /** Set on a thread another of the user's devices created through Bridge. */
   startedFrom?: ThreadStartedFrom
   /**
