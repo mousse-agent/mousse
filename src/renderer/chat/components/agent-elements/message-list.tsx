@@ -2630,14 +2630,13 @@ export const MessageList = memo(function MessageList({
   // A small, fixed gap under the reply in progress (REPLY_GAP_CLASS), so the
   // newest text sits about three lines above the composer, never a share of the
   // viewport. The last turn's toolbar takes its place when the reply ends; a
-  // last turn without one (only tool calls, or stopped before any text) keeps
-  // the gap, so the end of the reply moves nothing.
+  // last turn without one (only tool calls, or stopped before any text), or
+  // one ending with direct review cards below its toolbar, keeps the gap so
+  // the last row clears the floating background-work pill above the composer.
   const lastTurnHasToolbar = useMemo(() => {
     const last = turns[turns.length - 1];
     return Boolean(last && last.assistantMsgs.length > 0 && finishedTurnHasToolbar(last.assistantMsgs, showCopyToolbar));
   }, [turns, showCopyToolbar]);
-  const showReplyGap =
-    replyActive || showAwaitingReply || showPlanning || (turns.length > 0 && !lastTurnHasToolbar);
 
   // Instant, and corrected against the real DOM until it holds: a smooth
   // scroll outlives the programmatic window and fights the settle loop.
@@ -2758,6 +2757,9 @@ export const MessageList = memo(function MessageList({
     previousReviewsRef.current = next;
     return next;
   }, [turns, forkedReviews, hasEarlier]);
+  const lastTurnHasDirectReviews = (reviewsByTurn.get(turns.length - 1)?.length ?? 0) > 0;
+  const showReplyGap =
+    replyActive || showAwaitingReply || showPlanning || (turns.length > 0 && (!lastTurnHasToolbar || lastTurnHasDirectReviews));
   const tailAnchored = tailAnchorRef.current.anchored && initialScrollBehavior !== "top";
 
   // The reading position the thread opens at (`openAt`), shown once its turn is in the transcript. After the turn
