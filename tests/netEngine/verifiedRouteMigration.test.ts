@@ -1,5 +1,6 @@
 /** Fixture only. There is no application entry point, path argument or profile connection. */
 import { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
 import { expect, it, onTestFinished } from 'vitest'
 import type { NetDatabase } from '../../src/mms/net/store/database'
 import { EnginePeerStore } from '../../src/mms/netEngine/store'
@@ -74,16 +75,15 @@ function fixture(options: { copied?: boolean; unverified?: boolean; explicit?: s
       if (saved.length !== 2) return false
       const chosen = saved.filter(r => r.explicit === 1)
       const policies = saved.map(r => JSON.parse(String(r.policy)) as BridgeNodePolicy)
-      const policy = chosen.length === 1
-        ? JSON.parse(String(chosen[0]!.policy)) as BridgeNodePolicy
-        : commonAccess(policies)
-      policy.blocked = policies.some(p => p.blocked)
+      const policy = commonAccess(policies)
+      // Never attribute a composite policy to the owner.
+      const explicit = chosen.some(r => isDeepStrictEqual(JSON.parse(String(r.policy)), policy))
       db.prepare('INSERT INTO backup SELECT * FROM net_engine_peers WHERE local_id IN (?, ?)').run(holder, refused)
       db.prepare('INSERT INTO policy_backup SELECT * FROM policies WHERE node IN (?, ?)').run(holder, refused)
       for (const route of [a, b]) {
         db.prepare('INSERT INTO routes VALUES (?, ?, ?)').run(route.localId, holder, JSON.stringify(route))
       }
-      db.prepare('UPDATE policies SET policy=?, explicit=? WHERE node=?').run(JSON.stringify(policy), Number(chosen.length === 1), holder)
+      db.prepare('UPDATE policies SET policy=?, explicit=? WHERE node=?').run(JSON.stringify(policy), Number(explicit), holder)
       db.prepare('DELETE FROM policies WHERE node=?').run(refused)
       db.prepare('DELETE FROM net_engine_peers WHERE local_id=?').run(refused)
       return true
@@ -128,15 +128,42 @@ it('folds verified route records once, retains both grants and restores every or
 })
 
 it.each([
-  { explicit: ['direct'], expected: direct },
-  { explicit: ['account'], expected: account },
-  { explicit: ['direct', 'account'], expected: { ...account, maxPermissionMode: 'ask', editor: false } },
-  { explicit: ['direct'], blocked: 'account' as const, expected: { ...direct, blocked: true } },
-  { explicit: ['account'], blocked: 'direct' as const, expected: { ...account, blocked: true } }
-])('resolves explicit policy choices without clearing a block ($explicit)', options => {
+  { explicit: ['direct'] },
+  { explicit: ['account'] },
+  { explicit: ['direct', 'account'] },
+  { explicit: ['direct'], blocked: 'account' as const },
+  { explicit: ['account'], blocked: 'direct' as const }
+])('never widens either route even with explicit choices (%o)', options => {
   const f = fixture(options)
+  const before = f.snapshot()
   expect(f.fold()).toBe(true)
-  expect(JSON.parse(String(f.snapshot().policies[0]!.policy))).toEqual(options.expected)
+  const row = f.snapshot().policies[0]!
+  expect(JSON.parse(String(row.policy))).toEqual({
+    ...account, maxPermissionMode: 'ask', editor: false, blocked: !!options.blocked
+  })
+  expect(row.explicit).toBe(0)
+  f.restore()
+  expect(f.snapshot()).toEqual(before)
+})
+
+it('keeps an explicit policy when it already fits both routes', () => {
+  const f = fixture({ explicit: ['direct'] })
+  f.db.prepare('UPDATE policies SET policy=?').run(JSON.stringify(direct))
+  expect(f.fold()).toBe(true)
+  const row = f.snapshot().policies[0]!
+  expect(row.explicit).toBe(1)
+  expect(JSON.parse(String(row.policy))).toEqual(direct)
+})
+
+it('makes no writes for a single pairing', () => {
+  const f = fixture()
+  f.db.exec('DELETE FROM net_engine_peers WHERE paired_at = 2')
+  f.db.exec('DELETE FROM policies WHERE node NOT IN (SELECT local_id FROM net_engine_peers)')
+  expect(f.snapshot().peers).toHaveLength(1)
+  const changes = f.db.prepare('SELECT total_changes()')
+  const before = changes.get()
+  expect(f.fold()).toBe(false)
+  expect(changes.get()).toEqual(before)
 })
 
 it.each([{ copied: true }, { unverified: true }])('leaves ambiguous records untouched (%o)', options => {
