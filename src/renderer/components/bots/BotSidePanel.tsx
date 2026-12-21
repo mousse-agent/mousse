@@ -553,6 +553,16 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
   // The picker alone has no tab: as the app panel's, it shows by itself.
   const strip = stripItems(state.tabs.length === 1 && view === null ? [] : state.tabs)
     .map((item) => ({ ...item, closable: Boolean(item.close) }))
+  const closeAll = async () => {
+    const target = liveTarget.current
+    if (browserThread && !bot.lives) {
+      for (const page of browserTabs ?? []) {
+        if (target !== liveTarget.current) return
+        await closeNativeTab(browserThread, page.id)
+      }
+    }
+    if (target === liveTarget.current) state.tabs.forEach((tab) => state.closeTab(tab.id))
+  }
 
   // Drawn into the app panel's slot (a portal keeps the chat's file and gallery contexts); kept there while closed, so
   // settings and files come back as they were, while a thread is watched only while open.
@@ -560,7 +570,7 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
   const choices = VIEWS.filter((entry) => (!views || views.includes(entry.view)) && (entry.view !== 'browser' || browserThread || Boolean(bot.lives)))
   return createPortal(<aside className="bot-side" aria-label={`${bot.name}'s side panel`} data-view={view ?? 'picker'} inert={!open || undefined}>
       <PanelTabStrip key={liveTarget.current} active={open} className="bot-side-tabs" label={`${bot.name}'s side panel view`} tabs={strip}
-        onSelect={(item) => item.select()} onClose={(item) => item.close?.()}
+        onSelect={(item) => item.select()} onClose={(item) => item.close?.()} onCloseAll={() => { void closeAll().catch(() => {}) }}
         menu={(closeMenu) => <>
           <ul className="surface-menu-list" role="none">
             {choices.map(({ view: entry, label, icon: Icon }) => <li key={entry} role="none">

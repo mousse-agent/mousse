@@ -273,6 +273,40 @@ const codeOf = (error: unknown): string =>
       : error instanceof Error
         ? error.name
         : 'internal'
+/** One deadline and abort signal spanning `link()`, `rpc()`/`rpcResult()`, and `resolve()`. */
+function createCallDeadline(
+  clock: Pick<Clock, 'now'>,
+  deadlineMs: number,
+  parentSignal?: AbortSignal
+) {
+  const deadlineAt = clock.now() + deadlineMs
+  const controller = new AbortController()
+  let timedOut = false
+  const onAbort = (): void => controller.abort(parentSignal?.reason)
+  parentSignal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new NetError('deadline_exceeded'))
+  }, deadlineMs)
+  const remainingMs = (): number => Math.max(0, deadlineAt - clock.now())
+  return {
+    signal: controller.signal,
+    remainingMs,
+    remainingOrThrow(): number {
+      const left = remainingMs()
+      if (left <= 0 || timedOut) throw new NetError('deadline_exceeded')
+      return left
+    },
+    mapError(error: unknown): unknown {
+      return timedOut ? new NetError('deadline_exceeded') : error
+    },
+    dispose(): void {
+      clearTimeout(timer)
+      parentSignal?.removeEventListener('abort', onAbort)
+    }
+  }
+}
+
 /** Trusted local caller journal. A sent mutation is never resubmitted by recovery. */
 export class BridgeHub {
   private readonly clock: Clock
@@ -777,71 +811,97 @@ export class BridgeHub {
     signal: AbortSignal
   ): Promise<unknown> {
     if (request.state === 'failed') return fail(request.error ?? 'internal')
-    const link = await this.link(request.target, request.method, signal)
-    if (request.state === 'completed')
-      return this.resolve(request.wireResult, link.client, request, signal)
-    const first = request.state === 'prepared' && !queryOnly
-    if (first)
-      this.options.db.transaction(() => {
-        request.state = 'unknown'
-        request.updatedAt = this.clock.now()
-        this.save(request)
-        this.options.db.checkpoint('bridge.hub.attempt.beforeCommit')
-      })
-    let terminalCommitted = false,
-      onLink = true
+    const deadline = createCallDeadline(this.clock, request.deadlineMs, signal)
     try {
-      const value = first
-        ? await link.client.rpc(link.method, link.params(request.params), {
-            id: request.id,
-            ...(request.idem ? { idem: request.idem } : {}),
-            deadlineMs: request.deadlineMs,
-            signal
-          })
-        : await link.client.rpcResult(request.id, {
-            deadlineMs: Math.min(request.deadlineMs, 30000),
-            signal
-          })
-      onLink = false
-      if (canonicalJson(value).length > 64 * 1024) return fail('too_large')
-      this.held(request.target, request.method)
-      this.options.db.transaction(() => {
-        request.state = 'completed'
-        request.wireResult = value
-        dropStagedData(request)
-        delete request.error
-        request.updatedAt = this.clock.now()
-        this.save(request)
-        this.options.db.checkpoint('bridge.hub.result.beforeCommit')
-      })
-      terminalCommitted = true
-      return await this.resolve(value, link.client, request, signal)
-    } catch (error) {
-      if (
-        error instanceof NetError &&
-        error.code !== 'outcome_uncertain' &&
-        !error.retryable &&
-        !['cancelled', 'internal', 'storage_full', 'storage_corrupt'].includes(error.code) &&
-        !terminalCommitted
+      const link = await this.link(request.target, request.method, deadline.signal).catch(
+        (error: unknown) => {
+          throw this.explained(deadline.mapError(error), request.target, request.method)
+        }
       )
+      if (request.state === 'completed')
+        return await this.resolve(
+          request.wireResult,
+          link.client,
+          request,
+          deadline.signal,
+          deadline.remainingMs
+        )
+      const first = request.state === 'prepared' && !queryOnly
+      if (first)
         this.options.db.transaction(() => {
-          request.state = 'failed'
-          request.error = error.code
-          dropStagedData(request)
+          request.state = 'unknown'
           request.updatedAt = this.clock.now()
           this.save(request)
+          this.options.db.checkpoint('bridge.hub.attempt.beforeCommit')
         })
-      throw onLink ? this.explained(error, request.target, request.method) : error
+      let terminalCommitted = false,
+        onLink = true
+      try {
+        const value = first
+          ? await link.client.rpc(link.method, link.params(request.params), {
+              id: request.id,
+              ...(request.idem ? { idem: request.idem } : {}),
+              deadlineMs: deadline.remainingOrThrow(),
+              signal: deadline.signal
+            })
+          : await link.client.rpcResult(request.id, {
+              deadlineMs: Math.min(deadline.remainingOrThrow(), 30000),
+              signal: deadline.signal
+            })
+        onLink = false
+        if (canonicalJson(value).length > 64 * 1024) return fail('too_large')
+        this.held(request.target, request.method)
+        this.options.db.transaction(() => {
+          request.state = 'completed'
+          request.wireResult = value
+          dropStagedData(request)
+          delete request.error
+          request.updatedAt = this.clock.now()
+          this.save(request)
+          this.options.db.checkpoint('bridge.hub.result.beforeCommit')
+        })
+        terminalCommitted = true
+        return await this.resolve(
+          value,
+          link.client,
+          request,
+          deadline.signal,
+          deadline.remainingMs
+        )
+      } catch (error) {
+        const mapped = deadline.mapError(error)
+        if (
+          mapped instanceof NetError &&
+          mapped.code !== 'outcome_uncertain' &&
+          !mapped.retryable &&
+          !['cancelled', 'internal', 'storage_full', 'storage_corrupt'].includes(mapped.code) &&
+          !terminalCommitted
+        )
+          this.options.db.transaction(() => {
+            request.state = 'failed'
+            request.error = mapped.code
+            dropStagedData(request)
+            request.updatedAt = this.clock.now()
+            this.save(request)
+          })
+        throw onLink ? this.explained(mapped, request.target, request.method) : mapped
+      }
+    } catch (error) {
+      throw deadline.mapError(error)
+    } finally {
+      deadline.dispose()
     }
   }
   private async resolve(
     value: unknown,
     client: BridgeClient,
     request: Request,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    remainingMs?: () => number
   ): Promise<unknown> {
     if (signal?.aborted) return fail('cancelled')
-    if (this.isEngine(request.target)) return this.resolveEngine(value, client, request, signal)
+    if (this.isEngine(request.target))
+      return this.resolveEngine(value, client, request, signal, remainingMs)
     const session = client as SyncSession
     const kind =
       value && typeof value === 'object'
@@ -887,7 +947,8 @@ export class BridgeHub {
     value: unknown,
     client: BridgeClient,
     request: Request,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    remainingMs?: () => number
   ): Promise<unknown> {
     const link = { method: engineTwin(request.method).method }
     let result = value
@@ -896,7 +957,11 @@ export class BridgeHub {
       if (!resolve) return fail('forbidden')
       result = await resolve(value, client, request.target, request.id, link.method, signal)
     }
-    if (request.method !== 'bridge.dispatch') result = await routedResult(result, client, signal)
+    if (request.method !== 'bridge.dispatch')
+      result = await routedResult(result, client, {
+        ...(signal ? { signal } : {}),
+        ...(remainingMs ? { remainingMs } : {})
+      })
     this.held(request.target, request.method)
     if (signal?.aborted) return fail('cancelled')
     if (canonicalJson(result, MAX_DISPLAY_JSON_NODES).length > 25 * 1024 * 1024) return fail('too_large')
@@ -995,26 +1060,40 @@ export class BridgeHub {
         state: 'unknown',
         createdAt: now,
         updatedAt: now
-      },
-      controller = new AbortController(),
-      abort = () => controller.abort()
+      }
+    const controller = new AbortController(),
+      abort = () => controller.abort(signal?.reason)
     signal?.addEventListener('abort', abort, { once: true })
+    const deadline = createCallDeadline(this.clock, deadlineMs, controller.signal)
     const promise = (async () => {
-      const link = await this.link(target, method, controller.signal)
-      const value = await link.client
-        .rpc(link.method, link.params(validated), {
-          id,
-          ...(request.idem ? { idem: request.idem } : {}),
-          deadlineMs,
-          signal: controller.signal
+      try {
+        const link = await this.link(target, method, deadline.signal).catch((error: unknown) => {
+          throw this.explained(deadline.mapError(error), target, method)
         })
-        .catch((error: unknown) => {
-          throw this.explained(error, target, method)
-        })
-      if (canonicalJson(value).length > 64 * 1024) return fail('too_large')
-      this.held(target, method)
-      return this.resolve(value, link.client, request, controller.signal)
+        const value = await link.client
+          .rpc(link.method, link.params(validated), {
+            id,
+            ...(request.idem ? { idem: request.idem } : {}),
+            deadlineMs: deadline.remainingOrThrow(),
+            signal: deadline.signal
+          })
+          .catch((error: unknown) => {
+            throw this.explained(deadline.mapError(error), target, method)
+          })
+        if (canonicalJson(value).length > 64 * 1024) return fail('too_large')
+        this.held(target, method)
+        return await this.resolve(
+          value,
+          link.client,
+          request,
+          deadline.signal,
+          deadline.remainingMs
+        )
+      } catch (error) {
+        throw deadline.mapError(error)
+      }
     })().finally(() => {
+      deadline.dispose()
       signal?.removeEventListener('abort', abort)
       this.active.delete(id)
     })

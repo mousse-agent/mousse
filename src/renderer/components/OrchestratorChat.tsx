@@ -131,6 +131,7 @@ import { ThreadModeBar } from './ThreadModeBar'
 import { EarlierMessagesBar, loadEarlierPage } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, nextChanceOn, settleUncertainSend } from '../lib/uncertainSend'
+import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
 import { composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
@@ -144,7 +145,7 @@ import { pendingChangesDetails, type PendingChangesDetails } from '../../shared/
 import { PendingChangesNotice } from './PendingChangesNotice'
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from './ComposerNotice'
 import { ComputerUseSetupCard } from './ComputerUseSetupCard'
-import { ServiceLostNotice } from './ServiceLostNotice'
+import { ReconnectingSendNotice, ServiceLostNotice } from './ServiceLostNotice'
 import { PausedRunNotice } from '../chat/components/PausedRunNotice'
 import { ChainHoldNotice } from '../chat/components/ChainHoldNotice'
 import { SetupFailureNotice } from '../chat/components/SetupFailureNotice'
@@ -716,6 +717,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   ], [activeThreadId, bots])
   const [connectionFailed, setConnectionFailed] = useState(false)
   const [reconnecting, setReconnecting] = useState<string | null>(null)
+  /** Sends waiting for this window to reconnect to the service before they go again (`sendWhileReconnecting`). */
+  const [reconnectingSends, setReconnectingSends] = useState<Array<{ id: string; threadId: string | null; cancel: () => void }>>([])
   const [sendFailure, setSendFailure] = useState<ComposerFailure | null>(null)
   const sendError = sendFailure?.message ?? null
   /** Sets what the composer says went wrong; `cause`, the failure it came from, names a computer to update. */
@@ -1430,7 +1433,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         // The service's retry key: a send that may have arrived lends its id to the same message sent again.
         requestId = sendIds.current.begin(signature, request.steerRunId, retry)
         const sentId = requestId
-        const pendingQueue = targetThreadId ? { threadId: targetThreadId, observed: false, onObserved: admit } : undefined
+        // While a send again after a reconnect is on its way: the service took it (`sendWhileReconnecting`).
+        let admittedAgain: (() => void) | undefined
+        const pendingQueue = targetThreadId ? { threadId: targetThreadId, observed: false, onObserved: () => { admit(); admittedAgain?.() } } : undefined
         if (pendingQueue) sendsAwaitingQueue.current.set(sentId, pendingQueue)
         // The daemon's item carries the same id: whichever arrives first, the queue shows one.
         if (optimisticQueueId) setOptimisticQueueItems((current) => current.map((item) => item.id === optimisticQueueId ? { ...item, clientRequestId: sentId } : item))
@@ -1438,10 +1443,34 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           throw new Error("Couldn't save the selected model. Try sending again.")
         }
         if (pane.getState().profileId !== profileId) return false
-        const result = await (targetThreadId
+        // A send that never reached the service (the window was reconnecting) stays shown and waits, then goes again
+        // with the same id once the window reconnects. One that may have arrived is answered below as before.
+        const result = await sendWhileReconnecting(() => targetThreadId
           ? window.mousse.orchestrator.sendToThread(targetThreadId, { requestId: sentId, ...request })
-          : window.mousse.orchestrator.send({ requestId: sentId, ...request })
-        ).finally(() => sendIds.current.replied(sentId))
+          : window.mousse.orchestrator.send({ requestId: sentId, ...request }), {
+          waiting: (cancel) => {
+            setReconnectingSends((current) => [...current, { id: sentId, threadId: targetThreadId ?? null, cancel }])
+            // Saved with the thread's draft meanwhile: a reload or a restart puts the message back in the composer.
+            useAppStore.getState().holdSendAwaitingReconnect(sentId, profileId, targetThreadId ?? null, extractChatReferences(content).text)
+          },
+          done: () => {
+            setReconnectingSends((current) => current.filter((entry) => entry.id !== sentId))
+            useAppStore.getState().releaseSendAwaitingReconnect(sentId)
+          },
+          mayResend: () => pane.getState().profileId === profileId,
+          // Its saved prompt in the transcript, or its row in the queue.
+          admitted: (onAdmitted) => {
+            admittedAgain = onAdmitted
+            const stop = pane.subscribe((state, previous) => {
+              if (state.profileId !== profileId || state.activeThreadId !== targetThreadId || state.messages === previous.messages) return
+              if (startedAsPrompt(state.messages, previous.messages, seenBefore, shown, optimisticMessageId)) onAdmitted()
+            })
+            return () => {
+              stop()
+              admittedAgain = undefined
+            }
+          }
+        }).finally(() => sendIds.current.replied(sentId))
         if (result.error && result.requestAcknowledged === false) throw result.error
         admit()
         sendIds.current.settle(signature, requestId, 'answered')
@@ -1480,15 +1509,22 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         sendIds.current.settle(signature, requestId, observed ? 'arrived' : uncertain ? 'unknown' : 'refused')
         if (pane.getState().profileId !== profileId) return
         if (observed) return true
+        // Cancelled while it waited for the window to reconnect: nothing was sent, and nothing is said.
+        const cancelled = isSendCancelled(error)
         const refusal = boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error)
-        if (reportUnsent && !uncertain) reportUnsent(refusal)
+        if (reportUnsent && !uncertain && !cancelled) reportUnsent(refusal)
         if (!stillVisible()) {
           if (uncertain) return 'uncertain' as const
+          // Waited for a reconnect while another thread was open: its draft comes back there, and that is said here.
+          if (reconnectGaveUp(error)) {
+            const name = pane.getState().threads.find((thread) => thread.id === targetThreadId)?.name
+            showToast({ tone: 'error', message: `Couldn’t reconnect to Mousse’s background service, so your message${name ? ` to “${name}”` : ''} wasn’t sent. It’s back in that thread’s composer.` })
+          }
           if (optimisticMessageId) pane.getState().dropMessage(targetThreadId, optimisticMessageId)
           if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
           return false
         }
-        if (!reportUnsent) setSendError(refusal, error)
+        if (!reportUnsent && !cancelled) setSendError(refusal, error)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
         // another computer that computer's default mode and this device's limit too, which the thread may run in.
         const refusedCode = errorCodeOf(error)
@@ -2725,6 +2761,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const newChatAnimations = usePane((s) => s.newChatAnimations)
   // A native subagent's page over this chat (`NativeSubagentPage`), where the side panel could not show it.
   const nativeCovering = useNativeSubagentViewStore((state) => !sidePanel && Boolean(nativeSubagentOverChat(state.open, activeThreadId)))
+  // The thread in view's sends that wait for the window to reconnect: one notice, whose Cancel takes them all back.
+  const shownReconnectingSends = reconnectingSends.filter((entry) => entry.threadId === (activeThreadId ?? null))
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
   const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
@@ -2850,6 +2888,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <GoalNotice threadId={newChat ? null : activeThreadId} />
         {commandInfo && <CommandInfoNotice message={commandInfo} onDismiss={() => setCommandInfo(null)} />}
         <ServiceLostNotice lost={connectionFailed} onReconnect={retryConnection} onDismiss={() => setConnectionFailed(false)} />
+        <ReconnectingSendNotice waiting={shownReconnectingSends.length > 0} onCancel={() => shownReconnectingSends.forEach((entry) => entry.cancel())} />
         <ApprovalNotice
           request={approvalRequest}
           composerHasText={composerHasContent}
