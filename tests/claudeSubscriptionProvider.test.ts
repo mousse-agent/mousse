@@ -1259,6 +1259,32 @@ describe('older Claude models', () => {
     'ember-unknown': { applied: null }
   }
 
+  it('warns on a missing gateway model without hiding it and clears the warning on a match or failed comparison', async () => {
+    const { service, home, setLaunch, openService } = fixture(() => olderQuery(standard).query)
+    setLaunch({ env: { ANTHROPIC_BASE_URL: 'https://gateway.invalid/api/', CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1' } })
+    const request = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'ember-live' }] }))
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockRejectedValueOnce(new Error('offline'))
+    try {
+      for (const missing of [true, false, true, false]) {
+        await service.refreshModels(home)
+        expect(openService().models()).toMatchObject([{
+          id: 'ember', resolvedId: 'ember-live', label: missing ? 'Ember 9 (not listed by gateway)' : 'Ember 9'
+        }])
+      }
+      mkdirSync(join(home, '.claude'), { recursive: true })
+      writeFileSync(join(home, '.claude', 'settings.local.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://other.invalid' } }))
+      request.mockClear().mockResolvedValue(Response.json({ data: [] }))
+      await service.refreshModels(home)
+      expect(request).not.toHaveBeenCalled()
+      expect(service.models()[0]?.label).toBe('Ember 9')
+    } finally {
+      request.mockRestore()
+    }
+  })
+
   it('does not offer a model Claude Code lists when its catalog route needs a newer Mousse', async () => {
     vi.stubEnv('MOUSSE_VERSION', '1.2.0')
     const limited = parseModelCatalog({

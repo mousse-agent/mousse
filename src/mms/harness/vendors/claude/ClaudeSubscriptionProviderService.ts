@@ -60,7 +60,7 @@ import {
   type StoredCliConfig
 } from '../../cliConfig'
 import { resolveWindowsShim } from '../../resolveWindowsShim'
-import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
+import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveEnvironment, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
 import {
   ClaudeMetricsCollector,
   ClaudeNativeEditCounter,
@@ -938,6 +938,54 @@ function isAnthropicApi(baseUrl: string): boolean {
     return new URL(baseUrl.trim()).hostname === 'api.anthropic.com'
   } catch {
     return false
+  }
+}
+
+/** Claude Code mixes built-in aliases into gateway discovery. Compare the two lists
+ * only when discovery is enabled. Never read a saved login. */
+async function gatewayModelIds(options: Options, cwd: string, signal: AbortSignal): Promise<Set<string> | undefined> {
+  if (options.settingSources || options.settings || 'settings' in (options.extraArgs ?? {}) || 'setting-sources' in (options.extraArgs ?? {})) return
+  const env = claudeEffectiveEnvironment(options.env ?? {})
+  const base = env.ANTHROPIC_BASE_URL?.trim()
+  const enabled = (name: string) => /^(1|true|yes|on)$/i.test(env[name]?.trim() ?? '')
+  if (!base || isAnthropicApi(base) || !enabled('CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY') || CLAUDE_CLOUD_ROUTES.some(enabled)) return
+  // Never use project settings to choose where to send a credential. If they could
+  // change the CLI route, leave discovery entirely to Claude Code.
+  const userSettings = resolve(options.env?.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    for (const name of ['settings.json', 'settings.local.json']) {
+      const file = join(dir, '.claude', name)
+      if (file === userSettings || (dir === homedir() && name === 'settings.json')) continue
+      try {
+        const settings = JSON.parse(readFileSync(file, 'utf8'))
+        if (settings.apiKeyHelper || Object.keys(settings.env ?? {}).some(key => /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR)/i.test(key))) return
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
+      }
+    }
+    if (dir === dirname(dir)) break
+  }
+  const url = new URL(base)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+    throw new Error('Invalid Claude gateway address')
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/v1/models'
+  const headers: Record<string, string> = { 'anthropic-version': '2023-06-01' }
+  if (env.ANTHROPIC_AUTH_TOKEN) headers.authorization = 'Bearer ' + env.ANTHROPIC_AUTH_TOKEN
+  else if (env.ANTHROPIC_API_KEY) headers['x-api-key'] = env.ANTHROPIC_API_KEY
+  const ids = new Set<string>()
+  for (;;) {
+    const response = await fetch(url, { headers, signal, redirect: 'error' })
+    if (!response.ok) throw new Error('Claude gateway model discovery failed (' + response.status + ')')
+    const page = await response.json()
+    if (!Array.isArray(page?.data)) throw new Error('Invalid Claude gateway model list')
+    for (const model of page.data) {
+      if (typeof model?.id !== 'string' || !model.id) throw new Error('Invalid Claude gateway model id')
+      ids.add(model.id)
+    }
+    if (!page.has_more) return ids
+    if (typeof page.last_id !== 'string' || !page.last_id || page.last_id === url.searchParams.get('after_id'))
+      throw new Error('Invalid Claude gateway model page')
+    url.searchParams.set('after_id', page.last_id)
   }
 }
 
@@ -2564,8 +2612,9 @@ export class ClaudeSubscriptionProviderService {
           controller.signal.addEventListener('abort', () => resolveIdle(), { once: true })
         )
       }
+      const options = this.housekeepingOptions(cwd, controller)
       const pending = this.createQuery(idle(), {
-        ...this.housekeepingOptions(cwd, controller),
+        ...options,
         tools: [],
         canUseTool: async () => ({ behavior: 'deny', message: 'Model discovery cannot run tools' })
       }).then((created) => {
@@ -2574,7 +2623,14 @@ export class ClaudeSubscriptionProviderService {
       })
       query = await Promise.race([pending, aborted])
       controller.signal.throwIfAborted()
-      const listed = await Promise.race([query.supportedModels(), aborted])
+      const [listed, gateway] = await Promise.race([
+        Promise.all([
+          query.supportedModels(),
+          // The comparison is optional. An unreachable gateway or unsupported auth cannot veto the CLI listing.
+          gatewayModelIds(options, cwd, AbortSignal.any([controller.signal, AbortSignal.timeout(3000)])).catch(() => undefined)
+        ]),
+        aborted
+      ])
       controller.signal.throwIfAborted()
       // A model whose catalog route needs a newer Mousse is not offered, even when Claude Code lists it.
       const { read, gated } = this.catalogs()
@@ -2590,8 +2646,13 @@ export class ClaudeSubscriptionProviderService {
           : {}
         signal?.throwIfAborted()
         if (controller.signal.reason !== timeout) controller.signal.throwIfAborted()
-        this.settings.models = claudeModelOptions(models, extras)
         this.settings.modelRoutes = Object.fromEntries(models.flatMap((model) => (model.resolvedModel ? [[model.value, bareModelId(model.resolvedModel)]] : [])))
+        const routes = this.settings.modelRoutes
+        this.settings.models = claudeModelOptions(models, extras).map((model) => {
+          const resolved = routes[model.id]
+          if (!gateway || gateway.has(bareModelId(model.id)) || (resolved && gateway.has(resolved))) return model
+          return { ...model, label: model.label + ' (not listed by gateway)' }
+        })
         this.settings.modelsRefreshedAt = new Date().toISOString()
         this.save()
         try {
