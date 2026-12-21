@@ -955,7 +955,7 @@ async function gatewayModelIds(options: Options, cwd: string, signal: AbortSigna
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     for (const name of ['settings.json', 'settings.local.json']) {
       const file = join(dir, '.claude', name)
-      if (file === userSettings) continue
+      if (file === userSettings || (dir === homedir() && name === 'settings.json')) continue
       try {
         const settings = JSON.parse(readFileSync(file, 'utf8'))
         if (settings.apiKeyHelper || Object.keys(settings.env ?? {}).some(key => /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR)/i.test(key))) return
