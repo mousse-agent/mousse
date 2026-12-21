@@ -127,8 +127,9 @@ export interface BrowserThreadFacts {
   node?: string
   runsOn?: unknown
   botOwned?: true
+  localOnly?: true
   archivedAt?: string
-  ownerBot?: { botId: string }
+  ownerBot?: { botId: string; homeThreadId?: string }
 }
 
 /**

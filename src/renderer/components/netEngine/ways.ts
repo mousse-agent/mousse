@@ -1,9 +1,7 @@
 import type {
-  EngineFeature,
   NetEngineJoinCheck,
   NetEngineJoinProbe,
   NetEngineReach,
-  NetEngineStatus,
   NetEngineWay,
   NetEngineWayReadiness
 } from '../../../shared/netEngine/local'
@@ -68,10 +66,6 @@ export function wayFix(
     return 'set-up'
   return undefined
 }
-
-/** The helper lists every feature named. */
-export const hasFeatures = (status: NetEngineStatus | undefined, ...features: EngineFeature[]): boolean =>
-  features.every((feature) => status?.features?.includes(feature))
 
 /** The ways a link's routes use, nearest first. */
 export function linkWays(check: NetEngineJoinCheck): NetEngineWay[] {

@@ -104,26 +104,6 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
   })
   afterAll(() => fabric.close(), 60_000)
 
-  it('is refused, with nothing sent to the helper, when the helper does not list pair-with-ip', async () => {
-    const plain = new Fabric()
-    plain.network.minor = 2
-    plain.network.features = ['invite-way', 'grant-roles']
-    try {
-      const owner = await computer(plain, 'ip-plain-owner')
-      await expect(owner.dispatch('netEngine.invite', { kind: 'direct', way: 'lan' }, true)).rejects.toThrow(
-        /Update networking/
-      )
-      await expect(
-        owner.dispatch('netEngine.join.direct', { address: '192.168.1.20:47100', code: 'K7QM-2XPA-9RTE' }, true)
-      ).rejects.toThrow(/Update networking/)
-      expect(sent(owner, 'invite.create')).toEqual([])
-      expect(sent(owner, 'join.direct')).toEqual([])
-      expect(sent(owner, 'join.status').filter((message) => message.ticket_hash === undefined)).toEqual([])
-    } finally {
-      await plain.close()
-    }
-  })
-
   it('keeps the code out of the status: only the reply that made it, or the scoped call, has it', async () => {
     const owner = await computer(fabric, 'ip-secret-owner')
     const shown = await invite(owner)

@@ -658,6 +658,21 @@ html.platform-darwin .titlebar-left {
   max-width: 22ch;
 }
 
+.main-view-tab-activity {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+}
+
+.main-view-tab-activity.is-working {
+  background: var(--accent);
+}
+
+.main-view-tab-activity.is-asked {
+  background: var(--warning, #d97706);
+}
+
 /* A narrow panel (the side pane opens at 440px) keeps every tab's name, cut short; only a terminal's folder goes. */
 @container main-area (max-width: 520px) {
   .main-view-tab-detail {

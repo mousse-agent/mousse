@@ -14,9 +14,6 @@ import {
   type SpacesTransport
 } from './HostedGroups'
 
-/** Helper features both needed before hosted Groups go through the chat Group client (issue #3287 D3). */
-export const MANAGED_FEATURES = ['plus-spaces-resolve', 'plus-spaces-issuers'] as const
-
 /** Plus's current pass issuer keys: `{1: generation, 2: [{1: keyId, 2: SEC1 key}], 3: expiresMs?}` (mousse-plus P6). */
 export type PlusIssuers = { generation: number; issuers: string[]; expires?: number }
 
@@ -178,7 +175,7 @@ export class ManagedHosted {
     child.setPassBroker((events) => this.supplyAll(events))
   }
 
-  /** On only when the helper can resolve passes and serve issuer keys, and the child has the managed operations. */
+  /** On only when the helper serves `plus.spaces`, and the child has the managed operations. */
   async on(): Promise<boolean> {
     return (await this.availability()) === 'ready'
   }
@@ -188,9 +185,6 @@ export class ManagedHosted {
    * `hosted_not_ready`: the client has not acknowledged Plus's current issuer keys yet.
    */
   async availability(): Promise<HostedAvailability> {
-    const features = this.transport.features?.() ?? []
-    if (!MANAGED_FEATURES.every((feature) => features.includes(feature)))
-      return 'hosted_unsupported'
     if (!(await this.transport.available().catch(() => false))) return 'hosted_unsupported'
     let current: PlusIssuers | undefined
     if (this.issuers) {

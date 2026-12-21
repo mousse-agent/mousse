@@ -11,6 +11,7 @@ import {
   BOTS_REACH_BULLET,
   BROWSER_BULLET,
   COMPUTER_USE_BULLET,
+  FILES_ATTACH_BULLET,
   IMAGES_BULLET,
   MESSAGE_PARENT_BULLET,
   ORCHESTRATION_INTRO,
@@ -137,7 +138,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
     id: 'showing',
     line: 'charts, comparisons, calculators and dashboards as applets under your reply; handing the user a file',
     tools: ['publish_applet', 'read_applet', 'preview_applet', 'files_attach'],
-    guidance: [bullet(APPLETS_BULLET), APPLET_GENERATION_GUIDANCE.trim()].join('\n')
+    guidance: [bullet(APPLETS_BULLET), bullet(FILES_ATTACH_BULLET), APPLET_GENERATION_GUIDANCE.trim()].join('\n')
   },
   {
     id: 'themes',
@@ -212,7 +213,7 @@ export function threadCatalogueGroups(options?: { subagent?: boolean }): readonl
       ...group,
       line: group.id === 'showing' ? 'handing the user a file' : group.line,
       tools: keptTools,
-      guidance: group.id === 'showing' ? '' : group.guidance
+      guidance: group.id === 'showing' ? bullet(FILES_ATTACH_BULLET) : group.guidance
     })
   }
   return out

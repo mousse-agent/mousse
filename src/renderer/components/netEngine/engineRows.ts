@@ -1,4 +1,4 @@
-import type { NetEngineDevice, NetEngineDirectMiss, NetEngineRelayKind, NetEngineTransport } from '../../../shared/netEngine/local'
+import { GRANT_WAYS, type GrantWay, type NetEngineDevice, type NetEngineDirectMiss, type NetEngineRelayKind, type NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
 import { parseRoute, relayDestination, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
@@ -144,14 +144,6 @@ export function engineRow(device: NetEngineDevice): EngineRowView {
       detail: needsUpdateDetail(name, device.needsUpdate.who),
       warn: true,
       actions: cutOffActions(device)
-    }
-  // A pasted link's pairing cut short, held: networking here can't send the id that was confirmed.
-  if (device.waitsForConfirmedLink)
-    return {
-      line: "Pairing didn't finish",
-      detail: 'Update networking here to finish pairing from its link. Or remove this, then scan its QR code.',
-      warn: true,
-      actions: ['remove']
     }
   // A Send link it consented to that did not finish (design 1b §5.4).
   if (device.unfinished)
@@ -394,6 +386,8 @@ const MISS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   quic_timeout: 'the QUIC connection timed out',
   no_path: 'no address to try',
   refused: 'it said no',
+  // Its grant on that computer leaves this way out.
+  route_not_allowed: 'it doesn’t allow this way',
   busy: 'it was busy'
 })
 
@@ -785,11 +779,13 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       ? 'Check delayed'
       : check.notFound
         ? 'Not found on this network yet'
-        : check.failed
-          ? 'Couldn’t connect from here'
-          : check.ms === undefined
-            ? 'Checking…'
-            : undefined
+        : check.refused
+          ? `${device.name} doesn’t allow this way`
+          : check.failed
+            ? 'Couldn’t connect from here'
+            : check.ms === undefined
+              ? 'Checking…'
+              : undefined
     row.link = check.ms === undefined ? undefined : `${check.ms} ms`
     delete row.reason
   }
@@ -806,3 +802,35 @@ export const ROUTE_COST: Readonly<Record<DeviceRoute['cls'], number>> = Object.f
   ssh: 25,
   relay: 30
 })
+
+/** One way a device may be let reach this computer over, as its Routes list it with a switch. */
+export interface InboundWayRow {
+  way: GrantWay
+  on: boolean
+  /** Its live connection to this computer came over this way. */
+  inUse: boolean
+  /** The ways its grant keeps when the switch is flipped. */
+  next: GrantWay[]
+  /** Why the switch can't be flipped now. */
+  blocked?: 'needs-relay' | 'last-way'
+}
+
+/**
+ * The ways a device that uses this computer may reach it over, each with its switch: on when its grant allows it.
+ * Direct QUIC is punched through a relay connection, so it turns on only with Relay on, and goes off with Relay.
+ * The last way never turns off (the helper keeps at least one; removing the device ends its use). A phone has no
+ * SSH, unless its grant allows it. None before the helper has listed the grant's ways.
+ */
+export function inboundWayRows(device: NetEngineDevice): InboundWayRow[] {
+  const ways = device.inbound?.ways
+  if (!ways?.length) return []
+  return GRANT_WAYS.filter((way) => device.deviceKind !== 'phone' || way !== 'ssh' || ways.includes(way)).map((way) => {
+    const on = ways.includes(way)
+    const next = on
+      ? ways.filter((kept) => kept !== way && !(way === 'relay' && kept === 'quic'))
+      : GRANT_WAYS.filter((kept) => kept === way || ways.includes(kept))
+    const blocked = !on && way === 'quic' && !ways.includes('relay') ? 'needs-relay' : on && !next.length ? 'last-way' : undefined
+    return { way, on, inUse: device.inbound?.route === way, next, ...(blocked ? { blocked } : {}) }
+  })
+}
+
