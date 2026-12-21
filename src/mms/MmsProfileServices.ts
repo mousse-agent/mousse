@@ -519,7 +519,9 @@ export class MmsProfileServices {
           } catch {
             // A thread without a run store still sees the closed tab via AgentBrowser.
           }
-        }
+        },
+        parkHumanAsk: (ask) => this.personalBots?.parkBrowserAsk(ask) ?? false,
+        onParkedAskEnded: ({ tabId, askId, outcome }) => this.personalBots?.browserAskEnded(tabId, askId, outcome)
       })
       this.agentBrowserInstance.onTargetChanged((threadId, tabId) => {
         const localOnly = this.threads.getThread(threadId)?.localOnly === true
@@ -1255,6 +1257,8 @@ export class MmsProfileServices {
       browser: {
         closeBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: false }),
         forgetBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: true }),
+        resumeAsk: (tabId, askId) => this.agentBrowser.resumeParkedAsk(tabId, askId),
+        cancelAsk: (tabId, askId) => this.agentBrowser.cancelParkedAsk(tabId, askId),
         tab: (botId) => {
           const host = this.browserHostInstance
           if (!host) return undefined

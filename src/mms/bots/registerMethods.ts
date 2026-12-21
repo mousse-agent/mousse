@@ -158,6 +158,10 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.work.stop':
       if (typeof p.workId !== 'string' || !/^(act|rem)_[0-9a-f-]{36}$/.test(p.workId)) throw new DomainRpcError('invalid_params', 'A work id is required')
       break
+    case 'bots.browser.resumeAsk':
+      if (typeof p.workId !== 'string' || !/^act_[0-9a-f-]{36}$/.test(p.workId)) throw new DomainRpcError('invalid_params', 'A work id is required')
+      if (!text(p.askId, 128)) throw new DomainRpcError('invalid_params', 'An ask id is required')
+      break
     case 'bots.reminders.snooze':
       if (!text(p.messageId, 200) || !['10m', '1h', 'tomorrow'].includes(p.choice as string)) throw new DomainRpcError('invalid_params', 'Choose a reminder and snooze time.')
       break
@@ -313,6 +317,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.chat.send': return bots.chatAccept({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}), ...(p.spoken === true ? { spoken: true } : {}), ...(typeof p.questionId === 'string' ? { questionId: p.questionId } : {}) })
     case 'bots.chat.stop': return bots.chatStop(botId, typeof p.activationId === 'string' ? p.activationId : undefined)
     case 'bots.work.stop': return bots.workStop(botId, p.workId as string)
+    case 'bots.browser.resumeAsk': return bots.resumeBrowserAsk(botId, p.workId as string, p.askId as string)
     case 'bots.reminders.snooze': return bots.reminderSnooze(botId, p.messageId as string, p.choice as import('../../shared/bots/personal/chat').BotSnoozeChoice)
     case 'bots.reminders.cancel': return bots.reminderCancel(botId, p.reminderId as string)
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)

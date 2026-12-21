@@ -157,6 +157,7 @@ export const BOT_METHODS = {
   'bots.browser.send': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'inputs'], undefined, 2), refs: BY_BOT },
   'bots.browser.tab': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
   'bots.browser.resume': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'requestId']), refs: BY_BOT },
+  'bots.browser.resumeAsk': { level: 'full', local: chat(['botId', 'workId', 'askId']), refs: BY_BOT },
   'bots.chat.list': { level: 'use', local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']), refs: BY_BOT },
   'bots.chat.send': {
     level: 'use',

@@ -91,6 +91,8 @@ export interface PersonalBotsClient {
   stop(botId: string, activationId?: string): Promise<void>
   /** Stops one piece of work; the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
+  /** Resumes bot work waiting on an explicit browser human-handoff ask, once. */
+  resumeBrowserAsk(botId: string, workId: string, askId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
@@ -243,6 +245,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
       (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(options?.spoken ? { spoken: true } : {}), ...(replyTo && options?.questionId ? { questionId: options.questionId } : {}) })).message,
     stop: async (botId, activationId) => { await call('bots.chat.stop', { botId, ...(activationId ? { activationId } : {}) }) },
     stopWork: async (botId, workId) => { await call('bots.work.stop', { botId, workId }) },
+    resumeBrowserAsk: async (botId, workId, askId) => { await call('bots.browser.resumeAsk', { botId, workId, askId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
     answer: async (botId, askId, answer) => (await call('bots.asks.answer', { botId, askId, answer })).message,

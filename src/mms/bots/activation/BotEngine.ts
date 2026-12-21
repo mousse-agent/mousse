@@ -47,7 +47,7 @@ import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../p
 import { botDeviceAllowed, DEFAULT_BOT_DEVICE_ACCESS } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
-import { launchedActive, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
+import { launchedActive, type BotBrowserAskCard, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
 import { endedLine, jobAskerOf, jobStateOf, jobStep, type JobThreadView } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
@@ -428,6 +428,8 @@ export interface BotEngineHost {
   browser?: {
     closeBot(botId: string): Promise<void>
     forgetBot(botId: string): Promise<void>
+    resumeAsk?(tabId: string, askId: string): { ok: true } | { ok: false; reason: 'held_by_person' | 'stale' }
+    cancelAsk?(tabId: string, askId: string): void
     tab?(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined
   }
   /** How long stopping a bot's runs may take before a trash or delete gives up (default 15 s). */
@@ -960,6 +962,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * only: after a restart that dispatch has ended.
    */
   private readonly askedIn = new Map<string, number>()
+  private readonly browserAsks = new Map<string, { messageId: string; dispatchN: number; card: BotBrowserAskCard }>()
   /** Bots whose held steps an answer sends or drops now: one answer at a time (`answerChainHold`). */
   private readonly answeringHolds = new Set<string>()
   /**
@@ -1398,6 +1401,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const memory = this.syncItemMemoryListener()
         return memory ? botTaskItems(botItems(memory, botId), now) : []
       },
+      browserAsk: (messageId) => this.readBrowserAsk(messageId),
       // Where each granted MCP server stands now, for About (on, switched off, changed, gone, or MCP off). Before the
       // servers were read since Mousse started, nothing is known: they are read in the background, and About names what
       // it can.
@@ -3569,6 +3573,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     timerExists: (row) => { const wait = this.store.workWait(row.id); return Boolean(wait && wait.status !== 'cancelled') },
     usageResumable: (row) => this.usageResumable(row),
     questionExists: (row) => Boolean(this.store.workQuestion(row.id)),
+    browserAskExists: (row) => {
+      const entry = this.browserAsks.get(row.id)
+      return Boolean(entry && (row.endReason === 'browser_resumed' || entry.card.status === 'open'))
+    },
     roomStranded: (row) => {
       const key = this.waitingOn(row)
       return !key || !this.store.openAsk(row.botId, askFingerprintOf({ budget: { key } }))
@@ -5870,7 +5878,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           : 'Not sent: the request held in this turn is no longer waiting. End your turn now.'
       }
       return this.store.workWait(row.id)?.status === 'waiting'
-        ? 'This work is waiting. End your turn now; it carries on here when the time or event comes.' : QUESTION_END_TURN_TEXT
+        ? 'This work is waiting. End your turn now; it carries on here when the time or event comes.'
+        : this.browserAsks.get(row.id)?.card.status === 'open'
+          ? 'This work is waiting for the person in the browser tab. End your turn now; it resumes when they press Resume.'
+          : QUESTION_END_TURN_TEXT
     }
     const check = (call: NormalisedCall): BotCheck => {
       this.progress(row.id)
@@ -7720,6 +7731,36 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const unknown = this.store.unknownCalls(row.id).some((call) => !call.acknowledged)
         if (!unknown) {
           const error = typeof run.outcome?.error === 'string' ? run.outcome.error : undefined
+          const browserAsk = this.browserAsks.get(row.id)
+          if (
+            run.status === 'failed' &&
+            browserAsk &&
+            browserAsk.dispatchN === main.n &&
+            (browserAsk.card.status === 'open' || browserAsk.card.status === 'resumed') &&
+            row.lane === 'run' &&
+            WORK_WAIT_RULES.browser_human.allows(row)
+          ) {
+            if (browserAsk.card.status === 'open') {
+              const parked = this.recorded(row, () => {
+                if (row.offline) this.store.setOffline(row.id, false)
+                if (!this.park(row, 'browser_human', ['running'], 'browser_human')) return undefined
+                return this.store.activation(row.id)!
+              })
+              if (parked) {
+                this.internetAsks.delete(row.id)
+                this.parkForQuestion(parked, main)
+              }
+              return
+            }
+            // Early Resume already answered the ask: respect offline handling if the connection is down.
+            if ((row.offline || couldBeOffline(error)) && await this.offlineEnd(row, main, error)) return
+            const parked = this.recorded(row, () => {
+              if (!this.park(row, 'browser_human', ['running'], 'browser_resumed')) return undefined
+              return this.store.activation(row.id)!
+            })
+            if (parked) this.parkForQuestion(parked, main)
+            return
+          }
           // Ended while the internet was gone, or unable to reach its provider: the internet monitor decides. Gone, it
           // waits and continues, never a failure; there, the failure is the provider's own.
           if ((row.offline || (run.status === 'failed' && couldBeOffline(error))) && await this.offlineEnd(row, main, error)) return
@@ -7805,6 +7846,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if (!this.park(row, 'waiting', ['running'])) return undefined
         } else if (question) {
           if (!this.park(row, 'question', ['running'], question.status === 'open' ? 'question' : 'question_answered')) return undefined
+        } else if (this.browserAsks.has(row.id) && this.browserAsks.get(row.id)!.dispatchN === main.n && row.lane === 'run' && WORK_WAIT_RULES.browser_human.allows(row)) {
+          const status = this.browserAsks.get(row.id)!.card.status
+          if (status === 'open' || status === 'resumed') {
+            if (!this.park(row, 'browser_human', ['running'], status === 'open' ? 'browser_human' : 'browser_resumed')) return undefined
+          } else {
+            this.endWaitingInTx(row, 'browser_gone', WORK_WAIT_RULES.browser_human.endLine(this.workTitle(row)), ['running'])
+          }
         } else if (forgotten) {
           this.endWaitingInTx(row, 'question_gone', questionGoneText(this.workTitle(row)), ['running'])
         } else if (sandboxWait) {
@@ -7844,7 +7892,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return this.parkForQuestion(next, main)
       }
       // Ended because its question was forgotten: its line says so, and the turn's last words are not posted.
-      if (next.endReason === 'question_gone') {
+      if (next.endReason === 'question_gone' || next.endReason === 'browser_gone') {
         this.drained.delete(`${row.id}:${main.n}`)
         this.drainedCalls.delete(`${row.id}:${main.n}`)
         this.lateTexts.delete(`${row.id}:${main.n}`)
@@ -8329,7 +8377,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Continue) and the remaining time (under 15 s is a budget wall), then writes the dispatch; the
    * run follows through `sendWithStart`, continuing the previous main run.
    */
-  private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; unanswered?: boolean; resumed?: true }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
+  private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; browserResumed?: boolean; unanswered?: boolean; resumed?: true }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
     const row = this.store.activation(activationId)
     if (!row || !from.includes(row.status)) return 'none'
     // A paused bot's chat turn answered at its wall goes on at Resume (`continueAnsweredWalls`), not now.
@@ -8456,6 +8504,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (input.network) this.store.setOffline(row.id, false)
       return { kind: 'sent', dispatch: this.store.dispatch(row.id, n)! }
     })
+    if (decided.kind === 'sent' && (input.browserResumed || input.network) && this.browserAsks.get(row.id)?.card.status === 'resumed') {
+      this.browserAsks.delete(row.id)
+    }
     if (decided.kind === 'fail') {
       this.failActivation(this.store.activation(row.id) ?? row, decided.reason)
       return 'none'
@@ -8490,7 +8541,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return 'sent'
   }
 
-  private continuationPrompt(row: BotActivationRow, input: { answers: BotEscalationRow[]; workEvents?: WorkContinuationEvent[]; actionCaused?: string; restart?: boolean; reload?: boolean; waited?: boolean; answerCaused?: boolean; network?: boolean; notes?: string; botNotesOnly?: true; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; askAgain?: string[]; questionAnswered?: boolean; answered?: string; answeredLines?: string[]; unanswered?: boolean; resumed?: true }, neverRan?: string): string {
+  private continuationPrompt(row: BotActivationRow, input: { answers: BotEscalationRow[]; workEvents?: WorkContinuationEvent[]; actionCaused?: string; restart?: boolean; reload?: boolean; waited?: boolean; answerCaused?: boolean; network?: boolean; notes?: string; botNotesOnly?: true; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; askAgain?: string[]; questionAnswered?: boolean; browserResumed?: boolean; answered?: string; answeredLines?: string[]; unanswered?: boolean; resumed?: true }, neverRan?: string): string {
     // A chat turn whose reply after the owner's new message was the runtime's placeholder: it answers them now. What it
     // had written before that message was kept as its draft (`holdReplyBeforeSteer`), and is given back here.
     if (input.unanswered && row.lane === 'chat') {
@@ -8539,6 +8590,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       : input.switchCut ? 'Your owner switched off a permission while you worked. Your turn stopped; carry on without it and do not ask for it.'
       : input.reload ? (depth === 'deep' ? 'You now have more time to think.' : depth === 'quick' ? 'You now answer more quickly.' : 'Your settings changed.')
         : input.restart ? 'Mousse restarted while you were working.'
+          : input.browserResumed ? (() => {
+            const tabId = this.browserAsks.get(row.id)?.card.tabId
+            return tabId
+              ? `The person finished your browser request on tab ${tabId}. Call browser_observe on that tab before acting.`
+              : 'The person finished your browser request. Call browser_observe before acting.'
+          })()
           : input.resumed ? 'Your owner paused you while you were working and has resumed you now. What you did so far is kept: do not do any of it again.'
           : input.windowEnd ? 'Your turn ran as long as one turn may; what you did so far is kept.'
           : input.turnCap ? 'You reached the most steps one turn may take; what you did so far is kept.'
@@ -8555,7 +8612,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       orderedAnswers ? (input.askAgain ?? []).map(askAgainLine).join(' ') : '',
       input.waited && reason !== 'Your wait is over.' ? 'Your wait is over.' : ''
     ].filter(Boolean).join(' ')
-    const carryOn = input.moreRoom || input.questionAnswered
+    const carryOn = input.moreRoom || input.questionAnswered || input.browserResumed
     const calls = this.store.unknownCalls(row.id)
     // A subagent's run is kept as a consult's in bots.db: it is named as what it is.
     const roleOf = (call: { role: string; runId: string }) => call.role === 'consult' && this.store.subagentRunByRun(call.runId) ? 'subagent' : call.role
@@ -10202,6 +10259,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const key of this.drainedCalls.keys()) if (key.startsWith(`${row.id}:`)) this.drainedCalls.delete(key)
     this.offeredNotes.delete(row.id)
     this.askedIn.delete(row.id)
+    this.settleBrowserAsk(row.id, 'stopped')
     // A question its work asked was withdrawn when the work ended (`moveActivation`): its bubble shows it in every window.
     this.republishWorkQuestions(row)
     // The chat's folder (`scratchFor`) is left to the turn that holds it now; that turn's end empties it.
@@ -13750,6 +13808,129 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`askFromWork`); a run started by hand, a turn whose start no build names, consults and subagents never may
    * (`BOT_TURN_KINDS`).
    */
+  /** Parks a bot work activation on an explicit browser human-handoff ask without holding the MCP call open. */
+  parkBrowserAsk(input: { threadId: string; tabThreadId?: string; runId: string; tabId: string; askId: string; reason: string; title: string; url: string }): boolean {
+    const found = this.activationOf(input.threadId)
+    if (!found || found.role !== 'activation' || found.lane !== 'run') return false
+    const row = this.store.activation(found.activationId)
+    if (!row || row.status !== 'running' || !WORK_WAIT_RULES.browser_human.allows(row)) return false
+    if (this.browserAsks.get(row.id)?.card.status === 'open') return false
+    const n = this.live.get(row.id)?.n ?? this.store.lastMainDispatch(row.id)?.n ?? 1
+    const messageId = `bm_${row.id}_ba_${input.askId}`
+    const card: BotBrowserAskCard = {
+      workId: row.id,
+      tabId: input.tabId,
+      threadId: input.tabThreadId ?? input.threadId,
+      askId: input.askId,
+      reason: input.reason,
+      ...(input.title ? { title: input.title } : {}),
+      ...(input.url ? { url: input.url } : {}),
+      status: 'open'
+    }
+    this.saveBrowserAsk(row.botId, messageId, card)
+    this.browserAsks.set(row.id, { messageId, dispatchN: n, card })
+    this.chat.post({
+      id: messageId,
+      botId: row.botId,
+      author: 'bot',
+      kind: 'notice',
+      text: input.reason,
+      activationId: row.id,
+      lane: 'run',
+      ...(row.trigger.kind === 'work' && row.trigger.replyTo ? { replyTo: row.trigger.replyTo } : {})
+    })
+    this.askedIn.set(row.id, n)
+    this.changed({ botId: row.botId, activationId: row.id })
+    return true
+  }
+
+  /** Resumes a bot work activation waiting on its explicit browser human-handoff ask, once. */
+  resumeBrowserAsk(botId: string, workId: string, askId: string): { resumed: true } {
+    const row = this.store.activation(workId)
+    const entry = this.browserAsks.get(workId)
+    if (!row || row.botId !== botId || !entry || entry.card.askId !== askId || entry.card.status !== 'open') {
+      throw new BotEngineError('conflict', 'That browser tab is no longer waiting for you.')
+    }
+    const released = this.host.browser?.resumeAsk?.(entry.card.tabId, askId) ?? { ok: true as const }
+    if (!released.ok) {
+      if (released.reason === 'held_by_person') {
+        throw new BotEngineError('conflict', 'Hand the tab back first, then press Resume.')
+      }
+      this.endBrowserAsk(workId, askId, 'closed')
+      throw new BotEngineError('conflict', 'That browser tab is no longer waiting for you.')
+    }
+    this.markBrowserAskResumed(workId, askId)
+    return { resumed: true }
+  }
+
+  /** Called by `AgentBrowser` when a parked browser ask ended outside `resumeBrowserAsk` / `cancelParkedAsk`. */
+  browserAskEnded(tabId: string, askId: string, outcome: 'resumed' | 'closed' | 'cancelled'): void {
+    for (const [workId, entry] of this.browserAsks) {
+      if (entry.card.tabId !== tabId || entry.card.askId !== askId || entry.card.status !== 'open') continue
+      if (outcome === 'resumed') this.markBrowserAskResumed(workId, askId)
+      else this.endBrowserAsk(workId, askId, 'closed')
+      return
+    }
+  }
+
+  private markBrowserAskResumed(workId: string, askId: string): void {
+    const row = this.store.activation(workId)
+    const entry = this.browserAsks.get(workId)
+    if (!row || !entry || entry.card.askId !== askId || entry.card.status !== 'open') return
+    entry.card = { ...entry.card, status: 'resumed' }
+    this.saveBrowserAsk(row.botId, entry.messageId, entry.card)
+    this.store.run("UPDATE bot_activations SET end_reason = 'browser_resumed' WHERE id = ? AND status = 'blocked' AND end_reason = 'browser_human'", workId)
+    this.chat.republish(entry.messageId)
+    this.changed({ botId: row.botId, activationId: workId })
+    this.pumpLater(row.botId)
+  }
+
+  private endBrowserAsk(workId: string, askId: string, status: 'closed' | 'stopped'): void {
+    const row = this.store.activation(workId)
+    const entry = this.browserAsks.get(workId)
+    if (!row || !entry || entry.card.askId !== askId || entry.card.status !== 'open') return
+    entry.card = { ...entry.card, status }
+    this.saveBrowserAsk(row.botId, entry.messageId, entry.card)
+    this.chat.republish(entry.messageId)
+    if (row.status === 'blocked' && row.endReason === 'browser_human') {
+      const ended = this.recorded(row, () => this.endWaitingInTx(row, 'browser_gone', WORK_WAIT_RULES.browser_human.endLine(this.workTitle(row))))
+      if (ended) this.afterEnd(ended)
+    } else {
+      this.changed({ botId: row.botId, activationId: workId })
+    }
+  }
+
+  private settleBrowserAsk(workId: string, status: 'stopped' | 'closed'): void {
+    const entry = this.browserAsks.get(workId)
+    if (!entry) return
+    if (entry.card.status === 'open') {
+      entry.card = { ...entry.card, status }
+      const row = this.store.activation(workId)
+      if (row) this.saveBrowserAsk(row.botId, entry.messageId, entry.card)
+      this.host.browser?.cancelAsk?.(entry.card.tabId, entry.card.askId)
+      this.chat.republish(entry.messageId)
+    }
+    this.browserAsks.delete(workId)
+  }
+
+  private saveBrowserAsk(botId: string, messageId: string, card: BotBrowserAskCard): void {
+    this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `browser-ask:${messageId}`, JSON.stringify(card))
+  }
+
+  private readBrowserAsk(messageId: string): BotBrowserAskCard | undefined {
+    for (const entry of this.browserAsks.values()) {
+      if (entry.messageId === messageId) return entry.card
+    }
+    const row = this.store.get('SELECT value FROM bot_memory_state WHERE key = ?', `browser-ask:${messageId}`) as { value?: unknown } | undefined
+    if (typeof row?.value !== 'string') return undefined
+    try {
+      const parsed = JSON.parse(row.value) as BotBrowserAskCard
+      return parsed.status === 'open' ? { ...parsed, status: 'closed' } : parsed
+    } catch {
+      return undefined
+    }
+  }
+
   askOwner(botId: string, activationId: string, given: readonly BotQuestionAsk[]): { asked: boolean; text: string; questionIds?: string[] } {
     const row = this.store.activation(activationId)
     if (!row || row.botId !== botId) return { asked: false, text: 'Only a bot can use this.' }

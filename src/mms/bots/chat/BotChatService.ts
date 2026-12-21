@@ -1476,6 +1476,11 @@ export class BotChatService {
     return { stopped: result === 'stopped' }
   }
 
+  resumeBrowserAsk(botId: string, workId: string, askId: string): { resumed: true } {
+    this.engine.definitionOf(botId)
+    return this.engine.resumeBrowserAsk(botId, workId, askId)
+  }
+
   reminderSnooze(botId: string, messageId: string, choice: import('../../../shared/bots/personal/chat').BotSnoozeChoice): BotChatMessage {
     this.engine.snoozeReminder(botId, messageId, choice)
     return this.engine.chat.toMessage(this.store.message(messageId)!)

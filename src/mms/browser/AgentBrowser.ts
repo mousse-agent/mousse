@@ -87,6 +87,19 @@ export interface AgentSignInSecrets {
   resolve(input: { name: string; threadId: string }): { value: string; origin: string; used(): void }
 }
 
+export interface AgentBrowserParkedAsk {
+  /** Caller's activation thread (used to look up the bot work activation). */
+  threadId: string
+  /** Actual owning thread of the tab (differs from `threadId` when canonical bot tabs live on home, #3619). */
+  tabThreadId: string
+  runId: string
+  tabId: string
+  askId: string
+  reason: string
+  title: string
+  url: string
+}
+
 export interface AgentBrowserOptions {
   host: BrowserHostTransport
   /** Saved sign-in passwords (`secret_request` with `for: {signIn}`); absent: none are typed. */
@@ -95,6 +108,13 @@ export interface AgentBrowserOptions {
   botThread?(threadId: string): boolean
   /** Called immediately when a person closes a tab an agent was using or targeting. */
   onPersonClosed?(event: { threadId: string; tabId: string; runId: string | null }): void
+  /**
+   * Optional hook for runs that can park on human assistance without holding the MCP call open across provider timeouts.
+   * Return true when the caller accepted the handoff and will release/cancel it via `resumeParkedAsk` / `cancelParkedAsk`.
+   */
+  parkHumanAsk?(ask: AgentBrowserParkedAsk): boolean
+  /** Fired once when a parked ask ends outside `resumeParkedAsk`/`cancelParkedAsk` (tab closed, host disconnect, remote resume). */
+  onParkedAskEnded?(event: { tabId: string; askId: string; outcome: 'resumed' | 'closed' | 'cancelled' }): void
 }
 
 interface Seen {
@@ -129,7 +149,10 @@ export class AgentBrowser {
   private readonly signInSecrets: AgentSignInSecrets | undefined
   private readonly botThread: ((threadId: string) => boolean) | undefined
   private readonly onPersonClosed: AgentBrowserOptions['onPersonClosed']
+  private readonly parkHumanAsk: AgentBrowserOptions['parkHumanAsk']
+  private readonly onParkedAskEnded: AgentBrowserOptions['onParkedAskEnded']
   private readonly runs = new Map<string, RunState>()
+  private readonly parkedAsks = new Map<string, { runId: string; threadId: string; tabId: string; askId: string }>()
   private readonly ended = new Set<string>()
   private readonly targets = new Map<string, string>()
   /** How many downloads of each tab its agents were told of. */
@@ -141,6 +164,8 @@ export class AgentBrowser {
     this.signInSecrets = options.signInSecrets
     this.botThread = options.botThread
     this.onPersonClosed = options.onPersonClosed
+    this.parkHumanAsk = options.parkHumanAsk
+    this.onParkedAskEnded = options.onParkedAskEnded
     this.host.onPersonClosedTab?.((event) => this.personClosedTab(event))
   }
 
@@ -410,7 +435,12 @@ export class AgentBrowser {
    * Marks `tabId` (default: the target) as waiting for a person to act (captcha, checkbox, 2FA) and waits until a
    * person hands it back/resumes, the tab closes, the run ends, or `signal` aborts.
    */
-  async requestHuman(caller: AgentBrowserCaller, tabId: string | undefined, rawReason: string, signal: AbortSignal): Promise<{ tabId: string; status: 'resumed' }> {
+  async requestHuman(
+    caller: AgentBrowserCaller,
+    tabId: string | undefined,
+    rawReason: string,
+    signal: AbortSignal
+  ): Promise<{ tabId: string; status: 'resumed' } | { tabId: string; askId: string; status: 'waiting_for_human'; note: string }> {
     const reason = typeof rawReason === 'string' ? rawReason.trim() : ''
     if (!reason) throw new AgentBrowserError('invalid', 'Tell the person briefly what you need them to do in the tab.')
     if (reason.length > BROWSER_TAB_ASK_MAX_LENGTH) throw new AgentBrowserError('invalid', `Keep the request under ${BROWSER_TAB_ASK_MAX_LENGTH} characters.`)
@@ -427,6 +457,18 @@ export class AgentBrowser {
     // Invalidate any stale screenshot seen before the person interacts with the page.
     run.seen.delete(tab.id)
     this.setTarget(caller.threadId, tab.id)
+
+    const askId = control.openAsk?.askId
+    if (askId && this.parkHumanAsk?.({ threadId: caller.threadId, tabThreadId: tab.threadId, runId: caller.runId, tabId: tab.id, askId, reason, title: tab.title, url: tab.url })) {
+      this.parkedAsks.set(tab.id, { runId: caller.runId, threadId: caller.threadId, tabId: tab.id, askId })
+      this.watchParkedAsk(tab.id, askId)
+      return {
+        tabId: tab.id,
+        askId,
+        status: 'waiting_for_human',
+        note: 'The person was asked to help in this tab. End your turn now; this work resumes after they press Resume. Do not poll or repeat this call.'
+      }
+    }
 
     for (;;) {
       const state = control.current
@@ -462,14 +504,74 @@ export class AgentBrowser {
     }
   }
 
-  /** The run is over: it gives back every tab it claimed. A person's paused takeover then hands back to no one. */
+  /**
+   * Answers a parked human-handoff ask once (no auto handback when a person currently holds the tab) and releases the
+   * tab to `idle` so the resumed run must call `browser_observe` before acting.
+   */
+  resumeParkedAsk(tabId: string, askId: string): { ok: true } | { ok: false; reason: 'held_by_person' | 'stale' } {
+    const parked = this.parkedAsks.get(tabId)
+    const control = this.host.controls.get(tabId)
+    if (!parked || parked.askId !== askId || !control) return { ok: false, reason: 'stale' }
+    const state = control.current
+    if (state.kind === 'human') return { ok: false, reason: 'held_by_person' }
+    if (state.kind !== 'asked' || state.askId !== askId) return { ok: false, reason: 'stale' }
+    this.parkedAsks.delete(tabId)
+    control.endRun(parked.runId)
+    return { ok: true }
+  }
+
+  /** Cancels a parked human-handoff ask (Stop/delete) without taking a tab away from a person who currently holds it. */
+  cancelParkedAsk(tabId: string, askId: string): void {
+    const parked = this.parkedAsks.get(tabId)
+    if (!parked || parked.askId !== askId) return
+    this.parkedAsks.delete(tabId)
+    this.host.controls.get(tabId)?.endRun(parked.runId)
+  }
+
+  private watchParkedAsk(tabId: string, askId: string): void {
+    const control = this.host.controls.get(tabId)
+    if (!control) return
+    const check = () => {
+      const parked = this.parkedAsks.get(tabId)
+      if (!parked || parked.askId !== askId) return
+      const state = control.current
+      if (
+        (state.kind === 'asked' && state.askId === askId) ||
+        (state.kind === 'human' && state.interrupted === parked.runId && (!state.ask || state.ask.askId === askId))
+      ) {
+        control.changeSignal.addEventListener('abort', check, { once: true })
+        return
+      }
+      this.parkedAsks.delete(tabId)
+      if (state.kind === 'closed') {
+        this.onParkedAskEnded?.({ tabId, askId, outcome: 'closed' })
+      } else if ((state.kind === 'agent' && state.runId === parked.runId) || (state.kind === 'paused' && state.interrupted === parked.runId)) {
+        control.endRun(parked.runId)
+        this.onParkedAskEnded?.({ tabId, askId, outcome: 'resumed' })
+      } else {
+        this.onParkedAskEnded?.({ tabId, askId, outcome: 'cancelled' })
+      }
+    }
+    control.changeSignal.addEventListener('abort', check, { once: true })
+  }
+
+  /** The run is over: it gives back every tab it claimed, except tabs parked on an open human ask. */
   runEnded(runId: string): void {
     this.ended.add(runId)
     if (this.ended.size > ENDED_RUNS_KEPT) this.ended.delete(this.ended.values().next().value as string)
     const run = this.runs.get(runId)
     if (!run) return
     this.runs.delete(runId)
-    for (const id of run.claimed) this.host.controls.get(id)?.endRun(runId)
+    for (const id of run.claimed) {
+      const parked = this.parkedAsks.get(id)
+      const control = this.host.controls.get(id)
+      const state = control?.current
+      const keepsAsk = parked?.runId === runId && state && (
+        (state.kind === 'asked' && state.askId === parked.askId) ||
+        (state.kind === 'human' && state.interrupted === runId && (!state.ask || state.ask.askId === parked.askId))
+      )
+      if (!keepsAsk) control?.endRun(runId)
+    }
   }
 
   /** The thread was archived or deleted: its target is dropped. */

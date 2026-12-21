@@ -782,6 +782,94 @@ describe('agent browser tools', () => {
     const outcome = await waiting
     expect(refusalOf(outcome)?.message).toMatch(/closed/)
   })
+
+  it('parks a handoff ask across provider timeouts and run end without releasing it or blocking other tabs', async () => {
+    const parked: Array<{ tabId: string; askId: string; reason: string; runId: string }> = []
+    const ended: Array<{ tabId: string; askId: string; outcome: string }> = []
+    const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => ({ id }) })
+    const browser = new AgentBrowser({
+      host: transport,
+      parkHumanAsk: (ask) => {
+        parked.push({ tabId: ask.tabId, askId: ask.askId, reason: ask.reason, runId: ask.runId })
+        return true
+      },
+      onParkedAskEnded: (event) => ended.push(event)
+    })
+    const host = fakeHost(transport)
+    await transport.whenReconciled()
+
+    // Open two tabs on run 1, observe tab-1 so it has a cached screenshot.
+    const ac = new AbortController()
+    const run1 = { threadId: 'parent', runId: 'run-1' }
+    await browser.open(run1, 'https://example.org/one', ac.signal)
+    await browser.open(run1, 'https://example.org/two', ac.signal)
+    await browser.observe(run1, 'tab-1', { mayAct: true, signal: ac.signal })
+
+    // Requesting human help on tab-1 returns immediately (does not hold provider call open across 180s).
+    const res = await browser.requestHuman(run1, 'tab-1', 'Solve the captcha', ac.signal)
+    expect(res).toMatchObject({ tabId: 'tab-1', status: 'waiting_for_human', askId: expect.stringMatching(/^ask_/) })
+    expect(parked).toEqual([{ tabId: 'tab-1', askId: (res as { askId: string }).askId, reason: 'Solve the captcha', runId: 'run-1' }])
+    const askId = (res as { askId: string }).askId
+
+    // Stale screenshot is gone: acting before resuming is refused.
+    await expect(browser.act(run1, 'tab-1', { kind: 'click', x: 10, y: 10 }, ac.signal)).rejects.toMatchObject({ code: 'observe_first' })
+
+    // Simulating provider timeout abort + first dispatch ending keeps tab-1 parked, while releasing tab-2.
+    ac.abort()
+    browser.runEnded('run-1')
+    expect(transport.controls.get('tab-1')?.current).toMatchObject({ kind: 'asked', askId })
+    expect(transport.controls.get('tab-2')?.current.kind).toBe('idle')
+    expect(ended).toEqual([])
+
+    // Person takes over tab-1: Resume refuses auto-handback; handing back without Resume keeps the ask open.
+    const person = new AbortController()
+    const control1 = transport.controls.get('tab-1')!
+    control1.takeOver(person.signal, control1.current.epoch)
+    expect(browser.resumeParkedAsk('tab-1', askId)).toEqual({ ok: false, reason: 'held_by_person' })
+    control1.handBack(person.signal, control1.current.epoch)
+    expect(transport.controls.get('tab-1')?.current).toMatchObject({ kind: 'asked', askId })
+
+    // Resume succeeds exactly once and moves tab-1 to idle so the resumed run must observe fresh.
+    expect(browser.resumeParkedAsk('tab-1', askId)).toEqual({ ok: true })
+    expect(browser.resumeParkedAsk('tab-1', askId)).toEqual({ ok: false, reason: 'stale' })
+    expect(transport.controls.get('tab-1')?.current.kind).toBe('idle')
+    const run2 = { threadId: 'parent', runId: 'run-2' }
+    await expect(browser.act(run2, 'tab-1', { kind: 'click', x: 10, y: 10 }, new AbortController().signal)).rejects.toMatchObject({ code: 'observe_first' })
+    await browser.observe(run2, 'tab-1', { mayAct: true, signal: new AbortController().signal })
+    await browser.act(run2, 'tab-1', { kind: 'click', x: 10, y: 10 }, new AbortController().signal)
+    expect(host.inputs).toHaveLength(1)
+    expect(ended).toEqual([])
+
+    // Tab close while parked notifies onParkedAskEnded('closed').
+    const resClose = await browser.requestHuman(run2, 'tab-1', 'Confirm login', new AbortController().signal)
+    host.close('tab-1')
+    transport.controls.reconcile(host.tabs)
+    expect(ended).toEqual([{ tabId: 'tab-1', askId: (resClose as { askId: string }).askId, outcome: 'closed' }])
+
+    // Remote phone answering + runEnded before handBack preserves the parked run until explicit handBack, then resumes once.
+    const resRemote = await browser.requestHuman(run2, 'tab-2', 'Tap 2FA', new AbortController().signal)
+    const remoteAskId = (resRemote as { askId: string }).askId
+    const phone = new AbortController()
+    const control2 = transport.controls.get('tab-2')!
+    control2.takeOver(phone.signal, control2.current.epoch)
+    control2.answer(phone.signal, control2.current.epoch, remoteAskId)
+    browser.runEnded('run-2')
+    expect(control2.current).toMatchObject({ kind: 'human', interrupted: 'run-2' })
+    expect(ended.filter((e) => e.askId === remoteAskId)).toEqual([])
+    control2.handBack(phone.signal, control2.current.epoch)
+    expect(ended.filter((e) => e.askId === remoteAskId)).toEqual([{ tabId: 'tab-2', askId: remoteAskId, outcome: 'resumed' }])
+    expect(control2.current.kind).toBe('idle')
+
+    // cancelParkedAsk while a person holds the tab clears the ask without taking the tab away.
+    const run3 = { threadId: 'parent', runId: 'run-3' }
+    const resCancel = await browser.requestHuman(run3, 'tab-2', 'Approve step', new AbortController().signal)
+    const cancelAskId = (resCancel as { askId: string }).askId
+    const holder = new AbortController()
+    control2.takeOver(holder.signal, control2.current.epoch)
+    browser.cancelParkedAsk('tab-2', cancelAskId)
+    expect(control2.current.kind).toBe('human')
+    expect(control2.openAsk).toBeUndefined()
+  })
 })
 
 describe('an open the service gave up on', () => {
