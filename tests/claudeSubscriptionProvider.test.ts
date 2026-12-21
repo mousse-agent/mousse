@@ -1274,6 +1274,12 @@ describe('older Claude models', () => {
           id: 'ember', resolvedId: 'ember-live', label: missing ? 'Ember 9 (not listed by gateway)' : 'Ember 9'
         }])
       }
+      mkdirSync(join(home, '.claude'), { recursive: true })
+      writeFileSync(join(home, '.claude', 'settings.local.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://other.invalid' } }))
+      request.mockClear().mockResolvedValue(Response.json({ data: [] }))
+      await service.refreshModels(home)
+      expect(request).not.toHaveBeenCalled()
+      expect(service.models()[0]?.label).toBe('Ember 9')
     } finally {
       request.mockRestore()
     }

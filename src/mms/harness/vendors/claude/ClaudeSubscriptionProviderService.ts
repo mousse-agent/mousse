@@ -943,10 +943,28 @@ function isAnthropicApi(baseUrl: string): boolean {
 
 /** Claude Code mixes built-in aliases into gateway discovery. Compare the two lists
  * only when discovery is enabled. Never read a saved login. */
-async function gatewayModelIds(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<Set<string> | undefined> {
+async function gatewayModelIds(options: Options, cwd: string, signal: AbortSignal): Promise<Set<string> | undefined> {
+  if (options.settingSources || options.settings || 'settings' in (options.extraArgs ?? {}) || 'setting-sources' in (options.extraArgs ?? {})) return
+  const env = claudeEffectiveEnvironment(options.env ?? {})
   const base = env.ANTHROPIC_BASE_URL?.trim()
   const enabled = (name: string) => /^(1|true|yes|on)$/i.test(env[name]?.trim() ?? '')
   if (!base || isAnthropicApi(base) || !enabled('CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY') || CLAUDE_CLOUD_ROUTES.some(enabled)) return
+  // Never use project settings to choose where to send a credential. If they could
+  // change the CLI route, leave discovery entirely to Claude Code.
+  const userSettings = resolve(options.env?.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    for (const name of ['settings.json', 'settings.local.json']) {
+      const file = join(dir, '.claude', name)
+      if (file === userSettings) continue
+      try {
+        const settings = JSON.parse(readFileSync(file, 'utf8'))
+        if (settings.apiKeyHelper || Object.keys(settings.env ?? {}).some(key => /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR)/i.test(key))) return
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
+      }
+    }
+    if (dir === dirname(dir)) break
+  }
   const url = new URL(base)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
     throw new Error('Invalid Claude gateway address')
@@ -2605,13 +2623,11 @@ export class ClaudeSubscriptionProviderService {
       })
       query = await Promise.race([pending, aborted])
       controller.signal.throwIfAborted()
-      const env = options.env ?? {}
       const [listed, gateway] = await Promise.race([
         Promise.all([
           query.supportedModels(),
           // The comparison is optional. An unreachable gateway or unsupported auth cannot veto the CLI listing.
-          gatewayModelIds(options.settingSources ? env : claudeEffectiveEnvironment(env),
-            AbortSignal.any([controller.signal, AbortSignal.timeout(3000)])).catch(() => undefined)
+          gatewayModelIds(options, cwd, AbortSignal.any([controller.signal, AbortSignal.timeout(3000)])).catch(() => undefined)
         ]),
         aborted
       ])
