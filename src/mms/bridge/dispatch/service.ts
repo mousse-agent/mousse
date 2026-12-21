@@ -277,7 +277,7 @@ export class DispatchService {
           record.worktree = info
           this.save(record)
         },
-        { safeCheckout: true, worktreeFolder: chosenWorktreeFolder(this.options.profileHome) }
+        { safeCheckout: true, worktreeFolder: chosenWorktreeFolder(this.options.profileHome), owner: { kind: 'dispatch', profileId: this.options.profileId, jobId: record.id } }
       )
       const thread = this.options.threads.ensureExecutionThread(
         `bridge.dispatch:${execution}`,

@@ -672,6 +672,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       onSnooze={(choice) => store().snoozeReminder(bot.id, message.id, choice)} />}
     {question && <BotQuestionReplies question={question}
       onAnswer={(choice) => store().answerQuestion(bot.id, question.questionId, choice)}
+      onSendCard={(answers) => store().answerQuestion(bot.id, question.questionId, answers)}
       onOther={() => onReply(row)} />}
   </article>
 }, sameBotMessage)

@@ -383,11 +383,19 @@ export function workState(item: Pick<BotWorkItem, 'status' | 'waitsFor' | 'wait'
   return 'working'
 }
 
-/** The work the header names: the one running longest, else the first that waits. */
+/**
+ * A bot's work in the order its list shows it: what runs now first (waiting for the internet included), then what waits
+ * (held, on a time or an event, or on the owner's answer), then what waits its turn; each in the order it started. Work
+ * held for hours never goes ahead of work that runs.
+ */
+export function orderedWork(work: readonly BotWorkItem[]): BotWorkItem[] {
+  const rank = (item: BotWorkItem) => (item.status === 'queued' ? 2 : item.status === 'paused' ? 1 : 0)
+  return [...work].sort((a, b) => rank(a) - rank(b) || a.startedAt.localeCompare(b.startedAt))
+}
+
+/** The work the header names: the one running longest, else the first that waits, else the first to start. */
 export function leadWork(work: readonly BotWorkItem[]): BotWorkItem | undefined {
-  const running = work.filter((item) => item.status !== 'queued')
-  const pool = running.length ? running : work
-  return [...pool].sort((a, b) => a.startedAt.localeCompare(b.startedAt))[0]
+  return orderedWork(work)[0]
 }
 
 /**

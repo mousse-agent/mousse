@@ -8,6 +8,7 @@ import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
+import type { BotCardAnswer } from './questions'
 import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
 import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
@@ -341,7 +342,11 @@ export interface BotsPersonalV2Api {
    * batch (`holdId`): one already settled is refused (`hold_settled`). Only from a window on this computer.
    */
   'bots.chainHold.answer': { params: { botId: string; holdId: string; answer: 'continue' | 'stop' }; result: { sent: number; stopped: number; failed: number } }
-  'bots.questions.answer': { params: { botId: string; questionId: string; choice: string; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
+  /**
+   * The owner's tap on one of a question's answers (`choice`), or their answers to a card of a thread's questions
+   * (`answers`, one per question in its order, sent together: docs/plans/owner-answer-relay.md).
+   */
+  'bots.questions.answer': { params: { botId: string; questionId: string; choice?: string; answers?: BotCardAnswer[]; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
   /** `permissionId` is a `BotDetail.permissions` item's id (its fingerprint). */
   'bots.permissions.set': { params: { botId: string; permissionId: string; enabled: boolean }; result: BotDetail }
   'bots.permissions.revoke': { params: { botId: string; permissionId: string }; result: BotDetail }

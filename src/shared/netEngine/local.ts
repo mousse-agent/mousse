@@ -24,6 +24,9 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.plus.code',
   'netEngine.plus.refresh',
   'netEngine.plus.signOut',
+  // The Mousse ID picture: the default pictures Plus offers, and choosing one of them
+  'netEngine.plus.pictures',
+  'netEngine.plus.setPicture',
   'netEngine.removeEverywhere.plan',
   'netEngine.removeEverywhere',
   'netEngine.removeEverywhere.answer',
@@ -363,11 +366,14 @@ export interface NetEngineDevice {
    * `quic` on a Direct QUIC path punched from a relayed session.
    */
   route?: RouteClass | 'relay' | 'quic'
-  /** While connected through a relay: the relay's `host:port` (for details and tooltips; rows name it by `viaKind`). */
+  /**
+   * While connected through a relay other than a Mousse relay: its `host:port` (for details and tooltips; rows name
+   * it by `viaKind`).
+   */
   via?: string
-  /** While connected through a relay: whose relay it is, when known. */
+  /** While connected through a relay: whose relay it is, as the helper says. */
   viaKind?: NetEngineRelayKind
-  /** While connected through a relay: the relay's destination, `relay://host:port`, as its row is keyed. */
+  /** While connected through a relay: its destination as its row is keyed (a Mousse relay's opaque key). */
   viaDestination?: string
   /**
    * How the connection in use carries its bytes (`conn.up.route.kind`): `tcp` (TLS over TCP), `ws` (a WebSocket
@@ -458,22 +464,22 @@ export interface NetEngineAccessAsk {
 }
 
 /**
- * Whose a relay is, as Settings names it: `own`, one of this computer's own relays ("your relay"); `mousse`, a relay
- * Mousse hosts ("Mousse relay"). A relay known as neither has no kind.
+ * Whose a relay is, as the helper says (§7 `kind`): `own`, one of this computer's configured relays ("your relay");
+ * `mousse`, a relay of this account's Plus fleet ("Mousse relay"), named only by its opaque key; `other`, anything else.
  */
-export type NetEngineRelayKind = 'own' | 'mousse'
+export type NetEngineRelayKind = 'mousse' | 'own' | 'other'
 
 /** What a device's row shows about relays (Phase 3 §B.5, §B.11). */
 export interface NetEngineDeviceRelay {
   /**
-   * Relay destinations (`relay://host:port`) it can be reached through that wait for Allow: relays this computer has
-   * never trusted. Its own relays, Mousse's, ones allowed for another device and ones a device on the owner's Mousse
-   * ID account offers are allowed without asking.
+   * Relay destinations it can be reached through that wait for Allow (`relay://host:port`, or a Mousse relay's
+   * `mousse-relay:<id>` key): relays this computer has never trusted. A Mousse relay a device on the owner's Mousse ID
+   * account offers is allowed without asking.
    */
   offered?: string[]
   /** Relay destinations allowed for it (by a ticket, the owner or Allow) that can be taken back. */
   allowed?: string[]
-  /** Whose each offered or allowed relay is, by destination, where known. */
+  /** Whose each offered or allowed relay is, by destination, as the helper says. */
   kinds?: Record<string, NetEngineRelayKind>
   /** The relay info it sent (its manifest) has expired: its routes are tried last until it sends new info. */
   stale?: boolean
@@ -729,15 +735,48 @@ export interface NetEnginePlusPool {
   debt?: number
 }
 
-/** Mousse Plus as this computer's helper sees it (Phase 4, M16). */
-export type NetEngineLinkState = 'SignedOut' | 'Linking' | 'Linked' | 'Revoked'
+/**
+ * Mousse Plus's state as the helper says it (§7 `plus.status.state`, event `plus.state`): `unlinked`; `linking`
+ * (waiting for the person to finish in the browser); `connected` (Plus answers and, where hosted relays apply, a
+ * hosted relay registration is live); `degraded` (Plus answers but no hosted relay registration is live); `offline`
+ * (Plus has not answered since `since`, Unix seconds).
+ */
+export type PlusState =
+  | { state: 'unlinked' }
+  | { state: 'linking' }
+  | { state: 'connected' }
+  | { state: 'degraded' }
+  | { state: 'offline'; since: number }
 
-export interface NetEnginePlus {
-  linkState?: NetEngineLinkState
+/** Whether this computer is signed in to Plus, whether Plus answers now or not. */
+export const plusLinked = (plus: PlusState | undefined): boolean =>
+  plus?.state === 'connected' || plus?.state === 'degraded' || plus?.state === 'offline'
+
+/** The Mousse ID profile: the username and picture the account chose. */
+export interface NetEnginePlusProfile {
+  username?: string
+  /** The picture: one of the default swirls or an uploaded photo, as Plus serves it. Only an `https:` address is kept. */
+  avatarUrl?: string
+  /** Plus's revision of the profile; a newer one replaces an older one. */
+  revision: number
+}
+
+/**
+ * What choosing a picture that is not offered (any more) reads as: Plus no longer has it, or the daemon read no list
+ * since it or its helper started. The picker reads the list again once when it sees this.
+ */
+export const PICTURE_NOT_OFFERED = "That picture isn't offered any more. Pick another."
+
+/** One of the default pictures Plus offers (`plus.profile.defaults`): its id and where Plus serves it. */
+export interface NetEnginePlusPicture {
+  id: string
+  url: string
+}
+
+/** Mousse Plus as this computer's helper sees it (Phase 4, M16). */
+export type NetEnginePlus = PlusState & {
   /** This build has a Plus address. */
   configured: boolean
-  /** This computer is signed in to Plus. */
-  linked: boolean
   /**
    * Sign-in in progress: the code to type on the Plus website, and where; or, with `browserUrl`, the page that
    * finishes it in the browser and hands the code back (a newer Plus), where the user types no code.
@@ -745,9 +784,17 @@ export interface NetEnginePlus {
   link?: { userCode: string; verifyUrl: string; expiresAt: number; browserUrl?: string }
   /** The account email the last sign-in through the browser joined, when Plus named it. */
   linkedAccount?: string
+  /**
+   * The Mousse ID profile (`plus.status` `profile` and the `plus.profile` event). Absent with a Plus or helper that has
+   * no profiles, or before the first read; the window then shows the default picture and no username.
+   */
+  profile?: NetEnginePlusProfile
   /** Plus refused the last code handed back for this sign-in (`plus.link` `code_rejected`). */
   codeRejected?: boolean
-  /** How the last sign-in ended: `approved`, `denied`, `expired`, `gone` (start again) or `unlinked`. */
+  /**
+   * How the last sign-in ended: `approved`, `denied`, `expired`, `gone` (start again), `unlinked`, or `revoked` (Plus
+   * had removed this computer).
+   */
   linkResult?: string
   /** The subscription's state: `active`, `past_due`, `cancelled` or `none`. The free plan is always `active`. */
   plan?: string
@@ -758,8 +805,6 @@ export interface NetEnginePlus {
   usageResetsAt?: number
   bulk?: NetEnginePlusPool
   interactive?: NetEnginePlusPool
-  /** Plus can't be reached since this time (Unix seconds). */
-  unreachableSince?: number
   /** The Plus relay's held blocks, per class, while this computer is registered on one. */
   relay?: { interactive?: NetEngineRelayClass; bulk?: NetEngineRelayClass }
   /** A connection with a paired device runs through a Mousse relay now: only then does Settings show `relay`. */
