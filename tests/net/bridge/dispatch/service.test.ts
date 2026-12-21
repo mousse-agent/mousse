@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdtemp, mkdir, writeFile, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { devNull, tmpdir } from 'node:os'
 import { fork } from 'node:child_process'
@@ -29,18 +29,12 @@ import { authenticatedRemote } from './http-fixture'
 import { FakeClock } from '../../harness/FakeClock'
 import type { Clock } from '../../../../src/mms/net/contracts'
 import { sharedBuild } from '../../../support/build'
-import { dispatchKeptFilesOwner, KEEP_COPY_LIMITS, keptCopyRestoreCommand } from '../../../../src/mms/actions/keptCopies'
-import { threadPreservedIndex } from '../../../../src/mms/actions/preservedFiles'
-import { UndoRetentionSweeper } from '../../../../src/mms/actions/UndoRetentionSweeper'
-import { listKeptWorktrees } from '../../../../src/mms/lifecycle/keptWorktrees'
-import { isCleanupAdminCapture } from '../../../../src/mms/lifecycle/worktreeAdminData'
-import { ResourceLifecycleCoordinator } from '../../../../src/mms/lifecycle/ResourceLifecycleCoordinator'
-import type { ResourceLifecycleStore } from '../../../../src/mms/lifecycle/ResourceLifecycleStore'
 import { StorageCleanupService } from '../../../../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../../../../src/mms/lifecycle/StoragePolicyStore'
 import { STORAGE_POLICY_DEFAULTS } from '../../../../src/shared/storage'
 import type { DispatchRecord } from '../../../../src/mms/bridge/dispatch/types'
-import { WorktreeManager } from '../../../../src/mms/worktree/WorktreeManager'
+import { worktreeListFor } from '../../../../src/mms/worktree/WorktreeList'
+import { IGNORED_COPY_LIMITS } from '../../../../src/mms/worktree/ignoredContent'
 import { installGitRemoveGuard } from '../../../fixtures/gitRemoveGuard'
 
 const roots: string[] = [],
@@ -228,8 +222,8 @@ it('derives the same portable identity for clones and normalized transport/user 
 
 it('keeps its identity with Mousse-owned root commits under refs/mousse, and dispatch still runs', async () => {
   const f = await fixture()
-  // Mousse keeps Git's data of a removed worktree as a commit that is often a root commit, under refs/mousse/. 300 of
-  // them pass the 256-root limit; none may change the identity.
+  // Mousse keeps commits of its own under refs/mousse/, which may be root commits (an older version kept Git's data of a
+  // removed worktree so). 300 of them pass the 256-root limit; none may change the identity.
   const stream = Array.from({ length: 300 }, (_, index) =>
     `commit refs/mousse/preserved/root-${index}\ncommitter Mousse <mousse@localhost> ${index} +0000\ndata ${String(index).length}\n${index}\n`).join('')
   execFileSync('git', ['fast-import', '--quiet'], { cwd: f.repo, input: stream })
@@ -241,12 +235,12 @@ it('keeps its identity with Mousse-owned root commits under refs/mousse, and dis
   f.commit()
   await f.service.drainCleanup()
   expect(f.service.query(f.execution, f.context)).toMatchObject({ state: 'completed', phase: 'complete' })
+  // Storage cleanup saves the dispatch's worktree under refs/mousse/saved/ and deletes it; the identity is still the same.
+  const cleanup = storageCleanup(f)
+  await cleanup.run('schedule')
+  await cleanup.stop()
   await expect(stat(record.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
-  // The cleanup kept Git's data of the dispatch's worktree as a copy the dispatch owns; the identity is still the same.
-  const owner = dispatchKeptFilesOwner(f.profile, record.id)
-  const kept = (await git(f.repo, ['for-each-ref', '--format=%(refname)', 'refs/mousse/preserved/'])).split('\n').filter((ref) => threadPreservedIndex(owner).owns(ref))
-  expect(kept).toHaveLength(1)
-  expect(await git(f.repo, ['cat-file', '-t', `${kept[0]}:HEAD`])).toBe('blob')
+  expect(await git(f.repo, ['for-each-ref', '--format=%(refname)', 'refs/mousse/saved/'])).not.toBe('')
   expect((await portableRepository(f.repo)).repoId).toBe(f.request.repoId)
 })
 
@@ -306,7 +300,8 @@ it('runs in an actual isolated stable thread/worktree and atomically settles sig
     state: 'completed',
     phase: 'complete'
   })
-  await expect(stat(record.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
+  // Its worktree is due at once on the worktree list: storage cleanup saves it, then deletes it.
+  expect((await worktreeListFor(f.home).atPath(record.worktree!.path))?.owner).toMatchObject({ kind: 'dispatch', jobId: record.id, endedAt: expect.any(String) })
   expect(f.db.database.prepare('SELECT * FROM dispatch_test_publication').all()).toHaveLength(1)
   expect(await f.service.run(f.request, f.context, f.execution)).toEqual(signed)
   expect(f.effects()).toBe(1)
@@ -671,34 +666,9 @@ it('fetches the missing base and pushes the result with the bound remote credent
   }
 })
 
-it('persists cleanup refusal for a dirty owned worktree and retries cleanup without rerunning', async () => {
-  const f = await fixture()
-  await f.service.bindRepository(f.request.repoId, f.repo)
-  await f.service.run(f.request, f.context, f.execution)
-  const worktree = f.service.query(f.execution, f.context)!.worktree!
-  const extra = join(worktree.path, 'owner-extra.txt')
-  await writeFile(extra, 'retain this owner edit')
-  f.commit()
-  await f.service.drainCleanup()
-  expect(f.service.query(f.execution, f.context)).toMatchObject({
-    state: 'completed',
-    phase: 'cleanup',
-    cleanupError: 'worktree_cleanup_failed',
-    cleanupReason: 'Kept: it has uncommitted changes (owner-extra.txt). Nothing in it was changed.'
-  })
-  expect(await readFile(extra, 'utf8')).toBe('retain this owner edit')
-  await rm(extra)
-  await f.service.recover()
-  expect(f.service.query(f.execution, f.context)).toMatchObject({
-    state: 'completed',
-    phase: 'complete'
-  })
-  expect(f.effects()).toBe(1)
-})
-
-it.each(['normal', 'recovery'])(
-  'publishes exact filtered file bytes and completes %s cleanup without executing global required filters',
-  async (mode) => {
+it(
+  'publishes exact filtered file bytes, and its worktree is saved and deleted without executing global required filters',
+  async () => {
     const f = await fixture(async (request) => {
       expect(await readFile(join(request.worktreePath, 'asset.bin'), 'utf8')).toBe('stored bytes\n')
       await writeFile(join(request.worktreePath, 'result.bin'), 'exact result bytes\n')
@@ -761,27 +731,24 @@ it.each(['normal', 'recovery'])(
     await writeFile(bundle, f.bytes())
     await git(f.repo, ['bundle', 'verify', bundle])
     await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
-    // Force Git to inspect the file content again during its safe removal check.
+    // A changed filtered file: the save reads its raw bytes, with no driver.
     const asset = join(record.worktree!.path, 'asset.bin')
-    await writeFile(asset, mode === 'recovery' ? 'owner dirty bytes\n' : 'stored bytes\n')
+    await writeFile(asset, 'owner dirty bytes\n')
     f.commit()
     await f.service.drainCleanup()
-    await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
-    if (mode === 'recovery') {
-      expect(f.service.query(f.execution, f.context)).toMatchObject({
-        state: 'completed',
-        phase: 'cleanup',
-        cleanupError: 'worktree_cleanup_failed'
-      })
-      expect(await readFile(asset, 'utf8')).toBe('owner dirty bytes\n')
-      await writeFile(asset, 'stored bytes\n')
-      await f.service.recover()
-      await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
-    }
     expect(f.service.query(f.execution, f.context)).toMatchObject({
       state: 'completed',
       phase: 'complete'
     })
+    const cleanup = storageCleanup(f)
+    await cleanup.run('schedule')
+    await cleanup.stop()
+    await expect(stat(record.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
+    const saved = await worktreeListFor(f.home).atPath(record.worktree!.path)
+    expect(saved?.state.kind).toBe('saved')
+    const commit = saved!.state.kind === 'saved' ? saved!.state.save.commit : ''
+    expect(execFileSync('git', ['cat-file', 'blob', `${commit}:asset.bin`], { cwd: f.repo, encoding: 'utf8' })).toBe('owner dirty bytes\n')
+    await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(f.effects()).toBe(1)
   }
 )
@@ -900,8 +867,15 @@ it.each(['preparing', 'running'] as const)(
   20_000
 )
 
-describe('worktree cleanup keeps the ignored files a dispatch made', () => {
-  const DAY = 24 * 60 * 60 * 1000
+/** Storage cleanup over the installation's worktree list, with its default rules. */
+function storageCleanup(f: Awaited<ReturnType<typeof fixture>>, otherWork?: (path: string) => string | undefined) {
+  const store = f.threads.lifecycleStore
+  const policy = new StoragePolicyStore(store)
+  policy.configure(STORAGE_POLICY_DEFAULTS, true)
+  return new StorageCleanupService({ store, threads: f.threads, policy, idle: () => undefined, otherWork, installationHome: f.home, worktreeList: worktreeListFor(f.home) })
+}
+
+describe('a dispatch\'s worktree leaves through the worktree list', () => {
   /** What the agent leaves behind that Git ignores: a build output with bytes no text conversion survives, and a log. */
   const outputs = (): Record<string, Buffer> => ({
     'artifacts/app.bin': Buffer.concat([randomBytes(3000), Buffer.from('\r\n\0\xff end\n', 'latin1')]),
@@ -912,470 +886,103 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
     await mkdir(join(repo, '.git', 'info'), { recursive: true })
     await writeFile(join(repo, '.git', 'info', 'exclude'), 'artifacts/\n*.log\n')
   }
-  async function writeOutputs(worktree: string, files: Record<string, Buffer>) {
-    for (const [path, bytes] of Object.entries(files)) {
-      await mkdir(dirname(join(worktree, path)), { recursive: true })
-      await writeFile(join(worktree, path), bytes)
-    }
-  }
-  const completed = (request: Parameters<DispatchRuntime['run']>[0]) => ({
-    runId: request.executionId,
-    profileId: 'test',
-    threadId: request.threadId,
-    definitionId: definition.definitionId,
-    definitionRevision: definition.revision,
-    runtimeKind: 'mousse' as const,
-    status: 'completed' as const,
-    text: 'done',
-    history: [],
-    usage: { elapsedMs: 1 }
-  })
-  /** Writes a kept file back with the command a record names, in the repository's main folder, and reads its bytes. */
-  function restore(repo: string, ref: string, path: string): Buffer {
-    mkdirSync(dirname(join(repo, path)), { recursive: true })
-    execFileSync('sh', ['-c', keptCopyRestoreCommand(ref).replaceAll('<path>', `'${path}'`)], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] })
-    return readFileSync(join(repo, path))
-  }
-  const preservedRefs = async (repo: string) => (await git(repo, ['for-each-ref', '--format=%(refname)', 'refs/mousse/preserved/'])).split('\n').filter(Boolean)
-  /** The copies of Git's own data of a removed worktree, which cleanup keeps beside the copy of its ignored files. */
-  const adminRefs = async (repo: string) => {
-    const refs: string[] = []
-    for (const ref of await preservedRefs(repo)) if (await isCleanupAdminCapture(repo, ref)) refs.push(ref)
-    return refs
-  }
-  /** A completed dispatch whose agent left `files` in its worktree. */
+  /** A completed dispatch whose agent left `files` in its worktree, its cleanup done. */
   async function completedDispatch(files: Record<string, Buffer>) {
     const f = await fixture(async (request) => {
-      await writeOutputs(request.worktreePath, files)
+      for (const [path, bytes] of Object.entries(files)) {
+        await mkdir(dirname(join(request.worktreePath, path)), { recursive: true })
+        await writeFile(join(request.worktreePath, path), bytes)
+      }
       await writeFile(join(request.worktreePath, 'result.txt'), 'result\n')
-      return completed(request)
+      return {
+        runId: request.executionId,
+        profileId: 'test',
+        threadId: request.threadId,
+        definitionId: definition.definitionId,
+        definitionRevision: definition.revision,
+        runtimeKind: 'mousse' as const,
+        status: 'completed' as const,
+        text: 'done',
+        history: [],
+        usage: { elapsedMs: 1 }
+      }
     })
     await ignoreOutputs(f.repo)
     await f.service.bindRepository(f.request.repoId, f.repo)
     await f.service.run(f.request, f.context, f.execution)
     return f
   }
-  function storage(f: Awaited<ReturnType<typeof fixture>>, otherWork?: (path: string) => string | undefined) {
-    const store = f.threads.lifecycleStore
-    const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} })
-    const policy = new StoragePolicyStore(store)
-    policy.configure(STORAGE_POLICY_DEFAULTS, true)
-    return new StorageCleanupService({ store, threads: f.threads, purge: coordinator.cleanup, policy, idle: () => undefined, otherWork, installationHome: f.home })
-  }
+  const blob = (repo: string, commit: string, path: string): Buffer => execFileSync('git', ['cat-file', 'blob', `${commit}:${path}`], { cwd: repo })
 
-  it('a completed dispatch keeps its ignored outputs, then removes the worktree, and the copy gives back their exact bytes (the cleanup reproduction, inverted)', async () => {
+  it('an ended dispatch\'s worktree is due at once: storage cleanup saves it, then deletes it, and the save holds every file byte for byte', async () => {
+    const files = outputs()
+    const f = await completedDispatch(files)
+    const record = f.service.query(f.execution, f.context)!
+    const worktree = record.worktree!.path
+    await writeFile(join(worktree, 'draft.txt'), 'written after the result\n')
+    let ended = 0
+    ;(f.service as unknown as { options: { worktreeEnded?: () => void } }).options.worktreeEnded = () => { ended++ }
+    f.commit()
+    await f.service.drainCleanup()
+    expect(f.service.query(f.execution, f.context)).toMatchObject({ state: 'completed', phase: 'complete' })
+    const list = worktreeListFor(f.home)
+    expect((await list.atPath(worktree))?.owner).toMatchObject({ kind: 'dispatch', jobId: record.id, endedAt: expect.any(String) })
+    expect(ended).toBe(1)
+    // Nothing is deleted before cleanup saved it.
+    expect(existsSync(worktree)).toBe(true)
+
+    const guard = installGitRemoveGuard()
+    const cleanup = storageCleanup(f)
+    try {
+      // Whatever rules are on: the default policy removes nothing by age.
+      const report = await cleanup.run('schedule')
+      expect(report.items).toContainEqual(expect.objectContaining({ rule: 'worktree-unused', label: `Dispatch ${record.id}`, outcome: 'removed', reason: 'Dispatch ended; its work is saved' }))
+      expect(existsSync(worktree)).toBe(false)
+      expect(await git(f.repo, ['worktree', 'list', '--porcelain'])).not.toContain(worktree)
+      // Git only unregistered a folder that was already gone.
+      guard.assertNoRemoveOfExisting()
+    } finally {
+      guard.restore()
+      await cleanup.stop()
+    }
+    const saved = await list.atPath(worktree)
+    expect(saved?.state.kind).toBe('saved')
+    const commit = saved!.state.kind === 'saved' ? saved!.state.save.commit : ''
+    for (const [path, bytes] of Object.entries({ ...files, 'draft.txt': Buffer.from('written after the result\n') })) expect(blob(f.repo, commit, path).equals(bytes)).toBe(true)
+  })
+
+  it('one with more ignored files than a save holds stays where it is, with that reason', async () => {
     const files = outputs()
     const f = await completedDispatch(files)
     const worktree = f.service.query(f.execution, f.context)!.worktree!.path
     f.commit()
     await f.service.drainCleanup()
-    const record = f.service.query(f.execution, f.context)!
-    expect(record).toMatchObject({ state: 'completed', phase: 'complete', worktreeCopy: { files: 2 } })
-    expect(record.worktreeKept).toBeUndefined()
-    expect(record.worktreeCleanup).toBeUndefined()
-    await expect(stat(worktree)).rejects.toMatchObject({ code: 'ENOENT' })
-    // The dispatch owns the copy, so its Undo window decides when it goes.
-    expect(threadPreservedIndex(dispatchKeptFilesOwner(f.profile, record.id)).owns(record.worktreeCopy!.ref)).toBe(true)
-    // Beside it, the dispatch keeps Git's own data of the worktree, until the same window ends.
-    const admin = await adminRefs(f.repo)
-    expect(admin).toHaveLength(1)
-    expect(threadPreservedIndex(dispatchKeptFilesOwner(f.profile, record.id)).owns(admin[0]!)).toBe(true)
-    expect((await preservedRefs(f.repo)).sort()).toEqual([record.worktreeCopy!.ref, admin[0]!].sort())
-    for (const [path, bytes] of Object.entries(files)) expect(restore(f.repo, record.worktreeCopy!.ref, path).equals(bytes)).toBe(true)
-  })
-
-  it('a dispatch that fails before its agent runs, and has no thread, still keeps the ignored files in its worktree first', async () => {
-    const files = outputs()
-    const f = await fixture()
-    await ignoreOutputs(f.repo)
-    await f.service.bindRepository(f.request.repoId, f.repo)
-    // Something wrote into the new worktree, then the thread could not be made: the dispatch fails with no effects.
-    f.threads.ensureExecutionThread = () => {
-      const worktree = f.service.query(f.execution, f.context)!.worktree!.path
-      for (const [path, bytes] of Object.entries(files)) {
-        mkdirSync(dirname(join(worktree, path)), { recursive: true })
-        execFileSync('sh', ['-c', 'cat > "$1"', 'sh', join(worktree, path)], { input: bytes })
-      }
-      throw new Error('Execution project is unavailable')
-    }
-    await expect(f.service.run(f.request, f.context, f.execution)).rejects.toBeInstanceOf(NetError)
-    const record = f.service.query(f.execution, f.context)!
-    expect(record).toMatchObject({ state: 'failed', phase: 'complete', worktreeCopy: { files: 2 } })
-    expect(record.threadId).toBeUndefined()
-    await expect(stat(record.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
-    for (const [path, bytes] of Object.entries(files)) expect(restore(f.repo, record.worktreeCopy!.ref, path).equals(bytes)).toBe(true)
-    expect(f.effects()).toBe(0)
-  })
-
-  it('a dispatch with no thread whose cleanup a process left part way is finished by Storage against its proof, and every byte is kept', async () => {
-    const files = outputs()
-    const f = await fixture()
-    await ignoreOutputs(f.repo)
-    await f.service.bindRepository(f.request.repoId, f.repo)
-    f.threads.ensureExecutionThread = () => {
-      const worktree = f.service.query(f.execution, f.context)!.worktree!.path
-      for (const [path, bytes] of Object.entries(files)) {
-        mkdirSync(dirname(join(worktree, path)), { recursive: true })
-        execFileSync('sh', ['-c', 'cat > "$1"', 'sh', join(worktree, path)], { input: bytes })
-      }
-      throw new Error('Execution project is unavailable')
-    }
-    // The delete stops after its first removal, as when the process ends there.
-    const cleanupWorktree = WorktreeManager.prototype.cleanupValidatedAgentWorktree
-    let removals = 0
-    vi.spyOn(WorktreeManager.prototype, 'cleanupValidatedAgentWorktree').mockImplementationOnce(function (this: WorktreeManager, info, options) {
-      return cleanupWorktree.call(this, info, { ...options, beforeRemove: () => { if (++removals === 2) throw new Error('The process ended') } })
-    })
-    await expect(f.service.run(f.request, f.context, f.execution)).rejects.toBeInstanceOf(NetError)
-    const record = f.service.query(f.execution, f.context)!
-    expect(record.threadId).toBeUndefined()
-    expect(record).toMatchObject({ state: 'failed', phase: 'cleanup', cleanupError: 'worktree_cleanup_failed', worktreeCopy: { files: 2 } })
-    const worktree = record.worktree!.path
-    const left = (await readdir(dirname(worktree))).filter((name) => /^\.deleting-[a-f0-9]{16}$/.test(name)).map((name) => join(dirname(worktree), name))
-    expect(left).toHaveLength(1)
-    expect(existsSync(worktree)).toBe(false)
-    // A save into what is left before Storage runs.
-    const saved = Buffer.from('saved into what was left 31be\n')
-    await mkdir(join(left[0]!, 'artifacts'), { recursive: true }); await writeFile(join(left[0]!, 'artifacts', 'after.bin'), saved)
-
-    const report = await storage(f).run('schedule')
-    expect(report.items).toContainEqual(expect.objectContaining({ rule: 'worktree-orphan', outcome: 'removed', reason: expect.stringMatching(/^Finished a cleanup that stopped part way/) }))
-    expect(existsSync(left[0]!)).toBe(false)
-    expect(existsSync(`${left[0]!}.json`)).toBe(false)
-    expect(await git(f.repo, ['worktree', 'list', '--porcelain'])).not.toContain(worktree)
-    for (const [path, bytes] of Object.entries(files)) expect(restore(f.repo, record.worktreeCopy!.ref, path).equals(bytes)).toBe(true)
-    const owner = threadPreservedIndex(dispatchKeptFilesOwner(f.profile, record.id))
-    const late = (await preservedRefs(f.repo)).filter((ref) => owner.owns(ref) && ref !== record.worktreeCopy!.ref && !execFileSync('git', ['cat-file', 'commit', ref], { cwd: f.repo, encoding: 'utf8' }).includes("Git's own data"))
-    expect(late.some((ref) => { try { return restore(f.repo, ref, 'artifacts/after.bin').equals(saved) } catch { return false } })).toBe(true)
-
-    // The dispatch's next start finds nothing left to do.
-    await f.service.recover()
-    expect(f.service.query(f.execution, f.context)).toMatchObject({ phase: 'complete' })
-    expect(f.service.query(f.execution, f.context)!.cleanupError).toBeUndefined()
-  })
-
-  it('over the copy limit, the worktree stays with every ignored file, and the record says how many it kept', async () => {
-    const files = outputs()
-    const f = await completedDispatch(files)
-    const limit = KEEP_COPY_LIMITS.bytes
-    KEEP_COPY_LIMITS.bytes = 1024
+    const limit = IGNORED_COPY_LIMITS.bytes
+    IGNORED_COPY_LIMITS.bytes = 1024
+    const cleanup = storageCleanup(f)
     try {
-      f.commit()
-      await f.service.drainCleanup()
+      const report = await cleanup.run('schedule')
+      expect(report.items).toContainEqual(expect.objectContaining({ outcome: 'kept', reason: expect.stringContaining('more ignored files than can be saved') }))
     } finally {
-      KEEP_COPY_LIMITS.bytes = limit
-    }
-    const record = f.service.query(f.execution, f.context)!
-    expect(record).toMatchObject({ state: 'completed', phase: 'complete', worktreeKept: { ignoredFiles: 2, reason: expect.stringMatching(/^Kept, 2 ignored files: .*artifacts\/app\.bin/) } })
-    expect(record.worktreeCopy).toBeUndefined()
-    expect(record.cleanupError).toBeUndefined()
-    for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(record.worktree!.path, path)).equals(bytes)).toBe(true)
-    expect(await preservedRefs(f.repo)).toEqual([])
-    expect(listKeptWorktrees(f.profile)).toEqual([expect.objectContaining({ dispatchId: record.id, threadId: record.threadId, path: record.worktree!.path, ignoredFiles: 2 })])
-    // A later start does not try again: the record is settled.
-    await f.service.recover()
-    expect(existsSync(record.worktree!.path)).toBe(true)
-  })
-
-  it('a worktree with uncommitted changes stays untouched with no Git removal run, the record names the files, and the next start removes it through the verified delete once it is clean', async () => {
-    const files = outputs()
-    const f = await completedDispatch(files)
-    const worktree = f.service.query(f.execution, f.context)!.worktree!.path
-    const draft = Buffer.from('draft left by hand 6d02\r\n')
-    await writeFile(join(worktree, 'draft.txt'), draft)
-    const guard = installGitRemoveGuard()
-    try {
-      f.commit()
-      await f.service.drainCleanup()
-      const record = f.service.query(f.execution, f.context)!
-      expect(record).toMatchObject({ state: 'completed', phase: 'cleanup', cleanupError: 'worktree_cleanup_failed', cleanupReason: 'Kept: it has uncommitted changes (draft.txt). Nothing in it was changed.' })
-      expect(record.worktreeKept).toBeUndefined()
-      expect(guard.removes()).toEqual([])
-      expect(readFileSync(join(worktree, 'draft.txt')).equals(draft)).toBe(true)
-      for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(worktree, path)).equals(bytes)).toBe(true)
-      expect(await preservedRefs(f.repo)).toEqual([])
-      expect(listKeptWorktrees(f.profile)).toEqual([])
-
-      await rm(join(worktree, 'draft.txt'))
-      await f.service.recover()
-      const after = f.service.query(f.execution, f.context)!
-      expect(after).toMatchObject({ state: 'completed', phase: 'complete', worktreeCopy: { files: 2 } })
-      expect(after.cleanupError).toBeUndefined()
-      expect(after.cleanupReason).toBeUndefined()
-      expect(existsSync(worktree)).toBe(false)
-      // Git only unregistered the folder, after Mousse's verified delete had removed it.
-      expect(guard.removes().map((call) => call.path)).toEqual([worktree])
-      guard.assertNoRemoveOfExisting()
-      for (const [path, bytes] of Object.entries(files)) expect(restore(f.repo, after.worktreeCopy!.ref, path).equals(bytes)).toBe(true)
-      expect(await adminRefs(f.repo)).toHaveLength(1)
-      expect(f.effects()).toBe(1)
-    } finally {
-      guard.restore()
-    }
-  })
-
-  it('Storage keeps a dispatch\'s left worktree that has uncommitted changes, names them, and runs no Git removal; once clean it removes it', async () => {
-    const files = outputs()
-    const f = await completedDispatch(files)
-    const limit = KEEP_COPY_LIMITS.bytes
-    KEEP_COPY_LIMITS.bytes = 1024
-    try {
-      f.commit()
-      await f.service.drainCleanup()
-    } finally {
-      KEEP_COPY_LIMITS.bytes = limit
-    }
-    const record = f.service.query(f.execution, f.context)!
-    expect(record.worktreeKept).toMatchObject({ ignoredFiles: 2 })
-    const worktree = record.worktree!.path
-    await writeFile(join(worktree, 'draft.txt'), 'draft\n')
-    const guard = installGitRemoveGuard()
-    try {
-      const cleanup = storage(f)
-      const { token } = await cleanup.planWithToken()
-      const refused = await cleanup.run('manual', { plan: token })
-      expect(refused.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'kept', reason: 'It has uncommitted changes (draft.txt), so it stays as it is. It can be removed once they are committed or discarded.' })])
-      expect(guard.removes()).toEqual([])
-      expect(readFileSync(join(worktree, 'draft.txt'), 'utf8')).toBe('draft\n')
-      for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(worktree, path)).equals(bytes)).toBe(true)
-      expect(listKeptWorktrees(f.profile)).toHaveLength(1)
-
-      await rm(join(worktree, 'draft.txt'))
-      const again = await cleanup.planWithToken()
-      const confirmed = await cleanup.run('manual', { plan: again.token })
-      expect(confirmed.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'removed', label: record.id })])
-      expect(existsSync(worktree)).toBe(false)
-      expect(guard.removes().map((call) => call.path)).toEqual([worktree])
-      guard.assertNoRemoveOfExisting()
+      IGNORED_COPY_LIMITS.bytes = limit
       await cleanup.stop()
-    } finally {
-      guard.restore()
     }
-  })
-
-  it('Storage keeps a dispatch\'s left worktree another thread works in, even once a plan listed it; once nobody does it removes it', async () => {
-    const files = outputs()
-    const f = await completedDispatch(files)
-    const limit = KEEP_COPY_LIMITS.bytes
-    KEEP_COPY_LIMITS.bytes = 1024
-    try {
-      f.commit()
-      await f.service.drainCleanup()
-    } finally {
-      KEEP_COPY_LIMITS.bytes = limit
-    }
-    const worktree = f.service.query(f.execution, f.context)!.worktree!.path
-    let other: string | undefined
-    const asked: string[] = []
-    const guard = installGitRemoveGuard()
-    try {
-      const cleanup = storage(f, (path) => { asked.push(path); return other })
-      const { token } = await cleanup.planWithToken()
-      // Work starts in it after the person confirmed the plan.
-      other = 'Another thread is working in this worktree'
-      const refused = await cleanup.run('manual', { plan: token })
-      expect(refused.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'kept', reason: other })])
-      expect(asked.at(-1)).toBe(worktree)
-      expect(guard.removes()).toEqual([])
-      for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(worktree, path)).equals(bytes)).toBe(true)
-      // A plan made while the work goes on does not offer it for removal.
-      expect((await cleanup.plan()).filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ action: 'keep', reason: other })])
-
-      other = undefined
-      const again = await cleanup.planWithToken()
-      const confirmed = await cleanup.run('manual', { plan: again.token })
-      expect(confirmed.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'removed' })])
-      expect(existsSync(worktree)).toBe(false)
-      await cleanup.stop()
-    } finally {
-      guard.restore()
-    }
-  })
-
-  it('with no ignored files, removes the worktree after keeping only Git\'s own data of it', async () => {
-    const f = await completedDispatch({})
-    const worktree = f.service.query(f.execution, f.context)!.worktree!.path
-    f.commit()
-    await f.service.drainCleanup()
-    const record = f.service.query(f.execution, f.context)!
-    expect(record).toMatchObject({ state: 'completed', phase: 'complete' })
-    expect(record.worktreeCopy).toBeUndefined()
-    expect(record.worktreeKept).toBeUndefined()
-    await expect(stat(worktree)).rejects.toMatchObject({ code: 'ENOENT' })
-    const admin = await adminRefs(f.repo)
-    expect(admin).toHaveLength(1)
-    expect(await preservedRefs(f.repo)).toEqual(admin)
-    expect(threadPreservedIndex(dispatchKeptFilesOwner(f.profile, record.id)).owns(admin[0]!)).toBe(true)
-  })
-
-  it('a start after the process ended before cleanup began keeps the ignored files, then removes the worktree', async () => {
-    const files = outputs()
-    const f = await completedDispatch(files)
-    // The terminal transaction commits, and the process ends before its cleanup starts.
-    const afterCommit = f.db.afterCommit
-    f.db.afterCommit = () => undefined
-    f.commit()
-    f.db.afterCommit = afterCommit
-    expect(f.service.query(f.execution, f.context)).toMatchObject({ state: 'completed', phase: 'cleanup' })
-    await f.service.recover()
-    const record = f.service.query(f.execution, f.context)!
-    expect(record).toMatchObject({ phase: 'complete', worktreeCopy: { files: 2 } })
-    await expect(stat(record.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
-    for (const [path, bytes] of Object.entries(files)) expect(restore(f.repo, record.worktreeCopy!.ref, path).equals(bytes)).toBe(true)
-  })
-
-  it.each(['keeping', 'deleting'] as const)(
-    'a start after the process was killed while cleanup was %s settles it from what is there and its record, keeping every byte',
-    async (step) => {
-      const files = outputs()
-      const f = await fixture()
-      await ignoreOutputs(f.repo)
-      await f.service.bindRepository(f.request.repoId, f.repo)
-      const worker = await sharedBuild({
-        entryPoints: ['tests/net/bridge/dispatch/crash-worker.ts'],
-        outfile: 'bridge-dispatch-crash-worker.mjs',
-        bundle: true,
-        packages: 'external',
-        platform: 'node',
-        format: 'esm',
-        banner: {
-          js: "import { createRequire as dispatchTestRequire } from 'node:module'; const require = dispatchTestRequire(import.meta.url); const __dirname = process.cwd();"
-        },
-        logLevel: 'silent'
-      })
-      const marker = join(f.root, 'cleanup-paused')
-      const child = fork(
-        worker,
-        [JSON.stringify({ profile: f.profile, home: f.home, request: f.request, execution: f.execution, rpc: f.context.id, phase: `cleanup-${step}`, marker,
-          outputs: Object.fromEntries(Object.entries(files).map(([path, bytes]) => [path, bytes.toString('base64')])) })],
-        { execPath: process.execPath, env: { ...process.env, NODE_PATH: await realpath('node_modules') }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }
-      )
-      let stderr = ''
-      child.stderr?.on('data', (chunk) => { stderr += String(chunk).slice(0, 2000) })
-      let exited = false
-      child.once('exit', () => { exited = true })
-      try {
-        for (let waited = 0; !existsSync(marker); waited += 20) {
-          if (exited) throw new Error(`Child exited: ${stderr}`)
-          if (waited > 30_000) throw new Error('Child fixture did not reach the cleanup step')
-          await new Promise((resolve) => setTimeout(resolve, 20))
-        }
-        const ended = once(child, 'exit')
-        child.kill('SIGKILL')
-        await ended
-      } finally {
-        child.kill('SIGKILL')
-      }
-      const before = f.service.query(f.execution, f.context)!
-      expect(before).toMatchObject({ state: 'completed', phase: 'cleanup', worktreeCleanup: { phase: step, files: 2 } })
-      const worktree = before.worktree!.path
-      expect(existsSync(worktree)).toBe(true)
-
-      await f.service.recover()
-      const after: DispatchRecord = f.service.query(f.execution, f.context)!
-      expect(after.worktreeCleanup).toBeUndefined()
-      if (step === 'deleting') {
-        // The proof was recorded before the folder would move: the start check finishes the cleanup, as a verified delete.
-        expect(before.worktreeCleanup!.path).toMatch(/\/\.deleting-[a-f0-9]{16}$/)
-        expect(after).toMatchObject({ state: 'completed', phase: 'complete', worktreeCopy: { files: 2 } })
-        expect(after.worktreeKept).toBeUndefined()
-        expect(existsSync(worktree)).toBe(false)
-        expect(existsSync(before.worktreeCleanup!.path!)).toBe(false)
-        expect(await git(f.repo, ['worktree', 'list', '--porcelain'])).not.toContain(worktree)
-        for (const [path, bytes] of Object.entries(files)) expect(restore(f.repo, after.worktreeCopy!.ref, path).equals(bytes)).toBe(true)
-        expect(listKeptWorktrees(f.profile)).toEqual([])
-      } else {
-        expect(after).toMatchObject({ state: 'completed', phase: 'complete', worktreeKept: { ignoredFiles: 2, reason: expect.stringMatching(/^Kept, 2 ignored files: its cleanup stopped part way/) } })
-        expect(existsSync(worktree)).toBe(true)
-        for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(worktree, path)).equals(bytes)).toBe(true)
-        expect(after.worktreeCopy).toBeUndefined()
-        expect(listKeptWorktrees(f.profile)).toEqual([expect.objectContaining({ dispatchId: after.id, path: worktree })])
-        await f.service.recover()
-        expect(existsSync(worktree)).toBe(true)
-      }
-      expect(f.effects()).toBe(0)
-    },
-    60_000
-  )
-
-  it('a worktree a dispatch with no thread left in place is listed in Storage, and is deleted only when a confirmed plan names it', async () => {
-    const files = outputs()
-    const f = await fixture()
-    await ignoreOutputs(f.repo)
-    await f.service.bindRepository(f.request.repoId, f.repo)
-    f.threads.ensureExecutionThread = () => {
-      const worktree = f.service.query(f.execution, f.context)!.worktree!.path
-      for (const [path, bytes] of Object.entries(files)) {
-        mkdirSync(dirname(join(worktree, path)), { recursive: true })
-        execFileSync('sh', ['-c', 'cat > "$1"', 'sh', join(worktree, path)], { input: bytes })
-      }
-      throw new Error('Execution project is unavailable')
-    }
-    const limit = KEEP_COPY_LIMITS.bytes
-    KEEP_COPY_LIMITS.bytes = 1024
-    try {
-      await expect(f.service.run(f.request, f.context, f.execution)).rejects.toBeInstanceOf(NetError)
-    } finally {
-      KEEP_COPY_LIMITS.bytes = limit
-    }
-    const record = f.service.query(f.execution, f.context)!
-    expect(record).toMatchObject({ state: 'failed', phase: 'complete', worktreeKept: { ignoredFiles: 2 } })
-    expect(record.threadId).toBeUndefined()
-    const worktree = record.worktree!.path
-
-    const cleanup = storage(f)
-    const { plan, token } = await cleanup.planWithToken()
-    const row = plan.filter((item) => item.rule === 'dispatch-worktree')
-    expect(row).toEqual([expect.objectContaining({ action: 'remove', key: `dispatch-worktree:${record.id}`, label: record.id, reason: expect.stringContaining('2 ignored files'), bytes: expect.any(Number) })])
-    expect(row[0]!.bytes).toBeGreaterThan(3000)
-    // It is not also listed as an unused worktree.
-    expect(plan.filter((item) => item.rule === 'worktree-orphan')).toEqual([])
-
-    // A run nobody confirmed leaves it, and says so.
-    const unplanned = await cleanup.run('manual')
-    expect(unplanned.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'kept' })])
     for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(worktree, path)).equals(bytes)).toBe(true)
-
-    const confirmed = await cleanup.run('manual', { plan: token })
-    expect(confirmed.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'removed', label: record.id })])
-    expect(existsSync(worktree)).toBe(false)
-    expect(await git(f.repo, ['worktree', 'list', '--porcelain'])).not.toContain(worktree)
-    expect(listKeptWorktrees(f.profile)).toEqual([])
-    expect((await cleanup.plan()).filter((item) => item.rule === 'dispatch-worktree')).toEqual([])
-    await cleanup.stop()
+    expect((await worktreeListFor(f.home).atPath(worktree))?.state.kind).toBe('live')
   })
 
-  it('the hourly sweep expires a dispatch’s copy after its Undo window, and not before', async () => {
-    const start = Date.parse('2026-11-03T12:00:00Z')
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(start)
-    try {
-      const f = await completedDispatch(outputs())
-      f.commit()
-      await f.service.drainCleanup()
-      const record = f.service.query(f.execution, f.context)!
-      expect(record.worktreeCopy).toBeDefined()
-      const sweeper = new UndoRetentionSweeper({ list: () => [], profileHome: f.profile } as unknown as ResourceLifecycleStore)
-      // The first pass belongs to starting up and never expires anything.
-      await sweeper.tick()
-      for (let day = 6; day < 30; day += 6) {
-        vi.setSystemTime(start + day * DAY)
-        await sweeper.tick()
-      }
-      vi.setSystemTime(start + 30 * DAY - 60 * 60 * 1000)
-      await sweeper.tick()
-      const admin = await adminRefs(f.repo)
-      expect(admin).toHaveLength(1)
-      expect((await preservedRefs(f.repo)).sort()).toEqual([record.worktreeCopy!.ref, admin[0]!].sort())
-      expect(sweeper.outcomes.get(`dispatch:${record.id}:${f.repo}`)).toMatchObject({ expiredPreservedRefs: 0 })
-      vi.setSystemTime(start + 30 * DAY + 60 * 60 * 1000)
-      await sweeper.tick()
-      // Both copies go together: the ignored files, and Git's own data of the worktree with the commits only it named.
-      expect(await preservedRefs(f.repo)).toEqual([])
-      expect(sweeper.outcomes.get(`dispatch:${record.id}:${f.repo}`)).toMatchObject({ expiredPreservedRefs: 2 })
-      await sweeper.stop()
-    } finally {
-      vi.useRealTimers()
-    }
+  it('a worktree an older version left in place when its dispatch ended is due after the next start', async () => {
+    const f = await completedDispatch(outputs())
+    f.commit()
+    await f.service.drainCleanup()
+    const record = f.service.query(f.execution, f.context)!
+    const list = worktreeListFor(f.home)
+    const listed = (await list.atPath(record.worktree!.path))!
+    // As an older version left it: the record says it was kept, and the worktree list does not say the job ended.
+    await list.register({ path: listed.path, repositoryId: listed.repositoryId, branch: listed.branch, owner: { kind: 'dispatch', profileId: 'test', jobId: record.id } })
+    f.db.database.prepare('UPDATE net_dispatches SET record=? WHERE execution=?').run(JSON.stringify({ ...record, worktreeKept: { ignoredFiles: 2, reason: 'Kept, 2 ignored files' } }), f.execution)
+    await f.service.recover()
+    expect((await list.atPath(listed.path))?.owner).toMatchObject({ kind: 'dispatch', jobId: record.id, endedAt: expect.any(String) })
+    expect(f.service.query(f.execution, f.context)).not.toHaveProperty('worktreeKept')
   })
 })

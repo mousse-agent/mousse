@@ -32,9 +32,9 @@ source, dependencies, user projects, conversations, recoverable agent branches, 
 runtime data.
 
 `tmp/` is user/developer-owned and has no automatic retention policy. Remove its contents
-manually only after verifying they are no longer needed. Runtime worktree cleanup keeps a
-worktree with uncommitted changes as it is, and removes a clean one only after keeping a copy of
-what Git cannot write back; see `src/mms/worktree/verifiedCleanup.ts`.
+manually only after verifying they are no longer needed. Runtime worktree cleanup deletes a
+worktree only after saving every file of it, uncommitted ones included, and the save brings it back
+when its thread is used; see `src/mms/worktree/worktreeSave.ts`.
 
 Run `npm run disk:report` for a read-only category report. Symbolic links are not followed,
 so a shared worktree dependency tree is counted once instead of once per agent.
@@ -43,9 +43,8 @@ so a shared worktree dependency tree is counted once instead of once per agent.
 
 Named agents (created from the former Agents tab) no longer exist, and nothing creates new ones.
 Data from earlier versions stays where it was: a task's `agent-episodes.json`, its saved agent
-contexts, and the result branch of each isolated write episode. Lifecycle code still reads these
-files, so Storage lists and protects the branches and trash and purge handle them like any other
-task data. Nothing merges them automatically. To keep an old result, merge its retained branch by
+contexts, and the result branch of each isolated write episode. Disk usage still counts the worktrees
+they name, and a deleted thread's data goes with it. Nothing merges them automatically. To keep an old result, merge its retained branch by
 hand, for example `git merge mousse/agent/<id>` from the project checkout (the branch name is in
 `agent-episodes.json` under the episode's `binding.branch`, and `git branch --list "mousse/agent/*"`
 shows what is left).

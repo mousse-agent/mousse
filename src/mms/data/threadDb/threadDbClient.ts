@@ -73,25 +73,6 @@ export function threadDbWorkerScript(): string | undefined {
 const SYNC_TIMEOUT_MS = 120_000
 
 /**
- * How many times this process asked to change each thread folder's database, by folder. A reader that keeps what it
- * read with the database's file stamp also keeps this count: the stamp alone may not change on a file system whose
- * times are coarse (a second on some), when a checkpoint and a new write log land in the same second at the same size.
- * Reads also count, which only costs a reader a fresh read.
- */
-const threadDbWrites = new Map<string, number>()
-const LIFECYCLE_READ_OPS: ReadonlySet<string> = new Set(['readLifecycleRecords', 'readRecord'])
-
-function noteThreadDbWrite(op: string, dir: unknown): void {
-  if (LIFECYCLE_READ_OPS.has(op) || typeof dir !== 'string') return
-  const key = resolve(dir)
-  threadDbWrites.set(key, (threadDbWrites.get(key) ?? 0) + 1)
-}
-
-/** See `threadDbWrites`. */
-export function threadDbWriteCount(dir: string): number {
-  return threadDbWrites.get(resolve(dir)) ?? 0
-}
-/**
  * The read, search index and import workers stop after this long without a request, and start again on the next one. Each
  * idle worker holds about 11 MB (its own V8 heap and the worker bundle), and reads often stop after the first page.
  */
@@ -358,7 +339,6 @@ export class ThreadDbClient {
     // A failure `wait()` already threw needs no other handler.
     done.catch(() => undefined)
     const write: QueuedWrite = { id: this.nextSyncId++, op, args, resolve, reject }
-    noteThreadDbWrite(op, args[0])
     if (this.closed) this.answer(write, { ok: false, error: new Error('Thread database client is closed') })
     else if (this.inlineWrite) {
       this.backgroundWrites.push(write)
@@ -483,8 +463,7 @@ export class ThreadDbClient {
 
   /** A save or a small read, finished when this returns. */
   callSync<K extends Op>(op: K, ...args: Args<K>): Result<K> {
-    // Counted even when the call fails: a write that timed out may still have committed.
-    try { return this.callSyncNow(op, ...args) } finally { noteThreadDbWrite(op, args[0]) }
+    return this.callSyncNow(op, ...args)
   }
 
   private callSyncNow<K extends Op>(op: K, ...args: Args<K>): Result<K> {

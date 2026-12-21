@@ -64,7 +64,10 @@ async function* records(root: string, path: string, depth = 0): AsyncGenerator<{
 export interface ThreadOwnDataDeps {
   profileId: string
   profileHome: string
-  /** The profile's lifecycle folder, where retired worktrees' rebuild records (`workspaces/<thread>/`) are kept. */
+  /**
+   * The profile's lifecycle folder, where older versions kept a retired worktree's rebuild records
+   * (`workspaces/<thread>/`) and cleanup's note that it retired one (`storage-cleanup/<thread>.json`).
+   */
   lifecycleRoot: string
   /** The scheduled jobs bound to a thread, and how one is deleted (`ScheduledJobService`). */
   jobs?: { listJobs(): Array<{ id: string; threadId?: string }>; deleteJob(id: string): boolean }
@@ -83,6 +86,7 @@ export async function removeThreadOwnData(deps: ThreadOwnDataDeps, threadId: str
     }
   }
   remove.add(join(deps.lifecycleRoot, 'workspaces', threadId))
+  remove.add(join(deps.lifecycleRoot, 'storage-cleanup', `${threadId}.json`))
   for (const path of remove) {
     // Only inside the profile, reached through no link.
     await assertLifecyclePathAsync(deps.profileHome, path)

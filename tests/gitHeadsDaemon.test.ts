@@ -18,13 +18,9 @@ import * as snapshots from '../src/mms/actions/snapshots'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import type { ProviderAdapter, TurnInput, TurnResult, TurnSink } from '../src/mms/harness/adapter'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
-import { WORKTREE_TRASH_QUIET_MS, WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
-import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
-import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
-import { releaseExecutionLeaseHandle, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { PI_TEST_CAPABILITIES } from './support/piStub'
 
@@ -82,11 +78,7 @@ afterEach(async () => {
 
 const heads = (params: unknown) => dispatchMethod({ mms: main, globalSequence: () => 0 }, 'git.heads', params) as Promise<GitHeadsResult>
 
-it.each([
-  'during manifest checkout creation',
-  'after manifest reconstruction returns, before generation publication',
-  'during retained-snapshot restore'
-])('hides the checkout and refuses old-generation Git reads %s', { timeout: 120_000 }, async (pause) => {
+it('hides the checkout and refuses old-generation Git reads during a restore from the turn snapshot', { timeout: 120_000 }, async () => {
   const request = (method: string, params: unknown) => dispatchMethod({
     mms: main,
     globalSequence: () => 0,
@@ -113,29 +105,10 @@ it.each([
   const finishRebuild = Promise.withResolvers<void>()
   try {
     await Promise.race([reading.promise, pending])
-    const retained = pause === 'during retained-snapshot restore'
-    if (retained) {
-      writeFileSync(join(workspace.worktreePath, 'value.txt'), 'retained edit\n')
-      const snapshot = await snapshots.takeSnapshotAsync(workspace.worktreePath, { reason: 'test restore' })
-      git(repo, 'update-ref', workspace.retainedRef, snapshot.sha)
-      git(repo, 'worktree', 'remove', '--force', workspace.worktreePath)
-      expect(manager.hasReconstructionManifest()).toBe(false)
-    } else {
-      // Retired the way an older version's storage cleanup did; its manifest still brings it back.
-      const location = main.threads.getThreadDir(thread.id)
-      const taskLease = await waitAcquireExecutionLease(location)
-      const repositoryLease = await acquireRepositoryLease(resolveRepositoryIdentity(repo, { requireMutationCapability: true }))
-      try {
-        const retirement = new WorktreeRetirementService(main.threads.lifecycleStore, { taskLease, repositoryLease })
-        const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: workspace.worktreePath, encoding: 'utf8' }).trim()
-        await retirement.prepare({ taskId: thread.id, worktreePath: workspace.worktreePath, branch: workspace.branch, sourcePath: join(location, 'workspace.json'), repositoryId: workspace.repositoryId, baseSha: workspace.baseSha, resultSha: head }, { keepIgnored: true })
-        const manifest = retirement.pathFor(thread.id, workspace.worktreePath)
-        await retirement.retire(manifest)
-        // Deleted from the trash once it had waited there, so the restore rebuilds it from the manifest.
-        await retirement.expireTrash(manifest, { now: Date.now() + 2 * WORKTREE_TRASH_QUIET_MS })
-      } finally { repositoryLease.release(); releaseExecutionLeaseHandle(taskLease) }
-      expect(manager.hasReconstructionManifest()).toBe(true)
-    }
+    writeFileSync(join(workspace.worktreePath, 'value.txt'), 'retained edit\n')
+    const snapshot = await snapshots.takeSnapshotAsync(workspace.worktreePath, { reason: 'test restore' })
+    git(repo, 'update-ref', workspace.retainedRef, snapshot.sha)
+    git(repo, 'worktree', 'remove', '--force', workspace.worktreePath)
     expect(existsSync(workspace.worktreePath)).toBe(false)
 
     const atPause = Promise.withResolvers<void>()
@@ -143,30 +116,16 @@ it.each([
       atPause.resolve()
       await finishRebuild.promise
     }
-    if (retained) {
-      const move = snapshots.moveFilesToSnapshotAsync
-      vi.spyOn(snapshots, 'moveFilesToSnapshotAsync').mockImplementationOnce(async (...args) => {
-        await waitHere()
-        return move(...args)
-      })
-    } else if (pause === 'during manifest checkout creation') {
-      const reconstruct = WorktreeRetirementService.prototype.reconstruct
-      vi.spyOn(WorktreeRetirementService.prototype, 'reconstruct').mockImplementationOnce(function (this: WorktreeRetirementService, path) {
-        return reconstruct.call(this, path, { env: {}, prepare: waitHere })
-      })
-    } else {
-      const verify = ThreadWorkspaceManager.prototype.verify
-      vi.spyOn(ThreadWorkspaceManager.prototype, 'verify').mockImplementation(async function (this: ThreadWorkspaceManager, metadata, options) {
-        if (metadata?.threadId === thread.id && metadata.generation === scope.workspaceGeneration + 1) await waitHere()
-        return verify.call(this, metadata, options)
-      })
-    }
+    const move = snapshots.moveFilesToSnapshotAsync
+    vi.spyOn(snapshots, 'moveFilesToSnapshotAsync').mockImplementationOnce(async (...args) => {
+      await waitHere()
+      return move(...args)
+    })
     restoring = request('workspace.restore', { threadId: thread.id })
     await Promise.race([atPause.promise, restoring.then(() => { throw new Error('Restore did not reach the requested pause') })])
     expect(existsSync(join(workspace.worktreePath, '.git'))).toBe(true)
     const file = join(workspace.worktreePath, 'value.txt')
-    if (pause === 'during manifest checkout creation') expect(existsSync(file)).toBe(false)
-    else expect(readFileSync(file, 'utf8')).toBe('base\n')
+    expect(readFileSync(file, 'utf8')).toBe('base\n')
     expect(manager.load()).toMatchObject({ generation: scope.workspaceGeneration, lifecycle: 'ready' })
 
     expect.soft((await heads({ threadIds: [thread.id] })).threads[thread.id]).toMatchObject({ missing: true })
@@ -182,9 +141,7 @@ it.each([
     await restoring
   }
 
-  if (pause === 'during retained-snapshot restore') {
-    expect(readFileSync(join(workspace.worktreePath, 'value.txt'), 'utf8')).toBe('retained edit\n')
-  }
+  expect(readFileSync(join(workspace.worktreePath, 'value.txt'), 'utf8')).toBe('retained edit\n')
   const generation = scope.workspaceGeneration + 1
   expect((await heads({ threadIds: [thread.id] })).threads[thread.id]).toMatchObject({ folder: workspace.worktreePath, generation })
   await expect(request('git.status', { ...scope, workspaceGeneration: generation })).resolves.toMatchObject({ status: { isRepo: true } })
