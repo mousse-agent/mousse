@@ -1128,7 +1128,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
             body: encodeCbor(
               new Map<number, CborValue>([
                 [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
-                [2, Buffer.from(spaceA, 'hex')]
+                [2, Buffer.from(spaceA, 'hex')],
+                [3, 1]
               ])
             )
           }
@@ -1145,7 +1146,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
                     new Map<number, CborValue>([[1, Buffer.from(spaceB, 'hex')], [2, 'reserved'], [3, 'owner']])
                   ]
                 ],
-                [2, Buffer.from(spaceA, 'hex')]
+                [2, Buffer.from(spaceA, 'hex')],
+                [3, 1]
               ])
             )
           }
@@ -1268,7 +1270,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       status: 200,
       body: encodeCbor(
         new Map<number, CborValue>([
-          [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]]
+          [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
+          [3, 1]
         ])
       )
     })
@@ -1452,7 +1455,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
           status: 200,
           body: encodeCbor(
             new Map<number, CborValue>([
-              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]]
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
+              [3, 1]
             ])
           )
         }
@@ -1480,6 +1484,105 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await groups.close()
       rmSync(dir, { recursive: true, force: true })
       vi.useRealTimers()
+    }
+  })
+
+  it('gates hosted discovery on top-level CBOR key 3 === 1 and prunes discovered-only rows otherwise', async () => {
+    const spaceA = 'a'.repeat(32)
+    const spaceB = 'b'.repeat(32)
+    const syncedInputs: Record<string, unknown>[] = []
+    let discoveredCount = 0
+    let pageCalls = 0
+    let enrollment: CborValue | undefined = undefined
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-enroll-gate-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.hosted.sync') {
+            syncedInputs.push(req.input)
+            const next = (req.input.spaces as unknown[]).length
+            const pruned = req.input.complete ? Math.max(0, discoveredCount - next) : 0
+            discoveredCount = next
+            return out({ re: req.id, result: { active: next, pruned } })
+          }
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => 1,
+      post: async (route: SpacesRoute, body: Uint8Array) => {
+        if (route !== 'list') throw new SpacesTransportError('unsupported')
+        const decoded = decodeCbor(body) as CborMap
+        pageCalls++
+        if (!decoded.has(1)) {
+          const reply = new Map<number, CborValue>([
+            [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
+            [2, Buffer.from(spaceA, 'hex')]
+          ])
+          if (enrollment !== undefined) reply.set(3, enrollment)
+          return { status: 200, body: encodeCbor(reply) }
+        }
+        return {
+          status: 200,
+          body: encodeCbor(
+            new Map<number, CborValue>([
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceB, 'hex')], [2, 'active'], [3, 'member']])]]
+            ])
+          )
+        }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+      generation: 1,
+      issuers: [ISSUER]
+    }))
+    try {
+      // Seed discovered rows with enrollment enabled (key 3 === 1).
+      enrollment = 1
+      expect(await managed.sync()).toEqual({ synced: true, active: 2, pruned: 0 })
+      expect(pageCalls).toBe(2)
+      expect(syncedInputs[0]).toEqual({
+        complete: true,
+        spaces: [
+          { spaceId: spaceA, state: 'active', epoch: 0, owned: true },
+          { spaceId: spaceB, state: 'active', epoch: 0, owned: false }
+        ]
+      })
+
+      // Key 3 absent, 0, 2, or "1": do not store discovered Spaces, do not paginate, prune old rows.
+      for (const value of [undefined, 0, 2, '1'] as const) {
+        const callsBefore = pageCalls
+        enrollment = value
+        const res = await managed.sync()
+        expect(res).toEqual({ synced: true, active: 0, pruned: value === undefined ? 2 : 0 })
+        expect(pageCalls).toBe(callsBefore + 1)
+        expect(syncedInputs.at(-1)).toEqual({ spaces: [], complete: true })
+      }
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })
