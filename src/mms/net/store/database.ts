@@ -113,11 +113,14 @@ export class NetDatabase {
   readonly clock: Clock
   readonly fault?: StoreFault
   private readonly checkpointer: WalCheckpointer
+  /** The outermost transaction is a display transaction, committing at NORMAL. */
   private inDisplayTransaction = false
-  /** Inside `streamWrite`: stream tables only, the one kind of write a display transaction may hold. */
-  private streamWriteDepth = 0
-  /** A failed restore of `synchronous=FULL` after a display transaction: no commit until it is restored. */
+  /**
+   * `synchronous=FULL` could not be confirmed after a display transaction: no commit and no observer runs on this
+   * connection until it is. Observers of the display commit wait here.
+   */
   private fullDurabilityLost = false
+  private heldObservers: Array<() => void> = []
   private displayDeferred: Array<() => void> = []
   private depth = 0
   private rows = 0
@@ -236,13 +239,25 @@ export class NetDatabase {
     if (!this.depth) fail('forbidden', 'Transaction usage requires an active transaction.')
     return Object.freeze({ rows: this.rows, bytes: this.bytes })
   }
+  /** A ledger transaction: commits at FULL, and cannot join a display transaction. */
   transaction<T>(work: () => T): T {
+    return this.runTransaction(work, 'ledger')
+  }
+  /**
+   * A transaction of stream-table writes only (`net_records`, `net_streams`, event ids, blob refs). It may join a
+   * display transaction as a display write; on its own, or inside a ledger transaction, it is an ordinary transaction.
+   * What runs inside it is not a stream write by extension: a ledger `transaction()` there is still refused.
+   */
+  streamTransaction<T>(work: () => T): T {
+    return this.runTransaction(work, 'stream')
+  }
+  private runTransaction<T>(work: () => T, kind: 'ledger' | 'stream'): T {
     if (this.closed) fail('internal', 'Net database is closed.')
     if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
     if (this.depth) {
-      // A display transaction commits at NORMAL and SQLite cannot raise that inside a transaction, so a ledger write
-      // joining it would commit without its sync. Only stream writes (`streamWrite`) may join.
-      if (this.inDisplayTransaction && !this.streamWriteDepth) {
+      // The outermost transaction decides the level. A display transaction commits at NORMAL and SQLite cannot raise
+      // that inside a transaction, so a ledger write joining it would commit without its sync: refused.
+      if (this.inDisplayTransaction && kind === 'ledger') {
         const error = new NetError('internal', 'A ledger write cannot join a display transaction.')
         this.doomed = error
         throw error
@@ -301,28 +316,19 @@ export class NetDatabase {
     return result
   }
   /**
-   * Stream-table writes (`net_records`, `net_streams`, event ids, blob refs): the only writes that may join a display
-   * transaction. Outside one it changes nothing.
-   */
-  streamWrite<T>(work: () => T): T {
-    this.streamWriteDepth++
-    try {
-      return work()
-    } finally {
-      this.streamWriteDepth--
-    }
-  }
-  /**
    * A transaction of replaceable display-stream records, committed at `synchronous=NORMAL` so its commit does not fsync
-   * on the main thread. Only `streamWrite` work may join it: a ledger `transaction()` inside fails, since SQLite cannot
-   * raise the level inside a transaction. `FULL` is back before any `afterCommit` observer runs. When SQLite refuses
-   * NORMAL, the work commits at `FULL`; when it refuses `FULL` afterwards, no later commit runs until `FULL` is back.
-   * Inside an enclosing transaction it joins at that transaction's level.
+   * on the main thread. The level belongs to the outermost transaction: inside a display transaction only stream writes
+   * (`streamTransaction`, or a nested `displayTransaction`) may join, and a ledger `transaction()` fails, since SQLite
+   * cannot raise the level inside a transaction. Inside a ledger transaction it joins at FULL.
+   *
+   * `FULL` is set and read back before any `afterCommit` observer runs. When SQLite refuses NORMAL, the work commits at
+   * FULL with its observers. When FULL cannot be confirmed afterwards, the observers wait and every later commit first
+   * confirms FULL, throwing without writing until it can; the held observers run once it is back.
    */
   displayTransaction<T>(work: () => T): T {
     if (this.closed) fail('internal', 'Net database is closed.')
     if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
-    if (this.depth) return this.inDisplayTransaction ? this.streamWrite(() => this.transaction(work)) : this.transaction(work)
+    if (this.depth) return this.streamTransaction(work)
     if (this.fullDurabilityLost) this.restoreFullDurability()
     try {
       this.database.exec('PRAGMA synchronous=NORMAL')
@@ -337,36 +343,44 @@ export class NetDatabase {
       result = this.transaction(work)
     } finally {
       this.inDisplayTransaction = false
-      if (!this.closed) {
-        try {
-          this.database.exec('PRAGMA synchronous=FULL')
-        } catch (error) {
-          this.fullDurabilityLost = true
-          logWarn('net-db', 'Could not restore FULL durability after a display write; commits wait until it is back', error)
-        }
+      // One retry: a refusal here is rare and usually passing.
+      if (!this.closed && !this.confirmFullDurability() && !this.confirmFullDurability()) {
+        this.fullDurabilityLost = true
+        logWarn('net-db', 'Could not restore FULL durability after a display write; commits wait until it is back')
       }
     }
     const deferred = this.displayDeferred
     this.displayDeferred = []
-    for (const notify of deferred) {
+    if (this.fullDurabilityLost) this.heldObservers.push(...deferred)
+    else this.notify(deferred)
+    return result
+  }
+  private notify(observers: Array<() => void>): void {
+    for (const notify of observers) {
       try {
         notify()
       } catch {
         /* An observer cannot undo durable commit. */
       }
     }
-    return result
   }
-  /** Sets `synchronous=FULL` again after a failed restore; throws, writing nothing, while SQLite still refuses it. */
-  private restoreFullDurability(): void {
+  /** Sets `synchronous=FULL` and reads it back. */
+  private confirmFullDurability(): boolean {
     try {
       this.database.exec('PRAGMA synchronous=FULL')
-    } catch (error) {
-      throw new NetError('internal', 'Net database could not restore FULL durability; the write was not made.', {
-        cause: error
-      })
+      return (this.database.prepare('PRAGMA synchronous').get() as { synchronous?: number } | undefined)?.synchronous === 2
+    } catch {
+      return false
     }
+  }
+  /** Confirms FULL again after a failed restore and runs the observers that waited; throws, writing nothing, until then. */
+  private restoreFullDurability(): void {
+    if (!this.confirmFullDurability())
+      throw new NetError('internal', 'Net database could not restore FULL durability; the write was not made.')
     this.fullDurabilityLost = false
+    const held = this.heldObservers
+    this.heldObservers = []
+    this.notify(held)
   }
   /** The WAL and its checkpoints, for diagnostics: size, worker failures, the last checkpoint. */
   walCheckpointStatus(): WalCheckpointStatus {

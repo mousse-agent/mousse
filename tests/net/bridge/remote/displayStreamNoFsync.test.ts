@@ -1,9 +1,10 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FileKeyStore, NetIdentityService } from '../../../../src/mms/net/identity'
 import { NetDatabase, type DatabaseOptions } from '../../../../src/mms/net/store/database'
+import { WAL_SIZE_LIMIT_BYTES } from '../../../../src/mms/data/walCheckpointer'
 import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { ThreadStreamAdapter, type ThreadSourceEvent } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
@@ -132,17 +133,24 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
     }
   }
 
-  it('refuses a ledger write inside a display transaction instead of committing it at NORMAL', async () => {
+  // However deep a ledger write sits under a display transaction, the outermost transaction's NORMAL would commit it.
+  it.each([
+    { nesting: 'directly', wrap: (_db: NetDatabase, work: () => void) => work() },
+    { nesting: 'in a nested display transaction', wrap: (db: NetDatabase, work: () => void) => db.displayTransaction(work) },
+    { nesting: 'in a stream transaction', wrap: (db: NetDatabase, work: () => void) => db.streamTransaction(work) }
+  ])('refuses a ledger write $nesting inside a display transaction instead of committing it at NORMAL', async ({ wrap }) => {
     const probe = commitLevels()
     const { db } = await setup({ fault: probe.fault })
     probe.bind(db)
     db.database.exec('CREATE TABLE ledger_probe(x)')
     expect(() =>
-      db.displayTransaction(() => {
-        db.transaction(() => {
-          db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
-        })
-      })
+      db.displayTransaction(() =>
+        wrap(db, () =>
+          db.transaction(() => {
+            db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
+          })
+        )
+      )
     ).toThrow('A ledger write cannot join a display transaction')
     expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 0 })
     expect(probe.levels).toEqual([])
@@ -153,7 +161,8 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
     const { db } = await setup({ fault: probe.fault })
     probe.bind(db)
     db.database.exec('CREATE TABLE ledger_probe(x)')
-    refuse(db, 'PRAGMA synchronous=FULL', 1)
+    // Refused for the restore and its one retry.
+    refuse(db, 'PRAGMA synchronous=FULL', 2)
     try {
       db.displayTransaction(() => undefined)
     } catch {
@@ -165,7 +174,7 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
     expect(probe.levels).toEqual([1, 2])
 
     // Still refused: the write is not made at all.
-    refuse(db, 'PRAGMA synchronous=FULL', 2)
+    refuse(db, 'PRAGMA synchronous=FULL', 3)
     db.displayTransaction(() => undefined)
     expect(() =>
       db.transaction(() => {
@@ -174,6 +183,43 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
     ).toThrow('could not restore FULL durability')
     expect(probe.levels).toEqual([1, 2, 1])
     expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 1 })
+  })
+
+  it('runs no observer at NORMAL after a failed restore, and runs it once FULL is confirmed', async () => {
+    const { db } = await setup()
+    db.database.exec('CREATE TABLE ledger_probe(x)')
+    const seen: number[] = []
+    refuse(db, 'PRAGMA synchronous=FULL', 2)
+    db.displayTransaction(() => {
+      db.afterCommit(() => {
+        seen.push((db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous)
+        db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
+      })
+    })
+    expect(seen).toEqual([])
+    expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 0 })
+
+    // The next write confirms FULL first; the held observer runs then, at FULL.
+    db.transaction(() => undefined)
+    expect(seen).toEqual([2])
+    expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 1 })
+  })
+
+  it('trims the WAL to its size limit on the first write after a complete checkpoint', async () => {
+    const { db } = await setup()
+    db.database.exec('CREATE TABLE filler(data BLOB)')
+    const insert = db.database.prepare('INSERT INTO filler VALUES(randomblob(?))')
+    for (let i = 0; i < 6; i++) insert.run(1024 * 1024)
+    const walPath = `${db.path}-wal`
+    expect(statSync(walPath).size).toBeGreaterThan(6 * 1024 * 1024)
+    await db.checkpointWal()
+    const last = db.walCheckpointStatus().last!
+    expect(last).toMatchObject({ where: 'worker', busy: 0 })
+    expect(last.checkpointed).toBe(last.log)
+    db.transaction(() => {
+      db.database.prepare('INSERT INTO filler VALUES(randomblob(16))').run()
+    })
+    expect(statSync(walPath).size).toBe(WAL_SIZE_LIMIT_BYTES)
   })
 
   it('commits at FULL and still runs observers when SQLite refused to lower durability', async () => {
