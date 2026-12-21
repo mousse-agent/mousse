@@ -88,7 +88,7 @@ describe('forked subagents (issue #3456)', () => {
     expect(first!.prompt).not.toContain('Now the eviction')
     expect(first!.priorHistory).toBe('')
     // It is told it reports to the person, never that its questions reach the parent.
-    expect(first!.prompt).toContain('Nothing you write reaches that thread\'s agent')
+    expect(first!.prompt).toContain('nothing you write reaches that thread\'s agent')
     expect(first!.prompt).not.toContain('reach your parent')
     // No turn of the parent started, nothing waits in its inbox, and its row shows the finished review as read.
     await waitFor(() => w.d.engine.delegations.get(started.delegationId)?.status === 'acknowledged', 'the review to settle')
