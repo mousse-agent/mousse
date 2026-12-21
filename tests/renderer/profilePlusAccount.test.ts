@@ -95,7 +95,7 @@ describe('the profile footer with Mousse ID', () => {
     await render()
     await openMenu()
     await act(async () => row('Manage in dashboard')!.click())
-    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work')
+    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/')
     await openMenu()
     await act(async () => row('Sign out')!.click())
     await flush()

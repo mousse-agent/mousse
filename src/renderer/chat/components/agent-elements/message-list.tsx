@@ -9,6 +9,7 @@ import React, {
   useState,
   useMemo,
 } from "react";
+import { flushSync } from "react-dom";
 import type { UIMessage, ChatStatus } from "ai";
 import { cn } from "./utils/cn";
 import { motionOff, motionScale } from "../../../lib/motion";
@@ -1119,14 +1120,14 @@ export function readSteerGroup(message: UIMessage): UIMessage[] | undefined {
   return Array.isArray(group) ? (group as UIMessage[]) : undefined;
 }
 
-/** True when a turn segment is a steer group whose messages are all still unread (`waiting` or `uncertain`). */
+/** True when a turn segment is a steer group whose messages are still sending or unread. */
 function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[]): boolean {
   if (segment.kind !== "message") return false;
   const group = readSteerGroup(answerMsgs[segment.msgIndex]!);
   if (!group || group.length === 0) return false;
   return group.every((message) => {
     const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
-    return state === "waiting" || state === "uncertain";
+    return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
   });
 }
 
@@ -2588,45 +2589,58 @@ export const MessageList = memo(function MessageList({
       // The part of the message the words are in (a reply can have several), else the message.
       const first = ranges[0]?.startContainer;
       const part = (first instanceof Element ? first : first?.parentElement)?.closest<HTMLElement>("[data-find-text]");
-      const element = part ?? messageElement(rows, messageId) ?? row;
+      const element = part ?? messageElement(rows, messageId) ?? (whole ? row : null);
       if (element) showQuoted(element, ranges);
     };
     const scrollToKey = windowed
       ? (key: string, target: { align: "start" }) => virtualization.scrollToKey(key, target, navigation)
       : undefined;
-    if (whole) {
-      void revealMessage({ turnKey, messageId }, navigation, {
+    const revealQuote = async () => {
+      if (!turnRow() && scrollToKey) await scrollToKey(turnKey, { align: "start" });
+      if (!navigation.isCurrent()) return;
+      const marker = Array.from(turnRow()?.querySelectorAll<HTMLElement>("[data-folded-quote-id]") ?? [])
+        .find((element) => element.dataset.foldedQuoteId === messageId);
+      if (marker) {
+        const key = foldKey(turnKey, Number(marker.dataset.foldedQuotePart));
+        openMemory.folds.set(key, "replies");
+        flushSync(() => setOpenWork((current) => new Map(current).set(key, "replies")));
+      }
+      if (whole) {
+        void revealMessage({ turnKey, messageId }, navigation, {
+          container,
+          rows,
+          scrollToKey,
+          onProgrammaticScroll: markProgrammaticScroll,
+        }).then((element) => {
+          if (element) light();
+        });
+        return;
+      }
+      // The quoted words are brought into view by their own place, as a find match is: a tall message does not show its
+      // top instead, and a folded prompt opens on them. Words not found in the page fall back to the message.
+      const words = (): Range | null => {
+        const row = turnRow();
+        if (!row) return null;
+        const span = quoteSpan(quoteRanges(row, messageId, text));
+        if (span) return span;
+        const element = messageElement(row, messageId);
+        if (!element) return null;
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return range;
+      };
+      void revealMatch({ turnKey, messageId, partIndex: 0, ordinal: 0 }, navigation, {
         container,
-        rows,
-        scrollToKey,
+        painter: { row: turnRow, locate: words, locateFirstInPart: () => null, setActive: () => {} },
+        scrollToKey: scrollToKey ?? (async () => true),
         onProgrammaticScroll: markProgrammaticScroll,
-      }).then((element) => {
-        if (element) light();
+      }).then((result) => {
+        if (result === "revealed") light();
       });
-      return;
-    }
-    // The quoted words are brought into view by their own place, as a find match is: a tall message does not show its
-    // top instead, and a folded prompt opens on them. Words not found in the page fall back to the message.
-    const words = (): Range | null => {
-      const row = turnRow();
-      if (!row) return null;
-      const span = quoteSpan(quoteRanges(row, messageId, text));
-      if (span) return span;
-      const element = messageElement(row, messageId);
-      if (!element) return null;
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      return range;
     };
-    void revealMatch({ turnKey, messageId, partIndex: 0, ordinal: 0 }, navigation, {
-      container,
-      painter: { row: turnRow, locate: words, locateFirstInPart: () => null, setActive: () => {} },
-      scrollToKey: scrollToKey ?? (async () => true),
-      onProgrammaticScroll: markProgrammaticScroll,
-    }).then((result) => {
-      if (result === "revealed") light();
-    });
-  }, [quoteRequest, quotePass, threadId, findTurns, loadEarlier, windowed, dispatchFollow, markProgrammaticScroll]);
+    // If the destination is folded, mount its text before looking for a range.
+    void Promise.resolve().then(revealQuote);
+  }, [quoteRequest, quotePass, threadId, findTurns, loadEarlier, windowed, dispatchFollow, markProgrammaticScroll, openMemory]);
 
   // `revealSubagent` from Nest: a runtime's own subagent has no thread, so its card is what opens. The request
   // waits in the store while its turn lands, so the folded group and the card open themselves as they mount.
@@ -3313,6 +3327,7 @@ const TurnRow = memo(function TurnRow({
   // A steered message's actions: a prompt's, less Edit and Undo (a steer has no checkpoint of its own). Kept while
   // its inputs are, so the memoised Steer block re-renders only when they change.
   const renderSteerActions = useCallback((steered: UIMessage) => {
+    if (steered.id.startsWith("optimistic:")) return <SendingClock />;
     const text = getTextFromParts(steered.parts ?? [], "");
     const key = `user-${steered.id}`;
     const createdAt = (steered as { createdAt?: Date | string }).createdAt;
@@ -3954,6 +3969,11 @@ const TurnRow = memo(function TurnRow({
                 if (run.length === 0) {
                   runKey = segmentKey(index);
                   runIsReply = isReply;
+                }
+                const segment = segments[index]!;
+                if (isReply && !foldingIn && !mode && segment.kind === "message") {
+                  const id = answerMsgs[segment.msgIndex]!.id;
+                  drawn.push(<span key={`folded-quote-${id}`} hidden data-folded-quote-id={id} data-folded-quote-part={k} />);
                 }
                 run.push(node);
                 continue;
