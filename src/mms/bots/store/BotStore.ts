@@ -2920,13 +2920,18 @@ export class BotStore {
   }
 
   /**
-   * A held message posts (`BotChatProjection.releaseHeld`): it moves to the end of the chat (a new `seq`, after the
-   * owner's message that released it), takes the time it posts, and is told as it was going to be, from now.
+   * A held message posts (`BotChatProjection.releaseHeld`): it moves to the end of the chat, takes the time it posts,
+   * and is told as it was going to be, from now. Its new `seq` comes from the counter every new row's does
+   * (`sqlite_sequence`, never handed out twice, deleted rows included), which it moves on: a read mark or a told mark
+   * from before a clear never covers a row that comes after it.
    */
   postHeldMessage(id: string, at: string): void {
-    this.run(`UPDATE bot_messages SET seq = (SELECT MAX(seq) FROM bot_messages) + 1, at = ?,
+    const seq = Number(this.get(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'bot_messages'), 0),
+      COALESCE((SELECT MAX(seq) FROM bot_messages), 0)) + 1 AS seq`)!.seq)
+    if (!this.run(`UPDATE bot_messages SET seq = ?, at = ?,
       tell = CASE held WHEN 'quiet' THEN NULL ELSE held END, tell_at = CASE held WHEN 'quiet' THEN NULL ELSE ? END, held = NULL
-      WHERE id = ? AND held IS NOT NULL`, at, at, id)
+      WHERE id = ? AND held IS NOT NULL`, seq, at, at, id)) return
+    this.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bot_messages' AND seq < ?", seq, seq)
   }
 
   allShownMessages(botId: string): BotMessageRow[] {

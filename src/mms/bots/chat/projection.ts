@@ -352,18 +352,22 @@ export class BotChatProjection {
    * emits `bots.message`. A row whose id or request id exists already is returned as it was.
    *
    * The one place a bot's message is held (docs/plans/bot-one-person.md, "The bot notices you"): while its owner types
-   * (`typing`), a bot message is kept but not shown (`held`), unless it carries what needs the owner (`waitsOnOwner`),
-   * which shows at once. What was held posts right after the owner's next message, in order, each once, or when the
-   * hold runs out (`releaseHeld`).
+   * (`typing`), an update they have not seen (a job's report, a notice, a wake-up's words) is kept but not shown
+   * (`held`). What shows at once: what needs the owner (`waitsOnOwner`), and the reply of a chat turn they watched
+   * stream (`streamedTurn`), so it never vanishes and comes back. What was held posts right after the owner's next
+   * message, in order, each once, or when the hold runs out (`releaseHeld`). A row the chat never shows
+   * (`outOfSightRow`) is neither held nor ends a hold.
    */
   post(input: PostInput): BotChatMessage {
     const id = input.id ?? `bm_${randomUUID()}`
     const { row } = this.store.db.transaction(() => {
       const existing = this.store.message(id) ?? (input.clientRequestId ? this.store.messageByRequest(input.clientRequestId) : undefined)
       if (existing) return { row: existing, inserted: false }
-      const holding = input.author === 'bot' && !outOfSightRow(input.kind, id) && this.options.typing?.holds(input.botId) === true
+      const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id)
+      const typing = shownBot && this.options.typing?.holds(input.botId) === true
+      const holding = typing && !this.streamedTurn(input.activationId)
       // A hold that ran out posts what it held before this, so the chat keeps their order.
-      if (input.author === 'bot' && !holding) this.releaseHeld(input.botId)
+      if (shownBot && !typing) this.releaseHeld(input.botId)
       if (input.unlessLatest) {
         const latest = this.store.lastMessage(input.botId)
         if (latest && latest.author === input.author && latest.kind === input.kind && latest.text === input.text) return { row: latest, inserted: false }
@@ -485,15 +489,30 @@ export class BotChatProjection {
   }
 
   /**
+   * Whether a chat turn the owner could watch wrote this message (`activationId`): the owner's own turn, or one for
+   * another bot's message, whose reply streams into the live bubble as it is written. Not a notice's turn (a wake-up, a
+   * thread's notice or message), which writes out of sight.
+   */
+  private streamedTurn(activationId: string | undefined): boolean {
+    const activation = activationId ? this.store.activation(activationId) : undefined
+    return activation?.lane === 'chat' && !hiddenChatActivity(activation)
+  }
+
+  /**
    * Whether a bot's message is what a schedule or a reminder its owner set brought (`BotChatMessage.scheduled`): a
-   * scheduled run's words, the report of work such a run started, the reminder itself, or a schedule's own line.
+   * scheduled run's words, the report of work such a run or reminder started, the reminder itself, or a schedule's own
+   * line.
    */
   private scheduledRow(row: BotMessageRow, reminder: { wake?: boolean; ownerSet?: boolean | null } | undefined): boolean {
-    if (reminder) return !reminder.wake && reminder.ownerSet !== false
+    const ownerReminder = (one: { wake?: boolean; ownerSet?: boolean | null }) => !one.wake && one.ownerSet !== false
+    if (reminder) return ownerReminder(reminder)
     if (row.id.startsWith('bm_schedule_') || row.id.startsWith('bm_page_') || row.id.includes('_sched_')) return true
     const activation = row.activationId ? this.store.activation(row.activationId) : undefined
     if (activation?.trigger.kind === 'schedule') return true
-    return activation?.trigger.kind === 'work' && this.store.activation(activation.trigger.from)?.trigger.kind === 'schedule'
+    if (activation?.trigger.kind !== 'work') return false
+    const from = activation.trigger.from
+    const started = this.store.reminder(from)
+    return started ? ownerReminder(started) : this.store.activation(from)?.trigger.kind === 'schedule'
   }
 
   /** A lightweight row-kind check for telling priority; no card or message reads. */

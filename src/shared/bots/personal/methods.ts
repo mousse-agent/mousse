@@ -333,7 +333,8 @@ export interface BotsPersonalV2Api {
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
   /**
    * The owner is typing in the bot's message box, sent at most every `BOT_TYPING_SIGNAL_MS` while they type: the bot's
-   * messages are held, except what needs the owner, until their message lands or `BOT_TYPING_HOLD_MS` after the last.
+   * updates they have not seen (job reports, notices, wake-ups) are held until their message lands, or
+   * `BOT_TYPING_HOLD_MS` after the last. What needs the owner, and the reply they watched stream, post at once.
    */
   'bots.chat.typing': { params: { botId: string }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */

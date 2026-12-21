@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A bot holds its messages while you type and sends them after yours, and what it sent while you were away shows in one "While you were away" view.
+- A bot holds its updates while you type and sends them after your message, and what it sent while you were away shows in one "While you were away" view.
 - What a bot needs from you shows one thing at a time above the message box, with Skip on questions, and bots no longer send "Still need your answer" reminders.
 - Starting networking over now keeps your saved local network and route settings, and Settings shows local network discovery as off whenever the network helper is not serving it.
 - Computers can read the Mousse relay list from the live Mousse Plus server again and reconnect over relays.

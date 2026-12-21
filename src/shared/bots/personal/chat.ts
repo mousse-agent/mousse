@@ -223,7 +223,7 @@ export interface BotChatMessage {
 }
 
 /**
- * How long a bot's messages are held after its owner last typed in its message box (`bots.chat.typing`): they post
+ * How long a bot's updates are held after its owner last typed in its message box (`bots.chat.typing`): they post
  * right after the owner's message, or once this passes with no more typing, so a closed laptop never holds a bot.
  */
 export const BOT_TYPING_HOLD_MS = 10_000
