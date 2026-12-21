@@ -161,12 +161,50 @@ html[data-theme='light'] {
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   border-radius: 4px;
 }
-/* " · (message icon) 3": how many replies the fold hides, in the line's own colour. */
+/* Row holding "Worked for … ›" and, when the fold hides earlier replies, the "· (icon) N" replies-only toggle. */
+.an-message-list .turn-work-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-self: flex-start;
+}
+.an-message-list .turn-work-sep {
+  user-select: none;
+}
+/* " · (subagent icon) 3": how many subagents the fold hides, in the line's own colour. */
 .an-message-list .turn-work-replies {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   margin-left: 4px;
+}
+/* "(message icon) 3": toggles only the hidden text replies without opening tools or thoughts. */
+.an-message-list .turn-work-replies-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px;
+  margin: -1px -5px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: color 150ms ease-out, background-color 150ms ease-out;
+}
+.an-message-list .turn-work-replies-toggle:hover,
+.an-message-list .turn-work-replies-toggle:focus-visible,
+.an-message-list .turn-work-replies-toggle[data-open] {
+  color: var(--text-primary);
+}
+.an-message-list .turn-work-replies-toggle:hover,
+.an-message-list .turn-work-replies-toggle:focus-visible {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  outline: none;
+}
+.an-message-list .turn-work-replies-toggle[data-open] {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
 }
 .an-message-list .turn-work-replies-icon {
   width: 13px;

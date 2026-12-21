@@ -489,7 +489,21 @@ export function validWatchAck(input: GroupWatchInput, value: unknown): value is 
   )
 }
 // The client's failure codes (`Failure` in mousse-spaces-client), and `unwatched` after `groups.unwatch`.
-const endCodes = new Set(['access_denied', 'trust_failed', 'limit', 'stale_revision', 'busy', 'id_conflict', 'storage_unavailable', 'unavailable', 'invalid_request', 'unwatched'])
+const endCodes = new Set([
+  'access_denied',
+  'trust_failed',
+  'limit',
+  'stale_revision',
+  'busy',
+  'id_conflict',
+  'storage_unavailable',
+  'unavailable',
+  'invalid_request',
+  'unwatched',
+  'pass_required',
+  'pass_expired',
+  'pass_invalid'
+])
 const unwatchReply = exact({ ...group, unwatched: flag })
 /** The client's `groups.unwatch` reply for the same Group. */
 export const validUnwatchReply = (groupId: string, value: unknown): value is { groupId: string; unwatched: boolean } =>

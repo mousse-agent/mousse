@@ -46,7 +46,7 @@ import {
   formatTokensPerSecond,
 } from "../../../utils/assistantMessageActions";
 import { takeLiveRunFocus, ToolOpenContext } from "./tools/tool-open-state";
-import { threadOpenMemory, type ThreadOpenMemory } from "./thread-open-memory";
+import { threadOpenMemory, type FoldMode, type ThreadOpenMemory } from "./thread-open-memory";
 import { Collapse } from "../../../components/ui/Collapse";
 import { ToolRenderer as DefaultToolRenderer } from "./tools/tool-renderer";
 import { ToolCallsGroup } from "./tools/tool-calls-group";
@@ -342,10 +342,17 @@ function TurnWorkStatus({
   /** The last turn's mark gives way while the "Run interrupted" notice shows for the same turn. */
   endYieldsToNotice?: boolean;
   /**
-   * A finished turn whose work folds behind this line: the line is the control that opens it ("Worked for 32s ›"),
-   * and `open` says whether the work shows.
+   * A finished turn whose work folds behind this line: the line is the control that opens the full trace
+   * ("Worked for 32s ›"), and when the fold hides earlier text replies, the reply count beside it opens only those
+   * replies ("· 💬 N") while keeping tools and thoughts collapsed.
    */
-  fold?: { open: boolean; onToggle: () => void; hiddenRuns?: readonly string[] };
+  fold?: {
+    open: boolean;
+    repliesOpen: boolean;
+    onToggle: () => void;
+    onToggleReplies: () => void;
+    hiddenRuns?: readonly string[];
+  };
   /** How many replies with text the fold hides, said on a finished turn's line so an earlier answer is not missed. */
   foldedReplies?: number;
   /** How many distinct subagents the fold hides, said on a finished turn's line beside the reply count. */
@@ -380,18 +387,40 @@ function TurnWorkStatus({
   return (
     <div className="turn-work turn-work-finished" data-find-ignore>
       {fold ? (
-        <button
-          ref={foldToggleRef}
-          type="button"
-          className="turn-work-label turn-work-toggle"
-          aria-expanded={fold.open}
-          onClick={fold.onToggle}
-        >
-          {finished}
-          {foldedReplies > 0 ? <FoldedRepliesCount count={foldedReplies} /> : null}
-          {foldedSubagents > 0 ? <FoldedSubagentsCount count={foldedSubagents} /> : null}
-          <IconChevronRight className="turn-work-chevron" data-open={fold.open || undefined} aria-hidden="true" />
-        </button>
+        foldedReplies > 0 ? (
+          <div className="turn-work-row">
+            <button
+              ref={foldToggleRef}
+              type="button"
+              className="turn-work-label turn-work-toggle"
+              aria-expanded={fold.open}
+              onClick={fold.onToggle}
+            >
+              {finished}
+              {foldedSubagents > 0 ? <FoldedSubagentsCount count={foldedSubagents} /> : null}
+              <IconChevronRight className="turn-work-chevron" data-open={fold.open || undefined} aria-hidden="true" />
+            </button>
+            <span className="turn-work-label turn-work-sep" aria-hidden="true">·</span>
+            <FoldedRepliesToggle
+              count={foldedReplies}
+              open={fold.repliesOpen}
+              workOpen={fold.open}
+              onToggle={fold.onToggleReplies}
+            />
+          </div>
+        ) : (
+          <button
+            ref={foldToggleRef}
+            type="button"
+            className="turn-work-label turn-work-toggle"
+            aria-expanded={fold.open}
+            onClick={fold.onToggle}
+          >
+            {finished}
+            {foldedSubagents > 0 ? <FoldedSubagentsCount count={foldedSubagents} /> : null}
+            <IconChevronRight className="turn-work-chevron" data-open={fold.open || undefined} aria-hidden="true" />
+          </button>
+        )
       ) : (
         <div className="turn-work-label">{finished}</div>
       )}
@@ -464,18 +493,39 @@ function SendingClock() {
 }
 
 /**
- * " · (message icon) 3" after a finished turn's time: how many replies its fold hides. Only the icon and number show;
- * the tooltip and screen readers get "3 replies inside".
+ * "(message icon) 3" beside a finished turn's "Worked for … ›" line: toggles only the hidden text replies in that
+ * part's fold without expanding tools, thoughts, or settled subagent cards.
  */
-function FoldedRepliesCount({ count }: { count: number }) {
-  const label = `${count} ${count === 1 ? "reply" : "replies"} inside`;
+function FoldedRepliesToggle({
+  count,
+  open,
+  workOpen,
+  onToggle,
+}: {
+  count: number;
+  open: boolean;
+  workOpen: boolean;
+  onToggle: () => void;
+}) {
+  const noun = count === 1 ? "reply" : "replies";
+  const label = open
+    ? `Hide ${count} ${noun}`
+    : workOpen
+      ? `Show only ${count} hidden ${noun}`
+      : `Show ${count} hidden ${noun}`;
   return (
-    <span className="turn-work-replies" title={label}>
-      <span aria-hidden="true">·</span>
+    <button
+      type="button"
+      className="turn-work-label turn-work-replies-toggle"
+      aria-expanded={open}
+      aria-label={label}
+      data-open={open || undefined}
+      title={label}
+      onClick={onToggle}
+    >
       <MessageSquare className="turn-work-replies-icon" aria-hidden="true" />
       <span aria-hidden="true">{count}</span>
-      <span className="sr-only">, {label}</span>
-    </span>
+    </button>
   );
 }
 
@@ -1759,22 +1809,25 @@ export const MessageList = memo(function MessageList({
     () => new Set([...subagentCards.values()].filter((card) => card.spawning).map((card) => card.toolCallId)),
     [subagentCards],
   );
-  // Finished turns' folds that are open, by fold key (`foldKey`): kept per thread (see `openMemory`).
-  const [openWork, setOpenWork] = useState<ReadonlySet<string>>(() => new Set(openMemory.folds));
+  // Finished turns' folds that are open, by fold key (`foldKey`) and mode ("all" or "replies"): kept per thread.
+  const [openWork, setOpenWork] = useState<ReadonlyMap<string, FoldMode>>(() => new Map(openMemory.folds));
   const openWorkRef = useRef(openWork);
   openWorkRef.current = openWork;
   const dispatchFollowRef = useRef<((event: FollowEvent) => void) | null>(null);
-  const toggleWork = useCallback((turnKey: string, part: number) => {
+  const toggleWork = useCallback((turnKey: string, part: number, mode: FoldMode = "all") => {
     const key = foldKey(turnKey, part);
+    const current = openWorkRef.current.get(key);
+    const nextMode: FoldMode | undefined = current === mode ? undefined : mode;
     // Opening grows the turn under the line that was clicked: the view stays where it is instead of following
     // the end, so the line does not move away from the pointer.
-    const opening = !openWorkRef.current.has(key);
-    if (opening) dispatchFollowRef.current?.({ type: "navigate" });
-    if (opening) openMemory.folds.add(key);
+    if (nextMode && (!current || (current === "replies" && nextMode === "all"))) {
+      dispatchFollowRef.current?.({ type: "navigate" });
+    }
+    if (nextMode) openMemory.folds.set(key, nextMode);
     else openMemory.folds.delete(key);
-    setOpenWork((current) => {
-      const next = new Set(current);
-      if (opening) next.add(key);
+    setOpenWork((prev) => {
+      const next = new Map(prev);
+      if (nextMode) next.set(key, nextMode);
       else next.delete(key);
       return next;
     });
@@ -2614,11 +2667,11 @@ export const MessageList = memo(function MessageList({
         }
       }
       const key = foldKey(turnKey, part);
-      if (!openWorkRef.current.has(key)) {
-        openMemory.folds.add(key);
+      if (openWorkRef.current.get(key) !== "all") {
+        openMemory.folds.set(key, "all");
         setOpenWork((current) => {
-          const next = new Set(current);
-          next.add(key);
+          const next = new Map(current);
+          next.set(key, "all");
           return next;
         });
         return;
@@ -3052,13 +3105,26 @@ function foldKey(turnKey: string, part: number): string {
 }
 
 /** The parts of a turn whose fold is open, as `TurnRow` takes them: a string, so an unchanged turn keeps its props. */
-function openFoldsOf(open: ReadonlySet<string>, turnKey: string): string {
-  const parts: number[] = [];
-  for (const key of open) {
-    if (key === turnKey) parts.push(0);
-    else if (key.startsWith(`${turnKey}#`)) parts.push(Number(key.slice(turnKey.length + 1)));
+function openFoldsOf(open: ReadonlyMap<string, FoldMode>, turnKey: string): string {
+  const parts: Array<[number, FoldMode]> = [];
+  for (const [key, mode] of open) {
+    if (key === turnKey) parts.push([0, mode]);
+    else if (key.startsWith(`${turnKey}#`)) parts.push([Number(key.slice(turnKey.length + 1)), mode]);
   }
-  return parts.sort((a, b) => a - b).join(",");
+  return parts
+    .sort((a, b) => a[0] - b[0])
+    .map(([part, mode]) => `${part}:${mode}`)
+    .join(",");
+}
+
+function parseOpenFolds(openFolds: string): Map<number, FoldMode> {
+  const modes = new Map<number, FoldMode>();
+  if (!openFolds) return modes;
+  for (const entry of openFolds.split(",")) {
+    const [partStr, mode] = entry.split(":");
+    if (mode === "all" || mode === "replies") modes.set(Number(partStr), mode);
+  }
+  return modes;
 }
 
 /**
@@ -3132,10 +3198,10 @@ type TurnRowProps = {
   spawningCardIds: Set<string>;
   /** Reviews a person started whose fork ends in this turn: drawn after it. */
   directReviews: readonly SubagentSummary[];
-  /** Which parts of this finished turn (see `turnFoldParts`) have their work open, as part numbers ("0,2"). */
+  /** Which parts of this finished turn (see `turnFoldParts`) have their work or replies open ("0:replies,2:all"). */
   openFolds: string;
-  /** Opens or closes the work of a finished turn's part, by turn key and part number. */
-  onToggleWork: (turnKey: string, part: number) => void;
+  /** Opens or closes the work or hidden replies of a finished turn's part, by turn key, part number, and mode. */
+  onToggleWork: (turnKey: string, part: number, mode?: FoldMode) => void;
 };
 
 /** A subagent card that stays visible outside a finished turn's fold: still going, or failed without being continued. */
@@ -3557,15 +3623,42 @@ const TurnRow = memo(function TurnRow({
             if (isMonitorOnlyNotice(items)) return { kind: "monitor", id: message.id, items };
             return null;
           });
+          // Precompute fold metadata so folded replies in "replies" mode know to hide any inline tool calls/thoughts.
+          const foldRows: FoldRow[] = segments.map((segment) => {
+            if (segment.kind === "cards") {
+              const cardParts = segment.msgIndices
+                .flatMap((msgIndex) => analyses[msgIndex]!.cardParts)
+                .filter((part) => !spawningCardIds.has(part.toolCallId!));
+              if (cardParts.length === 0) return { kind: "cards" };
+              return { kind: "cards", keep: cardParts.some((part) => cardStaysOut(subagentCards.get(part.toolCallId!))) };
+            }
+            if (segment.kind === "message") {
+              return foldRowOf(answerMsgs[segment.msgIndex]!, analyses[segment.msgIndex]!.toolsOnly, suppressQuestionTool);
+            }
+            const unrecovered = segment.msgIndices
+              .flatMap((msgIndex) => analyses[msgIndex]!.toolItems)
+              .filter(failedNow).length;
+            return { kind: "tools", keep: unrecovered > 0 };
+          });
+          // A finished turn folds its work behind its line, one line per part: "Worked for" under the prompt, then
+          // "Continued for" under each steered message. Each line opens its part's work in place; its reply count
+          // opens only its hidden text replies.
+          const parts = turnFoldParts(foldRows);
+          const partIndexOf = new Array<number>(segments.length).fill(0);
+          parts.forEach(({ from, to }, k) => {
+            for (let index = from; index < to; index += 1) partIndexOf[index] = k;
+          });
+          const folded = isTurnStreaming ? segments.map(() => false) : foldTurnWork(foldRows);
+          const openModes = parseOpenFolds(openFolds);
           const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow; subagentIds?: string[] } => {
+            const fold = foldRows[segmentIndex]!;
             if (segment.kind === "cards") {
               // A card still starting is not drawn: the progress line says "Starting subagent…".
               const cardParts = segment.msgIndices.flatMap(
                 (msgIndex) => analyses[msgIndex]!.cardParts,
               ).filter((part) => !spawningCardIds.has(part.toolCallId!));
-              if (cardParts.length === 0) return { node: null, fold: { kind: "cards" } };
+              if (cardParts.length === 0) return { node: null, fold };
               const models = cardParts.map((part) => subagentCards.get(part.toolCallId!));
-              const keep = models.some(cardStaysOut);
               const subagentIds = models.filter((card): card is SubagentCardModel => card !== undefined).map(subagentIdentity);
               const cardNested = new Map(
                 segment.msgIndices.flatMap((msgIndex) => [
@@ -3573,7 +3666,7 @@ const TurnRow = memo(function TurnRow({
                 ]),
               );
               return {
-                fold: { kind: "cards", keep },
+                fold,
                 subagentIds,
                 node: (
                   <SubagentCardGroup
@@ -3587,7 +3680,6 @@ const TurnRow = memo(function TurnRow({
             }
             if (segment.kind === "message") {
               const msg = answerMsgs[segment.msgIndex]!;
-              const fold = foldRowOf(msg, analyses[segment.msgIndex]!.toolsOnly, suppressQuestionTool);
               const steeredGroup = readSteerGroup(msg);
               if (steeredGroup) {
                 return {
@@ -3640,6 +3732,12 @@ const TurnRow = memo(function TurnRow({
               const isLastMsg = isLastTurn && segment.msgIndex === answerMsgs.length - 1;
               // Thoughts alone at the end of a running turn are its current run: the live row shows them.
               if (segmentIndex === liveRunIndex) return { fold, node: null };
+              const repliesOnly =
+                !isTurnStreaming &&
+                !foldingIn &&
+                folded[segmentIndex] &&
+                Boolean(fold.text) &&
+                openModes.get(partIndexOf[segmentIndex]!) === "replies";
               return {
                 fold,
                 node: (
@@ -3650,6 +3748,7 @@ const TurnRow = memo(function TurnRow({
                     isStreaming={isLastMsg && isStreaming}
                     retryPromptId={isLastTurn && !isStreaming ? turn.userMsg?.id : undefined}
                     readAloudKey={answer?.id === msg.id ? copyKey : undefined}
+                    textOnly={repliesOnly || undefined}
                     suppressQuestionTool={suppressQuestionTool}
                     ToolRendererComponent={CustomToolRenderer}
                     toolRenderers={toolRenderers}
@@ -3660,7 +3759,7 @@ const TurnRow = memo(function TurnRow({
             const grouped = segment.msgIndices.flatMap((msgIndex) => analyses[msgIndex]!.toolItems);
             const unrecovered = grouped.filter(failedNow).length;
             // The current run is the live row, not a group line.
-            if (segmentIndex === liveRunIndex) return { fold: { kind: "tools", keep: unrecovered > 0 }, node: null };
+            if (segmentIndex === liveRunIndex) return { fold, node: null };
             const firstId = answerMsgs[segment.msgIndices[0]!]!.id;
             const itemKey = runKeyOf(firstId);
             const iconType = workGroupIconType(grouped);
@@ -3700,18 +3799,16 @@ const TurnRow = memo(function TurnRow({
                 {grouped.map((item, k) => renderTool(item.part, item.nestedTools, itemKey(item, k)))}
               </ToolCallsGroup>
             );
-            return { fold: { kind: "tools", keep: unrecovered > 0 }, node: group };
+            return { fold, node: group };
           });
-          // A finished turn folds its work behind its line, one line per part: "Worked for" under the prompt, then
-          // "Continued for" under each steered message. Each line opens its part's work in place.
-          const foldRows = rows.map((row) => row.fold);
-          const parts = turnFoldParts(foldRows);
-          const folded = isTurnStreaming ? rows.map(() => false) : foldTurnWork(foldRows);
-          const open = new Set(openFolds ? openFolds.split(",").map(Number) : []);
           // Wake-ups with nothing in view between them draw as one collapsed row: in a finished turn the work each
-          // one started folds away, so they stay one row until that fold is opened.
-          const shownOpen = parts.flatMap(({ from, to }, k) => Array.from({ length: to - from }, () => open.has(k) || foldingIn));
-          const hiddenRows = rows.map((row, index) => row.node == null || (folded[index]! && !shownOpen[index]));
+          // one started folds away, so they stay one row until that fold (or a reply between them) is opened.
+          const rowShown = (index: number) => {
+            if (!folded[index] || foldingIn) return true;
+            const mode = openModes.get(partIndexOf[index]!);
+            return mode === "all" || (mode === "replies" && Boolean(rows[index]!.fold.text));
+          };
+          const hiddenRows = rows.map((row, index) => row.node == null || !rowShown(index));
           for (const kind of ["wake", "note", "monitor"] as const) {
             for (const run of noticeRuns(groupableNotices.map((entry) => entry?.kind === kind), hiddenRows)) {
               const group = run.map((index) => groupableNotices[index]!);
@@ -3795,7 +3892,7 @@ const TurnRow = memo(function TurnRow({
           // The open keys of the runs a closed part hides, under every key the live row could have had for each (a
           // message of the run: the run can join the thought before it once the turn settles).
           const hiddenRunsOf = (k: number) => {
-            if (open.has(k)) return undefined;
+            if (openModes.get(k) === "all") return undefined;
             const keys: string[] = [];
             for (let index = parts[k]!.from; index < parts[k]!.to; index += 1) {
               const segment = segments[index]!;
@@ -3808,10 +3905,17 @@ const TurnRow = memo(function TurnRow({
           };
           const foldOf = (k: number) =>
             partFolds[k]!.has
-              ? { open: open.has(k), onToggle: () => onToggleWork(turnKey, k), hiddenRuns: hiddenRunsOf(k) }
+              ? {
+                  open: openModes.get(k) === "all",
+                  repliesOpen: openModes.get(k) === "replies",
+                  onToggle: () => onToggleWork(turnKey, k, "all"),
+                  onToggleReplies: () => onToggleWork(turnKey, k, "replies"),
+                  hiddenRuns: hiddenRunsOf(k),
+                }
               : undefined;
           // The rows in order, a part's line under its steered message, and each run of folded rows in one fold that
-          // closes as motion (a turn that just ended draws its work open first: `foldingIn`).
+          // closes as motion (a turn that just ended draws its work open first: `foldingIn`). Folded reply rows get
+          // their own Collapse so "· 💬 N" can open just the hidden replies while tools and thoughts stay closed.
           const segmentKey = (index: number) => {
             const segment = segments[index]!;
             return segment.kind === "message" ? answerMsgs[segment.msgIndex]!.id : `${answerMsgs[segment.msgIndices[0]!]!.id}-${segment.kind}`;
@@ -3819,12 +3923,19 @@ const TurnRow = memo(function TurnRow({
           const drawn: React.ReactNode[] = [];
           const trailingSteers: React.ReactNode[] = [];
           parts.forEach(({ from, to }, k) => {
+            const mode = openModes.get(k);
             let run: React.ReactNode[] = [];
             let runKey = "";
+            let runIsReply = false;
             const flush = () => {
               if (run.length === 0) return;
+              const isOpen = foldingIn || mode === "all" || (runIsReply && mode === "replies");
               drawn.push(
-                <Collapse key={`fold-${runKey}`} open={open.has(k) || foldingIn} className="flex flex-col gap-3">
+                <Collapse
+                  key={`fold-${runIsReply ? "replies" : "work"}-${runKey}`}
+                  open={isOpen}
+                  className="flex flex-col gap-3"
+                >
                   {run}
                 </Collapse>,
               );
@@ -3838,7 +3949,12 @@ const TurnRow = memo(function TurnRow({
                 continue;
               }
               if (node != null && folded[index]) {
-                if (run.length === 0) runKey = segmentKey(index);
+                const isReply = Boolean(rows[index]!.fold.text);
+                if (run.length > 0 && runIsReply !== isReply) flush();
+                if (run.length === 0) {
+                  runKey = segmentKey(index);
+                  runIsReply = isReply;
+                }
                 run.push(node);
                 continue;
               }
@@ -4076,6 +4192,7 @@ const AssistantParts = memo(function AssistantParts({
   isStreaming,
   retryPromptId,
   readAloudKey,
+  textOnly = false,
   suppressQuestionTool,
   ToolRendererComponent,
   toolRenderers,
@@ -4087,6 +4204,8 @@ const AssistantParts = memo(function AssistantParts({
   retryPromptId?: string;
   /** Primary Read Aloud key when this message is the turn's spoken answer. */
   readAloudKey?: string;
+  /** True when a folded reply is shown via the replies-only toggle: omits inline tool and thought parts. */
+  textOnly?: boolean;
   suppressQuestionTool: boolean;
   ToolRendererComponent: React.ComponentType<ToolRendererProps>;
   toolRenderers?: Record<string, React.ComponentType<CustomToolRendererProps>>;
@@ -4218,6 +4337,10 @@ const AssistantParts = memo(function AssistantParts({
       }
 
       if (isV5ToolPart(part)) {
+        if (textOnly) {
+          i++;
+          continue;
+        }
         if (suppressQuestionTool && part.type === "tool-Question") {
           i++;
           continue;
@@ -4259,6 +4382,7 @@ const AssistantParts = memo(function AssistantParts({
     isStreaming,
     retryPromptId,
     readAloudKey,
+    textOnly,
     retry,
     retryTitle,
     rollback,

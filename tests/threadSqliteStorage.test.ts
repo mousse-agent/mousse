@@ -7,7 +7,7 @@ import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
-import { readThreadRecordSync, threadRecordPath } from '../src/mms/data/threadRecords'
+import { readThreadRecordSync } from '../src/mms/data/threadRecords'
 import { existingThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
 import type { ChatMessage, ThreadContextState } from '../src/shared/types'
@@ -87,8 +87,7 @@ describe('threads kept in thread.db', () => {
     const thread = threads.createThread('Moving', undefined, undefined, { started: true })
     threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'kept')], agents: [{ id: 'a1', worktreePath: '/w/a1', branch: 'mousse/agent/a1' } as never] }))
     const dir = threads.getThreadDir(thread.id)
-    expect(threadRecordPath(dir, 'agents.json')).toBe(join(dir, 'thread.db#agents.json'))
-    expect(readThreadRecordSync(threadRecordPath(dir, 'agents.json'))?.data).toEqual([{ id: 'a1', worktreePath: '/w/a1', branch: 'mousse/agent/a1' }])
+    expect(readThreadRecordSync(join(dir, 'thread.db#agents.json'))?.data).toEqual([{ id: 'a1', worktreePath: '/w/a1', branch: 'mousse/agent/a1' }])
     await coordinator.trash({ taskId: thread.id, operationId: 'trash' })
     expect(existsSync(join(dir, 'thread.db'))).toBe(false)
     await coordinator.restore({ taskId: thread.id, operationId: 'restore' })

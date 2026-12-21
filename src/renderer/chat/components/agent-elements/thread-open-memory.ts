@@ -17,8 +17,11 @@ import type { LeadTurnMemory } from "./virtual/turn-window";
  * (`holdLeadTurnKey`). Its aliases are kept apart from `turnKeys`, which also says which prompts were sent here.
  * `position` is where the person left the transcript, so switching back opens it there; unset opens it at its end.
  */
+/** How a finished turn part's fold is opened: full trace ("all") or hidden text replies only ("replies"). */
+export type FoldMode = "all" | "replies";
+
 export type ThreadOpenMemory = {
-  folds: Set<string>;
+  folds: Map<string, FoldMode>;
   tools: ToolOpenStore;
   turnKeys: Map<string, string>;
   sentAt: Map<string, number>;
@@ -34,7 +37,7 @@ export type ReadingPosition = { pinned: boolean; turnKey?: string; offset?: numb
 
 const memory = new Map<string, ThreadOpenMemory>();
 
-const fresh = (): ThreadOpenMemory => ({ folds: new Set(), tools: createToolOpenStore(), turnKeys: new Map(), sentAt: new Map(), lead: { held: null, aliases: new Map() } });
+const fresh = (): ThreadOpenMemory => ({ folds: new Map(), tools: createToolOpenStore(), turnKeys: new Map(), sentAt: new Map(), lead: { held: null, aliases: new Map() } });
 
 /** The thread's memory, made on first use. Without a thread id, a fresh one that nothing else shares. */
 export function threadOpenMemory(threadId: string | null | undefined): ThreadOpenMemory {

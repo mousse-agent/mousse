@@ -4,7 +4,6 @@
  * `<folder>/thread.db#<file name>`.
  */
 import { existsSync, lstatSync, readFileSync } from 'fs'
-import { readFile } from 'fs/promises'
 import { basename, dirname, join } from 'path'
 import { sharedThreadDbClient } from './threadDb/threadDbClient'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
@@ -15,12 +14,6 @@ const SEPARATOR = '#'
 const ARTIFACT_MARKERS = ['"sha256"', '"artifactId"', '"artifactRef"', '"blobId"']
 
 const DURABLE_SESSION_RECORD = 'mousse-agent-sessions.json'
-
-/** Where a thread's record lives: the JSON file, or the record inside the thread's database. */
-export function threadRecordPath(location: string, name: string): string {
-  const database = join(location, THREAD_DB_FILE)
-  return name === DURABLE_SESSION_RECORD || existsSync(database) ? `${database}${SEPARATOR}${name}` : join(location, name)
-}
 
 function split(path: string): { location: string; name: string } | undefined {
   const index = path.lastIndexOf(`${THREAD_DB_FILE}${SEPARATOR}`)
@@ -49,14 +42,4 @@ export function readThreadRecordSync(path: string): { raw: string; data: unknown
   const data = sharedThreadDbClient().callSync('readRecord', parts.location, parts.name, parts.name === 'messages.json' ? ARTIFACT_MARKERS : [])
   if (data === undefined) return undefined
   return { raw: JSON.stringify(data), data }
-}
-
-/** `readThreadRecordSync` for a caller that can wait; a file is read without blocking. */
-export async function readThreadRecord(path: string): Promise<unknown> {
-  const parts = split(path)
-  if (!parts) {
-    assertStandaloneRecordSupported(path)
-    return JSON.parse(await readFile(path, 'utf8')) as unknown
-  }
-  return sharedThreadDbClient().call('readRecord', parts.location, parts.name, parts.name === 'messages.json' ? ARTIFACT_MARKERS : [])
 }

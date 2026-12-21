@@ -39,7 +39,8 @@ const offline = () => Object.assign(new Error(), { code: 'offline' })
 
 function conversation(
   call: <M extends GroupMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>,
-  includeMeta: () => boolean = () => false
+  includeMeta: () => boolean = () => false,
+  onReconnect?: () => void
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
@@ -75,6 +76,9 @@ function conversation(
     store,
     key,
     invalidate,
+    reconnect() {
+      onReconnect?.()
+    },
     edit(view: GroupView, text: string) {
       const id = key(view)
       if (
@@ -306,7 +310,8 @@ export function profileGroups(profile: string) {
   }
   let botLook = false
   let messageMeta = false
-  const chat = conversation(call, () => messageMeta)
+  let retryWatch: (() => void) | undefined
+  const chat = conversation(call, () => messageMeta, () => retryWatch?.())
   const WATCH_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000]
   const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
@@ -385,6 +390,12 @@ export function profileGroups(profile: string) {
         scheduleWatchRetry(target)
       }
     )
+  }
+  retryWatch = () => {
+    if (!watchable || !current() || !ready || state().chat !== chat || !watching) return
+    clearWatchRetry()
+    watchRetryAttempt = 0
+    openWatch(watching)
   }
   function unwatch() {
     const groupId = watching

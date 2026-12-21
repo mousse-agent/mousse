@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatBytes, type UsageGroup, type UsageGroupBy, type UsageMachine } from '../../../shared/storage'
 import { ArrowDown, ArrowUp, RefreshCw, Server } from '../../lib/icons'
 import { refreshComputers, useComputers } from '../../lib/computers'
@@ -6,6 +6,7 @@ import {
   SELF_MACHINE,
   formatShare,
   groupMachineUsage,
+  machineUsageParts,
   oldestMeasuredAt,
   offlineUsage,
   openTarget,
@@ -50,11 +51,16 @@ export interface StorageUsageViewProps {
   onRefresh: () => void
   onSort: (key: SortKey) => void
   onOpen: (group: UsageGroup) => void
+  /** Empties this computer's browser cache; offered on the browser cache's row only when given. */
+  onClearBrowserCache?: () => void
+  /** The cache is being cleared. */
+  clearing?: boolean
 }
 
 /**
  * The Disk usage group: a donut beside the total and a compact toolbar (grouping, and the computer
- * when there is a choice), then one sortable table whose row swatches match the donut's slices.
+ * when there is a choice), then one sortable table whose row swatches match the donut's slices. By kind,
+ * Browser data and Other list their parts under them, and the browser's cache can be cleared there.
  */
 export function StorageUsageView(props: StorageUsageViewProps) {
   const { machines, machine, by, results, loading, sort, now } = props
@@ -131,7 +137,7 @@ export function StorageUsageView(props: StorageUsageViewProps) {
         </tr>
       </thead>
       <tbody>
-        {rows.map((group) => <tr key={group.key} data-testid="storage-usage-row" data-key={group.key} data-bytes={group.bytes}>
+        {rows.map((group) => <Fragment key={group.key}><tr data-testid="storage-usage-row" data-key={group.key} data-bytes={group.bytes}>
           <th scope="row">
             <span className="storage-row-name">
               <span className="storage-swatch" data-testid="storage-usage-swatch" style={{ background: colors.get(group.key) }} aria-hidden="true" />
@@ -143,7 +149,27 @@ export function StorageUsageView(props: StorageUsageViewProps) {
           {showMachine && by !== 'kind' && <td>{group.machine?.name ?? ''}</td>}
           <td className="storage-num">{formatBytes(group.bytes)}</td>
           <td className="storage-num">{formatShare(group.share)}</td>
+        </tr>
+        {by === 'kind' && group.kind && results && machineUsageParts(results, group.kind).map((part) => <tr key={part.key} className="storage-part-row" data-testid="storage-usage-part" data-key={part.key} data-bytes={part.bytes}>
+          <th scope="row">
+            <span className="storage-part-name">
+              <span>{part.label}</span>
+              {part.part === 'cache' && props.onClearBrowserCache && <button
+                type="button"
+                className="storage-row-link"
+                data-testid="storage-clear-browser-cache"
+                title="Clear the browser cache. Sign-ins and site data stay."
+                aria-label="Clear browser cache"
+                disabled={props.clearing}
+                aria-busy={props.clearing || undefined}
+                onClick={props.onClearBrowserCache}
+              >{props.clearing ? 'Clearing…' : 'Clear'}</button>}
+            </span>
+          </th>
+          <td className="storage-num">{formatBytes(part.bytes)}</td>
+          <td className="storage-num">{formatShare(part.share)}</td>
         </tr>)}
+        </Fragment>)}
       </tbody>
     </table>}
     {notes.length > 0 && <ul className="storage-notes" data-testid="storage-usage-notes">
@@ -164,6 +190,7 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
   const [results, setResults] = useState<MachineUsage[]>()
   const [loading, setLoading] = useState(false)
   const [sort, setSort] = useState<Sort>({ key: 'size', direction: 'desc' })
+  const [clearing, setClearing] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const token = useRef(0)
   const mounted = useRef(true)
@@ -213,6 +240,15 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
       void openThread(target.threadId).then(() => { if (isThreadShownOrOpening(target.threadId)) useAppStore.getState().setSettingsOpen(false) })
     }
   }
+  // Only this computer's browser can be cleared from here; the numbers are measured again after it.
+  const clearBrowserCache = () => {
+    setClearing(true)
+    void window.mousse.storage.clearBrowserCache().catch(() => undefined).then(() => {
+      if (!mounted.current) return
+      setClearing(false)
+      return load(machine, true)
+    })
+  }
   const onSort = (key: SortKey) => setSort((current) => current.key === key ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' } : { key, direction: key === 'name' || key === 'machine' ? 'asc' : 'desc' })
 
   return <>
@@ -230,6 +266,7 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
       onRefresh={() => void refreshComputers().then(() => load(machine, true))}
       onSort={onSort}
       onOpen={open}
+      {...(machine === 'self' ? { onClearBrowserCache: clearBrowserCache, clearing } : {})}
     />
   </>
 }

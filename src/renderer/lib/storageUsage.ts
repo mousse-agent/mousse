@@ -4,7 +4,10 @@ import type { Thread } from '../../shared/types'
 import { KIND_POLICY_GROUP } from './storageCopy'
 import {
   groupUsage,
+  usageParts,
   type MachineUsageEntry,
+  type StorageUsageKind,
+  type UsagePartRow,
   type StorageUsageSnapshot,
   type UsageGroup,
   type UsageGroupBy,
@@ -40,6 +43,11 @@ export function groupMachineUsage(results: readonly MachineUsage[], by: UsageGro
     names[result.machine.node] = result.snapshot.names
   }
   return groupUsage(rows, by, names)
+}
+
+/** The parts under a kind in the kind view (`usageParts`), summed over the ready machines. */
+export function machineUsageParts(results: readonly MachineUsage[], kind: StorageUsageKind): UsagePartRow[] {
+  return usageParts(results.flatMap((result) => result.status === 'ready' ? stampMachine(result.snapshot, result.machine) : []), kind)
 }
 
 export type SortKey = 'name' | 'machine' | 'size' | 'share'
