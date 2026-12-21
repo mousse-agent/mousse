@@ -311,6 +311,18 @@ export class WorktreeList {
     return handed
   }
 
+  /** The record as held now, without waiting: for a check that must not await (right before a rename). Undefined before the list is read. */
+  peek(id: string): WorktreeRecord | undefined {
+    return this.byId.get(id)
+  }
+
+  /** Marks the worktree "Keep ready" (never trimmed or removed), or clears it. */
+  async setKeepReady(id: string, keepReady: boolean): Promise<WorktreeRecord | undefined> {
+    await this.ready()
+    await this.update(id, (current) => current.keepReady === keepReady ? undefined : { ...current, keepReady })
+    return this.byId.get(id)
+  }
+
   /**
    * The dispatch job `jobId` ended: its worktrees are due at once, and storage cleanup saves and deletes them, as it does a
    * deleted thread's (`StorageCleanupService.deletedPhase`). A record already marked keeps the time it was marked.
