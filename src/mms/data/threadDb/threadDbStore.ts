@@ -99,6 +99,12 @@ export interface ThreadDataChange {
   contextState?: StoredThreadData['contextState'] | null
   /** null removes every subagent session. */
   mousseAgentSessions?: StoredThreadData['mousseAgentSessions'] | null
+  /**
+   * Called once `messages` is stored, with the position the save left the thread at: there, the stored transcript holds
+   * every message of `messages` as the save worked it out. `complete`: it holds no other transcript row either (none the
+   * saver's list never held). A save with nothing to write calls it too, with the position it found.
+   */
+  onTranscriptSynced?: (at: DbInfo, complete: boolean) => void
 }
 
 export interface SaveStats { inserted: number; updated: number; deleted: number; state: number; bytes: number }
@@ -466,6 +472,11 @@ export class ThreadDbStore {
     return data
   }
 
+  /** The thread's database info as memory last read or saved it, with no worker call; undefined when not in memory. */
+  cachedInfo(dir: string): DbInfo | undefined {
+    return this.entries.get(dir)?.info
+  }
+
   info(dir: string): DbInfo {
     return this.fresh(dir).info
   }
@@ -497,6 +508,7 @@ export class ThreadDbStore {
           this.collectedAt.set(dir, Date.now())
         }
         this.registerObjects(entry, plan, [])
+        plan.onTranscriptSynced?.(entry.info, transcriptComplete(plan))
         return (this.lastSave = { inserted: 0, updated: 0, deleted: 0, state: 0, bytes: 0 })
       }
       // Blobs no row needs any more are collected at least hourly, also when no blob-bearing row changed now
@@ -541,6 +553,7 @@ export class ThreadDbStore {
       // to the write worker as well, behind what it is writing, rather than making the loop wait for it; the save is done
       // (and its caller keeps the thread's lock) until the collection is, and fails with it, as `save` does.
       this.registerObjects(entry, plan, [])
+      plan.onTranscriptSynced?.(entry.info, transcriptComplete(plan))
       const stats: SaveStats = (this.lastSave = { inserted: 0, updated: 0, deleted: 0, state: 0, bytes: 0 })
       return collectDue ? this.collectInBackground(dir, stats) : Promise.resolve(stats)
     }
@@ -699,6 +712,7 @@ export class ThreadDbStore {
 
     const plan: Plan = {
       request: { baseSeq: entry.info.seq, epochBump: false, inserts: [], updates: [], deletes: [], state: [] },
+      ...(change.messages !== undefined && change.onTranscriptSynced ? { onTranscriptSynced: change.onTranscriptSynced } : {}),
       collections: new Map(),
       state: new Map(),
       stateSizes: new Map(),
@@ -980,6 +994,7 @@ export class ThreadDbStore {
     }
     entry.info = info
     this.registerObjects(entry, plan, rids)
+    plan.onTranscriptSynced?.(info, transcriptComplete(plan))
     this.resize(dir, entry, entryBytes(entry))
     // A save that left nothing unseen in place means this process has seen the thread up to here.
     const unseenLeft = [...entry.collections.values()].some((rows) => rows.some((row) => row.unseen))
@@ -1002,8 +1017,15 @@ interface InFlightSave {
 /** `seq` is set for a row left exactly as it was. */
 interface PlannedRow { item: unknown; rid?: number; tmp?: number; ord: number; skel: Skeleton; seq?: number; hasBlobs?: boolean; lost?: BlobPath[]; size: number }
 
+/** Whether a save left no transcript row besides the ones its list holds (rows its list never held survive a save). */
+function transcriptComplete(plan: Plan): boolean {
+  return (plan.collections.get(TRANSCRIPT)?.survivors.length ?? 0) === 0
+}
+
 interface Plan {
   request: SaveRequest
+  /** `ThreadDataChange.onTranscriptSynced` of a change that saves `messages`. */
+  onTranscriptSynced?: (at: DbInfo, complete: boolean) => void
   collections: Map<string, { planned: PlannedRow[]; survivors: Row[]; items: unknown[] }>
   state: Map<string, Skeleton | null>
   /** The payload length of each state value the save writes. */
