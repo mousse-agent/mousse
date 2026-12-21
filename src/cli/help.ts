@@ -357,7 +357,7 @@ arguments are rejected.
 export const NET_ENGINE_HELP = `Usage:
   mousse-cli net-engine status
   mousse-cli net-engine devices
-  mousse-cli net-engine invite
+  mousse-cli net-engine invite --way lan|tailnet|public|tunnel|relay
   mousse-cli net-engine join <link> [--both] [--yes]
   mousse-cli net-engine remove <device>
   mousse-cli net-engine addresses <device> <route>...
@@ -372,7 +372,8 @@ computer's profile instead, and --local-profile picks this computer's.
 status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
 computers. A <device> is a device's id, its name or the start of its identity.
 invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
-you to confirm. It waits until the pairing finishes, the code expires or you press Ctrl+C, which ends the invitation.
+you to confirm. --way is the one way that computer may use to reach this one (same network, Tailscale, port
+forward, tunnel or relay); its Routes in Settings > Devices can allow more later. It waits until the pairing finishes, the code expires or you press Ctrl+C, which ends the invitation.
 join opens a link from Let a device in: it shows the other computer's name (as the link gives it) and id, and asks
 whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
 asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are

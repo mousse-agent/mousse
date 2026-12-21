@@ -132,6 +132,29 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
   }
 }, 120_000)
 
+it.skipIf(REAL_HELPER)('marks a route the other computer refuses over its way as refused, not just failed', async () => {
+  const fabric = new Fabric()
+  const tunnel = 'wss://studio.example.com:443/mousse-net/1'
+  fabric.network.minor = 2
+  try {
+    for (const [name, last] of [['refused-desk', 1], ['refused-book', 2]] as const) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.65.${last}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
+    const desk = await fabric.computer('refused-desk')
+    const book = await fabric.computer('refused-book')
+    const { callerOnOwner: node } = await fabric.pair(desk, book)
+    // Book's grant for desk leaves out the way a typed address is tried over.
+    desk.fake!.refusedWays.add('direct')
+    await desk.dispatch('netEngine.address.add', { node, address: tunnel }, true)
+    const view = () => desk.mms.netEngine.status().devices.find(row => row.node === node)?.routeChoice
+    await eventually(() => expect(view()?.checks).toContainEqual({ key: tunnel, failed: true, refused: true }))
+  } finally {
+    await fabric.close()
+  }
+}, 120_000)
+
 it.skipIf(REAL_HELPER)('does not re-probe an in-use LAN route after 60 s and keeps its RTT fresh from conn.rtt', async () => {
   const realNow = Date.now
   let offset = 0

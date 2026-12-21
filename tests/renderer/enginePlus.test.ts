@@ -24,7 +24,7 @@ const { forgetPlusSignIn } = await import('../../src/renderer/components/netEngi
 const { removalText } = await import('../../src/renderer/components/netEngine/plusRows')
 
 const PICTURES = ['lilac', 'sorbet', 'lagoon', 'pistachio'].map((id) => ({ id, url: `https://plus.test/v1/avatars/${id}.webp` }))
-const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true }
+const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true, direction: 'in' }
 const LINKED: NetEnginePlus = {
   configured: true,
   state: 'connected',

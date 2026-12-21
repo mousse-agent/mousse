@@ -191,6 +191,7 @@ export class AcpAdapter implements ProviderAdapter {
           else toolCalls.set(event.callId, event.status === 'completed' || (event.status === 'background' && !mousseServerToolOf(event.toolName ?? '')) ? 'completed' : 'failed')
           sink.tool(toolRows(withClosure(event, input.signal.aborted)))
         },
+        onArtifact: (artifact) => sink.artifact?.(artifact),
         // The ref names the agent's session once there is one, so stop and terminate find it.
         ...(client.interrupt ? { onSession: (sessionId: string) => sink.providerRef({ ...providerRef, sessionId }) } : {}),
         ...(reportsContext && sink.contextWindow ? {

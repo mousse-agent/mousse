@@ -145,17 +145,24 @@ describe('agent browser tools', () => {
     fx = undefined
   })
 
-  const setup = async (options: { readOnlyTurn?: boolean; readOnlyChild?: boolean; toolImages?: boolean } = {}) => {
+  const setup = async (options: { readOnlyTurn?: boolean; readOnlyChild?: boolean; toolImages?: boolean; threads?: Record<string, BrowserThreadFacts>; onPersonClosed?: (event: { threadId: string; tabId: string; runId: string | null }) => void } = {}) => {
     fx = delegationFixture()
-    const threads: Record<string, BrowserThreadFacts> = {
-      parent: { id: 'parent' }, other: { id: 'other' }, 'bot-home': { id: 'bot-home', botOwned: true, ownerBot: { botId: 'bot' } },
-      'bot-run': { id: 'bot-run', botOwned: true, ownerBot: { botId: 'bot' } }, remote: { id: 'remote', node: 'laptop' }
+    const threads: Record<string, BrowserThreadFacts> = options.threads ?? {
+      parent: { id: 'parent' },
+      other: { id: 'other' },
+      'bot-home': { id: 'bot-home', botOwned: true, ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } },
+      'bot-run': { id: 'bot-run', botOwned: true, ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } },
+      'bot-run-2': { id: 'bot-run-2', botOwned: true, ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } },
+      'bot-private': { id: 'bot-private', botOwned: true, localOnly: true, ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } },
+      'bot2-home': { id: 'bot2-home', botOwned: true, ownerBot: { botId: 'bot-2', homeThreadId: 'bot2-home' } },
+      remote: { id: 'remote', node: 'laptop' }
     }
     const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => threads[id] })
     // One saved sign-in password, for example.com; any other name is refused as the vault refuses it.
     const used: string[] = []
     const browser = new AgentBrowser({
       host: transport,
+      onPersonClosed: options.onPersonClosed,
       signInSecrets: {
         resolve: ({ name }) => {
           if (name !== 'SITE_PW') throw new AgentBrowserError('refused', `You have no secret named ${name}.`)
@@ -197,7 +204,7 @@ describe('agent browser tools', () => {
       fx!.finish(runId)
       browser.runEnded(runId)
     }
-    return { transport, browser, host, call, ok, start, end, runs, used }
+    return { transport, browser, host, call, ok, start, end, runs, used, threads }
   }
 
   it('opens a tab with no window, lists it, observes a picture and acts at its pixels', async () => {
@@ -289,24 +296,77 @@ describe('agent browser tools', () => {
     expect(host.closed).toEqual(['tab-1'])
   })
 
-  it('shares bot sign-ins while isolating tabs by opening thread', async () => {
-    const { ok, call, start, host } = await setup()
+  it('shares bot tabs across authorized runs under the home owner while keeping other threads, bots and private threads isolated', async () => {
+    const { ok, call, start, end, host, transport, threads } = await setup()
     await start('parent')
     await start('other')
     await start('bot-home')
     await start('bot-run')
-    await ok('parent', 'browser_open')
-    await ok('bot-home', 'browser_open')
-    expect(host.opened[1]).toEqual({ threadId: 'bot-home', session: { kind: 'bot', botId: 'bot' } })
-    expect((await ok('other', 'browser_tabs')).tabs).toEqual([])
-    expect(refusalOf(await call('other', 'browser_observe', { tabId: 'tab-1' }))?.message).toMatch(/closed/)
-    expect(refusalOf(await call('other', 'browser_act', { tabId: 'tab-1', action: 'key', key: 'Enter' }))?.message).toMatch(/Observe/)
+    await start('bot-run-2')
+    await start('bot-private')
+    await start('bot2-home')
+
+    // Independent thread tab and user-opened bot home tab.
+    await ok('parent', 'browser_open', { url: 'https://parent.example/' })
+    host.tabs.push({ id: 'user-a', threadId: 'bot-home', url: 'https://user.example/', title: 'Draft A', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    // bot-run opens tab B: owned under bot-home so the owner panel sees it immediately.
+    await ok('bot-run', 'browser_open', { url: 'https://bot.example/b' })
+    expect(host.opened[1]).toEqual({ threadId: 'bot-home', session: { kind: 'bot', botId: 'bot' }, url: 'https://bot.example/b' })
+
+    // Listing does not claim idle user-opened tab A; bot-home and bot-run-2 see both A and B.
+    const listedByRun2 = (await ok('bot-run-2', 'browser_tabs')).tabs as Array<{ id: string; holder: string }>
+    expect(listedByRun2.map((t) => [t.id, t.holder])).toEqual([['user-a', 'free'], ['tab-2', 'another_run']])
+    expect(transport.controls.get('user-a')).toBeUndefined()
+
+    // Concurrent run cannot seize tab B while bot-run holds it.
+    expect((await ok('bot-run-2', 'browser_observe', { tabId: 'tab-2' })).actionable).toBe(false)
+    // Ending bot-run frees tab B without closing it; a fresh run continues on B.
+    end('bot-run')
+    expect(host.tabs.some((t) => t.id === 'tab-2')).toBe(true)
+    expect((await ok('bot-run-2', 'browser_observe', { tabId: 'tab-2' })).actionable).toBe(true)
+    // bot-run-2 can also reuse user-opened tab A in the same bot browser.
+    expect((await ok('bot-run-2', 'browser_observe', { tabId: 'user-a' })).actionable).toBe(true)
+
+    // Independent threads, another bot, and private (localOnly) bot threads stay isolated.
+    for (const isolated of ['other', 'bot2-home', 'bot-private']) {
+      expect((await ok(isolated, 'browser_tabs')).tabs).toEqual([])
+      expect(refusalOf(await call(isolated, 'browser_observe', { tabId: 'tab-2' }))?.message).toMatch(/closed/)
+      expect(refusalOf(await call(isolated, 'browser_act', { tabId: 'tab-2', action: 'key', key: 'Enter' }))?.message).toMatch(/Observe/)
+    }
     expect(refusalOf(await call('parent', 'browser_tabs', { select: 'tab-2' }))?.message).toMatch(/No such tab/)
-    expect((await ok('bot-run', 'browser_tabs')).tabs).toEqual([])
-    expect(refusalOf(await call('bot-run', 'browser_observe', { tabId: 'tab-2' }))?.message).toMatch(/closed/)
-    await ok('bot-run', 'browser_open')
-    expect(host.opened[2]).toEqual({ threadId: 'bot-run', session: { kind: 'bot', botId: 'bot' } })
+    // Private bot thread opens under its own threadId, never bot-home.
+    await ok('bot-private', 'browser_open', { url: 'https://private.example/' })
+    expect(host.opened[2]).toEqual({ threadId: 'bot-private', session: { kind: 'bot', botId: 'bot' }, url: 'https://private.example/' })
+    expect(((await ok('bot-home', 'browser_tabs')).tabs as Array<{ id: string }>).some((t) => t.id === 'tab-3')).toBe(false)
+
+    // Per-call check on captureFrame and sendInput rejects revoked/archived callers even with the shared tab's threadId.
+    threads['bot-run-2'] = { id: 'bot-run-2', botOwned: true, archivedAt: '2026-12-21T00:00:00.000Z', ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } }
+    await expect(transport.captureFrame('bot-home', 'tab-2', { callerThreadId: 'bot-run-2' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+    await expect(transport.sendInput('bot-home', 'tab-2', 1, { kind: 'key', key: 'Enter' }, { callerThreadId: 'bot-run-2' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
     expect(host.inputs).toEqual([])
+  })
+
+  it('explicit close of a shared bot tab notifies the actual consuming run', async () => {
+    const notified: Array<{ threadId: string; tabId: string; runId: string | null }> = []
+    const { ok, start, end, transport, runs, browser } = await setup({ onPersonClosed: (event) => notified.push(event) })
+    await start('bot-home')
+    await start('bot-run')
+    await start('bot-run-2')
+    await ok('bot-run', 'browser_open', { url: 'https://bot.example/shared' })
+    end('bot-run')
+    // A fresh run now holds the tab; bot-run ended with its target still pointing at it.
+    await ok('bot-run-2', 'browser_observe', { tabId: 'tab-1' })
+    const run2Id = runs.get('bot-run-2')!
+    await transport.desktopControl('main', 'p1', 1, {
+      hostSessionId: (transport as unknown as { active: { hostSessionId: string } }).active.hostSessionId,
+      lease: 'bl_desktopwindowpage1',
+      op: 'closed',
+      threadId: 'bot-home',
+      tabId: 'tab-1'
+    })
+    expect(browser.target('bot-run')).toBeNull()
+    expect(browser.target('bot-run-2')).toBeNull()
+    expect(notified).toEqual([{ threadId: 'bot-run-2', tabId: 'tab-1', runId: run2Id }])
   })
 
   it('a thread of another computer has no browser here', async () => {

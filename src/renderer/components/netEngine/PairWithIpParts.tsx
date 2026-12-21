@@ -2,7 +2,6 @@ import { isInviteApproval } from '../../../shared/netEngine/local'
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import {
-  DIRECT_NAMES_FEATURE,
   directAddress,
   directCode,
   groupedId,
@@ -20,7 +19,6 @@ import { RequestAllow } from './RequestAllow'
 import { NEEDS_UPDATE_LINE, needsUpdateHint } from './engineRows'
 import { CheckIcon, ChoiceRow, clock, toMs, useNow, type TakeInvite } from './pairingParts'
 import { JoinedLine } from './SendLinkParts'
-import { hasFeatures } from './ways'
 
 /** A way Pair with IP can show an address for: the same network or the tailnet. */
 export type DirectWay = 'lan' | 'tailnet'
@@ -297,7 +295,6 @@ export function DirectInvitePanel({
           levels={levels}
           onLevel={(request, fields) => setLevels((all) => ({ ...all, [request]: fields }))}
           busy={busy}
-          showDevice
           onAnswer={(_item, yes, access) => void answer(yes, access)}
         />
         {errorLine}
@@ -318,8 +315,8 @@ export function DirectInvitePanel({
     )
 
   const { host: ip, port } = splitDirectAddress(shown.address)
-  // Its name, said instead of the IP where networking dials names.
-  const hostName = hasFeatures(status, DIRECT_NAMES_FEATURE) ? shown.hostName : undefined
+  // Its name, said instead of the IP.
+  const hostName = shown.hostName
   return (
     <div className="engine-direct">
       <dl className="engine-direct-facts">
@@ -390,7 +387,7 @@ function stepLine(running: NetEngineDirectJoin): string {
 }
 
 /**
- * Use another computer → Pair with IP: the computer (its name where networking dials names, else its IP address), its
+ * Use another computer → Pair with IP: the computer (its name or IP address), its
  * port and the code in ordinary fields, then Connect. While it runs, its step
  * and Cancel; while it waits for Allow, this computer's short id to compare. How it ended is one line under the
  * fields, which keep what was typed so one wrong character can be fixed. The code lives only in this panel's state:
@@ -410,7 +407,6 @@ export function DirectJoinPanel({
   const [address, setAddress] = useState('')
   const [port, setPort] = useState('')
   const [code, setCode] = useState('')
-  const names = hasFeatures(status, DIRECT_NAMES_FEATURE)
   const [join, setJoin] = useState<string>()
   const current = join ? status?.directJoins?.find((item) => item.join === join) : undefined
   // A join still running from an earlier window (or resumed by a restarted helper) is followed, not started again,
@@ -450,7 +446,7 @@ export function DirectJoinPanel({
         .request('netEngine.join.direct.dismiss', { join: running.join })
         .catch(() => undefined)
     }
-    const typed = directAddress(address, port, names)
+    const typed = directAddress(address, port)
     if ('error' in typed) {
       setError(typed.error)
       return
@@ -503,14 +499,14 @@ export function DirectJoinPanel({
       <div className="engine-direct-where">
         <div className="engine-direct-field">
           <label className="engine-field-label" htmlFor={addressId}>
-            {names ? 'Computer name or IP' : 'IP address'}
+            Computer name or IP
           </label>
           <input
             id={addressId}
             className="settings-input"
             value={address}
-            placeholder={names ? 'office-pc or 192.168.1.20' : '192.168.1.20'}
-            title={names ? NAME_TIP : undefined}
+            placeholder="office-pc or 192.168.1.20"
+            title={NAME_TIP}
             autoComplete="off"
             spellCheck={false}
             onChange={edited(setAddress)}

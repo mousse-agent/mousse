@@ -17,7 +17,7 @@ import { AlsoLet, BackButton, CheckIcon, defaultCamera, LinkForm, Scanner } from
 import { DirectJoinPanel } from './PairWithIpParts'
 import { EnterLinkPanel, JoinRoutes } from './SendLinkParts'
 import { SshAddSteps } from './SshAddSteps'
-import { cannotUse, hasFeatures, linkWays, waysText } from './ways'
+import { cannotUse, linkWays, waysText } from './ways'
 
 /** How the other computer is reached: its link pasted, its QR code scanned, its address and code typed, or SSH. */
 type Tab = 'link' | 'scan' | 'ip' | 'ssh'
@@ -54,7 +54,7 @@ export function UseComputerDialog({
   const [step, setStep] = useState<Step>({ kind: 'choose' })
   // A Pair with IP join still running (this window was closed and opened again) opens on its tab.
   const [tab, setTab] = useState<Tab>(() =>
-    hasFeatures(status, 'pair-with-ip') && status?.directJoins?.some((item) => !item.done && !item.error) ? 'ip' : 'link'
+    status?.directJoins?.some((item) => !item.done && !item.error) ? 'ip' : 'link'
   )
   const [notRead, setNotRead] = useState('')
 
@@ -67,16 +67,12 @@ export function UseComputerDialog({
       setNotRead('')
       const check = () =>
         setStep({ kind: 'check', ticket: link.ticket, arrival, ...(link.host ? { host: link.host } : {}) })
-      if (!status?.sendLink) {
-        check()
-        return true
-      }
       void window.mousse.platformRequest
         .request<NetEngineJoinPreview>('netEngine.join.preview', { ticket: link.ticket })
         .then((value) => (value?.kind === 2 ? setStep({ kind: 'enter', link: link.ticket }) : check()), check)
       return true
     },
-    [status?.sendLink]
+    []
   )
   const readInitial = useRef(initialLink)
   useEffect(() => {
@@ -85,18 +81,16 @@ export function UseComputerDialog({
     if (link && !read(link)) setNotRead('This isn’t a link from Mousse.')
   }, [read])
 
-  // SSH needs a helper that speaks protocol 1.1, which reports Reach.
+  // SSH needs a running helper, which reports Reach.
   const ssh = !!(status?.on && status.reach)
-  // Pair with IP, only from a helper that lists it; SSH is named Pair with SSH next to it.
-  const ip = hasFeatures(status, 'pair-with-ip')
   const tabs: Array<{ value: Tab; label: string; title: string }> = [
     { value: 'link', label: 'Link', title: 'Paste the link the other computer shows or sent' },
-    ...(ip ? [{ value: 'ip' as const, label: 'Pair with IP', title: 'Type the address and code the other computer shows' }] : [])
+    { value: 'ip', label: 'Pair with IP', title: 'Type the address and code the other computer shows' }
   ]
   const more: Array<{ value: Tab; label: string; title: string }> = [
     { value: 'scan', label: 'Scan QR code', title: 'Scan its QR code with this computer’s camera' },
     ...(ssh
-      ? [{ value: 'ssh' as const, label: ip ? 'Pair with SSH' : 'SSH', title: 'No code needed. Uses your SSH keys or agent.' }]
+      ? [{ value: 'ssh' as const, label: 'Pair with SSH', title: 'No code needed. Uses your SSH keys or agent.' }]
       : [])
   ]
   const [moreOpen, setMoreOpen] = useState(false)
@@ -141,7 +135,7 @@ export function UseComputerDialog({
                 <p className="engine-hint">{OTHER_SIDE}</p>
               </>
             )}
-            {tab === 'ip' && ip && <DirectJoinPanel status={status} onJoined={onClose} />}
+            {tab === 'ip' && <DirectJoinPanel status={status} onJoined={onClose} />}
             {tab === 'ssh' && <SshAddSteps onDone={onClose} />}
             {!aside && (
               <div className="engine-more">
@@ -179,7 +173,6 @@ export function UseComputerDialog({
         )}
         {step.kind === 'check' && (
           <CheckStep
-            status={status}
             ticket={step.ticket}
             host={step.host}
             arrival={step.arrival}
@@ -206,14 +199,12 @@ export function UseComputerDialog({
  * confirmed, and the helper pairs only if it is the ticket's host's. Cancel goes back.
  */
 export function CheckStep({
-  status,
   ticket,
   host,
   arrival = 'link',
   onJoined,
   onCancel
 }: {
-  status: NetEngineStatus | undefined
   ticket: string
   host?: string
   /** `scan`: read by this computer's own scanner from the other screen. Anything else is a link. */
@@ -234,8 +225,6 @@ export function CheckStep({
   const [back, setBack] = useState(false)
   const [share, setShare] = useState<string[]>([])
   const [joining, setJoining] = useState(false)
-  const checks = hasFeatures(status, 'route-readiness')
-  const probes = hasFeatures(status, 'join-probe')
 
   useEffect(() => {
     let live = true
@@ -257,7 +246,6 @@ export function CheckStep({
 
   // Read what the link names, then try it from here; Check again does both once more. Nothing is sent to it.
   useEffect(() => {
-    if (!checks) return
     let live = true
     setCheck(undefined)
     setProbe(undefined)
@@ -267,7 +255,7 @@ export function CheckStep({
       setCheck(read.value)
       // Nothing is dialled for a link whose host the person has not confirmed yet.
       if (read.value.needsConfirm) return
-      if (!probes || cannotUse(UNNAMED_HOST, read.value, undefined)) return
+      if (cannotUse(UNNAMED_HOST, read.value, undefined)) return
       setProbing(true)
       const tried = await checkCall<NetEngineJoinProbe>('netEngine.join.probe', { ticket, arrival })
       if (!live) return
@@ -281,7 +269,7 @@ export function CheckStep({
         .request('netEngine.join.probe.cancel', { ticket })
         .catch(() => undefined)
     }
-  }, [ticket, arrival, checks, probes, round, checkCall])
+  }, [ticket, arrival, round, checkCall])
 
   const name = preview?.name || check?.name || host || UNNAMED_HOST
   // A pasted in-person link: its host's id is compared with the other screen before anything is sent. The id is the
@@ -289,15 +277,12 @@ export function CheckStep({
   const kind = preview?.kind ?? check?.kind
   const confirming = arrival === 'link' && kind === 1
   const device = check?.hostDevice
-  const unsupported = confirming && !!status && (!hasFeatures(status, 'confirmed-link') || !checks)
   const unread = confirming && !check && !!checker.error && !checker.busy
-  const blocked = unsupported
-    ? { why: 'This link works only when scanned.', todo: 'Scan its QR code, or update networking here.' }
-    : unread
-      ? { why: 'Couldn’t read this link here.', todo: 'Check again, or ask for a new link.' }
-      : check
-        ? cannotUse(name, check, probe)
-        : undefined
+  const blocked = unread
+    ? { why: 'Couldn’t read this link here.', todo: 'Check again, or ask for a new link.' }
+    : check
+      ? cannotUse(name, check, probe)
+      : undefined
   const ways = check ? linkWays(check) : []
 
   const connect = async () => {
@@ -360,16 +345,14 @@ export function CheckStep({
             <span className="chat-error">{blocked.why}</span>
           </p>
           <p className="settings-muted engine-check-todo">{blocked.todo}</p>
-          {!unsupported && (
-            <button
-              type="button"
-              className="settings-btn"
-              disabled={checker.busy}
-              onClick={() => setRound(round + 1)}
-            >
-              Check again
-            </button>
-          )}
+          <button
+            type="button"
+            className="settings-btn"
+            disabled={checker.busy}
+            onClick={() => setRound(round + 1)}
+          >
+            Check again
+          </button>
         </div>
       ) : probing ? (
         <DelayedLoader label={`Checking ${name} from here`} />
@@ -380,13 +363,11 @@ export function CheckStep({
         </p>
       ) : (
         <p className="settings-muted" role="status">
-          {!checks || !probes
-            ? 'Connect tries each way it names.'
-            : probe
-              ? 'Couldn’t check from here. Connect still tries.'
-              : check
-                ? 'Connect tries each way it names.'
-                : 'Reading the code…'}
+          {probe
+            ? 'Couldn’t check from here. Connect still tries.'
+            : check
+              ? 'Connect tries each way it names.'
+              : 'Reading the code…'}
         </p>
       )}
       <AlsoLet

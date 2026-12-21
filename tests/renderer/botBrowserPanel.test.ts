@@ -142,6 +142,43 @@ describe("a bot's browser in its side panel", () => {
     expect(stripTabs().map((tab) => text(tab.querySelector('.main-view-tab-label')))).toEqual(['Example'])
   })
 
+  it('keeps A selected when B arrives on the home inventory and marks agent activity on B', async () => {
+    state = {
+      ...state,
+      tabs: [{ id: 'a', url: 'https://draft.example/', title: 'Draft A', loading: false, canGoBack: false, canGoForward: false }],
+      selectedId: 'a'
+    }
+    act(() => root.render(createElement(Panel, { bot: localBot })))
+    await settle()
+    await act(async () => {
+      state = {
+        ...state,
+        tabs: [
+          ...state.tabs,
+          { id: 'b', url: 'https://work.example/', title: 'Work B', loading: false, canGoBack: false, canGoForward: false }
+        ],
+        agentTarget: { profileId: 'prf_one', threadId: HOME, tabId: 'b' },
+        controls: { b: { holder: 'agent', epoch: 2 } }
+      }
+      push?.(state)
+    })
+    await settle()
+    expect(stripTabs().map((tab) => [
+      text(tab.querySelector('.main-view-tab-label')),
+      tab.classList.contains('active'),
+      tab.querySelector('.main-view-tab-activity')?.classList.contains('is-working') ?? false
+    ])).toEqual([
+      ['Draft A', true, false],
+      ['Work B', false, true]
+    ])
+    await act(async () => {
+      state = { ...state, controls: { b: { holder: 'asked', epoch: 3, asks: 'Solve the captcha' } } }
+      push?.(state)
+    })
+    await settle()
+    expect(stripTabs()[1]!.querySelector('.main-view-tab-activity')?.classList.contains('is-asked')).toBe(true)
+  })
+
   it('respects a restricted remote picker and never requests a local native tab', async () => {
     const remote = { ...localBot, id: 'bot-r', lives: { node: 'nod_0123456789abcdefghjkmnpqrs', name: 'Mac mini' } } as unknown as BotSummary
     act(() => root.render(createElement(function Remote() {

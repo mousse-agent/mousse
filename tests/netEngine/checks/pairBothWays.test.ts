@@ -21,6 +21,7 @@ import {
   REAL_HELPER,
   rowFor,
   step,
+  inviteWay,
   type Computer
 } from './harness'
 
@@ -132,7 +133,7 @@ describe('phase1a.pair-both-ways', () => {
           hit = true
           return true
         }
-        const invite = await owner.dispatch('netEngine.invite', {}, true)
+        const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
         const stopApproving = approveAll(owner)
         try {
           // The join itself may end with the stop.

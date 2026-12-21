@@ -318,7 +318,7 @@ export function devicesHostPorts(
       } catch (error) {
         // Saved, but networking has not applied it yet: a receipt, never a failure (the row says so until it is).
         const reason = (error as { details?: { reason?: unknown } } | undefined)?.details?.reason
-        if (error instanceof NetError && (reason === 'role_pending' || reason === 'role_unsupported')) return { applied: false }
+        if (error instanceof NetError && reason === 'role_pending') return { applied: false }
         throw error
       }
     },

@@ -30,7 +30,7 @@ import {
 } from './pairingParts'
 import { DirectInvitePanel, type DirectWay } from './PairWithIpParts'
 import { JoinedLine } from './SendLinkParts'
-import { hasFeatures, WAY_LABEL, WAY_ORDER, wayFix, wayReason } from './ways'
+import { WAY_LABEL, WAY_ORDER, wayFix, wayReason } from './ways'
 
 /** A code-free pairing link: the text to copy, which its QR code holds too. */
 interface Invite {
@@ -74,17 +74,11 @@ export function LetDeviceInDialog({
 }) {
   const engine = status && status.helper.state !== 'not_in_build' ? status : undefined
   const ready = engine?.helper.state === 'running'
-  const picker = hasFeatures(status, 'route-readiness', 'invite-way')
-  // A link names its way only to a helper that takes one.
-  const pickWay = hasFeatures(status, 'invite-way')
   const [view, setView] = useState<View | undefined>(
     initial?.kind === 'tunnel' ? 'tunnel' : initial?.kind === 'link' ? 'code' : undefined
   )
-  // Pair with IP, only from a helper that lists it. A Pair with IP code this computer shows already opens that tab.
-  const pairWithIp = hasFeatures(status, 'pair-with-ip')
-  const shownDirect = pairWithIp
-    ? engine?.directs?.find((item) => !item.ended && !item.enrolled)
-    : undefined
+  // A Pair with IP code this computer shows already opens that tab.
+  const shownDirect = engine?.directs?.find((item) => !item.ended && !item.enrolled)
   const [share, setShare] = useState<Share>(initial?.kind !== 'link' && shownDirect ? 'ip' : 'link')
   // The way of each tab, so switching tabs keeps the way each one shows.
   const [wayOf, setWayOf] = useState<Partial<Record<Share, NetEngineWay>>>(() =>
@@ -95,31 +89,29 @@ export function LetDeviceInDialog({
   // The QR code under the link stays open or hidden across tabs.
   const [qr, setQr] = useState(false)
   const take = useInviteKeeper(engine?.invites)
-  const ways = useWays(picker && ready, status)
+  const ways = useWays(ready, status)
   // The tunnel's setup is a step here when this computer can run Cloudflare Tunnel itself.
-  const managedTunnel = hasFeatures(status, 'managed-tunnel') && !!engine?.cloudflare
+  const managedTunnel = !!engine?.cloudflare
   const setUp = (next: NetEngineWay) => (next === 'tunnel' && managedTunnel ? setView('tunnel') : onSetUp(next))
   // A device asked to come in (or was let in): the dialog shows only that.
   const [answering, setAnswering] = useState(false)
   const { busy, error, setError, call } = useDaemonCall()
 
-  // Resume an existing Pair with IP code. Otherwise, wait for the choices unless the helper can't scope a link.
+  // Resume an existing Pair with IP code. Otherwise, wait for the choices: every link names its one way.
   useEffect(() => {
     if (view || !ready) return
-    if (!picker || way) setView('code')
+    if (way) setView('code')
     else if (ways.list) setView('ways')
-  }, [view, ready, picker, ways.list, way])
+  }, [view, ready, ways.list, way])
 
   const pickShare = (next: Share) => {
     if (next === share) return
     if (view === 'code' && !wayOf[next]) {
       // Keep the way already chosen if the new tab supports it.
-      if (picker && way && (next === 'link' || DIRECT_WAYS.includes(way))) {
+      if (way && (next === 'link' || DIRECT_WAYS.includes(way))) {
         setWayOf((all) => ({ ...all, [next]: way }))
-      } else if (picker) {
+      } else {
         setView('ways')
-      } else if (next === 'ip') {
-        setWayOf((all) => ({ ...all, ip: 'lan' }))
       }
     } else if (view === 'ways' && wayOf[next]) {
       setView('code')
@@ -132,7 +124,7 @@ export function LetDeviceInDialog({
   }
 
   const back =
-    view === 'tunnel' && picker
+    view === 'tunnel'
       ? () => setView('ways')
       : view === 'ways' && way
         ? () => setView('code')
@@ -148,11 +140,11 @@ export function LetDeviceInDialog({
       onClose={onClose}
     >
       <div className="engine-dialog" data-step={view ?? 'starting'}>
-        {!view && status && (!ready || !picker) && <Preparing helper={status.helper} ready={ready && !error} />}
-        {((!view && ready && picker) || (view === 'ways' && !ways.list)) && !ways.error && (
+        {!view && status && !ready && <Preparing helper={status.helper} ready={ready && !error} />}
+        {((!view && ready) || (view === 'ways' && !ways.list)) && !ways.error && (
           <DelayedLoader label="Checking connection options" />
         )}
-        {(view === 'ways' || view === 'code') && pairWithIp && !answering && (
+        {(view === 'ways' || view === 'code') && !answering && (
           <Segmented
             ariaLabel="How to share it"
             value={share}
@@ -178,14 +170,13 @@ export function LetDeviceInDialog({
         {view === 'tunnel' && (
           <CloudflareSetup
             connection={engine?.cloudflare}
-            readiness={hasFeatures(status, 'route-readiness')}
             onMake={() => makeFor('tunnel')}
             onOwnTunnel={() => onSetUp('tunnel')}
           />
         )}
         {view === 'code' && engine && (
           <>
-            {share === 'ip' && pairWithIp ? (
+            {share === 'ip' ? (
               way && DIRECT_WAYS.includes(way) ? (
                 <DirectInvitePanel
                   key={way}
@@ -199,13 +190,12 @@ export function LetDeviceInDialog({
                   Needs the same network or Tailscale.
                 </p>
               )
-            ) : (
+            ) : way ? (
               <LinkStep
-                key={way ?? 'any'}
+                key={way}
                 status={engine}
                 ready={ready}
-                way={pickWay ? way : undefined}
-                picker={picker}
+                way={way}
                 take={take}
                 qr={qr}
                 onQr={setQr}
@@ -215,12 +205,10 @@ export function LetDeviceInDialog({
                 setError={setError}
                 onAnswering={setAnswering}
               />
-            )}
-            {picker && !answering && (
+            ) : null}
+            {way && !answering && (
               <div className="engine-pair-row">
-                <span title={way ? undefined : 'Any ready way'}>
-                  Connects over {way ? WAY_LABEL[way] : 'any ready way'}
-                </span>
+                <span>Connects over {WAY_LABEL[way]}</span>
                 <button type="button" className="engine-quiet-btn" onClick={() => setView('ways')}>
                   Pick another way
                 </button>
@@ -370,11 +358,11 @@ function WayPicker({
 }
 
 /** The open link this computer made for `way` (any way when the helper names none), newest first. */
-const openLinkFor = (invites: NetEngineInvite[] | undefined, way: NetEngineWay | undefined, now: number) =>
+const openLinkFor = (invites: NetEngineInvite[] | undefined, way: NetEngineWay, now: number) =>
   invites?.find(
     (item) =>
       item.kind === 'link' &&
-      (way ? item.way === way : true) &&
+      item.way === way &&
       (item.expiresAt === undefined || toMs(item.expiresAt) > now)
   )
 
@@ -387,7 +375,6 @@ function LinkStep({
   status,
   ready,
   way,
-  picker,
   take,
   qr,
   onQr,
@@ -399,8 +386,7 @@ function LinkStep({
 }: {
   status: NetEngineStatus
   ready: boolean
-  way?: NetEngineWay
-  picker: boolean
+  way: NetEngineWay
   take: TakeInvite
   qr: boolean
   onQr: (open: boolean) => void
@@ -418,7 +404,7 @@ function LinkStep({
   const [fresh, setFresh] = useState(false)
   // The link shown ended by itself (expired) or from elsewhere (revoked): no new one until New link.
   const [ended, setEnded] = useState<'expired' | 'revoked' | 'used' | 'ended' | undefined>(() =>
-    take.ended?.(`link:${way ?? 'any'}`) ? 'ended' : undefined
+    take.ended?.(`link:${way}`) ? 'ended' : undefined
   )
   // The devices that asked on the shown link, and the link once it ended: one answered elsewhere (Active invites,
   // another window) used it.
@@ -428,7 +414,7 @@ function LinkStep({
   useEffect(() => {
     if (!ready || invite || allowed || ended) return
     let live = true
-    const key = `link:${way ?? 'any'}`
+    const key = `link:${way}`
     const make = async (): Promise<Invite> => {
       const open = fresh ? undefined : openLinkFor(status.invites, way, Date.now())
       if (open) {
@@ -437,7 +423,7 @@ function LinkStep({
           .catch(() => undefined)
         if (share?.uri) return { invitation: open.invitation, uri: share.uri, expiresAt: open.expiresAt }
       }
-      const answer = await call<Invite>('netEngine.invite', way ? { way } : {})
+      const answer = await call<Invite>('netEngine.invite', { way })
       if (!answer) throw new Error('not made')
       return answer.value
     }
@@ -575,7 +561,6 @@ function LinkStep({
         levels={levels}
         onLevel={(request, fields) => setLevels((all) => ({ ...all, [request]: fields }))}
         busy={busy}
-        showDevice={hasFeatures(status, 'pair-with-ip')}
         onAnswer={(item, yes, access) => void answer(item, yes, access)}
       />
     )
@@ -628,11 +613,6 @@ function LinkStep({
             <div className="engine-qr">
               <QrCode text={invite.uri} />
             </div>
-          )}
-          {!picker && (
-            <p className="engine-hint" title="This networking version picks the way itself.">
-              Update networking to pick how it connects.
-            </p>
           )}
         </div>
       ) : error ? null : ready ? (
