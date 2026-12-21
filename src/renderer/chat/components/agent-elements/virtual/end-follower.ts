@@ -58,7 +58,21 @@ export function createEndFollower(options: {
   let collapseFrame = 0;
   /** The person folded something near the end away (`closeNext`): the next shrink is not held. */
   let closing = false;
-  let lastAnchor: { row: Element; prompt: Element | null; turn?: Element | null; rowTop: number; promptBottom: number } | null = null;
+  let lastAnchor: {
+    row: Element;
+    prompt: Element | null;
+    turn?: Element | null;
+    rowTop: number;
+    promptBottom: number;
+    /** The row's width: the transcript column's, which every row fills. */
+    width: number;
+  } | null = null;
+  /**
+   * The column changed width this frame or the one before: the transcript is still wrapping again. Parts that fold by
+   * their measured height (a long queued message, the queue's fold) settle a frame after the width changes.
+   */
+  let rewrapping = false;
+  let rewrapFrame = 0;
 
   const setReserve = (px: number) => {
     const next = Math.max(0, Math.round(px));
@@ -67,8 +81,24 @@ export function createEndFollower(options: {
     if (reserveEl) reserveEl.style.height = next ? `${next}px` : "";
   };
 
+  /** A viewport position in scroll space. */
+  const scrollOffset = (container: HTMLElement, y: number) =>
+    y - container.getBoundingClientRect().top - container.clientTop + container.scrollTop;
   const offsetIn = (container: HTMLElement, el: Element, edge: "top" | "bottom" = "top") =>
-    el.getBoundingClientRect()[edge] - container.getBoundingClientRect().top - container.clientTop + container.scrollTop;
+    scrollOffset(container, el.getBoundingClientRect()[edge]);
+
+  /** Marks the transcript as wrapping again until the frame after this one has been laid out. */
+  const startRewrap = () => {
+    rewrapping = true;
+    if (rewrapFrame) cancelAnimationFrame(rewrapFrame);
+    // The first callback runs as the next frame starts, before its layout; the second, as the frame after it starts.
+    rewrapFrame = requestAnimationFrame(() => {
+      rewrapFrame = requestAnimationFrame(() => {
+        rewrapFrame = 0;
+        rewrapping = false;
+      });
+    });
+  };
 
   /** Where the content ends: the top of the space under it. */
   const contentHeight = (container: HTMLElement) =>
@@ -162,24 +192,32 @@ export function createEndFollower(options: {
    * when the transcript is replaced by a newest part that starts inside the running turn (the turn shows without its
    * prompt, under another key, maybe with a Starting row under it). How far the content above it moved cannot be
    * measured then. A turn added after the last one, or a turn taking the Starting row's place, is not a replacement.
+   * `rewrapped` when the column changed width (the side panel opening or closing beside it, the window resized) in
+   * this frame or the one before: every line of the transcript wraps again, the reply's too, so nothing left near the
+   * end.
    */
-  const shiftAbove = (container: HTMLElement): { moved: number; replaced: boolean } => {
+  const shiftAbove = (container: HTMLElement): { moved: number; replaced: boolean; rewrapped: boolean } => {
     const anchor = options.tailAnchor?.();
     const previous = lastAnchor;
-    lastAnchor = anchor ? {
+    const rowBox = anchor?.row.getBoundingClientRect();
+    lastAnchor = anchor && rowBox ? {
       ...anchor,
-      rowTop: offsetIn(container, anchor.row),
+      rowTop: scrollOffset(container, rowBox.top),
       promptBottom: anchor.prompt ? offsetIn(container, anchor.prompt, "bottom") : 0,
+      width: rowBox.width,
     } : null;
     const replaced = Boolean(
       previous?.turn && lastAnchor?.turn && previous.turn !== lastAnchor.turn && !previous.turn.isConnected,
     );
-    if (!lastAnchor || !previous || previous.row !== lastAnchor.row) return { moved: 0, replaced };
+    if (previous && lastAnchor && Math.abs(lastAnchor.width - previous.width) >= 0.5) startRewrap();
+    const rewrapped = rewrapping;
+    if (!lastAnchor || !previous || previous.row !== lastAnchor.row) return { moved: 0, replaced, rewrapped };
     return {
       moved: lastAnchor.prompt && lastAnchor.prompt === previous.prompt
         ? lastAnchor.promptBottom - previous.promptBottom
         : lastAnchor.rowTop - previous.rowTop,
       replaced,
+      rewrapped,
     };
   };
 
@@ -190,8 +228,14 @@ export function createEndFollower(options: {
     const shift = shiftAbove(container);
     // A replaced last turn: the whole change is taken for the transcript above it changing, not for something near
     // the end leaving. Holding it would leave the view on empty space until the person scrolls up; a space already
-    // held keeps its size under the reply.
-    const moved = shift.replaced ? content - lastContent : shift.moved;
+    // held keeps its size under the reply. A column that changed width: the content that got shorter wrapped onto
+    // fewer lines (the reply as a side panel closes) and is not held either; content that got taller grows into a
+    // space already held, as the reply does.
+    const moved = shift.replaced
+      ? content - lastContent
+      : shift.rewrapped
+        ? Math.min(0, content - lastContent)
+        : shift.moved;
     lastContent += moved;
     if (holdTotal !== null) holdTotal += moved;
     sizeReserve(container, content);
@@ -321,6 +365,8 @@ export function createEndFollower(options: {
     dispose() {
       stopCollapse();
       releaseHold();
+      if (rewrapFrame) cancelAnimationFrame(rewrapFrame);
+      rewrapFrame = 0;
     },
   };
 }
