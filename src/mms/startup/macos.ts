@@ -226,7 +226,9 @@ export async function launchdJobUsesShim(
  * - Otherwise tries `kickstart` first; if the job is not loaded yet, falls back to `bootstrap` (which starts it
  *   because `RunAtLoad` is true).
  * - If `bootstrap` fails due to a race (whether "already loaded" or macOS's `Bootstrap failed: 5: Input/output error`),
- *   rechecks `launchctl print`; if the job registered meanwhile, retries `kickstart` once and returns `{ ok: true }`.
+ *   rechecks `launchctl print`; if the job registered meanwhile, retries `kickstart` once. Only a `kickstart` that
+ *   succeeds counts: a registered job that still will not start returns launchctl's error, so the app reports it at
+ *   once instead of waiting out the start timeout.
  */
 export async function startMacosLaunchdService(
   run: typeof runCommand = runCommand,
@@ -241,14 +243,10 @@ export async function startMacosLaunchdService(
     if (printed?.code === 0 && launchdPrintUsesShim(printed.stdout)) {
       await run('launchctl', ['bootout', target]).catch(() => undefined)
       const reloaded = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
-      if (reloaded.code === 0 || ALREADY_LOADED_ERROR.test(`${reloaded.stderr}\n${reloaded.stdout}`)) {
-        return { ok: true }
-      }
+      if (reloaded.code === 0) return { ok: true }
+      if (ALREADY_LOADED_ERROR.test(`${reloaded.stderr}\n${reloaded.stdout}`)) return kickstartLoaded(run, target)
       const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
-      if (recheck?.code === 0) {
-        await run('launchctl', ['kickstart', target]).catch(() => undefined)
-        return { ok: true }
-      }
+      if (recheck?.code === 0) return kickstartLoaded(run, target)
       return {
         ok: false,
         detail: reloaded.stderr.trim() || `reload bootstrap exit ${reloaded.code}`
@@ -264,16 +262,10 @@ export async function startMacosLaunchdService(
     if (kicked.code === 0) return { ok: true }
     const bootstrapped = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
     if (bootstrapped.code === 0) return { ok: true }
-    if (ALREADY_LOADED_ERROR.test(`${bootstrapped.stderr}\n${bootstrapped.stdout}`)) {
-      await run('launchctl', ['kickstart', target]).catch(() => undefined)
-      return { ok: true }
-    }
+    if (ALREADY_LOADED_ERROR.test(`${bootstrapped.stderr}\n${bootstrapped.stdout}`)) return kickstartLoaded(run, target)
     // macOS can report an already-loaded race as "Bootstrap failed: 5: Input/output error"; recheck registration.
     const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
-    if (recheck?.code === 0) {
-      await run('launchctl', ['kickstart', target]).catch(() => undefined)
-      return { ok: true }
-    }
+    if (recheck?.code === 0) return kickstartLoaded(run, target)
     return {
       ok: false,
       detail:
@@ -284,6 +276,20 @@ export async function startMacosLaunchdService(
   } catch (error) {
     return { ok: false, detail: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/** Kickstarts a job launchd already holds. Success only when `kickstart` succeeds; otherwise launchctl's error. */
+async function kickstartLoaded(
+  run: typeof runCommand,
+  target: string
+): Promise<{ ok: boolean; detail?: string }> {
+  const kicked = await run('launchctl', ['kickstart', target]).catch((error: unknown) => ({
+    code: -1,
+    stdout: '',
+    stderr: error instanceof Error ? error.message : String(error)
+  }))
+  if (kicked.code === 0) return { ok: true }
+  return { ok: false, detail: kicked.stderr.trim() || kicked.stdout.trim() || `kickstart exit ${kicked.code}` }
 }
 
 /**

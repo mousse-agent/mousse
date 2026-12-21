@@ -22,6 +22,8 @@ const {
   startMacosLaunchdService,
   tieLaunchAgentToBundle
 } = await import('../src/mms/startup/macos')
+const { runCommand } = await import('../src/mms/startup/run')
+const { tieLaunchAgentFirst } = await import('../src/cli/commands/service')
 
 const dirs: string[] = []
 afterEach(() => {
@@ -310,5 +312,79 @@ describe('starting the macOS LaunchAgent', () => {
     // Hand-edited shim plist still on disk: avoid a reload loop.
     writeFileSync(getLaunchAgentPath(home), `<plist><string>${cli}</string></plist>`)
     expect(await launchdJobUsesShim(printShim, 501, home)).toBe(false)
+  })
+})
+
+describe('a registered LaunchAgent that launchd will not start', () => {
+  // Each row reaches a job launchd already holds, then its kickstart fails: the start must fail with launchctl's error
+  // at once, not report success and leave the app waiting out its start timeout.
+  const target = 'gui/501/com.ryspa.mousse.mms'
+  const kickError = { code: 37, stdout: '', stderr: 'Could not kickstart service: 37: Operation already in progress' }
+  const notLoaded = { code: 113, stdout: '', stderr: 'Could not find service' }
+  const loaded = (program: string) => ({ code: 0, stdout: `${target} = {\n\tprogram = ${program}\n}\n`, stderr: '' })
+  const noneDisabled = { code: 0, stdout: 'disabled services = {\n}\n', stderr: '' }
+  it.each([
+    {
+      row: 'bootstrap says already loaded',
+      print: [notLoaded],
+      bootstrap: { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Service already loaded' }
+    },
+    {
+      row: 'bootstrap fails with an I/O error and print then finds the job',
+      print: [notLoaded, loaded('/Applications/Mousse.app/Contents/MacOS/Mousse')],
+      bootstrap: { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }
+    },
+    {
+      row: 'reloading a cached shim job fails and print then finds the job',
+      print: [
+        loaded('/Applications/Mousse.app/Contents/Resources/mousse-cli'),
+        loaded('/Applications/Mousse.app/Contents/MacOS/Mousse')
+      ],
+      bootstrap: { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }
+    }
+  ])('$row → fails with the kickstart error', async ({ print, bootstrap }) => {
+    const prints = [...print]
+    const run = async (_cmd: string, args: string[]) => {
+      if (args[0] === 'print') return prints.shift() ?? notLoaded
+      if (args[0] === 'print-disabled') return noneDisabled
+      if (args[0] === 'bootstrap') return bootstrap
+      if (args[0] === 'kickstart') return kickError
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    expect(await startMacosLaunchdService(run, 501, '/Users/alice')).toEqual({
+      ok: false,
+      detail: kickError.stderr
+    })
+  })
+})
+
+describe('the service launchd starts, while launchd still runs the old shim job', () => {
+  // `mousse-cli service run` under launchd: the plist on disk was already moved to Contents/MacOS/Mousse (so there is
+  // nothing to rewrite), but launchd still runs the job it loaded from the old Contents/Resources/mousse-cli plist.
+  it.each([
+    { row: 'launchd runs the old shim', program: 'Contents/Resources/mousse-cli', reloads: true },
+    { row: 'launchd runs the app binary', program: 'Contents/MacOS/Mousse', reloads: false }
+  ])('$row → reloads: $reloads', async ({ program, reloads }) => {
+    const { cli, home } = bundle(INFO)
+    mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true })
+    const plist = buildLaunchAgentPlist(cli, '/Users/alice/.mousse', 'com.ryspa.mousse')
+    writeFileSync(getLaunchAgentPath(home), plist)
+    const app = cli.replace(/\/Contents\/Resources\/mousse-cli$/u, '')
+    vi.mocked(runCommand).mockImplementationOnce(async (_cmd, args) =>
+      args[0] === 'print'
+        ? { code: 0, stdout: `gui/501/com.ryspa.mousse.mms = {\n\tprogram = ${app}/${program}\n}\n`, stderr: '' }
+        : { code: 0, stdout: '', stderr: '' }
+    )
+    const reload = vi.fn(() => true)
+    const reloaded = await tieLaunchAgentFirst({
+      cliPath: cli,
+      userHome: home,
+      serviceName: 'com.ryspa.mousse.mms',
+      reload,
+      waitMs: 0
+    })
+    expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(plist)
+    expect(reloaded).toBe(reloads)
+    expect(reload).toHaveBeenCalledTimes(reloads ? 1 : 0)
   })
 })
