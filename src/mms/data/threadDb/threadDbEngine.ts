@@ -114,8 +114,9 @@ interface Connection {
   statements: Map<string, StatementSync>
   timer?: ReturnType<typeof setTimeout>
   /**
-   * The database's generation on this connection: it moves on with every use (every save among them), so a checkpoint
-   * or idle close asked for at one generation does nothing once the connection was used since (`closeIdle`).
+   * The connection's generation: a new value from one counter for this whole thread at every use (every save among
+   * them), never reused by another connection, also one opened again at the same path. A checkpoint or idle close asked
+   * for at one generation does nothing once the connection was used since or replaced (`closeIdle`).
    */
   generation: number
 }
@@ -213,10 +214,17 @@ export function dataFromLoad(load: DbLoad): StoredThreadData {
   return compose(collections, state)
 }
 
+/** The most thread databases the write worker keeps open; past it, the least recently used closes. */
+export const WRITE_WORKER_MAX_OPEN = 32
+
 /** How long the write worker keeps an idle thread database open before closing it and queuing maintenance. */
 export const THREAD_DB_WRITE_IDLE_CLOSE_MS = 60_000
 
+/** The last generation handed out to a connection, by any engine of this thread (`Connection.generation`). */
+let lastGeneration = 0
+
 export class ThreadDbEngine {
+  /** Open connections, least recently used first: each use moves its connection to the end. */
   private readonly connections = new Map<string, Connection>()
 
   /** `onOpenCount` hears the number of open connections each time it changes (the memory monitor's shared counter). */
@@ -230,6 +238,8 @@ export class ThreadDbEngine {
      * connection closed before that checkpoint would copy the whole WAL into the database on this thread.
      */
     onIdle?: (dir: string, generation: number) => void
+    /** The most connections kept open; opening one more closes the least recently used (it checkpoints as it closes). */
+    maxOpen?: number
   }) {}
 
   /** Open SQLite connections held by this engine (the memory monitor's count). */
@@ -269,8 +279,16 @@ export class ThreadDbEngine {
       connection = { db, ino: stat.ino, statements: new Map(), generation: 0 }
       this.connections.set(dir, connection)
       this.options.onOpenCount?.(this.connections.size)
+      const max = this.options.maxOpen
+      if (max !== undefined) for (const oldest of this.connections.keys()) {
+        if (this.connections.size <= max) break
+        if (oldest !== dir) this.close(oldest)
+      }
+    } else {
+      this.connections.delete(dir)
+      this.connections.set(dir, connection)
     }
-    connection.generation += 1
+    connection.generation = ++lastGeneration
     this.armIdle(dir, connection)
     return connection
   }

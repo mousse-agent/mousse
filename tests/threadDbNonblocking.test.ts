@@ -2,13 +2,14 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getThreadDbWorkerBuildOptions } from '../scripts/build-cli.mjs'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
+import { IDLE_CHECKPOINT_RETRIES, ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import * as threadDbEngine from '../src/mms/data/threadDb/threadDbEngine'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import type { ChatMessage } from '../src/shared/types'
@@ -286,6 +287,180 @@ describe('thread.db maintenance lane and quiesce', () => {
       expect(size(wal)).toBe(0)
     } finally {
       await client.close()
+    }
+  })
+
+  /** The client's maintenance worker, started, for a test to hold or change its answers. */
+  type Maintenance = { stats: Int32Array; callCancellable: (op: string, args: unknown[]) => { state: Int32Array; promise: Promise<unknown> } }
+  async function startedMaintenance(client: ThreadDbClient, spare: string): Promise<Maintenance> {
+    mkdirSync(spare, { recursive: true })
+    client.callSync('create', spare)
+    await client.scheduleCheckpoint(spare)
+    return (client as unknown as { maintenance: Maintenance }).maintenance
+  }
+  const size = (path: string): number => (existsSync(path) ? statSync(path).size : 0)
+
+  // A checkpoint answer from before a quiesce must not match the connection opened again at the same path afterwards.
+  it('an idle close never matches a checkpoint asked for before the database was quiesced and opened again', async () => {
+    const dir = join(out, 'generation-reopen')
+    mkdirSync(dir, { recursive: true })
+    const client = new ThreadDbClient({ script: workerScript, writeIdleCloseMs: 20 })
+    const wal = join(dir, 'thread.db-wal')
+    try {
+      const maintenance = await startedMaintenance(client, join(out, 'generation-reopen-spare'))
+      client.callSync('create', dir)
+      const call = maintenance.callCancellable.bind(maintenance)
+      const release: Array<() => void> = []
+      maintenance.callCancellable = (op, args) => {
+        const sent = call(op, args)
+        if (args[0] !== dir) return sent
+        return { state: sent.state, promise: new Promise((resolve) => release.push(() => resolve(sent.promise))) }
+      }
+      let heard: () => void = () => undefined
+      const outcomes: Array<Promise<unknown>> = []
+      const schedule = client.scheduleCheckpoint.bind(client)
+      client.scheduleCheckpoint = (...args) => {
+        const outcome = schedule(...args)
+        if (args[0] === dir) { outcomes.push(outcome); heard() }
+        return outcome
+      }
+      const notice = (): Promise<void> => new Promise((resolve) => { heard = resolve })
+      const store = new ThreadDbStore(client)
+      let next = notice()
+      store.save(dir, { messages: [{ id: 'm1', role: 'user', content: 'a', timestamp: 't' } as ChatMessage] })
+      await next
+      // The folder is quiesced while that checkpoint's answer is on its way, then used again with a large write.
+      client.quiesce(dir)
+      next = notice()
+      client.callSync('info', dir)
+      new ThreadDbStore(client).save(dir, { messages: Array.from({ length: 8 }, (_, i) => ({ id: `n${i}`, role: 'user', content: String(i).repeat(32_000), timestamp: 't' }) as ChatMessage) })
+      await next
+      // Only the old answer arrives.
+      release[0]!()
+      await outcomes[0]
+      await new Promise((resolve) => setImmediate(resolve))
+      client.callSync('exists', dir)
+      expect((await client.diagnostics()).connections).toBe(1)
+      expect(size(wal)).toBeGreaterThan(200_000)
+      for (const answer of release) answer()
+    } finally {
+      await client.close()
+    }
+  })
+
+  // SQLite can answer a checkpoint with busy (another checkpoint held it off): that is not a finished checkpoint.
+  it('a checkpoint SQLite reports as busy does not let the idle connection close', async () => {
+    const dir = join(out, 'checkpoint-busy')
+    mkdirSync(dir, { recursive: true })
+    const client = new ThreadDbClient({ script: workerScript, writeIdleCloseMs: 20 })
+    try {
+      const maintenance = await startedMaintenance(client, join(out, 'checkpoint-busy-spare'))
+      client.callSync('create', dir)
+      const call = maintenance.callCancellable.bind(maintenance)
+      maintenance.callCancellable = (op, args) => {
+        const sent = call(op, args)
+        if (args[0] !== dir) return sent
+        // What SQLite answered while a competing checkpoint ran.
+        return { state: sent.state, promise: sent.promise.then(() => ({ busy: 1, log: -1, checkpointed: -1, vacuumed: false })) }
+      }
+      let heard: (outcome: Promise<unknown>) => void = () => undefined
+      const first = new Promise<Promise<unknown>>((resolve) => { heard = resolve })
+      const schedule = client.scheduleCheckpoint.bind(client)
+      client.scheduleCheckpoint = (...args) => {
+        const outcome = schedule(...args)
+        if (args[0] === dir) heard(outcome)
+        return outcome
+      }
+      new ThreadDbStore(client).save(dir, { messages: [{ id: 'm1', role: 'user', content: 'x'.repeat(64_000), timestamp: 't' } as ChatMessage] })
+      expect(await (await first)).toBe('partial')
+      await new Promise((resolve) => setImmediate(resolve))
+      client.callSync('exists', dir)
+      expect((await client.diagnostics()).connections).toBe(1)
+    } finally {
+      await client.close()
+    }
+  })
+
+  // A newer request for a folder does not hide an older checkpoint the worker is already running: quiesce waits for it.
+  it('quiesce waits for an older checkpoint of the folder still running after a newer one was asked for', async () => {
+    const dir = join(out, 'quiesce-superseded')
+    mkdirSync(dir, { recursive: true })
+    const client = new ThreadDbClient({ script: workerScript })
+    try {
+      const maintenance = await startedMaintenance(client, join(out, 'quiesce-superseded-spare'))
+      client.callSync('create', dir)
+      const call = maintenance.callCancellable.bind(maintenance)
+      const older = new Int32Array(new SharedArrayBuffer(4))
+      let finisher: Worker | undefined
+      maintenance.callCancellable = (op, args) => {
+        if (args[0] !== dir || finisher) return call(op, args)
+        // The older request, as the worker holds it while it opens the database: taken, not answered. Another thread
+        // finishes it 300 ms later, as the worker would.
+        Atomics.store(older, 0, 1)
+        finisher = new Worker("const { workerData } = require('node:worker_threads'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); Atomics.store(workerData, 0, 3); Atomics.notify(workerData, 0)", { eval: true, workerData: older })
+        const done = new Promise((resolve) => finisher!.once('exit', () => resolve({ busy: 0, log: 0, checkpointed: 0 })))
+        return { state: older, promise: done }
+      }
+      const first = client.scheduleCheckpoint(dir, 1)
+      const second = client.scheduleCheckpoint(dir, 2)
+      client.quiesce(dir)
+      expect(Atomics.load(older, 0)).toBe(3)
+      await Promise.all([first, second])
+    } finally {
+      await client.close()
+    }
+  })
+
+  // A reader that never lets the checkpoint finish does not keep the connection open for good: after the retries the
+  // write worker closes it anyway.
+  it('an idle connection closes once the checkpoint retries are used up', async () => {
+    const dir = join(out, 'idle-close-retries')
+    mkdirSync(dir, { recursive: true })
+    const client = new ThreadDbClient({ script: workerScript, writeIdleCloseMs: 20 })
+    try {
+      client.callSync('create', dir)
+      const store = new ThreadDbStore(client)
+      const first = [{ id: 'm1', role: 'user', content: 'x'.repeat(64_000), timestamp: 't' } as ChatMessage]
+      store.save(dir, { messages: first })
+      const reader = new DatabaseSync(join(dir, 'thread.db'), { readOnly: true })
+      reader.exec('BEGIN; SELECT count(*) FROM items;')
+      const outcomes: Array<Promise<unknown>> = []
+      let enough: () => void = () => undefined
+      const tried = new Promise<void>((resolve) => { enough = resolve })
+      const schedule = client.scheduleCheckpoint.bind(client)
+      client.scheduleCheckpoint = (...args) => {
+        const outcome = schedule(...args)
+        if (args[0] === dir && outcomes.push(outcome) === IDLE_CHECKPOINT_RETRIES + 1) enough()
+        return outcome
+      }
+      try {
+        store.save(dir, { messages: [...first, { id: 'm2', role: 'user', content: 'y'.repeat(64_000), timestamp: 't' } as ChatMessage] })
+        await tried
+        expect(await Promise.all(outcomes)).toEqual(Array(IDLE_CHECKPOINT_RETRIES + 1).fill('partial'))
+        await new Promise((resolve) => setImmediate(resolve))
+        client.callSync('exists', dir)
+        expect((await client.diagnostics()).connections).toBe(0)
+      } finally {
+        reader.exec('ROLLBACK')
+        reader.close()
+      }
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('the write engine keeps at most its cap of databases open', () => {
+    const dirs = Array.from({ length: 5 }, (_, i) => join(out, `cap-${i}`))
+    const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 60_000, checkpointOnClose: false, onIdle: () => undefined, maxOpen: 3 })
+    try {
+      for (const dir of dirs) {
+        mkdirSync(dir, { recursive: true })
+        engine.create(dir)
+      }
+      for (const dir of dirs) engine.info(dir)
+      expect(engine.openCount()).toBe(3)
+    } finally {
+      engine.closeAll(true)
     }
   })
 

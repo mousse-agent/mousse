@@ -130,6 +130,17 @@ export function finishRequest(state: Int32Array): void {
   Atomics.notify(state, 0)
 }
 
+interface CheckpointJob { generation: number; state: Int32Array; promise: Promise<CheckpointOutcome>; stats: Int32Array }
+
+/**
+ * What a maintenance checkpoint's answer means: `ran` only when SQLite was not kept from it (`busy` 0) and every WAL frame
+ * is in the database (`checkpointed` equals `log`); anything else ran in part, or not at all.
+ */
+export function checkpointOutcome(result: { skipped?: boolean; busy?: number; log?: number; checkpointed?: number } | undefined): CheckpointOutcome {
+  if (result?.skipped) return 'cancelled'
+  return result?.busy === 0 && typeof result.log === 'number' && result.log === result.checkpointed ? 'ran' : 'partial'
+}
+
 /** How a queued maintenance checkpoint ended. */
 export type CheckpointOutcome =
   /** The whole WAL is in the database. */
@@ -328,7 +339,11 @@ export class ThreadDbClient {
   private indexer?: AsyncWorker
   private maintenance?: AsyncWorker
   /** The queued or running maintenance checkpoint of each folder, and the write worker's generation it was asked for. */
-  private readonly pendingCheckpoints = new Map<string, { generation: number; state: Int32Array; promise: Promise<CheckpointOutcome> }>()
+  /**
+   * Every maintenance checkpoint of each folder not answered yet, queued or running, with the write worker's generation
+   * it was asked for and the stats of the worker it went to. A newer request does not hide an older one still running.
+   */
+  private readonly pendingCheckpoints = new Map<string, Set<CheckpointJob>>()
   /** Fences (`isFence`) sent to the current write worker; the fence a bulk `closeAll` set; the one each `quiesce` set. */
   private sentFences = 0
   private bulkFence = 0
@@ -674,18 +689,20 @@ export class ThreadDbClient {
    * An idle database the write worker reported at `generation`: checkpointed on the maintenance worker, then closed by
    * the write worker, which SQLite would otherwise make checkpoint the whole WAL as the last connection. The write worker
    * closes only if nothing used the connection since (the checkpoint then left nothing to copy). A checkpoint a reader
-   * kept from finishing is tried again after another idle time, a few times; then the connection stays open until it is
-   * used, quiesced or closed. With no maintenance worker to run it, the write worker closes and checkpoints itself.
+   * kept from finishing is tried again after another idle time, a few times; then the connection closes anyway. With no
+   * maintenance worker to run it, the write worker closes and checkpoints itself. Either is logged once.
    */
   private async checkpointIdle(dir: string, generation: number): Promise<void> {
     const outcome = await this.scheduleCheckpoint(dir, generation)
     if (this.closed) return
     if (outcome === 'partial') {
       const tries = (this.idleRetries.get(dir) ?? 0) + 1
-      if (tries > IDLE_CHECKPOINT_RETRIES) return void this.idleRetries.delete(dir)
-      this.idleRetries.set(dir, tries)
-      this.writeInBackground('rearmIdle', dir, generation)
-      return
+      if (tries <= IDLE_CHECKPOINT_RETRIES) {
+        this.idleRetries.set(dir, tries)
+        this.writeInBackground('rearmIdle', dir, generation)
+        return
+      }
+      // Tried enough: the connection is not kept open for good. It closes, and SQLite checkpoints what it can as it does.
     }
     this.idleRetries.delete(dir)
     if (outcome === 'cancelled') return
@@ -703,26 +720,33 @@ export class ThreadDbClient {
    */
   scheduleCheckpoint(dir: string, generation = 0): Promise<CheckpointOutcome> {
     if (this.closed || this.inlineWrite) return Promise.resolve('unavailable')
-    const pending = this.pendingCheckpoints.get(dir)
-    if (pending?.generation === generation) return pending.promise
-    if (pending) Atomics.compareExchange(pending.state, 0, REQUEST_QUEUED, REQUEST_CANCELLED)
+    const jobs = this.pendingCheckpoints.get(dir)
+    for (const job of jobs ?? []) {
+      if (job.generation === generation) return job.promise
+      // An older generation's checkpoint not started yet is not needed any more; one already running stays tracked.
+      Atomics.compareExchange(job.state, 0, REQUEST_QUEUED, REQUEST_CANCELLED)
+    }
     if (!this.maintenance) {
       if (this.backingOff('maintenance')) return Promise.resolve('unavailable')
       this.maintenance = this.startIdleWorker('maintenance')
     }
-    const { state, promise } = this.maintenance.callCancellable('checkpoint', [dir])
-    const tracked = promise.then(
-      (value): CheckpointOutcome => {
-        const result = value as { skipped?: boolean; log?: number; checkpointed?: number } | undefined
-        if (result?.skipped) return 'cancelled'
-        return result?.log === result?.checkpointed ? 'ran' : 'partial'
-      },
-      (): CheckpointOutcome => 'failed'
-    ).finally(() => {
-      if (this.pendingCheckpoints.get(dir)?.state === state) this.pendingCheckpoints.delete(dir)
-    })
-    this.pendingCheckpoints.set(dir, { generation, state, promise: tracked })
-    return tracked
+    const worker = this.maintenance
+    const { state, promise } = worker.callCancellable('checkpoint', [dir])
+    const job: CheckpointJob = {
+      generation,
+      state,
+      stats: worker.stats,
+      promise: promise.then(
+        (value) => checkpointOutcome(value as Parameters<typeof checkpointOutcome>[0]),
+        (): CheckpointOutcome => 'failed'
+      ).finally(() => {
+        const left = this.pendingCheckpoints.get(dir)
+        left?.delete(job)
+        if (left?.size === 0) this.pendingCheckpoints.delete(dir)
+      })
+    }
+    this.pendingCheckpoints.set(dir, (jobs ?? new Set()).add(job))
+    return job.promise
   }
 
   /**
@@ -771,25 +795,24 @@ export class ThreadDbClient {
   }
 
   /**
-   * Cancels the folder's queued maintenance checkpoint unless the worker took it already, and then waits until it is
-   * answered or its worker stopped (`quiesce`, `quiesceAll`).
+   * Cancels each of the folder's maintenance checkpoints the worker has not taken yet, and waits for each it has until it
+   * is answered or its worker stopped (`quiesce`, `quiesceAll`).
    */
   private settleCheckpoint(dir: string): void {
-    const pending = this.pendingCheckpoints.get(dir)
-    if (pending) {
-      this.pendingCheckpoints.delete(dir)
-      // Cancel this folder's checkpoint unless the worker took it already: one compare-and-swap decides. A worker still
-      // starting, busy with another folder, or never started (it failed) has not taken it, and is not waited for.
-      if (Atomics.compareExchange(pending.state, 0, REQUEST_QUEUED, REQUEST_CANCELLED) === REQUEST_TAKEN) {
-        // Running now: wait until it is answered, or its worker stopped.
-        const stats = this.maintenance?.stats
-        const deadline = Date.now() + this.syncTimeoutMs
-        while (Atomics.load(pending.state, 0) === REQUEST_TAKEN) {
-          if (stats && Atomics.load(stats, WORKER_STAT_ALIVE) === WORKER_ENDED) break
-          const remaining = deadline - Date.now()
-          if (remaining <= 0) break
-          Atomics.wait(pending.state, 0, REQUEST_TAKEN, Math.min(remaining, 100))
-        }
+    const jobs = this.pendingCheckpoints.get(dir)
+    if (!jobs) return
+    this.pendingCheckpoints.delete(dir)
+    for (const job of jobs) {
+      // Cancel each unless the worker took it already: one compare-and-swap decides. A worker still starting, busy with
+      // another folder, or never started (it failed) has not taken it, and is not waited for.
+      if (Atomics.compareExchange(job.state, 0, REQUEST_QUEUED, REQUEST_CANCELLED) !== REQUEST_TAKEN) continue
+      // Running now: wait until it is answered, or its worker stopped.
+      const deadline = Date.now() + this.syncTimeoutMs
+      while (Atomics.load(job.state, 0) === REQUEST_TAKEN) {
+        if (Atomics.load(job.stats, WORKER_STAT_ALIVE) === WORKER_ENDED) break
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        Atomics.wait(job.state, 0, REQUEST_TAKEN, Math.min(remaining, 100))
       }
     }
   }

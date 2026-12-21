@@ -4,7 +4,7 @@
  */
 import v8 from 'node:v8'
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
-import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine } from './threadDbEngine'
+import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine, WRITE_WORKER_MAX_OPEN } from './threadDbEngine'
 import { finishRequest, isFence, runOp, takeRequest, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
 const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort; idleCloseMs?: number } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
@@ -35,6 +35,7 @@ if (data.role === 'write') {
     idleCloseMs: data.idleCloseMs ?? THREAD_DB_WRITE_IDLE_CLOSE_MS,
     checkpointOnClose: false,
     onOpenCount,
+    maxOpen: WRITE_WORKER_MAX_OPEN,
     // An idle database is checkpointed by the maintenance worker before this worker closes it (`closeIdle`), so the
     // checkpoint SQLite runs at the last close never copies the WAL here, behind other threads' saves. The notice
     // carries the connection's generation and how many fences (`quiesce`, `closeAll`) this worker had passed, so the
