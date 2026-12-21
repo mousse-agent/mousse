@@ -48,8 +48,10 @@ export interface DaemonStallWatchOptions {
   pollMs?: number
   /** Frames kept from each stack, from the innermost. */
   maxFrames?: number
-  /** Stalls sampled in any hour, at most. */
+  /** Stalls sampled in any hour, at most (severe stalls of `severeMs` or longer always sample). */
   maxPerHour?: number
+  /** A stall lasting this long always takes a stack sample even past `maxPerHour`. */
+  severeMs?: number
   /** A main thread held this long, but less than `thresholdMs`, gets one line when it is back. */
   noteMs?: number
   /** Short holds logged in any hour, at most. */
@@ -64,6 +66,7 @@ export const STALL_THRESHOLD_MS = 2_000
 export const STALL_RESAMPLE_MS = 10_000
 export const STALL_MAX_SAMPLES = 4
 export const STALL_MAX_PER_HOUR = 30
+export const STALL_SEVERE_MS = 10_000
 export const STALL_NOTE_MS = 500
 export const STALL_MAX_NOTES_PER_HOUR = 60
 
@@ -76,7 +79,7 @@ const { workerData } = require('node:worker_threads')
 const { Session } = require('node:inspector')
 const { appendFileSync, mkdirSync } = require('node:fs')
 const { dirname } = require('node:path')
-const { beatBuffer, logPath, thresholdMs, resampleMs, maxSamples, pollMs, maxFrames, maxPerHour, noteMs, maxNotesPerHour } = workerData
+const { beatBuffer, logPath, thresholdMs, resampleMs, maxSamples, pollMs, maxFrames, maxPerHour, severeMs, noteMs, maxNotesPerHour } = workerData
 const beat = new BigInt64Array(beatBuffer)
 // Milliseconds on the monotonic clock the main thread stamps with too: a wall-clock change is never read as a hold.
 const mono = () => Number(process.hrtime.bigint() / 1000000n)
@@ -210,15 +213,13 @@ setInterval(() => {
   }
   if (!brief && noteMs < thresholdMs && held >= noteMs) brief = { since, cpuSince: lastCpu() }
   if (stall && since > stall.since) {
-    if (!stall.quiet) {
-      // CPU the main thread spent between its last stamp before the stall and its first after: near the stall's length
-      // when it was busy (a loop, parsing, garbage collection), near zero when it waited (a lock, a disk, a process).
-      const cpu = lastCpu()
-      const fields = { samples: stall.samples }
-      if (cpu >= 0 && stall.cpuSince >= 0) fields.busyMs = Math.round((cpu - stall.cpuSince) / 1000)
-      write('main thread was held ' + seconds(since - stall.since) +
-        (fields.busyMs === undefined ? '' : ', busy ' + seconds(fields.busyMs) + ' of it') + ' ' + JSON.stringify(fields))
-    }
+    // Always log the closing duration line, even when sampling was capped: a long freeze must never vanish from daemon.log.
+    const cpu = lastCpu()
+    const fields = { samples: stall.samples }
+    if (cpu >= 0 && stall.cpuSince >= 0) fields.busyMs = Math.round((cpu - stall.cpuSince) / 1000)
+    if (stall.overCap) fields.overCap = true
+    write('main thread was held ' + seconds(since - stall.since) +
+      (fields.busyMs === undefined ? '' : ', busy ' + seconds(fields.busyMs) + ' of it') + ' ' + JSON.stringify(fields))
     const ended = stall
     stall = null
     // One whose pause is still on its way is closed when it lands.
@@ -228,14 +229,25 @@ setInterval(() => {
   if (!stall) {
     if (!allowed(now)) {
       skipped++
-      stall = { since, quiet: true }
-      return
+      stall = { since, cpuSince: lastCpu(), samples: 0, nextAt: now, askedAt: null, quiet: true }
+    } else {
+      stall = { since, cpuSince: lastCpu(), samples: 0, nextAt: now, askedAt: null, unsampled: skipped }
+      skipped = 0
+      if (broken) write('main thread held ' + seconds(held))
     }
-    stall = { since, cpuSince: lastCpu(), samples: 0, nextAt: now, askedAt: null, unsampled: skipped }
+  }
+  if (stall.quiet) {
+    // Severe stalls always sample their stack even past the hourly cap.
+    if (held < severeMs) return
+    stall.quiet = false
+    stall.overCap = true
+    if (skipped > 0) skipped--
+    stall.unsampled = skipped
     skipped = 0
+    stall.nextAt = now
     if (broken) write('main thread held ' + seconds(held))
   }
-  if (stall.quiet || broken) return
+  if (broken) return
   if (stall.askedAt !== null) {
     if (!stall.noted && now - stall.askedAt >= resampleMs) {
       stall.noted = true
@@ -283,6 +295,7 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
       pollMs: opts.pollMs ?? 250,
       maxFrames: opts.maxFrames ?? 20,
       maxPerHour: opts.maxPerHour ?? STALL_MAX_PER_HOUR,
+      severeMs: opts.severeMs ?? STALL_SEVERE_MS,
       noteMs: opts.noteMs ?? STALL_NOTE_MS,
       maxNotesPerHour: opts.maxNotesPerHour ?? STALL_MAX_NOTES_PER_HOUR
     },
