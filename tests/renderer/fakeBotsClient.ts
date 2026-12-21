@@ -3,7 +3,7 @@
  * details held in memory, every call recorded, and the three bot events pushed by hand.
  */
 import { vi } from 'vitest'
-import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../src/shared/bots/personal/chat'
+import { waitsOnOwner, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../src/shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../src/shared/bots/personal/memory'
 import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess'
 import type { BotChatGrantView } from '../../src/shared/bots/personal/offers'
@@ -182,7 +182,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     messages: vi.fn((botId, page = {}) => record('messages', [botId, page], () => {
       const all = fake.chats[botId] ?? []
       const before = page.beforeSeq === undefined ? all : all.filter((row) => row.seq < page.beforeSeq!)
-      return { messages: before.slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}) }
+      // As the service: the newest page also brings every message that waits on the owner, however old.
+      return { messages: before.slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}), ...(page.beforeSeq === undefined ? { open: all.filter(waitsOnOwner) } : {}) }
     })),
     send: vi.fn((botId, text, clientRequestId, attachments, replyTo) => record('send', [botId, text, clientRequestId, attachments, ...(replyTo ? [replyTo] : [])], () => {
       // The service saves the files in the bot's files folder; the row names the copies: by full path on this
@@ -243,6 +244,16 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const reply = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text, clientRequestId, replyTo: { id: bubble.id, author: 'bot', text: bubble.text.slice(0, bubble.plainFrom).trim() }, answers: { questionId, tapped: !card }, ...(bubble.activationId ? { activationId: bubble.activationId } : {}) })
       fake.chats[botId] = [...rows.map((entry) => (entry.id === bubble.id ? next : entry)), reply]
       return { message: reply, question: next }
+    })),
+    // Skip writes no message: the question's bubble says it was skipped.
+    skipQuestion: vi.fn((botId, questionId) => record('skipQuestion', [botId, questionId], () => {
+      const rows = fake.chats[botId] ?? []
+      const bubble = rows.find((entry) => entry.question?.questionId === questionId)
+      if (!bubble?.question) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
+      if (bubble.question.status !== 'open') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
+      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, skipped: true as const } }
+      fake.chats[botId] = rows.map((entry) => (entry.id === bubble.id ? next : entry))
+      return { question: next }
     })),
     setPermission: vi.fn((botId, permissionId, enabled) => record('setPermission', [botId, permissionId, enabled], () => {
       const next = permissionId === 'full_trust' ? { ...detail(botId), fullTrust: enabled } : { ...detail(botId), permissions: detail(botId).permissions.map((item) => item.id === permissionId ? { ...item, enabled } : item) }

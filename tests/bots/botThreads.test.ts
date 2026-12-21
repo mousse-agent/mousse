@@ -125,6 +125,19 @@ describe('"use your threads" in the bot engine', () => {
     expect(withdrawn).toHaveBeenCalledTimes(1)
     expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [homeThreadId], name: 'Alpha' })
   })
+
+  // Its approval shows in the bot chat's needs-you slot, so the bot needs the owner, and Needs me counts it.
+  it('a thread it started that waits on the owner: the bot needs them, until the thread goes on', async () => {
+    const thread = { threadId: 't1', title: 'Fix login', startedAt: new Date(f.clock.now).toISOString(), updatedAt: new Date(f.clock.now).toISOString() }
+    const presence = () => f.bots.service.list().bots.find((bot) => bot.id === botId)!.presence!
+    f.launched = () => [{ ...thread, status: 'needs_input' }]
+    expect(presence()).toMatchObject({ state: 'needs_you', line: 'Waiting for you in Fix login', needsYou: true })
+    // One on another computer this one can't reach has nothing to answer from here.
+    f.launched = () => [{ ...thread, status: 'needs_input', unreached: true }]
+    expect(presence().needsYou).toBeUndefined()
+    f.launched = () => [{ ...thread, status: 'running' }]
+    expect(presence().needsYou).toBeUndefined()
+  })
 })
 
 /**

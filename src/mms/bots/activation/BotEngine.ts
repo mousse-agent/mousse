@@ -126,10 +126,9 @@ import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
-import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
-import { nudgeSlot, actionNudgeId, type ActionNudgeFollowUp } from './questionFollowUps'
 import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
@@ -1039,7 +1038,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         text: `Held action: ${this.store.message(id)?.text ?? 'Not sent'}`
       }))
       this.chat.republish(id)
-      for (const suffix of ['_n1', '_n2']) if (this.store.message(`${id}${suffix}`)) this.chat.republish(`${id}${suffix}`)
     },
     ownerAnswered: row => {
       // A chat turn's card outlived its turn: nothing waits on the answer but the result turn.
@@ -1186,7 +1184,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       console.warn('bot action upkeep failed; trying again in a minute', { step: key, error })
     }
   }
-  private followUpNudgeBudget: { at: number; times: Map<string, number[]> } | undefined
   /** What each waiting wake on an event waits for, looked at as a thread agent's wakes are (`WakeDetector`). */
   private readonly wakeEvents: WakeDetector<BotReminderRow & { setAt: string }>
   /** The bots' background commands (`watch_start`), each a wake on a `watcher` event; they end with this process. */
@@ -1386,8 +1383,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         this.armDue()
       },
       classify: (message, input) => {
-        const actionId = actionNudgeId(message.id)
-        if (actionId && botAsksFirst(this.host.settings?.get())) return this.actions.get(actionId)?.status === 'open' ? 'soon' : null
         const activation = message.activationId ? this.store.activation(message.activationId) : undefined
         const reminder = message.id.startsWith('bm_rem_') ? this.store.reminder(message.id.slice(3)) : undefined
         return tellingClass({ message, scheduleLine: input.scheduleLine, ownerTurn: !!activation && memoryLaneOf(activation) === 'chat',
@@ -8168,8 +8163,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Nobody answered in time: the bot's own default, never the owner's words.
     if (question.status === 'defaulted') {
       const choice = answer?.redacted ? '(the choice you named, since removed by your owner)' : answer?.choice ?? question.follow?.default ?? ''
-      return defaultWorkLine(question.spec.question, choice, question.follow?.afterMs ?? 0, answer?.dueAt ? clockTime(answer.dueAt) : undefined)
+      return defaultWorkLine(question.spec.question, choice, question.follow?.afterMs ?? 0, answer?.dueAt ? clockTime(answer.dueAt) : undefined, answer?.skipped)
     }
+    // The owner skipped it: no answer, and the work carries on without one.
+    if (answer?.skipped) return skippedWorkLine(question.spec.question)
     const from = answer?.by === 'owner' && answer.choice === undefined && question.answerMessage ? this.store.message(question.answerMessage) : undefined
     const words = answer?.redacted ? '(the owner has since removed their answer)' : answer?.choice ?? (from ? chatInput(from.text, from.attachments ?? undefined) : answer?.text) ?? ''
     const line = workAnswerLine(question.spec.question, words, answer?.by ?? 'owner')
@@ -13917,6 +13914,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `browser-ask:${messageId}`, JSON.stringify(card))
   }
 
+  /** The messages of the browser steps that wait on the owner now, of every bot. */
+  openBrowserAskMessages(): string[] {
+    return [...this.browserAsks.values()].filter((entry) => entry.card.status === 'open').map((entry) => entry.messageId)
+  }
+
   private readBrowserAsk(messageId: string): BotBrowserAskCard | undefined {
     for (const entry of this.browserAsks.values()) {
       if (entry.messageId === messageId) return entry.card
@@ -14119,7 +14121,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * once a run slot is free (`question_answered`). Work still ending the turn that asked takes the answer when it does
    * (`advance`). False when the question is no longer open (answered on another device, or withdrawn).
    */
-  answerWorkInTx(questionId: string, answer: BotQuestionAnswer, messageId: string): boolean {
+  answerWorkInTx(questionId: string, answer: BotQuestionAnswer, messageId: string | null): boolean {
     const question = this.store.question(questionId)
     if (!question || question.lane !== 'run') return false
     // Its default not yet carried on with (the work waits for a run slot): the owner's answer takes its place.
@@ -14128,7 +14130,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.store.answerQuestion(questionId, answer, messageId, [question.status])) return false
     if (answer.by !== 'default') this.resetWorkWaitChain(question.activationId)
     // Work that waits goes on once every question it asked is answered: with all their answers at once.
-    if (!this.deliverToRunningWorkInTx(questionId, messageId) && !this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
+    if (!this.deliverToRunningWorkInTx(questionId, messageId ?? undefined) && !this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
     return true
   }
 
@@ -15874,15 +15876,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const retry = forTimer ? this.upkeepRetryAt.get('actions') : undefined
         return retry && retry > this.now() ? retry : this.actions.nextDueAt(botId)
       },
-      () => {
-        let times: number[] = []
-        this.tryActionUpkeep('action-nudges', this.now(), () => {
-          times = this.actionNudgeFollowUps(botId).map(row => Math.max(row.at, forTimer ? this.questionRetryAt.get(row.id) ?? 0 : 0))
-        })
-        const retry = this.upkeepRetryAt.get('action-nudges')
-        if (forTimer && retry) times.push(retry)
-        return times.length ? Math.min(...times) : undefined
-      },
       () => this.tellings.next(botId),
       () => {
         // A reminder held for a retry (a pull request's last read) must not hide one due sooner behind it: look past
@@ -15955,7 +15948,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Never synchronous: the pass is held below before any of it runs, so its end always lets go of it.
       await Promise.resolve()
       try {
-        this.followUpNudgeBudget = { at: now.getTime(), times: new Map() }
         this.tryActionUpkeep('actions', now.getTime(), () => {
           this.actions.withdrawDisabled()
           this.actions.expireDue()
@@ -15977,10 +15969,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           }
         }
         // Questions answered, withdrawn or purged since their follow-up failed are no longer tried.
-        for (const id of this.questionRetryAt.keys()) if (this.store.question(id)?.status !== 'open' && this.actions.get(id)?.status !== 'open') this.questionRetryAt.delete(id)
-        let actionNudges: ActionNudgeFollowUp[] = []
-        this.tryActionUpkeep('action-nudges', now.getTime(), () => { actionNudges = this.actionNudgeFollowUps(undefined, now.getTime()).filter(row => row.at <= now.getTime()) })
-        for (const question of [...this.store.dueQuestions(now.toISOString()), ...actionNudges]) {
+        for (const id of this.questionRetryAt.keys()) if (this.store.question(id)?.status !== 'open') this.questionRetryAt.delete(id)
+        for (const question of this.store.dueQuestions(now.toISOString())) {
           if ((this.questionRetryAt.get(question.id) ?? 0) > now.getTime()) continue
           try {
             await this.followUpQuestion(question, now)
@@ -15996,7 +15986,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         console.warn('bot delivery pass failed; trying again in a minute', error)
       } finally {
         if (this.delivering === pass) this.delivering = undefined
-        try { this.armDue() } finally { this.followUpNudgeBudget = undefined }
+        this.armDue()
       }
     })()
     this.delivering = pass
@@ -16167,123 +16157,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   // -- Follow-ups when the owner doesn't answer a question (issue #1123) -------------------------------------------
   //
-  // The bot chose one when it asked (`BotQuestionFollow`): Mousse nudges the owner, or the bot goes with its default.
-  // Both run on the reminders' timer (`armDue`, `deliverDueReminders`, `maintain`) from `next_at` in `bots.db`, so they
-  // survive a restart; only an open question is ever followed up, so one the owner answered or moved on from, or that
-  // was withdrawn or forgotten, never is.
+  // The bot may name a default when it asks (`BotQuestionFollow`): it goes with it after its time. It runs on the
+  // reminders' timer (`armDue`, `deliverDueReminders`, `maintain`) from `next_at` in `bots.db`, so it survives a
+  // restart; only an open question is ever followed up. Nothing reminds the owner: the question waits in the chat's
+  // needs-you slot until they answer or skip it (docs/plans/bot-one-person.md).
 
-  /** Questions and held actions share the same bot-wide spacing and daily budget. */
-  private nudgeTimes(botId: string, at: number): number[] {
-    const cached = this.followUpNudgeBudget?.times.get(botId)
-    if (cached) return cached
-    const since = new Date((this.followUpNudgeBudget?.at ?? at) - 24 * 60 * 60_000).toISOString()
-    const actions = botAsksFirst(this.host.settings?.get()) ? this.store.all(`SELECT m.at FROM bot_messages m JOIN bot_actions a
-      ON m.id = 'bm_' || a.id || '_n1' OR m.id = 'bm_' || a.id || '_n2'
-      WHERE m.bot_id = ? AND m.at > ?`, botId, since) : []
-    const times = [...this.store.nudgeTimes(botId, since).map(time => Date.parse(time)), ...actions.map(row => Date.parse(String(row.at)))]
-    this.followUpNudgeBudget?.times.set(botId, times)
-    return times
-  }
-
-  /** Durable nudge rows carry the count, and their telling time starts the clock. */
-  private actionNudgeFollowUps(botId?: string, now = this.now()): ActionNudgeFollowUp[] {
-    if (!botAsksFirst(this.host.settings?.get())) return []
-    const rows = this.store.all(`SELECT a.id, a.bot_id, a.activation_id, a.message_id FROM bot_actions a
-      JOIN bot_registry b ON b.bot_id = a.bot_id JOIN bot_messages m ON m.id = a.message_id
-      WHERE a.status = 'open' AND a.args_digest <> '[forgotten]' AND b.deleted_at IS NULL
-      AND (? IS NULL OR a.bot_id = ?)`, botId ?? null, botId ?? null)
-    const budgets = this.followUpNudgeBudget?.times ?? new Map<string, number[]>()
-    return rows.flatMap(row => {
-      const id = String(row.id), bot = String(row.bot_id), messageId = String(row.message_id)
-      if (this.store.messageForgotten(bot, messageId) || this.store.message(`bm_${id}_n2`)) return []
-      const first = this.store.message(`bm_${id}_n1`)
-      if (first && this.store.messageForgotten(bot, first.id)) return []
-      const { toldAt } = first ?? this.store.message(messageId)!
-      if (!toldAt) return []
-      const due = Math.max(now, Date.parse(toldAt) + (first ? NUDGE_AGAIN_MS : DEFAULT_NUDGE_AFTER_MINUTES * 60_000))
-      let history = budgets.get(bot)
-      if (!history) { history = this.nudgeTimes(bot, now); budgets.set(bot, history) }
-      const at = nudgeSlot(due, history)
-      if (!Number.isFinite(at)) return []
-      return [{ id, actionId: id, botId: bot, activationId: String(row.activation_id), messageId, count: first ? 2 : 1, at }]
-    })
-  }
-
-  private nudgeAction(question: ActionNudgeFollowUp, now: Date): void {
-    const live = this.actionNudgeFollowUps(question.botId, now.getTime()).find(row => row.id === question.id)
-    if (!live || live.at > now.getTime()) return
-    this.store.db.transaction(() => {
-      const action = this.actions.get(live.actionId)
-      if (!action || action.status !== 'open') return
-      const title = JSON.parse(action.card_json ?? '{}').title ?? readableActionTitle(JSON.parse(action.target_json).tool)
-      this.chat.post({ id: `bm_${live.actionId}_n${live.count}`, botId: live.botId, author: 'bot', kind: 'notice',
-        text: `Wants to ${title[0]?.toLowerCase() ?? ''}${title.slice(1)}`, external: true, replyTo: live.messageId, activationId: live.activationId, lane: 'run' })
-    })
-    this.followUpNudgeBudget?.times.get(live.botId)?.push(now.getTime())
-    this.changed({ botId: live.botId })
-  }
-
-  /** When a question's first follow-up is due, its bubble shown at `shownAt`: the time the bot gave after that. */
+  /** When a question's default is due, its bubble shown at `shownAt`: the time the bot gave after that; none without one. */
   private firstFollowUpAt(question: Pick<BotQuestionRow, 'follow' | 'botId'>, shownAt: string): string | null {
-    if (!question.follow) return null
+    if (question.follow?.kind !== 'default') return null
     return new Date(Date.parse(shownAt) + question.follow.afterMs).toISOString()
   }
 
   /**
-   * A question whose follow-up is due, at any hour: Mousse nudges the owner, or the bot goes with its default. A bot that
-   * is gone, or a question with nothing to follow up, is left be.
+   * A question whose default is due, at any hour: the bot goes with it. A bot that is gone, or a question with no default,
+   * is left be.
    */
-  private async followUpQuestion(question: BotQuestionRow | ActionNudgeFollowUp, now: Date): Promise<void> {
-    if ('actionId' in question) { this.nudgeAction(question, now); return }
+  private async followUpQuestion(question: BotQuestionRow, now: Date): Promise<void> {
     const registry = this.store.registry(question.botId)
-    if (!registry || registry.deletedAt || !question.follow) {
+    if (!registry || registry.deletedAt || question.follow?.kind !== 'default') {
       this.store.setQuestionNext(question.id, null)
       return
     }
-    if (question.follow.kind === 'nudge') this.nudge(question, now)
-    else await this.goWithDefault(question, question.follow, now)
-  }
-
-  /** A question's follow-up moves later; a bubble that says when its default goes ahead shows the new time. */
-  private moveFollowUp(question: BotQuestionRow, at: number): void {
-    if (!this.store.setQuestionNext(question.id, new Date(at).toISOString())) return
-    if (question.follow?.kind === 'default') for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot') this.chat.republish(row.id)
-  }
-
-  /**
-   * A nudge: one fixed line from Mousse, with no model call, as a reply to the question's bubble that carries the
-   * question again, so its answers are at the bottom of the chat; answering either answers both. At most
-   * `MAX_NUDGES_PER_QUESTION`, the next about a day later, then none. The bot's nudges, all its questions together, wait
-   * for a free time (`nudgeSlot`): one an hour, three a day. One overdue after a restart is posted once, never as a
-   * backlog: the next counts from now.
-   */
-  private nudge(question: BotQuestionRow, now: Date): void {
-    const at = now.getTime()
-    const slot = nudgeSlot(at, this.nudgeTimes(question.botId, at))
-    if (slot > at) {
-      this.moveFollowUp(question, slot)
-      return
-    }
-    const bubble = question.messageId ? this.store.message(question.messageId) : undefined
-    if (!bubble) {
-      this.store.setQuestionNext(question.id, null)
-      return
-    }
-    const count = question.nudges + 1
-    const next = count < MAX_NUDGES_PER_QUESTION ? new Date(at + NUDGE_AGAIN_MS).toISOString() : null
-    const posted = this.store.db.transaction(() => {
-      if (!this.store.recordNudge(question.id, count, next)) return false
-      this.chat.post({
-        id: `bm_${question.id}_n${count}`, botId: question.botId, author: 'bot', kind: bubble.kind, text: NUDGE_TEXT, replyTo: bubble.id, questionId: question.id, lane: question.lane,
-        ...(question.lane === 'run' ? { activationId: question.activationId } : {})
-      })
-      return true
-    })
-    if (!posted) return
-    this.followUpNudgeBudget?.times.get(question.botId)?.push(at)
-    // The rows before it hand their answers to it: they show them again in every window, without the buttons.
-    for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot' && row.id !== `bm_${question.id}_n${count}`) this.chat.republish(row.id)
-    this.changed({ botId: question.botId })
+    await this.goWithDefault(question, question.follow, now)
   }
 
   /**
@@ -16294,18 +16189,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * line. A work question's default waits while a chat turn the owner's own message started is queued or running: that
    * turn may pass on their answer (`question_answer`). One applied after its time says when it was due.
    */
-  private async goWithDefault(question: BotQuestionRow, follow: BotQuestionFollow, now: Date): Promise<void> {
+  private async goWithDefault(question: BotQuestionRow, follow: BotQuestionFollow, now: Date, skipped = false): Promise<boolean> {
     const choice = follow.default
-    if (!choice || !question.nextAt) {
+    if (!choice || (!question.nextAt && !skipped)) {
       this.store.setQuestionNext(question.id, null)
-      return
+      return false
     }
-    const late = now.getTime() - Date.parse(question.nextAt) > REMINDER_LATE_MS
-    const answer: BotQuestionAnswer = { choice, by: 'default', ...(late ? { dueAt: question.nextAt } : {}) }
+    const late = !skipped && question.nextAt !== null && now.getTime() - Date.parse(question.nextAt) > REMINDER_LATE_MS
+    const answer: BotQuestionAnswer = { choice, by: 'default', ...(late ? { dueAt: question.nextAt! } : {}), ...(skipped ? { skipped: true as const } : {}) }
     if (question.lane === 'run') {
-      if (this.store.laneActivations(question.botId, 'chat', ['queued', 'running']).some(ownerChatTurn)) {
+      // Not when the owner skipped it: they said they won't answer, so no chat turn of theirs will pass one on.
+      if (!skipped && this.store.laneActivations(question.botId, 'chat', ['queued', 'running']).some(ownerChatTurn)) {
         this.store.setQuestionNext(question.id, new Date(now.getTime() + DEFAULT_OWNER_TURN_WAIT_MS).toISOString())
-        return
+        return false
       }
       const applied = this.store.db.transaction(() => {
         if (!this.store.defaultQuestion(question.id, answer)) return false
@@ -16313,9 +16209,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return true
       })
       if (applied) this.afterWorkAnswer(question.id)
-      return
+      return applied
     }
-    const line = defaultChatInput(question.spec.question, choice, follow.afterMs, late ? clockTime(question.nextAt) : undefined)
+    const line = defaultChatInput(question.spec.question, choice, follow.afterMs, late ? clockTime(question.nextAt!) : undefined, skipped)
     const activationId = newActivationId()
     let refused: BotEngineError | undefined
     const applied = this.store.db.transaction(() => {
@@ -16327,11 +16223,42 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!refused) this.store.markDefaultSent(question.id, activationId, line)
       return true
     })
-    if (!applied) return
+    if (!applied) return false
     for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot') this.chat.republish(row.id)
     this.changed({ botId: question.botId })
     // A bot that can't run now still went with its default: its bubble says so.
     if (!refused) await this.startQueuedChat(question.botId, activationId)
+    return true
+  }
+
+  /**
+   * The owner taps Skip on a question in the needs-you slot (docs/plans/bot-one-person.md): it closes, and what asked it
+   * carries on without the answer. With a default the bot named, it goes with that now, as when its time runs out
+   * (`goWithDefault`). Without one, the question is answered as skipped (no words, no message): work that waits on it
+   * goes on, told it was skipped (`skippedWorkLine`); a chat question just closes, as the chat's turn already ended, and
+   * a thread's question the bot showed closes here only (the thread still has it). Throws `question_closed` or
+   * `question_answered` when it is no longer open.
+   */
+  async skipQuestion(botId: string, questionId: string): Promise<void> {
+    const question = this.store.question(questionId)
+    if (!question || question.botId !== botId || !question.messageId) throw new BotEngineError('question_not_found', 'This bot has no such question.')
+    if (question.status !== 'open') {
+      const closed = question.status === 'withdrawn' || question.status === 'moved_on'
+      throw new BotEngineError(closed ? 'question_closed' : 'question_answered', closed ? 'This question is no longer open.' : 'This was already answered.')
+    }
+    if (question.follow?.kind === 'default' && question.follow.default) {
+      if (!(await this.goWithDefault(question, question.follow, new Date(this.now()), true))) throw new BotEngineError('question_answered', 'This was already answered.')
+      return
+    }
+    const skipped: BotQuestionAnswer = { by: 'owner', skipped: true }
+    if (question.lane === 'run') {
+      if (!this.store.db.transaction(() => this.answerWorkInTx(question.id, skipped, null))) throw new BotEngineError('question_answered', 'This was already answered.')
+      this.afterWorkAnswer(question.id)
+      return
+    }
+    if (!this.store.answerQuestion(question.id, skipped, null)) throw new BotEngineError('question_answered', 'This was already answered.')
+    for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot') this.chat.republish(row.id)
+    this.changed({ botId: question.botId })
   }
 
   /**

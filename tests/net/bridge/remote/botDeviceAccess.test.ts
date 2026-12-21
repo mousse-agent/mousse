@@ -67,6 +67,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.asks.answer': { botId, askId: ASK, answer: 'allow' },
     'bots.actions.answer': { botId, actionId: 'action-1', digest: 'digest-1', answer: 'not_now' },
     'bots.questions.answer': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
+    'bots.questions.skip': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000' },
     'bots.chainHold.answer': { botId, holdId: 'bhold_1', answer: 'stop', window: 'person' },
     'bots.secrets.share': { botId, fields: [{ name: 'API_KEY' }], values: ['synthetic-value'], expiry: '1d', window: 'person' },
     'bots.secrets.list': { botId, window: 'person' },

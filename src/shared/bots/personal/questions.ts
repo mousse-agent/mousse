@@ -7,7 +7,11 @@
 import { cardOf, type BotCard } from './cards'
 import { MAX_BOT_ITEM_TEXT_CHARS } from './items'
 
-/** Where a question stands. `moved_on`: the owner wrote something else first (a chat question); its buttons still answer it. */
+/**
+ * Where a question stands. `moved_on`: the owner wrote something else first (a chat question); it is closed, and nothing
+ * answers it any more. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
+ * the bot named a default).
+ */
 export type BotQuestionStatus = 'open' | 'answered' | 'defaulted' | 'moved_on' | 'withdrawn'
 
 /**
@@ -223,13 +227,14 @@ export function keepsWorking(spec: Pick<BotQuestionSpec, 'wait'>): boolean {
 }
 
 /**
- * What happens when the owner doesn't answer, as the bot chose when it asked: Mousse reminds them (`nudge`, the work keeps
- * waiting), or after `afterMs` the bot goes with `default`, one of its choices (`default`, for a minor, reversible
- * choice). Kept in `bot_questions.follow_json`; `{}` (a question from an earlier build) has none.
+ * What happens when the owner doesn't answer, as the bot chose when it asked: the question waits until they answer or skip
+ * it (`nudge`, kept by that name from when Mousse reminded them; nothing follows up any more), or after `afterMs` the
+ * bot goes with `default`, one of its choices (`default`, for a minor, reversible choice). Kept in
+ * `bot_questions.follow_json`; `{}` (a question from an earlier build) has none.
  */
 export interface BotQuestionFollow {
   kind: 'nudge' | 'default'
-  /** From when its bubble is shown to the first nudge, or to the default. */
+  /** From when its bubble is shown to the default. */
   afterMs: number
   /** The choice's label the bot goes with (`default` only). */
   default?: string
@@ -262,11 +267,18 @@ export interface BotQuestionAnswer {
    * written with their message (`answer_message`). Forget drops them with it.
    */
   card?: BotCardPartAnswer[]
+  /**
+   * The owner tapped Skip: no answer (`by: 'owner'`, no choice or text), or the bot's default when it named one
+   * (`by: 'default'`). The work that asked carries on without their answer.
+   */
+  skipped?: true
 }
 
 /** A question on a bot's message, as the app draws it: its answers to tap, and where it stands. */
 export interface BotChatQuestion {
   questionId: string
+  /** The question's own words, for the needs-you slot and the composer's "Answering" line. Absent from older services. */
+  words?: string
   choices: BotQuestionChoice[]
   other: boolean
   status: BotQuestionStatus
@@ -287,10 +299,10 @@ export interface BotChatQuestion {
   defaultAt?: string
   /** What the owner answered after the bot went with its default: the label tapped, or the start of what they wrote. */
   late?: string
-  /** This message reminds the owner of the question (a nudge); the question itself is the message it replies to. */
-  nudge?: true
-  /** A later nudge carries the question's answers while it waits: this row (its bubble, or an earlier nudge) shows none. */
-  nudged?: true
+  /** The owner skipped it (`answered`, or `defaulted` with the bot's default). */
+  skipped?: true
+  /** A job asked it (not the chat): typed words that answer it go to that job, with no chat turn. */
+  work?: true
   /** The question is one of the owner's threads' (`BotQuestionSpec.relay`): the bubble names that thread. */
   thread?: {
     threadId: string
@@ -365,26 +377,8 @@ export const QUESTION_WORK_WAITING_TEXT = 'This work waits for your answer to it
 /** The fewest and the most minutes a bot may give its owner before it follows a question up. */
 export const MIN_FOLLOW_UP_MINUTES = 15
 export const MAX_FOLLOW_UP_MINUTES = 24 * 60
-/** When the bot names no time: the first nudge after an hour, a default after half an hour. */
-export const DEFAULT_NUDGE_AFTER_MINUTES = 60
+/** When the bot names no time for its default: half an hour. */
 export const DEFAULT_ANSWER_AFTER_MINUTES = 30
-/** At most this many nudges per question: the first at its time, the next about a day later; then it stays quiet. */
-export const MAX_NUDGES_PER_QUESTION = 2
-export const NUDGE_AGAIN_MS = 24 * 60 * 60_000
-/** A bot's nudges, all its questions together: at most one an hour, and three in any 24 hours. */
-export const NUDGE_SPACING_MS = 60 * 60_000
-export const MAX_NUDGES_PER_DAY = 3
-
-/** A nudge: one fixed line from Mousse (no model call), as a reply to the question's bubble, with its answers again. */
-export const NUDGE_TEXT = 'Still need your answer on this one.'
-
-/**
- * A nudge's notification, which a phone shows with no chat around it: the question it reminds of, cut to fit. Built
- * from the question's bubble when it is shown, never stored, so forgetting the bubble leaves no copy of it.
- */
-export function nudgeNotificationText(question: string): string {
-  return `Still need your answer: ${quoteOf(question, 90)}`
-}
 
 /** "30 minutes", "1 hour", "90 minutes". */
 export function waitLabel(ms: number): string {
@@ -394,9 +388,9 @@ export function waitLabel(ms: number): string {
 }
 
 /**
- * `question_ask`'s follow-up, or why not, in words the bot can act on: `ifNoAnswer` `nudge` (the default) or `default`,
- * `after` in minutes (15 to 1440; an hour for a nudge and half an hour for a default when left out), and `default`, one
- * of the question's choices, which a default needs. A `default` given alone means `ifNoAnswer: 'default'`.
+ * `question_ask`'s follow-up, or why not, in words the bot can act on: `ifNoAnswer` `nudge` (the default: it waits for
+ * the owner) or `default`, `after` in minutes (15 to 1440; half an hour when left out), and `default`, one of the
+ * question's choices, which a default needs. A `default` given alone means `ifNoAnswer: 'default'`.
  */
 export function questionFollowOf(args: Record<string, unknown>, spec: Pick<BotQuestionSpec, 'choices'>): BotQuestionFollow | { problem: string } {
   const named = args.ifNoAnswer
@@ -404,9 +398,9 @@ export function questionFollowOf(args: Record<string, unknown>, spec: Pick<BotQu
   if (args.default !== undefined && typeof args.default !== 'string') return { problem: 'default is the label of one of your choices.' }
   const given = typeof args.default === 'string' ? oneLine(args.default) : ''
   const kind = named ?? (given ? 'default' : 'nudge')
-  if (kind === 'nudge' && given) return { problem: "A default goes with ifNoAnswer 'default'; with 'nudge' your owner is reminded instead." }
+  if (kind === 'nudge' && given) return { problem: "A default goes with ifNoAnswer 'default'; with 'nudge' the question waits for your owner instead." }
   if (args.after !== undefined && (typeof args.after !== 'number' || !Number.isFinite(args.after))) return { problem: 'after is a number of minutes.' }
-  const minutes = typeof args.after === 'number' ? Math.round(args.after) : kind === 'default' ? DEFAULT_ANSWER_AFTER_MINUTES : DEFAULT_NUDGE_AFTER_MINUTES
+  const minutes = typeof args.after === 'number' ? Math.round(args.after) : DEFAULT_ANSWER_AFTER_MINUTES
   if (minutes < MIN_FOLLOW_UP_MINUTES || minutes > MAX_FOLLOW_UP_MINUTES) return { problem: `after is ${MIN_FOLLOW_UP_MINUTES} to ${MAX_FOLLOW_UP_MINUTES} minutes.` }
   if (kind === 'nudge') return { kind, afterMs: minutes * 60_000 }
   if (!given) return { problem: "ifNoAnswer 'default' needs default: the label of the choice you go with if they don't answer." }
@@ -424,15 +418,22 @@ function overdueLine(choice: string, dueClock: string | undefined): string {
  * How work hears that its owner didn't answer and it goes with its own default: the bot's choice, never the owner's
  * words. `dueClock`: the time it was due, when it was applied late.
  */
-export function defaultWorkLine(question: string, choice: string, afterMs: number, dueClock?: string): string {
+export function defaultWorkLine(question: string, choice: string, afterMs: number, dueClock?: string, skipped?: boolean): string {
+  if (skipped) return `Your owner skipped your question "${quoteOf(question, 200)}", so go with "${choice}", as you said you would, and say so in your report.`
   return `Your owner didn't answer your question "${quoteOf(question, 200)}" within ${waitLabel(afterMs)}, so go with "${choice}", as you said you would, and say so in your report.${overdueLine(choice, dueClock)}`
+}
+
+/** How work hears that its owner skipped its question, which named no default: it carries on without the answer. */
+export function skippedWorkLine(question: string): string {
+  return `Your owner skipped your question "${quoteOf(question, 200)}" without answering. Carry on without their answer: decide what you can yourself, say what you assumed in your report, and leave out anything that needs their say.`
 }
 
 /**
  * The chat's input when the owner didn't answer its question in time: a turn of its own, not the owner's (`question:`),
  * that goes with the default and says so in a line.
  */
-export function defaultChatInput(question: string, choice: string, afterMs: number, dueClock?: string): string {
+export function defaultChatInput(question: string, choice: string, afterMs: number, dueClock?: string, skipped?: boolean): string {
+  if (skipped) return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer. They skipped it. Go with "${choice}" now and tell them in one short line, like "Skipped, so I went with ${choice}."`
   return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer within ${waitLabel(afterMs)}. They haven't. Go with "${choice}" now and tell them in one short line, like "No answer, so I went with ${choice}."${overdueLine(choice, dueClock)}`
 }
 
