@@ -8,7 +8,7 @@ import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
 import { gitRunError, LISTING_MAX_BUFFER, runGitProcess } from '../git/runGitProcess'
 import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
 import { renameFolderAsync } from '../lifecycle/renameFolder'
-import { deleteVerifiedAsync, unregisterDeletedAsync, walkOwnedContentAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
+import { deleteVerifiedAsync, unregisterDeletedAsync, walkOwnedContentAsync, worktreeRegisteredAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
 import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing, sizeText } from './ignoredContent'
 import { chosenFolderHolding, driveNotConnectedText, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
@@ -523,6 +523,19 @@ export async function finishSweepsAsync(list: WorktreeList, owns: (record: Workt
     } finally { release() }
   }
   return outcomes
+}
+
+/**
+ * Removes a worktree Mousse made that nobody used, with no save: one handed back unclaimed (prepared for a new thread, or
+ * made by a pull request start that failed), which the caller checked holds nothing but its commit (no change, no
+ * untracked or ignored file). Git removes it only while it is still clean, and unregisters one whose folder is already
+ * gone. Its record leaves the list: no worktree and no work is left to bring back. The caller holds the thread's lease and
+ * the repository's, and drops the branch it made with it.
+ */
+export async function removeUntouchedWorktreeAsync(input: { list: WorktreeList; path: string; commonDir: string }): Promise<void> {
+  if (await present(input.path) || await worktreeRegisteredAsync(input.commonDir, input.path)) await lifecycleGitAsync(input.commonDir, ['worktree', 'remove', input.path])
+  const record = await input.list.atPath(input.path)
+  if (record) await input.list.forget(record.id)
 }
 
 /** Whether a state is one a worktree comes back from on use: saved, being swept, or lost. */

@@ -210,7 +210,7 @@ import { ThreadDeleter, type DeleteOptions, type DeletedThread } from './lifecyc
 import { removeThreadOwnData } from './lifecycle/threadOwnData'
 import { cancelPreparedReceiptRefReleases } from './actions/ReceiptRefReleaseService'
 import { deleteStep } from './lifecycle/deleteTiming'
-import { clearCleanupMarker, StorageCleanupService } from './lifecycle/StorageCleanupService'
+import { StorageCleanupService } from './lifecycle/StorageCleanupService'
 import { worktreeListFor, type WorktreeList, type WorktreeRecord } from './worktree/WorktreeList'
 import { finishSweepsAsync } from './worktree/worktreeSave'
 import { StorageUsageService } from './lifecycle/StorageUsageService'
@@ -2531,7 +2531,6 @@ export class MmsProfileServices {
   /** A deleted thread's data is gone (`ThreadDeleteDeps.purged`): its search rows, runtime and caches go too. */
   private async threadPurged(record: TaskLifecycleRecord): Promise<void> {
     this.storageUsage.rescanSoon()
-    clearCleanupMarker(this.threads.lifecycleStore, record.taskId)
     await this.threads.projectPurgedIndex(record)
     this.threadRuntimes.disposeRuntime(record.taskId)
     this.orchestrator.markThreadDeleted(record.taskId, { purged: true })
@@ -3454,8 +3453,9 @@ export class MmsProfileServices {
     if (stopping()) return
     // Deletes a stop cut short are finished against their saves, for this profile's worktrees, each under its thread's lease.
     try {
-      const outcomes = await finishSweepsAsync(this.worktreeList, (record) => record.owner.kind !== 'dispatch' && record.owner.profileId === this.profileId, async (record) => {
-        // Only a thread that is there has a lease to take; a deleted one runs nothing, and only the repository's is needed.
+      const outcomes = await finishSweepsAsync(this.worktreeList, (record) => record.owner.profileId === this.profileId, async (record) => {
+        // Only a thread that is there has a lease to take; a deleted one or a dispatch job runs nothing, and only the
+        // repository's is needed.
         const task = record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)
         if (task?.state !== 'active') return () => undefined
         const lease = tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE })

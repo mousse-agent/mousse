@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, readdir, readFile, stat } from 'node:fs/promises'
+import { lstat, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteJsonAsync } from '../data/AtomicFs'
 import { getMousseHomeDir } from '../data/paths'
@@ -34,7 +34,8 @@ export const WORKTREE_LIST_FOLDER = 'worktree-list'
 export type LiveWorktreeOwner =
   | { kind: 'thread'; profileId: string; threadId: string }
   | { kind: 'subagent'; profileId: string; threadId: string; parentThreadId: string }
-  | { kind: 'dispatch'; profileId: string; jobId: string }
+  /** `endedAt`: when the job ended; its worktree is then due at once (`endDispatch`). */
+  | { kind: 'dispatch'; profileId: string; jobId: string; endedAt?: string }
   | { kind: 'workflow'; profileId: string; threadId: string; agentId: string }
 
 /**
@@ -159,7 +160,7 @@ function validOwner(value: unknown): value is WorktreeOwner {
   switch (owner.kind) {
     case 'thread': return text(owner.threadId)
     case 'subagent': return text(owner.threadId) && text(owner.parentThreadId)
-    case 'dispatch': return text(owner.jobId)
+    case 'dispatch': return text(owner.jobId) && (owner.endedAt === undefined || isoTime(owner.endedAt) !== undefined)
     case 'workflow': return text(owner.threadId) && text(owner.agentId)
     case 'deleted-thread': return text(owner.threadId) && typeof owner.name === 'string' && validOwner(owner.previous) && (owner.previous as WorktreeOwner).kind !== 'dispatch' && (owner.previous as WorktreeOwner).kind !== 'deleted-thread'
     default: return false
@@ -308,6 +309,60 @@ export class WorktreeList {
       })
     }
     return handed
+  }
+
+  /**
+   * The dispatch job `jobId` ended: its worktrees are due at once, and storage cleanup saves and deletes them, as it does a
+   * deleted thread's (`StorageCleanupService.deletedPhase`). A record already marked keeps the time it was marked.
+   */
+  async endDispatch(profileId: string, jobId: string, now = Date.now()): Promise<WorktreeRecord[]> {
+    const ended: WorktreeRecord[] = []
+    for (const record of await this.ownedByDispatch(profileId, jobId)) {
+      await this.update(record.id, (current) => {
+        if (current.owner.kind !== 'dispatch' || current.owner.endedAt) return undefined
+        const next: WorktreeRecord = { ...current, owner: { ...current.owner, endedAt: new Date(now).toISOString() } }
+        ended.push(next)
+        return next
+      })
+    }
+    return ended
+  }
+
+  /**
+   * Records as lost a worktree Mousse made that has no record and whose folder is gone while its drive and folder root
+   * are there (one an older version retired, or a folder deleted by hand before the list): its thread brings it back
+   * from its latest turn snapshot. Returns the record at the path, or undefined when the folder is there or out of reach
+   * (rule 6), which records nothing.
+   */
+  async recordLost(made: WorktreeMade, now = Date.now()): Promise<WorktreeRecord | undefined> {
+    await this.ready()
+    const known = this.byPath.get(fold(made.path))
+    if (known) return this.byId.get(known)
+    const state = await new DiskView(this.home).stateOf(made.path, { kind: 'live' }, now)
+    if (state?.kind !== 'lost') return undefined
+    const raced = this.byPath.get(fold(made.path))
+    if (raced) return this.byId.get(raced)
+    const record: WorktreeRecord = { schemaVersion: 1, id: randomUUID(), path: made.path, repositoryId: made.repositoryId, branch: made.branch, owner: made.owner, lastUsedAt: new Date(now).toISOString(), keepReady: false, state }
+    await this.write(record)
+    return record
+  }
+
+  /**
+   * Takes the record of a worktree off the list once its maker removed it untouched, with nothing to save
+   * (`removeUntouchedWorktreeAsync`): there is no worktree and no work left to bring back.
+   */
+  async forget(id: string): Promise<void> {
+    await this.ready()
+    const record = this.byId.get(id)
+    if (!record) return
+    this.byId.delete(id)
+    if (this.byPath.get(fold(record.path)) === id) this.byPath.delete(fold(record.path))
+    this.byOwner.get(ownerKey(record.owner))?.delete(id)
+    const file = join(this.folder, `${id}.json`)
+    const removed = (this.writing.get(id) ?? Promise.resolve()).catch(() => undefined).then(() => rm(file, { force: true }))
+    this.writing.set(id, removed)
+    void removed.finally(() => { if (this.writing.get(id) === removed) this.writing.delete(id) }).catch(() => undefined)
+    await removed
   }
 
   /**
