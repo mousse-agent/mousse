@@ -306,10 +306,12 @@ export async function reapProcessTree(
   options.close?.()
   // Cheap checks while waiting; the start times are read once, after the grace.
   await until(() => rootGone() && [...groups.keys()].every((pgid) => !groupAlive(pgid)), options.graceMs ?? STOP_GRACE_MS)
-  const groupsLeft = platform === 'win32' ? [] : await killGroupsStillTheirs(groups, isAlive, tableOf)
+  // The root's tree first: it is frozen at once, so a helper it started during the grace is found; then the groups noted
+  // at the call that are still theirs, the ones the root left behind.
   const rootLeft = !rootGone()
-  if (!rootLeft && groupsLeft.length === 0) return 'ended'
   if (rootLeft) await (options.killTree ?? ((target: number) => killTree(target, platform, tableOf)))(pid)
+  const groupsLeft = platform === 'win32' ? [] : await killGroupsStillTheirs(groups, isAlive, tableOf)
+  if (!rootLeft && groupsLeft.length === 0) return 'ended'
   const gone = await until(() => rootGone() && (platform === 'win32' || groupsLeft.every((pgid) => !groupAlive(pgid))), options.settleMs ?? STOP_SETTLE_MS)
   return gone ? 'killed' : 'survived'
 }
@@ -327,11 +329,12 @@ function noteGroups(pid: number, table: ProcessEntry[] | undefined): Map<number,
 }
 
 /**
- * Kills the noted groups still running as theirs, and returns them. A group is someone else's once its leader runs with
- * another start time. The root's own group (`root`, its id the root's pid) goes by the root's handle: theirs while the
- * root runs, and once it exited only while the list shows another member and no other program at the root's pid (a
- * group's id is not reused while it has members). The list is read once, only when a check needs it; the checks and the
- * kills are then one synchronous step, so nothing is signalled on an answer from before the read.
+ * Kills the noted groups still running as theirs, after the root's tree kill, and returns them. A group is someone else's
+ * once its leader runs with another start time. The root's own group (`root`, its id the root's pid) goes by the root's
+ * handle: while the root runs it is the tree kill's, never killed here; once the root exited, only while the list shows
+ * no process at the root's pid and a member of the group (a group's id is not reused while it has members). The list is
+ * read once, only when a check needs it; the checks and the kills are then one synchronous step, so nothing is signalled
+ * on an answer from before the read.
  */
 async function killGroupsStillTheirs(
   groups: Map<number, string | undefined>,
@@ -340,14 +343,13 @@ async function killGroupsStillTheirs(
   root?: { pid: number; exited: () => boolean | undefined }
 ): Promise<number[]> {
   const byHandle = (pgid: number): boolean => root !== undefined && pgid === root.pid && root.exited() !== undefined
-  const needsList = [...groups].some(([pgid, started]) => groupAlive(pgid) && (byHandle(pgid) || (started !== undefined && isAlive(pgid))))
+  const needsList = [...groups].some(([pgid, started]) => groupAlive(pgid) && (byHandle(pgid) ? root!.exited() === true : started !== undefined && isAlive(pgid)))
   const now = needsList ? await tableOf() : undefined
   const theirs = [...groups].filter(([pgid, started]) => {
     if (!groupAlive(pgid)) return false
     if (byHandle(pgid)) {
-      if (root!.exited() === false) return true
-      const atPid = now?.find((entry) => entry.pid === pgid)
-      return now !== undefined && (atPid === undefined || atPid.started === started) && now.some((entry) => entry.pgid === pgid && entry.pid !== pgid)
+      if (root!.exited() === false) return false
+      return now !== undefined && !now.some((entry) => entry.pid === pgid) && now.some((entry) => entry.pgid === pgid)
     }
     return started === undefined || !isAlive(pgid) || now?.find((entry) => entry.pid === pgid)?.started === started
   }).map(([pgid]) => pgid)
@@ -399,7 +401,6 @@ async function reapAnchored(
   options.close?.()
   const treeGone = await until(() => rootGone() && [...groups.keys()].every((pgid) => !groupAlive(pgid)) && [...descendants.keys()].every((target) => !isAlive(target)), options.graceMs ?? STOP_GRACE_MS)
   if (treeGone) return 'ended'
-  const groupsLeft = platform === 'win32' ? [] : await killGroupsStillTheirs(groups, isAlive, tableOf, handle)
   /** What was killed by pid, the root included when it was. */
   const killed: number[] = []
   if (platform === 'win32' && spawnedAt !== undefined) {
@@ -433,6 +434,8 @@ async function reapAnchored(
       killed.push(pid)
     }
   }
+  // After the root's tree, as on the reaper's other path: the groups the root left behind.
+  const groupsLeft = platform === 'win32' ? [] : await killGroupsStillTheirs(groups, isAlive, tableOf, handle)
   if (killed.length === 0 && groupsLeft.length === 0) return 'ended'
   const killedDescendants = killed.filter((target) => target !== pid)
   const gone = await until(

@@ -22,6 +22,12 @@ export function readProcessTable(run?: typeof execFile): Promise<ProcessEntry[] 
 /** When `pid` started (opaque; a reused pid differs), or undefined when it is not running. Synchronous. */
 export function readStartTime(pid: number, run?: typeof spawnSync): string | undefined
 
+/**
+ * When each of `pids` started, read without blocking: on Linux the start ticks in `/proc/<pid>/stat` (a clock change never
+ * moves them), elsewhere the `started` of `list`. A pid that is not running has none.
+ */
+export function readStartTimes(pids: readonly number[], list: readonly TreeEntry[] | undefined, platform?: NodeJS.Platform): Promise<Map<number, string | undefined>>
+
 export function descendantsOf<T extends { pid: number; ppid: number }>(table: readonly T[], root: number): T[]
 
 export function killProcessTree(pid: number | undefined, options?: {
@@ -30,6 +36,8 @@ export function killProcessTree(pid: number | undefined, options?: {
   kill?: (target: number, signal: NodeJS.Signals | 0) => void
   /** The process list, read again at each step (default `readProcessTable`). */
   table?: () => Promise<readonly TreeEntry[] | undefined> | readonly TreeEntry[] | undefined
+  /** When processes started, for those signalled alone (default `readStartTimes`). */
+  starts?: (pids: number[], list: readonly TreeEntry[] | undefined) => Promise<Map<number, string | undefined>> | Map<number, string | undefined>
   /** Mousse's own pid: its group is never signalled. */
   self?: number
   /**

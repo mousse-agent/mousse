@@ -198,4 +198,23 @@ describe.skipIf(process.platform === 'win32')('stopping real processes', () => {
     expect(outcome).toBe('killed')
     await expect.poll(() => alive(member)).toBe(false)
   })
+
+  it('kills a helper the agent started in a new process group during the grace, as the agent is killed first', async () => {
+    // It ignores being closed, and starts a detached helper (a new process group) when its input ends.
+    const code = [
+      "const { spawn } = require('node:child_process')",
+      "process.stdin.on('end', () => { const helper = spawn('sleep', ['300'], { detached: true, stdio: 'ignore' }); process.stdout.write(String(helper.pid) + '\\n') })",
+      'process.stdin.resume()',
+      'setInterval(() => {}, 1000)'
+    ].join(';')
+    const agentProcess = spawn(process.execPath, ['-e', code], { stdio: ['pipe', 'pipe', 'ignore'], detached: true })
+    started.push(agentProcess)
+    const helperPid = new Promise<number>((resolve) => agentProcess.stdout!.once('data', (chunk: Buffer) => resolve(Number(chunk.toString().trim()))))
+    const exited = () => agentProcess.exitCode !== null || agentProcess.signalCode !== null
+    const outcome = await reapProcessTree(agentProcess.pid!, { graceMs: 500, root: { spawnedAt: Date.now(), exited }, close: () => agentProcess.stdin!.end() })
+    const helper = await helperPid
+    started.push({ pid: helper, kill: () => true } as unknown as ChildProcess)
+    expect(outcome).toBe('killed')
+    await expect.poll(() => alive(helper)).toBe(false)
+  })
 })

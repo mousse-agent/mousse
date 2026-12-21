@@ -23,23 +23,30 @@ const TABLE: ProcessEntry[] = [
   { pid: 500, ppid: 1, pgid: 500 }
 ].map((entry) => ({ ...entry, started: `t${entry.pid}` }))
 
-function recorder(options: { gone?: number[] } = {}) {
+/** Signals recorded; a pid in `gone` answers ESRCH, and so does the group of a pid in `noGroup`. */
+function recorder(options: { gone?: number[]; noGroup?: number[] } = {}) {
   const signals: string[] = []
   const kill = (target: number, signal: NodeJS.Signals | 0) => {
-    if (options.gone?.includes(Math.abs(target))) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+    if (options.gone?.includes(Math.abs(target)) || (target < 0 && options.noGroup?.includes(-target))) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
     if (signal !== 0) signals.push(`${signal} ${target}`)
   }
   return { signals, kill }
 }
+
+/** Start times as the recorded table shows them: the default reads `/proc`, which must never be read for made-up pids. */
+const fromList = async (pids: number[], list: readonly ProcessEntry[] | undefined) => new Map(pids.map((pid) => [pid, list?.find((entry) => entry.pid === pid)?.started]))
+const recorded = { platform: 'linux' as const, self: 100, starts: fromList }
 
 describe('process tree kill', () => {
   it('finds every descendant, across process groups', () => {
     expect(descendantsOf(TABLE, 200).map((entry) => entry.pid)).toEqual([210, 300, 400, 310, 320])
   })
 
-  it('freezes the tree, kills descendant groups then the child\'s group, and signals by pid only what no group covers', async () => {
+  it('freezes the child\'s group before any read, kills descendant groups then the child\'s group, and signals by pid only what no group covers', async () => {
     const { signals, kill } = recorder()
-    await killProcessTree(200, { platform: 'linux', kill, table: async () => TABLE, self: 100 })
+    const atFirstRead: string[][] = []
+    await killProcessTree(200, { ...recorded, kill, table: async () => (atFirstRead.push([...signals]), TABLE) })
+    expect(atFirstRead[0]).toEqual(['SIGSTOP -200'])
     expect(signals).toEqual([
       'SIGSTOP -200',
       'SIGSTOP -300', 'SIGSTOP 400', 'SIGSTOP -320',
@@ -55,24 +62,45 @@ describe('process tree kill', () => {
     const { signals, kill } = recorder()
     // Once 400 is frozen, the next read shows another program at its pid.
     const reused = TABLE.map((entry) => (entry.pid === 400 ? { ...entry, started: 'someone else' } : entry))
-    await killProcessTree(200, { platform: 'linux', kill, table: async () => (signals.includes('SIGSTOP 400') ? reused : TABLE), self: 100 })
+    await killProcessTree(200, { ...recorded, kill, table: async () => (signals.includes('SIGSTOP 400') ? reused : TABLE) })
     expect(signals).toContain('SIGSTOP 400')
     expect(signals).not.toContain('SIGKILL 400')
   })
 
-  it('without a handle, leaves the child alone once its pid shows another start time', async () => {
+  it('without a handle, leaves alone a pid that shows another start time since it was frozen', async () => {
     const { signals, kill } = recorder()
-    // Pi alone; once frozen, its pid shows another program, in no group of Pi's.
+    // Pi alone, frozen; by the last look its pid has another start time, and no member of its group is left.
     const pi = TABLE.filter((entry) => [1, 100, 200].includes(entry.pid))
-    const reused = pi.map((entry) => (entry.pid === 200 ? { ...entry, started: 'someone else' } : entry))
-    await killProcessTree(200, { platform: 'linux', kill, table: async () => (signals.length ? reused : pi), self: 100 })
+    let looks = 0
+    const starts = async (pids: number[]) => new Map(pids.map((pid) => [pid, looks++ === 0 ? 't200' : 'someone else']))
+    await killProcessTree(200, { ...recorded, kill, table: async () => pi, starts })
     expect(signals).toEqual(['SIGSTOP -200'])
+  })
+
+  // The handle shows the child exited before the kill (Pi's `died`): its pid may be another program's by now. Its group's
+  // id stays reserved while the group has members, so only a group with members and no process at its pid is the child's.
+  it.each([
+    {
+      at: 'another program at its pid, leading a group with a member',
+      rows: [{ pid: 200, ppid: 1, pgid: 200, started: 'another program' }, { pid: 210, ppid: 200, pgid: 200, started: 't210' }],
+      expected: []
+    },
+    {
+      at: 'no process at its pid, a member left in its group',
+      rows: [{ pid: 210, ppid: 1, pgid: 200, started: 't210' }],
+      expected: ['SIGSTOP -200', 'SIGKILL -200']
+    }
+  ])('a child reaped before the kill, with $at', async ({ rows, expected }) => {
+    const { signals, kill } = recorder()
+    const table = [...TABLE.filter((entry) => [1, 100].includes(entry.pid)), ...rows]
+    await killProcessTree(200, { ...recorded, kill, table: async () => table, exited: () => true })
+    expect(signals).toEqual(expected)
   })
 
   it('kills everything it froze when a later read of the table fails', async () => {
     const { signals, kill } = recorder()
-    const tables = [TABLE, TABLE]
-    await killProcessTree(200, { platform: 'linux', kill, table: async () => tables.shift(), self: 100 })
+    const tables = [TABLE]
+    await killProcessTree(200, { ...recorded, kill, table: async () => tables.shift() })
     const frozen = signals.filter((entry) => entry.startsWith('SIGSTOP')).map((entry) => entry.replace('SIGSTOP', 'SIGKILL'))
     expect(frozen).toHaveLength(4)
     expect(signals.filter((entry) => entry.startsWith('SIGKILL')).sort()).toEqual(frozen.sort())
@@ -80,45 +108,29 @@ describe('process tree kill', () => {
 
   it('reads the table again until no new descendant appears', async () => {
     const later = [...TABLE, { pid: 600, ppid: 310, pgid: 600, started: 't600' }]
-    const tables = [TABLE, later, later, later]
+    const tables = [TABLE, later, later]
     const { signals, kill } = recorder()
+    // macOS: start times come from the table itself.
     await killProcessTree(200, { platform: 'darwin', kill, table: async () => tables.shift(), self: 100 })
     expect(signals).toContain('SIGSTOP -600')
     expect(signals).toContain('SIGKILL -600')
     expect(signals.indexOf('SIGKILL -600')).toBeLessThan(signals.indexOf('SIGKILL -200'))
   })
 
-  it('finds a shell the child started between the first read and the freeze', async () => {
-    // Pi has no children at the first read; by the time it is stopped, its detached shell exists.
-    const childless = TABLE.filter((entry) => ![210, 300, 310, 320, 400].includes(entry.pid))
-    const tables = [childless, TABLE, TABLE, TABLE]
-    const { signals, kill } = recorder()
-    await killProcessTree(200, { platform: 'linux', kill, table: async () => tables.shift(), self: 100 })
-    expect(signals[0]).toBe('SIGSTOP -200')
-    expect(signals).toEqual(expect.arrayContaining(['SIGSTOP -300', 'SIGSTOP -320', 'SIGKILL -300', 'SIGKILL -320']))
-    expect(signals.at(-2)).toBe('SIGKILL -200')
-  })
-
   it('signals a child that leads no group by pid, and never Mousse\'s own group', async () => {
-    // Pi left in Mousse's group 100, with a child 210 there too.
+    // Pi left in Mousse's group 100, with a child 210 there too: no group has Pi's pid as its id.
     const table = TABLE.map((entry) => (entry.pid === 200 || entry.pid === 210 ? { ...entry, pgid: 100 } : entry))
-    const { signals, kill } = recorder()
-    await killProcessTree(200, { platform: 'linux', kill, table: async () => table, self: 100 })
+    const { signals, kill } = recorder({ noGroup: [200] })
+    await killProcessTree(200, { ...recorded, kill, table: async () => table })
     expect(signals[0]).toBe('SIGSTOP 200')
     expect(signals).toContain('SIGKILL 200')
     expect(signals).toContain('SIGKILL 210')
     expect(signals.some((entry) => entry.endsWith(' -100') || entry.endsWith(' -200'))).toBe(false)
-    // A child whose pid is Mousse's own group id (only possible through pid reuse) is never a group target.
-    const odd = recorder()
-    const selfInChildGroup = TABLE.map((entry) => (entry.pid === 100 ? { ...entry, pgid: 200 } : entry))
-    await killProcessTree(200, { platform: 'linux', kill: odd.kill, table: async () => selfInChildGroup, self: 100 })
-    expect(odd.signals.some((entry) => entry.endsWith(' -200'))).toBe(false)
-    expect(odd.signals).toContain('SIGKILL 200')
   })
 
   it('kills the child\'s group when ps is unavailable', async () => {
     const { signals, kill } = recorder()
-    await killProcessTree(200, { platform: 'linux', kill, table: async () => undefined, self: 100 })
+    await killProcessTree(200, { ...recorded, kill, table: async () => undefined })
     expect(signals).toEqual(['SIGSTOP -200', 'SIGKILL -200'])
   })
 
@@ -147,19 +159,21 @@ describe('process tree kill', () => {
 })
 
 // Node reaps a child the moment it exits, and its pid is free for another program from then on. The tree kill reads the
-// process list without blocking, so the child can exit and be reaped while `ps` runs: nothing may then be signalled on
-// what that read showed.
-describe.skipIf(process.platform === 'win32')('a child reaped while the tree kill reads the process list', () => {
-  it('is never signalled once its handle shows it exited, though the list read before that shows it running', async () => {
+// process list without blocking, so it freezes the child before the first read: a frozen child cannot exit by itself,
+// and nothing is signalled on a read the child could have outlived.
+describe.skipIf(process.platform === 'win32')('the tree kill with a slow process list', () => {
+  const realPs = (): string => execFileSync('/bin/sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).trim()
+
+  it('freezes the child before the list is read, then kills it as itself, never after its exit', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-slow-ps-'))
     const release = join(dir, 'release')
     const calls = join(dir, 'calls')
-    const realPs = execFileSync('/bin/sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).trim()
+    const ps = realPs()
     // A slow `ps`: it lists the processes at once, as `ps` does, and answers only once the test releases it.
     writeFileSync(join(dir, 'ps'), [
       '#!/bin/sh',
       `echo start >> "${calls}"`,
-      `out=$("${realPs}" "$@")`,
+      `out=$("${ps}" "$@")`,
       `while [ ! -e "${release}" ]; do sleep 0.02; done`,
       `printf '%s\\n' "$out"`,
       `echo end >> "${calls}"`
@@ -167,6 +181,7 @@ describe.skipIf(process.platform === 'win32')('a child reaped while the tree kil
     appendFileSync(calls, '')
     const path = process.env.PATH
     process.env.PATH = `${dir}:${path}`
+    // It would exit by itself within the first read.
     const child = spawn('/bin/sh', ['-c', 'exec sleep 0.3'], { detached: true, stdio: 'ignore' })
     const pid = child.pid!
     const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
@@ -176,21 +191,49 @@ describe.skipIf(process.platform === 'win32')('a child reaped while the tree kil
       if (signal !== 0 && Math.abs(target) === pid) signals.push(`${signal} ${target} ${child.exitCode === null && child.signalCode === null ? 'while running' : 'after exit'}`)
       return real(target, signal)
     }) as typeof process.kill)
+    let state = ''
     let lines: string[] = []
     try {
       const killing = killTree(child)
-      await exited
+      await vi.waitFor(() => expect(readFileSync(calls, 'utf8')).toContain('start'))
+      // While the first read is under way, the child is already stopped.
+      state = execFileSync(ps, ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim()
       writeFileSync(release, '')
       await killing
+      await exited
       lines = readFileSync(calls, 'utf8').split('\n').filter(Boolean)
     } finally {
       spy.mockRestore()
       process.env.PATH = path
       rmSync(dir, { recursive: true, force: true })
+      try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ }
     }
-    // The kill had finished: it read the list through the slow `ps`, and no read was still running.
-    expect(lines.filter((line) => line === 'start').length).toBeGreaterThan(0)
+    expect(state).toMatch(/^T/)
+    expect(child.signalCode).toBe('SIGKILL')
+    expect(signals).toEqual([`SIGSTOP -${pid} while running`, `SIGKILL -${pid} while running`])
+    // The kill had finished when its promise settled: no read was still running.
     expect(lines.filter((line) => line === 'end').length).toBe(lines.filter((line) => line === 'start').length)
-    expect(signals).toEqual([])
+  })
+
+  // Without a handle the child is known by its start time. `ps` prints it from the boot time and the clock, so a clock change
+  // moves every one; `/proc`'s start ticks do not move.
+  it.skipIf(process.platform !== 'linux')('without a handle, kills the child it froze though every start time ps prints moved', async () => {
+    // A child with a member in its group: the kill reads the list a second time, after the clock moved.
+    const child = spawn('/bin/sh', ['-c', 'sleep 300 & wait'], { detached: true, stdio: 'ignore' })
+    const pid = child.pid!
+    await vi.waitFor(async () => expect((await readProcessTable())?.some((row) => row.ppid === pid)).toBe(true))
+    let reads = 0
+    const table = async () => {
+      const rows = await readProcessTable()
+      reads += 1
+      return reads === 1 ? rows : rows?.map((row) => ({ ...row, started: `${row.started} (the clock moved)` }))
+    }
+    try {
+      await killProcessTree(pid, { table })
+      await vi.waitFor(() => expect(child.signalCode).toBe('SIGKILL'))
+    } finally {
+      try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ }
+    }
+    expect(reads).toBeGreaterThan(1)
   })
 })
