@@ -233,7 +233,7 @@ describe("steers the live turn has not read", () => {
     }
   })
 
-  it('keeps the live thinking and tool run intact above a waiting steer instead of splitting it', async () => {
+  it('keeps the live thinking and tool run intact while a steer is sending and waiting', async () => {
     const useAppStore = await store()
     await act(async () => {
       useAppStore.getState().addMessage({ id: 'p-4', role: 'user', content: 'Run the tests', timestamp: earlier(10), turnId: 'run-4' } as never)
@@ -253,6 +253,16 @@ describe("steers the live turn has not read", () => {
       })
     })
     await settle()
+    const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, steer.content)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })) })
+    await settle()
+    expect(host.querySelector('.steer-group [aria-label="Sending"]')).not.toBeNull()
+    expect(host.querySelector('[data-turn-live] .turn-live-toggle')).not.toBeNull()
+
     await listQueue([steer])
     await settle()
 

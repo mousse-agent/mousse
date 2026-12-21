@@ -148,7 +148,7 @@ export async function selectOrSettle(threadId: string, opening: 'cached' | 'held
     const hold = isQualifiedId(threadId) ? OPENING_CUE_MS : OPEN_THREAD_HOLD_MS
     setTimeout(() => { if (current()) useAppStore.getState().showOpeningThread(threadId) }, hold)
   }
-  if (opening === 'cached') void afterNextPaint().then(() => { if (current()) useAppStore.getState().showOpeningThread(threadId) })
+  if (opening === 'cached') void afterNextPaint().then(() => { if (current()) useAppStore.getState().showOpeningThread(threadId, true) })
   // Set only while it is still opening then: a thread that showed sooner gets no cue.
   else setTimeout(() => { if (current()) useAppStore.getState().showOpeningCue(threadId) }, OPENING_CUE_MS)
   const { profileId } = useAppStore.getState()
