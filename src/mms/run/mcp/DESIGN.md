@@ -24,6 +24,7 @@ workspace references. The parent chooses what to share from a child.
 * Thread history owns message identity. Every messages page gives ready-to-use
   readMore.args with an opaque cursor bound to the target and message position.
   Reject stale continuations. Local, bot and remote reads share this contract.
+  Bots start at the newest messages and use readFromStart.args to reach the first page.
   Delegations describe the caller, including explicit self.
 * Thread state supplies archive blockers and the active run. A note must target
   the intended run. For a missing required run ID report the readable current

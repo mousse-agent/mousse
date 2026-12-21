@@ -35,7 +35,7 @@ export function definitionAuthorityDigest(authority: Pick<DefinitionAuthority, '
 export type DefinitionDecision = { allowed: true } | { allowed: false; message: string }
 
 /** Whether `toolName` is in the definition's effective grants (a user MCP tool by server and tool). */
-export function definitionToolGranted(toolName: string, grants: EffectiveAgentGrants, mcpTools: readonly McpToolDescriptor[] = [], args?: Record<string, unknown>): boolean {
+export function definitionToolGranted(toolName: string, grants: EffectiveAgentGrants, mcpTools: readonly McpToolDescriptor[] = [], args?: Record<string, unknown>, callerThreadId?: string): boolean {
   const mcp = mcpTools.find((tool) => tool.providerName === toolName)
   if (mcp)
     return grants.mcpTools.some((grant) => (grant.serverId === mcp.serverId || grant.serverId === mcp.installationId) && grant.toolName === mcp.toolName)
@@ -43,7 +43,7 @@ export function definitionToolGranted(toolName: string, grants: EffectiveAgentGr
   const canonical = canonicalizeBuiltinToolName(toolName)
   // A grant under an old name that became one variant of its tool holds that variant only, judged by the call's arguments.
   return grants.builtinTools.some((grant) => isVariantAlias(grant.id)
-    ? grantHoldsCall(grant.id, toolName, args)
+    ? grantHoldsCall(grant.id, toolName, args, callerThreadId)
     : grant.id === toolName || grant.id === canonical || canonicalizeBuiltinToolName(grant.id) === canonical)
 }
 
@@ -52,7 +52,7 @@ export function definitionToolGranted(toolName: string, grants: EffectiveAgentGr
  * approval), or undefined when it may go on to approval. It asks nobody.
  */
 export function definitionRefusal(authority: DefinitionAuthority, call: { toolName: string; args: Record<string, unknown>; projectPath?: string }): string | undefined {
-  if (!definitionToolGranted(call.toolName, authority.grants, authority.mcpTools, call.args)) return `Tool "${call.toolName}" is not granted to this agent definition.`
+  if (!definitionToolGranted(call.toolName, authority.grants, authority.mcpTools, call.args, authority.policy.threadId)) return `Tool "${call.toolName}" is not granted to this agent definition.`
   const prepared = prepareTrustedToolDispatch({
     policy: authority.policy,
     grants: authority.grants,
@@ -137,7 +137,7 @@ export async function authorizeDefinitionCall(
   authority: DefinitionAuthority,
   call: { toolName: string; args: Record<string, unknown>; projectPath?: string; signal?: AbortSignal; uncontainedShell?: boolean }
 ): Promise<DefinitionDecision> {
-  if (!definitionToolGranted(call.toolName, authority.grants, authority.mcpTools, call.args))
+  if (!definitionToolGranted(call.toolName, authority.grants, authority.mcpTools, call.args, authority.policy.threadId))
     return { allowed: false, message: `Tool "${call.toolName}" is not granted to this agent definition.` }
   const isMcp = (authority.mcpTools ?? []).some((tool) => tool.providerName === call.toolName)
   const base = {

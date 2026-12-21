@@ -35,6 +35,8 @@ export interface RunWaitReply {
   run?: RunWaitRun
   /** The run the wait was asked about, when a usage-limit pause handed it on to `run`. */
   continuedFrom?: string
+  /** Earlier runs verified on the computer that owns this thread, for matching pending notifications. */
+  ancestorRunIds?: string[]
   /** What waits on a person there: how many requests. */
   needsInput?: { requests: number }
   /** Why a thread with no running work is not idle: a run is preparing, or a message waits in its queue. */
@@ -67,6 +69,26 @@ function runView(run: RunRecord): RunWaitRun {
     ...(outcome?.restartCause ? { restartCause: outcome.restartCause } : {}),
     ...(run.status === 'paused' && pause ? { pause: { reason: pause.reason, until: pause.until, estimated: pause.estimated } } : {})
   }
+}
+
+/** Run id and any earlier runs it legitimately continues (pause or restart hand-off), newest first. */
+export function runLineageIds(engine: Pick<RunEngine, 'getRun'>, run: RunRecord, continuedFrom?: string): string[] {
+  const ids: string[] = [run.runId]
+  const seen = new Set<string>(ids)
+  let current: RunRecord | null = run
+  for (let hops = 0; hops < 20 && current; hops += 1) {
+    const earlierId = current.outcome?.continuationOf
+    if (!earlierId || seen.has(earlierId)) break
+    const earlier = engine.getRun(earlierId)
+    if (!earlier || earlier.threadId !== run.threadId) break
+    const handOff = handOffOf(earlier)
+    if (!handOff || !carriesOn(handOff, current)) break
+    ids.push(earlierId)
+    seen.add(earlierId)
+    current = earlier
+  }
+  if (continuedFrom && !seen.has(continuedFrom)) ids.push(continuedFrom)
+  return ids
 }
 
 /** One wait. Never throws for a run that is not there: the routed row already checked `runId` belongs to the thread. */
@@ -119,14 +141,17 @@ export async function waitOnRun(
     if (run && target) target = run.runId
     if (run && TERMINAL_RUN_STATUSES.has(run.status)) return finished(run)
     const requests = deps.waitingOnPerson(threadId)
-    if (run && requests > 0) return { status: 'needs_input', run: runView(run), needsInput: { requests }, ...(continuedFrom ? { continuedFrom } : {}) }
+    const ancestors = run?.outcome?.continuationOf && (final || requests > 0)
+      ? { ancestorRunIds: runLineageIds(engine, run).slice(1) }
+      : {}
+    if (run && requests > 0) return { status: 'needs_input', run: runView(run), ...ancestors, needsInput: { requests }, ...(continuedFrom ? { continuedFrom } : {}) }
     if (!run) {
       const queued = deps.queued(threadId)
       if (queued === 0) return { status: 'idle', ...(requests > 0 ? { needsInput: { requests } } : {}) }
       return final ? { status: 'timeout', pending: 'queued_message' } : undefined
     }
     if (!final) return undefined
-    return { status: 'timeout', run: runView(run), ...(run.status === 'queued' ? { pending: 'preparing' as const } : {}), ...(continuedFrom ? { continuedFrom } : {}) }
+    return { status: 'timeout', run: runView(run), ...ancestors, ...(run.status === 'queued' ? { pending: 'preparing' as const } : {}), ...(continuedFrom ? { continuedFrom } : {}) }
   }
 
   const now = look(timeoutMs === 0)

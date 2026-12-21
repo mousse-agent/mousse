@@ -776,6 +776,13 @@ describe('TranscriptAssembler.foregroundTools (the calls a held steer waits for)
     expect(assembler.foregroundTools().map((tool) => tool.toolName)).toEqual(['Bash', 'Create Issue', 'Edit', 'Write', 'Grep'])
   })
 
+  it('names a scoped Antigravity call in a steer cut note', () => {
+    const { assembler } = harness()
+    const toolName = 'mcp_mousse_0123456789ab_thread_send'
+    assembler.tool(start('send', toolName, { toolName, kind: 'generic' }))
+    expect(assembler.foregroundTools().map((tool) => tool.toolName)).toEqual(['Thread Send'])
+  })
+
   it('Mousse\'s thread_wait only waits: it never holds, by its own name or as the Mousse server\'s tool', () => {
     const { assembler } = harness()
     assembler.tool(start('w1', 'thread_wait', { toolName: 'thread_wait', kind: 'generic' }))

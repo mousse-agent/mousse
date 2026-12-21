@@ -103,3 +103,12 @@ export function mousseServerToolOf(toolName: string): { server: 'mousse' | 'rela
   const own = /^mousse(?:__|[./:] ?)([a-z][a-z0-9_]*)$/.exec(name) ?? /^([a-z][a-z0-9_]*) \(mousse MCP Server\)$/.exec(name)
   return own ? { server: 'mousse', tool: own[1]!, exact: false } : undefined
 }
+
+/** Split a fully qualified call for display. Permission checks require the exact attached server. */
+export function splitMcpName(rawName?: string): { server: string; tool: string } | undefined {
+  if (!rawName) return
+  const match = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(rawName)
+  if (match) return { server: match[1]!, tool: match[2]! }
+  const served = mousseServerToolOf(rawName)
+  if (served?.exact) return { server: DEFAULT_ACP_MCP_SERVER_NAMES[served.server], tool: served.tool }
+}

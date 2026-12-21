@@ -1,3 +1,4 @@
+import { runLineageIds } from '../../runWait'
 import { ALWAYS_OPTION_ID, PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { modelFacingReplyText } from '../../../../shared/applets'
 import type { PermissionMode } from '../../../../shared/permissionMode'
@@ -1153,29 +1154,6 @@ function notificationHint(delivery: WaitNotification, status: string): string {
     : 'Your notify watch already tells you when this work waits on a person or ends. End your turn instead of waiting.'
 }
 
-/** Run id and any earlier runs it legitimately continues (pause or restart hand-off), newest first. */
-function runLineageIds(engine: RunEngine, run: RunRecord, continuedFrom?: string): string[] {
-  const ids: string[] = [run.runId]
-  const seen = new Set<string>(ids)
-  if (continuedFrom && !seen.has(continuedFrom)) {
-    ids.push(continuedFrom)
-    seen.add(continuedFrom)
-  }
-  let current: RunRecord | null = run
-  for (let hops = 0; hops < 20 && current; hops += 1) {
-    const earlierId = current.outcome?.continuationOf
-    if (!earlierId || seen.has(earlierId)) break
-    const earlier = engine.getRun(earlierId)
-    if (!earlier || earlier.threadId !== run.threadId) break
-    const handOff = handOffOf(earlier)
-    if (!handOff || !carriesOn(handOff, current)) break
-    ids.push(earlierId)
-    seen.add(earlierId)
-    current = earlier
-  }
-  return ids
-}
-
 /**
  * Exact caller+run notification coverage on this computer:
  * - an ordinary running delegation from `callerThreadId` to this run (or a run it legitimately continues); direct
@@ -1214,9 +1192,11 @@ function remoteNotificationFor(
   callerThreadId: string,
   target: Pick<RemoteTarget, 'node' | 'remoteThreadId'>,
   runId: string,
-  continuedFrom?: string
+  continuedFrom?: string,
+  ancestors: readonly string[] = []
 ): WaitNotification | null {
-  const candidates = continuedFrom && continuedFrom !== runId ? [runId, continuedFrom] : [runId]
+  const candidates = [runId, ...ancestors]
+  if (continuedFrom) candidates.push(continuedFrom)
   const remoteSubagent = engine.remoteSubagents.listOpen().find((entry) =>
     entry.node === target.node &&
     entry.remoteThreadId === target.remoteThreadId &&
@@ -2239,7 +2219,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (probe && result.status === 'timeout') {
       const checkedRunId = result.run?.runId
       const coveredNow = mayNotify && checkedRunId
-        ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, checkedRunId, result.continuedFrom)
+        ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, checkedRunId, result.continuedFrom, result.ancestorRunIds)
         : null
       if (coveredNow)
         return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteRegisteredView(target.threadId, target.computer, result, coveredNow))
@@ -2254,7 +2234,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       }
     }
     if (result.status === 'timeout' && mayNotify && result.run?.runId) {
-      const coveredAfter = remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom)
+      const coveredAfter = remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom, result.ancestorRunIds)
       if (coveredAfter)
         return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteRegisteredView(target.threadId, target.computer, result, coveredAfter))
     }
@@ -2267,7 +2247,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       owner?.policy.remoteEnded(owner.botId, threadId, result.continuedFrom ?? result.run.runId, status, stoppedBy)
     }
     const needsInputCovered = result.status === 'needs_input' && mayNotify && result.run?.runId
-      ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom)
+      ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom, result.ancestorRunIds)
       : null
     const reply = remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteWaitView(target.threadId, target.computer, result, needsInputCovered))
     return result.status === 'timeout' ? { ...reply, timedOut: true } : reply
@@ -2824,6 +2804,16 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       if (stale) return { refused: stale }
     }
     const afterIndex = pos ? pos.index : options.defaultLimit !== undefined ? Math.max(0, all.length - limit) : 0
+    if (!pos && afterIndex > 0) {
+      const anchor = localAnchorOf(all)(0)!
+      envelope.readFromStart = {
+        tool: 'thread_read',
+        args: {
+          threadId: options.targetId, view: 'messages', limit,
+          cursor: makeMessageCursor(options.callerThreadId, options.targetId, { index: 0, mode: 'at', textOffset: 0, anchor })
+        }
+      }
+    }
     const textOffset = pos ? pos.textOffset : 0
     // Built one at a time, so a page that reaches the byte cap stops reading the transcript there.
     const rows = messageRows(all, { afterIndex, limit, textOffset, maxChars: THREAD_MESSAGE_MAX_CHARS })
@@ -2916,7 +2906,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   return [
     {
       name: 'thread_read',
-      description: `Read a thread or a personal bot's chat (pass "bot:<name>", "bot:<id>" or "mousse://bot/<id>" as threadId). Choose the view for the question. View "summary" is what it is (title, project, model, status, when its last turn completed, its pull request, how many messages), none of its content; view "recent" is its last turns (turns: default ${RECENT_TURNS_DEFAULT}, up to ${RECENT_TURNS_MAX}), each its prompt, a line per step and its final answer, trimmed, with readMore.args to read them in full. view "events" (default for threads): run events (runs, attempts, delegations, tool calls) of any thread; page with afterSeq. view "messages" (default for bot chats): the full transcript; page with cursor from readMore.args (or nextCursor). Each message holds at most ${THREAD_MESSAGE_MAX_CHARS} characters: one marked truncated carries readMore.args to read the rest of it. A response holds at most ${THREAD_READ_MAX_BYTES / 1024} KB: a page that has more messages carries nextCursor, complete: false, and readMore.args (and capped: true when stopped by size). A run's final text is cut to ${THREAD_RESULT_MAX_CHARS} characters; read it in full in the messages. A personal bot reads its owner\'s threads, and the subagents below them, with the same views, pages and caps; "summary" is its default and adds one line of the thread's last reply, and its "messages" without cursor are the newest ones. ${REMOTE_REACH} It is read there, with the same pages and limits, and the ids in it are named the way this computer names them.`,
+      description: `Read a thread or a personal bot's chat (pass "bot:<name>", "bot:<id>" or "mousse://bot/<id>" as threadId). Choose the view for the question. View "summary" is what it is (title, project, model, status, when its last turn completed, its pull request, how many messages), none of its content; view "recent" is its last turns (turns: default ${RECENT_TURNS_DEFAULT}, up to ${RECENT_TURNS_MAX}), each its prompt, a line per step and its final answer, trimmed, with readMore.args to read them in full. view "events" (default for threads): run events (runs, attempts, delegations, tool calls) of any thread; page with afterSeq. view "messages" (default for bot chats): the full transcript; page with cursor from readMore.args (or nextCursor). Each message holds at most ${THREAD_MESSAGE_MAX_CHARS} characters: one marked truncated carries readMore.args to read the rest of it. A response holds at most ${THREAD_READ_MAX_BYTES / 1024} KB: a page that has more messages carries nextCursor, complete: false, and readMore.args (and capped: true when stopped by size). A run's final text is cut to ${THREAD_RESULT_MAX_CHARS} characters; read it in full in the messages. A personal bot reads its owner\'s threads, and the subagents below them, with the same views, pages and caps; "summary" is its default and adds one line of the thread's last reply, and its "messages" without cursor are the newest ones. Use readFromStart.args to page from the beginning. ${REMOTE_REACH} It is read there, with the same pages and limits, and the ids in it are named the way this computer names them.`,
       inputSchema: {
         type: 'object',
         properties: {

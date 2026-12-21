@@ -15,7 +15,7 @@ import {
 import { commandLabel, knownToolName, normalizeToolName, type AgentActivityItem } from '../../../shared/agentActivity'
 import { nativeSubagentInput, nativeSubagentProviders } from './nativeSubagents'
 import { subagentToolOfRecord } from '../../../shared/subagentTools'
-import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
+import { splitMcpName } from '../../../shared/harness/mcpNames'
 import { splitExitCode } from '../components/agent-elements/utils/bash-output'
 import { getToolStatus } from '../components/agent-elements/utils/format-tool'
 import { steerStateOf } from '../../lib/pendingSteers'
@@ -224,17 +224,6 @@ function mcpCustomType(rawName: string | undefined): string {
 }
 
 /**
- * A runtime's full MCP tool name (`mcp__<server>__<tool>` for Claude/Codex, `mcp_mousse_<tool>` for Antigravity,
- * `mousse_<12 hex>_<tool>` for OpenCode), split.
- */
-function splitMcpName(rawName: string | undefined): { server: string; tool: string } | undefined {
-  const match = rawName?.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/) ?? rawName?.match(/^mcp_(mousse-relay|mousse)_(.+)$/)
-  if (match) return { server: match[1]!, tool: match[2]! }
-  const opencode = rawName && /^mousse_[0-9a-f]{12}_/.test(rawName) ? mousseServerToolOf(rawName) : undefined
-  return opencode ? { server: opencode.server === 'relay' ? 'mousse-relay' : 'mousse', tool: opencode.tool } : undefined
-}
-
-/**
  * Built-in tools a runtime names in camel case, with their own handling in the list (`TaskOutput` rows are hidden,
  * MCP resource tools get their own labels). On an MCP-kind row without a server they keep that name.
  */
@@ -338,7 +327,7 @@ function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string)
     type = 'tool-Subagent'
   } else if (msg.kind === 'mcp_tool_call' || msg.kind === 'mcp_tool_result' || mcpName) {
     // True MCP tool: Server + Tool details identify it, or the full `mcp__<server>__<tool>` name does.
-    const server = extractServer(toolCall.details) ?? mcpName?.server
+    const server = mcpName?.server ?? extractServer(toolCall.details)
     if (server) {
       type = `tool-mcp__${server}__${mcpToolSlug(mcpName?.tool ?? rawName)}`
     } else if (RICH_TOOL_TYPES.has(toolName)) {

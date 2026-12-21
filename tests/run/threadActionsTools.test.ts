@@ -3,6 +3,7 @@
  * (docs/run-engine/SPEC.md §15.1): which threads they reach, what the target's state allows, the per-run send
  * cap, idempotency across a replaced caller run, and `thread_wait` over a real Run Engine.
  */
+import { waitOnRun } from '../../src/mms/run/runWait'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { QueuedMessage, Thread } from '../../src/shared/types'
 import type { AgentArchiveResult, AgentRunCommandResult, AgentSendResult, McpCallRequest } from '../../src/mms/run/mcp/appTools'
@@ -942,6 +943,21 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
           notificationRegistered: true,
           nextAction: 'end_turn',
           delivery: { kind: 'delegation', delegationId: rsDel.delegationId }
+        })
+
+        // The other computer owns the continuation chain. Neither the caller nor the request names its root.
+        const runs = [rsRunId, 'restart-1', 'restart-2'].map((runId, i) => ({
+          runId, threadId: remoteThreadId, source: i ? 'restart' : 'mcp',
+          status: i === 2 ? 'running' : 'interrupted',
+          outcome: { interruptedBy: i === 2 ? undefined : 'daemon_restart', continuationOf: i ? (i === 1 ? rsRunId : 'restart-1') : undefined }
+        }))
+        const reply = await waitOnRun({
+          engine: { getActiveRun: () => runs[2], getRun: (id: string) => runs.find(run => run.runId === id) } as never,
+          waitingOnPerson: () => 0, queued: () => 0
+        }, { threadId: remoteThreadId, timeoutMs: 0, resultMaxChars: 100 })
+        waitMock.mockResolvedValueOnce(reply).mockResolvedValue({ status: 'timeout', pending: 'queued_message' })
+        expect(await result(call('thread_wait', { threadId: qualified, timeoutMs: 30_000 }))).toMatchObject({
+          notificationRegistered: true, delivery: { kind: 'delegation', delegationId: rsDel.delegationId }
         })
       })
     })
