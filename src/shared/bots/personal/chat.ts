@@ -129,6 +129,18 @@ export interface BotThreadSender {
 }
 
 /** One row of a bot's chat (`bot_messages`). */
+/** An explicit browser human-handoff card left in a bot's chat (`browser_request_human`). */
+export interface BotBrowserAskCard {
+  workId: string
+  tabId: string
+  threadId: string
+  askId: string
+  reason: string
+  title?: string
+  url?: string
+  status: 'open' | 'resumed' | 'stopped' | 'closed'
+}
+
 export interface BotChatMessage {
   fromThread?: BotThreadSender
   action?: BotActionCard
@@ -188,6 +200,8 @@ export interface BotChatMessage {
    * one, its id alone. Absent from older services.
    */
   question?: BotChatQuestion
+  /** A bot's explicit browser human-handoff request (`browser_request_human`). Absent from older services. */
+  browserAsk?: BotBrowserAskCard
   /** The owner's message answered a question (by a tap or in their own words): which one. */
   answers?: { questionId: string; tapped: boolean }
   /**

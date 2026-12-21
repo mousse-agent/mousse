@@ -1,0 +1,148 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+
+const openFixtures: BotFixture[] = []
+afterEach(() => {
+  for (const f of openFixtures.splice(0)) f.close()
+})
+
+async function makeWork(f: BotFixture, botId: string, chatActivationId: string, title = 'Check portal') {
+  const started = await f.bots.startWork(botId, chatActivationId, {
+    title,
+    brief: 'Open the portal and check the status.',
+    key: `work-${title.toLowerCase().replace(/\s+/g, '-')}-${Math.random().toString(36).slice(2, 8)}`
+  })
+  await flush()
+  const workId = started.workId
+  const turn = await start(f, workId, 1)
+  return { workId, turn }
+}
+
+describe('bot browser human handoff waiting', () => {
+  it('parks work with a chat card, refuses while held by person, resumes once, and asks for fresh observe', async () => {
+    const cancelled: Array<{ tabId: string; askId: string }> = []
+    let heldByPerson = true
+    const f = botFixture({
+      browser: {
+        closeBot: async () => undefined,
+        forgetBot: async () => undefined,
+        resumeAsk: (_tabId, _askId) => (heldByPerson ? { ok: false, reason: 'held_by_person' } : { ok: true }),
+        cancelAsk: (tabId, askId) => { cancelled.push({ tabId, askId }) }
+      }
+    })
+    openFixtures.push(f)
+
+    const { botId, firstActivation } = await createBot(f)
+    const chatTurn = await start(f, firstActivation, 1)
+    const { workId, turn } = await makeWork(f, botId, firstActivation)
+    await finish(f, chatTurn.payload, 'completed', { text: 'On it.' })
+
+    const parked = f.bots.parkBrowserAsk({
+      threadId: turn.payload.threadId,
+      runId: turn.payload.runId,
+      tabId: 'tab-login',
+      askId: 'ask_1',
+      reason: 'Sign in on this tab',
+      title: 'Portal Sign In',
+      url: 'https://portal.example.test/login'
+    })
+    expect(parked).toBe(true)
+
+    // Further calls in the same turn are refused so the turn ends immediately without polling.
+    const nextCall = turn.prepared.authority.check({ kind: 'app', tool: 'browser_observe', args: {} })
+    expect(nextCall.ok).toBe(false)
+    if (!nextCall.ok && 'refused' in nextCall) {
+      expect(nextCall.refused.text).toMatch(/End your turn now/)
+    }
+
+    // Chat shows the visible actionable browserAsk card.
+    const openMsg = chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_1')
+    expect(openMsg?.browserAsk).toEqual({
+      workId,
+      tabId: 'tab-login',
+      threadId: turn.payload.threadId,
+      askId: 'ask_1',
+      reason: 'Sign in on this tab',
+      title: 'Portal Sign In',
+      url: 'https://portal.example.test/login',
+      status: 'open'
+    })
+
+    // First dispatch ends cleanly and parks the activation (blocked / browser_human).
+    await finish(f, turn.payload, 'completed', { text: '' })
+    expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
+    expect(f.bots.listWork(botId).now).toEqual([
+      expect.objectContaining({ workId, status: 'paused', waitsFor: 'answer', doing: 'waiting on you · Waiting in browser' })
+    ])
+
+    // While a person actively holds the tab, Resume refuses auto handback.
+    expect(() => f.bots.resumeBrowserAsk(botId, workId, 'ask_1')).toThrow(/Hand the tab back first/)
+    expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
+
+    // Once handed back, Resume succeeds exactly once and continues with a prompt requiring browser_observe.
+    heldByPerson = false
+    expect(f.bots.resumeBrowserAsk(botId, workId, 'ask_1')).toEqual({ resumed: true })
+    expect(() => f.bots.resumeBrowserAsk(botId, workId, 'ask_1')).toThrow(/no longer waiting/)
+    await flush()
+
+    const resumedMsg = chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_1')
+    expect(resumedMsg?.browserAsk?.status).toBe('resumed')
+    const continued = await start(f, workId, 2)
+    expect(continued.prepared.prompt).toContain('tab-login')
+    expect(continued.prepared.prompt).toContain('browser_observe')
+    expect(cancelled).toEqual([])
+  })
+
+  it('cancels the parked ask on Stop and ends parked work cleanly when the tab closes', async () => {
+    const cancelled: Array<{ tabId: string; askId: string }> = []
+    const f = botFixture({
+      browser: {
+        closeBot: async () => undefined,
+        forgetBot: async () => undefined,
+        resumeAsk: () => ({ ok: true }),
+        cancelAsk: (tabId, askId) => { cancelled.push({ tabId, askId }) }
+      }
+    })
+    openFixtures.push(f)
+
+    const { botId, firstActivation } = await createBot(f)
+    const chatTurn = await start(f, firstActivation, 1)
+    const w1 = await makeWork(f, botId, firstActivation, 'Stop test')
+    await finish(f, chatTurn.payload, 'completed', { text: 'Started.' })
+
+    expect(f.bots.parkBrowserAsk({
+      threadId: w1.turn.payload.threadId,
+      runId: w1.turn.payload.runId,
+      tabId: 'tab-stop',
+      askId: 'ask_stop',
+      reason: 'Complete verification',
+      title: 'Verify',
+      url: 'https://verify.example.test/'
+    })).toBe(true)
+    await finish(f, w1.turn.payload, 'completed', { text: '' })
+    expect(f.store.activation(w1.workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
+
+    // Stop cancels the browser ask and marks its card stopped.
+    await f.bots.stopWork(botId, w1.workId)
+    await flush()
+    expect(cancelled).toEqual([{ tabId: 'tab-stop', askId: 'ask_stop' }])
+    expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_stop')?.browserAsk?.status).toBe('stopped')
+
+    // Tab close ends waiting work cleanly and marks its card closed.
+    const w2 = await makeWork(f, botId, firstActivation, 'Close test')
+    expect(f.bots.parkBrowserAsk({
+      threadId: w2.turn.payload.threadId,
+      runId: w2.turn.payload.runId,
+      tabId: 'tab-close',
+      askId: 'ask_close',
+      reason: 'Approve 2FA',
+      title: '2FA',
+      url: 'https://twofa.example.test/'
+    })).toBe(true)
+    await finish(f, w2.turn.payload, 'completed', { text: '' })
+    f.bots.browserAskEnded('tab-close', 'ask_close', 'closed')
+    await flush()
+    expect(f.store.activation(w2.workId)).toMatchObject({ status: 'failed', endReason: 'browser_gone' })
+    expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_close')?.browserAsk?.status).toBe('closed')
+  })
+})

@@ -228,7 +228,10 @@ export function browserTools(host: AppToolHost): MousseTool[] {
         const reason = args.reason
         if (typeof reason !== 'string') throw new AgentBrowserError('invalid', 'reason must be a short text request.')
         const done = await browser().requestHuman(caller(ctx), tabIdOf(args.tabId), reason, ctx.signal)
-        return { text: JSON.stringify({ ...done, next: 'The person handed the tab back. Observe it before acting.' }) }
+        const next = done.status === 'waiting_for_human'
+          ? 'End your turn now. This work resumes once the person presses Resume, and you must call browser_observe before acting.'
+          : 'The person handed the tab back. Observe it before acting.'
+        return { text: JSON.stringify({ ...done, next }) }
       })
     }
   ]

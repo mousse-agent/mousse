@@ -337,6 +337,8 @@ interface BotsState {
   stop(botId: string, activationId?: string): Promise<void>
   /** Stops one piece of work (the line above the composer); the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
+  /** Resumes bot work waiting on an explicit browser human-handoff ask, once. */
+  resumeBrowserAsk(botId: string, workId: string, askId: string): Promise<void>
   answer(botId: string, askId: string, answer: BotAskAnswer): Promise<void>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<boolean>
   /**
@@ -1421,6 +1423,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
     async stopWork(botId, workId) {
       const owner = epoch
       try { await bots().stopWork(botId, workId); if (owner === epoch) void get().refresh() } catch (cause) { fail(owner, cause, botId) }
+    },
+
+    async resumeBrowserAsk(botId, workId, askId) {
+      const owner = epoch
+      try { await bots().resumeBrowserAsk(botId, workId, askId); if (owner === epoch) void get().refresh() } catch (cause) { fail(owner, cause, botId) }
     },
 
     async answer(botId, askId, answer) {

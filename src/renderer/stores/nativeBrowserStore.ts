@@ -34,7 +34,7 @@ interface NativeBrowserStore {
   /** Last observed thread panel state for detecting an open -> closed cycle on the same profile/thread. */
   threadPanel: { profileId: string; threadId: string; open: boolean } | null
   /** Active bot side panel's opener so PiP can reopen the bot's Browser tab directly. */
-  botBrowserOpener: { profileId: string; botId: string; open: (threadId: string) => void } | null
+  botBrowserOpener: { profileId: string; botId: string; open: (threadId: string, tabId?: string) => void } | null
 }
 
 export const useNativeBrowserStore = create<NativeBrowserStore>(() => ({
@@ -109,8 +109,8 @@ export function noteThreadPanelState(profileId: string, threadId: string, open: 
   })
 }
 
-/** Registers the mounted bot panel's Browser opener so PiP can reopen it. Returns an unregister callback. */
-export function registerBotBrowserOpener(profileId: string, botId: string, open: (threadId: string) => void): () => void {
+/** Registers the mounted bot panel's Browser opener so PiP and browser-ask cards can reopen it (optionally on one tab). */
+export function registerBotBrowserOpener(profileId: string, botId: string, open: (threadId: string, tabId?: string) => void): () => void {
   const entry = { profileId, botId, open }
   useNativeBrowserStore.setState({ botBrowserOpener: entry })
   return () => {
@@ -124,10 +124,10 @@ export function registerBotBrowserOpener(profileId: string, botId: string, open:
  * Shows the bot's own browser (its home thread's tabs) in its mounted side panel, not a started thread's browser the panel
  * showed before. False when no side panel of that bot is mounted.
  */
-export function showBotOwnBrowser(botId: string, homeThreadId: string): boolean {
+export function showBotOwnBrowser(botId: string, homeThreadId: string, tabId?: string): boolean {
   const opener = useNativeBrowserStore.getState().botBrowserOpener
   if (opener?.botId !== botId) return false
-  opener.open(homeThreadId)
+  opener.open(homeThreadId, tabId)
   return true
 }
 
