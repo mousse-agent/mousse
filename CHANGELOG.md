@@ -6,13 +6,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Antigravity artifacts and files agents hand over now show as openable chips under the reply on any device, and home-relative file paths (`~/...`) open from chat on this computer.
 - Threads, subagents and background work cut off by an update, a restart or a crash now carry on by themselves, with a note that Mousse restarted. After you quit Mousse they wait for Continue. You can turn this off in Settings.
 - Devices already connected over your local network are no longer probed every minute in the background.
-
 - A computer on your Mousse ID account now keeps its Mousse relay route listed under Devices routes when connected over another route, so you can see and pick it.
 - Phones and computers on the newest network engine reach computers on older Mousse builds through Mousse relays again.
 - The takeaway note above the message box now goes away once it is sent.
-- Tabs a bot opens appear beside yours without switching away from your page. The bot can keep using them on later runs.
+- On macOS and Linux, threads no longer show a false "Drive not connected" warning for folders on your main drive when the computer is busy.
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
 - Group channels hide the Refresh messages button while live updates are connected, showing it with Retry only when reconnecting or unavailable.
@@ -52,6 +52,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Group channel messages now use the same rounded chat bubbles, grouped sender layout, hover actions (read aloud, copy, reply), and expandable bot run details as personal bot chats.
 - Same-network discovery now keeps recent announcements so dropped queries do not lose nearby computers, and stops retrying blocked outbound dials when an inbound direct connection already works.
 - Forking from any finished turn now works even when that turn has no code checkpoint, and applets in forked threads and side chats render, save state, and can be edited.
+- Tabs a bot opens appear beside yours without switching away from your page. The bot can keep using them on later runs.
 - Settings now detects Windows Firewall block rules for mousse-helper.exe and active Public networks, and shows plain steps to allow Mousse.
 - Opening a busy Group channel now keeps the last messages on screen, spaces out retries with jitter, pauses retries while the window is hidden, avoids duplicate opens and reconnect refreshes, and stops pass supply from getting stuck behind a full queue.
 - Ask to close voice chat out loud and it asks you to confirm before ending once its reply finishes speaking.

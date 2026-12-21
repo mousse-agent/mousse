@@ -96,8 +96,9 @@ function lacksWorkspaceBinding(file: OpenFileState): boolean {
   return Boolean(file.threadId && !isQualifiedId(file.threadId) && !file.workspaceRoot && !file.target.root)
 }
 
-/** A linked path that is not inside `root` once made relative to it: absolute elsewhere, or climbing out of it. */
+/** A linked path that is not inside `root` once made relative to it: absolute elsewhere, home-relative, or climbing out of it. */
 function outsideFolder(path: string, root: string): boolean {
+  if (path === '~' || /^~[\\/]/.test(path)) return true
   const relative = normalizeWorkspacePath(path, root)
   return isAbsolutePath(relative) || relative === '..' || relative.startsWith('../')
 }
@@ -736,7 +737,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         useFileWorkspaceStore.getState().openFile(targetScope, handedFileTabPath(handed), { path: handed.path, handed })
         return
       }
-      const linkedPath = detail.path.trim()
+      let linkedPath = detail.path.trim()
       const remote = Boolean(targetThreadId && isQualifiedId(targetThreadId))
       let targetRoot: string
       if (remote) {
@@ -757,6 +758,11 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         }
         targetRoot = found.root
       } else {
+        if (/^~[\\/]/.test(linkedPath) && typeof window.mousse.fs.listDrives === 'function') {
+          const homeDir = await window.mousse.fs.listDrives().then((places) => places.home, () => null)
+          if (!stillCurrent()) return
+          if (homeDir) linkedPath = joinFolder(homeDir, linkedPath.slice(2))
+        }
         targetRoot = await window.mousse.app.getFilesRoot(targetThreadId)
         if (!stillCurrent()) return
         if (/^[\\/]{2}/.test(linkedPath) && pathInside(linkedPath, targetRoot) === null) {

@@ -96,14 +96,14 @@ const HOST_PREFIX = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|app|ai|
  */
 export function inlineCodeFileHref(raw: string): string | null {
   const value = raw.trim()
-  if (!value || value.length > 320 || /[\s<>"|*?{}[\]()$`'`;]/.test(value)) return null
+  if (!value || value.length > 512 || /[\s<>"|*?{}[\]()$`'`;]/.test(value)) return null
   if (/^(?:https?|ftp|mailto|tel|file|data|javascript|vbscript|blob|mousse|mousse-file):/i.test(value)) return null
-  if (value.startsWith('//') || value.startsWith('~') || value.startsWith('@') || value.startsWith('-')) return null
+  if (value.startsWith('//') || (value.startsWith('~') && !/^~[\\/]/.test(value)) || value.startsWith('@') || value.startsWith('-')) return null
   const route = classifyLink(value)
   if (route.kind !== 'relative-file') return null
   const filePath = route.path
   if (!/[\\/]/.test(filePath) || /[\\/]$/.test(filePath)) return null
-  if (!/^[a-zA-Z]:[\\/]/.test(filePath) && !filePath.startsWith('/') && !filePath.startsWith('./') && !filePath.startsWith('../')) {
+  if (!/^[a-zA-Z]:[\\/]/.test(filePath) && !filePath.startsWith('/') && !filePath.startsWith('./') && !filePath.startsWith('../') && !/^~[\\/]/.test(filePath)) {
     const segments = filePath.split('/')
     if (segments.length === 2 && MIME_PREFIX.test(filePath)) return null
     if (HOST_PREFIX.test(segments[0]!)) return null

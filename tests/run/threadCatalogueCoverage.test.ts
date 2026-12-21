@@ -70,6 +70,8 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     expect(subOrch).not.toContain('publish_applet')
     expect(subOrch).not.toContain('theme_read')
     expect(subOrch).not.toContain('voice_settings_set')
+    expect(subOrch).toContain('files_attach')
+    expect(mousseOrchestrationInstructions()).toContain('files_attach')
 
     const subCatalogue = threadCatalogueInstructions({ subagent: true })
     expect(subCatalogue).not.toContain('- themes:')
@@ -78,7 +80,8 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     expect(subCatalogue).not.toContain('applets under your reply')
     const showing = threadCatalogueGroups({ subagent: true }).find((g) => g.id === 'showing')
     expect(showing?.tools).toEqual(['files_attach'])
-    expect(showing?.guidance).toBe('')
+    expect(showing?.guidance).toContain('files_attach')
+    expect(THREAD_CATALOGUE.find((g) => g.id === 'showing')?.guidance).toContain('files_attach')
 
     const subSession = sessionInstructions({ mcp: true, appletGuidance: 'APPLET GUIDE', subagent: true })
     expect(subSession).not.toContain('APPLET GUIDE')
