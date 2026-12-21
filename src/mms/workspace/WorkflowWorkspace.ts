@@ -287,6 +287,8 @@ export async function resolveOwnedThreadWorkspace(
         existing = manager.load()!
       } finally { releaseExecutionLeaseHandle(lease) }
     }
+    // Saved, being saved or lost on the worktree list: brought back through the thread's own restore first.
+    if (await manager.comesBackOnUse(existing)) existing = await manager.restore(projectPath, signal)
     const verified = await manager.verify(existing)
     if (verified.lifecycle !== 'ready') {
       throw new DomainRpcError('thread_unavailable', `Thread workspace is stale (${verified.lifecycle})`)

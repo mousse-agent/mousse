@@ -1381,8 +1381,8 @@ export class StorageCleanupService {
         }
         const swept = await sweepWorktreeAsync({
           list, record: current, now: this.now,
-          // Right before the folder is renamed aside, with nothing awaited after it.
-          stillDue: () => settingsChanged() ?? this.listedInUse(current!) ?? this.probeRemoval(current!.path)
+          // Right before the folder is renamed aside, with nothing awaited after it. The rename itself tells files in use.
+          stillDue: () => settingsChanged() ?? this.listedInUse(current!)
         })
         if ('saved' in swept) return { ...base, bytes: verdict.measurement.bytes, files: verdict.measurement.files, ...approximate(verdict.measurement), outcome: 'removed', reason: unusedReason(verdict.ageDays) }
         if ('cannot' in swept) return kept(swept.cannot)

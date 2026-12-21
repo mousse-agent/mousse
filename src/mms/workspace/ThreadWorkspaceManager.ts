@@ -1249,7 +1249,11 @@ export class ThreadWorkspaceManager {
     const record = await worktreeListFor(getMousseHomeDir()).atPath(metadata.worktreePath)
     if (!record) return false
     if (record.state.kind === 'saved' || record.state.kind === 'sweeping') return true
-    return record.state.kind === 'lost' && !await pathExists(metadata.worktreePath)
+    if (await pathExists(metadata.worktreePath)) return false
+    // Deleted outside Mousse while the service runs: marked lost now (unless its drive or folder root is not there), as
+    // the start-up check would, and rebuilt like any lost worktree.
+    if (record.state.kind === 'live' || record.state.kind === 'trimmed') return (await worktreeListFor(getMousseHomeDir()).observe(record.id))?.state.kind === 'lost'
+    return record.state.kind === 'lost'
   }
 
   /** Records the worktree this thread (or subagent) just made, or made again, in the installation's worktree list. */
@@ -1328,18 +1332,26 @@ export class ThreadWorkspaceManager {
         if (metadata.untrusted) await assertPerWorktreeConfig(repository.gitTopLevel)
         const checkoutPlan = await worktreeCheckoutPlan(repository.gitTopLevel).catch(() => worktreeCheckoutPlan(repository.gitTopLevel, undefined, { sparse: false }))
         atomicWriteJsonSync(this.workspacePath, { ...metadata, rebuilding: true })
+        const { rebuilding: _rebuilding, ...next } = { ...metadata, generation: (metadata.generation ?? 0) + 1 }
+        let restored: ThreadWorkspaceMetadata | undefined
+        // The workspace record is published before the list says live and the save is dropped (`beforeLive`).
+        const publish = async (): Promise<void> => {
+          restored = await this.verify(next)
+          if (restored.lifecycle !== 'ready') throw new Error('The saved worktree came back but failed verification')
+          atomicWriteJsonSync(this.workspacePath, restored)
+        }
         await bringBackSavedAsync({
           list: worktreeListFor(getMousseHomeDir()),
           record: saved,
           add: async (target) => {
             if (metadata.untrusted) await addUntrustedWorktree(repository.gitTopLevel, target, metadata.worktreePath, checkoutPlan)
             else await addWorktree({ cwd: repository.gitTopLevel, worktreePath: metadata.worktreePath, add: target, plan: checkoutPlan, prefix: LONG_PATHS })
-          }
+          },
+          beforeLive: publish
         })
-        const { rebuilding: _rebuilding, ...next } = { ...metadata, generation: (metadata.generation ?? 0) + 1 }
-        const restored = await this.verify(next)
-        if (restored.lifecycle !== 'ready') throw new Error('The saved worktree came back but failed verification')
-        atomicWriteJsonSync(this.workspacePath, restored)
+        // A sweep stopped before its rename left the worktree where it was: nothing came back, and it is published as it is.
+        if (!restored) await publish()
+        if (!restored) throw new Error('The saved worktree came back but failed verification')
         await this.recordInWorktreeList(restored.threadId, restored.worktreePath, restored.repositoryId, restored.branch)
         this.finishProvisionRecovery(restored)
         noteThreadBranchChanged(restored.threadId)

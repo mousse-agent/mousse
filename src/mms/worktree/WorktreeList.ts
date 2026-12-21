@@ -375,6 +375,19 @@ export class WorktreeList {
     return report
   }
 
+  /**
+   * Compares one live or trimmed record with the disk now, as the start-up check does: a folder that is gone while its
+   * drive and folder root are there makes it lost. Returns the record as it is after.
+   */
+  async observe(id: string, now = Date.now()): Promise<WorktreeRecord | undefined> {
+    await this.ready()
+    const before = this.byId.get(id)
+    if (!before || (before.state.kind !== 'live' && before.state.kind !== 'trimmed')) return before
+    const state = await new DiskView(this.home).stateOf(before.path, before.state, now)
+    if (state?.kind === 'lost') await this.update(id, (latest) => latest.state.kind === before.state.kind && latest.path === before.path ? { ...latest, state } : undefined)
+    return this.byId.get(id)
+  }
+
   /** {@link check} with adoption, once for this list however many profiles start. */
   checkAtStart(options: { stopping?: () => boolean } = {}): Promise<WorktreeCheckReport> {
     this.startCheck ??= this.check({ adopt: true, ...options })

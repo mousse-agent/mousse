@@ -11,8 +11,9 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
-import { finishSweepAsync, bringBackSavedAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
+import { afterEach, describe, expect, test } from 'vitest'
+import { finishSweepAsync, bringBackSavedAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
+import { resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import { WorktreeList, worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { takeSnapshotAsync } from '../src/mms/actions/snapshots'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
@@ -142,30 +143,71 @@ test('it comes back detached at the saved commit when its branch moved on, and a
   expect((await f.list.get(f.record.id))!.state.kind).toBe('live')
 })
 
-test('a worktree deleted outside Mousse (lost) is rebuilt for the next turn from the thread\'s latest turn snapshot', async () => {
-  const f = await fixture()
+/** A thread of profile p1 in the fixture's home, with a worktree its provision made. */
+async function threadWorktree(f: Awaited<ReturnType<typeof fixture>>, id: string) {
+  const thread = join(f.home, 'profiles', 'p1', 'thread-data', 'repositories', 'project', id); mkdirSync(thread, { recursive: true })
+  writeFileSync(join(thread, 'meta.json'), JSON.stringify({ id }))
+  const made = await new ThreadWorkspaceManager(thread).provision(id, 'main', f.repo)
+  return { thread, made }
+}
+
+describe('with the fixture as the Mousse home', () => {
   const previous = process.env.MOUSSE_HOME
-  process.env.MOUSSE_HOME = f.home
-  try {
-    const thread = join(f.home, 'profiles', 'p1', 'thread-data', 'repositories', 'project', 'lost-thread'); mkdirSync(thread, { recursive: true })
-    writeFileSync(join(thread, 'meta.json'), JSON.stringify({ id: 'lost-thread' }))
-    const manager = new ThreadWorkspaceManager(thread)
-    const made = await manager.provision('lost-thread', 'main', f.repo)
+  afterEach(() => { if (previous === undefined) delete process.env.MOUSSE_HOME; else process.env.MOUSSE_HOME = previous })
+
+  test.each([
+    ['found lost by the start-up check', true],
+    ['deleted while the service runs', false]
+  ])('a worktree deleted outside Mousse (%s) is rebuilt for the next turn from the thread\'s latest turn snapshot', async (_name, checked) => {
+    const f = await fixture()
+    process.env.MOUSSE_HOME = f.home
+    const { thread, made } = await threadWorktree(f, 'lost-thread')
     // A turn wrote a file and its snapshot became the thread's latest.
     writeFileSync(join(made.worktreePath, 'turn.txt'), 'written in a turn\n')
     const snapshot = await takeSnapshotAsync(made.worktreePath, { reason: 'turn' })
     git(f.repo, ['update-ref', made.retainedRef, snapshot.sha])
-    // Deleted by hand; the start-up check finds it lost.
     rmSync(made.worktreePath, { recursive: true, force: true })
     const list = worktreeListFor(f.home)
-    await list.check()
-    expect((await list.atPath(made.worktreePath))!.state.kind).toBe('lost')
+    if (checked) await list.check()
+    expect((await list.atPath(made.worktreePath))!.state.kind).toBe(checked ? 'lost' : 'live')
 
     const context = await new WorkspaceResolver(thread, 'lost-thread', f.repo, 'worktree').resolve('agent', 'main')
     expect(context.workspacePath).toBe(made.worktreePath)
     expect(readFileSync(join(made.worktreePath, 'turn.txt'), 'utf8')).toBe('written in a turn\n')
     expect((await list.atPath(made.worktreePath))!.state.kind).toBe('live')
-  } finally {
-    if (previous === undefined) delete process.env.MOUSSE_HOME; else process.env.MOUSSE_HOME = previous
-  }
+  })
+
+  test('a workflow on a thread whose worktree was saved brings it back before using it', async () => {
+    const f = await fixture()
+    process.env.MOUSSE_HOME = f.home
+    const { made } = await threadWorktree(f, 'workflow-thread')
+    writeFileSync(join(made.worktreePath, 'notes.md'), 'kept\n')
+    const list = worktreeListFor(f.home)
+    expect(await sweepWorktreeAsync({ list, record: (await list.atPath(made.worktreePath))!, stillDue: () => undefined })).toHaveProperty('saved')
+    const thread = { id: 'workflow-thread', projectId: 'project' }
+    const owner = { profileId: 'p1', threads: { getThread: () => thread, getThreadDir: () => join(f.home, 'profiles', 'p1', 'thread-data', 'repositories', 'project', 'workflow-thread') }, projects: { getProject: () => ({ id: 'project', path: f.repo }) } }
+    const workspace = await resolveOwnedThreadWorkspace(owner as never, { profileId: 'p1', threadId: 'workflow-thread', projectId: 'project' })
+    expect(workspace.workspacePath).toBe(made.worktreePath)
+    expect(readFileSync(join(made.worktreePath, 'notes.md'), 'utf8')).toBe('kept\n')
+  })
+})
+
+test('a bring back stopped after Git registered the worktree, before its files, is finished with every file', async () => {
+  const f = await fixture()
+  dirty(f.path)
+  const before = filesOf(f.path)
+  await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })
+  // What a stop between registering and writing the files leaves: the worktree registered, its folder empty.
+  git(f.repo, ['worktree', 'add', '-q', '--no-checkout', f.path, 'feature'])
+  const back = await bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add: () => Promise.reject(new Error('already added')) })
+  expect(back.state.kind).toBe('live')
+  expect(filesOf(f.path)).toEqual(before)
+})
+
+test('a worktree with more changed bytes than a bring back can write is not saved', async () => {
+  const f = await fixture()
+  writeFileSync(join(f.path, 'big.bin'), Buffer.alloc(2 * 1024 * 1024, 1))
+  expect(await saveWorktreeAsync(f.path, f.record.id, 1024 * 1024)).toEqual({ cannot: 'Cannot save: more than 1 MB of changed files' })
+  expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+  expect(statSync(join(f.path, 'big.bin')).size).toBe(2 * 1024 * 1024)
 })
