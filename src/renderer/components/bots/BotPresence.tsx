@@ -13,7 +13,7 @@ import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
 import { launchedThreadBlock, useComputersStore, useSelfNode } from '../../lib/computers'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { ThreadModelIcon } from '../ThreadRowDetails'
-import { launchedGroups, launchedLook, orderedWork, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
+import { launchedGroups, launchedLook, orderedWork, presenceHeader, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
 import type { BotPresence } from '../../../shared/bots/personal/presence'
 import { useThreadRefMenu } from '../ThreadRefMenu'
 import { FloatingPortal, usePinnedPopover } from '../../lib/floatingLayer'
@@ -199,8 +199,19 @@ export function BotActivitySticker({ presence }: { presence: BotPresence }) {
 }
 
 /**
- * The header's jobs button, beside the checklist: how many jobs and threads keep the bot busy, with no live words of its
- * own (the chat's live bubble says what it does). It opens their list: work with Stop (running first, then held, queued last), then
+ * Under the bot's name in the header: what its presence says it does now ("Working on Price check +1", "Typing…",
+ * "Asked: Which flat?"), the whole line on hover when it is cut short. Nothing while it is free, paused or waiting for the
+ * internet (`presenceHeader`).
+ */
+export function BotPresenceLine({ presence }: { presence: BotPresence }) {
+  const shown = presenceHeader(presence)
+  if (!shown) return null
+  return <span className="bot-presence" data-tone={shown.tone} role="status" title={shown.text}>{shown.text}</span>
+}
+
+/**
+ * The header's jobs button, beside the checklist: how many jobs and threads keep the bot busy; the line under its name
+ * says what it does now. It opens their list: work with Stop (running first, then held, queued last), then
  * the threads it started that keep it busy (working, then waiting on your answer), under "On hold" those waiting for you
  * to continue them, under "Recent" those that finished in the last six hours, and "See all" at the bottom with every
  * thread it started that is not archived: the sidebar's Threads tab, filtered to this bot. While something keeps it busy,

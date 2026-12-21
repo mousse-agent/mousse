@@ -926,14 +926,15 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     ]
   })
 
-  // The header's jobs button: the header says nothing live of its own.
+  // The header's jobs button, and the line under the bot's name: what its presence says it does now.
   const jobs = () => host.querySelector<HTMLElement>('.chat-conversation-header .bot-header-jobs')!
   const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
+  const line = () => host.querySelector('.chat-conversation-header .bot-header-who .bot-presence')?.textContent ?? null
 
-  it('counts its work on the header’s jobs button, whose list has each piece with Stop; the chat stays free', async () => {
+  it('names its work under its name and counts it on the header’s jobs button, whose list has each piece with Stop; the chat stays free', async () => {
     await open(working)
     expect(jobs().getAttribute('aria-label')).toBe('Jobs, 2 running')
-    expect(host.querySelector('.chat-conversation-header .bot-header-who')!.textContent).toBe(working.name)
+    expect(line()).toBe('Working on Vacuum comparison +1')
     expect(sticker()?.getAttribute('data-kind')).toBe('working')
     await act(async () => fake.emit.activity('inbox', { icon: 'search', text: 'searching the web', highlight: 'vacuum', live: true }, 'act_w1'))
     // No strip above the composer: the list opens from the header.
@@ -945,6 +946,44 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     expect(button('Stop run')).toBeUndefined()
     await click(button('Stop Vacuum comparison'))
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'act_w1'])
+  })
+
+  it.each([
+    ['the job it works on, and how many more run', { state: 'working', line: 'Working on Price check', more: 1 }, 'Working on Price check +1'],
+    ['the thread it started', { state: 'working', line: 'Managing Flat hunt', more: 0 }, 'Managing Flat hunt'],
+    ['the background command it waits on', { state: 'free', line: 'Waiting on Build logs', more: 0 }, 'Waiting on Build logs'],
+    ['that it types', { state: 'typing', line: 'Typing…', lead: { activationId: 'act_c1', kind: 'chat', line: '' }, more: 2 }, 'Typing… +2'],
+    ['what it waits on you for', { state: 'needs_you', line: 'Asked: Which flat?', more: 1, needsYou: true }, 'Asked: Which flat? +1'],
+    ['nothing while it is free', { state: 'free', line: '', more: 0 }, null]
+  ] as const)('the line under its name says %s, read from its presence alone', async (_, presence, shown) => {
+    // Its older status fields say something else: the line follows the presence.
+    await open(summary('inbox', { name: 'Inbox helper', state: 'idle', stateText: 'Older words', presence }))
+    expect(line()).toBe(shown)
+  })
+
+  it('the line never repeats what the chat says once: waiting for the internet, a pause, its computer offline', async () => {
+    const offline = 'Waiting for internet'
+    const desk = 'nod_000000000000000000000001'
+    const bots = [
+      // Everything it runs waits for the internet: the chat's one live bubble says so.
+      summary('net', { name: 'Net', chat: { activationId: 'act_c1', offline: true }, presence: { state: 'offline', line: offline, lead: { activationId: 'act_c1', kind: 'chat', line: offline, waiting: true }, more: 1 } }),
+      // Only its chat turn waits for the internet, while a job runs.
+      summary('net2', { name: 'Net two', chat: { activationId: 'act_c2', offline: true }, presence: { state: 'working', line: offline, lead: { activationId: 'act_c2', kind: 'chat', line: offline, waiting: true }, more: 1 } }),
+      // Paused: the line above the composer, with Resume.
+      summary('rest', { name: 'Rest', state: 'paused', presence: { state: 'paused', line: 'Paused until 14:00', more: 0 } }),
+      // Its computer is offline: one line where the composer was.
+      summary(`${desk}:far`, { name: 'Far', lives: { node: desk, name: 'Desk', offline: true }, presence: { state: 'working', line: 'Working on Price check', more: 0 } })
+    ]
+    const said = (words: string) => host.querySelector('.bot-conversation')!.textContent!.split(words).length - 1
+    fake.bots = bots
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    for (const [id, words] of [['net', offline], ['net2', offline], ['rest', 'Paused until 14:00'], [`${desk}:far`, 'Desk is offline']] as const) {
+      await act(async () => useChatsStore.getState().openBot(id))
+      expect(host.querySelector('.bot-header-name h1')!.textContent).toBe(bots.find((bot) => bot.id === id)!.name)
+      expect(line()).toBeNull()
+      expect(said(words)).toBe(1)
+    }
   })
 
   it('work held for the owner’s answer to its question says it waits on them; other held work says held', async () => {
