@@ -8,9 +8,9 @@ import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 const grouped = (code: string) => code.toUpperCase().match(/.{1,4}/g)?.join(' ') ?? code
 
 /**
- * This member's devices in a Group on a private server, and devices asking to be added (issue #3287, D4). Shown
- * only when the client offers `groups.devices` (Rule 7). The store freezes each approval and removal with its opId
- * until the client answers it, so trying again never sends a different request (Rule 4).
+ * This member's devices in a Group (private server or hosted), and devices asking to be added on private servers
+ * (issue #3287, D4). Shown when the client offers `groups.devices` (Rule 7). The store freezes each approval and
+ * removal with its opId until the client answers it, so trying again never sends a different request (Rule 4).
  */
 export function GroupDevices({ view }: { view: GroupView }) {
   const { group } = view
@@ -83,6 +83,7 @@ export function GroupDevices({ view }: { view: GroupView }) {
         <SettingsRow
           key={d.deviceId}
           title={d.current ? 'This device' : 'Device ' + d.deviceId.slice(0, 8)}
+          description={d.addedAt !== undefined ? 'Added ' + new Date(d.addedAt).toLocaleDateString() : undefined}
           control={
             d.current ? null : (
               <button

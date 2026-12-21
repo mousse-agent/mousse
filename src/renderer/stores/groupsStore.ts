@@ -182,7 +182,13 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
   if (!readingDetails)
     return { message: 'This Group returned unexpected details. Try again.', retryable: false, denied: false, malformed: true }
   if (code === 'access_denied' || code === 'forbidden')
-    return { message: 'You no longer have access to this Group.', retryable: false, denied: true, malformed: false }
+    return {
+      message:
+        'You no longer have access to this Group. If this device was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.',
+      retryable: false,
+      denied: true,
+      malformed: false
+    }
   if (code === 'offline' || code === 'disconnected')
     return { message: 'You are offline. Reconnect to open this channel.', retryable: true, denied: false, malformed: false }
   if (code === 'unavailable' || code === 'timeout')
@@ -214,6 +220,10 @@ function uniqueIds(ids: string[]) {
 }
 
 function checkSummary(group: GroupSummary) {
+  if (group.discovered) {
+    if (group.channels.length !== 0) throw new Error()
+    return
+  }
   uniqueIds(group.channels.map((c) => c.channelId))
   if (
     !['owner', 'admin', 'member'].includes(group.role) ||
@@ -1547,6 +1557,45 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     async open(groupId, channelId, panel = null) {
       const group = get().groups.find((g) => g.groupId === groupId)
       if (!group || !api) return
+      // A discovered-only hosted Group has no channels or local device key yet: opening it enrolls once (with the
+      // same persisted key on retry) and refreshes the list before opening #general.
+      if (group.discovered && !group.channels.length) {
+        const owner = session
+        const nav = ++navigation
+        resetRetry()
+        pendingTarget = null
+        set({
+          target: { groupId, channelId: '' },
+          panel: null,
+          view: null,
+          busy: true,
+          channelError: null,
+          channelRetrying: false,
+          error: null
+        })
+        try {
+          const info = await api['groups.info']({ groupId })
+          if (owner !== session || nav !== navigation) return
+          const general = info.channels.find((c) => c.isGeneral) ?? info.channels[0]
+          if (!general) throw new Error()
+          await load(null, true, false)
+          if (owner !== session || nav !== navigation) return
+          set({ busy: false })
+          await get().open(info.groupId, general.channelId, panel)
+        } catch (error) {
+          if (owner !== session || nav !== navigation) return
+          const failure = channelFailure(codeOf(error), true)
+          set({
+            busy: false,
+            view: null,
+            panel: null,
+            channelError: { message: failure.message, retryable: failure.retryable },
+            channelRetrying: false,
+            error: failure.message
+          })
+        }
+        return
+      }
       if (!panelAllowed(panel, groupId)) panel = null
       const remembered = prefs().last.get(groupId)
       const id =

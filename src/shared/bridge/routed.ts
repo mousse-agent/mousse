@@ -1687,7 +1687,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'Group channels are read and sent through the profile’s own Groups client on the computer itself; only a local window may call them.'
   },
   {
-    methods: ['groups.hosted.state', 'groups.hosted.prepare', 'groups.hosted.create', 'groups.hosted.status', 'groups.hosted.cancel'],
+    methods: ['groups.hosted.state', 'groups.hosted.prepare', 'groups.hosted.create', 'groups.hosted.status', 'groups.hosted.cancel', 'groups.hosted.sync', 'groups.hosted.clear'],
     reason:
       'A Group hosted by Mousse Plus is created with the profile’s own Plus sign-in on the computer itself; only a local window may call them.'
   },
