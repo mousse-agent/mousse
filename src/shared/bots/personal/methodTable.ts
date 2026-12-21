@@ -222,6 +222,8 @@ export const BOT_METHODS = {
     local: chat(['botId', 'questionId', 'choice', 'answers', 'clientRequestId']),
     remote: chats(['botId', 'questionId', 'clientRequestId'], ['choice', 'answers'], 2), refs: BY_BOT
   },
+  // Skip closes a question with no answer: what asked carries on without it (or with the bot's own default). It grants nothing.
+  'bots.questions.skip': { level: 'use', local: chat(['botId', 'questionId']), remote: chats(['botId', 'questionId']), refs: BY_BOT },
   'bots.memory.edit': { level: 'full', local: chat(['botId', 'id', 'text']), remote: writes(['botId', 'id', 'text']), refs: BY_BOT },
   // A held action runs within the permissions the bot already has: sending it grants nothing.
   'bots.actions.answer': {

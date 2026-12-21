@@ -559,6 +559,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.secrets.list':
       secretsPerson(p)
       break
+    case 'bots.questions.skip':
+      ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
+      break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
       // A tap names one answer; a card's answers come together, one per question (version 2).
@@ -842,7 +845,7 @@ function fitted(message: RemoteBotMessage, budget = RESULT_BYTES): RemoteBotMess
   return { ...message, text: `${cut}\n\n… (the rest is on the computer)` }
 }
 
-type RemotePage = Omit<BotsPersonalV2Api['bots.chat.list']['result'], 'messages'> & { messages: RemoteBotMessage[] }
+type RemotePage = Omit<BotsPersonalV2Api['bots.chat.list']['result'], 'messages' | 'open'> & { messages: RemoteBotMessage[]; open?: RemoteBotMessage[] }
 /** A page of a bot's chat as another device gets it (`bots.chat.list`, a bot stream's snapshot). */
 export type RemoteBotPage = RemotePage
 
@@ -851,13 +854,20 @@ export const fittedBotMessage = (message: BotChatMessage, botId: string, reader:
 /** The newest messages of a page that fit one reply or one snapshot, as `bots.chat.list` answers `reader`. */
 export const fittedBotPage = (page: BotsPersonalV2Api['bots.chat.list']['result'], botId: string, reader: string | undefined): RemotePage => fittedPage(page, botId, reader)
 
-/** A page within one reply: the newest messages that fit; the device asks for the older ones with `beforeSeq`. */
+/**
+ * A page within one reply: the newest messages that fit; the device asks for the older ones with `beforeSeq`. What
+ * waits on the owner (`open`) comes first, each cut to its share of half the reply at most; one the page keeps comes
+ * once, in the page.
+ */
 function fittedPage(page: BotsPersonalV2Api['bots.chat.list']['result'], botId: string, reader: string | undefined): RemotePage {
+  const { open: waiting, ...rest } = page
   const messages = page.messages.map((message) => remoteBotMessage(message, botId, reader))
-  const result = { ...page, messages }
+  const share = Math.floor(RESULT_BYTES / 2 / Math.max(1, waiting?.length ?? 0))
+  const open = waiting?.map((message) => fitted(remoteBotMessage(message, botId, reader), share))
+  const result = { ...rest, messages, ...(open ? { open } : {}) }
   if (bytes(result) <= RESULT_BYTES) return result
   const kept: RemoteBotMessage[] = []
-  let total = bytes({ ...page, messages: [] })
+  let total = bytes({ ...rest, messages: [], ...(open ? { open } : {}) })
   for (let at = messages.length - 1; at >= 0; at--) {
     const message = kept.length ? messages[at]! : fitted(messages[at]!, RESULT_BYTES - total)
     const size = bytes(message) + 1
@@ -865,7 +875,8 @@ function fittedPage(page: BotsPersonalV2Api['bots.chat.list']['result'], botId: 
     kept.unshift(message)
     total += size
   }
-  return { ...page, messages: kept }
+  const shown = new Set(kept.map((message) => message.id))
+  return { ...rest, messages: kept, ...(open ? { open: open.filter((message) => !shown.has(message.id)) } : {}) }
 }
 
 /** One part of `bots.chat.attachment`; `thumb` when its parts are of the picture drawn smaller (`width` asked). */
@@ -1883,6 +1894,16 @@ export function remoteBotMethods(options: {
           from: { limit: limitOf(context), node: context.caller.node }
         })
         return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)), ...(question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}) }
+      },
+      first((p, port) => port.questionCheck(botId(p), p.questionId as string))
+    ),
+    // Skip on a question, from another device: it closes with no answer, as here. One answered or closed meanwhile is
+    // refused before anything changes.
+    method(
+      'bots.questions.skip',
+      async (p, port, context) => {
+        const { question } = await port.skipQuestion({ botId: botId(p), questionId: p.questionId as string })
+        return question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),

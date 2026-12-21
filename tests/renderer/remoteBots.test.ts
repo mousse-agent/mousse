@@ -58,6 +58,8 @@ const away = (over: Partial<BotSummary> = {}) => remote({ lives: { ...LAPTOP, of
 const rows = () => [...host.querySelectorAll<HTMLButtonElement>('.chats-sidebar-content button[aria-label^="Message "]')]
 const row = (name: string) => rows().find((element) => element.getAttribute('aria-label') === `Message ${name}`)!
 const transcript = () => host.querySelector<HTMLElement>('.chat-transcript')!
+/** The needs-you slot above the message box, where an open ask's answers are. */
+const needsYou = () => host.querySelector<HTMLElement>('section[aria-label="Needs you"]')!
 const box = () => host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea.composer-input')
 const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label)
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await act(async () => {}) }
@@ -292,8 +294,8 @@ describe('the chat of a bot of another computer', () => {
 
   it('answers its ask from here, by its qualified id', async () => {
     await open(remote(), [message(1, { id: 'a1', text: 'I need one thing.', ask: openAsk })])
-    expect(button('Not now', transcript())).toBeDefined()
-    await click(button('Allow', transcript()))
+    expect(button('Not now', needsYou())).toBeDefined()
+    await click(button('Allow', needsYou()))
     expect(fake.calls).toContainEqual(['answer', 'n_laptop:b_inbox', 'k1', 'allow'])
   })
 
@@ -972,7 +974,7 @@ describe('what it keeps on its own computer, done from here', () => {
     installPreload(fake, { platformRequest: { request }, dialog: { pickFolder } })
     const ask = { askId: 'k1', title: 'save its memory to a folder', note: '', status: 'open' as const, kind: 'export_memory' as const }
     await open(remote(), [message(1, { id: 'x1', text: 'Pick a folder.', ask })])
-    await click(button('Allow', transcript()))
+    await click(button('Allow', needsYou()))
     // That computer's folders, never this computer's own picker.
     expect(pickFolder).not.toHaveBeenCalled()
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
@@ -990,7 +992,7 @@ describe('what it keeps on its own computer, done from here', () => {
     vi.mocked(fake.client.exportMemory).mockRejectedValueOnce(Object.assign(new Error('That folder is part of the Mousse data folder, or contains it. Pick another one.'), { code: 'invalid_params' }))
     const ask = { askId: 'k1', title: 'save its memory to a folder', note: '', status: 'open' as const, kind: 'export_memory' as const }
     await open(remote(), [message(1, { id: 'x1', text: 'Pick a folder.', ask })])
-    await click(button('Allow', transcript()))
+    await click(button('Allow', needsYou()))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     const field = dialog.querySelector<HTMLInputElement>('input')!
     await act(async () => {

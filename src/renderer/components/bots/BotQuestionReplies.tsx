@@ -4,16 +4,12 @@ import type { BotCardAnswer } from '../../../shared/bots/personal/questions'
 import { botGroupTime } from './messageGroups'
 
 /**
- * A bot's question as a messenger's quick replies under its bubble (issue #1123), in the ask's look (`BotAskReplies`):
- * one button per answer (its detail on a second line), and "Other…", which puts the question above the composer to
- * answer in the owner's own words. A tap is the owner's reply; once the question is answered the chat shows a quiet line
- * instead (botChatShape.ts). A question the owner moved past keeps its buttons, quieter: a tap still answers it. One
- * the owner answered in the chat (the chat passed it on to the work that asked) or that is no longer needed (the work
- * that asked ended) says so in a quiet line under it. One the bot goes with a default on says what and when; once it
- * went with it, it says so and keeps its buttons, quieter, for a late answer. A nudge (Mousse's reminder of the
- * question) takes the buttons over while the question waits, so they are only ever under the latest row that carries it,
- * and shows nothing after: the question's own bubble says how it went. A reply that asks several questions shows each
- * one's replies under its number (`number`), as the reply's words number them.
+ * An open question's answers, as the chat's needs-you slot shows them (issue #1123, docs/plans/bot-one-person.md): one
+ * button per answer (its detail on a second line), and "Other…", which puts the question above the composer to answer in
+ * the owner's own words. A tap is the owner's reply. A thread's card of several questions is answered together with one
+ * Send. One the bot goes with a default on says what and when. The chat's history never draws these: once settled, a
+ * question leaves one quiet line under its bubble (`settledQuestionLine`). `number`: its place among the questions one
+ * reply asked, as the reply's words number them.
  */
 export function BotQuestionReplies({ question, number, onAnswer, onOther, onSendCard }: {
   question: BotChatQuestion
@@ -27,19 +23,9 @@ export function BotQuestionReplies({ question, number, onAnswer, onOther, onSend
 }) {
   const [sending, setSending] = useState<string | undefined>()
   const replies = (() => {
-    const waiting = question.status === 'open' || question.status === 'moved_on'
-    // A nudge says nothing once the question is settled; while it waits, only the latest row carrying it has the buttons.
-    if (question.nudge && !waiting) return null
-    if (question.nudged && waiting) return null
-    if (question.status === 'answered' && question.by === 'chat')
-      return <p className="bot-question-settled">{question.answer ? `Answered in chat: ${question.answer}` : 'Answered in chat'}</p>
-    if (question.status === 'withdrawn') return <p className="bot-question-settled">No longer needed</p>
+    if (question.status !== 'open') return null
     const card = question.thread?.card
-    if (card) return waiting && onSendCard ? <BotCardReplies card={card} status={question.status} onSend={onSendCard} /> : null
-    const defaulted = question.status === 'defaulted'
-    const went = defaulted ? (question.answer ? `went with ${question.answer}` : 'went ahead') : ''
-    if (defaulted && question.late) return <p className="bot-question-settled">{`${went.charAt(0).toUpperCase()}${went.slice(1)} · you said ${question.late}`}</p>
-    if (!waiting && !defaulted) return null
+    if (card) return onSendCard ? <BotCardReplies card={card} status={question.status} onSend={onSendCard} /> : null
     const tap = async (choice: string) => {
       if (sending !== undefined) return
       setSending(choice)
@@ -51,7 +37,7 @@ export function BotQuestionReplies({ question, number, onAnswer, onOther, onSend
       }
     }
     const detailed = question.choices.some((choice) => choice.detail)
-    const goesAt = question.status === 'open' && question.default && question.defaultAt ? botGroupTime(question.defaultAt) : ''
+    const goesAt = question.default && question.defaultAt ? botGroupTime(question.defaultAt) : ''
     const thread = question.thread
     return <div className={`bot-ask-replies bot-question-replies${detailed ? ' has-details' : ''}`} data-status={question.status}>
       {/* The thread's options that can't be buttons, each label exactly as written: plain text, never Markdown, every
@@ -59,7 +45,6 @@ export function BotQuestionReplies({ question, number, onAnswer, onOther, onSend
       {thread?.options && <ol className="bot-question-options" aria-label="Options">
         {thread.options.map((label, index) => <li key={index} style={{ whiteSpace: 'pre-wrap' }}>{label}</li>)}
       </ol>}
-      {defaulted && <p className="bot-question-settled">{`No answer · ${went}`}</p>}
       <div className="bot-ask-buttons" role="group" aria-label="Answers">
         {question.choices.map((choice) => (
           <button key={choice.label} type="button" disabled={sending !== undefined} aria-pressed={sending === choice.label || undefined}

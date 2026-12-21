@@ -12,7 +12,7 @@ import { BotActionChanged } from '../actions/BotActions'
 import { realpathSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { withAppletNames, type BotChatApplet, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../../shared/bots/personal/chat'
+import { waitsOnOwner, withAppletNames, type BotChatApplet, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
@@ -41,7 +41,7 @@ import { REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
-import type { BotMessageRow, BotQuestionRow, BotStore } from '../store/BotStore'
+import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import {
   DEFAULT_BOT_DEVICE_ACCESS,
@@ -820,13 +820,35 @@ export class BotChatService {
     return this.engine.remove(botId)
   }
 
-  /** `bots.chat.list`: a page of the chat (oldest first), and the live chip of a working activation. */
-  chatList(botId: string, page: { beforeSeq?: number; limit?: number } = {}): { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string } } {
+  /**
+   * `bots.chat.list`: a page of the chat (oldest first), and the live chip of a working activation. The newest page (no
+   * `beforeSeq`) also brings every message that waits on the owner (`open`, `openMessages`), however old.
+   */
+  chatList(botId: string, page: { beforeSeq?: number; limit?: number } = {}): { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; open?: BotChatMessage[] } {
     this.engine.definitionOf(botId)
     const limit = Math.max(1, Math.min(MAX_BOT_CHAT_PAGE, page.limit ?? 50))
     const messages = this.store.messages(botId, { ...(page.beforeSeq !== undefined ? { beforeSeq: page.beforeSeq } : {}), limit }).map((row) => this.engine.chat.toMessage(row))
     const live = this.engine.liveActivity(botId)
-    return { messages, ...(live ? { live } : {}) }
+    return { messages, ...(live ? { live } : {}), ...(page.beforeSeq === undefined ? { open: this.openMessages(botId) } : {}) }
+  }
+
+  /**
+   * Every message of the bot's chat with something that waits on the owner (`waitsOnOwner`: an open question,
+   * permission ask, held action or browser step), whatever its age, oldest first. The chat's needs-you slot shows these,
+   * not only those of the page a window loaded.
+   */
+  openMessages(botId: string): BotChatMessage[] {
+    const ids = new Set<string>()
+    for (const row of this.store.all("SELECT message_id AS id FROM bot_questions WHERE bot_id = ? AND status = 'open' AND message_id IS NOT NULL", botId)) ids.add(String(row.id))
+    for (const row of this.store.all("SELECT m.id FROM bot_escalations e JOIN bot_messages m ON m.ask_id = e.id WHERE e.bot_id = ? AND e.status = 'open'", botId)) ids.add(String(row.id))
+    for (const row of this.store.all("SELECT message_id AS id FROM bot_actions WHERE bot_id = ? AND status = 'open' AND message_id IS NOT NULL", botId)) ids.add(String(row.id))
+    for (const id of this.engine.openBrowserAskMessages()) ids.add(id)
+    return [...ids]
+      .map((id) => this.store.message(id))
+      .filter((row): row is BotMessageRow => row?.botId === botId && row.author === 'bot' && !outOfSightRow(row.kind, row.id))
+      .sort((a, b) => a.seq - b.seq)
+      .map((row) => this.engine.chat.toMessage(row))
+      .filter(waitsOnOwner)
   }
 
   /**
@@ -1107,6 +1129,16 @@ export class BotChatService {
     }
   }
 
+  /**
+   * The owner's Skip on a question in the needs-you slot (`BotEngine.skipQuestion`): it closes, and what asked carries on
+   * without the answer. No message is written: the question's bubble says "Skipped".
+   */
+  async skipQuestion(input: { botId: string; questionId: string }): Promise<{ question?: BotChatMessage }> {
+    this.engine.definitionOf(input.botId)
+    await this.engine.skipQuestion(input.botId, input.questionId)
+    return this.bubbleOf(input.questionId)
+  }
+
   async answerQuestion(input: { botId: string; questionId: string; choice?: string; answers?: readonly BotCardAnswer[]; clientRequestId: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
     this.engine.definitionOf(input.botId)
     const existing = this.store.messageByRequest(input.clientRequestId)
@@ -1230,14 +1262,14 @@ export class BotChatService {
   }
 
   /**
-   * A question of this bot whose bubble is shown and that a tap may answer: open, (a chat's) moved on, or one the bot went
-   * ahead on with its default and the owner hasn't answered late yet.
+   * A question of this bot whose bubble is shown and that a tap may answer: open, or one the bot went ahead on with its
+   * default and the owner hasn't answered late yet. One the owner moved on from (a chat's) is closed.
    */
   private questionToAnswer(botId: string, questionId: string): BotQuestionRow {
     const question = this.store.question(questionId)
     if (!question || question.botId !== botId || !question.messageId) throw new BotEngineError('question_not_found', 'This bot has no such question.')
     if (question.status === 'answered' || (question.status === 'defaulted' && question.answer?.late)) throw new BotEngineError('question_answered', 'This was already answered.')
-    if (question.status === 'withdrawn') throw new BotEngineError('question_closed', 'This question is no longer open.')
+    if (question.status === 'withdrawn' || question.status === 'moved_on') throw new BotEngineError('question_closed', 'This question is no longer open.')
     return question
   }
 
@@ -1250,8 +1282,8 @@ export class BotChatService {
     const named = chosen ? this.store.question(chosen) : undefined
     if (named && named.botId === row.botId && named.messageId === row.id) return named
     const first = row.questionId ? this.store.question(row.questionId) : undefined
-    if (!first || first.messageId !== row.id || first.status === 'open' || first.status === 'moved_on') return first
-    return this.store.activationQuestions(first.activationId).find((other) => other.messageId === row.id && (other.status === 'open' || other.status === 'moved_on')) ?? first
+    if (!first || first.messageId !== row.id || first.status === 'open') return first
+    return this.store.activationQuestions(first.activationId).find((other) => other.messageId === row.id && other.status === 'open') ?? first
   }
 
   /** The question's bubble as it is now. */
@@ -1339,11 +1371,12 @@ export class BotChatService {
         // A card of a thread's questions is answered only by its answers sent together, never by a reply in words or a
         // single tap; nor are those answers anything else's.
         const card = tap && 'card' in tap ? tap.card : undefined
-        const answering = asked && asked.lane === 'chat' && (asked.status === 'open' || asked.status === 'moved_on') && Boolean(asked.spec.relay?.parts) === Boolean(card) ? asked : undefined
+        const answering = asked && asked.lane === 'chat' && asked.status === 'open' && Boolean(asked.spec.relay?.parts) === Boolean(card) ? asked : undefined
         // A question the bot already went ahead on with its default (a chat's, or one whose work ended): the owner's late
         // answer, kept with the default, and the bot hears that it had gone ahead.
         const late = !answering && !card && asked?.status === 'defaulted' && !asked.answer?.late && (asked.lane === 'chat' || this.workAnswerMode(asked) === 'chat') ? asked : undefined
-        if (tap && !answering && !late) throw new BotEngineError(asked?.status === 'withdrawn' ? 'question_closed' : 'question_answered', asked?.status === 'withdrawn' ? 'This question is no longer open.' : 'This was already answered.')
+        const closed = asked?.status === 'withdrawn' || asked?.status === 'moved_on'
+        if (tap && !answering && !late) throw new BotEngineError(closed ? 'question_closed' : 'question_answered', closed ? 'This question is no longer open.' : 'This was already answered.')
         const answers = answering ?? late
         const posted = this.engine.chat.post({
           botId: input.botId,

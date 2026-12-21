@@ -1,4 +1,3 @@
-import { actionNudgeId } from '../activation/questionFollowUps'
 import { randomUUID } from 'node:crypto'
 import type { BotAttention, BotTelling } from '../../../shared/bots/personal/telling'
 import type { BotStore, BotMessageRow } from '../store/BotStore'
@@ -82,8 +81,6 @@ export class BotTellings {
     if (!bot || bot.deletedAt || row.seq <= bot.readSeq) return false
     const live = this.store.message(row.id)
     if (!live) return false
-    const actionId = actionNudgeId(live.id)
-    if (actionId && this.store.get('SELECT status FROM bot_actions WHERE id = ?', actionId)?.status !== 'open') return false
     const message = this.chat.toMessage(live)
     // A reply that asks several questions still needs the owner while any of them is open.
     const questions = message.questions ?? (message.question ? [message.question] : [])
