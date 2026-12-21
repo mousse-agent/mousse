@@ -2898,10 +2898,12 @@ export function registerGuiIpc(
   registerStorageHandler('storage:usage', async (_e, options?: { refresh?: boolean }) =>
     guiMms.request('storage.usage', options?.refresh === true ? { refresh: true } : {}, 120_000)
   )
-  // Disk usage → "Clear browser cache": this computer's browser sessions live in this process, so it clears them here.
-  registerStorageHandler('storage:clearBrowserCache', async () =>
-    clearBrowserCache({ userDataPath: app.getPath('userData'), fromPartition: (partition) => session.fromPartition(partition) })
-  )
+  // Disk usage → "Clear browser cache": this computer's browser sessions live in this process, so it clears them here,
+  // only the calling window's profile's (the daemon names them).
+  registerStorageHandler('storage:clearBrowserCache', async () => {
+    const { partitions } = await guiMms.request<{ partitions: string[] }>('storage.browserPartitions', {})
+    return clearBrowserCache({ userDataPath: app.getPath('userData'), partitions, fromPartition: (partition) => session.fromPartition(partition) })
+  })
 
   registerHandler('projects:list', async () => {
     const res = await guiMms.request<{ projects: unknown[] }>('projects.list')

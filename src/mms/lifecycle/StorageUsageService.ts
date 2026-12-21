@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { folderConnected, knownWorktreeFolders, worktreeContainers, WORKTREE_TRASH_FOLDER } from '../worktree/worktreeLayout'
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { STORAGE_USAGE_KINDS, STORAGE_USAGE_PARTS, type StorageUsageEntry, type StorageUsageKind, type StorageUsagePart, type StorageUsageSnapshot } from '../../shared/storage'
 import { isSubagentThread } from '../../shared/threadLineage'
 import type { Project, Thread } from '../../shared/types'
@@ -28,7 +28,9 @@ const MAX_DATE_MS = 8.64e15
  * The folders of a browser partition that hold its cache, which "Clear browser cache" empties: the HTTP cache, compiled
  * scripts, GPU shaders and pages' service worker caches. Everything else in a partition is its site data and sign-ins.
  */
-const BROWSER_CACHE_FOLDERS: ReadonlyArray<readonly string[]> = [['Cache'], ['Code Cache'], ['GPUCache'], ['Service Worker', 'CacheStorage']]
+const BROWSER_CACHE_FOLDERS: ReadonlyArray<readonly string[]> = [['Cache'], ['Code Cache'], ['GPUCache'], ['DawnWebGPUCache'], ['DawnGraphiteCache'], ['Service Worker', 'CacheStorage']]
+/** The cache file's layout; a version that reads another starts a new pass rather than show figures measured otherwise. */
+const CACHE_SCHEMA = 2
 
 export interface StorageUsageDeps {
   store: ResourceLifecycleStore
@@ -42,6 +44,8 @@ export interface StorageUsageDeps {
    * without it, browser data is not measured.
    */
   electronUserData?: string
+  /** The profile's browser sessions (`profileBrowserPartitions`): only these are measured, never another profile's. */
+  browserPartitions?: () => readonly string[]
   /** True while a cleanup run is changing the disk; timed scans wait for it. */
   busy?: () => boolean
   now?: () => number
@@ -702,9 +706,12 @@ export class StorageUsageService {
       await push('worktrees', [folder], record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' ? {} : owner(record.owner.threadId))
       yield step()
     }
-    // Browser data: each native browser partition (`browserPartition`), its cache apart from its site data and sign-ins.
-    if (this.deps.electronUserData) {
-      const partitions = await this.safeDirectories(join(this.deps.electronUserData, 'Partitions'), containment)
+    // Browser data: each of the profile's native browser partitions (`browserPartition`), its cache apart from its site
+    // data and sign-ins.
+    if (this.deps.electronUserData && this.deps.browserPartitions) {
+      const mine = new Set(this.deps.browserPartitions())
+      const listed = await this.safeDirectories(join(this.deps.electronUserData, 'Partitions'), containment)
+      const partitions = { ...listed, paths: listed.paths.filter((folder) => mine.has(`persist:${basename(folder)}`)) }
       owed += partitions.cost + 1
       await push('browser', partitions.paths.flatMap((folder) => BROWSER_CACHE_FOLDERS.map((parts) => join(folder, ...parts))), {}, { id: rootId('browser\0cache'), part: 'cache' })
       await push('browser', partitions.paths, {}, { id: rootId('browser\0site-data'), part: 'site-data' })
@@ -800,7 +807,7 @@ export class StorageUsageService {
       if (!existsSync(this.cachePath)) return
       assertLifecyclePath(this.deps.store.root, this.cachePath)
       const value = object(JSON.parse(readFileSync(this.cachePath, 'utf8')))
-      if (!value || value.schemaVersion !== 1 || !Array.isArray(value.results) || !Number.isSafeInteger(value.generation) || (value.generation as number) < 0) return
+      if (!value || value.schemaVersion !== CACHE_SCHEMA || !Array.isArray(value.results) || !Number.isSafeInteger(value.generation) || (value.generation as number) < 0) return
       const loaded: RootResult[] = []
       for (const row of value.results) {
         const result = object(row)
@@ -846,7 +853,7 @@ export class StorageUsageService {
     try {
       assertLifecyclePath(this.deps.store.root, this.cachePath)
       atomicWriteFileSync(this.cachePath, JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: CACHE_SCHEMA,
         generation: this.generation?.number ?? this.generationNumber,
         complete: this.generation?.complete ?? this.loadedComplete,
         durationMs: this.durationMs,

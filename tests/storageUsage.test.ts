@@ -89,7 +89,11 @@ function world(options: { link?: boolean; sameHome?: boolean; minimal?: boolean 
     file(join(partition('browser-a'), 'Cookies'), 16)
     file(join(partition('browser-a'), 'Local Storage', 'leveldb', '000003.log'), 50)
     file(join(partition('browser-b'), 'GPUCache', 'data_0'), 24)
+    file(join(partition('browser-b'), 'DawnWebGPUCache', 'data_0'), 8)
     file(join(partition('browser-b'), 'IndexedDB', 'site', 'db'), 90)
+    // Another profile's session: neither its cache nor its site data is this profile's.
+    file(join(partition('browser-theirs'), 'Cache', 'Cache_Data', 'data_1'), 500)
+    file(join(partition('browser-theirs'), 'Cookies'), 30)
     // Old browser worker folders, which nothing writes now: part of the rest.
     file(join(profile, 'browser', 'user-data', 'profile.bin'), 576)
     file(join(root, 'logs', 'daemon.log'), 640)
@@ -114,7 +118,8 @@ function world(options: { link?: boolean; sameHome?: boolean; minimal?: boolean 
     root, outside, userData, store, threads, projects, location, worktrees,
     service: (overrides = {}) => new StorageUsageService({
       store, threads: { listAllThreads: () => threads }, projects: { listProjects: () => projects },
-      installationHome: root, worktreeList: { list: async () => worktrees }, electronUserData: userData, now: () => (tick += 1), autoContinue: false, ...overrides
+      installationHome: root, worktreeList: { list: async () => worktrees }, electronUserData: userData,
+      browserPartitions: () => ['persist:browser-a', 'persist:browser-b'], now: () => (tick += 1), autoContinue: false, ...overrides
     })
   }
 }
@@ -137,7 +142,7 @@ describe('StorageUsageService', () => {
     about(only(snapshot, 'threads', undefined), 96) // t4 is not a listed thread
     about(only(snapshot, 'worktrees', 't1'), 256 + 80) // its own checkout and its subagent's, from the list
     about(only(snapshot, 'worktrees', undefined), 112 + 320) // a deleted thread's, and the checkout nothing names
-    about(only(snapshot, 'browser', undefined, 'cache'), 300 + 60 + 40 + 24)
+    about(only(snapshot, 'browser', undefined, 'cache'), 300 + 60 + 40 + 24 + 8)
     about(only(snapshot, 'browser', undefined, 'site-data'), 20 + 16 + 50 + 90)
     about(only(snapshot, 'logs', undefined), 640)
     about(only(snapshot, 'other', undefined), 576 + 704, 400) // the old browser worker's folder is part of the rest
@@ -145,8 +150,8 @@ describe('StorageUsageService', () => {
     expect(only(snapshot, 'logs', undefined)).not.toHaveProperty('projectId')
     // Nothing a link or a record pointed outside Mousse's data at, and nothing of another profile, is in the total.
     const total = snapshot.entries.reduce((sum, entry) => sum + entry.bytes, 0)
-    expect(total).toBeGreaterThanOrEqual(3768 * KB)
-    expect(total).toBeLessThan(3768 * KB + 400 * KB)
+    expect(total).toBeGreaterThanOrEqual(3776 * KB)
+    expect(total).toBeLessThan(3776 * KB + 400 * KB)
     expect(snapshot.partial).toBe(false)
     expect(snapshot.names).toEqual({ projects: { p1: 'Alpha', p2: 'Beta' }, threads: { t1: 'First', t2: 'Second' } })
   })
@@ -194,7 +199,11 @@ describe('StorageUsageService', () => {
 
   it('keeps its cache small: one row per thread, its subagents in it, written without indentation', async () => {
     const w = world()
-    await w.service().measure()
+    // A cache an older version wrote is not read: a new pass measures again.
+    writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 1, generation: 4, complete: true, durationMs: 5, results: [{ id: '0'.repeat(16), kind: 'other', bytes: 1, files: 1, measuredAt: 1, generation: 4 }] }))
+    const calls: string[] = []
+    await w.service({ measure: (path, options) => { calls.push(path); return measureTree(path, options) } }).measure()
+    expect(calls.length).toBeGreaterThan(0)
     const text = readFileSync(join(w.store.root, 'storage-usage.json'), 'utf8')
     expect(text).not.toContain('\n')
     const rows = (JSON.parse(text) as { results: Array<{ kind: string; threadId?: string }> }).results
@@ -289,7 +298,7 @@ describe('StorageUsageService', () => {
         w.threads.push(thread(`thread-${index}`, longChinese(index), { projectId: 'p1' }))
         return { id: index.toString(16).padStart(16, '0'), kind: 'threads', threadId: `thread-${index}`, bytes: 10_000 + index, files: 2, measuredAt: 1_700_000_000_000, generation: 1 }
       })
-      writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 1, generation: 1, complete: true, durationMs: 5, results }))
+      writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 2, generation: 1, complete: true, durationMs: 5, results }))
       const snapshot = await w.service().measure()
       expect(sizes(snapshot).bytes).toBeLessThanOrEqual(USAGE_SNAPSHOT_MAX_BYTES)
       expect(sizes(snapshot).canonical).toBeLessThanOrEqual(64 * 1024)

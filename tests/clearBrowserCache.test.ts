@@ -12,13 +12,15 @@ let userData: string
 beforeEach(() => { userData = mkdtempSync(join(tmpdir(), 'clear-browser-cache-')) })
 afterEach(() => rmSync(userData, { recursive: true, force: true }))
 
-it('clears only the cache of each partition, and nothing a sign-in or a site keeps', async () => {
-  for (const name of ['browser-' + 'a'.repeat(64), 'mousse-browser']) mkdirSync(join(userData, 'Partitions', name), { recursive: true })
+it('clears only the cache of the profile\'s partitions, and nothing a sign-in or a site keeps', async () => {
+  for (const name of ['browser-' + 'a'.repeat(64), 'mousse-browser', 'browser-' + 'b'.repeat(64)]) mkdirSync(join(userData, 'Partitions', name), { recursive: true })
   // Not a partition folder.
   writeFileSync(join(userData, 'Partitions', 'notes.txt'), 'x')
   const calls: string[] = []
   const result = await clearBrowserCache({
     userDataPath: userData,
+    // Another profile's partition (b…) is on disk but not the profile's; one of the profile's is not on disk.
+    partitions: ['persist:browser-' + 'a'.repeat(64), 'persist:mousse-browser', 'persist:browser-' + 'c'.repeat(64)],
     fromPartition: (partition) => ({
       clearCache: async () => { calls.push(`${partition} cache`) },
       clearCodeCaches: async () => { calls.push(`${partition} code`) },
@@ -36,10 +38,11 @@ it('clears only the cache of each partition, and nothing a sign-in or a site kee
 })
 
 it('goes on past a partition that fails, and does nothing without any', async () => {
-  expect(await clearBrowserCache({ userDataPath: userData, fromPartition: () => { throw new Error('unreachable') } })).toEqual({ cleared: 0, failed: 0 })
+  expect(await clearBrowserCache({ userDataPath: userData, partitions: ['persist:first'], fromPartition: () => { throw new Error('unreachable') } })).toEqual({ cleared: 0, failed: 0 })
   for (const name of ['first', 'second']) mkdirSync(join(userData, 'Partitions', name), { recursive: true })
   const result = await clearBrowserCache({
     userDataPath: userData,
+    partitions: ['persist:first', 'persist:second'],
     fromPartition: (partition) => ({
       clearCache: async () => { if (partition === 'persist:first') throw new Error('busy') },
       clearCodeCaches: async () => undefined,

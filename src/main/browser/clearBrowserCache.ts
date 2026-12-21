@@ -3,15 +3,18 @@ import { join } from 'node:path'
 import type { Session } from 'electron'
 
 /**
- * Settings → Storage → Disk usage → "Clear browser cache": empties the cache of every browser session Mousse keeps on
- * disk (each folder in Electron's `Partitions`, `persist:<name>`), and nothing else. Sign-ins, cookies, local storage
- * and the rest of each site's data stay, so no page has to be signed in to again.
+ * Settings → Storage → Disk usage → "Clear browser cache": empties the cache of the profile's browser sessions that are
+ * on disk (its threads' and bots' partitions, `profileBrowserPartitions`, each a folder in Electron's `Partitions`), and
+ * nothing else. Another profile's sessions are not touched. Sign-ins, cookies, local storage and the rest of each site's
+ * data stay, so no page has to be signed in to again.
  */
 
 /** What the clear needs from Electron and the disk (tests pass fakes). */
 export interface ClearBrowserCacheDeps {
   /** Electron's `userData` folder: the sessions live in its `Partitions` folder. */
   readonly userDataPath: string
+  /** The profile's partitions (`profileBrowserPartitions`); only those that are on disk are cleared. */
+  readonly partitions: readonly string[]
   readonly fromPartition: (partition: string) => Pick<Session, 'clearCache' | 'clearCodeCaches' | 'clearStorageData'>
 }
 
@@ -33,7 +36,8 @@ export async function persistedPartitions(userDataPath: string): Promise<string[
 export async function clearBrowserCache(deps: ClearBrowserCacheDeps): Promise<{ cleared: number; failed: number }> {
   let cleared = 0
   let failed = 0
-  for (const partition of await persistedPartitions(deps.userDataPath)) {
+  const profile = new Set(deps.partitions)
+  for (const partition of (await persistedPartitions(deps.userDataPath)).filter((name) => profile.has(name))) {
     try {
       const session = deps.fromPartition(partition)
       await session.clearCache()
