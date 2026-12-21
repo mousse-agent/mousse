@@ -51,6 +51,7 @@ import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
  */
 
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
+import { clearBrowserCache } from '../browser/clearBrowserCache'
 import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
 import { readHandedFileInPieces, saveHandedFileCopy, saveHandedFileInPages, saveName, type HandedFilePieceReply } from './handedFiles'
@@ -2896,6 +2897,10 @@ export function registerGuiIpc(
   // The first call on a profile measures it, which can take most of the scan budget.
   registerStorageHandler('storage:usage', async (_e, options?: { refresh?: boolean }) =>
     guiMms.request('storage.usage', options?.refresh === true ? { refresh: true } : {}, 120_000)
+  )
+  // Disk usage → "Clear browser cache": this computer's browser sessions live in this process, so it clears them here.
+  registerStorageHandler('storage:clearBrowserCache', async () =>
+    clearBrowserCache({ userDataPath: app.getPath('userData'), fromPartition: (partition) => session.fromPartition(partition) })
   )
 
   registerHandler('projects:list', async () => {

@@ -2240,6 +2240,9 @@ export class MmsProfileServices {
       threads: this.threads,
       projects: this.projects,
       installationHome: shared.installationHome,
+      worktreeList: this.worktreeList,
+      // The native browser's sessions are in Electron's folder, which the app names for its services (`configureElectronContext`).
+      electronUserData: process.env.MOUSSE_ELECTRON_USER_DATA,
       busy: () => this.storageCleanup.isRunning()
     })
     this.wireServiceEvents()

@@ -33,6 +33,36 @@ const usageView = (results: MachineUsage[] | undefined, patch: Partial<Component
 const ready = (value: StorageUsageSnapshot): MachineUsage => ({ machine: SELF_MACHINE, status: 'ready', snapshot: value })
 
 describe('disk usage view', () => {
+  it('lists the browser\'s cache and Other\'s parts under their kind, the parts adding up to it, with logs among Other\'s parts', () => {
+    const MB = 1024 ** 2
+    const parts = snapshot({ entries: [
+      { kind: 'threads', threadId: 't1', bytes: 100 * MB, files: 1 },
+      { kind: 'browser', part: 'cache', bytes: 30 * MB, files: 1 },
+      { kind: 'browser', part: 'site-data', bytes: 50 * MB, files: 1 },
+      { kind: 'other', part: 'tools', bytes: 400 * MB, files: 1 },
+      { kind: 'other', part: 'bot-files', bytes: 200 * MB, files: 1 },
+      { kind: 'other', part: 'run-database', bytes: 60 * MB, files: 1 },
+      { kind: 'other', part: 'search-index', bytes: 30 * MB, files: 1 },
+      { kind: 'logs', bytes: 10 * MB, files: 1 },
+      { kind: 'other', bytes: 20 * MB, files: 1 }
+    ] })
+    const html = usageView([ready(parts)], { by: 'kind', onClearBrowserCache: noop })
+    const kinds = [...html.matchAll(/data-testid="storage-usage-row" data-key="([^"]+)" data-bytes="(\d+)"/g)].map((match) => [match[1], Number(match[2])])
+    // Four kinds in the chart and the table: logs are part of Other.
+    expect(kinds).toEqual([['threads', 100 * MB], ['browser', 80 * MB], ['other', 720 * MB]])
+    expect([...html.matchAll(/data-testid="storage-donut-arc"/g)]).toHaveLength(3)
+    const rows = [...html.matchAll(/data-testid="storage-usage-part" data-key="([^"]+)" data-bytes="(\d+)"[\s\S]*?<\/tr>/g)].map(([row, key, bytes]) => ({ key, bytes: Number(bytes), label: text(row).split(' ')[0] }))
+    expect(rows.map((row) => row.key)).toEqual(['browser:site-data', 'browser:cache', 'other:tools', 'other:bot-files', 'other:run-database', 'other:search-index', 'other:logs', 'other:rest'])
+    expect(rows.filter((row) => row.key.startsWith('browser:')).reduce((sum, row) => sum + row.bytes, 0)).toBe(80 * MB)
+    expect(rows.filter((row) => row.key.startsWith('other:')).reduce((sum, row) => sum + row.bytes, 0)).toBe(720 * MB)
+    expect(text(html)).toContain("Agent tools' data")
+    expect(text(html)).toContain('Everything else')
+    // The clear is on the cache's row, and only where this computer's browser can be cleared.
+    expect(tagOf(html, 'storage-clear-browser-cache')).toContain('aria-label="Clear browser cache"')
+    expect(usageView([ready(parts)], { by: 'kind' })).not.toContain('storage-clear-browser-cache')
+    expect(usageView([ready(parts)], { by: 'project', onClearBrowserCache: noop })).not.toContain('storage-usage-part')
+  })
+
   it('draws one arc and one table row per group, shows the total once, and has no separate legend', () => {
     const html = usageView([ready(snapshot())])
     const arcs = [...html.matchAll(/data-testid="storage-donut-arc"[^>]*data-key="([^"]+)"/g)].map((match) => match[1])
