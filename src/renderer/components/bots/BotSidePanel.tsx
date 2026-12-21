@@ -468,12 +468,13 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
   const pickView = (entry: BotSideView) => {
     if (entry !== 'browser' || bot.lives) return state.pick(entry)
     if (!home) return
-    // Each Browser picked is a new tab, opened in main; the panel shows it once main has it.
+    // Each Browser picked is a new tab, opened in main; the panel shows it once main has it. Main's push of the new tab
+    // can arrive first and add the Browser place behind the picker, so the picker picked from gives way to it (`pick`).
     const target = liveTarget.current
     void openNativeTab(home).then((opened) => {
       if (opened && liveTarget.current === target) {
         setOpenedFromPip(undefined)
-        state.show('browser')
+        state.pick('browser')
       }
     }, (error: unknown) => {
       const message = (error as { message?: unknown } | null)?.message
