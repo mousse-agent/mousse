@@ -1,4 +1,4 @@
-import { GRANT_WAYS, type GrantWay, type NetEngineDevice, type NetEngineDirectMiss, type NetEngineRelayKind, type NetEngineTransport } from '../../../shared/netEngine/local'
+import { GRANT_WAYS, WAY_WORDS, type GrantWay, type NetEngineDevice, type NetEngineDirectMiss, type NetEngineRelayKind, type NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
 import { parseRoute, relayDestination, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
@@ -557,15 +557,7 @@ export function classOf(route: string): RouteClass | undefined {
 }
 
 /** A route's kind as the expanded row names it. */
-export const ROUTE_KIND: Readonly<Record<RouteClass | 'relay' | 'quic', string>> = Object.freeze({
-  lan: 'Same network',
-  tailnet: 'Tailscale',
-  public: 'Internet',
-  tunnel: 'Tunnel',
-  ssh: 'SSH',
-  relay: 'Relay',
-  quic: 'Direct QUIC'
-})
+export const ROUTE_KIND: Readonly<Record<RouteClass | 'relay' | 'quic', string>> = WAY_WORDS
 
 /** One route a device has, as its expanded row lists it. */
 export interface DeviceRoute {
@@ -589,6 +581,11 @@ export interface DeviceRoute {
   reason?: string
   /** On the route in use: how it carries its bytes and its round trip ("QUIC · 4 ms"). */
   link?: string
+  /**
+   * The other computer doesn't let this one in over this route's way (its Routes there, `route_not_allowed`): it
+   * can't be used from here until that computer allows it, so nothing offers to use it.
+   */
+  off?: true
   /** How to remove it, where the owner added it. */
   remove?: {
     method: 'netEngine.route.remove' | 'netEngine.routes.removeTunnel' |
@@ -780,7 +777,7 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       : check.notFound
         ? 'Not found on this network yet'
         : check.refused
-          ? `${device.name} doesn’t allow this way`
+          ? `Turned off on ${device.name}`
           : check.missing
             ? row.cls === 'ssh'
               ? 'Not set up here. Add it over SSH again'
@@ -792,6 +789,10 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
                 : undefined
     row.link = check.ms === undefined ? undefined : `${check.ms} ms`
     delete row.reason
+    if (check.refused) {
+      row.off = true
+      row.reason = `${device.name} doesn’t let this computer in over ${ROUTE_KIND[row.cls]}. To use this route, allow it on ${device.name}: Settings → Devices, this computer, Allow a way in.`
+    }
   }
   return routes.sort((a, b) => ROUTE_COST[a.cls] - ROUTE_COST[b.cls])
 }

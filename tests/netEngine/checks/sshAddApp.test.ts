@@ -451,6 +451,20 @@ describe('phase1b.ssh-add-app', () => {
     await eventually(() => expect(checks()).toContainEqual({ key: 'ssh', failed: true, missing: true }), 30_000)
   }, 120_000)
 
+  it('refuses Add over SSH on a paired computer that doesn’t allow SSH, and keeps no SSH route', async () => {
+    const a = await make(`a${++made}`)
+    await fabric.pair(a, b)
+    const { resolved } = await begin(a)
+    // B's access for A leaves SSH out (its Routes there): a try over SSH is refused.
+    a.fake!.refusedWays.add('ssh')
+    expect(await connect(a, resolved.routeId, { selector: bSelector() })).toBe(false)
+    expect(lastError).toMatch(
+      /^b computer doesn’t allow SSH from this computer\. To turn it on, open Settings → Devices on b computer, pick a\d+ computer, then Allow a way in\./
+    )
+    expect(shownSsh(a)).toEqual([])
+    expect(keptSsh(a)).toEqual([])
+  }, 120_000)
+
   it('never starts a daemon from net-engine ssh', async () => {
     const asked: Array<{ disableAutoStart?: boolean }> = []
     const stdin = new PassThrough()

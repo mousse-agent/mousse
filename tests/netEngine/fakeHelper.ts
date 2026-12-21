@@ -848,8 +848,15 @@ export class FakeHelper {
   readonly requests: Array<Record<string, any>> = []
   /** Ops whose request this helper takes up only after this many ms (a slow answer). */
   readonly slow = new Map<string, number>()
-  /** Ways (`path.try {way}`) the other computer refuses this one, as its grant's ways leave them out. */
+  /**
+   * Ways the other computer refuses this one over, as its grant's ways leave them out: a `path.try` way (`direct`), or
+   * the way its address arrives as there (`tailnet`, `public`, `tunnel`, `ssh`).
+   */
   readonly refusedWays = new Set<string>()
+  /** Addresses a `path.try` probe gets no answer on (`unreachable`). */
+  readonly unreachable = new Set<string>()
+  /** Probes of routes other than the same network answer `busy`, as a helper measuring too many at once. */
+  busyProbes = false
   /** Requests held, by op, until a test lets them through (`hold`). */
   private readonly gates = new Map<string, Array<Record<string, any>>>()
   /**
@@ -1766,13 +1773,19 @@ export class FakeHelper {
           }
           return reply({ preference: null })
         case 'path.try': {
-          if (this.refusedWays.has(String(message.way))) return reply({ error: 'route_not_allowed' })
+          const parsed = typeof message.address === 'string' ? parseRoute(message.address) : undefined
+          const arrives = parsed ? routeClass(parsed) : undefined
+          if (this.refusedWays.has(String(message.way)) || (arrives && this.refusedWays.has(arrives)))
+            return reply({ error: 'route_not_allowed' })
           // As the helper: an SSH route it never stored for that peer is not one of its routes.
           const sshId = /^ssh:\/\/mousse-(.+)$/.exec(String(message.address ?? ''))?.[1]
           if (sshId && !this.network.knownFor(this.identity, String(message.identity)).ssh.some((entry) => entry.route_id === sshId))
             return reply({ error: 'bad_route', reason: 'route is not approved for this peer' })
-          return message.activate ? reply({ error: 'timeout' }) :
-            message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
+          if (message.activate) return reply({ error: 'timeout' })
+          if (message.way === 'lan') return reply({ ms: 4 })
+          if (this.busyProbes) return reply({ error: 'busy' })
+          if (this.unreachable.has(String(message.address))) return reply({ error: 'unreachable' })
+          return reply({ ms: 7 })
         }
         case 'conn.rtt': {
           if (!this.lists('direct-status') || typeof this.rttMs !== 'number')

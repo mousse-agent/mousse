@@ -671,6 +671,17 @@ export const GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 
 export type GrantWay = (typeof GRANT_WAYS)[number]
 export const isGrantWay = (value: unknown): value is GrantWay => (GRANT_WAYS as readonly unknown[]).includes(value)
 
+/** Each way as a device's Routes card names it, on both of its lists and in what an add says when it is refused. */
+export const WAY_WORDS: Readonly<Record<GrantWay, string>> = Object.freeze({
+  lan: 'Same network',
+  tailnet: 'Tailscale',
+  public: 'Internet',
+  quic: 'Direct QUIC',
+  tunnel: 'Tunnel',
+  ssh: 'SSH',
+  relay: 'Relay'
+})
+
 /** `ways` read as a grant's ways: known ones only, each once, in `GRANT_WAYS` order; undefined when none is left. */
 export function grantWays(ways: unknown): GrantWay[] | undefined {
   if (!Array.isArray(ways)) return undefined
