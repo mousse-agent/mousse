@@ -38,7 +38,6 @@ import { ResourceLifecycleCoordinator } from '../../../../src/mms/lifecycle/Reso
 import type { ResourceLifecycleStore } from '../../../../src/mms/lifecycle/ResourceLifecycleStore'
 import { StorageCleanupService } from '../../../../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../../../../src/mms/lifecycle/StoragePolicyStore'
-import { StorageSweepClock } from '../../../../src/mms/lifecycle/sweepClock'
 import { STORAGE_POLICY_DEFAULTS } from '../../../../src/shared/storage'
 import type { DispatchRecord } from '../../../../src/mms/bridge/dispatch/types'
 import { WorktreeManager } from '../../../../src/mms/worktree/WorktreeManager'
@@ -959,11 +958,9 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
   function storage(f: Awaited<ReturnType<typeof fixture>>, otherWork?: (path: string) => string | undefined) {
     const store = f.threads.lifecycleStore
     const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} })
-    const clock = new StorageSweepClock(store.root)
-    clock.start()
-    const policy = new StoragePolicyStore(store, clock)
+    const policy = new StoragePolicyStore(store)
     policy.configure(STORAGE_POLICY_DEFAULTS, true)
-    return new StorageCleanupService({ store, threads: f.threads, purge: coordinator.cleanup, policy, clock, idle: () => undefined, otherWork, installationHome: f.home })
+    return new StorageCleanupService({ store, threads: f.threads, purge: coordinator.cleanup, policy, idle: () => undefined, otherWork, installationHome: f.home })
   }
 
   it('a completed dispatch keeps its ignored outputs, then removes the worktree, and the copy gives back their exact bytes (the cleanup reproduction, inverted)', async () => {

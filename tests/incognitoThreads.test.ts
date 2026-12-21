@@ -28,7 +28,6 @@ import { automationTools } from '../src/mms/run/mcp/appTools/automations'
 import type { MousseTool, ToolCallContext } from '../src/mms/run/mcp/appTools/types'
 import type { Thread } from '../src/shared/types'
 import { currentLifecycleOperation } from '../src/shared/resourceLifecycle'
-import { TRASH_TO_ARCHIVE_MARKER } from '../src/mms/lifecycle/trashToArchive'
 import { INCOGNITO_THREADS_CAPABILITY } from '../src/mms/protocol/types'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 
@@ -731,20 +730,6 @@ describe('incognito chats in the service', () => {
     await as('gui', { id: 'window' })('threads.delete', { threadId: chat.id })
     await mms.deletesSettled()
     expect(store.get(chat.id)?.state).toBe('purged')
-  }, 60_000)
-
-  it('keeps a recorded delete out of Archived when the move of the old trash to Archived runs again', async () => {
-    const chat = incognito()
-    const store = mms.threads.lifecycleStore
-    vi.spyOn(mms as unknown as { removeDeletedThreadData(taskId: string, location: string): Promise<void> }, 'removeDeletedThreadData').mockRejectedValue(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }))
-    await mms.incognitoReaper.reap(chat.id)
-    await mms.deletesSettled()
-    expect(store.get(chat.id)?.state).toBe('deleting')
-    // A start whose marker write failed runs the one-time move again.
-    rmSync(join(store.root, TRASH_TO_ARCHIVE_MARKER), { force: true })
-    await mms.returnTrashToArchive()
-    expect(store.get(chat.id)?.state).toBe('deleting')
-    expect(mms.threads.getThread(chat.id)).toBeUndefined()
   }, 60_000)
 
   it('waits a bounded time for a Stop that never answers, so the delete and those after it go on', async () => {

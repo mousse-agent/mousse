@@ -261,13 +261,6 @@
   color: var(--text-primary);
 }
 
-/* The one-time notice about the recommended rules: one row on a group surface. */
-.storage-review-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-}
-
 .storage-notice {
   margin: 0;
   padding: var(--space-8) var(--settings-surface-x);

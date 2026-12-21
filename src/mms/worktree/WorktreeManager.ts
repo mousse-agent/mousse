@@ -1,4 +1,4 @@
-import { access, readdir, stat } from 'fs/promises'
+import { access } from 'fs/promises'
 import { GIT_NULL_DEVICE } from '../git/gitNullDevice'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { guardedGit, HOOK_EVENTS, type RepositoryGit } from '../git/repoPrograms'
@@ -74,28 +74,6 @@ export interface WorktreeCleanupResult {
   adminLater?: Array<{ ref: string; sha: string; windowMs: number }>
 }
 
-export interface GhostWorktreeEntry {
-  path: string
-  name: string
-  reason: string
-}
-
-export interface OrphanWorktreeReport {
-  /** Absolute base directory scanned (`.mousse-worktrees`). */
-  basePath: string
-  /** Directories that look like Mousse agent worktrees and match known agent records. */
-  knownAgentDirs: string[]
-  /**
-   * Directories under the base path that are not registered git worktrees and are not
-   * known agent paths — e.g. typo / progress-only folders. Reported only; never auto-deleted.
-   */
-  ghostDirectories: GhostWorktreeEntry[]
-  /** Git worktree paths under the base that do not match any known agent record. */
-  staleGitWorktrees: Array<{ path: string; branch?: string }>
-  /** Known agent paths that still exist on disk (recoverable). */
-  recoverableKnown: WorktreeInfo[]
-}
-
 /**
  * Matches directories created by createWorktree: `agent-` + first 8 chars of agentId.
  * Agent ids are normally UUIDs (hex), but tests and tooling may use other prefixes.
@@ -111,11 +89,6 @@ export class WorktreeManager {
     if (!repoRoot?.trim()) throw new Error('WorktreeManager requires an explicit repository path.')
     this.repoRoot = resolve(repoRoot)
     this.worktreesBase = join(this.repoRoot, '.mousse-worktrees')
-  }
-
-  /** Git for the repository; no program the repository configures runs. */
-  private get git(): RepositoryGit {
-    return this.repository?.git ?? guardedGit(this.repoRoot)
   }
 
   async init(): Promise<void> {
@@ -262,81 +235,6 @@ export class WorktreeManager {
   }
 
   /**
-   * Read-only scan for orphan / ghost entries under `.mousse-worktrees`.
-   * Never deletes. Use {@link cleanupValidatedAgentWorktree} for explicit removal.
-   */
-  async scanOrphanWorktrees(known: WorktreeInfo[] = []): Promise<OrphanWorktreeReport> {
-    const basePath = this.worktreesBase
-    const knownNormalized = known.map((entry) => ({
-      path: resolve(entry.path),
-      branch: entry.branch
-    }))
-    const knownPathSet = new Set(knownNormalized.map((entry) => entry.path))
-
-    const ghostDirectories: GhostWorktreeEntry[] = []
-    const knownAgentDirs: string[] = []
-    const recoverableKnown: WorktreeInfo[] = []
-
-    if (await exists(basePath)) {
-      for (const name of await readdir(basePath)) {
-        const full = resolve(basePath, name)
-        let isDir = false
-        try {
-          isDir = (await stat(full)).isDirectory()
-        } catch {
-          continue
-        }
-        if (!isDir) continue
-
-        if (knownPathSet.has(full)) {
-          knownAgentDirs.push(full)
-          const match = knownNormalized.find((entry) => entry.path === full)
-          if (match) recoverableKnown.push(match)
-          continue
-        }
-
-        const isAgentNamed = AGENT_DIR_PATTERN.test(name)
-        const looksLikeGitWorktree = await exists(join(full, '.git'))
-        if (!looksLikeGitWorktree) {
-          ghostDirectories.push({
-            path: full,
-            name,
-            reason: isAgentNamed
-              ? 'Agent-named directory without a Git worktree metadata file (possible typo or progress-only folder)'
-              : 'Non-Git directory under .mousse-worktrees (not an agent worktree)'
-          })
-        } else if (!isAgentNamed) {
-          ghostDirectories.push({
-            path: full,
-            name,
-            reason: 'Git checkout under .mousse-worktrees with a non-agent directory name'
-          })
-        }
-      }
-    }
-
-    const staleGitWorktrees: Array<{ path: string; branch?: string }> = []
-    await this.getRepository()
-    const listed = await this.listGitWorktreesUnderBase()
-    for (const entry of listed) {
-      const resolved = resolve(entry.path)
-      if (knownPathSet.has(resolved)) continue
-      // Primary worktree (repo root) is never an orphan agent tree.
-      if (resolve(entry.path) === resolve(this.repoRoot)) continue
-      if (!resolved.startsWith(resolve(this.worktreesBase) + sep) && resolved !== resolve(this.worktreesBase)) continue
-      staleGitWorktrees.push(entry)
-    }
-
-    return {
-      basePath,
-      knownAgentDirs,
-      ghostDirectories,
-      staleGitWorktrees,
-      recoverableKnown
-    }
-  }
-
-  /**
    * Explicit cleanup only, and it changes no other metadata. A worktree with uncommitted changes (changed, staged or
    * untracked files) is kept as it is, and Git is never asked to remove it: the result names the files
    * (`uncommitted_changes`). Once it is clean, a later cleanup takes the verified path below. A clean worktree is
@@ -407,46 +305,6 @@ export class WorktreeManager {
       return { success: true, ...kept }
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) }
-    }
-  }
-
-  /**
-   * Remove several validated agent worktrees. Skips invalid paths and returns per-path results.
-   * Ghost directories from {@link scanOrphanWorktrees} are never deleted here.
-   */
-  async cleanupValidatedAgentWorktrees(
-    worktrees: WorktreeInfo[],
-    options: { deleteBranch?: boolean; keepIgnored?: KeepIgnoredFiles } = {}
-  ): Promise<Array<{ path: string; success: boolean; error?: string }>> {
-    const results: Array<{ path: string; success: boolean; error?: string }> = []
-    for (const info of worktrees) {
-      const result = await this.cleanupValidatedAgentWorktree(info, options)
-      results.push({ path: info.path, success: result.success, error: result.error })
-    }
-    return results
-  }
-
-  private async listGitWorktreesUnderBase(): Promise<Array<{ path: string; branch?: string }>> {
-    try {
-      const raw = await this.git.raw(['worktree', 'list', '--porcelain'])
-      const entries: Array<{ path: string; branch?: string }> = []
-      let current: { path?: string; branch?: string } = {}
-      for (const line of raw.split(/\r?\n/)) {
-        if (line.startsWith('worktree ')) {
-          if (current.path) entries.push({ path: current.path, branch: current.branch })
-          current = { path: line.slice('worktree '.length).trim() }
-        } else if (line.startsWith('branch ')) {
-          const ref = line.slice('branch '.length).trim()
-          current.branch = ref.replace(/^refs\/heads\//, '')
-        } else if (line === '') {
-          if (current.path) entries.push({ path: current.path, branch: current.branch })
-          current = {}
-        }
-      }
-      if (current.path) entries.push({ path: current.path, branch: current.branch })
-      return entries
-    } catch {
-      return []
     }
   }
 }

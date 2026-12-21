@@ -36,7 +36,7 @@ export function CleanupPlanView({ plan }: { plan: readonly StorageCleanupPlanIte
   const kept = plan.filter((item) => item.action === 'keep')
   return <div className="storage-plan" data-testid="storage-cleanup-plan">
     <p className="storage-plan-summary" data-testid="storage-plan-summary">{summary.line}{summary.keep > 0 ? ` ${summary.keep} will be kept.` : ''}</p>
-    {summary.remove > 0 && <p className="settings-muted">{CLEANUP_COPY.worktreeNote}{summary.emptiesTrash ? ` ${CLEANUP_COPY.trashWarning}` : ''}{summary.deletesDispatchWorktree ? ` ${CLEANUP_COPY.dispatchWarning}` : ''} {CLEANUP_COPY.onlyListed}</p>}
+    {summary.remove > 0 && <p className="settings-muted">{CLEANUP_COPY.worktreeNote}{summary.deletesDispatchWorktree ? ` ${CLEANUP_COPY.dispatchWarning}` : ''} {CLEANUP_COPY.onlyListed}</p>}
     {removals.length > 0 && <ul className="storage-result-list" aria-label="Would be removed" data-testid="storage-plan-removals">
       {removals.map((item, index) => <li key={`r${index}`}>
         <span className="storage-result-main">{ruleLabel(item.rule, item.action)}: {item.label}</span>
@@ -91,8 +91,6 @@ export function StorageCleanupView(props: StorageCleanupViewProps) {
         <p data-testid="storage-last-run-summary"><strong>Last run {new Date(report.completedAt).toLocaleString()}</strong>{' '}<span className="settings-muted">({report.trigger === 'manual' ? 'manual' : 'scheduled'})</span></p>
         {/* A live region, so the result of a run is read out when the dialog closes and focus returns to the button. */}
         <p role="status" aria-live="polite" data-testid="storage-last-run-sentence">{summarizeCleanupReport(report)}</p>
-        {report.suspended && <p className="settings-muted">{report.suspended}</p>}
-        {report.clockNote && <p className="settings-muted">{report.clockNote}</p>}
         {items.length > 0 && <details className="storage-last-run-list">
           <summary>Show results</summary>
           <ul className="storage-result-list" data-testid="storage-report-list">

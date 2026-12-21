@@ -4,7 +4,7 @@ import type { StorageCleanupRule } from '../../shared/storage'
  * The words next to each cleanup rule. A rule row shows its title, one short line and its control; what it
  * deletes and never deletes is in the tooltip. Kept in one place so the page and its tests read the same text.
  */
-export type StorageRuleId = 'trim' | 'subagents' | 'remove' | 'captures'
+export type StorageRuleId = 'trim' | 'subagents' | 'remove'
 
 export interface StorageRuleCopy {
   title: string
@@ -35,13 +35,6 @@ export const STORAGE_RULE_COPY: Record<StorageRuleId, StorageRuleCopy> = {
     line: 'Saved first; it comes back when you use the thread.',
     deletes: 'the folder of a worktree unused this long, after saving its changes, untracked files, staged state and small ignored files in Git. It comes back, with those files, the next time you use the thread.',
     never: 'a branch, or a worktree that is in use, has a merge or rebase in progress, or holds another repository.'
-  },
-  captures: {
-    title: 'Delete saved browser captures after',
-    line: 'Only captures no conversation uses.',
-    deletes: 'screenshots the browser saved in closed sessions that no conversation uses. Older capture links will no longer open.',
-    never: 'a screenshot attached to a conversation, a download, or anything from a session that is still open.',
-    note: 'A download saved by an older version with a .png name can look like a capture and may be deleted.'
   }
 }
 
@@ -60,7 +53,6 @@ export const WORKTREE_GROUP_TOOLTIP = 'Before a worktree is removed, its uncommi
 export const CLEANUP_COPY = {
   idle: 'Runs the rules below now. Nothing is deleted until you confirm what would be removed.',
   noRule: 'Turn on a cleanup rule to use this.',
-  trashWarning: 'Threads removed from the trash cannot be restored.',
   dispatchWarning: 'A dispatch worktree is deleted for good, with its ignored files.',
   worktreeNote: 'A removed worktree is restored the next time you use its thread.',
   onlyListed: 'Only the items listed here are removed. Anything else that becomes eligible waits for the next run.',
@@ -90,7 +82,7 @@ export function ruleLabel(rule: StorageCleanupRule, outcome: 'removed' | 'kept' 
 export const KIND_POLICY_GROUP: Record<'threads' | 'worktrees' | 'browser' | 'logs' | 'other', string | undefined> = {
   threads: undefined,
   worktrees: 'storage-worktrees',
-  browser: 'storage-browser',
+  browser: undefined,
   logs: undefined,
   other: undefined
 }
@@ -100,14 +92,4 @@ export function retiredWorktreeNote(at: string): string {
   const time = Date.parse(at)
   if (!Number.isFinite(time)) return ''
   return `Worktree removed by cleanup on ${new Date(time).toLocaleDateString()}; it is restored when you use the thread`
-}
-
-/** The notice for a profile that was already in use when the recommended rules arrived. */
-export const RECOMMENDED_COPY = {
-  title: 'Recommended cleanup rules',
-  body: 'Off for now; only worktrees of deleted threads are removed.',
-  rules: {
-    remove: 'Remove unused worktrees after 14 days',
-    captures: 'Delete saved browser captures after 30 days'
-  }
 }

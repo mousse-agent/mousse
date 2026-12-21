@@ -1256,13 +1256,7 @@ export class OwnerRoutes {
     // Absent, private, below a private one, or a personal bot's: each answers the same `not_found`, listed, in the trash
     // or being deleted alike. Trash and deletion detail go only to a caller that could see the thread.
     const see = otherComputersSee(services.threads)
-    const known = (id: string): boolean => {
-      if (this.sharedThread(id)) return true
-      // A trashed thread is not listed, but its inventory can be read; a hidden one stays unknown.
-      if (method !== 'threads.inventory') return false
-      return Boolean(services.threads.lifecycleStore?.get(id)) && see(id)
-    }
-    if (typeof threadId === 'string' && !known(threadId)) {
+    if (typeof threadId === 'string' && !this.sharedThread(threadId)) {
       // As this computer's own read says it: a thread whose delete is under way (not yet purged) may still be put back,
       // so a window showing it waits instead of leaving it. A hidden one stays unknown.
       const record = method === 'threads.get' ? services.threads.lifecycleStore?.get(threadId) : undefined

@@ -162,25 +162,11 @@ describe('legacy agent settlement', () => {
   })
 })
 
-describe('orphan worktree detection', () => {
-  it('reports ghost non-git directories without deleting them', async () => {
+describe('agent worktree cleanup', () => {
+  it('refuses a path that is not a validated agent worktree', async () => {
     const root = makeTempRoot()
     const manager = new WorktreeManager(root)
     await manager.init()
-
-    const ghostPath = join(root, '.mousse-worktrees', 'agent-deadbeef')
-    mkdirSync(ghostPath, { recursive: true })
-    writeFileSync(join(ghostPath, 'notes.txt'), 'progress only')
-
-    const typoPath = join(root, '.mousse-worktrees', 'progres-only-typo')
-    mkdirSync(typoPath, { recursive: true })
-
-    const report = await manager.scanOrphanWorktrees([])
-
-    expect(report.ghostDirectories.some((entry) => entry.path === ghostPath)).toBe(true)
-    expect(report.ghostDirectories.some((entry) => entry.path === typoPath)).toBe(true)
-    expect(existsSync(ghostPath)).toBe(true)
-    expect(existsSync(typoPath)).toBe(true)
 
     const refused = await manager.cleanupValidatedAgentWorktree({
       path: join(root, 'src'),
@@ -203,8 +189,8 @@ describe('orphan worktree detection', () => {
     const ghost = join(root, '.mousse-worktrees', 'random-folder')
     mkdirSync(ghost, { recursive: true })
 
-    const results = await manager.cleanupValidatedAgentWorktrees([wt], { keepIgnored: { owner: mkdtempSync(join(tmpdir(), 'mousse-cleanup-owner-')) } })
-    expect(results[0]?.success).toBe(true)
+    const result = await manager.cleanupValidatedAgentWorktree(wt, { keepIgnored: { owner: mkdtempSync(join(tmpdir(), 'mousse-cleanup-owner-')) } })
+    expect(result.success).toBe(true)
     expect(existsSync(wt.path)).toBe(false)
     expect(existsSync(ghost)).toBe(true)
   })

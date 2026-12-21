@@ -90,11 +90,11 @@ Object.assign(window, { mousse: { threads: {
   configureTrash: async (policy: { graceDays: number; automaticPurge: boolean }) => { if (probes.actionFailure) throw probes.actionFailure; probes.savedGraceDays = policy.graceDays; probes.savedAutomaticPurge = policy.automaticPurge }
 } } })
 const unsubscribe = () => () => {}
-const fixturePolicy = { schemaVersion: 1, worktrees: { removeDays: 14, trimDays: 3, subagentDays: 1 }, browser: { captureDays: 30 } }
+const fixturePolicy = { schemaVersion: 1, worktrees: { removeDays: 14, trimDays: 3, subagentDays: 1 } }
 Object.assign(window.mousse, {
   // Settings > Storage: policies, a saved usage measurement and cleanup, with nothing on disk behind them.
   storage: {
-    policy: async () => ({ trash: { schemaVersion: 1, graceDays: probes.savedGraceDays, automaticPurge: probes.savedAutomaticPurge }, trashSweepStatus: { suspended: false }, policy: fixturePolicy, clockSuspended: false }),
+    policy: async () => ({ policy: fixturePolicy }),
     configure: async (policy: unknown) => ({ policy }),
     usage: async () => ({ measuredAt: new Date().toISOString(), durationMs: 5, partial: false, entries: [{ kind: 'worktrees', projectId: 'p1', threadId: 'fixture-task', bytes: 1024 * 1024, files: 10 }], names: { projects: { p1: 'Fixture project' }, threads: { 'fixture-task': 'Fixture task' } } }),
     cleanupLastReport: async () => ({ report: null }),
