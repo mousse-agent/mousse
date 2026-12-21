@@ -223,6 +223,34 @@ describe('a question in the bot chat', () => {
     expect(answering()).toBeNull()
   })
 
+  // The slot shows what the service says waits, not what the loaded page holds: a permission ask 50 messages back still
+  // shows, first, and the job's question is then not all that waits, so typed words stay a chat message.
+  it('an open item older than the loaded page still shows in the slot, oldest first, and keeps "Answering" off', async () => {
+    const flat = { questionId: 'q_flat', words: 'Which flat?', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const, work: true as const }
+    const ask = { askId: 'k1', title: 'use the browser', note: 'Its own browser.', status: 'open' as const }
+    const rows = [
+      message(1, { id: 'ask', text: 'Wants to use the browser', at: '2026-12-01T09:00:00.000Z', ask }),
+      ...Array.from({ length: 49 }, (_, index) => message(index + 2, { at: '2026-12-01T09:30:00.000Z' })),
+      message(51, { id: 'w1', text: 'Which flat?', at: '2026-12-01T10:00:00.000Z', activationId: 'work-1', question: flat })
+    ]
+    await open(rows)
+    const slot = () => host.querySelector<HTMLElement>('section[aria-label="Needs you"]')!
+    const answering = () => host.querySelector<HTMLElement>('.bot-input-area [role="status"][aria-label^="Answering"]')
+    // The newest page is loaded; the ask is not in it.
+    expect(transcript().querySelector('[data-message-id="ask"]')).toBeNull()
+    expect(transcript().querySelector('[data-message-id="w1"]')).not.toBeNull()
+    expect(slot().textContent).toContain('use the browser')
+    expect(slot().textContent).not.toContain('Which flat?')
+    expect(slot().textContent).toContain('1 more after this')
+    expect(answering()).toBeNull()
+    // Once the ask is settled, the job's question is all that waits.
+    fake.chats.flats = [{ ...rows[0]!, ask: { ...ask, status: 'allowed' as const } }, ...rows.slice(1)]
+    await act(async () => useBotsStore.getState().loadChat('flats'))
+    await settle()
+    expect(slot().textContent).toContain('Which flat?')
+    expect(answering()?.getAttribute('aria-label')).toBe('Answering: Which flat?')
+  })
+
   it('keeps a question answerable when a request fails', async () => {
     await open([bubble()])
     vi.mocked(fake.client.answerQuestion).mockRejectedValueOnce(Object.assign(new Error('Method not found'), { code: 'method_not_found' }))

@@ -82,6 +82,19 @@ const tap = (questionId: string, choice: string, clientRequestId = `tap-${Math.r
   call<{ message: BotChatMessage; question?: BotChatMessage }>('bots.questions.answer', { botId, questionId, choice, clientRequestId })
 
 describe('a question in the chat', () => {
+  // The needs-you slot shows every open question, not only those of the page a window loaded (`bots.chat.list`'s `open`).
+  it('the newest page brings every open question with it, however old; an older page brings none', async () => {
+    const { bubble } = await asked()
+    for (let n = 0; n < 60; n += 1)
+      f.store.insertMessage({ id: `note-${n}`, botId, at: f.store.now(), author: 'bot', kind: 'notice', text: `Note ${n}`, chips: [], askId: null, error: null, activationId: null, attachments: null, clientRequestId: null } as never)
+    const page = f.bots.service.chatList(botId)
+    expect(page.messages.map((message) => message.id)).not.toContain(bubble.id)
+    expect(page.open?.map((message) => [message.id, message.question?.status])).toEqual([[bubble.id, 'open']])
+    expect(f.bots.service.chatList(botId, { beforeSeq: page.messages[0]!.seq }).open).toBeUndefined()
+    await tap(bubble.question!.questionId, 'Flat A')
+    expect(f.bots.service.chatList(botId).open).toEqual([])
+  })
+
   it('a turn that asks posts one message: its reply, its questions at the end, and each one\'s answers; a reply in words answers the first still open', async () => {
     const turn = await chatTurn('Find me a flat to view this week.', 'one')
     const asks = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: [FLATS, { question: 'Which day suits you?', choices: ['Saturday', 'Sunday'] }] })).text) as { questionIds: string[] }

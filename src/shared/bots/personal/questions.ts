@@ -303,13 +303,6 @@ export interface BotChatQuestion {
   skipped?: true
   /** A job asked it (not the chat): typed words that answer it go to that job, with no chat turn. */
   work?: true
-  /**
-   * This message reminded the owner of the question (a nudge, posted by builds before the needs-you slot); the question
-   * itself is the message it replies to.
-   */
-  nudge?: true
-  /** A later nudge carried the question's answers: this row (its bubble, or an earlier nudge) showed none. */
-  nudged?: true
   /** The question is one of the owner's threads' (`BotQuestionSpec.relay`): the bubble names that thread. */
   thread?: {
     threadId: string
@@ -386,14 +379,6 @@ export const MIN_FOLLOW_UP_MINUTES = 15
 export const MAX_FOLLOW_UP_MINUTES = 24 * 60
 /** When the bot names no time for its default: half an hour. */
 export const DEFAULT_ANSWER_AFTER_MINUTES = 30
-
-/**
- * A nudge's notification (a row an earlier build posted), which a phone shows with no chat around it: the question it reminds of, cut to fit. Built
- * from the question's bubble when it is shown, never stored, so forgetting the bubble leaves no copy of it.
- */
-export function nudgeNotificationText(question: string): string {
-  return `Still need your answer: ${quoteOf(question, 90)}`
-}
 
 /** "30 minutes", "1 hour", "90 minutes". */
 export function waitLabel(ms: number): string {

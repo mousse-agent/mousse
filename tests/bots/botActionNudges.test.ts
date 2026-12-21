@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
+import { BOTS_DB_VERSION } from '../../src/mms/bots/store/BotStore'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 const HOUR = 60 * 60_000
@@ -48,4 +49,24 @@ it('never posts a reminder for a held action that waits', async () => {
   expect(f.bots.actions.get(t.action.id)?.status).toBe('open')
   expect(f.store.all("SELECT id FROM bot_messages WHERE id LIKE ?", `bm_${t.action.id}_n%`)).toEqual([])
   expect(chatOf(f, t.botId)).toHaveLength(rows)
+})
+
+// Builds before the needs-you slot posted a copy of a held action's card to remind the owner (`bm_<action>_n1`), which
+// showed the same open action a second time. Opening a bots.db they left removes those rows once.
+it('a held action an older build reminded of shows once after the upgrade: one open card, one item in the slot', async () => {
+  const t = await held()
+  const original = t.action.message_id
+  // As such a build left it: the reminder row, the action's count, and bots.db at v24.
+  f.store.run("INSERT INTO bot_messages(id, bot_id, at, author, kind, text, activation_id, reply_to) VALUES(?, ?, ?, 'bot', 'notice', 'Wants to send', ?, ?)",
+    `${original}_n1`, t.botId, f.store.now(), t.action.activation_id, original)
+  f.store.run('UPDATE bot_actions SET nudges = 1 WHERE id = ?', t.action.id)
+  f.store.db.database.exec('DELETE FROM run_schema_migrations WHERE version > 24; PRAGMA user_version = 24')
+  await f.restart()
+  expect(f.store.db.userVersion()).toBe(BOTS_DB_VERSION)
+  const chat = f.bots.service.chatList(t.botId)
+  // One card in the chat, and one item for the slot, which draws from `open`.
+  expect(chat.messages.filter((message) => message.action?.actionId === t.action.id).map((message) => [message.id, message.action!.status])).toEqual([[original, 'open']])
+  expect(chat.open?.map((message) => message.id)).toEqual([original])
+  expect(f.store.message(`${original}_n1`)).toBeUndefined()
+  expect(f.store.get('SELECT nudges FROM bot_actions WHERE id = ?', t.action.id)).toEqual({ nudges: 0 })
 })

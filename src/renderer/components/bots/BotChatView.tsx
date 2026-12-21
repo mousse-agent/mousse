@@ -74,7 +74,7 @@ import { ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { BotNeedsYouSlot, NeedsYouAction, NeedsYouAsk, NeedsYouBrowser, NeedsYouItem, NeedsYouProvider, NeedsYouQuestions, useNeedsYouView } from './BotNeedsYouSlot'
-import { NeedsYouStore, openQuestionsOf, plainAnswerOf, settledQuestionLine } from './needsYouSlot'
+import { NeedsYouStore, plainAnswerOf, settledQuestionLine } from './needsYouSlot'
 import { botGroupTime, placeMessages } from './messageGroups'
 import { carriedTaggable, tagDeliveryMark } from './botChatShape'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
@@ -1508,12 +1508,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const { away, unseen, toEnd } = scroll
   // A pinned line hides while its full message is on screen, so it never shows twice.
   const pinned = useMemo(() => pinnedOf(messages, bot), [messages, bot])
-  // The needs-you slot of this chat, and the loaded bot messages with something in it: an open question, permission ask,
-  // held action or browser step. A plain question's item carries what typed words answer (kept the same object while
-  // its message is, so the slot is not told again on every draw).
+  // The needs-you slot of this chat, and every bot message with something in it, however old (`BotChatCache.open`, not
+  // only the loaded page): an open question, permission ask, held action or browser step. A plain question's item
+  // carries what typed words answer (kept the same object while its message is, so the slot is not told again on every
+  // draw).
   const needsYou = useMemo(() => new NeedsYouStore(), [bot.id])
-  const waiting = useMemo(() => messages.filter((message) => message.author === 'bot' &&
-    (openQuestionsOf(message).length > 0 || message.ask?.status === 'open' || message.action?.status === 'open' || message.browserAsk?.status === 'open')), [messages])
+  const waiting = chat?.open ?? EMPTY
   const plainAnswers = useMemo(() => new Map(waiting.flatMap((message) => { const answer = plainAnswerOf(message); return answer ? [[message.id, answer] as const] : [] })), [waiting])
   // Retry sits on the newest failed chat turn only, while nothing the owner wrote came after it.
   const retryOn = useMemo(() => {

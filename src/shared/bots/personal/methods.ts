@@ -314,9 +314,11 @@ export interface BotsPersonalV2Api {
     params: { botId: string; beforeSeq?: number; limit?: number }
     /**
      * `live`: the working activation, its live chip and its status (the bot's latest line before a step). `stale`: a bot
-     * of another computer that did not answer, read from the copy kept here, which may lack messages.
+     * of another computer that did not answer, read from the copy kept here, which may lack messages. `open` (the newest
+     * page only, no `beforeSeq`): every message with something that waits on the owner (`waitsOnOwner`), whatever its
+     * age, oldest first, so the needs-you slot shows all of them however few messages are loaded.
      */
-    result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; stale?: true }
+    result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; stale?: true; open?: BotChatMessage[] }
   }
   'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; questionId?: string }; result: { message: BotChatMessage } }
   'bots.chat.stop': { params: { botId: string; activationId?: string }; result: Record<string, never> }

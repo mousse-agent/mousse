@@ -129,7 +129,6 @@ import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion
 import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
-import { actionNudgeId } from './questionFollowUps'
 import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
@@ -1039,7 +1038,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         text: `Held action: ${this.store.message(id)?.text ?? 'Not sent'}`
       }))
       this.chat.republish(id)
-      for (const suffix of ['_n1', '_n2']) if (this.store.message(`${id}${suffix}`)) this.chat.republish(`${id}${suffix}`)
     },
     ownerAnswered: row => {
       // A chat turn's card outlived its turn: nothing waits on the answer but the result turn.
@@ -1385,8 +1383,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         this.armDue()
       },
       classify: (message, input) => {
-        const actionId = actionNudgeId(message.id)
-        if (actionId && botAsksFirst(this.host.settings?.get())) return this.actions.get(actionId)?.status === 'open' ? 'soon' : null
         const activation = message.activationId ? this.store.activation(message.activationId) : undefined
         const reminder = message.id.startsWith('bm_rem_') ? this.store.reminder(message.id.slice(3)) : undefined
         return tellingClass({ message, scheduleLine: input.scheduleLine, ownerTurn: !!activation && memoryLaneOf(activation) === 'chat',
@@ -13918,6 +13914,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `browser-ask:${messageId}`, JSON.stringify(card))
   }
 
+  /** The messages of the browser steps that wait on the owner now, of every bot. */
+  openBrowserAskMessages(): string[] {
+    return [...this.browserAsks.values()].filter((entry) => entry.card.status === 'open').map((entry) => entry.messageId)
+  }
+
   private readBrowserAsk(messageId: string): BotBrowserAskCard | undefined {
     for (const entry of this.browserAsks.values()) {
       if (entry.messageId === messageId) return entry.card
@@ -16168,8 +16169,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * A question whose default is due, at any hour: the bot goes with it. A bot that is gone, or a question with no default
-   * (one an earlier build would have nudged), is left be.
+   * A question whose default is due, at any hour: the bot goes with it. A bot that is gone, or a question with no default,
+   * is left be.
    */
   private async followUpQuestion(question: BotQuestionRow, now: Date): Promise<void> {
     const registry = this.store.registry(question.botId)

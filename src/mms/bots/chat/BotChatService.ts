@@ -12,7 +12,7 @@ import { BotActionChanged } from '../actions/BotActions'
 import { realpathSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { withAppletNames, type BotChatApplet, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../../shared/bots/personal/chat'
+import { waitsOnOwner, withAppletNames, type BotChatApplet, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
@@ -41,7 +41,7 @@ import { REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
-import type { BotMessageRow, BotQuestionRow, BotStore } from '../store/BotStore'
+import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import {
   DEFAULT_BOT_DEVICE_ACCESS,
@@ -820,13 +820,35 @@ export class BotChatService {
     return this.engine.remove(botId)
   }
 
-  /** `bots.chat.list`: a page of the chat (oldest first), and the live chip of a working activation. */
-  chatList(botId: string, page: { beforeSeq?: number; limit?: number } = {}): { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string } } {
+  /**
+   * `bots.chat.list`: a page of the chat (oldest first), and the live chip of a working activation. The newest page (no
+   * `beforeSeq`) also brings every message that waits on the owner (`open`, `openMessages`), however old.
+   */
+  chatList(botId: string, page: { beforeSeq?: number; limit?: number } = {}): { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; open?: BotChatMessage[] } {
     this.engine.definitionOf(botId)
     const limit = Math.max(1, Math.min(MAX_BOT_CHAT_PAGE, page.limit ?? 50))
     const messages = this.store.messages(botId, { ...(page.beforeSeq !== undefined ? { beforeSeq: page.beforeSeq } : {}), limit }).map((row) => this.engine.chat.toMessage(row))
     const live = this.engine.liveActivity(botId)
-    return { messages, ...(live ? { live } : {}) }
+    return { messages, ...(live ? { live } : {}), ...(page.beforeSeq === undefined ? { open: this.openMessages(botId) } : {}) }
+  }
+
+  /**
+   * Every message of the bot's chat with something that waits on the owner (`waitsOnOwner`: an open question,
+   * permission ask, held action or browser step), whatever its age, oldest first. The chat's needs-you slot shows these,
+   * not only those of the page a window loaded.
+   */
+  openMessages(botId: string): BotChatMessage[] {
+    const ids = new Set<string>()
+    for (const row of this.store.all("SELECT message_id AS id FROM bot_questions WHERE bot_id = ? AND status = 'open' AND message_id IS NOT NULL", botId)) ids.add(String(row.id))
+    for (const row of this.store.all("SELECT m.id FROM bot_escalations e JOIN bot_messages m ON m.ask_id = e.id WHERE e.bot_id = ? AND e.status = 'open'", botId)) ids.add(String(row.id))
+    for (const row of this.store.all("SELECT message_id AS id FROM bot_actions WHERE bot_id = ? AND status = 'open' AND message_id IS NOT NULL", botId)) ids.add(String(row.id))
+    for (const id of this.engine.openBrowserAskMessages()) ids.add(id)
+    return [...ids]
+      .map((id) => this.store.message(id))
+      .filter((row): row is BotMessageRow => row?.botId === botId && row.author === 'bot' && !outOfSightRow(row.kind, row.id))
+      .sort((a, b) => a.seq - b.seq)
+      .map((row) => this.engine.chat.toMessage(row))
+      .filter(waitsOnOwner)
   }
 
   /**

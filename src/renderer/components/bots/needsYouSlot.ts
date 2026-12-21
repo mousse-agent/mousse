@@ -104,11 +104,11 @@ const plainChoices = (question: BotChatQuestion) => question.choices.every((choi
 
 /**
  * The questions of a bot message that still wait on the owner, together one item (a reply that asked several asks them
- * as one). Older services' reminder rows (`nudge`) are never items: the question's own bubble is.
+ * as one).
  */
 export function openQuestionsOf(message: BotChatMessage): BotChatQuestion[] {
   const questions = message.questions ?? (message.question ? [message.question] : [])
-  return questions.filter((question) => question.status === 'open' && !question.nudge)
+  return questions.filter((question) => question.status === 'open')
 }
 
 /** A message's open question, when it is the plain kind typed words may answer (`NeedsYouAnswer`). */
@@ -116,16 +116,16 @@ export function plainAnswerOf(message: BotChatMessage): NeedsYouAnswer | undefin
   const questions = message.questions ?? (message.question ? [message.question] : [])
   if (questions.length !== 1) return undefined
   const question = questions[0]!
-  if (question.status !== 'open' || question.nudge || !question.work || !question.other || question.thread?.card || !plainChoices(question)) return undefined
+  if (question.status !== 'open' || !question.work || !question.other || question.thread?.card || !plainChoices(question)) return undefined
   return { message, question }
 }
 
 /**
- * The one quiet line a settled question leaves under its bubble; none while it is open, nor under an older build's
- * reminder row, nor when the owner answered it: their own row says so ("You answered “Flat B”", or their words).
+ * The one quiet line a settled question leaves under its bubble; none while it is open, nor when the owner answered it:
+ * their own row says so ("You answered “Flat B”", or their words).
  */
 export function settledQuestionLine(question: BotChatQuestion): string | undefined {
-  if (question.nudge || question.status === 'open') return undefined
+  if (question.status === 'open') return undefined
   if (question.status === 'withdrawn') return 'No longer needed'
   if (question.status === 'moved_on') return 'You wrote something else'
   if (question.status === 'defaulted') {

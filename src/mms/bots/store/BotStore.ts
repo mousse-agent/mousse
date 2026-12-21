@@ -654,6 +654,20 @@ BEGIN
   INSERT OR IGNORE INTO bot_send_tombstones VALUES(OLD.client_request_id, OLD.bot_id);
 END;
 `
+  },
+  {
+    // The needs-you slot (docs/plans/bot-one-person.md): nothing reminds the owner any more, so the reminder rows earlier
+    // builds posted go, once: a question's "Still need your answer" (`bm_<question>_n1`, `_n2`) and a held action's
+    // copy (`bm_<action>_n1`, `_n2`), which showed the same open action as its own row. Their memory copies stay.
+    version: 25,
+    sql: `
+DELETE FROM bot_messages WHERE id IN (
+  SELECT 'bm_' || id || '_n1' FROM bot_questions UNION ALL SELECT 'bm_' || id || '_n2' FROM bot_questions
+  UNION ALL SELECT 'bm_' || id || '_n1' FROM bot_actions UNION ALL SELECT 'bm_' || id || '_n2' FROM bot_actions
+);
+UPDATE bot_questions SET nudges = 0 WHERE nudges != 0;
+UPDATE bot_actions SET nudges = 0 WHERE nudges != 0;
+`
   }
 ]
 

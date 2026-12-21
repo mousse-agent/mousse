@@ -92,7 +92,7 @@ async function reach(ms: number) {
 }
 
 const tap = (questionId: string, choice: string) => call<{ message: BotChatMessage; question?: BotChatMessage }>('bots.questions.answer', { botId, questionId, choice, clientRequestId: `tap-${Math.random().toString(16).slice(2)}` })
-const nudgesOf = (questionId: string) => chatOf(f, botId).filter((message) => message.question?.questionId === questionId && message.question.nudge)
+const nudgesOf = (questionId: string) => f.store.all('SELECT id FROM bot_messages WHERE id LIKE ?', `bm_${questionId}_n%`)
 const bubbleNow = (id: string) => chatOf(f, botId).find((message) => message.id === id)!
 const mainDispatches = (workId: string) => f.store.dispatches(workId).filter((dispatch) => dispatch.kind === 'start' || dispatch.kind === 'continue')
 

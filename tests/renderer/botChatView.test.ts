@@ -1578,19 +1578,6 @@ it('keeps empty and unusual field names injective and reserves the non-ASCII not
   for (const text of ['＂false＂', '«false»', '„false„', '   ']) expect([...region.querySelectorAll('dd')].some(item => item.textContent === JSON.stringify(text))).toBe(true)
 })
 
-it('keeps an expiry fold closed to Send while a newer nudge still has its pre-expiry snapshot', async () => {
-  const original = message(1, { id: 'bm_action_race', expiredActionSchedule: 'mail', action: action({ actionId: 'action_race', status: 'expired', at: AT }) })
-  fake.chats.inbox = [original, message(2, { id: 'bm_action_race_n1', action: action({ actionId: 'action_race', status: 'open' }), replyTo: { id: original.id, author: 'bot', text: 'Review' } })]
-  await open()
-  const fold = host.querySelector<HTMLDetailsElement>('details[aria-label="Expired action reviews"]')!
-  await click(fold.querySelector('summary'))
-  const card = fold.querySelector('[aria-label="Action to review"]')!
-  expect(card.querySelector('[role="status"]')?.textContent).toContain('Expired · not sent')
-  expect(button('Send', card)).toBeUndefined()
-  expect(card.querySelector('summary')?.textContent).toBe('What it would have sent')
-  expect(fold.querySelectorAll('[aria-label="Action to review"]')).toHaveLength(1)
-})
-
 it('C10 review compact recipient carries the full review look-alike warning', async () => {
   fake.chats.inbox = [held({ status: 'done', args: { to: 'аlex@example.test' } })]
   await open()
