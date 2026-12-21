@@ -2873,7 +2873,6 @@ export function registerGuiIpc(
     guiMms.request('operations.recover', { threadId })
   )
   registerStorageHandler('storage:policy', async () => guiMms.request('storage.policy', {}))
-  registerStorageHandler('storage:reviewDismiss', async () => guiMms.request('storage.reviewDismiss', {}))
   registerStorageHandler('storage:configure', async (_e, policy: unknown) => guiMms.request('storage.configure', { policy }))
   // The dry run measures what a run would remove, so it can take as long as the scan phase of a run.
   registerStorageHandler('storage:cleanupPlan', async () => guiMms.request('storage.cleanup.plan', {}, 5 * 60_000))

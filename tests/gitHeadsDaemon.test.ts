@@ -121,8 +121,7 @@ it.each([
       main.storageCleanup.setClockForTests(() => Date.now() + 40 * 86_400_000)
       await request('storage.configure', { policy: {
         schemaVersion: 1,
-        worktrees: { inactiveDays: 30, removeMerged: false },
-        browser: { captureDays: null }
+        worktrees: { inactiveDays: 30, removeMerged: false }
       } })
       await request('storage.cleanup.run', {})
       expect(manager.hasReconstructionManifest()).toBe(true)

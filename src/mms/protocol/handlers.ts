@@ -39,8 +39,7 @@ import { ThreadTerminalWriters } from '../terminals/threadTerminalWriter'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
 import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
 import type { Answerer } from '../run/approvalRights'
-import { buildResourceInventory } from '../lifecycle/ResourceInventory'
-import { assertLifecyclePath, isLifecycleIdentity } from '../lifecycle/ResourceLifecycleStore'
+import { isLifecycleIdentity } from '../lifecycle/ResourceLifecycleStore'
 import { ARCHIVE_BEFORE_DELETE } from '../lifecycle/threadDelete'
 /**
  * Method handlers against daemon-owned MousseMainService.
@@ -144,7 +143,6 @@ import { SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type Suba
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { otherComputersSee } from '../data/localOnlyThreads'
-import { threadFolderGoesForGood } from '../data/expiredThreads'
 import { isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { archiveBusyMessage } from '../../shared/archiveBlockers'
@@ -199,7 +197,7 @@ import { grepWorkspace } from '../files/WorkspaceGrep'
 import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
 import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
@@ -2638,7 +2636,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     throw new DomainRpcError('invalid_params', `${method} names another computer.`)
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
-      !['threads.delete', 'threads.inventory', 'threads.focus',
+      !['threads.delete', 'threads.focus',
         // A thread of another computer's browser, by its qualified id: that computer admits it.
         'threads.remote.browserView', 'threads.remote.browserControl',
         // Answers "not found" for a thread being deleted, so a window that shows it knows to leave it.
@@ -7076,51 +7074,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const viewer = folder && status.state !== 'off' ? await ctx.mms.gitService.codeHost.viewerLogin(folder) : null
       return { status: { ...status, viewer } }
     }
-    case 'threads.inventory': {
-      const p = isObject(params) ? params : {}
-      const local = connectionIsLocal(ctx.connection)
-      const see = otherComputersSee(ctx.mms.threads)
-      const store = ctx.mms.threads.lifecycleStore
-      if (p.threadId === undefined) {
-        // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
-        // deleting, is never in Recently deleted for anyone, nor is an incognito chat.
-        const lifecycles = store.list().filter((record) =>
-          !record.purge?.expired && !threadFolderGoesForGood(record.location) && (local || see(record.taskId)))
-        const taskNames: Record<string, string> = {}
-        for (const record of lifecycles) {
-          try {
-            const path = join(record.location, 'meta.json'); assertLifecyclePath(record.location, path)
-            if (!existsSync(path) || !lstatSync(path).isFile() || lstatSync(path).size > 1024 * 1024) continue
-            const meta = JSON.parse(readFileSync(path, 'utf8'))
-            if (meta.id === record.taskId && typeof meta.name === 'string' && meta.name.trim()) taskNames[record.taskId] = meta.name
-          } catch { /* Missing/invalid metadata remains identified by the stable task ID. */ }
-        }
-        return {
-          lifecycles: lifecycles.map(lifecycleForReply),
-          taskNames,
-          trashPolicy: ctx.mms.lifecycle.cleanup.policy(),
-          trashSweepStatus: ctx.mms.lifecycle.cleanup.sweepStatus()
-        }
-      }
-      const threadId = asString(p.threadId, 'threadId', 256)
-      // A thread another device may not see answers as one that isn't here.
-      const hidden = !local && !see(threadId)
-      if (hidden || !store.get(threadId)) {
-        if (hidden) throw new Error(`Thread not found: ${threadId}`)
-        ctx.mms.threads.getThreadDir(threadId)
-      }
-      const lifecycle = store.require(threadId)
-      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle) }
-    }
-    case 'storage.policy': {
-      const cleanup = ctx.mms.lifecycle.cleanup
-      return { trash: cleanup.policy(), trashSweepStatus: cleanup.sweepStatus(), policy: ctx.mms.storagePolicy.policy(), clockSuspended: ctx.mms.storageCleanup.clockSuspended(), reviewRecommended: ctx.mms.storagePolicy.reviewPending() }
-    }
-    // The notice about the recommended rules is dismissed; the rules stay as they are.
-    case 'storage.reviewDismiss': {
-      ctx.mms.storagePolicy.dismissReview(ctx.connection?.clientType === 'gui')
-      return { reviewRecommended: false }
-    }
+    case 'storage.policy':
+      return { policy: ctx.mms.storagePolicy.policy() }
     case 'storage.configure': {
       const p = isObject(params) ? params : {}
       const policy = ctx.mms.storagePolicy.configure(p.policy, ctx.connection?.clientType === 'gui')

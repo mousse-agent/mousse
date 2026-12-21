@@ -142,9 +142,8 @@ describe('threads.delete', () => {
       await purgeDone(f.services)
       expect(f.services.threads.lifecycleStore.require(parent.id).state).toBe('purged')
       for (const folder of folders) expect(existsSync(folder), folder).toBe(false)
-      // Nothing waits in a trash: the inventory lists no thread that could be restored.
-      const inventory = await f.rpc.request<{ lifecycles: Array<{ taskId: string; state: string }> }>('threads.inventory', {})
-      expect(inventory.lifecycles.filter((record) => record.state === 'trashed')).toEqual([])
+      // Nothing waits in a trash: no thread is left that could be restored.
+      expect(f.services.threads.lifecycleStore.list().filter((record) => record.state === 'trashed')).toEqual([])
     } finally { await f.close() }
     // A real service purges three threads: about 5 s alone, past 20 s in a loaded full run.
   }, 60_000)

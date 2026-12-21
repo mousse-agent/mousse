@@ -12,7 +12,8 @@ import { defaultAgentSettings } from '../src/shared/agents/defaults'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../src/shared/workflowPlatform'
 import { WORKFLOW_RUN_CAPABILITY, type WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import type { WorkflowBundle, WorkflowGraph } from '../src/shared/workflows'
-import type { LifecyclePurgePreview, ResourceInventorySnapshot } from '../src/shared/resourceLifecycle'
+import type { LifecyclePurgePreview } from '../src/shared/resourceLifecycle'
+import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
 import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
 import { createWorkflowExecutionClient } from '../src/renderer/services/workflowExecutionClient'
 import type { Harness } from '../src/mms/harness/gateway'
@@ -169,9 +170,10 @@ it('E2E04 executes script, condition, isolated mutating Agents, deterministic jo
     const children = services.threads.listAllThreads().filter((entry) => entry.id !== thread.id)
     expect(children).toHaveLength(2)
     const childPaths = children.map((entry) => services.threads.getThreadDir(entry.id))
-    const beforeTrash = await rpc.request<{ inventory: ResourceInventorySnapshot }>('threads.inventory', { threadId: thread.id })
-    expect(beforeTrash.inventory.blockers).toEqual([])
-    const runContainers = beforeTrash.inventory.resources.filter((entry) => entry.kind === 'workflow-record' && entry.identity.includes(view.runId)).map((entry) => entry.identity)
+    const lifecycleStore = services.threads.lifecycleStore
+    const beforeTrash = await buildResourceInventory(lifecycleStore, lifecycleStore.require(thread.id))
+    expect(beforeTrash.blockers).toEqual([])
+    const runContainers = beforeTrash.resources.filter((entry) => entry.kind === 'workflow-record' && entry.identity.includes(view.runId)).map((entry) => entry.identity)
     expect(runContainers.length).toBeGreaterThan(0)
     await services.trashThread(thread.id)
     const preview = await services.lifecycle.cleanup.preview(thread.id)

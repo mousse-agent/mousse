@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { Agent, Thread } from '../src/shared/types'
-import type { ResourceInventorySnapshot, TaskLifecycleRecord } from '../src/shared/resourceLifecycle'
+import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
 import type { WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { providerResponse, streamOf } from './fixtures/agent-platform/agent-runtime-policy/helpers'
@@ -102,7 +102,8 @@ describe('public inventory and request identity', () => {
       const generated = f.services.threads.listAllThreads().filter((entry) => entry.id !== thread.id)
       expect(generated.length, 'workflow must actually create a separate durable invocation thread').toBeGreaterThan(0)
 
-      const { inventory } = await f.rpc.request<{ inventory: ResourceInventorySnapshot }>('threads.inventory', { threadId: thread.id })
+      const lifecycleStore = f.services.threads.lifecycleStore
+      const inventory = await buildResourceInventory(lifecycleStore, lifecycleStore.require(thread.id))
       expect(inventory.profileId).toBe(f.alice.id)
       expect(inventory.taskId).toBe(thread.id)
       expect(inventory.resources.some((resource) => resource.kind === 'worktree' && resolve(resource.identity) === resolve(child.worktreePath))).toBe(true)
@@ -133,8 +134,7 @@ describe('public inventory and request identity', () => {
       await f.services.restoreThread(thread.id)
       expect(readFileSync(join(parentWorkspace.worktreePath, 'PRIMARY.txt'), 'utf8')).toBe('primary remains unchanged\n')
       expect(git(parentWorkspace.worktreePath, 'rev-parse', 'HEAD')).toBe(parentWorkspace.headSha)
-      const retainedChild = await f.rpc.request<{ lifecycle: TaskLifecycleRecord }>('threads.inventory', { threadId: separatelyTrashed.id })
-      expect(retainedChild.lifecycle.state).toBe('trashed')
+      expect(lifecycleStore.require(separatelyTrashed.id).state).toBe('trashed')
       await expect(f.rpc.request('threads.get', { threadId: separatelyTrashed.id })).rejects.toThrow()
       await f.services.restoreThread(separatelyTrashed.id)
       expect((await f.rpc.request<{ thread: Thread }>('threads.get', { threadId: separatelyTrashed.id })).thread.id).toBe(separatelyTrashed.id)

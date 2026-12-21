@@ -281,7 +281,7 @@ test('retireTrashed keeps the checkout and reports the cause when the exact reti
   expect(f.store.require('task').blockedReason).toBe('Checkout retained: Workspace HEAD changed')
 })
 
-// ---- Trash sweep outcomes, the storage cleanup seam ----
+// ---- Threads in the trash ----
 const DAY_MS = 86_400_000
 async function trashedTask(f: ReturnType<typeof fixture>, id: string, extra?: (location: string) => void) {
   const location = id === 'task' ? f.location : join(f.home, 'thread-data', id)
@@ -292,17 +292,6 @@ async function trashedTask(f: ReturnType<typeof fixture>, id: string, extra?: (l
   await f.coordinator.trash({ taskId: id, operationId: `trash-${id}` })
   f.store.update(id, (record) => { record.trashedAt = new Date(Date.now() - 5 * DAY_MS).toISOString() })
 }
-const automatic = (f: ReturnType<typeof fixture>) => f.coordinator.cleanup.configure({ schemaVersion: 1, graceDays: 1, automaticPurge: true }, true)
-
-test('a sweep limited to a snapshot attempts only those records, and a request during a sweep gets that sweep', async () => {
-  const f = fixture(); automatic(f)
-  await trashedTask(f, 'task'); await trashedTask(f, 'other')
-  const first = f.coordinator.cleanup.requestSweep(Date.now(), { only: new Set(['other']) }), second = f.coordinator.cleanup.requestSweep(Date.now())
-  expect(second).toBe(first)
-  expect((await first).map((outcome) => outcome.taskId)).toEqual(['other'])
-  expect(f.store.require('task').state).toBe('trashed')
-  expect((await f.coordinator.cleanup.requestSweep(Date.now())).map((outcome) => outcome.taskId)).toEqual(['task'])
-})
 
 test('the release of what a deleted thread holds outside its folder runs on every pass, and a failure leaves the purge to resume', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mousse-purge-')); roots.push(root)
@@ -328,7 +317,7 @@ const brokenReason = (worktree: string) => `Thread “Fix prices” has a worktr
 const HOLD = 'What this thread may share with it stays in the trash with this thread until Mousse can check that worktree again.'
 
 test('a broken thread in the same repository keeps this thread in the trash, owning what they may share, and the refusal names that thread and its worktree', async () => {
-  const f = fixture({ git: true }); automatic(f)
+  const f = fixture({ git: true })
   const broken = unverifiableThread(f.store, { id: 'broken', name: 'Fix prices', repo: f.repo, how: 'unlinked' })
   const reason = brokenReason(broken.worktree)
   writeFileSync(join(f.worktree, 'kept.txt'), 'kept bytes\n')
@@ -339,8 +328,7 @@ test('a broken thread in the same repository keeps this thread in the trash, own
   expect(preview.retained).toContainEqual({ identity: f.worktree, reason, unverifiedOwner: 'broken' })
   expect(preview.retained).toContainEqual({ identity: 'refs/mousse/threads/task/main', reason, unverifiedOwner: 'broken' })
   expect(preview.items.filter((item) => item.kind === 'worktree' || item.kind === 'ref')).toEqual([])
-  // Neither the sweep nor the person deletes it: what is kept would be left with no thread to own it.
-  expect((await f.coordinator.cleanup.sweep(Date.now())).find((outcome) => outcome.taskId === 'task')).toMatchObject({ outcome: 'kept', reason: expect.stringContaining(reason) })
+  // The person's delete does not go ahead: what is kept would be left with no thread to own it.
   const fresh = await f.coordinator.cleanup.preview('task')
   await expect(f.coordinator.purge({ taskId: 'task', operationId: 'purge', expectedGeneration: fresh.generation, previewDigest: fresh.digest, discard: true, human: true })).rejects.toThrow()
   expect(f.store.require('task').state).toBe('trashed'); expect(existsSync(join(f.store.require('task').location, 'workspace.json'))).toBe(true)

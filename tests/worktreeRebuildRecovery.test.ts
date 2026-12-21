@@ -16,7 +16,6 @@ import { installGitRemoveGuard, type GitRemoveGuard } from './fixtures/gitRemove
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
-import { StorageSweepClock } from '../src/mms/lifecycle/sweepClock'
 import { checkWorktreeFolder, forgetWorktreeFolders, placeAgentWorktreeBase, refreshWorktreeFolders, setWorktreeFolders } from '../src/mms/worktree/worktreeLayout'
 
 /**
@@ -197,11 +196,10 @@ describe('clearing what an earlier rebuild left', () => {
     let deleting = ''
     await expect(service.reconstruct(path, undefined, { beforeRemove: (at) => { if (basename(at) === 'a.txt') { deleting = dirname(at); throw new Error('the process stopped') } } })).rejects.toThrow('the process stopped')
     expect(readFileSync(join(deleting, 'a.txt'))).toEqual(edit)
-    const clock = new StorageSweepClock(store.root, Date.now); clock.start()
     const storage = new StorageCleanupService({
       store, threads: { getThread: () => ({ id: 'task', name: 'Task', projectId: 'p' }) as never },
       purge: new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} }).cleanup,
-      policy: new StoragePolicyStore(store, clock), clock, idle: () => undefined, installationHome: home, now: Date.now
+      policy: new StoragePolicyStore(store), idle: () => undefined, installationHome: home, now: Date.now
     })
     const orphans = await (storage as unknown as { orphanItems(): Promise<Array<{ label: string }>> }).orphanItems()
     expect(orphans.map((item) => item.label).filter((label) => label.includes('.deleting-'))).toEqual([])

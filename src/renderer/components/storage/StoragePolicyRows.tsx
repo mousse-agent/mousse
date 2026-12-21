@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { STORAGE_POLICY_MAX_DAYS, type StoragePolicy } from '../../../shared/storage'
-import { GitBranch, Globe } from '../../lib/icons'
+import { GitBranch } from '../../lib/icons'
 import { STORAGE_RULE_COPY, WORKTREE_GROUP_DESCRIPTION, WORKTREE_GROUP_TOOLTIP, ruleTooltip, type StorageRuleId } from '../../lib/storageCopy'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Select } from '../ui/Select'
@@ -104,30 +104,21 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
 
 export interface StoragePolicyRowsProps {
   policy: StoragePolicy | undefined
-  /** Time-based worktree and capture rules paused after a clock change. */
-  storagePaused: boolean
   busy: boolean
   onPolicy: (next: StoragePolicy) => void
-  onResumeStorage: () => void
   /** The Worktree folder row, first in the Worktrees group. */
   worktreeFolder?: ReactNode
   /** The Branches group, right after the Worktrees group. */
   branches?: ReactNode
 }
 
-/** The Worktrees and Browser data groups. Every change saves at once. */
+/** The Worktrees group, then the Branches group. Every change saves at once. */
 export function StoragePolicyRows(props: StoragePolicyRowsProps) {
   const { policy, busy } = props
   const setWorktrees = (change: Partial<StoragePolicy['worktrees']>) => { if (policy) props.onPolicy({ ...policy, worktrees: { ...policy.worktrees, ...change } }) }
   return <>
     <SettingsGroup title="Worktrees" icon={GitBranch} id="storage-worktrees" description={<span title={WORKTREE_GROUP_TOOLTIP}>{WORKTREE_GROUP_DESCRIPTION}</span>}>
       {props.worktreeFolder}
-      {props.storagePaused && <SettingsRow
-        data-testid="storage-clock-paused"
-        title="Time-based cleanup is paused"
-        description="Paused after the system clock moved backwards."
-        control={<button type="button" className="settings-btn" disabled={busy} onClick={props.onResumeStorage}>Resume</button>}
-      />}
       <SettingsRow
         data-testid="storage-trim"
         title={STORAGE_RULE_COPY.trim.title}
@@ -193,25 +184,5 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
     </SettingsGroup>
 
     {props.branches}
-
-    <SettingsGroup title="Browser data" icon={Globe} id="storage-browser">
-      <SettingsRow
-        data-testid="storage-captures"
-        title={STORAGE_RULE_COPY.captures.title}
-        anchor="storage-captures"
-        htmlFor="storage-captures-select"
-        description={<RuleLine rule="captures" />}
-        control={<DaysSelect
-          id="storage-captures-select"
-          testId="storage-captures-select"
-          value={policy ? policy.browser.captureDays : undefined}
-          offLabel="Off"
-          offValue="off"
-          label={STORAGE_RULE_COPY.captures.title}
-          disabled={busy}
-          onChange={(days) => { if (policy) props.onPolicy({ ...policy, browser: { captureDays: days } }) }}
-        />}
-      />
-    </SettingsGroup>
   </>
 }

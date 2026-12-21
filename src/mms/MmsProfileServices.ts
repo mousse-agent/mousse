@@ -207,14 +207,12 @@ import { canonicalPathSync, pathsOverlap, pathWithin } from './lifecycle/canonic
 import { readThreadWorkspaceRecord } from './workspace/ThreadWorkspaceManager'
 import { ResourceLifecycleCoordinator } from './lifecycle/ResourceLifecycleCoordinator'
 import { buildResourceInventory } from './lifecycle/ResourceInventory'
-import { returnTrashedThreadsToArchive } from './lifecycle/trashToArchive'
 import { ThreadDeleter, type DeleteOptions } from './lifecycle/threadDelete'
 import { deleteStep, timedDelete } from './lifecycle/deleteTiming'
 import { clearCleanupMarker, StorageCleanupService } from './lifecycle/StorageCleanupService'
 import { worktreeListFor, type WorktreeList } from './worktree/WorktreeList'
 import { StorageUsageService } from './lifecycle/StorageUsageService'
 import { StoragePolicyStore } from './lifecycle/StoragePolicyStore'
-import { StorageSweepClock } from './lifecycle/sweepClock'
 import { threadDescendants, threadHasPendingWork } from './lifecycle/threadIdle'
 import { listPendingQueue } from './queue/ThreadMessageQueue'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
@@ -2277,8 +2275,7 @@ export class MmsProfileServices {
     })
     this.pullRequestWatch.on('read', (event: PullRequestWatchRead) => threadEvents.onRead(event))
     this.pullRequestWatch.on('updated', (event: PullRequestWatchUpdate) => threadEvents.onUpdated(event))
-    const storageClock = new StorageSweepClock(this.threads.lifecycleStore.root)
-    this.storagePolicy = new StoragePolicyStore(this.threads.lifecycleStore, storageClock, () =>
+    this.storagePolicy = new StoragePolicyStore(this.threads.lifecycleStore, () =>
       this.storageCleanup.scheduleAfterPolicyChange()
     )
     this.storageCleanup = new StorageCleanupService({
@@ -2286,7 +2283,6 @@ export class MmsProfileServices {
       threads: this.threads,
       purge: this.lifecycle.cleanup,
       policy: this.storagePolicy,
-      clock: storageClock,
       idle: (threadId) => this.threadPendingWork(threadId),
       otherWork: (path, exceptThreadId) => this.otherWorkIn(path, exceptThreadId),
       installationHome: shared.installationHome,
@@ -3406,7 +3402,6 @@ export class MmsProfileServices {
     this.stopProjectFolderWatch?.()
     void this.storageCleanup.stop()
     void this.storageUsage.stop()
-    void this.lifecycle.cleanup.stop()
     this.requests.beginShutdown()
     // Ends open and late window speech waits now, even when Net never started and so never closes
     // the relay.
@@ -3443,18 +3438,7 @@ export class MmsProfileServices {
     return null
   }
 
-  /** The one-time move of the old trash to Archived (see `returnTrashedThreadsToArchive`). */
-  returnTrashToArchive(): ReturnType<typeof returnTrashedThreadsToArchive> {
-    return returnTrashedThreadsToArchive({
-      store: this.threads.lifecycleStore,
-      // A committed incognito delete only goes forward: it is never brought back to Archived.
-      stays: (taskId) => this.threadDeletes.committed(taskId),
-      restore: (taskId) => this.restoreThread(taskId),
-      archive: (taskId) => this.archiveIfStartedByPerson(taskId)
-    })
-  }
-
-  /** Finishes the deletes a crash or a lock cut short (see `ThreadDeleter.finishCutShort`); run at start, after the move above is done. */
+  /** Finishes the deletes a crash or a lock cut short (see `ThreadDeleter.finishCutShort`); run at start. */
   finishCutShortDeletes(skip?: ReadonlySet<string>): ReturnType<ThreadDeleter['finishCutShort']> {
     return this.threadDeletes.finishCutShort(skip)
   }
@@ -3545,25 +3529,17 @@ export class MmsProfileServices {
     // One that could not be set to keep the work is left pending, untouched, and never resumed as it began; the next start tries again.
     if (keeping.failed.length) console.warn('deletes cut short could not be set to keep their work; left pending until the next start', { failed: keeping.failed })
     await startupPhase('init.lifecycleRecovery', () => this.lifecycle.recoverAll(keeping.skip))
-    // After the trash operations a crash left are finished: once, what was in the old trash comes back, archived.
-    // Only then is a thread still in the trash a delete that was cut short, and it is finished.
+    // After the trash operations a crash left are finished, a thread still in the trash is a delete that was cut short,
+    // and it is finished.
     try {
-      const returned = await startupPhase('init.trashToArchive', () => this.returnTrashToArchive())
-      if (returned.failed.length) console.warn('some threads in the trash could not be moved to Archived; trying again at the next start', { failed: returned.failed })
-      // While the move is still bringing threads back, those are left to it; everything else is finished now.
-      const finished = await startupPhase('init.finishCutShortDeletes', () => this.finishCutShortDeletes(new Set(returned.waiting)))
+      const finished = await startupPhase('init.finishCutShortDeletes', () => this.finishCutShortDeletes())
       const kept = finished.filter((entry) => entry.outcome === 'kept')
       if (kept.length) console.warn('some threads in the trash could not be finished or put back; trying again at the next start', { kept })
       const givenUp = finished.filter((entry) => entry.outcome === 'archived' && entry.reason)
       if (givenUp.length) console.warn('deletes that kept being refused were given up; their threads are back in Archived', { threads: givenUp })
     } catch (error) {
-      console.warn('threads in the trash could not be moved to Archived or finished', { error: error instanceof Error ? error.message : String(error) })
+      console.warn('threads in the trash could not be finished', { error: error instanceof Error ? error.message : String(error) })
     }
-    // Threads no longer wait in a trash, so its automatic emptying has nothing to do; a value saved before is turned off.
-    try {
-      const trash = this.lifecycle.cleanup.policy()
-      if (trash.automaticPurge) this.lifecycle.cleanup.configure({ ...trash, automaticPurge: false }, true)
-    } catch { /* An unreadable policy keeps the sweep off: it reads the same file and stops. */ }
   }
 
   /** Stamps the worktrees a thread works in as its own as used now, in the background. */
@@ -4153,11 +4129,7 @@ export class MmsProfileServices {
         data: { type: 'projects.updated', data: { projects: this.projects.listProjects() } }
       }))
     })
-    // A profile with no storage policy gets one now: what it had before for a profile in use, the recommended rules for a new one.
-    try { startupPhase('start.storagePolicy', () => this.storagePolicy.initialize(() => this.threads.lifecycleStore.list().length > 0 || this.threads.listAllThreads().length > 0)) }
-    catch { /* The policy is read again by every run; one that cannot be written is reported there. */ }
-    // The storage service is the only scheduler; it runs the trash sweep inside its own run. The daemon starts it
-    // once the lifecycle pass is done.
+    // The storage service is the only scheduler. The daemon starts it once the lifecycle pass is done.
     startupPhase('start.storage', () => { if (!this.deferStartupWork) this.storageCleanup.start(); this.storageUsage.start() })
     if (!this.deferStartupWork) void this.checkWorktreeList(() => this.startupWorkStopped)
 
@@ -4482,7 +4454,6 @@ export class MmsProfileServices {
       () => this.stopProjectFolderWatch?.(),
       () => this.storageCleanup.stop(),
       () => this.storageUsage.stop(),
-      () => this.lifecycle.cleanup.stop(),
       () => this.platform.dispose(),
       () => this.scheduledWebhookServer.stop(),
       () => this.scheduled.shutdown(),

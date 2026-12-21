@@ -1147,8 +1147,7 @@ const api = {
     }
   },
   storage: {
-    policy: (): Promise<{ trash: import('../shared/resourceLifecycle').TrashRetentionPolicy; trashSweepStatus: { suspended: boolean; reason?: string }; policy: import('../shared/storage').StoragePolicy; clockSuspended: boolean; reviewRecommended?: boolean }> => storageInvoke('storage:policy'),
-    reviewDismiss: (): Promise<{ reviewRecommended: false }> => storageInvoke('storage:reviewDismiss'),
+    policy: (): Promise<{ policy: import('../shared/storage').StoragePolicy }> => storageInvoke('storage:policy'),
     configure: (policy: import('../shared/storage').StoragePolicy): Promise<{ policy: import('../shared/storage').StoragePolicy }> => storageInvoke('storage:configure', policy),
     cleanupPlan: (): Promise<{ plan: import('../shared/storage').StorageCleanupPlanItem[]; token: import('../shared/storage').StorageCleanupPlanToken }> => storageInvoke('storage:cleanupPlan'),
     cleanupRun: (token?: import('../shared/storage').StorageCleanupPlanToken): Promise<{ report: import('../shared/storage').StorageCleanupReport }> => storageInvoke('storage:cleanupRun', token),

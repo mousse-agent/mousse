@@ -205,7 +205,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'projects.list': 'view',
     'threads.list': 'view',
     'threads.search': 'view',
-    'threads.inventory': 'view',
     'activity.snapshot': 'view',
     'chatReferences.resolve': 'view',
     'providers.snapshots': 'view',

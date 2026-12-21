@@ -1,6 +1,4 @@
-import type { TrashRetentionPolicy } from './resourceLifecycle'
-
-/** Storage cleanup rules kept next to the trash policy (`storage-policy.json`). `null` turns a rule off. */
+/** Storage cleanup rules (`<profile>/lifecycle/storage-policy.json`). `null` turns a rule off. */
 export interface StoragePolicy {
   schemaVersion: 1
   worktrees: {
@@ -11,9 +9,6 @@ export interface StoragePolicy {
     /** The same for a subagent's worktree. */
     subagentDays: number | null
   }
-  browser: {
-    captureDays: number | null
-  }
 }
 
 export const STORAGE_POLICY_MAX_DAYS = 3650
@@ -22,24 +17,12 @@ export const STORAGE_POLICY_MAX_DAYS = 3650
 export const STORAGE_TRIM_DEFAULTS = { trimDays: 3, subagentDays: 1 } as const
 
 /**
- * A new profile removes worktrees inactive for 30 days or already merged, trims dependency folders of unused
- * worktrees, and deletes browser captures after 30 days. Each rule keeps unpublished work and can be changed in
- * Settings → Storage.
+ * A profile with no saved policy removes worktrees inactive for 30 days or already merged and trims dependency folders
+ * of unused worktrees. Each rule keeps unpublished work and can be changed in Settings → Storage.
  */
 export const STORAGE_POLICY_DEFAULTS: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { inactiveDays: 30, removeMerged: true, ...STORAGE_TRIM_DEFAULTS },
-  browser: { captureDays: 30 }
-}
-
-/**
- * Existing profiles without a saved policy start with the optional removal rules off until the person enables them.
- * Trimming is on: it removes only what a build makes again.
- */
-export const STORAGE_POLICY_EXISTING_INSTALL: StoragePolicy = {
-  schemaVersion: 1,
-  worktrees: { inactiveDays: null, removeMerged: false, ...STORAGE_TRIM_DEFAULTS },
-  browser: { captureDays: null }
+  worktrees: { inactiveDays: 30, removeMerged: true, ...STORAGE_TRIM_DEFAULTS }
 }
 
 /** True when a trim rule is on. */
@@ -47,17 +30,14 @@ export function storagePolicyTrims(policy: StoragePolicy): boolean {
   return policy.worktrees.trimDays !== null || policy.worktrees.subagentDays !== null
 }
 
-/** True when a rule that removes worktrees, trash or captures is on, including automatic trash emptying. */
-export function storagePolicyRemoves(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
-  return trash.automaticPurge
-    || policy.worktrees.inactiveDays !== null
-    || policy.worktrees.removeMerged
-    || policy.browser.captureDays !== null
+/** True when a rule that removes worktrees is on. */
+export function storagePolicyRemoves(policy: StoragePolicy): boolean {
+  return policy.worktrees.inactiveDays !== null || policy.worktrees.removeMerged
 }
 
-/** True when any cleanup rule, including trimming and automatic trash emptying, would act on a run. */
-export function storagePolicyHasRule(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
-  return storagePolicyRemoves(policy, trash) || storagePolicyTrims(policy)
+/** True when any cleanup rule, including trimming, would act on a run. */
+export function storagePolicyHasRule(policy: StoragePolicy): boolean {
+  return storagePolicyRemoves(policy) || storagePolicyTrims(policy)
 }
 
 export type StorageCleanupRule =
@@ -68,12 +48,11 @@ export type StorageCleanupRule =
   | 'worktree-trim'
   | 'worktree-orphan'
   | 'dispatch-worktree'
-  | 'browser-capture'
   | 'trash'
 
 export interface StorageCleanupItem {
   rule: StorageCleanupRule
-  /** What a confirmed plan names this item by (`worktree:<thread>`, `trash:<thread>`, `capture:<session>`). */
+  /** What a confirmed plan names this item by (`worktree:<thread>`, `worktree-trim:<thread>`). */
   key?: string
   threadId?: string
   projectId?: string
@@ -98,8 +77,6 @@ export interface StorageCleanupReport {
   bytesApproximate: boolean
   /** `bytesRecovered` is a proven lower bound: every approximate removed item was cut short, none estimated. */
   bytesLowerBound?: boolean
-  clockNote?: string
-  suspended?: string
   counts: { removed: number; kept: number; failed: number }
   items: StorageCleanupItem[]
   omittedCount: number

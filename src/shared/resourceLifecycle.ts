@@ -240,7 +240,6 @@ export interface LifecyclePurgeProgress extends LifecyclePurgePreview {
 export function keptOnDelete(item: Pick<LifecyclePurgeItem, 'kind'>): boolean {
   return item.kind === 'worktree' || item.kind === 'ref'
 }
-export interface TrashRetentionPolicy { schemaVersion: 1; graceDays: number; automaticPurge: boolean }
 export interface LifecycleAdmission {
   profileId: string
   taskId: string

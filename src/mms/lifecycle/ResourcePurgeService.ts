@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fchmodSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { access, lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import type { LifecyclePurgeItem, LifecyclePurgePreview, TaskLifecycleRecord, TrashRetentionPolicy } from '../../shared/resourceLifecycle'
+import type { LifecyclePurgeItem, LifecyclePurgePreview, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { THREAD_DB_FILE } from '../data/threadDb/threadDbEngine'
 import { pathsEqual } from '../profiles/pathSafety'
@@ -14,7 +14,6 @@ import { canonicalPathAsync, comparablePath, gitCommonDirAsync } from './canonic
 import { mainWorktreePathAsync, WorktreeListPass } from './worktreeRegistry'
 import { buildResourceInventory, OwnershipFacts } from './ResourceInventory'
 import { projectFolderPurgeRefs, threadKeptFilesRefs } from './projectFolderRefs'
-import { measureTree } from './diskMeasure'
 import { assertLifecyclePath, assertLifecyclePathAsync, ResourceLifecycleStore } from './ResourceLifecycleStore'
 import { lockReasonSync, WorktreeRetirementService } from './WorktreeRetirementService'
 import { branchCheckedOutAsync, deleteVerifiedBranchAsync, lifecycleGitAsync, lifecycleReadAsync, readDirectLifecycleRefAsync } from './lifecycleGit'
@@ -36,7 +35,6 @@ import { isOwnedSnapshotStore, withOwnedBranches } from '../git/gitPolicy'
 import { threadStoreKeptFilesAsync } from '../actions/SnapshotRefReleaseService'
 import { cancelPreparedReceiptRefReleases, checkPreparedReceiptRefReleases } from '../actions/ReceiptRefReleaseService'
 import { threadRecordName } from '../data/threadRecords'
-import { inBackgroundGitLane } from '../git/gitSpawn'
 
 const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const within = (root: string, path: string): boolean => { const rel = relative(resolve(root), resolve(path)); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) }
@@ -94,31 +92,12 @@ function sameFolder(stat: Stats, recorded: { dev: number; ino: number; birthtime
 const hasBirthtime = (stat: Stats): boolean => stat.birthtimeMs !== 0 && stat.birthtimeMs !== stat.ctimeMs
 /** The real path of an existing `path`, as two of them are compared; always read the same way. */
 const realOf = (path: string): string => comparablePath(realpathSync(path))
-/** Time one reclaim estimate may spend measuring files. */
-const RECLAIM_BUDGET_MS = 20_000
-
-export interface TrashSweepOptions {
-  /** Records to attempt in this call; five by default. */
-  limit?: number
-  /** Attempt only these records (a manual run's snapshot). */
-  only?: ReadonlySet<string>
-}
-export interface TrashSweepOutcome {
-  taskId: string
-  outcome: 'purged' | 'kept' | 'failed'
-  reason?: string
-  /** Space recovered; 0 unless `purged`. */
-  bytes: number
-  bytesApproximate?: true
-  bytesLowerBound?: true
-}
 
 const purgeErrors = createErrorProvider({
   resource_purge_discard_required: { category: 'denied', retryable: false, message: 'Sole-copy discard requires an exact human-reviewed preview.' },
   resource_purge_not_expired: { category: 'denied', retryable: false, message: 'Only a thread whose expiry has passed can be deleted for its expiry.' },
   resource_purge_repository_unavailable: { category: 'unavailable', retryable: false, message: 'Repository is unavailable; purge remains pending. Reconnect the repository and retry.' },
   resource_purge_preview_stale: { category: 'conflict', retryable: false, message: 'Purge preview changed; review a fresh inventory.' },
-  resource_policy_invalid: { category: 'invalid', retryable: false, message: 'Invalid trash retention policy. Grace days must be an integer from 1 to 3650.' },
   resource_purge_io_error: { category: 'conflict', retryable: false, message: 'Purge could not remove a locked or permission-protected resource. Close applications using it and retry the pending purge.' }
 })
 
@@ -211,119 +190,8 @@ export interface RetireTrashedOptions {
 
 export class ResourcePurgeService {
   readonly retirement: WorktreeRetirementService
-  private timer?: ReturnType<typeof setInterval>
-  private sweepPromise?: Promise<TrashSweepOutcome[]>
-  private stopping = false
   constructor(readonly store: ResourceLifecycleStore, private readonly hooks: { /** `keepWork`: the purge keeps the worktrees and Git refs (`ResourceLifecycleHooks.assertCanTrash`). */ assertIdle(taskId: string, options?: { keepWork?: boolean }): void; projectPurged(record: TaskLifecycleRecord): void | Promise<void>; onBoundary?(record: TaskLifecycleRecord): void | Promise<void>; /** Every pass, the first and each resumed one, before any item is removed; a failure stops the pass. */ beforeRemoval?(record: TaskLifecycleRecord): void | Promise<void>; configurationChanged?(): void; /** Stops background disk measurement until the returned function is called, so no handle of it is open in what is about to be removed. */ quiesceDisk?(): Promise<() => void>; quiesceThreadStorage?(location: string): void; /** The trashed thread's own expiry has passed (`Thread.expiresAt`): the authority an expiry purge needs. */ expired?(record: TaskLifecycleRecord): boolean }) { this.retirement = new WorktreeRetirementService(store) }
 
-  policy(): TrashRetentionPolicy {
-    const path = join(this.store.root, 'trash-policy.json')
-    if (!existsSync(path)) return { schemaVersion: 1, graceDays: 30, automaticPurge: false }
-    assertLifecyclePath(this.store.root, path)
-    const policy = JSON.parse(readFileSync(path, 'utf8')) as TrashRetentionPolicy
-    if (policy.schemaVersion !== 1 || !Number.isSafeInteger(policy.graceDays) || policy.graceDays < 1 || policy.graceDays > 3650 || typeof policy.automaticPurge !== 'boolean') throw new Error('Unknown trash retention policy')
-    return policy
-  }
-  sweepStatus(): { suspended: boolean; reason?: string } {
-    const path = join(this.store.root, 'trash-clock.json')
-    if (!existsSync(path)) return { suspended: false }
-    assertLifecyclePath(this.store.root, path)
-    const state = JSON.parse(readFileSync(path, 'utf8')) as { suspended?: boolean }
-    return state.suspended ? { suspended: true, reason: 'Automatic trash cleanup paused after a clock discontinuity. Review and save the trash policy to resume.' } : { suspended: false }
-  }
-  configure(policy: TrashRetentionPolicy, human: boolean): TrashRetentionPolicy {
-    if (!human) throw new Error('Trash retention changes require a human-controlled settings action')
-    if (policy.schemaVersion !== 1 || !Number.isSafeInteger(policy.graceDays) || policy.graceDays < 1 || policy.graceDays > 3650 || typeof policy.automaticPurge !== 'boolean') throw purgeErrors.create('resource_policy_invalid')
-    this.store.enableCleanupWriter(); atomicWriteJsonSync(join(this.store.root, 'trash-policy.json'), policy)
-    atomicWriteJsonSync(join(this.store.root, 'trash-clock.json'), { highWater: Date.now() })
-    return this.policy()
-  }
-  start(): void {
-    if (this.timer) return
-    this.stopping = false
-    this.timer = setInterval(() => { void inBackgroundGitLane(() => this.requestSweep()).catch(() => { /* Invalid policy/source remains visible through inventory; no cleanup occurred. */ }) }, 60_000)
-    this.timer.unref()
-  }
-  async stop(): Promise<void> { this.stopping = true; if (this.timer) clearInterval(this.timer); this.timer = undefined; await this.sweepPromise?.catch(() => undefined) }
-  /** Trashed root threads whose retention has passed, in the order a sweep visits them. */
-  private overdue(now: number, graceDays: number): TaskLifecycleRecord[] {
-    return this.store.list().filter((record) => record.state === 'trashed' && !record.chatDelete && !record.parentTaskId && now - Date.parse(record.trashedAt ?? record.operations.filter((operation) => operation.kind === 'trash' && operation.phase === 'completed').at(-1)?.completedAt ?? record.createdAt) >= graceDays * 86_400_000).sort((a, b) => a.taskId.localeCompare(b.taskId))
-  }
-  /**
-   * Ids past retention now. A manual run snapshots this once. Empty while automatic emptying is
-   * off, unless `ignoreAutomatic` asks which records would be due.
-   */
-  overdueTaskIds(now = Date.now(), ignoreAutomatic = false): string[] {
-    const policy = this.policy()
-    return policy.automaticPurge || ignoreAutomatic ? this.overdue(now, policy.graceDays).map((record) => record.taskId) : []
-  }
-  /** One sweep at a time: a request during a running sweep gets that sweep's outcomes. */
-  requestSweep(now = Date.now(), options: TrashSweepOptions = {}): Promise<TrashSweepOutcome[]> {
-    if (this.sweepPromise) return this.sweepPromise
-    const run: Promise<TrashSweepOutcome[]> = this.sweep(now, options).finally(() => { if (this.sweepPromise === run) this.sweepPromise = undefined })
-    this.sweepPromise = run
-    return run
-  }
-  /**
-   * What permanent deletion would free, measured on the present checkout and file items. An absent
-   * (already retired) checkout and Git refs count 0. Hard-linked files free nothing and are not
-   * counted. This is an estimate for display; `preview.exclusiveBytes` and the digest are untouched.
-   */
-  async reclaimEstimate(preview: LifecyclePurgePreview): Promise<{ bytes: number; estimated: boolean; partial: boolean }> {
-    const total = { bytes: 0, estimated: false, partial: false }
-    const deadline = Date.now() + RECLAIM_BUDGET_MS
-    for (const item of preview.items) {
-      if ((item.kind !== 'worktree' && item.kind !== 'path') || !await present(item.identity)) continue
-      const budgetMs = deadline - Date.now()
-      if (budgetMs <= 0) { total.partial = true; break }
-      const measured = await measureTree(item.identity, { mode: 'reclaim', budgetMs })
-      total.bytes += measured.bytes; total.estimated ||= measured.estimated; total.partial ||= measured.partial
-    }
-    return total
-  }
-  /**
-   * Purges overdue records, at most `limit` per call (five by default), and says what happened to each:
-   * purged, kept (unpublished or sole-copy content, or a blocker) or failed. Bytes are measured before
-   * the purge and reported only when it succeeds.
-   */
-  async sweep(now = Date.now(), options: TrashSweepOptions = {}): Promise<TrashSweepOutcome[]> {
-    const outcomes: TrashSweepOutcome[] = []
-    const policy = this.policy()
-    if (!policy.automaticPurge || this.stopping) return outcomes
-    const clockPath = join(this.store.root, 'trash-clock.json')
-    assertLifecyclePath(this.store.root, clockPath)
-    const previous = existsSync(clockPath) ? JSON.parse(readFileSync(clockPath, 'utf8')) as { highWater: number; suspended?: boolean; cursor?: string } : { highWater: now }
-    if (!Number.isSafeInteger(previous.highWater) || previous.suspended || now < previous.highWater || now - previous.highWater > 24 * 60 * 60 * 1000) {
-      atomicWriteJsonSync(clockPath, { ...previous, suspended: true }); return outcomes
-    }
-    atomicWriteJsonSync(clockPath, { ...previous, highWater: Math.max(now, previous.highWater) })
-    const overdue = this.overdue(now, policy.graceDays)
-    const all = options.only ? overdue.filter((record) => options.only!.has(record.taskId)) : overdue
-    const afterCursor = previous.cursor && !options.only ? all.findIndex((record) => record.taskId.localeCompare(previous.cursor!) > 0) : 0
-    const start = afterCursor < 0 ? 0 : afterCursor
-    const eligible = [...all.slice(start), ...all.slice(0, start)].slice(0, options.limit ?? 5)
-    for (const record of eligible) {
-      if (this.stopping) break
-      atomicWriteJsonSync(clockPath, { highWater: Math.max(now, previous.highWater), cursor: record.taskId })
-      try {
-        const preview = await this.preview(record.taskId)
-        if (preview.blockers.length || preview.items.some((item) => item.discardRequired)) {
-          const reason = preview.blockers.join('; ') || 'Automatic trash cleanup retains unpublished or sole-copy content; review permanent deletion to decide.'
-          this.store.update(record.taskId, (current) => { current.blockedReason = reason })
-          outcomes.push({ taskId: record.taskId, outcome: 'kept', reason, bytes: 0 }); continue
-        }
-        const reclaim = await this.reclaimEstimate(preview)
-        await this.purge({ taskId: record.taskId, operationId: randomUUID(), expectedGeneration: preview.generation, previewDigest: preview.digest })
-        outcomes.push({ taskId: record.taskId, outcome: 'purged', bytes: reclaim.bytes,
-          ...(reclaim.estimated || reclaim.partial ? { bytesApproximate: true as const } : {}), ...(reclaim.partial && !reclaim.estimated ? { bytesLowerBound: true as const } : {}) })
-      } catch (error) {
-        const reason = (error as Error).message
-        this.store.update(record.taskId, (current) => { current.blockedReason = reason })
-        outcomes.push({ taskId: record.taskId, outcome: 'failed', reason, bytes: 0 })
-      }
-    }
-    return outcomes
-  }
   /**
    * Retires the checkouts of a trashed thread. `recheck` runs for each checkout under the cleanup
    * reservation and the repository lease, just before it is removed; a returned reason keeps that
