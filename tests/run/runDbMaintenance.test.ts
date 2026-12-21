@@ -209,6 +209,57 @@ describe('run.db startup quick_check gating and background WAL checkpoints', () 
     expect(reopened.ranQuickCheck).toBe(true)
   })
 
+  it('keeps an IO error the worker reported even when the owner closes before the worker exits', async () => {
+    const home = makeHome()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    // The real worker script, with SQLite's checkpoint failing; after it replies, it waits until the test lets it exit.
+    const ioErrorThenHold = `
+      const sqlite = require('node:sqlite')
+      const threads = require('node:worker_threads')
+      const prepare = sqlite.DatabaseSync.prototype.prepare
+      sqlite.DatabaseSync.prototype.prepare = function (sql) {
+        const statement = prepare.call(this, sql)
+        if (String(sql).includes('wal_checkpoint'))
+          statement.get = () => { throw Object.assign(new Error('disk I/O error'), { errcode: 522 }) }
+        return statement
+      }
+      const post = threads.parentPort.postMessage.bind(threads.parentPort)
+      threads.parentPort.postMessage = (message) => {
+        post(message)
+        Atomics.wait(new Int32Array(threads.workerData.gate), 0, 0)
+      }
+    `
+    const gate = new Int32Array(new SharedArrayBuffer(4))
+    let replied!: () => void
+    const reply = new Promise<void>((resolve) => (replied = resolve))
+    const db = new ProfileDatabase({
+      profileHome: home,
+      checkpointIntervalMs: 0,
+      createCheckpointWorker: (source, options) => {
+        const worker = new Worker(ioErrorThenHold + source, {
+          ...options,
+          workerData: { ...(options.workerData as object), gate: gate.buffer }
+        })
+        worker.once('message', () => replied())
+        return worker
+      }
+    })
+    dbs.push(db)
+    db.migrate(RUN_MIGRATIONS)
+    fill(db, 5)
+    const tick = db.checkpointWal()
+    await reply
+    endCause(home, '1 requested')
+    db.close()
+    Atomics.store(gate, 0, 1)
+    Atomics.notify(gate, 0)
+    await tick
+
+    const reopened = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
+    dbs.push(reopened)
+    expect(reopened.ranQuickCheck).toBe(true)
+  })
+
   it('trims the WAL to its size limit on the first write after a complete checkpoint', async () => {
     const db = new ProfileDatabase({ profileHome: makeHome(), checkpointIntervalMs: 0 })
     dbs.push(db)

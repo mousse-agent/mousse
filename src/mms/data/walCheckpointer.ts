@@ -243,6 +243,10 @@ export class WalCheckpointer {
       let failure: unknown
       worker.on('message', (message) => {
         reply = message
+        // SQLite failed inside the worker: recorded now, as the reply arrives, so an owner that closes before the
+        // worker exits still has it. The owner sees the same error it would have seen on its own connection.
+        if (reply && !reply.ok)
+          this.reportError(Object.assign(new Error(reply.error ?? 'WAL checkpoint failed'), { errcode: reply.errcode }))
       })
       worker.once('error', (error) => {
         failure = error
@@ -254,9 +258,6 @@ export class WalCheckpointer {
           this.state.consecutiveWorkerFailures = 0
           return resolveRun({ busy: reply.busy ?? 0, log: reply.log ?? 0, checkpointed: reply.checkpointed ?? 0 })
         }
-        if (reply && !reply.ok)
-          // SQLite failed inside the worker: the owner sees the same error it would have seen on its own connection.
-          this.reportError(Object.assign(new Error(reply.error ?? 'WAL checkpoint failed'), { errcode: reply.errcode }))
         this.noteWorkerFailure(failure ?? reply?.error ?? 'exited without a reply')
         resolveRun(undefined)
       })
