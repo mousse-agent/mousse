@@ -122,6 +122,8 @@ const COLLECT_INTERVAL_MS = 60 * 60_000
 export class ThreadDbStore {
   private readonly entries = new Map<string, Entry>()
   private readonly known = new WeakMap<object, Known>()
+  /** The row version (`changed_seq`) each object handed out or saved was read at or saved as, and its database. */
+  private readonly savedAt = new WeakMap<object, { dbId: string; seq: number }>()
   private readonly collectedAt = new Map<string, number>()
   /** Per thread folder, the newest sequence this process handed out or saved in full; outlives the cache. */
   private readonly observed = new Map<string, { dbId: string; seq: number }>()
@@ -450,7 +452,10 @@ export class ThreadDbStore {
       })
       const view: View = { coll, max: rows.reduce((max, row) => Math.max(max, row.rid), 0), missing: null }
       items.forEach((value, index) => {
-        if (value && typeof value === 'object') this.known.set(value, { dbId, rid: rows[index]!.rid, view })
+        if (value && typeof value === 'object') {
+          this.known.set(value, { dbId, rid: rows[index]!.rid, view })
+          this.savedAt.set(value, { dbId, seq: rows[index]!.seq })
+        }
       })
       this.known.set(items, { dbId, view })
       collections.set(coll, items)
@@ -464,6 +469,14 @@ export class ThreadDbStore {
     }
     this.observed.set(dir, { dbId, seq: entry.info.seq })
     return data
+  }
+
+  /**
+   * The row version (`changed_seq`) an object this store handed out or saved was read at or last saved as, and its
+   * database; undefined for one it never handed out or saved (a copy not saved yet).
+   */
+  savedVersion(item: object): { dbId: string; seq: number } | undefined {
+    return this.savedAt.get(item)
   }
 
   /** The thread's database info as memory last read or saved it, with no worker call; undefined when not in memory. */
@@ -964,7 +977,9 @@ export class ThreadDbStore {
       const rows: Row[] = planned.map((slot) => {
         const rid = slot.rid ?? rids[slot.tmp!]!
         // Unchanged rows keep their sequence; written ones (and moved ones) take this save's.
-        return { rid, ord: slot.ord, id: rowId(coll, slot.item), skel: slot.skel, seq: slot.seq ?? info.seq, hasBlobs: slot.hasBlobs, lost: slot.lost, size: slot.size }
+        const seq = slot.seq ?? info.seq
+        if (slot.item && typeof slot.item === 'object') this.savedAt.set(slot.item, { dbId: info.dbId, seq })
+        return { rid, ord: slot.ord, id: rowId(coll, slot.item), skel: slot.skel, seq, hasBlobs: slot.hasBlobs, lost: slot.lost, size: slot.size }
       })
       for (const survivor of survivors) {
         const moved = plan.moved.get(survivor.rid)

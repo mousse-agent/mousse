@@ -667,13 +667,34 @@ interface RestoreReview {
 }
 
 /**
- * A loaded session's messages with the committed ones it does not hold (`readTranscriptAgainst`), each placed after the
- * nearest earlier message the session holds: at the start when there is none, at the end when that one is gone.
- * A message the session holds by now keeps the session's copy.
+ * A loaded session's messages brought up to one read of the database (`readTranscriptAgainst`). A message the session
+ * lacks is placed after the nearest earlier message it holds (at the start when there is none, at the end when that one
+ * is gone). A copy the session holds is replaced by a newer committed one, and dropped when the database no longer
+ * shows it, unless the session's copy is unsaved or saved since that read (`versionOf` undefined, or at least as new).
  */
-function withCommittedMessages(own: ChatMessage[], missing: Array<{ after: string | null; message: ChatMessage }>): ChatMessage[] {
-  if (!missing.length) return own
-  const present = new Set(own.map((message) => message.id))
+function withCommittedMessages(
+  own: ChatMessage[],
+  committed: { dbId: string; missing: Array<{ after: string | null; message: ChatMessage }>; newer: Array<{ seq: number; message: ChatMessage }>; removed: string[]; seq: number },
+  versionOf: (message: ChatMessage) => { dbId: string; seq: number } | undefined
+): ChatMessage[] {
+  const { missing, newer, removed } = committed
+  if (!missing.length && !newer.length && !removed.length) return own
+  // How old the session's copy is: a copy never saved is newer than anything committed.
+  const savedSeq = (message: ChatMessage): number => {
+    const version = versionOf(message)
+    if (!version) return Number.POSITIVE_INFINITY
+    return version.dbId === committed.dbId ? version.seq : 0
+  }
+  const newerById = new Map(newer.map((entry) => [entry.message.id, entry]))
+  const gone = new Set(removed)
+  const kept: ChatMessage[] = []
+  for (const message of own) {
+    const replacement = newerById.get(message.id)
+    if (replacement && savedSeq(message) < replacement.seq) kept.push(replacement.message)
+    else if (gone.has(message.id) && savedSeq(message) <= committed.seq) continue
+    else kept.push(message)
+  }
+  const present = new Set(kept.map((message) => message.id))
   const first: ChatMessage[] = []
   const last: ChatMessage[] = []
   const after = new Map<string, ChatMessage[]>()
@@ -684,7 +705,7 @@ function withCommittedMessages(own: ChatMessage[], missing: Array<{ after: strin
     else after.set(entry.after, [...(after.get(entry.after) ?? []), entry.message])
   }
   const out = [...first]
-  for (const message of own) {
+  for (const message of kept) {
     out.push(message)
     const placed = after.get(message.id)
     if (placed) {
@@ -694,6 +715,7 @@ function withCommittedMessages(own: ChatMessage[], missing: Array<{ after: strin
   }
   return [...out, ...last]
 }
+
 /**
  * A visible message the person sent to start a turn. The answers to an agent's questions are stored as user messages
  * (`questionAnswers`) but shown as a step of the agent's turn, so Undo never names one as the turn's prompt.
@@ -3499,17 +3521,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // A thread kept in thread.db is read off the event loop first, so loading its session below finds it in memory.
       await ctx.mms.threads.warmThread(threadId)
-      // The cursor comes from one read of the database: its position, and every visible message committed up to it
-      // that the session does not hold (another writer's, or a write that went around the session). Those join the
-      // session's own messages, so a reader catching up from `seq` misses nothing.
-      const known = withTranscript ? ctx.mms.orchestrator.getMessages(threadId).map((message) => message.id) : null
-      const committed = await ctx.mms.threads.readTranscriptAgainst(threadId, known)
+      // The cursor comes from one read of the database: its position, and every change committed up to it that the
+      // session does not hold (another writer's, or a write that went around the session): a message it lacks, a newer
+      // copy of one it holds, one gone from the database. The session's messages are brought up to that read, so a
+      // reader catching up from `seq` misses nothing.
+      const held = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : null
+      const committed = await ctx.mms.threads.readTranscriptAgainst(threadId, held)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       const session = ctx.mms.orchestrator.getOrCreateSession(threadId)
       const own = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
-      const missing = committed?.missing ?? []
-      if (missing.length) ctx.mms.orchestrator.maskThreadMessages(threadId, missing.map((entry) => entry.message))
-      const all = withCommittedMessages(own, missing)
+      if (committed) ctx.mms.orchestrator.maskThreadMessages(threadId, [...committed.missing, ...committed.newer].map((entry) => entry.message))
+      const all = committed ? withCommittedMessages(own, committed, (message) => ctx.mms.threads.threadDbMessageVersion(message)) : own
       const shown = newest ? newestPage(all, newest, ROUTED_SNAPSHOT_MESSAGE_BYTES) : { messages: all }
       const position = committed && { seq: committed.seq, epoch: committed.epoch }
       const mark = ctx.mms.orchestrator.transcriptMark(threadId)

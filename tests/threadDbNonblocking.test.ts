@@ -14,6 +14,7 @@ import { ThreadRuntimeManager } from '../src/mms/runtime/ThreadRuntimeManager'
 import { UnseenDoneStore } from '../src/mms/runtime/UnseenDoneStore'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
 import { createOrchestrator } from './run/testOrchestrator'
+import type { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import * as threadDbEngine from '../src/mms/data/threadDb/threadDbEngine'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
@@ -59,20 +60,37 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
     }
   })
 
-  // R9. The snapshot of a loaded session and `thread.changesSince` from its `seq` must together hold every committed
-  // message. Writers of the thread: the session (its own saves, which it holds), and writes it never saw: another
-  // writer of the same database (another process; here a second store with its own cache), and the same store written
-  // around the session (`mutateThreadData`, as a scheduled result is delivered).
-  const commitsAroundTheSession: Array<[string, (store: ThreadDataStore, id: string, message: ChatMessage) => void]> = [
-    ['another store, as another process writes', (store, id, message) => {
-      store.flushStandaloneIndex()
-      new ThreadDataStore(new ProjectManager()).mutateThreadData(id, (current) => ({ messages: [...current.messages, message] }))
-    }],
-    ['the same store, around the session', (store, id, message) => {
-      store.mutateThreadData(id, (current) => ({ messages: [...current.messages, message] }))
-    }]
+  // R9. What a reader shows after `thread.snapshot` of a loaded session and `thread.changesSince` from its `seq` must be
+  // the committed transcript. Writers of the thread: the session (its own saves, which it holds), and writes it never
+  // saw: another writer of the same database (another process; here a second store with its own cache), and the same
+  // store written around the session (`mutateThreadData`, as a scheduled result is delivered). Changes: a new message,
+  // an edit of one the session holds, and a removal of one it holds. The session's own copy that it changed and has
+  // not saved yet still wins over another writer's edit (its save comes next).
+  const m2: ChatMessage = { id: 'm2', role: 'user', content: 'second', timestamp: '2026-12-21T12:00:01.000Z' }
+  const elsewhere = (store: ThreadDataStore): ThreadDataStore => {
+    store.flushStandaloneIndex()
+    return new ThreadDataStore(new ProjectManager())
+  }
+  const commitsAroundTheSession: Array<[string, (store: ThreadDataStore, id: string, orch: OrchestratorService) => void, Record<string, string>]> = [
+    ['another store adds a message', (store, id) => {
+      elsewhere(store).mutateThreadData(id, (current) => ({ messages: [...current.messages, m2] }))
+    }, { m1: 'first', m2: 'second' }],
+    ['the same store adds a message around the session', (store, id) => {
+      store.mutateThreadData(id, (current) => ({ messages: [...current.messages, m2] }))
+    }, { m1: 'first', m2: 'second' }],
+    ['another store edits a message the session holds', (store, id) => {
+      elsewhere(store).mutateThreadData(id, (current) => ({ messages: current.messages.map((m) => (m.id === 'm1' ? { ...m, content: 'first, edited' } : m)) }))
+    }, { m1: 'first, edited' }],
+    ['another store edits a message the session changed and has not saved', (store, id, orch) => {
+      const session = orch.getOrCreateSession(id)
+      session.messages = session.messages.map((m) => (m.id === 'm1' ? { ...m, content: 'first, unsaved' } : m))
+      elsewhere(store).mutateThreadData(id, (current) => ({ messages: current.messages.map((m) => (m.id === 'm1' ? { ...m, content: 'first, edited' } : m)) }))
+    }, { m1: 'first, unsaved' }],
+    ['another store removes a message the session holds', (store, id) => {
+      elsewhere(store).mutateThreadData(id, (current) => ({ messages: current.messages.filter((m) => m.id !== 'm1') }))
+    }, {}]
   ]
-  it.each(commitsAroundTheSession)('thread.snapshot of a loaded session misses nothing committed through %s', async (_name, commit) => {
+  it.each(commitsAroundTheSession)('thread.snapshot of a loaded session, then catch-up, shows the transcript when %s', async (_name, commit, expected) => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-snapshot-cursor-')))
     const previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -86,14 +104,18 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
       mms: { threads: store, threadRuntimes: runtimes, orchestrator: orch, questions, ptyManager, runEngine: (orch as unknown as { runEngine: unknown }).runEngine },
       globalSequence: () => 1
     } as never
-    type Snapshot = { messages: Array<{ id: string }>; seq?: number; epoch?: number }
-    type Changes = { messages: Array<{ id: string }>; reset: boolean }
-    const seen = async (threadId: string): Promise<{ snapshot: Snapshot; ids: string[] }> => {
+    type Snapshot = { messages: ChatMessage[]; seq?: number; epoch?: number }
+    type Changes = { messages: ChatMessage[]; removed: string[]; reset: boolean }
+    // What a reader shows: the snapshot, then the changes since its cursor (removals first, then upserts).
+    const shown = async (threadId: string): Promise<{ snapshot: Snapshot; transcript: Record<string, string> }> => {
       const snapshot = await dispatchMethod(ctx, 'thread.snapshot', { threadId }) as Snapshot
       expect(snapshot.seq).toBeTypeOf('number')
       const changes = await dispatchMethod(ctx, 'thread.changesSince', { threadId, seq: snapshot.seq, epoch: snapshot.epoch }) as Changes
       expect(changes.reset).toBe(false)
-      return { snapshot, ids: [...new Set([...snapshot.messages, ...changes.messages].map((m) => m.id))] }
+      const transcript = new Map(snapshot.messages.map((m) => [m.id, String(m.content)]))
+      for (const removed of changes.removed) transcript.delete(removed)
+      for (const m of changes.messages) transcript.set(m.id, String(m.content))
+      return { snapshot, transcript: Object.fromEntries(transcript) }
     }
     try {
       const id = store.createThread('Cursor', undefined, undefined, { started: true }).id
@@ -101,15 +123,14 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
       // An own save: the session adds m1 and the profile saves it, as `persistOrchestratorThread` does.
       session.messages = [...session.messages, { id: 'm1', role: 'user', content: 'first', timestamp: '2026-12-21T12:00:00.000Z' }]
       store.mutateThreadData(id, () => ({ messages: orch.liveMessagesForSave(id) as ChatMessage[] }))
-      const own = await seen(id)
-      expect(own.ids).toEqual(['m1'])
+      const own = await shown(id)
+      expect(own.transcript).toEqual({ m1: 'first' })
       expect(own.snapshot.seq).toBe(store.threadDbPosition(id).seq)
 
-      // m2 is committed without the loaded session seeing it.
-      commit(store, id, { id: 'm2', role: 'user', content: 'second', timestamp: '2026-12-21T12:00:01.000Z' })
+      commit(store, id, orch)
+      // The loaded session never saw the change.
       expect(orch.getMessages(id).map((m) => m.id)).toEqual(['m1'])
-      const after = await seen(id)
-      expect(after.ids).toEqual(['m1', 'm2'])
+      expect((await shown(id)).transcript).toEqual(expected)
     } finally {
       store.closeThreadStorage()
       if (previousHome === undefined) delete process.env.MOUSSE_HOME

@@ -565,19 +565,42 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * The thread's visible messages as committed now, against the ids a reader already holds, read in one transaction on
-   * the read worker: the position of that read (`seq`, `epoch`), and each visible message `known` does not name, with
-   * the id of the nearest earlier message it does (`after`). `known` null reads the position alone. Undefined for a
-   * thread not kept in `thread.db`.
+   * The row version a message was read at or last saved as here, and its database, from memory; undefined for a copy
+   * never read or saved (not saved yet).
    */
-  async readTranscriptAgainst(id: string, known: readonly string[] | null): Promise<{ seq: number; epoch: number; missing: Array<{ after: string | null; message: ChatMessage }> } | undefined> {
+  threadDbMessageVersion(message: ChatMessage): { dbId: string; seq: number } | undefined {
+    return this.threadDbStore?.savedVersion(message)
+  }
+
+  /**
+   * The thread's visible messages as committed now, against the messages a reader holds (`held`), read in one
+   * transaction on the read worker: the position of that read; each visible message `held` lacks, with the id of the
+   * nearest earlier one it has (`after`); each it has at an older version (`newer`, with the row's version); and the ids
+   * of saved ones it has that are gone (`removed`). `held` null reads the position alone. Undefined for a thread not
+   * kept in `thread.db`.
+   */
+  async readTranscriptAgainst(id: string, held: readonly ChatMessage[] | null): Promise<{
+    dbId: string
+    seq: number
+    epoch: number
+    missing: Array<{ after: string | null; message: ChatMessage }>
+    newer: Array<{ seq: number; message: ChatMessage }>
+    removed: string[]
+  } | undefined> {
     const dir = this.getThreadDir(id)
     if (!ThreadDbStore.usesDb(dir)) return undefined
-    const read = await this.threadDb().client.call('transcriptAgainst', dir, known)
+    const versions = held?.map((message) => {
+      const version = this.threadDbMessageVersion(message)
+      return { id: message.id, dbId: version?.dbId ?? null, seq: version?.seq ?? null }
+    }) ?? null
+    const read = await this.threadDb().client.call('transcriptAgainst', dir, versions)
     return {
+      dbId: read.info.dbId,
       seq: read.info.seq,
       epoch: read.info.epoch,
-      missing: read.missing.map((entry) => ({ after: entry.after, message: JSON.parse(entry.payload) as ChatMessage }))
+      missing: read.missing.map((entry) => ({ after: entry.after, message: JSON.parse(entry.payload) as ChatMessage })),
+      newer: read.newer.map((entry) => ({ seq: entry.seq, message: JSON.parse(entry.payload) as ChatMessage })),
+      removed: read.removed
     }
   }
 

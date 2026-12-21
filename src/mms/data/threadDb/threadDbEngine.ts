@@ -73,11 +73,22 @@ export interface MessagePage {
 }
 export interface MessageChanges { info: DbInfo; reset: boolean; messages: Array<{ ord: number; payload: string }>; removed: string[] }
 /**
- * The visible transcript as one read saw it, against the message ids a reader already holds (`transcriptAgainst`):
- * the position of that read, and each visible message the reader does not hold, with the id of the nearest earlier
- * visible message it does hold (`after`; null when there is none).
+ * A message a reader holds, for `transcriptAgainst`: its id, and the row version (`changed_seq`) of the database `dbId`
+ * its copy was read at or saved as. `seq` null: a copy never read or saved (unsaved), which nothing replaces or removes.
  */
-export interface TranscriptAgainst { info: DbInfo; missing: Array<{ after: string | null; payload: string }> }
+export interface HeldMessage { id: string; dbId: string | null; seq: number | null }
+/**
+ * The visible transcript as one read saw it, against what a reader holds (`transcriptAgainst`): the position of that
+ * read; each visible message the reader does not hold, with the id of the nearest earlier visible message it does
+ * (`after`; null when none is); each message it holds at an older version (`newer`, with the row's version); and the
+ * ids of saved messages it holds that are no longer visible (`removed`).
+ */
+export interface TranscriptAgainst {
+  info: DbInfo
+  missing: Array<{ after: string | null; payload: string }>
+  newer: Array<{ seq: number; payload: string }>
+  removed: string[]
+}
 
 
 const SCHEMA = `
@@ -550,31 +561,48 @@ export class ThreadDbEngine {
   }
 
   /**
-   * The visible transcript against the message ids a reader holds (`known`), read in one transaction: the position,
-   * and the payload of each visible message whose id `known` does not name. A cursor at that position then misses
-   * nothing: every message committed up to it is held or returned. `known` null: the position alone.
+   * The visible transcript against what a reader holds (`held`), read in one transaction: the position, the messages
+   * the reader does not hold, the ones it holds at an older version, and the saved ones it holds that are gone. A
+   * cursor at that position then misses nothing: every change committed up to it is held or returned. `held` null:
+   * the position alone.
    */
-  transcriptAgainst(dir: string, known: readonly string[] | null): TranscriptAgainst {
+  transcriptAgainst(dir: string, held: readonly HeldMessage[] | null): TranscriptAgainst {
     const connection = this.open(dir)
     const { db } = connection
     db.exec('BEGIN')
     try {
       const info = readInfo(db)
-      if (known === null) return { info, missing: [] }
-      const held = new Set(known)
-      const visible = this.statement(connection, "SELECT rid, msg_id FROM items WHERE coll = 'm' AND hidden = 0 ORDER BY ord ASC, rid ASC").all() as Array<{ rid: number; msg_id: string | null }>
+      const out: TranscriptAgainst = { info, missing: [], newer: [], removed: [] }
+      if (held === null) return out
+      // The version each held id is at: a copy saved against another database counts as older than any row.
+      const versions = new Map<string, number>()
+      for (const message of held) {
+        versions.set(message.id, message.seq === null ? Number.POSITIVE_INFINITY : message.dbId === info.dbId ? message.seq : 0)
+      }
+      const visible = this.statement(connection, "SELECT rid, msg_id, changed_seq FROM items WHERE coll = 'm' AND hidden = 0 ORDER BY ord ASC, rid ASC").all() as Array<{ rid: number; msg_id: string | null; changed_seq: number }>
       const read = this.statement(connection, 'SELECT rid, coll, ord, payload, blob_paths FROM items WHERE rid = ?')
-      const missing: TranscriptAgainst['missing'] = []
+      const payload = (rid: number): string | undefined => {
+        const raw = read.get(rid) as (DbRow & { blob_paths: string | null }) | undefined
+        return raw ? hydrateRows(dir, [raw])[0]!.payload : undefined
+      }
+      const present = new Set<string>()
       let after: string | null = null
       for (const row of visible) {
-        if (row.msg_id !== null && held.has(row.msg_id)) {
-          after = row.msg_id
+        const version = row.msg_id === null ? undefined : versions.get(row.msg_id)
+        if (row.msg_id !== null) present.add(row.msg_id)
+        if (version === undefined) {
+          const text = payload(row.rid)
+          if (text !== undefined) out.missing.push({ after, payload: text })
           continue
         }
-        const raw = read.get(row.rid) as (DbRow & { blob_paths: string | null }) | undefined
-        if (raw) missing.push({ after, payload: hydrateRows(dir, [raw])[0]!.payload })
+        after = row.msg_id
+        if (Number(row.changed_seq) > version) {
+          const text = payload(row.rid)
+          if (text !== undefined) out.newer.push({ seq: Number(row.changed_seq), payload: text })
+        }
       }
-      return { info, missing }
+      for (const [id, version] of versions) if (version !== Number.POSITIVE_INFINITY && !present.has(id)) out.removed.push(id)
+      return out
     } finally {
       if (db.isTransaction) db.exec('COMMIT')
     }
