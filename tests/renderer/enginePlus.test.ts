@@ -482,6 +482,58 @@ describe('Mousse ID in Settings → Devices', () => {
     expect(host.innerHTML).not.toContain('ada@example.com')
   })
 
+  // A picture that failed to load (offline, say) shows the default swirl, and is tried again on Refresh and when the
+  // network is back: off screen, so the swirl stays until it has loaded. jsdom loads no pictures, so each retry is a
+  // stand-in the test loads or fails.
+  it('tries a picture that failed again on Refresh and once online, and shows a later picture at once', async () => {
+    const retries: Array<{ src: string; onload: (() => void) | null; onerror: (() => void) | null }> = []
+    vi.stubGlobal('Image', class {
+      src = ''
+      referrerPolicy = ''
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor() {
+        retries.push(this)
+      }
+    })
+    try {
+      const first = 'https://plus.test/v1/avatars/7f3a.webp'
+      const later = 'https://plus.test/v1/avatars/9b1c.webp'
+      const d = daemon({ plus: { ...LINKED, profile: { username: 'ada', avatarUrl: first, revision: 2 } } })
+      await mount()
+      const avatar = () => host.querySelector('[data-settings-anchor="account-mousse-plus"] .plus-avatar')!
+      const shown = () => avatar().querySelector('img')!.getAttribute('src')
+      const fail = () => act(async () => void avatar().querySelector('img')!.dispatchEvent(new Event('error')))
+
+      await fail()
+      expect(avatar().getAttribute('data-plus-avatar')).toBe('default')
+      expect(retries).toHaveLength(0)
+      // Refresh while still offline: tried again, failed again, the swirl throughout.
+      await click(button('Refresh'))
+      expect(d.called('netEngine.plus.refresh')).toHaveLength(1)
+      expect(retries.map((retry) => retry.src)).toEqual([first])
+      expect(shown()).not.toBe(first)
+      await act(async () => retries[0]!.onerror!())
+      expect(avatar().getAttribute('data-plus-avatar')).toBe('default')
+      // Back online: tried again, and shown once it has loaded.
+      await act(async () => void window.dispatchEvent(new Event('online')))
+      expect(retries.map((retry) => retry.src)).toEqual([first, first])
+      expect(shown()).not.toBe(first)
+      await act(async () => retries[1]!.onload!())
+      expect(avatar().getAttribute('data-plus-avatar')).toBe('picture')
+      expect(shown()).toBe(first)
+
+      // A picture that failed does not hold back the next one the helper names.
+      await fail()
+      await d.change({ plus: { ...LINKED, profile: { username: 'ada', avatarUrl: later, revision: 2 } } })
+      expect(avatar().getAttribute('data-plus-avatar')).toBe('picture')
+      expect(shown()).toBe(later)
+      expect(retries).toHaveLength(2)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('refreshes, and signs out of Mousse ID through the helper', async () => {
     const d = daemon({ plus: LINKED })
     await mount()
