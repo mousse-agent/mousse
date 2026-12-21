@@ -1,6 +1,9 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
+import type { Worker, WorkerOptions } from 'node:worker_threads'
+import { WAL_SIZE_LIMIT_BYTES, WalCheckpointer, type WalCheckpointStatus } from '../../data/walCheckpointer'
+import { isDaemonEndCause } from '../types'
 import { RunStoreError, fail } from './RunStoreError'
 
 export type ProfileDatabaseFault = (point: string) => void
@@ -13,6 +16,18 @@ export interface ProfileDatabaseOptions {
   clock?: () => number
   /** Fault-injection hook called at named checkpoints. Throwing aborts the operation. */
   fault?: ProfileDatabaseFault
+  /** Always run `PRAGMA quick_check` on open regardless of clean-shutdown markers. */
+  forceQuickCheck?: boolean
+  /**
+   * Whether this connection owns the profile's clean-shutdown marker lifecycle.
+   * Inspection tools such as `RunFsck` must pass `false` so they never stamp a clean marker
+   * while a live daemon owner is running. Defaults to `true`.
+   */
+  owner?: boolean
+  /** How often the WAL is checked for a background checkpoint (0 disables the timer). */
+  checkpointIntervalMs?: number
+  /** Starts the checkpoint worker; tests pass one that throws. */
+  createCheckpointWorker?: (source: string, options: WorkerOptions) => Worker
 }
 
 export interface Migration {
@@ -33,6 +48,10 @@ const SQLITE_FULL = 13
 const SQLITE_CONSTRAINT = 19
 const SQLITE_NOTADB = 26
 
+const END_CAUSE_FILE = 'daemon-end-cause'
+/** End causes of a daemon that shut down on purpose and drained; any other cause, or none, was a crash. */
+const CLEAN_END_CAUSES: ReadonlySet<string> = new Set(['requested', 'update', 'quit'])
+
 /**
  * One profile-scoped SQLite connection with a single synchronous transaction boundary.
  * Extracted from the Net store; see docs/run-engine/SPEC.md §8.
@@ -43,6 +62,13 @@ export class ProfileDatabase {
   readonly directory: string
   readonly clock: () => number
   readonly fault?: ProfileDatabaseFault
+  /** Whether `PRAGMA quick_check` ran when this connection opened. */
+  readonly ranQuickCheck: boolean
+  private readonly owner: boolean
+  private readonly cleanMarkerPath: string
+  private readonly needsCheckMarkerPath: string
+  private readonly checkpointer: WalCheckpointer
+  private sawStorageError = false
   private depth = 0
   private doomed: unknown
   private deferred: Array<() => void> = []
@@ -62,11 +88,16 @@ export class ProfileDatabase {
     if (realpathSync(this.directory) !== this.directory)
       fail('bad_request', 'Profile database directory escaped the profile.')
     this.path = join(this.directory, `${name}.db`)
-    if (existsSync(this.path)) {
+    this.owner = options.owner !== false
+    this.cleanMarkerPath = join(this.directory, `${name}.clean-shutdown`)
+    this.needsCheckMarkerPath = join(this.directory, `${name}.needs-quick-check`)
+    const existed = existsSync(this.path)
+    if (existed) {
       const stat = lstatSync(this.path)
       if (stat.isSymbolicLink() || !stat.isFile())
         fail('bad_request', 'Profile database is not an owned regular file.')
     }
+    const shouldCheck = this.shouldRunQuickCheck(name, existed, options.forceQuickCheck === true)
     try {
       this.database = new DatabaseSync(this.path)
     } catch (error) {
@@ -74,19 +105,99 @@ export class ProfileDatabase {
     }
     try {
       chmodSync(this.path, 0o600)
+      // Keep durability at FULL. No checkpoint inside a commit on the main thread: `WalCheckpointer` runs PASSIVE
+      // checkpoints in a worker. Once one has copied the whole WAL back, the next commit trims the file.
       this.database.exec(
-        'PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;'
+        `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=${WAL_SIZE_LIMIT_BYTES};`
       )
-      const integrity = this.database.prepare('PRAGMA quick_check').all()
-      if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok')
-        fail(
-          'storage_corrupt',
-          'Profile database failed its integrity check; recovery is required.'
-        )
+      if (shouldCheck) {
+        this.verifyQuickCheck()
+        this.clearNeedsQuickCheck()
+      }
+      this.ranQuickCheck = shouldCheck
+      // Only the owner consumes the clean-shutdown marker so inspection tools never mask a crash.
+      if (this.owner) this.removeFileBestEffort(this.cleanMarkerPath)
     } catch (error) {
       this.database.close()
       this.closed = true
       throw this.translate(error)
+    }
+    this.checkpointer = new WalCheckpointer({
+      label: 'run-db',
+      databasePath: this.path,
+      now: this.clock,
+      intervalMs: options.checkpointIntervalMs,
+      createWorker: options.createCheckpointWorker,
+      foregroundPassive: () => this.foregroundPassiveCheckpoint(),
+      // An IO or corruption error in any checkpoint, worker or foreground, asks for `quick_check` on the next open, as
+      // any other statement's does.
+      onCheckpointError: (error) => void this.translate(error)
+    })
+    this.checkpointer.start()
+  }
+
+  private shouldRunQuickCheck(name: string, existed: boolean, force: boolean): boolean {
+    if (force) return true
+    if (!existed) return false
+    if (existsSync(this.needsCheckMarkerPath)) return true
+    if (!existsSync(this.cleanMarkerPath)) return true
+    // The clean marker says the owner closed the database; the end cause says why the daemon went down. Only a
+    // deliberate end counts as clean: `live`, `crash`, `storage_full`, an unknown cause or a missing file is a crash.
+    if (name === 'run') {
+      let cause: string | undefined
+      try {
+        cause = readFileSync(join(this.directory, END_CAUSE_FILE), 'utf8').trim().split(/\s+/)[1]
+      } catch {
+        return true
+      }
+      if (!isDaemonEndCause(cause) || !CLEAN_END_CAUSES.has(cause)) return true
+    }
+    return false
+  }
+
+  private verifyQuickCheck(): void {
+    const integrity = this.database.prepare('PRAGMA quick_check').all()
+    if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok')
+      fail(
+        'storage_corrupt',
+        'Profile database failed its integrity check; recovery is required.'
+      )
+  }
+
+  private markNeedsQuickCheck(): void {
+    this.sawStorageError = true
+    try { writeFileSync(this.needsCheckMarkerPath, '1\n', { mode: 0o600 }) } catch { /* best effort */ }
+  }
+
+  private clearNeedsQuickCheck(): void {
+    this.removeFileBestEffort(this.needsCheckMarkerPath)
+  }
+
+  private removeFileBestEffort(filePath: string): void {
+    try {
+      if (existsSync(filePath)) unlinkSync(filePath)
+    } catch { /* best effort */ }
+  }
+
+  /** The WAL and its checkpoints, for diagnostics: size, worker failures, the last checkpoint. */
+  walCheckpointStatus(): WalCheckpointStatus {
+    return this.checkpointer.status()
+  }
+
+  /** Runs one checkpoint tick now (the timer's work), resolving when it is done. */
+  checkpointWal(): Promise<void> {
+    return this.checkpointer.tick()
+  }
+
+  /** PASSIVE on this connection without waiting for any lock; `undefined` inside a transaction or once closed. */
+  private foregroundPassiveCheckpoint(): { busy: number; log: number; checkpointed: number } | undefined {
+    if (this.closed || this.depth > 0) return undefined
+    this.database.exec('PRAGMA busy_timeout=0')
+    try {
+      const row = (this.database.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() ?? {}) as Record<string, unknown>
+      return { busy: Number(row.busy ?? 0), log: Number(row.log ?? 0), checkpointed: Number(row.checkpointed ?? 0) }
+    } finally {
+      this.database.exec('PRAGMA busy_timeout=5000')
     }
   }
 
@@ -94,12 +205,31 @@ export class ProfileDatabase {
     return this.depth > 0
   }
 
-  /** Cached prepared statement on this connection. */
+  /** Cached prepared statement on this connection; direct reads/writes translate IO and corruption errors. */
   statement(sql: string): StatementSync {
     if (this.closed) fail('internal', 'Profile database is closed.')
     let statement = this.statements.get(sql)
     if (!statement) {
-      statement = this.database.prepare(sql)
+      let raw: StatementSync
+      try {
+        raw = this.database.prepare(sql)
+      } catch (error) {
+        throw this.translate(error)
+      }
+      const wrap = <K extends 'get' | 'all' | 'run'>(method: K): void => {
+        const orig = raw[method].bind(raw) as (...args: unknown[]) => unknown
+        raw[method] = ((...args: unknown[]) => {
+          try {
+            return orig(...args)
+          } catch (error) {
+            throw this.translate(error)
+          }
+        }) as StatementSync[K]
+      }
+      wrap('get')
+      wrap('all')
+      wrap('run')
+      statement = raw
       this.statements.set(sql, statement)
     }
     return statement
@@ -237,9 +367,13 @@ export class ProfileDatabase {
   close(): void {
     if (this.closed) return
     if (this.depth) fail('internal', 'Cannot close a database during a transaction.')
+    this.checkpointer.stop()
     this.statements.clear()
     this.database.close()
     this.closed = true
+    if (this.owner && !this.sawStorageError) {
+      try { writeFileSync(this.cleanMarkerPath, 'ok\n', { mode: 0o600 }) } catch { /* best effort */ }
+    }
   }
 
   private assertSynchronous(result: unknown): void {
@@ -251,12 +385,16 @@ export class ProfileDatabase {
     if (error instanceof RunStoreError) return error
     const errcode = (error as { errcode?: number })?.errcode
     const code = errcode === undefined ? undefined : errcode & 255
-    if (code === SQLITE_FULL || code === SQLITE_IOERR)
+    if (code === SQLITE_FULL || code === SQLITE_IOERR) {
+      if (code === SQLITE_IOERR) this.markNeedsQuickCheck()
       return new RunStoreError('storage_full', 'Profile database storage is full or failing.', {
         cause: error
       })
-    if (code === SQLITE_CORRUPT || code === SQLITE_NOTADB)
+    }
+    if (code === SQLITE_CORRUPT || code === SQLITE_NOTADB) {
+      this.markNeedsQuickCheck()
       return new RunStoreError('storage_corrupt', 'Profile database is corrupt.', { cause: error })
+    }
     if (code === SQLITE_CONSTRAINT)
       return new RunStoreError('conflict', 'Stored uniqueness or integrity constraint failed.', {
         cause: error

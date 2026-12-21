@@ -194,10 +194,10 @@ function atomicWriteJson(path: string, data: unknown): void {
 function atomicWriteEpoch(path: string, at: Date = new Date()): void {
   ensureScheduledDir(dirname(path))
   const tmpPath = join(dirname(path), `.hb_${process.pid}_${Date.now()}.tmp`)
+  // Liveness telemetry: atomic rename keeps the file complete across process crashes without fsyncing the main thread.
   const fd = openSync(tmpPath, 'w')
   try {
     writeSync(fd, String(at.getTime() / 1000))
-    fsyncSync(fd)
   } finally {
     closeSync(fd)
   }

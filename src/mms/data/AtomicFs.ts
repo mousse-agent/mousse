@@ -21,6 +21,15 @@ export interface AtomicWriteOptions {
   mode?: number
 }
 
+export interface AtomicWriteJsonAsyncOptions extends AtomicWriteOptions {
+  /**
+   * Optional synchronous guard checked immediately before replacing `filePath`.
+   * When provided, the check and rename execute in the same event-loop turn via `renameSync`
+   * so a synchronous write on the main thread can never be overwritten by a stale async flush.
+   */
+  shouldCommit?: () => boolean
+}
+
 function sleepSync(ms: number): void {
   const signal = new Int32Array(new SharedArrayBuffer(4))
   Atomics.wait(signal, 0, 0, ms)
@@ -92,11 +101,43 @@ export function atomicWriteJsonSync(filePath: string, value: unknown, options?: 
 }
 
 /**
+ * Same-directory atomic replacement without `fsyncSync` on the file or parent directory.
+ * Only for derived routing indexes and telemetry whose authoritative state is persisted separately.
+ */
+export function atomicWriteFileNoFsyncSync(filePath: string, value: string | Uint8Array, options: AtomicWriteOptions = {}): void {
+  withThreadLifecyclePath(filePath, 'write', () => {
+    const directory = dirname(filePath)
+    mkdirSync(directory, { recursive: true })
+    const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+    let fd: number | undefined
+    try {
+      fd = openSync(temporary, 'wx', options.mode)
+      writeFileSync(fd, value)
+      closeSync(fd)
+      fd = undefined
+      renameWithRetrySync(temporary, filePath, options)
+    } catch (error) {
+      if (fd !== undefined) closeSync(fd)
+      try { unlinkSync(temporary) } catch { /* preserve original failure */ }
+      throw error
+    }
+  })
+}
+
+export function atomicWriteJsonNoFsyncSync(filePath: string, value: unknown, options?: AtomicWriteOptions): void {
+  atomicWriteFileNoFsyncSync(filePath, `${JSON.stringify(value, null, 2)}\n`, options)
+}
+
+/**
  * {@link atomicWriteJsonSync} without blocking: the same write, file fsync, rename and parent fsync, each step off the
  * event loop. Only for files outside thread folders: a thread's lifecycle gate is held for synchronous work only, so it
  * is not taken here.
  */
-export async function atomicWriteJsonAsync(filePath: string, value: unknown, options: AtomicWriteOptions = {}): Promise<void> {
+export async function atomicWriteJsonAsync(
+  filePath: string,
+  value: unknown,
+  options: AtomicWriteJsonAsyncOptions = {}
+): Promise<void> {
   const directory = dirname(filePath)
   await mkdir(directory, { recursive: true })
   const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`
@@ -108,14 +149,22 @@ export async function atomicWriteJsonAsync(filePath: string, value: unknown, opt
     } finally {
       await handle.close()
     }
-    const attempts = process.platform === 'win32' ? Math.max(1, options.maxAttempts ?? 6) : 1
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await rename(temporary, filePath)
-        break
-      } catch (error) {
-        if (!retryable(error) || attempt + 1 >= attempts) throw error
-        await new Promise((settle) => setTimeout(settle, Math.max(1, options.initialDelayMs ?? 8) * 2 ** attempt))
+    if (options.shouldCommit) {
+      if (!options.shouldCommit()) {
+        await unlink(temporary).catch(() => undefined)
+        return
+      }
+      renameWithRetrySync(temporary, filePath, options)
+    } else {
+      const attempts = process.platform === 'win32' ? Math.max(1, options.maxAttempts ?? 6) : 1
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await rename(temporary, filePath)
+          break
+        } catch (error) {
+          if (!retryable(error) || attempt + 1 >= attempts) throw error
+          await new Promise((settle) => setTimeout(settle, Math.max(1, options.initialDelayMs ?? 8) * 2 ** attempt))
+        }
       }
     }
   } catch (error) {
