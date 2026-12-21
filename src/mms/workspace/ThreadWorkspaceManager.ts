@@ -1,12 +1,12 @@
 import { execFileGitSync } from '../git/gitSpawn'
 import { createHash, randomUUID } from 'node:crypto'
-import { createLoggedBranchAsync, deleteVerifiedBranchAsync, verifiedRefTransactionAsync } from '../lifecycle/lifecycleGit'
+import { createLoggedBranchAsync, deleteVerifiedBranchAsync, lifecycleGitAsync, verifiedRefTransactionAsync } from '../lifecycle/lifecycleGit'
 import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
 import { WorktreeRetirementService } from '../lifecycle/WorktreeRetirementService'
 import { readDirectLifecycleRefAsync } from '../lifecycle/lifecycleGit'
 import { findCleanupRecord, resumeCleanupAsync, verifiedCleanupAsync } from '../worktree/verifiedCleanup'
 import { findListedWorktreeAsync, WorktreeListPass } from '../lifecycle/worktreeRegistry'
-import { assertFolderUnchanged, folderSignatureAsync, samePath, walkOwnedContentAsync } from '../lifecycle/verifiedDelete'
+import { assertFolderUnchanged, folderSignatureAsync, samePath, walkOwnedContentAsync, worktreeRegisteredAsync } from '../lifecycle/verifiedDelete'
 import { getThreadLifecycleGate } from '../queue/ThreadLifecycleAdmission'
 import { constants, existsSync, readFileSync, realpathSync } from 'node:fs'
 import { access, copyFile, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises'
@@ -21,7 +21,8 @@ import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { runIsolatedCheckout } from './isolatedCheckout'
 import { addWorktree, checkoutInputsKey, checkoutLayoutKey, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
 import { loadSnapshotWorkspaceMetadataAsync } from './SnapshotWorkspace'
-import { recordWorktreeMade, threadWorktreeMade, worktreeListFor } from '../worktree/WorktreeList'
+import { recordWorktreeMade, threadWorktreeMade, worktreeListFor, type WorktreeRecord } from '../worktree/WorktreeList'
+import { bringBackSavedAsync } from '../worktree/worktreeSave'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readRecordedCheckoutHead, recordCheckoutIdentity } from './checkoutIdentity'
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
@@ -1231,6 +1232,30 @@ export class ThreadWorkspaceManager {
     void worktreeListFor(getMousseHomeDir()).renameBranch(stored.worktreePath, to).catch(() => undefined)
   }
 
+  /** The thread's worktree on the worktree list when it is saved, or being saved and deleted: it comes back on use. */
+  private async savedRecord(metadata: ThreadWorkspaceMetadata): Promise<WorktreeRecord | undefined> {
+    if (isProjectFolderWorkspace(metadata)) return undefined
+    const record = await worktreeListFor(getMousseHomeDir()).atPath(metadata.worktreePath)
+    return record && (record.state.kind === 'saved' || record.state.kind === 'sweeping') ? record : undefined
+  }
+
+  /**
+   * Whether `restore` brings the thread's worktree back from the worktree list: it is saved or being saved (whatever is at
+   * its path), or lost (deleted outside Mousse) and its folder is still gone, when it is rebuilt from the thread's latest
+   * turn snapshot.
+   */
+  async comesBackOnUse(metadata = this.load()): Promise<boolean> {
+    if (!metadata || isProjectFolderWorkspace(metadata) || metadata.prepared) return false
+    const record = await worktreeListFor(getMousseHomeDir()).atPath(metadata.worktreePath)
+    if (!record) return false
+    if (record.state.kind === 'saved' || record.state.kind === 'sweeping') return true
+    if (await pathExists(metadata.worktreePath)) return false
+    // Deleted outside Mousse while the service runs: marked lost now (unless its drive or folder root is not there), as
+    // the start-up check would, and rebuilt like any lost worktree.
+    if (record.state.kind === 'live' || record.state.kind === 'trimmed') return (await worktreeListFor(getMousseHomeDir()).observe(record.id))?.state.kind === 'lost'
+    return record.state.kind === 'lost'
+  }
+
   /** Records the worktree this thread (or subagent) just made, or made again, in the installation's worktree list. */
   private async recordInWorktreeList(threadId: string, path: string, repositoryId: string, branch: string): Promise<void> {
     const home = getMousseHomeDir()
@@ -1273,7 +1298,8 @@ export class ThreadWorkspaceManager {
     const unfinishedProvision = () => [...this.journal.latestByOperation().values()]
       .some((entry) => entry.operationType === 'workspace-provision' && !['completed', 'cancelled'].includes(entry.state))
     const initial = await this.verify(current)
-    if (initial.lifecycle === 'ready' && current.lifecycle === 'ready' && !unfinishedProvision()) {
+    // A saved worktree comes back even while something is at its path: a bring back cut short is finished.
+    if (initial.lifecycle === 'ready' && current.lifecycle === 'ready' && !unfinishedProvision() && !await this.savedRecord(current)) {
       const latest = this.load()
       if (latest && !latest.rebuilding && latest.generation === current.generation && latest.worktreePath === current.worktreePath) return initial
     }
@@ -1295,6 +1321,41 @@ export class ThreadWorkspaceManager {
           if (recovered) return recovered
         }
         throw new Error('Workspace recovery is blocked: provisioning')
+      }
+      // Saved and deleted by storage cleanup (`worktreeSave.ts`): added again and its saved files written back.
+      const saved = await this.savedRecord(metadata)
+      if (saved) {
+        const repository = await this.resolveRepositoryAsync(projectPath)
+        if (repository.repositoryId !== metadata.repositoryId) throw new Error('Workspace recovery repository identity changed.')
+        repositoryLease = await acquireWorkspaceRepositoryLease(await resolveRepositoryIdentityAsync(repository.gitTopLevel, { requireMutationCapability: true }), signal)
+        // Refused before anything is added: a worktree of someone else's commits must never exist without its safety.
+        if (metadata.untrusted) await assertPerWorktreeConfig(repository.gitTopLevel)
+        const checkoutPlan = await worktreeCheckoutPlan(repository.gitTopLevel).catch(() => worktreeCheckoutPlan(repository.gitTopLevel, undefined, { sparse: false }))
+        atomicWriteJsonSync(this.workspacePath, { ...metadata, rebuilding: true })
+        const { rebuilding: _rebuilding, ...next } = { ...metadata, generation: (metadata.generation ?? 0) + 1 }
+        let restored: ThreadWorkspaceMetadata | undefined
+        // The workspace record is published before the list says live and the save is dropped (`beforeLive`).
+        const publish = async (): Promise<void> => {
+          restored = await this.verify(next)
+          if (restored.lifecycle !== 'ready') throw new Error('The saved worktree came back but failed verification')
+          atomicWriteJsonSync(this.workspacePath, restored)
+        }
+        await bringBackSavedAsync({
+          list: worktreeListFor(getMousseHomeDir()),
+          record: saved,
+          add: async (target) => {
+            if (metadata.untrusted) await addUntrustedWorktree(repository.gitTopLevel, target, metadata.worktreePath, checkoutPlan)
+            else await addWorktree({ cwd: repository.gitTopLevel, worktreePath: metadata.worktreePath, add: target, plan: checkoutPlan, prefix: LONG_PATHS })
+          },
+          beforeLive: publish
+        })
+        // A sweep stopped before its rename left the worktree where it was: nothing came back, and it is published as it is.
+        if (!restored) await publish()
+        if (!restored) throw new Error('The saved worktree came back but failed verification')
+        await this.recordInWorktreeList(restored.threadId, restored.worktreePath, restored.repositoryId, restored.branch)
+        this.finishProvisionRecovery(restored)
+        noteThreadBranchChanged(restored.threadId)
+        return restored
       }
       const verified = await this.verify(metadata)
       if (verified.lifecycle === 'ready' && metadata.lifecycle === 'ready' && !unfinishedProvision()) return verified
@@ -1347,8 +1408,9 @@ export class ThreadWorkspaceManager {
       if (metadata.rebuilding && await pathExists(metadata.worktreePath)) {
         throw new Error('An interrupted restore left files at the worktree path. Move them somewhere safe and remove the old worktree registration before retrying.')
       }
-      const retained = await git(repository.gitTopLevel, ['rev-parse', '--verify', `${metadata.retainedRef}^{commit}`])
-      const origin = await snapshotOriginAsync(repository.gitTopLevel, retained)
+      // Without a turn snapshot (none was ever taken, or its pin is gone), the worktree comes back on its branch as it is.
+      const retained = (await tryGit(repository.gitTopLevel, ['rev-parse', '--verify', '-q', `${metadata.retainedRef}^{commit}`])).stdout || undefined
+      const origin = retained ? await snapshotOriginAsync(repository.gitTopLevel, retained) : {}
       const head = origin.head ?? await git(repository.gitTopLevel, ['rev-parse', '--verify', `${metadata.branch}^{commit}`])
       const tip = async (branch: string): Promise<string | undefined> => (await tryGit(repository.gitTopLevel, ['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`])).stdout || undefined
       let branch: string | undefined
@@ -1357,6 +1419,11 @@ export class ThreadWorkspaceManager {
       const checkoutPlan = await worktreeCheckoutPlan(repository.gitTopLevel).catch(() => worktreeCheckoutPlan(repository.gitTopLevel, undefined, { sparse: false }))
       beginRebuild()
       await mkdir(dirname(metadata.worktreePath), { recursive: true })
+      // A worktree deleted outside Mousse (lost) leaves Git's registration of it, which would refuse the path: it goes
+      // first. Its drive is connected (checked above), so this is never one that is only out of reach.
+      if (!await pathExists(metadata.worktreePath) && await worktreeRegisteredAsync(repository.gitCommonDirectory, metadata.worktreePath)) {
+        await lifecycleGitAsync(repository.gitCommonDirectory, ['worktree', 'remove', metadata.worktreePath])
+      }
       const addRestoredCheckout = async (target: string[]): Promise<void> => {
         if (metadata.untrusted) await addUntrustedWorktree(repository.gitTopLevel, target, metadata.worktreePath, checkoutPlan)
         else await addWorktree({ cwd: repository.gitTopLevel, worktreePath: metadata.worktreePath, add: target, plan: checkoutPlan, prefix: LONG_PATHS })
@@ -1364,7 +1431,7 @@ export class ThreadWorkspaceManager {
       // A branch that another worktree has checked out cannot be added again; the commit can.
       if (branch) { try { await addRestoredCheckout([metadata.worktreePath, branch]) } catch { await addRestoredCheckout(['--detach', metadata.worktreePath, head]) } }
       else await addRestoredCheckout(['--detach', metadata.worktreePath, head])
-      const moved = await moveFilesToSnapshotAsync(metadata.worktreePath, await git(metadata.worktreePath, ['rev-parse', 'HEAD^{tree}']), retained, { owner: this.threadDirectory, action: 'Restoring the worktree' })
+      const moved = retained ? await moveFilesToSnapshotAsync(metadata.worktreePath, await git(metadata.worktreePath, ['rev-parse', 'HEAD^{tree}']), retained, { owner: this.threadDirectory, action: 'Restoring the worktree' }) : {}
       const movedNotice = movedFilesNotice(moved)
       if (movedNotice) {
         try { await onNotice?.({ id: `worktree-restore-${randomUUID()}`, text: movedNotice }) } catch (error) { console.warn('restore notice could not be delivered', { threadId: metadata.threadId, error: error instanceof Error ? error.message : String(error) }) }
