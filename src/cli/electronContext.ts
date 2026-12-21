@@ -100,12 +100,45 @@ export function configureWindowlessElectron(app: {
   addToSwitchList(app.commandLine, 'enable-features', NETWORK_SERVICE_IN_PROCESS)
 }
 
-/** Graceful success flushes Local State; Electron quit otherwise discards exitCode. */
+function needsFlush(stream: NodeJS.WriteStream | undefined): boolean {
+  return Boolean(stream && !stream.destroyed && stream.writable && stream.writableLength > 0)
+}
+
+function flushStream(stream: NodeJS.WriteStream): Promise<void> {
+  if (!needsFlush(stream)) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    let settled = false
+    const done = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      stream.removeListener('close', done)
+      stream.removeListener('error', done)
+      resolve()
+    }
+    const timer = setTimeout(done, 1000)
+    timer.unref?.()
+    stream.once('close', done)
+    stream.once('error', done)
+    try {
+      stream.write('', done)
+    } catch {
+      done()
+    }
+  })
+}
+
+/** Exit immediately once buffered CLI output has flushed so lingering handles cannot keep Electron alive. */
 export function finishElectronCli(
   app: { quit(): void; exit(code: number): void },
-  exitCode: string | number | null | undefined = process.exitCode
+  exitCode: string | number | null | undefined = process.exitCode,
+  streams: readonly NodeJS.WriteStream[] = [process.stdout, process.stderr]
 ): void {
   const code = Number(exitCode) || 0
-  if (code !== 0) app.exit(code)
-  else app.quit()
+  const pending = streams.filter(needsFlush)
+  if (!pending.length) {
+    app.exit(code)
+    return
+  }
+  void Promise.all(pending.map(flushStream)).finally(() => app.exit(code))
 }

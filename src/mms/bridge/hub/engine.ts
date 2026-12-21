@@ -2,11 +2,13 @@ import { NetError, isNetErrorCode, newId } from '../../../shared/net'
 import type { BridgeMethod, BridgeRemoteParams } from '../../../shared/bridge'
 import {
   ROUTED_METHODS,
+  ROUTED_REPLY_BLOB_VERSION,
   isRoutedPagedReply,
   isRoutedReply,
   routedKeysAt,
   routedNetMethod,
   type RoutedPage,
+  type RoutedPaged,
   type RoutedReply
 } from '../../../shared/bridge/routed'
 import { engineLimits } from '../../netEngine/limits'
@@ -135,25 +137,107 @@ function refusal(reply: Extract<RoutedReply, { ok: false }>): NetError {
   return error
 }
 
-/**
- * The result a routed row answered: a paged reply is read whole on the bulk lane, or page by page (`routed.page`) from
- * an owner that does not serve that, and checked; a refusal is thrown.
- */
-export async function routedResult(value: unknown, client: BridgeClient, signal?: AbortSignal): Promise<unknown> {
-  let reply: RoutedReply
-  if (isRoutedPagedReply(value))
-    reply = await readPagedReply(value.paged, async (id, index): Promise<RoutedPage> => {
-      const page = await client.rpc(
-        routedNetMethod('page'),
-        { id, index },
-        { id: newId('rpc'), deadlineMs: engineLimits().hubRoutedDeadlineMs, ...(signal ? { signal } : {}) }
+export interface RoutedResultOptions {
+  signal?: AbortSignal
+  /** Milliseconds remaining in the caller's single deadline; bounds `net.info`, `getHeldReply`, and fallback pages. */
+  remainingMs?: () => number
+  /** Maximum fallback `routed.page` RPCs in flight (default 4). */
+  pageConcurrency?: number
+}
+
+const replyBlobSupport = new WeakMap<BridgeClient, Promise<boolean>>()
+
+function supportsReplyBlob(
+  client: BridgeClient,
+  signal?: AbortSignal,
+  remainingMs?: () => number
+): Promise<boolean> {
+  if (!client.getHeldReply) return Promise.resolve(false)
+  const cached = replyBlobSupport.get(client)
+  if (cached) return cached
+  let budget = 10_000
+  if (remainingMs) {
+    const left = remainingMs()
+    if (left <= 0) return Promise.reject(new NetError('deadline_exceeded'))
+    budget = Math.min(budget, left)
+  }
+  const check = Promise.resolve(
+    client.rpc('net.info', {}, { id: newId('rpc'), deadlineMs: budget, ...(signal ? { signal } : {}) })
+  )
+    .then((info) => {
+      const value = (info as { replyBlob?: unknown } | null)?.replyBlob
+      return Number.isSafeInteger(value) && (value as number) >= ROUTED_REPLY_BLOB_VERSION
+    })
+    .catch((error: unknown) => {
+      // Older peers without `net.info` answer `forbidden`: remember false.
+      if (error instanceof NetError && error.code === 'forbidden') return false
+      replyBlobSupport.delete(client)
+      if (
+        signal?.aborted ||
+        (error instanceof NetError && (error.code === 'cancelled' || error.code === 'deadline_exceeded'))
       )
-      if (!isRoutedReply(page)) throw new NetError('bad_request')
-      if (!page.ok) throw refusal(page)
-      return page.result as RoutedPage
-      // Whole on the bulk lane over an engine session; an owner that does not serve that is read in pages.
-    }, client.getHeldReply ? (paged) => client.getHeldReply!(paged.id, paged.bytes, signal ? { signal } : {}) : undefined)
-  else if (isRoutedReply(value)) reply = value
+        throw error
+      return false
+    })
+  replyBlobSupport.set(client, check)
+  return check
+}
+
+/**
+ * The result a routed row answered: a paged reply is read whole on the bulk lane when `net.info` advertises
+ * `replyBlob`, else page by page (`routed.page`) with bounded concurrency, and checked; a refusal is thrown.
+ */
+export async function routedResult(
+  value: unknown,
+  client: BridgeClient,
+  options?: AbortSignal | RoutedResultOptions
+): Promise<unknown> {
+  const opts: RoutedResultOptions =
+    options instanceof AbortSignal ? { signal: options } : (options ?? {})
+  const signal = opts.signal
+  const budget = (): number => {
+    if (!opts.remainingMs) return engineLimits().hubRoutedDeadlineMs
+    const left = opts.remainingMs()
+    if (left <= 0) throw new NetError('deadline_exceeded')
+    return left
+  }
+  let reply: RoutedReply
+  if (isRoutedPagedReply(value)) {
+    const hasReplyBlob = await supportsReplyBlob(client, signal, opts.remainingMs)
+    const readWhole =
+      hasReplyBlob && client.getHeldReply
+        ? (paged: RoutedPaged) =>
+            client.getHeldReply!(paged.id, paged.bytes, {
+              ...(signal ? { signal } : {}),
+              deadlineMs: budget(),
+              idle: false
+            })
+        : undefined
+    reply = await readPagedReply(
+      value.paged,
+      async (id, index): Promise<RoutedPage> => {
+        const page = await client.rpc(
+          routedNetMethod('page'),
+          { id, index },
+          { id: newId('rpc'), deadlineMs: budget(), ...(signal ? { signal } : {}) }
+        )
+        if (!isRoutedReply(page)) throw new NetError('bad_request')
+        if (!page.ok) throw refusal(page)
+        return page.result as RoutedPage
+      },
+      readWhole,
+      {
+        ...(signal ? { signal } : {}),
+        concurrency: opts.pageConcurrency ?? 4,
+        onWholeFallback: (error) => {
+          console.warn(
+            '[bridge.hub] whole reply read failed; falling back to pages:',
+            error instanceof Error ? error.message : String(error)
+          )
+        }
+      }
+    )
+  } else if (isRoutedReply(value)) reply = value
   else throw new NetError('bad_request')
   if (!reply.ok) throw refusal(reply)
   return reply.result
