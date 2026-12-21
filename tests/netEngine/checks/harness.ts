@@ -861,13 +861,28 @@ export class Fabric {
   }
 
   /**
-   * The end of a check's setup. In a relay run (Phase 3), once every pairing knows the other's relay (the host lists
-   * the caller's key, the caller allowed the host's relay), each computer turns LAN and tailnet off and moves to a
+   * The end of a check's setup. In a relay run (Phase 3), each pairing's owner lets its device in over Relay too, and
+   * once every pairing knows the other's relay (the host lists the caller's key, the caller allowed the host's relay),
+   * each computer turns LAN and tailnet off and moves to a
    * new port, so no direct route is left; then every helper restarts at once and every pairing must come back,
    * both ways, through a relay. Every connection from here on is judged. Nothing in other runs.
    */
   async settle(): Promise<void> {
     if (this.settled) return
+    // An invitation lets its device in over its own way only: each pairing's owner turns Relay on for it in Routes.
+    if (REAL_HELPER)
+      for (const { owner, caller } of this.pairs)
+        for (const [host, peer] of [
+          [owner, caller],
+          [caller, owner]
+        ] as const) {
+          const node = rowFor(host, peer)?.localId
+          const ways = host.mms.netEngine.status().devices.find((device) => device.node === node)?.inbound?.ways
+          if (node && ways && !ways.includes('relay'))
+            await step('relay_not_ready', () =>
+              host.dispatch('netEngine.grant.setWays', { node, ways: [...ways, 'relay'] }, true)
+            )
+        }
     if (REAL_HELPER)
       await step('relay_not_ready', () =>
         eventually(async () => {
