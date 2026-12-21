@@ -142,6 +142,22 @@ describe('the system lookup, with a resolver that never answers', () => {
   })
 })
 
+describe('the lookup limit never keeps one name out', () => {
+  it('64 private relay names, then one public one: the public one is looked up on the next check', async () => {
+    let now = 0
+    const lookup = createSystemLookup({
+      resolve: async (host) => (host === 'public.example.net' ? ['93.184.216.34'] : ['192.168.1.20']),
+      maxNames: 64,
+      now: () => now
+    })
+    const endpoints = [...Array.from({ length: 64 }, (_, i) => `relay://private-${i}.home.arpa:8443`), 'relay://public.example.net:8443']
+    // The first check fills the limit with the private names listed first.
+    expect(await anyReachedPublicAddress(endpoints, lookup)).toBe(false)
+    now += 10_000
+    expect(await anyReachedPublicAddress(endpoints, lookup)).toBe(true)
+  })
+})
+
 describe('LanAccessMonitor', () => {
   it('declares local_network_denied only on darwin when EHOSTUNREACH occurs and off-LAN works', async () => {
     const changed = vi.fn()
@@ -311,7 +327,7 @@ describe('LanAccessMonitor', () => {
   it('an unrelated relay coming and going beside a stable public one never hides its answer', async () => {
     const clock = fakeClock()
     const published: string[] = []
-    let flapping = true
+    let other = 0
     // Each lookup takes a second, so the other relay comes and goes while checks run.
     const lookup = (host: string) => new Promise<string[]>((resolve) => {
       clock.schedule(() => resolve(host === 'stable.example.net' ? ['93.184.216.34'] : ['192.168.0.50']), 1_000)
@@ -319,13 +335,14 @@ describe('LanAccessMonitor', () => {
     const monitor = new LanAccessMonitor({
       platform: 'darwin',
       offLanReachable: () => anyReachedPublicAddress(
-        ['stable.example.net:8443', ...(flapping ? ['relay.home.arpa:8443'] : [])], lookup),
+        ['stable.example.net:8443', `relay-${other}.home.arpa:8443`], lookup),
       changed: () => published.push(monitor.state().state),
       ...clock
     })
     monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
     for (let i = 0; i < 80; i++) {
-      flapping = !flapping
+      // Another relay, under a new name each time.
+      other += 1
       monitor.recheck()
       await clock.advance(500)
     }

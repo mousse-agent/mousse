@@ -3426,7 +3426,10 @@ export class NetEngineService implements EngineDirectoryPort {
    * connection resolved it), connected Mousse Plus, or a Mousse relay. A name that resolves to a LAN, tailnet or
    * reserved address is no evidence, and no third-party probe is made.
    */
-  private async hasOffLanReachability(lookup: HostLookup = systemLookup): Promise<boolean> {
+  /** How relay and route names are resolved for the LAN check (`createSystemLookup`); tests script it. */
+  private readonly lookup: HostLookup = systemLookup
+
+  private async hasOffLanReachability(lookup: HostLookup = this.lookup): Promise<boolean> {
     const evidence = this.offLanEvidence()
     // IP literals decide at once; names are resolved together.
     return evidence.reached || anyReachedPublicAddress(evidence.endpoints, lookup)

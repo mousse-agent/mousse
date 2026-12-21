@@ -8,7 +8,7 @@
  * - R4: helper exit resets the monitor immediately when the channel closes — before any replacement helper attaches —
  *   even when the first close listener clears `this.helper`.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Fabric, REAL_HELPER } from './checks/harness'
 import type { EngineRoute } from '../../src/mms/netEngine/session/transport'
 
@@ -163,6 +163,44 @@ describe.skipIf(REAL_HELPER)('NetEngineService lanAccess', () => {
       await flush()
       expect(service.lanAccess.state().state).toBe('blocked')
     } finally {
+      await fabric.close()
+      restorePlatform()
+    }
+  }, 60_000)
+
+  it('a stable public relay keeps the denial shown while other relays keep coming and going', async () => {
+    const restorePlatform = setPlatform('darwin')
+    const fabric = new Fabric()
+    let flapping: ReturnType<typeof setInterval> | undefined
+    try {
+      const mac = await fabric.computer('mac-flapping')
+      const service = mac.mms.netEngine as unknown as {
+        lookup: (host: string) => Promise<string[]>
+        relayView?: { available: boolean; relays: Map<string, { id: string; endpoint: string; state: string }> } | null
+        changed(): void
+        lanAccess: { update(links: Array<{ link: string; code: string }>): void; state(): { state: string } }
+      }
+      // Every name takes a moment to resolve, so relays come and go while a check runs.
+      service.lookup = (host) => new Promise((resolve) => {
+        setTimeout(() => resolve(host === 'stable.example.net' ? ['93.184.216.34'] : ['192.168.0.50']), 20)
+      })
+      ;(service.lanAccess as unknown as { cooldownMs: number }).cooldownMs = 0
+      const relays = new Map([['stable', { id: 'stable', endpoint: 'stable.example.net:8443', state: 'registered' }]])
+      service.relayView = { available: true, relays }
+      service.lanAccess.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
+
+      // Another relay, a new name each time, registers and leaves every few milliseconds; each change is a status change.
+      let n = 0
+      flapping = setInterval(() => {
+        relays.delete(`other-${n}`)
+        n += 1
+        relays.set(`other-${n}`, { id: `other-${n}`, endpoint: `relay-${n}.home.arpa:8443`, state: 'registered' })
+        service.changed()
+      }, 5)
+      await vi.waitFor(() => expect(service.lanAccess.state().state).toBe('blocked'), { timeout: 2_000, interval: 10 })
+      expect(n).toBeGreaterThan(0)
+    } finally {
+      if (flapping) clearInterval(flapping)
       await fabric.close()
       restorePlatform()
     }

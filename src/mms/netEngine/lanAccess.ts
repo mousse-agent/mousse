@@ -30,8 +30,11 @@ function bareHost(value: string): string | undefined {
   return text.replace(/\.+$/g, '').toLowerCase() || undefined
 }
 
-/** The addresses a name resolves to on this computer. */
-export type HostLookup = (host: string) => Promise<string[]>
+/**
+ * The addresses a name resolves to on this computer. `order`, when given, says which names to ask first when a check
+ * has several: a lookup with a limit on what it runs at once puts first the names it has not answered yet.
+ */
+export type HostLookup = ((host: string) => Promise<string[]>) & { order?: (names: readonly string[]) => string[] }
 
 const LOOKUP_TIMEOUT_MS = 2_000
 
@@ -39,21 +42,25 @@ const LOOKUP_TIMEOUT_MS = 2_000
  * A resolver whose answers count only within `timeoutMs`. A lookup cannot be cancelled, so there is never more than one
  * outstanding lookup per name: a check of a name whose lookup is still outstanding past `timeoutMs` answers "no
  * addresses" at once, starts nothing and waits on nothing, until that lookup settles. At most `maxNames` names have a
- * lookup outstanding; a check of another name answers "no addresses" until one settles. A lookup holds only the checks
- * still waiting for it. `resolve` is the system resolver; tests pass their own.
+ * lookup outstanding; a check of another name answers "no addresses" until one settles. So that the limit never keeps
+ * one name out for good, a check asks first for the names that have not been answered yet (`order`), then for those
+ * answered longest ago. A lookup holds only the checks still waiting for it. `resolve` is the system resolver; tests
+ * pass their own.
  */
 export function createSystemLookup(opts: {
   resolve?: (host: string) => Promise<string[]>
   timeoutMs?: number
   maxNames?: number
   now?: () => number
-} = {}): HostLookup & { running(): number; waiting(): number } {
+} = {}): HostLookup & { order: (names: readonly string[]) => string[]; running(): number; waiting(): number } {
   const resolve = opts.resolve ?? (async (host: string) =>
     (await dns.lookup(host, { all: true, verbatim: true })).map((entry) => entry.address))
   const timeoutMs = opts.timeoutMs ?? LOOKUP_TIMEOUT_MS
   const maxNames = opts.maxNames ?? 64
   const now = opts.now ?? (() => Date.now())
   const outstanding = new Map<string, { startedAt: number; waiters: Set<(addresses: string[]) => void> }>()
+  /** When each name was last answered, oldest first; bounded like the names themselves. */
+  const answered = new Map<string, number>()
   const start = (host: string) => {
     const entry = { startedAt: now(), waiters: new Set<(addresses: string[]) => void>() }
     outstanding.set(host, entry)
@@ -62,6 +69,9 @@ export function createSystemLookup(opts: {
       .catch(() => [] as string[])
       .then((addresses) => {
         outstanding.delete(host)
+        answered.delete(host)
+        answered.set(host, now())
+        if (answered.size > 4 * maxNames) answered.delete(answered.keys().next().value as string)
         for (const settle of [...entry.waiters]) settle(addresses)
       })
     return entry
@@ -86,7 +96,10 @@ export function createSystemLookup(opts: {
       timer.unref?.()
     })
   }
+  const order = (names: readonly string[]): string[] =>
+    [...names].sort((a, b) => (answered.get(a) ?? -1) - (answered.get(b) ?? -1))
   return Object.assign(lookup, {
+    order,
     running: () => outstanding.size,
     waiting: () => [...outstanding.values()].reduce((sum, entry) => sum + entry.waiters.size, 0)
   })
@@ -132,9 +145,10 @@ export async function anyReachedPublicAddress(endpoints: Iterable<string>, looku
     else if (classifyIp(host) === 'public') return true
   }
   if (names.length === 0) return false
+  const ordered = lookup.order ? lookup.order(names) : names
   return new Promise<boolean>((resolve) => {
-    let left = names.length
-    for (const name of names) {
+    let left = ordered.length
+    for (const name of ordered) {
       void resolvesOnlyPublic(name, lookup).then((reached) => {
         if (reached) resolve(true)
         else if (--left === 0) resolve(false)
