@@ -65,6 +65,7 @@ import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data
 import type { ThreadData } from '../shared/types'
 import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
+import { startThreadEventsRetention } from './run/threadEventsRetention'
 import { ProfileDatabase } from './run/db/ProfileDatabase'
 import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
@@ -686,6 +687,7 @@ export class MmsProfileServices {
   private daemonHeartbeat: ReturnType<typeof setInterval> | null = null
   /** Detaches the inbox listener that runs reconciler rule 4 promptly. */
   private stopInboxWakes: (() => void) | null = null
+  private stopEventRetention: (() => void) | null = null
   /** Daemon-owned pending questions, one instance per profile. */
   readonly questions: UserQuestionService
   readonly modeRegistry: ModeRegistry
@@ -4309,6 +4311,8 @@ export class MmsProfileServices {
       }
     }, 10_000)
     this.daemonHeartbeat.unref?.()
+    this.stopEventRetention?.()
+    this.stopEventRetention = startThreadEventsRetention(engine.store.db).stop
   }
 
   /**
@@ -4356,6 +4360,8 @@ export class MmsProfileServices {
     this.runReconciler?.stop()
     this.stopInboxWakes?.()
     this.stopInboxWakes = null
+    this.stopEventRetention?.()
+    this.stopEventRetention = null
     // No new credentials; in-flight Mousse tool calls (a blocked question_ask) abort so turns can drain.
     // Only detach what start() attached; a partially constructed profile has no server.
     const mcpServer = this.mcpServer as MousseMcpServer | undefined
