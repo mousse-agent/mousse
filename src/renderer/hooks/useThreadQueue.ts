@@ -32,7 +32,7 @@ export interface UseThreadQueueOptions {
   sidePanel?: boolean
   /** Messages just sent while a reply runs, shown until the daemon lists them. */
   optimisticItems?: QueuedMessage[]
-  onQueueObserved?: (threadId: string, items: QueuedMessage[]) => void
+  onQueueObserved?: (threadId: string, items: QueuedMessage[], previous: readonly QueuedMessage[]) => void
   /** A compaction holds the queue until it ends; null when nothing does. */
   hold?: QueueHold | null
   /**
@@ -177,8 +177,8 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const queueObserved = useRef(onQueueObserved)
   queueObserved.current = onQueueObserved
   const rememberQueue = useCallback((id: string, list: QueuedMessage[]) => {
-    queueObserved.current?.(id, list)
     const cache = recentQueues.current
+    queueObserved.current?.(id, list, cache.get(id) ?? EMPTY_QUEUE)
     cache.delete(id)
     cache.set(id, list)
     if (cache.size > 8) cache.delete(cache.keys().next().value!)

@@ -242,6 +242,25 @@ describe('the netEngine.* handlers for Plus and removals', () => {
   })
 
   it.each([
+    ['the first listed Plus website', 'https://account.plusweb.test, https://other.test', 'https://account.plusweb.test'],
+    ['the default Plus website when none is listed', undefined, 'https://dash.mousse.work'],
+    ['the default Plus website when nothing listed is an https origin', 'http://account.plusweb.test', 'https://dash.mousse.work']
+  ])('sends the dashboard links to %s, as sign-in does', async (_name, listed, dashboard) => {
+    const before = process.env[PLUS_WEB_ORIGINS_VARIABLE]
+    if (listed === undefined) delete process.env[PLUS_WEB_ORIGINS_VARIABLE]
+    else process.env[PLUS_WEB_ORIGINS_VARIABLE] = listed
+    try {
+      const plus = new EnginePlus(() => undefined)
+      plus.attach(helper({ 'plus.status': LINKED }).stub)
+      await settle()
+      expect(plus.view().plus?.dashboard).toBe(dashboard)
+    } finally {
+      if (before === undefined) delete process.env[PLUS_WEB_ORIGINS_VARIABLE]
+      else process.env[PLUS_WEB_ORIGINS_VARIABLE] = before
+    }
+  })
+
+  it.each([
     ['a look-alike of the Plus address', 'https://plus.test.evil.example/link', undefined],
     ['a look-alike of a listed website', 'https://account.plusweb.test.evil.example/link', 'https://account.plusweb.test'],
     ['a listed website over http', 'http://account.plusweb.test/link', 'https://account.plusweb.test'],

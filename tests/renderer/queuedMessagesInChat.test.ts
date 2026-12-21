@@ -468,7 +468,7 @@ describe('a message shown while its send is on its way', () => {
     expect(ids()).toEqual(['a', 'srv-2'])
     expect(observed).toHaveBeenLastCalledWith('t1', expect.arrayContaining([
       expect.objectContaining({ id: 'srv-2', clientRequestId: 'req-2' })
-    ]))
+    ]), [expect.objectContaining({ id: 'a' })])
   })
 
   it('keeps an identical message sent earlier apart from it', async () => {
