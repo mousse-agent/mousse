@@ -15,6 +15,7 @@ import { useDaemonCall } from '../devices/useDaemonCall'
 import { CopyButton } from '../settings/IconButtons'
 import { CloudflareReachRow } from './CloudflareSetup'
 import { LanFirewallNotice } from './LanFirewallNotice'
+import { tunnelUrl } from './ways'
 
 /** What Test says when the helper could not reach its own route (1b §1.5). */
 export const TEST_FAILED = "Couldn't confirm from this network"
@@ -309,14 +310,6 @@ function RouteRows({
       )}
     </>
   )
-}
-
-/** A stored tunnel route as its owner typed it: `wss://x/mousse-net/1` reads `https://x`. */
-export function tunnelUrl(route: string): string {
-  const match = /^wss:\/\/([^/]+)(\/.*)?$/.exec(route)
-  if (!match) return route
-  const path = (match[2] ?? '').replace(/\/mousse-net\/1$/, '')
-  return `https://${match[1]}${path}`
 }
 
 /** When the next registration starts, as the row says it: the time of day, to the second. */

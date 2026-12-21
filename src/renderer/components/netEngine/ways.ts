@@ -67,6 +67,14 @@ export function wayFix(
   return undefined
 }
 
+/** A stored tunnel route as its owner typed it: `wss://x/mousse-net/1` reads `https://x`. */
+export function tunnelUrl(route: string): string {
+  const match = /^wss:\/\/([^/]+)(\/.*)?$/.exec(route)
+  if (!match) return route
+  const path = (match[2] ?? '').replace(/\/mousse-net\/1$/, '')
+  return `https://${match[1]}${path}`
+}
+
 /** The ways a link's routes use, nearest first. */
 export function linkWays(check: NetEngineJoinCheck): NetEngineWay[] {
   const ways = new Set<NetEngineWay>()

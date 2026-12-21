@@ -19,7 +19,6 @@ vi.mock('jsqr', () => ({ default: () => (qr.text ? { data: qr.text } : null) }))
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { ThisComputerSection } = await import('../../src/renderer/components/netEngine/ThisComputerSection')
-const { takePendingSettingsRequest } = await import('../../src/renderer/lib/settingsNavigation')
 const { AccessAskHost } = await import('../../src/renderer/components/netEngine/AccessAskHost')
 const { CheckStep, UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -1433,7 +1432,8 @@ describe('routes (1b §1.3, §1.5)', () => {
     expect(d.called('netEngine.invite')).toEqual([])
   })
 
-  it('sends a person with their own tunnel to Reach this computer for its address', async () => {
+  it('takes the address of a tunnel the person runs in the dialog and makes a link over it', async () => {
+    let tunnel: Record<string, unknown> = { way: 'tunnel', state: 'unavailable', reason: 'not_configured', routes: [] }
     const d = daemon(
       {
         features: ['route-readiness'],
@@ -1441,20 +1441,35 @@ describe('routes (1b §1.3, §1.5)', () => {
         cloudflare: { state: 'off' }
       },
       {
-        'netEngine.routes.available': () => ({
-          ways: [{ way: 'tunnel', state: 'unavailable', reason: 'not_configured', routes: [] }]
-        })
+        'netEngine.routes.available': () => ({ ways: [tunnel] }),
+        'netEngine.routes.config': () => ({})
       }
     )
     await mount()
     await click(button(/Let a device in/))
     await click(radio('Cloudflare Tunnel')!.querySelector<HTMLButtonElement>('button')!)
     await click(radio('Use my own tunnel'))
-    await click(button('Paste address'))
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    const dialog = () => document.querySelector('[role="dialog"]')
+    const address = dialog()!.querySelector<HTMLInputElement>('input[aria-label="Tunnel address"]')!
+    expect(dialog()!.textContent).toContain('Point it at http://127.0.0.1:47101')
+    expect(button('Make link')!.disabled).toBe(true)
+
+    // Saved, but the tunnel doesn't answer yet: the dialog says so and makes nothing.
+    await type(address, ' https://mousse.example.net ')
+    tunnel = { way: 'tunnel', state: 'unavailable', reason: 'origin_unavailable', routes: [] }
+    await click(button('Make link'))
+    expect(d.called('netEngine.routes.config')).toEqual([{ tunnels: ['https://mousse.example.net'] }])
+    expect(dialog()!.textContent).toContain('Tunnel isn’t answering')
+    expect(d.called('netEngine.invite')).toEqual([])
+
+    // Once the helper carries it, Make link makes the link without saving the same address again.
+    await d.change({ reach: { lan: true, tailnet: false, public: [], tunnels: ['wss://mousse.example.net/mousse-net/1'], wsPort: 47101 } })
+    tunnel = { way: 'tunnel', state: 'ready', routes: ['wss://mousse.example.net/mousse-net/1'] }
+    await click(button('Make link'))
+    expect(d.called('netEngine.routes.config')).toHaveLength(1)
     expect(d.called('netEngine.cloudflare.connect')).toEqual([])
-    // Reach this computer is on This computer, so Settings opens there with it in view.
-    expect(takePendingSettingsRequest()).toEqual({ section: 'this-computer', anchor: 'devices-engine-reach' })
+    expect(d.called('netEngine.invite').at(-1)).toEqual({ way: 'tunnel' })
+    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
   })
 
   it('forgets a Cloudflare connection in one click', async () => {

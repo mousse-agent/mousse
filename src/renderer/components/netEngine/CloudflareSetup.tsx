@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import type { NetEngineCloudflare, NetEngineWayReadiness } from '../../../shared/netEngine/local'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import type { NetEngineCloudflare, NetEngineReach, NetEngineWayReadiness } from '../../../shared/netEngine/local'
 import { useDaemonCall } from '../devices/useDaemonCall'
+import { CopyButton } from '../settings/IconButtons'
 import { SettingsRow } from '../settings/SettingsRow'
 import { ChoiceRow } from './pairingParts'
-import { wayReason } from './ways'
+import { tunnelUrl, wayReason } from './ways'
 
 const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
   off: 'Disconnected',
@@ -17,18 +18,18 @@ const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
 
 /**
  * Let a device in → Cloudflare Tunnel: set one up on the owner's own domain (sign in, then Make link once it runs),
- * or use a tunnel they already run (its address is pasted in Reach this computer).
+ * or use a tunnel they already run (paste its address here, then Make link).
  */
 export function CloudflareSetup({
   connection,
-  onMake,
-  onOwnTunnel
+  reach,
+  onMake
 }: {
   connection: NetEngineCloudflare | undefined
+  /** Reach this computer as saved: the own tunnel's address and the local origin it points at. */
+  reach: NetEngineReach | undefined
   /** The tunnel runs and the helper carries it: make a code for it. */
   onMake: () => void
-  /** Use my own tunnel: Reach this computer takes its address. */
-  onOwnTunnel: () => void
 }) {
   const { busy, error, call } = useDaemonCall()
   const [own, setOwn] = useState(false)
@@ -74,11 +75,7 @@ export function CloudflareSetup({
         />
       </div>
       {own ? (
-        <div className="devices-dialog-actions">
-          <button type="button" className="settings-btn ui-btn-primary" title="In Reach this computer" onClick={onOwnTunnel}>
-            Paste address
-          </button>
-        </div>
+        <OwnTunnel reach={reach} onMake={onMake} />
       ) : (
         <>
           {state === 'connected' ? (
@@ -116,6 +113,64 @@ export function CloudflareSetup({
         </>
       )}
     </div>
+  )
+}
+
+/**
+ * Use my own tunnel: its https:// address, saved as a tunnel in Reach this computer, and the local origin to point
+ * it at. Make link saves a changed address first, then makes the link once the helper carries the tunnel.
+ */
+function OwnTunnel({ reach, onMake }: { reach: NetEngineReach | undefined; onMake: () => void }) {
+  const { busy, error, call } = useDaemonCall()
+  const saved = reach?.tunnels[0] ? tunnelUrl(reach.tunnels[0]) : ''
+  const [address, setAddress] = useState(saved)
+  useEffect(() => setAddress(saved), [saved])
+  const [notCarried, setNotCarried] = useState<NetEngineWayReadiness>()
+  const origin = reach?.wsPort ? `http://127.0.0.1:${reach.wsPort}` : undefined
+  const tunnelWay = useCallback(async () => {
+    const answer = await call<{ ways: NetEngineWayReadiness[] }>('netEngine.routes.available', {})
+    return answer?.value.ways.find((item) => item.way === 'tunnel')
+  }, [call])
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    const value = address.trim()
+    setNotCarried(undefined)
+    if (value !== saved && !(await call('netEngine.routes.config', { tunnels: [value] }))) return
+    const way = await tunnelWay()
+    if (way?.state === 'ready') onMake()
+    else if (way) setNotCarried(way)
+  }
+  return (
+    <form className="engine-choices" onSubmit={(event) => void submit(event)}>
+      <input
+        className="settings-input"
+        value={address}
+        placeholder="https://name.example.com"
+        aria-label="Tunnel address"
+        autoFocus
+        onChange={(event) => {
+          setAddress(event.target.value)
+          setNotCarried(undefined)
+        }}
+      />
+      {origin && (
+        <span className="engine-row-line settings-muted">
+          Point it at <code>{origin}</code>
+          <CopyButton text={origin} label="Copy local origin" />
+        </span>
+      )}
+      {notCarried && (
+        <p role="status" className="settings-muted">
+          {wayReason('tunnel', notCarried.reason)}
+        </p>
+      )}
+      {error && <p role="alert" className="chat-error">{error}</p>}
+      <div className="devices-dialog-actions">
+        <button type="submit" className="settings-btn ui-btn-primary" disabled={busy || !address.trim()}>
+          Make link
+        </button>
+      </div>
+    </form>
   )
 }
 

@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Using your own Cloudflare tunnel now gives you a box to paste its address right in the setup, then makes the link.
 - Long dictations from your phone now show up about as fast as short ones, because your computer transcribes them while you talk.
 - What a bot needs from you shows one thing at a time above the message box, with Skip on questions, and bots no longer send "Still need your answer" reminders.
 - Starting networking over now keeps your saved local network and route settings, and Settings shows local network discovery as off whenever the network helper is not serving it.
