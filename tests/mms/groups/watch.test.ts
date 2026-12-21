@@ -608,4 +608,69 @@ describe('groups.watch dispatch', () => {
     expect(child.requests.filter((r) => r.op === 'groups.watch')).toEqual([])
     await groups.close()
   })
+
+  it('opts into readSync only when supported, delivers read events without killing child, and drops them otherwise', async () => {
+    // Older client without groups.hosted.sync: never sends readSync.
+    const older = await started(pinned)
+    const olderEvents: GroupWatchEvent[] = []
+    await watched(older.child, older.groups, olderEvents)
+    expect(older.child.requests.at(-1)!.input).not.toHaveProperty('readSync')
+    older.child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'read', maxRead: '5' })
+    await tick()
+    expect(olderEvents).toEqual([])
+    expect(older.child.kill).not.toHaveBeenCalled()
+    await older.groups.close()
+
+    // Newer client with groups.hosted.sync: sends readSync: true and delivers read events.
+    const newer = await started([...pinned, 'groups.hosted.sync'])
+    const newerEvents: GroupWatchEvent[] = []
+    await watched(newer.child, newer.groups, newerEvents)
+    expect(newer.child.requests.at(-1)!.input).toMatchObject({ readSync: true })
+    newer.child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'read', maxRead: '9' })
+    await tick()
+    expect(newerEvents).toEqual([{ groupId, channelId, reason: 'read', maxRead: '9' }])
+    expect(newer.child.kill).not.toHaveBeenCalled()
+    await newer.groups.close()
+  })
+
+  it('accepts an enrolled handle from groups.info when opening a discovered-only Group', async () => {
+    const enrolledId = 'f'.repeat(32)
+    const memberId = 'b'.repeat(32)
+    const { child, groups } = await started([...pinned, 'groups.hosted.sync'])
+    const listCall = groups.call('groups.list', {})
+    await tick()
+    const listReq = child.requests.at(-1)!
+    child.receive({
+      re: listReq.id,
+      result: {
+        groups: [
+          { groupId, spaceId: '2'.repeat(32), name: 'Atlas', discovered: true, owned: false, epoch: 1, channels: [] }
+        ]
+      }
+    })
+    await listCall
+
+    const infoCall = groups.call('groups.info', { groupId })
+    await tick()
+    const infoReq = child.requests.at(-1)!
+    child.receive({
+      re: infoReq.id,
+      result: {
+        groupId: enrolledId,
+        name: 'Atlas',
+        revision: '1',
+        myMemberId: memberId,
+        role: 'member',
+        membersCanAddChannels: false,
+        membersCanInvite: false,
+        retentionDays: 0,
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
+        members: [{ memberId, name: 'Ana', role: 'member' }],
+        bots: []
+      }
+    })
+    await expect(infoCall).resolves.toMatchObject({ groupId: enrolledId })
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
 })

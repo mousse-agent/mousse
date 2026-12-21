@@ -96,11 +96,13 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       // The full version 2 list: what a window gets, plus hosted Groups, `groups.unwatch` and
       // `groups.watch.mentions`, which MMS uses itself or does not forward yet (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(50)
+      expect(listed).toHaveLength(52)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
           'groups.create.status',
+          'groups.hosted.clear',
+          'groups.hosted.sync',
           'groups.invite',
           'groups.issuers.set',
           'groups.pass.supply',

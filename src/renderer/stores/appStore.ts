@@ -41,7 +41,7 @@ import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
-import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
+import { MAX_SAVED_THREAD_PANELS, hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
 
 /** What the command palette leads with when it opens. */
@@ -575,7 +575,10 @@ export interface AppState {
   /** Each thread's side panel, saved as the thread is left (`threadPanels`). */
   panelByThread: Record<string, SavedThreadPanel>
   forgetThreadPanel: (threadId: string) => void
-  /** Thread side card preference. On at every launch; deliberately kept out of the per-profile workspace. */
+  /** Each bot's durable side panel state (open, durable view, width) in this profile. */
+  botPanelById: Record<string, SavedBotPanel>
+  setBotPanel: (botId: string, patch: Partial<SavedBotPanel>) => void
+  /** Thread side card preference, persisted per profile and thread. */
   sideCardOn: boolean
   setSideCardOn: (sideCardOn: boolean) => void
   /** Whether the full-width thread area measured wide enough for the side card. Null until measured. */
@@ -985,13 +988,56 @@ export function shownDocumentTab(state: Pick<AppState, 'documentTabs' | 'activeD
 const personalWorkspaceKeys = [
   'projectTerminalTabs', 'activeProjectTerminalTabByThread',
   'mainView',
-  'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'chatMode',
-  'openedSurfaceKinds', 'viewedPullRequest', 'sideCardCollapsed', 'chatsSidebarCollapsed',
+  'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'botPanelById', 'chatMode',
+  'openedSurfaceKinds', 'viewedPullRequest', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
 ] as const
 let profileActivated = false
+
+/** Bot panel views; only `DURABLE_BOT_PANEL_VIEWS` are persisted to disk. */
+export type SavedBotPanelView = 'browser' | 'files' | 'settings'
+export interface SavedBotPanelTab {
+  id: number
+  view: SavedBotPanelView | 'terminal' | 'thread' | 'extensionPanel' | null
+  terminal?: string
+  session?: string
+}
+export interface SavedBotPanel {
+  open: boolean
+  /** Full ordered live tabs in memory; reduced to durable views/selection at workspace serialization. */
+  tabs?: SavedBotPanelTab[]
+  active?: number
+  width?: number | null
+}
+
+const DURABLE_BOT_PANEL_VIEWS: ReadonlySet<string> = new Set<SavedBotPanelView>(['browser', 'files', 'settings'])
+
+/** Strips transient tabs (terminal, thread, extensionPanel, picker) and their identifiers for disk storage/load. */
+function durableBotPanel(panel: SavedBotPanel): SavedBotPanel {
+  const width = savedMainAreaWidth(panel.width)
+  const rawTabs = Array.isArray(panel.tabs) ? panel.tabs : []
+  const tabs: SavedBotPanelTab[] = rawTabs
+    .filter((tab): tab is SavedBotPanelTab => Boolean(tab && typeof tab === 'object' && typeof tab.id === 'number' && Number.isFinite(tab.id) && typeof tab.view === 'string' && DURABLE_BOT_PANEL_VIEWS.has(tab.view)))
+    .map((tab) => ({ id: tab.id, view: tab.view }))
+  const active = tabs.some((tab) => tab.id === panel.active) ? panel.active : tabs[0]?.id
+  return {
+    open: Boolean(panel.open),
+    ...(tabs.length ? { tabs, active } : {}),
+    ...(width !== null ? { width } : {})
+  }
+}
+
+function serializeBotPanels(botPanelById: Record<string, SavedBotPanel>): Record<string, SavedBotPanel> {
+  const out: Record<string, SavedBotPanel> = {}
+  for (const [id, panel] of Object.entries(botPanelById)) {
+    if (!panel || typeof panel !== 'object') continue
+    const durable = durableBotPanel(panel)
+    if (durable.open || durable.tabs?.length || durable.width !== undefined) out[id] = durable
+  }
+  return out
+}
 
 /** The view a fresh profile starts on; the empty main area shows the surface picker until one opens. */
 const DEFAULT_MAIN_VIEW: MainView = 'browser'
@@ -1063,8 +1109,15 @@ function savePersonalWorkspace(state: AppState): void {
   draftSaveState = null
   if (typeof window === 'undefined') return
   try {
-    // Open edits are saved without their images, which could be too large for this storage.
-    const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [key, key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]]))
+    // Open edits are saved without their images, and bot panels without transient session tabs/ids.
+    const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [
+      key,
+      key === 'queueEditDrafts'
+        ? queueEditDraftsForStorage(state.queueEditDrafts)
+        : key === 'botPanelById'
+          ? serializeBotPanels(state.botPanelById)
+          : state[key]
+    ]))
     // The panel fields at the top level belong to the thread on screen at the time of the write.
     const active = state.activeThreadId
     const panelThreadId = active && (hasThreadPanel(state) || state.panelByThread[active]) ? active : null
@@ -1104,6 +1157,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     threadsSidebarOpen: true,
     mainAreaOpen: false,
     panelByThread: {} as Record<string, SavedThreadPanel>,
+    botPanelById: {} as Record<string, SavedBotPanel>,
+    sideCardOn: true,
     sideCardCollapsed: {} as Record<string, boolean>,
     chatsSidebarCollapsed: {} as Record<string, boolean>,
     chatMode: DEFAULT_CHAT_MODE
@@ -1125,7 +1180,9 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
               open: saved.mainAreaOpen,
               view: saved.mainView,
               openedSurfaceKinds: saved.openedSurfaceKinds,
-              viewedPullRequest: saved.viewedPullRequest
+              viewedPullRequest: saved.viewedPullRequest,
+              width: saved.mainAreaWidth,
+              sideCardOn: saved.sideCardOn
             }
           }
         }
@@ -1135,6 +1192,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
           saved.mainAreaOpen = panel?.open ?? false
           saved.openedSurfaceKinds = panel?.openedSurfaceKinds ?? []
           saved.viewedPullRequest = panel?.viewedPullRequest ?? null
+          saved.mainAreaWidth = savedMainAreaWidth(panel?.width)
+          saved.sideCardOn = typeof panel?.sideCardOn === 'boolean' ? panel.sideCardOn : true
         }
         // Saved before only a tab click wrote it: the Threads tab was then also the list view used last.
         if (saved.lastThreadListView === undefined && saved.threadsSidebarView === 'threads') saved.lastThreadListView = 'threads'
@@ -1147,12 +1206,24 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       if (typeof next.lastNewThreadNode !== 'string') next.lastNewThreadNode = null
       next.newThreadPicks = readNewThreadPicks(next.newThreadPicks)
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
+      if (typeof next.sideCardOn !== 'boolean') next.sideCardOn = true
       if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
       // Subagent tabs are kept only for the life of this window. Restore the rest of the thread's panel.
       next.panelByThread = Object.fromEntries(Object.entries(next.panelByThread).filter(([, panel]) => panel).map(([id, panel]) => {
         const { mainView, openedSurfaceKinds } = sanitizeSavedWorkspace({ mainView: panel.view, openedSurfaceKinds: panel.openedSurfaceKinds ?? [panel.view] })
-        return [id, { ...panel, view: mainView, openedSurfaceKinds }]
+        return [
+          id,
+          {
+            ...panel,
+            view: mainView,
+            openedSurfaceKinds,
+            ...('width' in panel ? { width: savedMainAreaWidth(panel.width) } : {}),
+            ...(typeof panel.sideCardOn === 'boolean' ? { sideCardOn: panel.sideCardOn } : {})
+          }
+        ]
       }))
+      if (!next.botPanelById || typeof next.botPanelById !== 'object' || Array.isArray(next.botPanelById)) next.botPanelById = {}
+      next.botPanelById = serializeBotPanels(next.botPanelById)
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
   }
@@ -1301,8 +1372,35 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     delete panelByThread[threadId]
     return {
       panelByThread,
-      ...(active ? { mainAreaOpen: false, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null } : {})
+      ...(active ? { mainAreaOpen: false, mainAreaWidth: null, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null, sideCardOn: true } : {})
     }
+  }),
+  botPanelById: {},
+  setBotPanel: (botId, patch) => set((state) => {
+    const prev = state.botPanelById[botId]
+    const open = patch.open ?? prev?.open ?? false
+    const tabs = patch.tabs !== undefined ? patch.tabs : prev?.tabs
+    const active = patch.active !== undefined ? patch.active : prev?.active
+    const width = patch.width !== undefined ? savedMainAreaWidth(patch.width) : (prev?.width ?? null)
+    if (
+      prev &&
+      prev.open === open &&
+      prev.active === active &&
+      (prev.width ?? null) === width &&
+      samePlainData(prev.tabs ?? [], tabs ?? [])
+    ) return state
+    const botPanelById = { ...state.botPanelById }
+    delete botPanelById[botId]
+    if (open || (tabs && tabs.length > 0) || width !== null) {
+      botPanelById[botId] = {
+        open,
+        ...(tabs && tabs.length > 0 ? { tabs, active } : {}),
+        ...(width !== null ? { width } : {})
+      }
+      const keys = Object.keys(botPanelById)
+      for (const key of keys.slice(0, Math.max(0, keys.length - MAX_SAVED_THREAD_PANELS))) delete botPanelById[key]
+    }
+    return { botPanelById }
   }),
   sideCardOn: true,
   sideCardFits: null,

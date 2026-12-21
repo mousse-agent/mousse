@@ -263,6 +263,9 @@ export class EnginePlus {
   /** Plus had removed this computer when it last signed out (`plus.link` `already_unlinked`): said until a sign-in. */
   private revoked = false
   private statusRevision = 0
+  private linkGeneration = 0
+  private linkIdentity?: string
+  private readonly linkListeners = new Set<(gen: number, linked: boolean, account?: string) => void>()
   private signingOut = false
   /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
@@ -288,6 +291,31 @@ export class EnginePlus {
     return plusLinked(this.plus)
   }
 
+  /** Monotonic counter bumped whenever the helper restarts, unlinks, or changes linked account. */
+  generation(): number {
+    return this.linkGeneration
+  }
+
+  /** Subscribes to link generation changes (attach, unlink, link/account change). */
+  onLinkChange(listener: (gen: number, linked: boolean, account?: string) => void): () => void {
+    this.linkListeners.add(listener)
+    return () => {
+      this.linkListeners.delete(listener)
+    }
+  }
+
+  private bumpLink(linked: boolean, account?: string): void {
+    this.linkGeneration++
+    this.linkIdentity = linked ? (account ?? 'linked') : 'unlinked'
+    for (const listener of [...this.linkListeners]) {
+      try {
+        listener(this.linkGeneration, linked, account)
+      } catch {
+        // One listener cannot block other link observers.
+      }
+    }
+  }
+
   /** A helper said hello: nothing the last one said stands; read its state, and follow its events. */
   attach(helper: EngineHelper): void {
     this.off?.()
@@ -295,6 +323,8 @@ export class EnginePlus {
     this.plus = undefined
     this.revoked = false
     this.statusRevision++
+    this.linkGeneration++
+    this.linkIdentity = undefined
     this.relay = undefined
     this.origin = undefined
     this.codeRejected = false
@@ -388,6 +418,8 @@ export class EnginePlus {
       ...(linked && relay ? { relay } : {})
     }
     if (wasLinked !== undefined && wasLinked !== linked) this.account.plusLinkChanged()
+    const nextIdentity = linked ? (linkedAccount ?? 'linked') : 'unlinked'
+    if (this.linkIdentity !== nextIdentity) this.bumpLink(linked, linkedAccount)
     this.changed()
   }
 
@@ -430,6 +462,7 @@ export class EnginePlus {
         this.statusRevision++
         if (event.state === 'unlinked') {
           this.revoked = !this.signingOut && event.already_unlinked === true
+          this.linkIdentity = undefined
           this.status({ configured: this.plus?.configured, state: 'unlinked' })
         }
         // Plus refused a code handed back (the sign-in goes on); otherwise the sign-in ended or the computer

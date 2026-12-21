@@ -53,7 +53,11 @@ function failure(code = 'unavailable') {
 
 /** The child's operations for Groups hosted by Mousse Plus. Never offered to a window. */
 export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
-export type ManagedOp = (typeof MANAGED_OPS)[number] | 'groups.issuers.set'
+export type ManagedOp =
+  | (typeof MANAGED_OPS)[number]
+  | 'groups.issuers.set'
+  | 'groups.hosted.sync'
+  | 'groups.hosted.clear'
 
 /**
  * `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a private key or a pass. A join or a joined
@@ -254,7 +258,13 @@ class Session {
   async watch(
     input: GroupWatchInput,
     signal?: AbortSignal
-  ): Promise<{ channels: GroupWatchReply['channels']; watchId?: string; mentions: boolean; events: PassNeeded[] }> {
+  ): Promise<{
+    channels: GroupWatchReply['channels']
+    watchId?: string
+    mentions: boolean
+    readSync: boolean
+    events: PassNeeded[]
+  }> {
     const {
       result: { capabilities }
     } = await this.ready
@@ -264,10 +274,23 @@ class Session {
     if (signal?.aborted) throw failure()
     // Opt into live mention markers only when the child advertised `groups.watch.mentions`.
     const mentions = (capabilities as string[]).includes('groups.watch.mentions')
-    const request = mentions ? { ...input, mentions: true } : input
+    // Opt into read-sync events only for clients that support Slice 5/9 discovery+read-sync (avoids unknown-field
+    // rejection on older clients whose WatchRequest uses deny_unknown_fields).
+    const readSync = (capabilities as string[]).includes('groups.hosted.sync')
+    const request = {
+      ...input,
+      ...(mentions ? { mentions: true } : {}),
+      ...(readSync ? { readSync: true } : {})
+    }
     const { result: ack, events } = await this.exchange(GROUP_WATCH, request, (value) => validWatchAck(input, value), signal)
     if (this.stopped) throw failure()
-    return { channels: ack.channels, ...(ack.watchId ? { watchId: ack.watchId } : {}), mentions, events }
+    return {
+      channels: ack.channels,
+      ...(ack.watchId ? { watchId: ack.watchId } : {}),
+      mentions,
+      readSync,
+      events
+    }
   }
 
   /**
@@ -419,6 +442,8 @@ type Watch = {
   watchId?: string
   // Set once the client accepted this watch with `mentions: true`; mentions on any other watch are dropped.
   mentions?: boolean
+  // Set once the watch opted into `readSync: true`; read events on any other watch are dropped.
+  readSync?: boolean
   // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
   renewing?: boolean
   passRenewals?: number
@@ -427,6 +452,15 @@ type Watch = {
   left?: () => void
 }
 const PASS_END_CODES = new Set(['pass_required', 'pass_expired', 'pass_invalid'])
+const TERMINAL_DENIAL_CODES = new Set([
+  'access_denied',
+  'revoked',
+  'unlinked',
+  'unauthorized',
+  'forbidden',
+  'not_linked',
+  'not_plus'
+])
 const IDLE_PASS_QUEUE_LIMIT = 16
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
@@ -437,6 +471,7 @@ export class GroupService {
   private session?: Session
   private readonly watches = new Map<string, Watch>()
   private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
+  private readonly discoveredIds = new Set<string>()
   private ignoredEvents = false
   private disposed = false
   private active = 0
@@ -521,10 +556,23 @@ export class GroupService {
     const cancel = () => session.stop()
 
     signal?.addEventListener('abort', cancel)
-    const valid = (value: unknown): value is GroupCalls[M][1] => validReply(method, input, value)
+    const allowEnrolledHandle =
+      (method === 'groups.info' || method === 'groups.open') &&
+      'groupId' in input &&
+      typeof input.groupId === 'string' &&
+      this.discoveredIds.has(input.groupId)
+    const valid = (value: unknown): value is GroupCalls[M][1] =>
+      validReply(method, input, value, allowEnrolledHandle)
     try {
       const result = await this.passing(session, method, input, requireChat, valid)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
+      if (method === 'groups.list' && result && typeof result === 'object' && 'groups' in result) {
+        const groups = (result as { groups: { groupId: string; discovered?: true }[] }).groups
+        for (const group of groups) {
+          if (group.discovered) this.discoveredIds.add(group.groupId)
+          else this.discoveredIds.delete(group.groupId)
+        }
+      }
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
         this.changed(method === 'groups.send' ? 'send' : 'open')
@@ -573,6 +621,7 @@ export class GroupService {
             created.channels = ack.channels
             created.watchId = ack.watchId
             created.mentions = ack.mentions
+            created.readSync = ack.readSync
           },
           (error: unknown) => {
             if (this.watches.get(input.groupId) === created) this.watches.delete(input.groupId)
@@ -673,7 +722,9 @@ export class GroupService {
     if (!watch || watch.session !== session) return true
     // Another watch of this Group (an old one ending): not this one's.
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
-    if (event.reason === 'message' && !watch.channels.some((c) => c.channelId === event.channelId)) return true
+    if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
+      return true
+    if (event.reason === 'read' && !watch.readSync) return true
     // Mentions reach a window only on a watch that opted in to them.
     if (event.reason === 'message' && !watch.mentions) {
       delete event.mentions
@@ -784,6 +835,7 @@ export class GroupService {
         watch.channels = ack.channels
         watch.watchId = ack.watchId
         watch.mentions = ack.mentions
+        watch.readSync = ack.readSync
         watch.renewing = false
         watch.passRenewals = 0
         for (const channel of ack.channels) {
@@ -852,11 +904,14 @@ export class GroupService {
             await this.broker(error.events)
           } catch (refusal) {
             const [event] = error.events
+            const refusalCode = (refusal as { code?: string })?.code
             if (op === 'groups.list' && error.events.length === 1 && event.purpose === 'open' &&
-                event.groupId && (refusal as { code?: string })?.code === 'not_found') {
+                event.groupId && refusalCode === 'not_found') {
               const page = { groups: [], next: event.groupId }
               if (valid(page)) return page
             }
+            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) throw failure('access_denied')
+            if (refusalCode === 'stale_generation') throw failure('stale_generation')
             throw failure('pass_required')
           }
           continue
@@ -900,7 +955,9 @@ export class GroupService {
         })
         return result
       }
-      return await this.passing(session, op, input, false, valid)
+      const result = await this.passing(session, op, input, false, valid)
+      if (op === 'groups.hosted.clear') this.discoveredIds.clear()
+      return result
     } finally {
       if (!internal) this.active--
     }
