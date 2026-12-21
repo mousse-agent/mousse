@@ -467,6 +467,13 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       res.end(`<title>Long</title><p>${'A'.repeat(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + 1200)}</p>`)
       return
     }
+    if (req.url === '/details') {
+      res.end(`<!doctype html>
+        <title>Details</title>
+        <style>html,body{margin:0} details{position:fixed;left:0;top:0;width:240px} summary{height:40px;line-height:40px}</style>
+        <details><summary>First summary</summary><summary>Second summary</summary><p>Details revealed body</p></details>`)
+      return
+    }
     res.end(`<!doctype html>
       <title>Secret test</title>
       <style>body{font-family:sans-serif} .gone{display:none} .inv{visibility:hidden} .zero{opacity:0}</style>
@@ -520,8 +527,12 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       const remoteFrame = await mms.browserHost.captureFrame(thread.id, tab.id)
       expect(remoteFrame.text).toBeUndefined()
       expect(remoteFrame.loading).toBeUndefined()
+      expect(remoteFrame.url).toBeUndefined()
+      expect(remoteFrame.title).toBeUndefined()
       const observedFrame = await mms.browserHost.captureFrame(thread.id, tab.id, { observe: true })
       expect(observedFrame.documentVersion).toBe(page.documentVersion)
+      expect(observedFrame.url).toBe(`${base}/`)
+      expect(observedFrame.title).toBe('Secret test')
       expect(observedFrame.text).toContain('Dashboard')
       expect(observedFrame.loading).toBe(false)
       expect(page.text).toContain('Dashboard')
@@ -544,6 +555,23 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       ]) {
         expect(page.text, secret).not.toContain(secret)
       }
+
+      // Closed <details> keeps only its first <summary>, and opening reveals its body.
+      const detailsTab = await mms.browserHost.openTab(thread.id, { url: `${base}/details` })
+      await vi.waitFor(async () => {
+        expect((await mms.browserHost.listTabs()).find((entry) => entry.id === detailsTab.id)?.loading).toBe(false)
+      }, { timeout: 5000 })
+      const closedDetails = await mms.browserHost.readPage(thread.id, detailsTab.id)
+      expect(closedDetails.text).toContain('First summary')
+      expect(closedDetails.text).not.toContain('Second summary')
+      expect(closedDetails.text).not.toContain('Details revealed body')
+      await mms.browserHost.sendInput(thread.id, detailsTab.id, closedDetails.documentVersion, { kind: 'click', x: 0.1, y: 0.05 })
+      await vi.waitFor(async () => {
+        const openedDetails = await mms.browserHost.readPage(thread.id, detailsTab.id)
+        expect(openedDetails.text).toContain('First summary')
+        expect(openedDetails.text).toContain('Second summary')
+        expect(openedDetails.text).toContain('Details revealed body')
+      }, { timeout: 5000 })
 
       // Truncation bound is enforced.
       const longTab = await mms.browserHost.openTab(thread.id, { url: `${base}/long` })

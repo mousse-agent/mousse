@@ -286,8 +286,15 @@ export class AgentBrowser {
     const held = actionable ? undefined
       : !options.mayAct ? 'This turn only reads pages.'
       : holderNote(this.holder(caller, tab.id)) ?? 'The page changed while it was captured. Observe it again.'
+    const tabPatch = frame.loading !== undefined || frame.url !== undefined || frame.title !== undefined
+      ? {
+          ...(frame.url !== undefined ? { url: frame.url } : {}),
+          ...(frame.title !== undefined ? { title: frame.title } : {}),
+          ...(frame.loading !== undefined ? { loading: frame.loading, pendingUrl: frame.pendingUrl } : {})
+        }
+      : undefined
     return this.finishObservation(caller, tab, {
-      ...(frame.loading !== undefined ? { tabPatch: { loading: frame.loading, pendingUrl: frame.pendingUrl } } : {}),
+      ...(tabPatch ? { tabPatch } : {}),
       image: { mimeType: frame.mimeType, data: frame.data, width: frame.width, height: frame.height },
       text: frame.text,
       textTruncated: frame.textTruncated,

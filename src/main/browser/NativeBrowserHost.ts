@@ -292,13 +292,10 @@ export class NativeBrowserHost {
       signal.throwIfAborted()
       const viewport = registry.viewport(tabId)
       const pendingBefore = observe ? registry.pendingUrl(tabId) : undefined
+      const readSignal = pendingBefore ? AbortSignal.any([signal, AbortSignal.timeout(250)]) : signal
       const [focus, read] = await Promise.all([
-        observe && pendingBefore ? boundedRead(registry.focus(tabId), signal, 250, undefined) : registry.focus(tabId),
-        observe
-          ? (pendingBefore
-            ? boundedRead(registry.readText(tabId, AbortSignal.any([signal, AbortSignal.timeout(250)])), signal, 250, undefined)
-            : registry.readText(tabId, signal))
-          : Promise.resolve(undefined)
+        pendingBefore ? boundedRead(registry.focus(tabId), signal, 250, undefined) : registry.focus(tabId),
+        observe ? registry.readText(tabId, readSignal) : Promise.resolve(undefined)
       ])
       signal.throwIfAborted()
       this.assertUnchanged(registry, profileId, threadId, tabId, documentVersion)
@@ -315,6 +312,8 @@ export class NativeBrowserHost {
         ...(focus ? { focus } : {}),
         ...(downloads ? { downloads } : {}),
         ...(read ? { text: read.text, ...(read.truncated ? { textTruncated: true } : {}) } : {}),
+        url: info.url,
+        title: info.title,
         ...(pendingUrl ? { pendingUrl } : {}),
         loading: info.loading
       }
@@ -325,9 +324,7 @@ export class NativeBrowserHost {
       signal.throwIfAborted()
       const documentVersion = registry.documentVersion(tabId)
       const pendingBefore = registry.pendingUrl(tabId)
-      const read = pendingBefore
-        ? await boundedRead(registry.readText(tabId, AbortSignal.any([signal, AbortSignal.timeout(250)])), signal, 250, undefined)
-        : await registry.readText(tabId, signal)
+      const read = await registry.readText(tabId, pendingBefore ? AbortSignal.any([signal, AbortSignal.timeout(250)]) : signal)
       signal.throwIfAborted()
       this.assertUnchanged(registry, profileId, threadId, tabId, documentVersion)
       const info = registry.info(tabId)

@@ -34,6 +34,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   const downloads = new Map<string, import('../../src/shared/browserHostTransport').BrowserHostDownloads>()
   const pageText = new Map<string, { text: string; truncated?: boolean }>()
   let captureError: { code: string; message: string } | undefined
+  let captureOverride: ((tab: BrowserHostLiveTab) => Partial<import('../../src/shared/browserHostTransport').BrowserHostFrame>) | undefined
   let captureCount = 0
   let captureObserveFlags: Array<boolean> = []
   let readCount = 0
@@ -79,9 +80,10 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
           ok({ frame: {
             tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion,
             mimeType: 'image/png', data: PNG, width: 200, height: 100,
-            ...(message.params.observe ? { loading: tab.loading, ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}) } : {}),
+            ...(message.params.observe ? { url: tab.url, title: tab.title, loading: tab.loading, ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}) } : {}),
             ...(read ? { text: read.text, ...(read.truncated ? { textTruncated: true } : {}) } : {}),
-            ...(refused ? { downloads: refused } : {})
+            ...(refused ? { downloads: refused } : {}),
+            ...(message.params.observe && captureOverride ? captureOverride(tab) : {})
           } })
           return
         }
@@ -140,6 +142,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
     captureObserveFlags: () => captureObserveFlags,
     readCount: () => readCount,
     setCaptureError: (error?: { code: string; message: string }) => { captureError = error },
+    setCaptureOverride: (fn?: (tab: BrowserHostLiveTab) => Partial<import('../../src/shared/browserHostTransport').BrowserHostFrame>) => { captureOverride = fn },
     releaseList: () => { listRelease?.(); listGate = undefined },
     holdForget: () => { forgetGate = new Promise((resolve) => { forgetRelease = resolve }) },
     releaseForget: () => { forgetRelease?.(); forgetGate = undefined },
@@ -578,6 +581,37 @@ describe('agent browser tools', () => {
     }
     host.setCaptureError(undefined)
     expect(host.inputs).toEqual([])
+  })
+
+  it('uses fresh url and title from an agent frame after navigation redirect while keeping document fences', async () => {
+    const { ok, call, start, host } = await setup()
+    await start('parent')
+    await ok('parent', 'browser_open', { url: 'https://example.org/start' })
+    const tab = host.tabs[0]!
+    tab.title = 'Start'
+    tab.loading = true
+    tab.pendingUrl = 'https://example.org/jump'
+
+    // Simulate waitForContent finishing a redirect while captureFrame runs: fresh url/title/text and bumped documentVersion.
+    host.setCaptureOverride(() => ({
+      documentVersion: tab.documentVersion + 1,
+      url: 'https://example.org/landed',
+      title: 'Landed',
+      loading: false,
+      pendingUrl: undefined,
+      text: 'Arrived at landed page'
+    }))
+    const redirected = await ok('parent', 'browser_observe')
+    expect(redirected).toMatchObject({
+      tab: { url: 'https://example.org/landed', title: 'Landed', loading: false },
+      text: 'Arrived at landed page',
+      imageStatus: 'ok',
+      actionable: false,
+      note: expect.stringMatching(/page changed/i)
+    })
+    expect(redirected.tab.pendingUrl).toBeUndefined()
+    expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 10, y: 10 }))?.message).toMatch(/Observe the tab/)
+    host.setCaptureOverride(undefined)
   })
 
   it('marks the tab asked, exposes the ask text, waits until resumed, and invalidates stale observations', async () => {

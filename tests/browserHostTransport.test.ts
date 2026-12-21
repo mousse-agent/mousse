@@ -1236,12 +1236,15 @@ describe('local MMS <-> Electron main browser host transport', () => {
     expect(parseBrowserHostLiveTab({ ...validTab, pendingUrl: 'javascript:alert(1)' })).toBeNull()
 
     const validFrame = makeFrame('tab-1', 'thread-a', 1)
-    expect(parseBrowserHostFrame({ ...validFrame, text: 'Visible', textTruncated: false, loading: true, pendingUrl: 'https://example.test/next' })).toMatchObject({
+    expect(parseBrowserHostFrame({ ...validFrame, url: 'https://example.test/next', title: 'Next', text: 'Visible', textTruncated: false, loading: true, pendingUrl: 'https://example.test/pending' })).toMatchObject({
+      url: 'https://example.test/next',
+      title: 'Next',
       text: 'Visible',
       textTruncated: false,
       loading: true,
-      pendingUrl: 'https://example.test/next'
+      pendingUrl: 'https://example.test/pending'
     })
+    expect(parseBrowserHostFrame({ ...validFrame, url: 'javascript:alert(1)' })).toBeNull()
     expect(parseBrowserHostFrame({ ...validFrame, text: 'x'.repeat(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + 1) })).toBeNull()
 
     expect(parseBrowserHostPageSnapshot({

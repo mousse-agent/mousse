@@ -132,6 +132,10 @@ export interface BrowserHostFrame {
   text?: string
   /** True when `text` was truncated at `BROWSER_HOST_MAX_PAGE_TEXT_CHARS`. */
   textTruncated?: boolean
+  /** Committed URL when requested with `observe`. */
+  url?: string
+  /** Current page title when requested with `observe`. */
+  title?: string
   /** Requested http(s) URL while a main-frame navigation is pending and differs from the committed URL. */
   pendingUrl?: string
   /** Whether the tab's page was still loading when read. */
@@ -744,7 +748,7 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
 
 export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
   if (!isPlainRecord(value)) return null
-  if (!hasOnlyKeys(value, ['tabId', 'threadId', 'documentVersion', 'mimeType', 'data', 'width', 'height', 'viewport', 'focus', 'downloads', 'text', 'textTruncated', 'pendingUrl', 'loading'])) {
+  if (!hasOnlyKeys(value, ['tabId', 'threadId', 'documentVersion', 'mimeType', 'data', 'width', 'height', 'viewport', 'focus', 'downloads', 'text', 'textTruncated', 'url', 'title', 'pendingUrl', 'loading'])) {
     return null
   }
   const downloads = value.downloads === undefined ? undefined : parseDownloads(value.downloads)
@@ -754,6 +758,8 @@ export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
   if (viewport === null || focus === null) return null
   if (value.text !== undefined && (typeof value.text !== 'string' || value.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS)) return null
   if (value.textTruncated !== undefined && typeof value.textTruncated !== 'boolean') return null
+  if (value.url !== undefined && (typeof value.url !== 'string' || value.url.length > BROWSER_HOST_MAX_URL_LENGTH || (value.url !== '' && !isWebUrl(value.url)))) return null
+  if (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > BROWSER_HOST_MAX_TITLE_LENGTH)) return null
   if (value.pendingUrl !== undefined && (typeof value.pendingUrl !== 'string' || value.pendingUrl.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(value.pendingUrl))) return null
   if (value.loading !== undefined && typeof value.loading !== 'boolean') return null
   if (!isValidBrowserTabId(value.tabId) || !isValidLocalThreadId(value.threadId)) return null
@@ -787,6 +793,8 @@ export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
     ...(downloads ? { downloads } : {}),
     ...(value.text !== undefined ? { text: value.text } : {}),
     ...(value.textTruncated !== undefined ? { textTruncated: value.textTruncated } : {}),
+    ...(value.url !== undefined ? { url: value.url } : {}),
+    ...(value.title !== undefined ? { title: value.title } : {}),
     ...(value.pendingUrl !== undefined ? { pendingUrl: value.pendingUrl } : {}),
     ...(value.loading !== undefined ? { loading: value.loading } : {})
   }

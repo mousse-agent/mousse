@@ -209,6 +209,13 @@ const pageTextScript = (maxChars: number): string => `(() => {
       const block = BLOCK_TAGS.has(tag);
       if (block && len > 0) pendingBreak = true;
       if (tag === 'BR' || tag === 'HR') return;
+      if (tag === 'DETAILS' && !node.open) {
+        for (let child = node.firstChild; child; child = child.nextSibling) {
+          if (child.nodeType === 1 && child.tagName === 'SUMMARY') { walk(child, depth + 1); break; }
+        }
+        if (block && len > 0) pendingBreak = true;
+        return;
+      }
       if (node.shadowRoot) walk(node.shadowRoot, depth + 1);
       for (let child = node.firstChild; child; child = child.nextSibling) {
         walk(child, depth + 1);
