@@ -3753,6 +3753,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (title.length > THREAD_TITLE_MAX_CHARS) throw new Error(`title must be at most ${THREAD_TITLE_MAX_CHARS} characters`)
         if (args.workspace !== undefined && args.workspace !== 'project' && args.workspace !== 'new_worktree')
           throw new Error("workspace must be 'project' or 'new_worktree'")
+        const workspace: 'project' | 'new_worktree' = args.workspace === 'new_worktree' ? 'new_worktree' : 'project'
         if (projectId === null && workspace === 'new_worktree')
           throw new Error('workspace "new_worktree" needs a project: a thread in No project works in its own folder. Leave workspace out, or give a Git project\'s ID. No thread was created.')
         for (const key of ['instanceId', 'model', 'effort'] as const)
