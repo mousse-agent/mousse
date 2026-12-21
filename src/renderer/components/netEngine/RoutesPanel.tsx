@@ -1,39 +1,64 @@
-import { useState, type FormEvent } from 'react'
-import type { NetEngineDevice } from '../../../shared/netEngine/local'
+import { useState, type FormEvent, type ReactNode } from 'react'
+import type { GrantWay, NetEngineDevice } from '../../../shared/netEngine/local'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { parseRoute, routeText } from '../../../shared/netEngine/routes'
-import { RowMenu } from '../integrations/RowMenu'
-import { SettingsRow, Switch } from '../settings/SettingsRow'
-import { classOf, deviceDirectNote, deviceRoutes, engineLink, inboundWayRows, ROUTE_KIND } from './engineRows'
+import { Plus, X } from '../../lib/icons'
+import { RowMenu, type RowMenuItem } from '../integrations/RowMenu'
+import {
+  classOf,
+  deviceDirectNote,
+  deviceRoutes,
+  engineLink,
+  inboundWayRows,
+  ROUTE_KIND,
+  type DeviceRoute,
+  type WayHere
+} from './engineRows'
 import { SshAddSteps } from './SshAddSteps'
 
-type Adding = 'tailnet' | 'ssh' | 'address' | 'quic'
+type Adding = 'tailnet' | 'ssh' | 'address'
 
-const STATE_WORDS = { 'in use': 'In use', available: 'Available', 'not confirmed': 'Not confirmed', failed: 'Failed' } as const
+/** The state word at a route's right edge. A route standing by says nothing: its row is dimmed instead. */
+const STATE_WORDS: Partial<Record<DeviceRoute['state'], string>> = {
+  'in use': 'In use',
+  'not confirmed': 'Not confirmed',
+  failed: 'Failed'
+}
+
+const STATE_CLASS: Partial<Record<DeviceRoute['state'], string>> = {
+  'in use': 'settings-status-ok',
+  failed: 'settings-status-warn'
+}
 
 /**
- * A device's routes in its open row. The routes this computer dials it on, in the route selector's cost order (same
- * network, Tailscale, internet and Direct QUIC, tunnel and SSH, relay): each with its kind, address and state, and a
- * route that failed with why, in plain words. The cheapest route that works is the one in use. Add route adds a kind
- * (Tailscale, SSH, a port forward or tunnel, Direct QUIC); the helper's refusal (Direct QUIC needs a relay route) shows
- * as the section's error. Remove removes a route for good.
+ * A device's routes in its open row, as two lists, one per direction.
  *
- * Apart from those, for a device that uses this computer (a phone, a computer let in): the ways it may reach this
- * computer over, each with a switch (its grant's ways, which the helper enforces). Turning one off closes its
- * connections over that way only; this computer's own tunnels and relays stay as they are for every other device
- * (Reach this computer manages them). A phone, or a computer only let in, shows only those ways once they are known.
+ * "This computer reaches it at": the routes this computer dials it on, in the route selector's cost order (same
+ * network, Tailscale, internet and Direct QUIC, tunnel and SSH, relay). Each line has its kind, its address with any
+ * note, and its state; the cheapest route that works is the one in use, and the others are dimmed. A line's menu uses
+ * it (pins the route selector to it), copies its address or removes it. Add address adds a kind (Tailscale, a port
+ * forward or tunnel, SSH, Direct QUIC); the helper's refusal (Direct QUIC needs a relay route) shows as the section's
+ * error. A device this computer doesn't dial lists only how it is connected, under "Connected over".
+ *
+ * "It may connect here over", for a device that uses this computer (a phone, a computer let in): the ways its grant
+ * allows, which the helper enforces, each with this computer's own address for that way, or "Not set up here".
+ * Allow a way in adds one; a line's menu stops allowing it, which closes its connections over that way only. This
+ * computer's own tunnels and relays stay as they are for every other device (Reach this computer manages them).
  */
 export function RoutesPanel({
   device,
   busy,
   action,
-  onChanged
+  onChanged,
+  here = {}
 }: {
   device: NetEngineDevice
   busy: boolean
   /** Runs a daemon call; answers undefined when it failed (the section shows the error). */
   action: (method: PlatformRequestMethod, params: unknown) => Promise<unknown>
   onChanged: () => void
+  /** This computer's own side of each way in (`waysHere`). */
+  here?: Partial<Record<GrantWay, WayHere>>
 }) {
   const [adding, setAdding] = useState<Adding>()
   const [text, setText] = useState('')
@@ -52,7 +77,18 @@ export function RoutesPanel({
   const waysIn = inboundWayRows(device)
   const dials = !phone && device.direction !== 'in'
   const listsRoutes = dials || !waysIn.length
+  // While a chosen route isn't the one in use, the line says so, with the way back to automatic selection.
+  const choiceNote = !choice?.preferred || selected?.state === 'in use'
+    ? undefined
+    : selected?.state === 'failed' || choice.checks.find(check => check.key === choice.preferred)?.failed || !selected
+      ? 'Your route is unavailable. Using automatic selection until it reconnects.'
+      : 'Waiting for your chosen route. Automatic selection is active.'
 
+  const open = (kind: Adding) => {
+    setAdding(kind)
+    setText('')
+  }
+  const cancel = () => setAdding(undefined)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const address = withPort(text.trim(), device)
@@ -62,246 +98,280 @@ export function RoutesPanel({
     }
   }
 
-  return (
-    <>
-    {listsRoutes && (
-    <div className="engine-routes" role="group" aria-label={dials ? `Routes to ${device.name}` : `Routes used by ${device.name}`}>
-      {choice && (
-        <SettingsRow
-          indent
-          title="Route selection"
-          description={!choice.preferred ? 'Automatic' : selected?.state === 'in use'
-            ? 'Using the route you chose'
-            : selected?.state === 'failed' || choice.checks.find(check => check.key === choice.preferred)?.failed || !selected
-              ? 'Your route is unavailable. Using automatic selection until it reconnects.'
-              : 'Waiting for your chosen route. Automatic selection is active.'}
-          control={choice.preferred && (
-            <button type="button" className="settings-btn" disabled={busy} onClick={() => choose('automatic')}>
-              Automatic
-            </button>
-          )}
-        />
-      )}
-      {directNote && (
-        <SettingsRow
-          indent
-          data-route-note="direct"
-          title="Direct"
-          description={
-            <span className="engine-row-line" title={directNote.reason}>
-              {directNote.why}
-            </span>
-          }
-        />
-      )}
-      {routes.map((route) => (
-        <SettingsRow
-          key={route.key}
-          indent
-          data-route-state={route.state}
-          data-route-key={route.key}
-          title={ROUTE_KIND[route.cls]}
-          description={
-            <span className="engine-row-line">
-              {route.address && (
-                <>
-                  <span title={route.full}>{route.address}</span>
-                  {' · '}
-                </>
-              )}
-              <span
-                className={route.state === 'failed' ? 'settings-status-warn' : route.state === 'in use' ? 'engine-route-live' : undefined}
-                title={route.reason}
-              >
-                {route.state === 'failed' && route.why ? route.why : STATE_WORDS[route.state]}
-              </span>
-              {route.state !== 'failed' && route.why && <span title={route.reason}>{` · ${route.why}`}</span>}
-              {route.link && <span>{` · ${route.link}`}</span>}
-              {choice && route.cls === 'quic' && <span> · Automatic only</span>}
-            </span>
-          }
-          control={
-            <>
-            {choice?.checks.some(check => check.key === route.key) && (
-              <button type="button" className="settings-btn" disabled={busy || choice.preferred === route.key}
-                onClick={() => choose(route.key)}>
-                {choice.preferred === route.key ? 'Chosen' : 'Use'}
-              </button>
-            )}
-            {route.remove ? (
-              <RowMenu
-                label={`Actions for ${ROUTE_KIND[route.cls]} ${route.address ?? ''}`.trim()}
-                disabled={busy}
-                items={[
-                  {
-                    label: 'Remove route',
-                    danger: true,
-                    action: 'engine-route-remove',
-                    onSelect: () => void action(route.remove!.method, route.remove!.params)
-                  }
-                ]}
-              />
-            ) : undefined}
-            </>
-          }
-        />
-      ))}
+  const routeLine = (route: DeviceRoute) => {
+    const live = route.state === 'in use'
+    // A same-network preference is the automatic search: the line it found stands for it.
+    const chosen = !!choice?.preferred && (choice.preferred === route.key || route === selected)
+    const where = [
+      route.address,
+      route.why,
+      route.link,
+      chosen ? 'Chosen' : undefined,
+      choice && route.cls === 'quic' ? 'Automatic only' : undefined
+    ].filter(Boolean).join(' · ')
+    const copy = copyText(route, device)
+    const items: RowMenuItem[] = []
+    if (choice?.preferred !== route.key && choice?.checks.some(check => check.key === route.key))
+      items.push({ label: 'Use this route', action: 'engine-route-use', onSelect: () => choose(route.key) })
+    if (chosen) items.push({ label: 'Choose automatically', action: 'engine-route-automatic', onSelect: () => choose('automatic') })
+    if (copy)
+      items.push({ label: 'Copy address', action: 'engine-route-copy', onSelect: () => void navigator.clipboard?.writeText(copy) })
+    if (route.remove) {
+      const { method, params } = route.remove
+      items.push({ label: 'Remove route', danger: true, action: 'engine-route-remove', onSelect: () => void action(method, params) })
+    }
+    return (
+      <Line
+        key={route.key}
+        live={live}
+        kind={ROUTE_KIND[route.cls]}
+        where={where}
+        whereTitle={[route.full, route.reason].filter(Boolean).join('\n') || undefined}
+        state={STATE_WORDS[route.state]}
+        stateClass={STATE_CLASS[route.state]}
+        menu={items.length ? (
+          <RowMenu label={`Actions for ${ROUTE_KIND[route.cls]} ${route.address ?? ''}`.trim()} disabled={busy} items={items} />
+        ) : undefined}
+        data={{ 'data-route-state': route.state, 'data-route-key': route.key }}
+      />
+    )
+  }
 
-      {!dials ? null : !adding ? (
-        <SettingsRow
-          indent
-          title={
-            <button
-              type="button"
-              className="settings-btn"
-              disabled={busy}
-              title="The cheapest route that works is used; a cheaper one takes over as soon as it works."
-              onClick={() => setAdding('tailnet')}
-            >
-              Add route
-            </button>
-          }
+  // Kinds Add address offers. Direct QUIC has no address, so it is added as soon as it is picked.
+  const quicAdded = routes.some((route) => route.key === 'quic' && route.remove)
+  const kinds: RowMenuItem[] = [
+    { label: 'Tailscale', detail: `${device.name}'s Tailscale address`, action: 'engine-route-add-tailnet', onSelect: () => open('tailnet') },
+    { label: 'Port forward or tunnel', detail: 'A public address or an https:// link', action: 'engine-route-add-address', onSelect: () => open('address') },
+    { label: 'SSH', detail: 'Sign in as user@host', action: 'engine-route-add-ssh', onSelect: () => open('ssh') },
+    ...(quicAdded ? [] : [{
+      label: 'Direct QUIC',
+      detail: 'Through a relay route, no address',
+      action: 'engine-route-add-quic',
+      onSelect: () => void action('netEngine.address.add', { node: device.node, address: 'quic' })
+    }])
+  ]
+
+  const addForm = adding === 'ssh' ? (
+    <div className="engine-route-adding">
+      <div className="engine-route-line engine-route-form">
+        <span className="engine-route-lead" aria-hidden="true"><Plus size={14} /></span>
+        <span className="engine-route-kind">SSH</span>
+        <span />
+        <CancelButton onClick={cancel} />
+      </div>
+      <div className="engine-route-ssh">
+        <SshAddSteps
+          onDone={() => {
+            setAdding(undefined)
+            onChanged()
+          }}
         />
-      ) : (
-        <div className="engine-route-add" role="group" aria-label="Add route">
-          <div className="engine-route-kinds" role="radiogroup" aria-label="Kind">
-            {(
-              [
-                ['tailnet', 'Tailscale'],
-                ['ssh', 'SSH'],
-                ['address', 'Port forward or tunnel'],
-                ['quic', 'Direct QUIC']
-              ] as const
-            ).map(([kind, label]) => (
-              <button
-                key={kind}
-                type="button"
-                role="radio"
-                aria-checked={adding === kind}
-                className={`settings-btn${adding === kind ? ' engine-route-kind-on' : ''}`}
-                onClick={() => {
-                  setAdding(kind)
-                  setText('')
-                }}
-              >
-                {label}
-              </button>
-            ))}
-            <button type="button" className="settings-btn" onClick={() => setAdding(undefined)}>
-              Cancel
-            </button>
-          </div>
-          {adding === 'quic' ? (
-            <div className="engine-paste">
-              <span className="engine-row-line">Punched through a relay route; it needs one.</span>
-              <button
-                type="button"
-                className="settings-btn primary"
-                disabled={busy}
-                onClick={() =>
-                  void action('netEngine.address.add', { node: device.node, address: 'quic' }).then((done) => {
-                    // Only this form closes: another kind picked meanwhile stays open.
-                    if (done) setAdding((current) => (current === 'quic' ? undefined : current))
-                  })
-                }
-              >
-                Add
+      </div>
+    </div>
+  ) : adding ? (
+    <form className="engine-route-line engine-route-form" onSubmit={(event) => void submit(event)} aria-label="Add address">
+      <span className="engine-route-lead" aria-hidden="true"><Plus size={14} /></span>
+      <span className="engine-route-kind">{adding === 'tailnet' ? 'Tailscale' : 'Address'}</span>
+      <input
+        className="settings-input"
+        value={text}
+        autoFocus
+        list={adding === 'tailnet' && tailnetOffered.length ? `tailnet-${device.node}` : undefined}
+        placeholder={adding === 'tailnet' ? '100.101.7.2:47100' : '203.0.113.7:47100 or https://…'}
+        aria-label={adding === 'tailnet' ? 'Tailscale address' : 'Address'}
+        title={
+          adding === 'tailnet'
+            ? `${device.name}'s Tailscale address, as Tailscale shows it.`
+            : `Your router's public address for ${device.name}, or its tunnel's https:// address.`
+        }
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return
+          event.preventDefault()
+          event.stopPropagation()
+          cancel()
+        }}
+      />
+      {adding === 'tailnet' && !!tailnetOffered.length && (
+        <datalist id={`tailnet-${device.node}`}>
+          {tailnetOffered.map((route) => (
+            <option key={route} value={routeText(route)} />
+          ))}
+        </datalist>
+      )}
+      <span className="engine-route-form-actions">
+        <button type="submit" className="settings-btn" disabled={busy || !text.trim()} title="Adding it allows it.">
+          Add
+        </button>
+        <CancelButton onClick={cancel} />
+      </span>
+    </form>
+  ) : (
+    <AddLine label="Add address" menuLabel={`Add an address for ${device.name}`} items={kinds} disabled={busy} />
+  )
+
+  // The ways in: the ones its grant allows as lines, the others under Allow a way in.
+  const allowed = waysIn.filter((row) => row.on)
+  const notAllowed = waysIn.filter((row) => !row.on)
+  const quicOn = allowed.some((row) => row.way === 'quic')
+  const setWays = (ways: GrantWay[]) => void action('netEngine.grant.setWays', { node: device.node, ways })
+
+  return (
+    <div className="engine-routes">
+      {listsRoutes && (
+        <div role="group" aria-label={dials ? `Routes to ${device.name}` : `Routes used by ${device.name}`}>
+          <div className="engine-routes-head" aria-hidden="true">{dials ? 'This computer reaches it at' : 'Connected over'}</div>
+          {choiceNote && (
+            <div className="engine-routes-note" data-route-note="choice">
+              <span>{choiceNote}</span>
+              <button type="button" className="settings-btn" disabled={busy} onClick={() => choose('automatic')}>
+                Automatic
               </button>
             </div>
-          ) : adding === 'ssh' ? (
-            <SshAddSteps
-              onDone={() => {
-                setAdding(undefined)
-                onChanged()
-              }}
-            />
-          ) : (
-            <form className="engine-paste" onSubmit={(event) => void submit(event)}>
-              <input
-                className="settings-input"
-                value={text}
-                autoFocus
-                list={adding === 'tailnet' && tailnetOffered.length ? `tailnet-${device.node}` : undefined}
-                placeholder={adding === 'tailnet' ? '100.101.7.2:47100' : '203.0.113.7:47100 or https://…'}
-                aria-label={adding === 'tailnet' ? 'Tailscale address' : 'Address'}
-                title={
-                  adding === 'tailnet'
-                    ? `${device.name}'s Tailscale address, as Tailscale shows it.`
-                    : `Your router's public address for ${device.name}, or its tunnel's https:// address.`
+          )}
+          <div role="list">{routes.map(routeLine)}</div>
+          {directNote && (
+            <div className="engine-routes-note" data-route-note="direct">
+              <span title={directNote.reason}>{directNote.why}</span>
+            </div>
+          )}
+          {dials && addForm}
+        </div>
+      )}
+      {waysIn.length > 0 && (
+        <div role="group" aria-label={`Ways ${device.name} may reach this computer`}>
+          <div className="engine-routes-head" aria-hidden="true">It may connect here over</div>
+          <div role="list">
+            {allowed.map((row) => {
+              const label = ROUTE_KIND[row.way]
+              const mine = here[row.way]
+              const link = row.inUse ? engineLink(device) : undefined
+              const where = mine?.missing ? 'Not set up here' : [mine?.text, link].filter(Boolean).join(' · ')
+              const items: RowMenuItem[] = []
+              if (mine?.text && row.way !== 'quic')
+                items.push({ label: "Copy this computer's address", action: 'engine-way-copy', onSelect: () => void navigator.clipboard?.writeText(mine.full ?? mine.text!) })
+              items.push({
+                label: 'Stop allowing',
+                danger: true,
+                disabled: row.blocked === 'last-way',
+                detail: row.blocked === 'last-way'
+                  ? 'At least one way stays on'
+                  : row.inUse
+                    ? `Disconnects ${device.name} now`
+                    : row.way === 'relay' && quicOn
+                      ? 'Direct QUIC stops too'
+                      : undefined,
+                action: 'engine-way-off',
+                ariaLabel: `Stop letting ${device.name} reach this computer over ${label}`,
+                onSelect: () => setWays(row.next)
+              })
+              return (
+                <Line
+                  key={row.way}
+                  live={row.inUse}
+                  kind={label}
+                  where={where}
+                  whereClass={mine?.missing ? 'settings-status-warn' : undefined}
+                  whereTitle={mine?.missing
+                    ? `Nothing is set up on this computer for ${label} yet, so allowing it lets nothing in for now.`
+                    : mine?.full}
+                  state={row.inUse ? 'In use' : undefined}
+                  stateClass="settings-status-ok"
+                  menu={<RowMenu label={`Actions for ${label}`} disabled={busy} items={items} />}
+                  data={{ 'data-way': row.way }}
+                />
+              )
+            })}
+          </div>
+          {notAllowed.length > 0 && (
+            <AddLine
+              label="Allow a way in"
+              menuLabel={`Let ${device.name} connect here over`}
+              disabled={busy}
+              items={notAllowed.map((row) => {
+                const label = ROUTE_KIND[row.way]
+                const mine = here[row.way]
+                return {
+                  label,
+                  disabled: row.blocked === 'needs-relay',
+                  detail: row.blocked === 'needs-relay'
+                    ? 'Needs Relay first'
+                    : mine?.missing
+                      ? 'Not set up here yet'
+                      : mine?.text,
+                  action: 'engine-way-on',
+                  ariaLabel: `Let ${device.name} reach this computer over ${label}`,
+                  onSelect: () => setWays(row.next)
                 }
-                onChange={(event) => setText(event.target.value)}
-              />
-              {adding === 'tailnet' && !!tailnetOffered.length && (
-                <datalist id={`tailnet-${device.node}`}>
-                  {tailnetOffered.map((route) => (
-                    <option key={route} value={routeText(route)} />
-                  ))}
-                </datalist>
-              )}
-              <button
-                type="submit"
-                className="settings-btn primary"
-                disabled={busy || !text.trim()}
-                title="Adding it allows it."
-              >
-                Add
-              </button>
-            </form>
+              })}
+            />
           )}
         </div>
       )}
     </div>
-    )}
-    {waysIn.length > 0 && (
-      <div className="engine-routes" role="group" aria-label={`Ways ${device.name} may reach this computer`}>
-        <SettingsRow title="Can reach this computer over" />
-        {waysIn.map((row) => {
-          const label = ROUTE_KIND[row.way]
-          const link = row.inUse ? engineLink(device) : undefined
-          return (
-            <SettingsRow
-              key={row.way}
-              indent
-              data-way={row.way}
-              disabled={row.blocked === 'needs-relay'}
-              title={label}
-              description={
-                row.blocked === 'needs-relay' ? (
-                  <span className="engine-row-line">Needs Relay</span>
-                ) : row.inUse ? (
-                  <span className="engine-row-line">
-                    <span className="engine-route-live">In use</span>
-                    {link && ` · ${link}`}
-                  </span>
-                ) : undefined
-              }
-              control={
-                <span
-                  title={
-                    row.blocked === 'last-way'
-                      ? 'At least one way stays on. Remove the device to stop it using this computer.'
-                      : row.blocked === 'needs-relay'
-                        ? 'Direct QUIC starts through a relay connection. Turn Relay on first.'
-                        : row.on && row.inUse
-                          ? `Turning it off disconnects ${device.name} now.`
-                          : undefined
-                  }
-                >
-                  <Switch
-                    checked={row.on}
-                    label={`${device.name} may reach this computer over ${label}`}
-                    disabled={busy || !!row.blocked}
-                    onChange={() => void action('netEngine.grant.setWays', { node: device.node, ways: row.next })}
-                  />
-                </span>
-              }
-            />
-          )
-        })}
-      </div>
-    )}
-    </>
   )
+}
+
+/** One route or way: its kind, where (an address and notes), its state, and its menu. Lines not in use are dimmed. */
+function Line({
+  live,
+  kind,
+  where,
+  whereClass,
+  whereTitle,
+  state,
+  stateClass,
+  menu,
+  data
+}: {
+  live: boolean
+  kind: string
+  where: string
+  whereClass?: string
+  whereTitle?: string
+  state?: string
+  stateClass?: string
+  menu?: ReactNode
+  data: Record<string, string>
+}) {
+  return (
+    <div className={`engine-route-line${live ? ' is-live' : ''}`} role="listitem" {...data}>
+      <span className="engine-route-lead" aria-hidden="true">{live && <span className="engine-route-dot" />}</span>
+      <span className="engine-route-kind">{kind}</span>
+      <span className={`engine-route-where${whereClass ? ` ${whereClass}` : ''}`} title={whereTitle}>{where}</span>
+      <span className={`engine-route-state${state && stateClass ? ` ${stateClass}` : ''}`}>{state}</span>
+      <span className="engine-route-more">{menu}</span>
+    </div>
+  )
+}
+
+/** The last line of a list: a + and what it adds, opening the menu of what can be added. */
+function AddLine({ label, menuLabel, items, disabled }: { label: string; menuLabel: string; items: RowMenuItem[]; disabled: boolean }) {
+  return (
+    <RowMenu
+      label={menuLabel}
+      items={items}
+      disabled={disabled}
+      placement="below-start"
+      buttonClassName="engine-route-add"
+      trigger={<><span className="engine-route-lead" aria-hidden="true"><Plus size={14} /></span><span>{label}</span></>}
+    />
+  )
+}
+
+function CancelButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="settings-icon-btn" aria-label="Cancel" title="Cancel (Esc)" onClick={onClick}>
+      <X size={14} aria-hidden="true" />
+    </button>
+  )
+}
+
+/** What Copy address copies: the address of an address or SSH route, as typed to add it. None for the others. */
+function copyText(route: DeviceRoute, device: NetEngineDevice): string | undefined {
+  if (route.key === 'ssh') return device.ssh
+  const parsed = parseRoute(route.key)
+  return parsed?.kind === 'tcp' || parsed?.kind === 'ssh' ? routeText(route.key) : undefined
 }
 
 /**
