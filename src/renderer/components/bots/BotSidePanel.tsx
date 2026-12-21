@@ -453,7 +453,7 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
   const showSideView = state.show
   useEffect(() => registerBotBrowserOpener(profileId, bot.id, (thread, tabId) => {
     if (home) setOpenedFromPip({ home, thread })
-    if (tabId) selectNativeTab(thread, tabId)
+    if (tabId) void selectNativeTab(thread, tabId).catch(() => {})
     showSideView('browser')
   }), [profileId, bot.id, home, showSideView])
   useLayoutEffect(() => () => usePanelTargetStore.getState().unbind(boundBot.current), [])
