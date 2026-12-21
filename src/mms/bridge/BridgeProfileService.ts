@@ -1100,6 +1100,7 @@ export class BridgeProfileService {
       profileHome: services.getProfileHomeDir(),
       profileId: services.profileId,
       threads: services.threads,
+      worktreeEnded: () => services.storageCleanup?.sweepDeletedSoon(),
       runtime: {
         resolveAgent: (agent) => concrete.resolveAgent(agent),
         run: (request) => this.track(concrete.run(request))

@@ -145,3 +145,55 @@ export async function gitSucceeds(cwd: string, args: string[]): Promise<boolean>
   const argv = await withoutRepoProgramsAsync(cwd, args)
   return (await runGitProcess(argv, { cwd, env: repoProgramEnv() })).status === 0
 }
+
+/** What reading one ref found: its commit, absent (`sha` unset), or why it can't be read. */
+export type DirectRef = { sha?: string; error?: undefined } | { error: string; sha?: undefined }
+
+/**
+ * Bytes of ref names per Git process. Windows limits a whole command line to 32,767 characters, and the central check
+ * adds its own options (`withoutRepoProgramsAsync`), so a long list is read in parts well below that.
+ */
+const REF_ARGUMENT_BYTES = 12_000
+
+/**
+ * The commits `refs` point at in the repository at `cwd`, for comparing with values Mousse recorded, one Git process
+ * per part of the list instead of two per ref (`readDirectLifecycleRefAsync`). Names are matched exactly (Git's patterns
+ * match whole folders too). A symbolic ref reads as an error, never as its target. A ref Git leaves out of the listing
+ * reads as absent; that includes a symbolic ref whose target is missing, which Git skips without a word, so the answer
+ * is only for comparing with an expected commit, where absent and unreadable both differ.
+ *
+ * When Git warns or fails (a corrupt loose ref makes it warn and leave that ref out), that part is read again ref by
+ * ref, so one broken ref is an error for that ref alone and not for every pin in the repository.
+ */
+export async function readDirectRefsAsync(cwd: string, refs: readonly string[]): Promise<Map<string, DirectRef>> {
+  const result = new Map<string, DirectRef>()
+  const wanted = [...new Set(refs)]
+  const parts: string[][] = []
+  for (let part: string[] = [], bytes = 0, index = 0; index < wanted.length; index++) {
+    const ref = wanted[index]!
+    if (part.length && bytes + ref.length + 1 > REF_ARGUMENT_BYTES) { parts.push(part); part = []; bytes = 0 }
+    part.push(ref); bytes += ref.length + 1
+    if (index === wanted.length - 1) parts.push(part)
+  }
+  for (const part of parts) {
+    const args = ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', ...part]
+    const listing = await runGitProcess(await withoutRepoProgramsAsync(cwd, args), { cwd, env: repoProgramEnv({ ...process.env, ...await gitDirectoryEnvAsync(cwd), ...READ_ONLY_GIT_ENV }), timeout: 30_000, maxBuffer: 32 * 1024 * 1024 })
+    if (listing.error || listing.status !== 0 || listing.stderr.trim()) {
+      for (const ref of part) {
+        try { result.set(ref, { sha: await readDirectLifecycleRefAsync(cwd, ref) }) }
+        catch (error) { result.set(ref, { error: (error as Error).message }) }
+      }
+      continue
+    }
+    const inPart = new Set(part)
+    for (const row of listing.stdout.split(/\r?\n/)) {
+      const [name, sha, symref] = row.split('\0')
+      if (!name || !inPart.has(name)) continue
+      if (symref) result.set(name, { error: `Symbolic resource reference is not cleanup authority: ${name}` })
+      else if (!sha || !/^[a-f0-9]{40,64}$/.test(sha) || /^0+$/.test(sha)) result.set(name, { error: `Existing resource reference is malformed or unreadable: ${name}` })
+      else result.set(name, { sha })
+    }
+    for (const ref of part) if (!result.has(ref)) result.set(ref, {})
+  }
+  return result
+}

@@ -7,7 +7,7 @@ import type { ChangeReceipt } from '../../shared/threadActions'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { keptFilesFromListing, PRESERVED_REF_FORMAT, PRESERVED_REFS, type KeptFilesRef } from '../actions/preservedFiles'
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
-import { lifecycleGitAsync, lifecycleReadAsync, readDirectLifecycleRefAsync } from './WorktreeRetirementService'
+import { lifecycleGitAsync, lifecycleReadAsync, readDirectLifecycleRefAsync } from './lifecycleGit'
 
 /** What a purge releases for a thread that worked in its project's own folder: refs only, in that folder's repository. */
 export type ProjectFolderPurgeRefs =

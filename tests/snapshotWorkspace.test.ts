@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withGitMutationLocks } from '../src/mms/actions/GitOperationCoordinator'
 import { expireTrashedSnapshotRefs, releaseSnapshotRefs, releaseThreadSnapshots } from '../src/mms/actions/SnapshotRefReleaseService'
-import { WORKTREE_TRASH_QUIET_MS } from '../src/mms/lifecycle/WorktreeRetirementService'
 import { expirePreservedFiles } from '../src/mms/actions/preservedFiles'
 import { legacyAbortRefAsync } from './support/legacyAbortRef'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
@@ -727,7 +726,7 @@ describe('what happens to a store when its owner goes', () => {
     expect(expireSnapshotTrash(Date.now() + 30 * 60_000, home)).toEqual([{ name: trashed, removed: false, reason: 'Waiting in the trash' }])
     expect(expireSnapshotTrash(Date.now() + SNAPSHOT_TRASH_QUIET_MS + 60_000, home)).toMatchObject([{ name: trashed, removed: true }])
     expect(readdirSync(snapshotTrashRoot(home))).toEqual([])
-    expect(SNAPSHOT_TRASH_QUIET_MS).toBe(WORKTREE_TRASH_QUIET_MS)
+    expect(SNAPSHOT_TRASH_QUIET_MS).toBe(60 * 60_000)
   })
 
   it('moves a deleted thread’s kept files to the trash in a shared store, keeps the other thread’s, and expires them after an hour', async () => {
