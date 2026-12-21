@@ -1698,7 +1698,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           {remote
             ? <span className="bot-header-name"><h1>{bot.name}</h1>{bot.lives && <ComputerBadgeView name={bot.lives.name} state={unreachable ? 'offline' : 'online'} of="bot" className="bot-header-computer" />}</span>
             : <button type="button" className="bot-header-name" tabIndex={-1} aria-hidden onClick={toggleAbout}><h1>{bot.name}</h1></button>}
-          {unreachable && <span className="bot-presence" data-kind="offline" role="status">Offline</span>}
         </div>
         {!unreachable && <BotJobsButton bot={bot} />}
         <BotTasksButton botId={bot.id} tasks={bot.tasks} />

@@ -72,8 +72,8 @@ function BotRow({ bot, marks, active, happyUntil, stale = false, matchSnippet, o
   const away = Boolean(bot.lives?.offline)
   // One whose computer's list could not be read just now: faded, its state as last known.
   const line = away ? { tone: 'idle' as const, text: 'Offline', resting: true } : stale ? { tone: 'idle' as const, text: 'Last known', resting: true } : presenceRow(summaryPresence(bot))
-  // Its chat is open: that chat says what it does now, once.
-  const said = away || stale || !active
+  // Its chat is open: that chat says what it does now, once, and that its computer is offline (above the composer).
+  const said = stale || !active
   const replyPreviews = useReplyPreviews()
   const preview = matchSnippet ?? ((line.resting || !said) && replyPreviews && !away && !stale ? bot.lastReply : undefined)
   const time = bot.last ? formatMessageTime(bot.last.at) : undefined

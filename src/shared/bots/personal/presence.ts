@@ -42,6 +42,11 @@ export interface BotPresence {
    * background commands): "+2 more". Every running thing when neither names one.
    */
   more: number
+  /**
+   * Something waits on the owner (a question, a permission ask, an action to send, held messages), whatever the state
+   * shows: a stuck bot can also have a question open. What the Needs me count reads.
+   */
+  needsYou?: true
 }
 
 /** What `decidePresence` reads: the bot's own facts, each already decided by the service. */
@@ -52,6 +57,11 @@ export interface BotPresenceFacts {
   stuck?: string
   /** What waits on the owner, in one line ("Asked: Which flat?"); absent when nothing does. */
   needsYou?: string
+  /**
+   * Its chat turn and jobs that wait on the owner's answer (an approval or permission card): never a lead and never
+   * counted as running, whatever their status says (a job at a card is `running` in `work`).
+   */
+  waitsOnOwner?: readonly string[]
   /** Everything of it that runs waits for the internet (the service's internet monitor). */
   offline: boolean
   /** Its chat's turn, as the chat shows it (`BotSummary.chat`); `offline` while that turn waits for the internet. */
@@ -89,21 +99,25 @@ function newestGoing(work: readonly BotWorkItem[]): BotWorkItem | undefined {
  */
 export function decidePresence(facts: BotPresenceFacts): BotPresence {
   const work = facts.work ?? []
-  const going = work.filter(goesOn)
+  const atCard = new Set(facts.waitsOnOwner ?? [])
+  // A paused bot asks nothing of the owner until it is resumed.
+  const waitsOnYou = facts.needsYou !== undefined && facts.paused === undefined
+  const going = work.filter((item) => goesOn(item) && !atCard.has(item.id))
   const threads = (facts.threads ?? []).filter(launchedActive)
   const watchers = facts.watchers ?? []
-  const running = (facts.chat ? 1 : 0) + going.length + threads.length + watchers.length
+  const chat = facts.chat && !atCard.has(facts.chat.activationId) ? facts.chat : undefined
+  const running = (chat ? 1 : 0) + going.length + threads.length + watchers.length
   const ownerWork = newestGoing(going.filter((item) => item.forOwner && !item.wait))
-  const lead: BotPresenceLead | undefined = facts.chat
+  const lead: BotPresenceLead | undefined = facts.chat && !atCard.has(facts.chat.activationId)
     ? { activationId: facts.chat.activationId, kind: 'chat', line: facts.chat.offline ? WAITING_FOR_INTERNET : '', ...(facts.chat.offline ? { waiting: true as const } : {}) }
     : ownerWork ? { activationId: ownerWork.id, kind: 'work', ...workLine(ownerWork) } : undefined
   const of = (state: BotPresenceState, line: string, names = Boolean(lead)): BotPresence =>
-    ({ state, line, ...(lead ? { lead } : {}), more: Math.max(0, running - (names ? 1 : 0)) })
+    ({ state, line, ...(lead ? { lead } : {}), more: Math.max(0, running - (names ? 1 : 0)), ...(waitsOnYou ? { needsYou: true as const } : {}) })
   if (facts.paused !== undefined) return of('paused', facts.paused)
   if (facts.stuck !== undefined) return of('stuck', facts.stuck)
   if (facts.needsYou !== undefined) return of('needs_you', facts.needsYou)
   if (facts.offline && running > 0) return of('offline', WAITING_FOR_INTERNET)
-  if (facts.chat && !facts.chat.offline) return of('typing', 'Typing…')
+  if (chat && !chat.offline) return of('typing', 'Typing…')
   if (lead) return of('working', lead.line || WAITING_FOR_INTERNET)
   // Nothing the chat waits on runs: the line names the newest other job, else a thread it started.
   const job = newestGoing(going)
@@ -122,16 +136,20 @@ export function decidePresence(facts: BotPresenceFacts): BotPresence {
 export function summaryPresence(bot: Pick<BotSummary, 'presence' | 'state' | 'stateText' | 'needsOwner' | 'waiting' | 'chat' | 'work' | 'threads' | 'watchers'>): BotPresence {
   if (bot.presence) return bot.presence
   const text = bot.stateText?.trim()
-  return decidePresence({
+  const decided = decidePresence({
     ...(bot.state === 'paused' ? { paused: text || 'Paused' } : {}),
     ...(bot.state === 'stuck' ? { stuck: text || 'Needs you' } : {}),
-    ...(bot.needsOwner || bot.state === 'needs_you' ? { needsYou: text || 'Needs you' } : {}),
+    ...(bot.state === 'needs_you' ? { needsYou: text || 'Needs you' } : bot.needsOwner && bot.state !== 'paused' ? { needsYou: 'Needs you' } : {}),
     offline: bot.waiting === 'internet',
     ...(bot.chat ? { chat: { activationId: bot.chat.activationId, ...(bot.chat.offline ? { offline: true } : {}) } } : {}),
     ...(bot.work ? { work: bot.work } : {}),
     ...(bot.threads ? { threads: bot.threads } : {}),
     ...(bot.watchers ? { watchers: bot.watchers } : {})
   })
+  // A service that lists none of what runs (no chat turn, work or threads) still says it works: it works, in its words.
+  if (decided.state !== 'free' || bot.state !== 'working') return decided
+  const offline = bot.waiting === 'internet'
+  return { ...decided, state: offline ? 'offline' : 'working', line: offline ? WAITING_FOR_INTERNET : text || 'Working…' }
 }
 
 /** Whether the bot is busy now: it answers, works, or waits for the internet to go on. */
@@ -141,17 +159,18 @@ export function presenceBusy(presence: Pick<BotPresence, 'state'>): boolean {
 
 /**
  * `presence` once only `threads` of the threads it was decided with are kept (a phone's list drops the threads it can't
- * reach). Free and working are decided again from what still runs; every other state keeps its line, with the threads
- * taken away no longer counted in `more`.
+ * reach): the threads taken away are no longer counted in `more`, and a line that may name one is decided again.
  */
-export function presenceWithThreads(presence: BotPresence, bot: Pick<BotSummary, 'chat' | 'work' | 'threads' | 'watchers'>, threads: readonly BotLaunchedThread[]): BotPresence {
+export function presenceWithThreads(presence: BotPresence, bot: Pick<BotSummary, 'work' | 'threads' | 'watchers'>, threads: readonly BotLaunchedThread[]): BotPresence {
   const removed = (bot.threads ?? []).filter(launchedActive).length - threads.filter(launchedActive).length
   if (removed <= 0) return presence
-  if (presence.state !== 'working' && presence.state !== 'free') return { ...presence, more: Math.max(0, presence.more - removed) }
+  // A lead, or a state threads don't decide, keeps its line: only what it counts changes.
+  if (presence.lead || (presence.state !== 'working' && presence.state !== 'free')) return { ...presence, more: Math.max(0, presence.more - removed) }
+  // Nothing leads: what the line names is decided again from what still runs, and no job becomes a lead here (one that
+  // did not lead waits on the owner, or nobody asked for it).
   return decidePresence({
     offline: false,
-    ...(bot.chat ? { chat: { activationId: bot.chat.activationId, ...(bot.chat.offline ? { offline: true } : {}) } } : {}),
-    ...(bot.work ? { work: bot.work } : {}),
+    work: (bot.work ?? []).map(({ forOwner: _forOwner, ...item }) => item),
     threads,
     ...(bot.watchers ? { watchers: bot.watchers } : {})
   })

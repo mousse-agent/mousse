@@ -210,7 +210,10 @@ describe('work that asks', () => {
     expect(mainDispatches(flats.workId)).toHaveLength(1)
     expect(summary()).toMatchObject({ state: 'needs_you', stateText: `Asked: ${FLATS.question}` })
     // One presence: it waits on the owner, and the chat's one live bubble is the job that runs, never the one that waits.
-    expect(summary().presence).toEqual({ state: 'needs_you', line: `Asked: ${FLATS.question}`, lead: { activationId: movers.workId, kind: 'work', line: 'Working on Movers' }, more: 0 })
+    expect(summary().presence).toEqual({ state: 'needs_you', line: `Asked: ${FLATS.question}`, lead: { activationId: movers.workId, kind: 'work', line: 'Working on Movers' }, more: 0, needsYou: true })
+    // Another activation's failure leaves the bot stuck; the question still waits on the owner, so Needs me still counts it.
+    f.store.setError(botId, { code: 'auth', error: { text: 'Gmail sign-in expired', action: { kind: 'sign_in', label: 'Sign in' } } })
+    expect(summary().presence).toMatchObject({ state: 'stuck', line: 'Needs you: Gmail sign-in expired', needsYou: true })
   })
 })
 

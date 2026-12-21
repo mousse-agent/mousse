@@ -791,6 +791,8 @@ export class BotChatProjection {
       ...(!paused && needsLine ? { needsYou: needsLine } : {}),
       offline: running.length > 0 && running.every((row) => row.offline),
       ...(chatTurn ? { chat: { activationId: chatTurn.id, ...(chatTurn.offline ? { offline: true } : {}) } } : {}),
+      // Work at a card the owner must answer (a command's approval, a permission ask) is listed as running, yet waits on them.
+      waitsOnOwner: workRows.filter((row) => row.status === 'waiting_grant' || asks.some((ask) => ask.activationId === row.id)).map((row) => row.id),
       work, threads, watchers
     })
     return {

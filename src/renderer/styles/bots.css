@@ -56,7 +56,7 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 .bot-sticker { position: absolute; right: -7px; bottom: -5px; display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; color: var(--text-primary); background: var(--surface-elevated, #2e2f38); box-shadow: 0 0 0 2px var(--bg-primary, #000); pointer-events: none; }
 .bot-sticker[data-kind='typing'] { color: var(--success, #7ec99a); }
 .bot-sticker[data-kind='paused'] { color: var(--text-secondary); }
-/* Under the name only while its computer can't be reached: "Offline". */
+/* Under the name in a bot's thread header: the thread's project and where it stands. */
 .bot-presence { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; height: 16px; min-height: 0; padding: 0; border: 0; background: none; font-size: 12px; line-height: 16px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The jobs button beside the checklist: an icon and how many things keep the bot busy, no live words of its own. */
 .bot-jobs-root { position: relative; display: flex; flex: none; }

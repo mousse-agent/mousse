@@ -34,12 +34,14 @@ const rows: Array<[string, Partial<BotPresenceFacts>, BotPresence]> = [
   ['the internet is gone for its chat turn', { offline: true, chat: { ...chat, offline: true } },
     { state: 'offline', line: 'Waiting for internet', lead: { activationId: 'act_chat', kind: 'chat', line: 'Waiting for internet', waiting: true }, more: 0 }],
   ['a job waiting on the owner’s answer has no bubble: the question is the last message',
-    { needsYou: 'Asked: Which flat?', work: [job('a', 'Flat hunt', { status: 'paused', waitsFor: 'answer' })] }, { state: 'needs_you', line: 'Asked: Which flat?', more: 0 }],
+    { needsYou: 'Asked: Which flat?', work: [job('a', 'Flat hunt', { status: 'paused', waitsFor: 'answer' })] }, { state: 'needs_you', line: 'Asked: Which flat?', more: 0, needsYou: true }],
+  ['a job at a card the owner must answer (listed as running) has no bubble and does not count as running',
+    { needsYou: 'Wants to run `rm -rf build`', waitsOnOwner: ['a'], work: [job('a', 'Clean up')] }, { state: 'needs_you', line: 'Wants to run `rm -rf build`', more: 0, needsYou: true }],
   ['a question waits while a reply is written: needs you, the reply still shows', { needsYou: 'Asked: Which flat?', chat },
-    { state: 'needs_you', line: 'Asked: Which flat?', lead: { activationId: 'act_chat', kind: 'chat', line: '' }, more: 0 }],
+    { state: 'needs_you', line: 'Asked: Which flat?', lead: { activationId: 'act_chat', kind: 'chat', line: '' }, more: 0, needsYou: true }],
   ['a question waits while another job runs: needs you, that job’s bubble still shows',
     { needsYou: 'Asked: Which flat?', work: [job('a', 'Flat hunt', { status: 'paused', waitsFor: 'answer' }), job('b', 'Movers')] },
-    { state: 'needs_you', line: 'Asked: Which flat?', lead: { activationId: 'b', kind: 'work', line: 'Working on Movers' }, more: 0 }],
+    { state: 'needs_you', line: 'Asked: Which flat?', lead: { activationId: 'b', kind: 'work', line: 'Working on Movers' }, more: 0, needsYou: true }],
   ['a job no person asked for (a schedule) works without a bubble', { work: [job('a', 'Morning digest', { forOwner: undefined, scheduled: true })] },
     { state: 'working', line: 'Working on Morning digest', more: 0 }],
   ['a thread it started keeps it working; one on hold does not count', { threads: [thread('t1', 'Fix login', 'running'), thread('t2', 'Docs', 'on_hold')] },
@@ -48,8 +50,9 @@ const rows: Array<[string, Partial<BotPresenceFacts>, BotPresence]> = [
     { state: 'free', line: 'Waiting on Build logs', more: 1 }],
   ['a job waiting for a time or an event: free, no bubble', { work: [job('a', 'PR check', { status: 'paused', wait: { dueAt: at(30), event: null } })] },
     { state: 'free', line: 'Waiting on PR check', more: 0 }],
-  ['paused beats a question', { paused: 'Paused until 14:00', needsYou: 'Asked: Which flat?' }, { state: 'paused', line: 'Paused until 14:00', more: 0 }],
-  ['stuck beats a question', { stuck: 'Needs you: Gmail sign-in expired', needsYou: 'Asked: Which flat?' }, { state: 'stuck', line: 'Needs you: Gmail sign-in expired', more: 0 }]
+  ['paused beats a question, and asks nothing until resumed', { paused: 'Paused until 14:00', needsYou: 'Asked: Which flat?' }, { state: 'paused', line: 'Paused until 14:00', more: 0 }],
+  ['stuck beats a question, which still waits on the owner (Needs me counts it)', { stuck: 'Needs you: Gmail sign-in expired', needsYou: 'Asked: Which flat?' },
+    { state: 'stuck', line: 'Needs you: Gmail sign-in expired', more: 0, needsYou: true }]
 ]
 
 describe('decidePresence', () => {
@@ -71,6 +74,11 @@ describe('summaryPresence', () => {
     expect(summaryPresence(older({ state: 'working', stateText: 'Waiting for internet', waiting: 'internet', chat: { ...chat, offline: true } }))).toMatchObject({ state: 'offline', line: 'Waiting for internet' })
     expect(summaryPresence(older({ state: 'paused', stateText: 'Paused until 14:00' }))).toMatchObject({ state: 'paused', line: 'Paused until 14:00' })
   })
+
+  it('an older service that says it works and lists nothing that runs still reads as working, in its words', () => {
+    expect(summaryPresence(older({ state: 'working', stateText: 'Working…' }))).toEqual({ state: 'working', line: 'Working…', more: 0 })
+    expect(summaryPresence(older({ state: 'working', stateText: 'Waiting for internet', waiting: 'internet' }))).toEqual({ state: 'offline', line: 'Waiting for internet', more: 0 })
+  })
 })
 
 describe('presenceWithThreads', () => {
@@ -83,6 +91,6 @@ describe('presenceWithThreads', () => {
     expect(decidePresence({ offline: false, ...facts })).toMatchObject({ line: 'Managing There', more: 1 })
     expect(presenceWithThreads(decidePresence({ offline: false, ...facts }), bot, [here])).toEqual({ state: 'working', line: 'Managing Here', more: 0 })
     const asked = decidePresence({ offline: false, needsYou: 'Asked: Which flat?', ...facts })
-    expect(presenceWithThreads(asked, bot, [here])).toEqual({ state: 'needs_you', line: 'Asked: Which flat?', more: 1 })
+    expect(presenceWithThreads(asked, bot, [here])).toEqual({ state: 'needs_you', line: 'Asked: Which flat?', more: 1, needsYou: true })
   })
 })

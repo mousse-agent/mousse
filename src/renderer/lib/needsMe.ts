@@ -208,9 +208,9 @@ export function useNeedsMeThreads(): Thread[] {
   )
 }
 
-/** Threads and bots waiting on an answer, one per bot regardless of its number of open cards. */
+/** Threads and bots waiting on an answer, one per bot regardless of its number of open cards or what else it does. */
 export function useNeedsMeCounts(): { threads: number; bots: number } {
   const threads = useNeedsMeThreads()
   const bots = useBotsStore((s) => s.bots)
-  return { threads: threads.length, bots: bots.filter((bot) => summaryPresence(bot).state === 'needs_you').length }
+  return { threads: threads.length, bots: bots.filter((bot) => summaryPresence(bot).needsYou).length }
 }
