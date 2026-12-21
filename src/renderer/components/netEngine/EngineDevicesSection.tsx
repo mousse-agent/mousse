@@ -69,7 +69,8 @@ import {
   RELAY_STALE_DETAIL,
   RELAY_STALE_LINE,
   SHARED_ACCOUNT_DETAIL,
-  SHARED_ACCOUNT_LINE
+  SHARED_ACCOUNT_LINE,
+  waysHere
 } from './engineRows'
 import {
   accessShort,
@@ -723,7 +724,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
               {common && <SettingsRow title="Access shared by these routes"
                 description={common.blocked ? 'Blocked on at least one route. Each route keeps its own settings.' :
                   `Permission mode ${common.maxPermissionMode.replace('_', ' ')} \u00b7 Bots ${common.bots} \u00b7 Terminal ${common.terminal ? "on" : "off"} \u00b7 Editor ${common.editor ? "on" : "off"} \u00b7 Threads ${common.work ? "on" : "off"} \u00b7 Agents ${common.agentReach === 'launched' ? 'can change threads they start' : common.agentReach === 'all' ? 'can change any thread' : 'cannot change threads'}. Each route keeps its own settings.`} />}
-              {showsRoutes && <RoutesPanel device={device} busy={busy} action={action} onChanged={reloadAll} />}
+              {showsRoutes && <RoutesPanel device={device} busy={busy} action={action} onChanged={reloadAll} here={waysHere(status)} />}
             </SettingsGroup>
           )}
           {showsAccess && (
