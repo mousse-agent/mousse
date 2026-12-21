@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -113,25 +113,59 @@ describe('daemon hot writes budget', () => {
     expect(store.findByLocation(threadDir)?.taskId).toBe('task-1')
   })
 
-  it('debounced standalone threads-index.json flush performs zero main-thread fsyncSync calls', async () => {
+  it('the debounced threads-index.json flush its timer starts runs off the main thread', async () => {
     const projects = new ProjectManager(root)
     const threads = new ThreadDataStore(projects, root)
     projects.setThreadStore(threads)
     const created = threads.createThread('Alpha')
-    // Seed a realistic index file size (775 threads) via updates.
-    threads.setThreadArchived(created.id, true)
-    fsyncCalls.count = 0
-    const flushAsync = (threads as unknown as { flushStandaloneIndexAsync?: () => Promise<void> }).flushStandaloneIndexAsync
-    if (flushAsync) {
-      await flushAsync.call(threads)
-    } else {
-      threads.flushStandaloneIndex()
+    let markSynced!: () => void
+    const synced = new Promise<void>((resolve) => { markSynced = resolve })
+    asyncWriteGate.syncGate = { entered: markSynced, wait: Promise.resolve() }
+    // The debounce timer is the one passed in: a synchronous flush would run, and fsync, inside its callback.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      threads.setThreadArchived(created.id, true)
+      fsyncCalls.count = 0
+      vi.advanceTimersByTime(1_000)
+    } finally {
+      vi.useRealTimers()
     }
     expect(fsyncCalls.count).toBe(0)
-    const indexPath = join(root, 'threads-index.json')
-    expect(existsSync(indexPath)).toBe(true)
-    const disk = JSON.parse(readFileSync(indexPath, 'utf8')) as Array<{ id: string; archivedAt?: string }>
+    await synced
+    await (threads as unknown as { standaloneIndexWriteInFlight: Promise<void> | null }).standaloneIndexWriteInFlight
+    expect(fsyncCalls.count).toBe(0)
+    const disk = JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string; archivedAt?: string }>
     expect(disk.find((entry) => entry.id === created.id)?.archivedAt).toBeTruthy()
+  })
+
+  it('keeps a thread another store of the same profile created while a flush was in flight', async () => {
+    const projectsA = new ProjectManager(root)
+    const a = new ThreadDataStore(projectsA, root)
+    projectsA.setThreadStore(a)
+    const projectsB = new ProjectManager(root)
+    const b = new ThreadDataStore(projectsB, root)
+    projectsB.setThreadStore(b)
+    const first = a.createThread('First')
+    a.setThreadArchived(first.id, true)
+
+    let release!: () => void
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => { markEntered = resolve })
+    const wait = new Promise<void>((resolve) => { release = resolve })
+    asyncWriteGate.syncGate = { entered: markEntered, wait }
+    const inFlight = a.flushStandaloneIndexAsync()
+    await entered
+    const second = b.createThread('Second')
+    release()
+    await inFlight
+
+    const read = () => JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string; archivedAt?: string }>
+    expect(read().map((entry) => entry.id)).toEqual(expect.arrayContaining([first.id, second.id]))
+    // The edit that stood down is still pending and lands on the newer file.
+    await a.flushStandaloneIndexAsync()
+    const after = read()
+    expect(after.map((entry) => entry.id)).toEqual(expect.arrayContaining([first.id, second.id]))
+    expect(after.find((entry) => entry.id === first.id)?.archivedAt).toBeTruthy()
   })
 
   it('keeps a thread created while an async standalone index flush is in flight', async () => {
@@ -238,5 +272,57 @@ describe('daemon hot writes budget', () => {
     const reopened = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
     expect(reopened.findByLocation(threadDir)?.taskId).toBe('task-survive')
     expect(() => reopened.assertPathAdmission(threadDir, 'write')).not.toThrow()
+  })
+  const routeFiles = (taskId: string) => {
+    const dir = join(root, 'lifecycle', 'locations')
+    return readdirSync(dir).filter((name) => (JSON.parse(readFileSync(join(dir, name), 'utf8')) as { taskId: string }).taskId === taskId).map((name) => join(dir, name))
+  }
+  /** A gate file held by another live process (this test's parent), as `acquireGate` would find it. */
+  const holdGateElsewhere = (taskId: string) => {
+    const dir = join(root, 'lifecycle', 'gates', taskId)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'gate.lock'), JSON.stringify({ pid: process.ppid, token: 'other', processInstanceId: 'other-process' }))
+    return () => rmSync(join(dir, 'gate.lock'), { force: true })
+  }
+  const malformedRecord = () => writeFileSync(join(root, 'lifecycle', 'tasks', 'task-bad.json'), '{')
+
+  it('answers a lookup from its own route without scanning other tasks or taking the registry gate', () => {
+    const store = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
+    const dirA = join(root, 'thread-data', 'standalone', 'task-a')
+    const dirB = join(root, 'thread-data', 'standalone', 'task-b')
+    store.initialize()
+    store.registerTask({ taskId: 'task-a', location: dirA, creating: true })
+    store.registerTask({ taskId: 'task-b', location: dirB, creating: true })
+    for (const file of routeFiles('task-b')) unlinkSync(file)
+    holdGateElsewhere('_registry')
+    malformedRecord()
+
+    const reopened = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
+    expect(reopened.findByLocation(dirA)?.taskId).toBe('task-a')
+    expect(() => reopened.assertPathAdmission(dirA, 'write')).not.toThrow()
+    // No scan ran: the other task's lost route is still lost.
+    expect(routeFiles('task-b')).toHaveLength(0)
+  })
+
+  it('puts back a lost route although another task is busy elsewhere or its record is malformed', () => {
+    const store = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
+    const dirA = join(root, 'thread-data', 'standalone', 'task-a')
+    const dirB = join(root, 'thread-data', 'standalone', 'task-b')
+    store.initialize()
+    store.registerTask({ taskId: 'task-a', location: dirA, creating: true })
+    store.registerTask({ taskId: 'task-b', location: dirB, creating: true })
+    for (const file of [...routeFiles('task-a'), ...routeFiles('task-b')]) unlinkSync(file)
+    const releaseB = holdGateElsewhere('task-b')
+    malformedRecord()
+
+    const reopened = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
+    expect(reopened.findByLocation(dirA)?.taskId).toBe('task-a')
+    expect(routeFiles('task-a')).toHaveLength(1)
+    // Its gate is held elsewhere: answered from its record, repaired on a later miss.
+    expect(reopened.findByLocation(dirB)?.taskId).toBe('task-b')
+    expect(routeFiles('task-b')).toHaveLength(0)
+    releaseB()
+    expect(reopened.findByLocation(join(root, 'thread-data', 'standalone', 'task-new'))).toBeUndefined()
+    expect(routeFiles('task-b')).toHaveLength(1)
   })
 })

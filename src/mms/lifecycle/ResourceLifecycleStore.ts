@@ -310,7 +310,7 @@ export class ResourceLifecycleStore {
   private readonly listReadingScope = new AsyncLocalStorage<ListReading>()
   /** The manifest file last found compatible. */
   private compatibleManifest: string | undefined
-  /** Location indexes are written without fsync, so each store open verifies no task lost a route file on power cut. */
+  /** Location indexes are written without fsync: the first lookup that finds no route checks every task kept its routes. */
   private locationIndexesVerified = false
 
   constructor(options: ResourceLifecycleStoreOptions) {
@@ -495,13 +495,12 @@ export class ResourceLifecycleStore {
     if (contains(this.root, path)) return undefined
     this.assertCompatibleCached()
     // The index only routes to the authoritative record. Hot writes never scan all retained tasks.
-    const indexRoot = join(this.root, 'locations')
-    if ((!this.locationIndexesVerified || !existsSync(indexRoot)) && existsSync(join(this.root, 'tasks'))) {
-      this.withGate('_registry', () => { for (const record of this.list()) this.writeLocationIndexes(record) })
-      this.locationIndexesVerified = true
-    } else if (!this.locationIndexesVerified) {
-      this.locationIndexesVerified = true
-    }
+    const routed = this.findRoutedLocation(path)
+    if (routed || this.locationIndexesVerified) return routed
+    return this.findLostRoute(path)
+  }
+
+  private findRoutedLocation(path: string): TaskLifecycleRecord | undefined {
     let candidate = resolve(path)
     while (this.allowedTaskRoots.some((root) => contains(root, candidate)) || contains(join(this.profileHome, 'trash', 'threads'), candidate)) {
       type LocationIndex = { schemaVersion?: number; profileId?: string; taskId?: string; location?: string }
@@ -515,6 +514,52 @@ export class ResourceLifecycleStore {
         if (!record.locations.some((location) => pathsEqual(location, candidate))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle source does not authorize indexed location')
         return record
       }
+      const parent = dirname(candidate)
+      if (parent === candidate) break
+      candidate = parent
+    }
+    return undefined
+  }
+
+  /**
+   * A lookup that found no route, the first since this store opened. Routes are written without fsync, so a power cut
+   * can drop one while its task record (fsynced) survives. Every record is read once to put back the routes it is
+   * missing, each under that task's own gate. A record that cannot be read has no route to put back and is skipped;
+   * a task whose gate another process holds is answered from its record and repaired on a later miss. Neither fails
+   * this lookup, and no registry-wide gate is taken.
+   */
+  private findLostRoute(path: string): TaskLifecycleRecord | undefined {
+    const tasks = join(this.root, 'tasks')
+    noteLifecycleRead(tasks)
+    assertLifecyclePath(this.root, tasks)
+    if (!existsSync(tasks)) {
+      this.locationIndexesVerified = true
+      return undefined
+    }
+    const records: TaskLifecycleRecord[] = []
+    let repairedAll = true
+    for (const name of readdirSync(tasks)) {
+      if (!name.endsWith('.json')) continue
+      let record: TaskLifecycleRecord | undefined
+      try { record = this.get(name.slice(0, -5)) } catch { continue }
+      if (!record) continue
+      records.push(record)
+      if (record.locations.every((location) => existsSync(this.locationIndexPath(location)))) continue
+      try {
+        this.withGate(record.taskId, () => {
+          const current = this.get(record!.taskId)
+          if (current) this.writeLocationIndexes(current)
+        })
+      } catch { repairedAll = false }
+    }
+    if (repairedAll) this.locationIndexesVerified = true
+    const routed = this.findRoutedLocation(path)
+    if (routed) return routed
+    let candidate = resolve(path)
+    while (this.allowedTaskRoots.some((root) => contains(root, candidate)) || contains(join(this.profileHome, 'trash', 'threads'), candidate)) {
+      const owners = records.filter((record) => record.locations.some((location) => pathsEqual(location, candidate)))
+      if (owners.length > 1) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path has conflicting ownership')
+      if (owners[0]) return owners[0]
       const parent = dirname(candidate)
       if (parent === candidate) break
       candidate = parent

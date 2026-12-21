@@ -12,6 +12,7 @@ import {
   writeFileSync
 } from 'fs'
 import { basename, join } from 'path'
+import { createHash } from 'crypto'
 import { cacheSignature } from './FileSignature'
 import { EventEmitter } from 'events'
 import { v4 as uuidv4, v5 as uuidv5, validate as uuidValidate, version as uuidVersion } from 'uuid'
@@ -300,6 +301,19 @@ function workStretch(): object {
 
 /** How long a changed standalone index entry may wait in memory before the file is written. */
 const STANDALONE_INDEX_WRITE_MS = 1_000
+
+/**
+ * Which file `threads-index.json` is now. Every writer replaces it by rename, so a write by anyone gives it a new
+ * inode (or new bytes where the file system has no inodes). Only one daemon owns an installation (the owner lease),
+ * so the writers it can meet are other stores of the same profile in this process; their writes are synchronous, so
+ * checking this and renaming in one turn cannot interleave with them.
+ */
+function standaloneIndexIdentity(path: string): string {
+  const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
+  if (!stat) return '-'
+  if (stat.ino) return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
+  return `bytes:${createHash('sha256').update(readFileSync(path)).digest('hex')}`
+}
 /** Ids `getThread` found nowhere, kept while the lists are as they were; dropped whole past this many. */
 const MISSING_THREADS_MAX = 1_000
 /** `freshGroups` key of the standalone index file itself (group keys are '' and project ids). */
@@ -2832,14 +2846,28 @@ export class ThreadDataStore extends EventEmitter {
     this.standaloneIndexGen += 1
     const gen = this.standaloneIndexGen
     const indexPath = this.standaloneIndexPath()
+    // The file the snapshot was merged from, read in this same turn. Another store of this profile (or anything
+    // else) replacing it meanwhile gives it a new identity, and the flush then stands down instead of overwriting.
+    const base = standaloneIndexIdentity(indexPath)
     const recorded = this.groupSignatures.get('')
     const inSync = recorded !== undefined && recorded === this.groupSignature()
     let failed = false
+    let replacedMeanwhile = false
     const run = atomicWriteJsonAsync(indexPath, snapshot, {
-      shouldCommit: () => gen === this.standaloneIndexGen
+      shouldCommit: () => {
+        if (gen !== this.standaloneIndexGen) return false
+        if (standaloneIndexIdentity(indexPath) === base) return true
+        replacedMeanwhile = true
+        return false
+      }
     }).then(
       () => {
         if (gen !== this.standaloneIndexGen) return
+        if (replacedMeanwhile) {
+          // Nothing was written. The edits stay pending, and the next flush reads the newer file and keeps them on it.
+          this.scheduleStandaloneIndexFlush()
+          return
+        }
         // Never overwrite `this.standaloneIndex` with `snapshot`: newer in-memory edits may have arrived mid-flight.
         for (const [id, version] of flushedVersions) {
           if (this.standaloneIndexPending.get(id) === version) this.standaloneIndexPending.delete(id)
@@ -2862,7 +2890,7 @@ export class ThreadDataStore extends EventEmitter {
       }
     ).finally(() => {
       if (this.standaloneIndexWriteInFlight === run) this.standaloneIndexWriteInFlight = null
-      if (!failed && (this.standaloneIndexDirty || this.standaloneIndexPending.size)) {
+      if (!failed && !replacedMeanwhile && (this.standaloneIndexDirty || this.standaloneIndexPending.size)) {
         void this.flushStandaloneIndexAsync()
       }
     })
