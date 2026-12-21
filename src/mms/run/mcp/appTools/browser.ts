@@ -163,7 +163,7 @@ export function browserTools(host: AppToolHost): MousseTool[] {
   const tools: MousseTool[] = [
     {
       name: 'browser_open',
-      description: 'Opens a new browser tab for this thread, at url when given, and makes it your current tab. It opens even with no Mousse window; the person can watch or take it over. Returns the tab.',
+      description: 'Opens a new browser tab for this thread, at url when given, and makes it your current tab. Check existing tabs with browser_tabs first before opening another. It opens even with no Mousse window; the person can watch or take it over. Returns the tab.',
       inputSchema: OPEN_SCHEMA,
       access: 'actsAsCaller',
       class: 'mutation',
@@ -191,17 +191,24 @@ export function browserTools(host: AppToolHost): MousseTool[] {
     },
     {
       name: 'browser_observe',
-      description: 'Takes a fresh picture of a tab (default your current tab) and claims it for this run when it is free. Act only on what the latest picture shows: x and y of browser_act are its pixels. Observe again after the page changes or a person hands the tab back.',
+      description: 'Reads bounded visible page text (excluding form inputs and passwords) and, when this model supports images in tool results, takes a fresh picture of a tab (default your current tab) and claims it when free. Act only when actionable is true and on what the latest picture shows: x and y of browser_act are its pixels. Observe again after the page changes or a person hands the tab back.',
       inputSchema: OBSERVE_SCHEMA,
       access: 'reads',
       class: 'read',
       ...common('browser_observe', false),
       handler: (args, ctx) => run(async () => {
-        const seen = await browser().observe(caller(ctx), tabIdOf(args.tabId), { mayAct: mayAct(host, ctx.turn), signal: ctx.signal })
+        const seen = await browser().observe(caller(ctx), tabIdOf(args.tabId), {
+          mayAct: mayAct(host, ctx.turn),
+          maySeeImages: ctx.turn.toolImages === true,
+          signal: ctx.signal
+        })
         const { image, ...rest } = seen
-        const text = JSON.stringify({ ...rest, width: image.width, height: image.height,
-          ...(ctx.turn.toolImages ? {} : { picture: 'not shown: this model cannot read images in tool results' }) })
-        return { text, ...(ctx.turn.toolImages ? { images: [{ data: image.data, mimeType: image.mimeType }] } : {}) }
+        const text = JSON.stringify({
+          ...rest,
+          ...(image ? { width: image.width, height: image.height } : {}),
+          ...(ctx.turn.toolImages ? {} : { picture: 'not shown: this model cannot read images in tool results' })
+        })
+        return { text, ...(image && ctx.turn.toolImages ? { images: [{ data: image.data, mimeType: image.mimeType }] } : {}) }
       })
     },
     {

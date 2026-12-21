@@ -443,3 +443,137 @@ it('reads only the kind of the focused field, raises its generation on each chan
 it('never saves a download or picks a device, keeps a closed tab closed, caps agent tabs and erases a gone bot\'s or thread\'s data', async () => {
   await runFixture('tests/fixtures/native-tabs/guards.ts', ['run'])
 }, 40000)
+
+it('reads bounded visible page text in an isolated world without inputs or passwords, and reports pending slow navigation separately', async () => {
+  const { MousseMainService } = await import('../src/mms/MousseMainService')
+  const { MmsProtocolServer } = await import('../src/mms/protocol/server')
+  const { createServer } = await import('node:http')
+  const { once } = await import('node:events')
+  const { randomUUID } = await import('node:crypto')
+  const { BROWSER_HOST_MAX_PAGE_TEXT_CHARS } = await import('../src/shared/browserHostTransport')
+  const root = mkdtempSync(join(tmpdir(), 'native-observe-'))
+  const homeDir = join(root, 'home')
+  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
+  const ownerToken = randomUUID()
+  const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
+  let slowRes: import('node:http').ServerResponse | undefined
+  const site = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    if (req.url === '/slow') {
+      slowRes = res
+      return
+    }
+    if (req.url === '/long') {
+      res.end(`<title>Long</title><p>${'A'.repeat(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + 1200)}</p>`)
+      return
+    }
+    res.end(`<!doctype html>
+      <title>Secret test</title>
+      <style>body{font-family:sans-serif} .gone{display:none} .inv{visibility:hidden} .zero{opacity:0}</style>
+      <h1>Dashboard</h1>
+      <p>Visible summary line</p>
+      <label for="pw">Password label</label>
+      <input id="pw" type="password" value="pw-secret-999">
+      <input id="txt" type="text" value="text-secret-888">
+      <input id="mail" type="email" value="email-secret@example.test">
+      <textarea id="note">textarea-secret-777</textarea>
+      <select id="sel"><option selected>select-secret-666</option></select>
+      <div contenteditable="true">editable-secret-555</div>
+      <div class="gone">display-none-secret</div>
+      <div class="inv">visibility-hidden-secret</div>
+      <div class="zero">opacity-zero-secret</div>
+      <div hidden>hidden-attr-secret</div>
+      <span aria-hidden="true">aria-hidden-secret</span>
+      <script>const scriptSecret = "script-secret-444"</script>
+      <button type="button">Continue</button>`)
+  })
+  try {
+    site.listen(0, '127.0.0.1')
+    await once(site, 'listening')
+    const address = site.address()
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address')
+    const base = 'http://127.0.0.1:' + address.port
+    const thread = mms.threads.createThread('Observe text')
+    const outfile = join(root, 'background.cjs')
+    await build({ entryPoints: ['tests/fixtures/native-tabs/background.ts'], outfile, bundle: true, platform: 'node', external: ['electron'] })
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      TEST_BROWSER_HOME: join(root, 'electron'),
+      TEST_OWNER: ownerToken,
+      TEST_ENDPOINT: await server.start(),
+      TEST_PROFILE: mms.getInstallationHost()!.getDefaultProfileId()
+    }
+    delete env.ELECTRON_RUN_AS_NODE
+    const child = spawn(electron as unknown as string, [outfile], { env, timeout: 25000, killSignal: 'SIGKILL' })
+    const closed = once(child, 'close')
+    let stderr = ''
+    child.stderr.on('data', data => { stderr += data })
+    try {
+      await vi.waitFor(() => expect(mms.browserHost.attached, stderr).toBe(true), { timeout: 8000 })
+      const tab = await mms.browserHost.openTab(thread.id, { url: `${base}/` })
+      await vi.waitFor(async () => {
+        const listed = await mms.browserHost.listTabs()
+        expect(listed).toMatchObject([{ id: tab.id, url: `${base}/`, loading: false }])
+      }, { timeout: 5000 })
+
+      const page = await mms.browserHost.readPage(thread.id, tab.id)
+      expect(page.text).toContain('Dashboard')
+      expect(page.text).toContain('Visible summary line')
+      expect(page.text).toContain('Password label')
+      expect(page.text).toContain('Continue')
+      for (const secret of [
+        'pw-secret-999',
+        'text-secret-888',
+        'email-secret@example.test',
+        'textarea-secret-777',
+        'select-secret-666',
+        'editable-secret-555',
+        'display-none-secret',
+        'visibility-hidden-secret',
+        'opacity-zero-secret',
+        'hidden-attr-secret',
+        'aria-hidden-secret',
+        'script-secret-444'
+      ]) {
+        expect(page.text, secret).not.toContain(secret)
+      }
+
+      // Truncation bound is enforced.
+      const longTab = await mms.browserHost.openTab(thread.id, { url: `${base}/long` })
+      await vi.waitFor(async () => {
+        expect((await mms.browserHost.listTabs()).find((entry) => entry.id === longTab.id)?.loading).toBe(false)
+      }, { timeout: 5000 })
+      const longPage = await mms.browserHost.readPage(thread.id, longTab.id)
+      expect(longPage.text.length).toBe(BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
+      expect(longPage.textTruncated).toBe(true)
+
+      // Slow navigation reports pendingUrl separately from committed url within the bounded wait.
+      await mms.browserHost.navigate(thread.id, tab.id, page.documentVersion, { url: `${base}/slow` })
+      const started = Date.now()
+      const pending = await mms.browserHost.readPage(thread.id, tab.id)
+      expect(Date.now() - started).toBeLessThan(2000)
+      expect(pending.url).toBe(`${base}/`)
+      expect(pending.pendingUrl).toBe(`${base}/slow`)
+      expect(pending.loading).toBe(true)
+
+      if (slowRes && !slowRes.writableEnded) slowRes.end('<title>Slow ready</title><h1>Slow loaded</h1>')
+      await vi.waitFor(async () => {
+        const done = await mms.browserHost.readPage(thread.id, tab.id)
+        expect(done.url).toBe(`${base}/slow`)
+        expect(done.pendingUrl).toBeUndefined()
+        expect(done.loading).toBe(false)
+        expect(done.text).toContain('Slow loaded')
+      }, { timeout: 5000 })
+    } finally {
+      if (slowRes && !slowRes.writableEnded) slowRes.end()
+      if (child.stdin.writable) child.stdin.end('stop')
+      const [code] = await closed
+      expect(code, stderr).toBe(0)
+    }
+  } finally {
+    site.close()
+    await server.stop()
+    await mms.stop()
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+}, 40000)

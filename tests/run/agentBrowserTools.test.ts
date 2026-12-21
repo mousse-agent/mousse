@@ -32,6 +32,10 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   let listGate: Promise<void> | undefined = options.holdList ? new Promise((resolve) => { listRelease = resolve }) : undefined
   let forgetGate: Promise<void> | undefined
   const downloads = new Map<string, import('../../src/shared/browserHostTransport').BrowserHostDownloads>()
+  const pageText = new Map<string, { text: string; truncated?: boolean }>()
+  let captureError: { code: string; message: string } | undefined
+  let captureCount = 0
+  let readCount = 0
   let openGate: Promise<void> | undefined
   let holdInput: (() => void) | undefined
   let held: Promise<void> | undefined
@@ -64,10 +68,38 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
           return
         }
         case 'captureFrame': {
+          captureCount += 1
+          const tab = tabs.find((entry) => entry.id === message.params.tabId)
+          if (!tab) return fail('invalid_request', 'No such tab')
+          if (captureError) return fail(captureError.code, captureError.message)
+          const refused = downloads.get(tab.id)
+          const read = pageText.get(tab.id)
+          ok({ frame: {
+            tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion,
+            mimeType: 'image/png', data: PNG, width: 200, height: 100,
+            loading: tab.loading,
+            ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}),
+            ...(read ? { text: read.text, ...(read.truncated ? { textTruncated: true } : {}) } : {}),
+            ...(refused ? { downloads: refused } : {})
+          } })
+          return
+        }
+        case 'readPage': {
+          readCount += 1
           const tab = tabs.find((entry) => entry.id === message.params.tabId)
           if (!tab) return fail('invalid_request', 'No such tab')
           const refused = downloads.get(tab.id)
-          ok({ frame: { tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion, mimeType: 'image/png', data: PNG, width: 200, height: 100, ...(refused ? { downloads: refused } : {}) } })
+          const read = pageText.get(tab.id)
+          ok({ page: {
+            tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion,
+            url: tab.url,
+            ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}),
+            title: tab.title,
+            loading: tab.loading,
+            text: read?.text ?? '',
+            ...(read?.truncated ? { textTruncated: true } : {}),
+            ...(refused ? { downloads: refused } : {})
+          } })
           return
         }
         case 'closeTab': {
@@ -102,7 +134,10 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   let openRelease: (() => void) | undefined
   let forgetRelease: (() => void) | undefined
   return {
-    tabs, inputs, opened, cancels, closed, forgotten, downloads, lifetime, events, hostSessionId: attachedAs,
+    tabs, inputs, opened, cancels, closed, forgotten, downloads, pageText, lifetime, events, hostSessionId: attachedAs,
+    captureCount: () => captureCount,
+    readCount: () => readCount,
+    setCaptureError: (error?: { code: string; message: string }) => { captureError = error },
     releaseList: () => { listRelease?.(); listGate = undefined },
     holdForget: () => { forgetGate = new Promise((resolve) => { forgetRelease = resolve }) },
     releaseForget: () => { forgetRelease?.(); forgetGate = undefined },
@@ -469,13 +504,77 @@ describe('agent browser tools', () => {
     expect(host.opened).toEqual([])
   })
 
-  it('a model without image input gets the picture\'s size but no image', async () => {
-    const { ok, start } = await setup({ toolImages: false })
+  it('a model without image input gets visible text, no picture, actionable false, and cannot blind-click', async () => {
+    const { ok, call, start, host, transport } = await setup({ toolImages: false })
     await start('parent')
-    await ok('parent', 'browser_open')
-    const seen = await ok('parent', 'browser_observe')
-    expect(seen).toMatchObject({ width: 200, height: 100, picture: expect.stringMatching(/cannot read images/) })
+    host.tabs.push({ id: 'desk', threadId: 'parent', url: 'https://example.org/', title: 'Example', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.pageText.set('desk', { text: 'Welcome to Example', truncated: false })
+    const seen = await ok('parent', 'browser_observe', { tabId: 'desk' })
+    expect(seen).toMatchObject({
+      text: 'Welcome to Example',
+      imageStatus: 'unavailable',
+      actionable: false,
+      picture: expect.stringMatching(/cannot read images/),
+      note: expect.stringMatching(/pixel clicks and acting.*disabled/i)
+    })
     expect(seen.images).toBeUndefined()
+    expect(seen.width).toBeUndefined()
+    expect(host.captureCount()).toBe(0)
+    expect(host.readCount()).toBe(1)
+    expect(transport.controls.get('desk')?.current.kind).toBe('idle')
+    expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 10, y: 10 }))?.message).toMatch(/Observe the tab/)
+    expect(host.inputs).toEqual([])
+  })
+
+  it('reports pendingUrl separately while loading and distinguishes capture timeout, empty, changed and failed states', async () => {
+    const { ok, call, start, host } = await setup()
+    await start('parent')
+    await ok('parent', 'browser_open', { url: 'https://example.org/start' })
+    const tab = host.tabs[0]!
+    tab.loading = true
+    tab.pendingUrl = 'https://example.org/slow'
+    host.pageText.set(tab.id, { text: 'Still on start page', truncated: true })
+
+    const loading = await ok('parent', 'browser_observe')
+    expect(loading).toMatchObject({
+      actionable: true,
+      imageStatus: 'ok',
+      text: 'Still on start page',
+      textTruncated: true,
+      tab: { url: 'https://example.org/start', pendingUrl: 'https://example.org/slow', loading: true },
+      note: expect.stringMatching(/Navigation to https:\/\/example\.org\/slow is still pending/)
+    })
+
+    // Once navigation commits, stale pendingUrl is gone.
+    tab.url = 'https://example.org/slow'
+    tab.pendingUrl = undefined
+    tab.loading = false
+    const settled = await ok('parent', 'browser_observe')
+    expect(settled.tab.pendingUrl).toBeUndefined()
+    expect(settled.tab.loading).toBe(false)
+
+    // Each capture failure falls back to visible page text, marks actionable false, and refuses acting.
+    const cases: Array<[string, string, string, RegExp]> = [
+      ['timeout', 'Timed out waiting for a picture', 'timeout', /Timed out/],
+      ['host_error', 'Captured frame is empty', 'empty', /empty picture/],
+      ['stale_document', 'The page changed while it was captured', 'changed', /page changed/],
+      ['host_error', 'Compositor crashed', 'failed', /Could not capture/]
+    ]
+    for (const [code, message, expectedStatus, expectedNote] of cases) {
+      host.setCaptureError({ code, message })
+      const failed = await ok('parent', 'browser_observe')
+      expect(failed).toMatchObject({
+        imageStatus: expectedStatus,
+        actionable: false,
+        text: 'Still on start page',
+        textTruncated: true,
+        note: expect.stringMatching(expectedNote)
+      })
+      expect(failed.images).toBeUndefined()
+      expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 10, y: 10 }))?.message).toMatch(/Observe the tab/)
+    }
+    host.setCaptureError(undefined)
+    expect(host.inputs).toEqual([])
   })
 
   it('marks the tab asked, exposes the ask text, waits until resumed, and invalidates stale observations', async () => {

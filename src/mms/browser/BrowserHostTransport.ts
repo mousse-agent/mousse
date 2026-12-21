@@ -26,6 +26,7 @@ import {
   type BrowserHostInput,
   type BrowserHostLiveTab,
   type BrowserHostOp,
+  type BrowserHostPageSnapshot,
   type BrowserHostRequestMap,
   type BrowserHostRespondParams,
   type BrowserHostResult,
@@ -528,6 +529,32 @@ export class BrowserHostTransport {
       }
     )
     return result.frame
+  }
+
+  /**
+   * Authorizes `threadId` in this profile and reads bounded visible page text from `tabId` without capturing a picture.
+   */
+  async readPage(
+    threadId: string,
+    tabId: string,
+    options: BrowserHostRequestOptions = {}
+  ): Promise<BrowserHostPageSnapshot> {
+    if (!isValidBrowserTabId(tabId)) {
+      throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
+    }
+    this.authorizeLocalThread(threadId)
+    const result = await this.dispatchRequest(
+      this.requireActiveSession(),
+      'readPage',
+      { threadId, tabId },
+      options,
+      {
+        accept: (r) => 'page' in r && r.page.threadId === threadId && r.page.tabId === tabId,
+        exclusiveKey: `read:${tabId}`,
+        busyMessage: 'A page read is already in flight for this tab'
+      }
+    )
+    return result.page
   }
 
   /**

@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Browser observations now include bounded visible page text (leaving out passwords and form values), distinguish pending navigations and failed captures, and refuse blind clicks when the model cannot see images.
 - Phones and computers on the newest network engine reach computers on older Mousse builds through Mousse relays again.
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.

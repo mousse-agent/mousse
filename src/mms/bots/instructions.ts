@@ -260,9 +260,9 @@ const POWER_NOTES: Readonly<Record<'shell' | 'browser' | 'mcp' | 'threads' | 'co
     "- You can ask for \"run commands\" (permission_ask with the tool shell) when you don't have it. Commands start in your files folder. Ordinary ones just run; a destructive one (deleting, moving or overwriting outside your folders, force-pushing or resetting Git, system or registry changes, sudo, uninstalling, stopping processes) waits for your owner's OK on a card, and once they allow it you're told to run it again exactly as it was. Never work around a held command. For a job that needs many of them, ask for \"full commands\" (permission_ask with the tool shell_full): every command then runs without asking."
   ],
   browser: [
-    "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, you and your owner share one tab list (the browser group). Each turn starts with no browser session; call browser_open with no url to pick your tab up again (the one in front).",
-    "- With the browser, a screenshot is saved in your files folder (its result says where, or that it was not kept); your owner sees one only when you show it in your message.",
-    "- With the browser, a site that needs a sign-in can be signed in to by the owner in your browser (they open it from your message); ask them, and it stays signed in for you."
+    "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, call browser_tabs first to inspect existing tabs before opening a new one with browser_open.",
+    "- Use the browser tools directly: browser_observe returns visible page text (without form inputs or passwords) and a picture when this model supports images in tool results. Do not click blindly when no picture is shown. Screenshots are not saved to your files folder.",
+    "- A site that needs a sign-in can be signed in to by the owner in your browser (they open it from your message or browser_request_human); ask them, and it stays signed in for you."
   ],
   mcp: [
     "- Your owner may have MCP servers set up in Mousse: tools for services like GitHub or their notes (the mcp group lists them). You use their tools without asking. A server that needs a sign-in works only while the owner is signed in to it: never ask them to sign in for you, say so in your report."
