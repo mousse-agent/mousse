@@ -67,12 +67,6 @@ export class ThreadSession {
     this.transcriptRows = value
     this.noteTranscriptChanged()
   }
-  /**
-   * The thread database position this session's transcript is known to hold everything up to: where it was read,
-   * moved on by this process's own saves (`OrchestratorService.transcriptPosition`). Undefined for a transcript not
-   * read from `thread.db`.
-   */
-  transcriptDbPosition?: { dbId: string; seq: number; epoch: number }
   /** Last authoritative provider context measurement for this thread. */
   contextMeasurement: ContextMeasurement = { kind: 'unknown' }
   /** Last prompt-cache observation for this thread. */

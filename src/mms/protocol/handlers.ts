@@ -667,6 +667,34 @@ interface RestoreReview {
 }
 
 /**
+ * A loaded session's messages with the committed ones it does not hold (`readTranscriptAgainst`), each placed after the
+ * nearest earlier message the session holds: at the start when there is none, at the end when that one is gone.
+ * A message the session holds by now keeps the session's copy.
+ */
+function withCommittedMessages(own: ChatMessage[], missing: Array<{ after: string | null; message: ChatMessage }>): ChatMessage[] {
+  if (!missing.length) return own
+  const present = new Set(own.map((message) => message.id))
+  const first: ChatMessage[] = []
+  const last: ChatMessage[] = []
+  const after = new Map<string, ChatMessage[]>()
+  for (const entry of missing) {
+    if (present.has(entry.message.id)) continue
+    if (entry.after === null) first.push(entry.message)
+    else if (!present.has(entry.after)) last.push(entry.message)
+    else after.set(entry.after, [...(after.get(entry.after) ?? []), entry.message])
+  }
+  const out = [...first]
+  for (const message of own) {
+    out.push(message)
+    const placed = after.get(message.id)
+    if (placed) {
+      out.push(...placed)
+      after.delete(message.id)
+    }
+  }
+  return [...out, ...last]
+}
+/**
  * A visible message the person sent to start a turn. The answers to an agent's questions are stored as user messages
  * (`questionAnswers`) but shown as a step of the agent's turn, so Undo never names one as the turn's prompt.
  */
@@ -3471,12 +3499,19 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // A thread kept in thread.db is read off the event loop first, so loading its session below finds it in memory.
       await ctx.mms.threads.warmThread(threadId)
-      // From here on nothing waits: the transcript, its database position and its mark are read in one turn, from
-      // memory. The position is the session's own, never past a commit the session may not hold (another writer's).
+      // The cursor comes from one read of the database: its position, and every visible message committed up to it
+      // that the session does not hold (another writer's, or a write that went around the session). Those join the
+      // session's own messages, so a reader catching up from `seq` misses nothing.
+      const known = withTranscript ? ctx.mms.orchestrator.getMessages(threadId).map((message) => message.id) : null
+      const committed = await ctx.mms.threads.readTranscriptAgainst(threadId, known)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       const session = ctx.mms.orchestrator.getOrCreateSession(threadId)
-      const all = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
+      const own = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
+      const missing = committed?.missing ?? []
+      if (missing.length) ctx.mms.orchestrator.maskThreadMessages(threadId, missing.map((entry) => entry.message))
+      const all = withCommittedMessages(own, missing)
       const shown = newest ? newestPage(all, newest, ROUTED_SNAPSHOT_MESSAGE_BYTES) : { messages: all }
-      const position = ctx.mms.orchestrator.transcriptPosition(threadId)
+      const position = committed && { seq: committed.seq, epoch: committed.epoch }
       const mark = ctx.mms.orchestrator.transcriptMark(threadId)
       return {
         ...common,

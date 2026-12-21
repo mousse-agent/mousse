@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -59,10 +60,19 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
   })
 
   // R9. The snapshot of a loaded session and `thread.changesSince` from its `seq` must together hold every committed
-  // message. Writers of the thread: this process's session (its own saves), and another writer of the same database
-  // (another process; here a second store with its own cache). Orders: an own save before the snapshot, and another
-  // writer's commit the loaded session never read.
-  it('thread.snapshot of a loaded session never hands out a cursor past a message it did not return', async () => {
+  // message. Writers of the thread: the session (its own saves, which it holds), and writes it never saw: another
+  // writer of the same database (another process; here a second store with its own cache), and the same store written
+  // around the session (`mutateThreadData`, as a scheduled result is delivered).
+  const commitsAroundTheSession: Array<[string, (store: ThreadDataStore, id: string, message: ChatMessage) => void]> = [
+    ['another store, as another process writes', (store, id, message) => {
+      store.flushStandaloneIndex()
+      new ThreadDataStore(new ProjectManager()).mutateThreadData(id, (current) => ({ messages: [...current.messages, message] }))
+    }],
+    ['the same store, around the session', (store, id, message) => {
+      store.mutateThreadData(id, (current) => ({ messages: [...current.messages, message] }))
+    }]
+  ]
+  it.each(commitsAroundTheSession)('thread.snapshot of a loaded session misses nothing committed through %s', async (_name, commit) => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-snapshot-cursor-')))
     const previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -93,17 +103,12 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
       store.mutateThreadData(id, () => ({ messages: orch.liveMessagesForSave(id) as ChatMessage[] }))
       const own = await seen(id)
       expect(own.ids).toEqual(['m1'])
-      // Own saves move the cursor: it stands where the database is.
       expect(own.snapshot.seq).toBe(store.threadDbPosition(id).seq)
 
-      // Another writer commits m2; the loaded session never read it.
-      store.flushStandaloneIndex()
-      const other = new ThreadDataStore(new ProjectManager())
-      other.mutateThreadData(id, (current) => ({
-        messages: [...current.messages, { id: 'm2', role: 'user', content: 'second', timestamp: '2026-12-21T12:00:01.000Z' }]
-      }))
+      // m2 is committed without the loaded session seeing it.
+      commit(store, id, { id: 'm2', role: 'user', content: 'second', timestamp: '2026-12-21T12:00:01.000Z' })
+      expect(orch.getMessages(id).map((m) => m.id)).toEqual(['m1'])
       const after = await seen(id)
-      expect(after.snapshot.messages.map((m) => m.id)).toEqual(['m1'])
       expect(after.ids).toEqual(['m1', 'm2'])
     } finally {
       store.closeThreadStorage()
@@ -198,9 +203,9 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
     }
   })
 
-  // R11. A checkpoint queued on a maintenance worker that is still starting finishes before `quiesce` returns, so the
+  // R11. A checkpoint queued on a maintenance worker that is still starting never runs after `quiesce` returns, so the
   // folder can move or be removed right after without the worker reaching for it.
-  it('quiesce waits for a checkpoint on a maintenance worker that is still starting', async () => {
+  it('a checkpoint on a maintenance worker that is still starting never runs after quiesce', async () => {
     const dir = join(out, 'quiesce-starting')
     mkdirSync(dir, { recursive: true })
     const client = new ThreadDbClient({ script: workerScript })
@@ -208,14 +213,40 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
       client.callSync('create', dir)
       new ThreadDbStore(client).save(dir, { messages: [{ id: 'm1', role: 'user', content: 'data', timestamp: 't' } as ChatMessage] })
       expect(client.workerRoles()).not.toContain('maintenance')
-      const ran = client.scheduleCheckpoint(dir)
+      const outcome = client.scheduleCheckpoint(dir)
       client.quiesce(dir)
       rmSync(dir, { recursive: true, force: true })
-      expect(await ran).toBe(true)
+      // It ran before quiesce returned, or was fenced off; it never reached for the removed folder.
+      expect(await outcome).not.toBe('failed')
     } finally {
       await client.close()
     }
   })
+
+  // R11. A maintenance worker that fails before it starts never answers; quiesce must not wait for it.
+  it('quiesce does not wait for a maintenance worker that failed to start', async () => {
+    const dir = join(out, 'quiesce-failed-start')
+    mkdirSync(dir, { recursive: true })
+    const failing = join(out, 'maintenanceFailsToStart.mjs')
+    writeFileSync(failing, [
+      "import { workerData } from 'node:worker_threads'",
+      "if (workerData.role === 'maintenance') throw new Error('maintenance worker failed to start')",
+      `await import(${JSON.stringify(pathToFileURL(workerScript).href)})`
+    ].join('\n'))
+    // A deadline far above what the assertion allows, as production's 120 s is.
+    const client = new ThreadDbClient({ script: failing, syncTimeoutMs: 20_000 })
+    try {
+      client.callSync('create', dir)
+      new ThreadDbStore(client).save(dir, { messages: [{ id: 'm1', role: 'user', content: 'data', timestamp: 't' } as ChatMessage] })
+      const outcome = client.scheduleCheckpoint(dir)
+      const started = performance.now()
+      client.quiesce(dir)
+      expect(performance.now() - started).toBeLessThan(2_000)
+      expect(await outcome).toBe('failed')
+    } finally {
+      await client.close()
+    }
+  }, 40_000)
 
   it('runs idle WAL checkpoint on the maintenance worker lane, not the write worker', async () => {
     const dir = join(out, 'maint-lane')

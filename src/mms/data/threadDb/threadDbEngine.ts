@@ -72,6 +72,12 @@ export interface MessagePage {
   missing?: true
 }
 export interface MessageChanges { info: DbInfo; reset: boolean; messages: Array<{ ord: number; payload: string }>; removed: string[] }
+/**
+ * The visible transcript as one read saw it, against the message ids a reader already holds (`transcriptAgainst`):
+ * the position of that read, and each visible message the reader does not hold, with the id of the nearest earlier
+ * visible message it does hold (`after`; null when there is none).
+ */
+export interface TranscriptAgainst { info: DbInfo; missing: Array<{ after: string | null; payload: string }> }
 
 
 const SCHEMA = `
@@ -538,6 +544,37 @@ export class ThreadDbEngine {
         if (Number(after.n) > 0) out.later = { after: rowCursor(db, last), count: Number(after.n) }
       }
       return out
+    } finally {
+      if (db.isTransaction) db.exec('COMMIT')
+    }
+  }
+
+  /**
+   * The visible transcript against the message ids a reader holds (`known`), read in one transaction: the position,
+   * and the payload of each visible message whose id `known` does not name. A cursor at that position then misses
+   * nothing: every message committed up to it is held or returned. `known` null: the position alone.
+   */
+  transcriptAgainst(dir: string, known: readonly string[] | null): TranscriptAgainst {
+    const connection = this.open(dir)
+    const { db } = connection
+    db.exec('BEGIN')
+    try {
+      const info = readInfo(db)
+      if (known === null) return { info, missing: [] }
+      const held = new Set(known)
+      const visible = this.statement(connection, "SELECT rid, msg_id FROM items WHERE coll = 'm' AND hidden = 0 ORDER BY ord ASC, rid ASC").all() as Array<{ rid: number; msg_id: string | null }>
+      const read = this.statement(connection, 'SELECT rid, coll, ord, payload, blob_paths FROM items WHERE rid = ?')
+      const missing: TranscriptAgainst['missing'] = []
+      let after: string | null = null
+      for (const row of visible) {
+        if (row.msg_id !== null && held.has(row.msg_id)) {
+          after = row.msg_id
+          continue
+        }
+        const raw = read.get(row.rid) as (DbRow & { blob_paths: string | null }) | undefined
+        if (raw) missing.push({ after, payload: hydrateRows(dir, [raw])[0]!.payload })
+      }
+      return { info, missing }
     } finally {
       if (db.isTransaction) db.exec('COMMIT')
     }

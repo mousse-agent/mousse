@@ -87,13 +87,31 @@ export const WORKER_STAT_OPEN = 0
 export const WORKER_STAT_HEAP_KB = 1
 /** 0 while the worker starts, 1 once it runs, `WORKER_ENDED` once it stopped. */
 export const WORKER_STAT_ALIVE = 2
+/** The last request the worker finished (answered or skipped). */
 export const WORKER_STAT_COMPLETED_ID = 3
-/** `WORKER_STAT_ALIVE` of a worker that stopped: told apart from one still starting, which will answer. */
+/** The last request the worker took up, written before it reads `WORKER_STAT_FENCE_ID`. */
+export const WORKER_STAT_CLAIMED_ID = 4
+/** Requests up to this id are skipped by the worker unless it took them up already (`ThreadDbClient.quiesce`). */
+export const WORKER_STAT_FENCE_ID = 5
+/** `WORKER_STAT_ALIVE` of a worker that stopped. */
 export const WORKER_ENDED = -1
 
 export function newWorkerStats(): Int32Array {
-  return new Int32Array(new SharedArrayBuffer(4 * 4))
+  return new Int32Array(new SharedArrayBuffer(6 * 4))
 }
+
+/**
+ * Whether a worker takes up request `id` or skips it, decided against `ThreadDbClient.quiesce`'s fence. The claim is
+ * written before the fence is read, and `quiesce` writes the fence before it reads the claim, so at least one sees the
+ * other: a request is either skipped, or `quiesce` waits for it.
+ */
+export function claimRequest(stats: Int32Array, id: number): boolean {
+  Atomics.store(stats, WORKER_STAT_CLAIMED_ID, id)
+  return Atomics.load(stats, WORKER_STAT_FENCE_ID) < id
+}
+
+/** How a queued maintenance checkpoint ended: it ran, `quiesce` fenced it off first, or it failed (a moved folder, a worker that died). */
+export type CheckpointOutcome = 'ran' | 'skipped' | 'failed'
 
 /** A worker's stats once it stopped: nothing open, not running. */
 function markEnded(stats: Int32Array): void {
@@ -278,7 +296,7 @@ export class ThreadDbClient {
   private reader?: AsyncWorker
   private indexer?: AsyncWorker
   private maintenance?: AsyncWorker
-  private readonly pendingCheckpoints = new Map<string, { id: number; promise: Promise<boolean> }>()
+  private readonly pendingCheckpoints = new Map<string, { id: number; promise: Promise<CheckpointOutcome> }>()
   /** Directories fenced by `quiesce(dir)` until a later write targets them, dropping late idle notices. */
   private readonly quiescedDirs = new Set<string>()
   private script?: string
@@ -598,20 +616,20 @@ export class ThreadDbClient {
    * Queues an idle passive WAL checkpoint and incremental vacuum on the dedicated maintenance worker lane,
    * keeping heavy maintenance off the write worker and out of `Atomics.wait`.
    */
-  scheduleCheckpoint(dir: string): Promise<boolean> {
-    if (this.closed || this.inlineWrite || this.quiescedDirs.has(dir)) return Promise.resolve(false)
+  scheduleCheckpoint(dir: string): Promise<CheckpointOutcome> {
+    if (this.closed || this.inlineWrite || this.quiescedDirs.has(dir)) return Promise.resolve('skipped')
     const existing = this.pendingCheckpoints.get(dir)
     if (existing) return existing.promise
     if (!this.maintenance) {
       const run = this.backingOff('maintenance')
-      if (run) return Promise.resolve(false)
+      if (run) return Promise.resolve('skipped')
       this.maintenance = this.startIdleWorker('maintenance')
     }
     const { id, promise } = this.maintenance.callWithId('checkpoint', [dir])
-    // Whether the checkpoint ran: a folder moved or removed first makes it fail, which is not an error here.
+    // A folder moved or removed first makes it fail, which is not an error here.
     const tracked = promise.then(
-      () => true,
-      () => false
+      (value): CheckpointOutcome => ((value as { skipped?: boolean } | undefined)?.skipped ? 'skipped' : 'ran'),
+      (): CheckpointOutcome => 'failed'
     ).finally(() => {
       if (this.pendingCheckpoints.get(dir)?.id === id) this.pendingCheckpoints.delete(dir)
     })
@@ -662,14 +680,19 @@ export class ThreadDbClient {
     const pending = this.pendingCheckpoints.get(dir)
     const maint = this.maintenance
     if (pending && pending.id > 0 && maint) {
-      const deadline = Date.now() + this.syncTimeoutMs
-      for (;;) {
-        const done = Atomics.load(maint.stats, WORKER_STAT_COMPLETED_ID)
-        // A worker still starting will run it, so it is waited for too; only one that stopped never answers.
-        if (done >= pending.id || Atomics.load(maint.stats, WORKER_STAT_ALIVE) === WORKER_ENDED) break
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) break
-        Atomics.wait(maint.stats, WORKER_STAT_COMPLETED_ID, done, Math.min(remaining, 100))
+      // Fence it off first: a worker that has not taken it up (still starting, busy with another, or never started
+      // because it failed) skips it, and is not waited for.
+      if (Atomics.load(maint.stats, WORKER_STAT_FENCE_ID) < pending.id) Atomics.store(maint.stats, WORKER_STAT_FENCE_ID, pending.id)
+      if (Atomics.load(maint.stats, WORKER_STAT_CLAIMED_ID) >= pending.id) {
+        // Taken up already: it is running, or the worker is about to skip it. Either way it ends soon.
+        const deadline = Date.now() + this.syncTimeoutMs
+        for (;;) {
+          const done = Atomics.load(maint.stats, WORKER_STAT_COMPLETED_ID)
+          if (done >= pending.id || Atomics.load(maint.stats, WORKER_STAT_ALIVE) === WORKER_ENDED) break
+          const remaining = deadline - Date.now()
+          if (remaining <= 0) break
+          Atomics.wait(maint.stats, WORKER_STAT_COMPLETED_ID, done, Math.min(remaining, 100))
+        }
       }
       this.pendingCheckpoints.delete(dir)
     }

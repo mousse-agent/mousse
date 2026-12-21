@@ -55,7 +55,7 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import { INDEX_FILE } from './threadDb/threadIndex'
-import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange, type ThreadDbPosition } from './threadDb/threadDbStore'
+import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
 import { forEachYielding } from '../startup/startupTiming'
@@ -565,20 +565,20 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * The database position the thread's copy in memory was last read or saved at, from memory alone (no worker call).
-   * Undefined for a thread not in `thread.db`, or not in memory.
+   * The thread's visible messages as committed now, against the ids a reader already holds, read in one transaction on
+   * the read worker: the position of that read (`seq`, `epoch`), and each visible message `known` does not name, with
+   * the id of the nearest earlier message it does (`after`). `known` null reads the position alone. Undefined for a
+   * thread not kept in `thread.db`.
    */
-  threadDbCachedPosition(id: string): ThreadDbPosition | undefined {
-    const info = this.threadDbStore?.cachedInfo(this.getThreadDir(id))
-    return info && { dbId: info.dbId, seq: info.seq, epoch: info.epoch }
-  }
-
-  /**
-   * Where a reader that saw the thread at `from` stands once this process's own saves since are counted, from memory
-   * alone. Another writer's commit stops it there, so the reader's `changesSince` still brings what that writer added.
-   */
-  threadDbPositionAfterOwnSaves(id: string, from: ThreadDbPosition): ThreadDbPosition {
-    return this.threadDbStore?.ownPositionFrom(this.getThreadDir(id), from) ?? from
+  async readTranscriptAgainst(id: string, known: readonly string[] | null): Promise<{ seq: number; epoch: number; missing: Array<{ after: string | null; message: ChatMessage }> } | undefined> {
+    const dir = this.getThreadDir(id)
+    if (!ThreadDbStore.usesDb(dir)) return undefined
+    const read = await this.threadDb().client.call('transcriptAgainst', dir, known)
+    return {
+      seq: read.info.seq,
+      epoch: read.info.epoch,
+      missing: read.missing.map((entry) => ({ after: entry.after, message: JSON.parse(entry.payload) as ChatMessage }))
+    }
   }
 
   /** How many transcript messages a thread folder holds, without loading them. */
