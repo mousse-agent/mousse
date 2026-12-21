@@ -350,6 +350,8 @@ interface BotsState {
   /** The owner's Continue or Stop on what the bot holds for them (`BotSummary.chainHold`). Rejects with why it did nothing. */
   answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void>
   answerQuestion(botId: string, questionId: string, choice: string | BotCardAnswer[]): Promise<boolean>
+  /** Skip in the needs-you slot: the question closes with no answer; true once it went through. */
+  skipQuestion(botId: string, questionId: string): Promise<boolean>
   /**
    * The owner's reaction on one of the bot's messages: shown at once, and put back as it was when the service refuses
    * it. `null` removes it. It never starts a turn.
@@ -1498,6 +1500,25 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const { message, question } = await bots().answerQuestion(botId, questionId, choice, crypto.randomUUID())
         if (owner !== epoch) return false
         putMessages(botId, question ? [question, message] : [message])
+        void get().refresh()
+        return true
+      } catch (cause) {
+        if (owner !== epoch) return false
+        fail(owner, cause, botId)
+        // Answered meanwhile (on another device) or no longer open: the chat reads the question as it is now.
+        const code = String((cause as { code?: unknown } | null)?.code ?? '')
+        if (code === 'question_answered' || code === 'question_closed') void get().loadChat(botId)
+        return false
+      }
+    },
+
+    async skipQuestion(botId, questionId) {
+      const owner = epoch
+      set({ error: null })
+      try {
+        const { question } = await bots().skipQuestion(botId, questionId)
+        if (owner !== epoch) return false
+        if (question) putMessages(botId, [question])
         void get().refresh()
         return true
       } catch (cause) {

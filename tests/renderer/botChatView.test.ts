@@ -115,6 +115,8 @@ const appInitial = useAppStore.getInitialState()
 
 const inbox = summary('inbox', { name: 'Inbox helper', description: 'Tells me which emails need a reply.' })
 const transcript = () => host.querySelector<HTMLElement>('.chat-transcript')!
+/** The needs-you slot above the message box: what waits on the owner, one item at a time. */
+const needsYou = () => host.querySelector<HTMLElement>('section[aria-label="Needs you"]')!
 const composer = () => host.querySelector<HTMLElement>('.bot-input-area .composer')!
 const box = () => composer().querySelector<HTMLTextAreaElement>('textarea.composer-input')!
 const composerError = () => host.querySelector('.bot-input-area .composer-notice[data-tone="error"] .composer-notice-title')
@@ -254,7 +256,10 @@ describe('the transcript', () => {
       fake.chats.inbox = [message(1, { id: 'a1', text: 'I need the invoices.', ask: folderAsk('k1', 'F:\\Invoices') })]
       await open()
       await settle()
-      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      // The bubble says what it asks; its controls are in the needs-you slot above the message box.
+      expect(transcript().querySelector('[data-message-id="a1"] .bot-bubble-ask')?.textContent).toBe('Read F:\\Invoices on Desktop?')
+      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      const ask = needsYou()
       expect(ask.querySelector('.bot-bubble-ask')?.textContent).toBe('Read F:\\Invoices on Desktop?')
       expect(ask.textContent).toContain('The invoices you sent are filed there.')
       expect([...ask.querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Read only', 'Read and write', "Don't allow"])
@@ -272,7 +277,7 @@ describe('the transcript', () => {
       expect(fake.calls.filter(([name]) => name === 'setFileAccess')).toEqual([['setFileAccess', 'inbox', { add: { path: 'F:\\Invoices', scope: 'drive', access: 'readWrite' } }, 9, 'k1']])
       expect(fake.calls).not.toContainEqual(expect.arrayContaining(['answer']))
       // Answered: the card is gone, as for any answered ask.
-      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      expect(needsYou().querySelector('[role="group"]')).toBeNull()
     })
   })
 
@@ -288,7 +293,8 @@ describe('the transcript', () => {
       fake.chats.inbox = [message(1, { id: 'a1', text: 'The site is up.', ask: serverAsk('k1', 5173) })]
       await open()
       await settle()
-      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      const ask = needsYou()
       expect(ask.textContent).toContain('So you can see the page.')
       expect([...ask.querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Open in browser', 'Open on port 5173', "Don't allow"])
       // Another device changed the sandbox since the chat opened: the answer reads the revision there now.
@@ -297,7 +303,7 @@ describe('the transcript', () => {
       await settle()
       expect(fake.calls.filter(([name]) => name === 'sandboxForward')).toEqual([['sandboxForward', 'inbox', { open: { port: 5173, to: 'browser' } }, 6, 'k1']])
       expect(opened).toHaveBeenCalledWith('http://ffw1.localhost:51234/', '_blank', 'noopener,noreferrer')
-      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      expect(needsYou().querySelector('[role="group"]')).toBeNull()
       opened.mockRestore()
     })
   })
@@ -1599,8 +1605,9 @@ it('R2 a timed-out Send is terminal while the card retains its stored timeout ou
     fake.chats.inbox = [held({ status: 'failed', at: AT, result: { text: "Mail couldn't be reached, so nothing was sent.", notSentInTime: true } })]
     throw Object.assign(new Error('not owner-facing'), { code: 'bot_action_gone' })
   } })
-  await open(); await click(button('Send'))
-  expect(host.textContent).toContain("This can't be sent any more.")
+  await open(); await click(button('Send', needsYou()))
+  // Settled: it leaves the needs-you slot, and its card in the chat keeps the stored outcome.
+  expect(needsYou().querySelector('[aria-label="Action to review"]')).toBeNull()
   expect(host.textContent).not.toContain('Try again when it is available.')
   expect(button('Send')).toBeUndefined()
   expect(button('Not now')).toBeUndefined()

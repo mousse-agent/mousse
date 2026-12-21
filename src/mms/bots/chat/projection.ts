@@ -239,6 +239,7 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
   const goesWith = question.status === 'open' && question.follow?.kind === 'default' && question.follow.default && question.nextAt ? question.follow : undefined
   return {
     questionId: question.id,
+    words: question.spec.question,
     choices: question.spec.choices,
     other: question.spec.other,
     status: question.status,
@@ -248,6 +249,8 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
     ...(waits ? { waits: true as const } : {}),
     ...(goesWith ? { default: goesWith.default!, defaultAt: question.nextAt! } : {}),
     ...(lateWords ? { late: lateWords } : {}),
+    ...((question.status === 'answered' || question.status === 'defaulted') && question.answer?.skipped ? { skipped: true as const } : {}),
+    ...(question.lane === 'run' ? { work: true as const } : {}),
     ...(nudge ? { nudge: true as const } : {}),
     ...(rowId !== latestCarrier(question) ? { nudged: true as const } : {}),
     ...(question.spec.relay ? { thread: { threadId: question.spec.relay.threadId, title: question.spec.relay.title, ...(threadOptionsOf(question.spec) ? { options: threadOptionsOf(question.spec)! } : {}), ...(cardViewOf(question.spec) ? { card: cardViewOf(question.spec)! } : {}) } } : {})
@@ -777,12 +780,16 @@ export class BotChatProjection {
     const pausedLine = !paused ? undefined : pausedHere
       ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
       : `Paused until ${clockTime(limitedUntil!)}`
-    // What waits on the owner, the first that does: a permission ask, an action to send, a question, held messages.
+    // What waits on the owner, the first that does: a permission ask, an action to send, a question, held messages. A
+    // thread it started that waits on the owner (its approval shows in the chat's needs-you slot) counts for presence
+    // only: the older status fields keep what they said.
     const asked = waitingOn[0] ?? chatQuestions[0]
+    const threadWaits = paused ? undefined : threads.find((thread) => thread.status === 'needs_input' && !thread.unreached)
     const needsLine = asks[0] ? `Wants to ${this.card(asks[0]).title}`
       : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(approvalLabel, 80)}`
         : asked ? `Asked: ${oneLine(asked.spec.question || 'Your answer is needed', 80)}`
-          : needsOwner ? 'Needs you' : undefined
+          : needsOwner ? 'Needs you'
+            : threadWaits ? `Waiting for you in ${oneLine(threadWaits.title, 60)}` : undefined
     const stateText = state === 'paused' ? pausedLine!
       : state === 'stuck' ? `Needs you: ${error!.text}`
         : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(asked?.spec.question ?? 'Your answer is needed', 80)}`)

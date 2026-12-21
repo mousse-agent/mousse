@@ -43,14 +43,8 @@ import { botWebOriginalUrl, remoteBotOriginalUrl, remoteBotPictureId, remoteBotP
 import { webPictureUrl } from '../../lib/webPictures'
 import { BotComposer } from './BotComposer'
 import { BotActionCard } from './BotActionCard'
-import { BotAskReplies } from './BotAskReplies'
-import { BotFileAskReplies } from './BotFileAskReplies'
-import { BotServerAskReplies } from './BotServerAskReplies'
 import { botFileAskTitle, useBotFileAccess } from '../../stores/botFileAccessStore'
-import { RemoteProjectDialog } from '../RemoteProjectDialog'
-import { sourceControlClient } from '../../lib/sourceControl'
 import { BotReminderReplies } from './BotReminderReplies'
-import { BotQuestionReplies } from './BotQuestionReplies'
 import { onBotMessageRequest, takeBotMessage } from '../../lib/botMessageLink'
 import { BotSecretRequests } from './BotSecretRequests'
 import { SecformCard } from '../secrets/SecformCard'
@@ -79,6 +73,8 @@ import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadRef
 import { ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
+import { BotNeedsYouSlot, NeedsYouAction, NeedsYouAsk, NeedsYouBrowser, NeedsYouItem, NeedsYouProvider, NeedsYouQuestions, useNeedsYouView } from './BotNeedsYouSlot'
+import { NeedsYouStore, openQuestionsOf, plainAnswerOf, settledQuestionLine } from './needsYouSlot'
 import { botGroupTime, placeMessages } from './messageGroups'
 import { carriedTaggable, tagDeliveryMark } from './botChatShape'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
@@ -89,6 +85,7 @@ import { jumpToMessage } from './botMessageJump'
 import { beginBotNavigation, holdBotNavigation } from './botMessageNavigation'
 import { botCommandSuggestions } from './botCommands'
 import { slotModels, submitBotChat } from './runBotCommand'
+import { parseBotCommand } from './botCommands'
 import type { BotLocalNote } from '../../stores/botsStore'
 import { WithSentQuotes } from '../QuotePill'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
@@ -363,18 +360,16 @@ export function quoteOf(message: BotChatMessage): BotChatQuote {
   return { id: message.id, author: message.author, text: line.length > 160 ? `${line.slice(0, 159)}…` : line }
 }
 
-/** Something waiting on the owner, pinned above the composer: the message it is on (absent when not loaded) and its line. */
-export interface BotPinned { kind: 'ask' | 'error'; id?: string; text: string }
+/** The bot's error, pinned above the composer: the message it is on (absent when not loaded) and its line. */
+export interface BotPinned { kind: 'error'; id?: string; text: string }
 
 /**
- * What stays pinned above the composer while the owner scrolls: the newest open ask, and the bot's current error
- * (its summary's, which Resume or a good run clears). Each points at its full message: the ask's own, and the newest
- * message with that error (or any error).
+ * What stays pinned above the composer while the owner scrolls: the bot's current error (its summary's, which Resume or
+ * a good run clears), pointing at the newest message with that error (or any error). What waits on the owner is in the
+ * needs-you slot, which is always there.
  */
 export function pinnedOf(messages: readonly BotChatMessage[], bot: Pick<BotSummary, 'name' | 'error' | 'state'>): BotPinned[] {
   const pinned: BotPinned[] = []
-  const ask = messages.filter((message) => message.ask?.status === 'open').at(-1)
-  if (ask) pinned.push({ kind: 'ask', id: ask.id, text: `${bot.name} wants to ${ask.ask!.title}` })
   // A usage pause that holds is already said on the paused line above the composer.
   if (bot.error && !(bot.state === 'paused' && bot.error.action?.kind === 'resume')) {
     const errors = messages.filter((message) => message.error)
@@ -385,7 +380,7 @@ export function pinnedOf(messages: readonly BotChatMessage[], bot: Pick<BotSumma
 }
 
 function PinnedLine({ botId, item }: { botId: string; item: BotPinned }) {
-  const Icon = item.kind === 'ask' ? Shield : CircleAlert
+  const Icon = CircleAlert
   return <button type="button" className="bot-pinned" data-kind={item.kind} disabled={!item.id} title={item.id ? 'Show message' : undefined} onClick={() => { if (item.id) void showMessage(botId, item.id) }}>
     <Icon size={14} aria-hidden /><span>{item.text}</span>
   </button>
@@ -524,9 +519,8 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   // computer is away its copy is read only.
   const remote = Boolean(bot.lives)
   const away = Boolean(bot.lives?.offline)
-  // A memory export's folder on the bot's computer, being picked.
-  const [pickingFolder, setPickingFolder] = useState(false)
-  // A reply that asks several questions answers each under its number (`questions`).
+  // Its questions: answered in the needs-you slot, never here; a settled one leaves one quiet line under the bubble, under
+  // its number when the reply asked several.
   const questions = useMemo(() => (away ? undefined : row.questions ?? (row.question ? [row.question] : undefined)), [away, row.questions, row.question])
   // Its cards are drawn under its words, so those stop at their plain copy too; the pictures a gallery shows are its
   // files as well (for other devices), which the gallery shows instead of the picture strip above the words.
@@ -551,6 +545,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const hasSteps = steps.length > 0 || Boolean(commands?.length)
   // This turn saved something to memory (its "remembered" chip): a tag under the bubble opens it in Memory.
   const saved = steps.find(savedMemory)
+  // An open ask says what it wants in the bubble; its buttons are in the needs-you slot.
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
   // A folder ask's line is its card's question, "Read F:\ on Desktop?", named by the bot's computer as last read.
   const fileView = useBotFileAccess((s) => (openAsk?.files ? s.views[bot.id] : undefined))
@@ -611,7 +606,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       </div>}
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} source={asked} />}
       <BotReplyMedia images={shownImages} pictures={message.pictures} onMenuOpen={setMenuOpen} />
-      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} activationId={message.activationId} onSize={resize} follow={followHere} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0" data-read-aloud-key={`bot:${message.id}`} data-read-aloud-alias={message.activationId ? `bot-voice:${bot.id}:${message.activationId}` : undefined}><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
+      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} activationId={message.activationId} onSize={resize} follow={followHere} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly compact /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0" data-read-aloud-key={`bot:${message.id}`} data-read-aloud-alias={message.activationId ? `bot-voice:${bot.id}:${message.activationId}` : undefined}><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
@@ -648,43 +643,19 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       <Brain size={12} aria-hidden />Saved to memory
     </button>}
     {applets && <BotMessageApplets botId={bot.id} applets={applets} onOpen={onApplet} message={message} onReply={onReply} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
-    {/* A bot of another computer's ask is answered there; that computer holds Allow to this device's access. */}
-    {openAsk?.files && !away ? <BotFileAskReplies botId={bot.id} ask={{ ...openAsk, files: openAsk.files }} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
-      : openAsk?.server && !away ? <BotServerAskReplies botId={bot.id} ask={{ ...openAsk, server: openAsk.server }} local={!bot.lives} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
-      : openAsk && !away && <BotAskReplies ask={openAsk}
-      onAnswer={async (answer) => {
-        await store().answer(bot.id, openAsk.askId, answer)
-        // The service refused it ("Allow this on the computer."): Allow stays off, with why.
-        const after = useBotsStore.getState()
-        return after.errorBotId === bot.id && after.error ? after.error : undefined
-      }}
-      onExport={() => (bot.lives ? setPickingFolder(true) : store().exportMemory(bot.id, openAsk.askId))} />}
-    {/* A bot of another computer saves its memory there: the folder is picked by browsing that computer's. */}
-    {pickingFolder && openAsk && bot.lives && <RemoteProjectDialog
-      deviceName={bot.lives.name}
-      recents={[]}
-      title={`Save ${bot.name}’s memory on ${bot.lives.name}`}
-      submitLabel="Save here"
-      browse={(path) => sourceControlClient.browse(bot.lives!.node, path)}
-      onSubmit={(dir) => store().exportMemoryTo(bot.id, openAsk.askId, dir)}
-      onClose={() => setPickingFolder(false)} />}
     {!away && message.reminder && <BotReminderReplies reminder={message.reminder}
       onSnooze={(choice) => store().snoozeReminder(bot.id, message.id, choice)} />}
-    {questions?.map((question, index) => <BotQuestionReplies key={question.questionId} question={question}
-      {...(questions.length > 1 ? { number: index + 1 } : {})}
-      onAnswer={(choice) => store().answerQuestion(bot.id, question.questionId, choice)}
-      onSendCard={(answers) => store().answerQuestion(bot.id, question.questionId, answers)}
-      onOther={() => onReply(row, questions.length > 1 ? question.questionId : undefined)} />)}
-    {message.browserAsk && (message.browserAsk.status === 'open' && !away
-      ? <div className="bot-ask-replies bot-question-replies">
-          <div className="bot-ask-buttons" role="group" aria-label="Browser request">
-            <button type="button" onClick={() => showBotOwnBrowser(bot.id, message.browserAsk!.threadId, message.browserAsk!.tabId)}>Open tab</button>
-            <button type="button" className="is-primary" onClick={() => { void store().resumeBrowserAsk(bot.id, message.browserAsk!.workId, message.browserAsk!.askId) }}>Resume</button>
+    {questions?.map((question, index) => {
+      const line = settledQuestionLine(question)
+      if (!line) return null
+      return questions.length > 1
+        ? <div key={question.questionId} className="bot-card-question" role="group" aria-label={`Question ${index + 1}`}>
+            <span className="bot-card-number" aria-hidden>{index + 1}</span>
+            <div className="bot-card-answers"><p className="bot-question-settled" role="note">{line}</p></div>
           </div>
-        </div>
-      : message.browserAsk.status !== 'open'
-        ? <p className="bot-question-settled" role="note">{message.browserAsk.status === 'resumed' ? 'Resumed' : message.browserAsk.status === 'stopped' ? 'Stopped' : 'Tab closed'}</p>
-        : null)}
+        : <p key={question.questionId} className="bot-question-settled" role="note">{line}</p>
+    })}
+    {message.browserAsk && message.browserAsk.status !== 'open' && <p className="bot-question-settled" role="note">{message.browserAsk.status === 'resumed' ? 'Resumed' : message.browserAsk.status === 'stopped' ? 'Stopped' : 'Tab closed'}</p>}
   </article>
 }, sameBotMessage)
 
@@ -1243,6 +1214,13 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
   // The bots `@` can tag are read again as a tag starts.
   const tagging = /(^|\s)@\S*$/.test(draft)
   useEffect(() => { if (tagging) void store().loadReach(bot.id) }, [bot.id, tagging, store])
+  // One plain question of a job is all that waits on the owner: what they type answers it, straight to that job, unless
+  // they reply to something else or tap × to write to the chat instead (docs/plans/bot-one-person.md).
+  const only = useNeedsYouView().only?.answer
+  const replying = useBotsStore((s) => s.replyingTo[bot.id])
+  const [toChat, setToChat] = useState<string>()
+  const answering = only && !replying && toChat !== only.question.questionId ? only : undefined
+  const answeringWords = answering ? answering.question.words ?? quoteOf(answering.message).text : ''
   return <>
     {/* A pasted key: kept as a secret (for a bot of another computer, in that computer's store) or sent as text. */}
     {pasted.offer}
@@ -1252,7 +1230,13 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
         key={bot.id}
         field={field}
         leadingActions={grant}
-        notices={notices}
+        notices={<>
+          {notices}
+          {answering && <div className="bot-quote bot-replying bot-answering" role="status" aria-label={`Answering: ${answeringWords}`}>
+            <strong>Answering</strong><span>{answeringWords}</span>
+            <button type="button" aria-label="Write to the chat instead" title="Write to the chat instead" onClick={() => setToChat(answering.question.questionId)}><X size={14} aria-hidden /></button>
+          </div>}
+        </>}
         input={draft}
         onInputChange={pasted.change}
         keyHint={pasted.keyHint}
@@ -1277,7 +1261,12 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
         messageLimit={remote ? MAX_REMOTE_BOT_CHAT_BYTES : MAX_BOT_CHAT_TEXT}
         placeholder={`Message ${bot.name}`}
         stoppable={working}
-        onSend={() => { if (pasted.beforeSend()) void submitBotChat(bot.id) }}
+        onSend={() => {
+          if (!pasted.beforeSend()) return
+          // The words answer the waiting question: sent as a reply on it, which goes to its job (`bots.chat.send`).
+          if (answering && !parseBotCommand(store().drafts[bot.id] ?? '')) store().setReplyingTo(bot.id, { ...quoteOf(answering.message), questionId: answering.question.questionId })
+          void submitBotChat(bot.id)
+        }}
         onStop={() => void store().stop(bot.id, bot.chat?.activationId)}
         lastPrompt={lastPrompt}
         voiceChat={voiceChat}
@@ -1519,6 +1508,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const { away, unseen, toEnd } = scroll
   // A pinned line hides while its full message is on screen, so it never shows twice.
   const pinned = useMemo(() => pinnedOf(messages, bot), [messages, bot])
+  // The needs-you slot of this chat, and the loaded bot messages with something in it: an open question, permission ask,
+  // held action or browser step. A plain question's item carries what typed words answer (kept the same object while
+  // its message is, so the slot is not told again on every draw).
+  const needsYou = useMemo(() => new NeedsYouStore(), [bot.id])
+  const waiting = useMemo(() => messages.filter((message) => message.author === 'bot' &&
+    (openQuestionsOf(message).length > 0 || message.ask?.status === 'open' || message.action?.status === 'open' || message.browserAsk?.status === 'open')), [messages])
+  const plainAnswers = useMemo(() => new Map(waiting.flatMap((message) => { const answer = plainAnswerOf(message); return answer ? [[message.id, answer] as const] : [] })), [waiting])
   // Retry sits on the newest failed chat turn only, while nothing the owner wrote came after it.
   const retryOn = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -1693,6 +1689,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
 
   return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} openBrowser={openBrowser} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
+    <NeedsYouProvider store={needsYou}>
     <div className="bot-chat-pane">
     {/* The bot's colour tints the quotes of its messages. */}
     <section data-mousse="chat" className={`chat-conversation bot-conversation${typing ? ' is-typing' : ''}`} data-applet-conversation style={{ '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties}>
@@ -1791,11 +1788,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
         {!unreachable && !!pinnedOff.length && <div className="bot-pins" role="status" aria-label="Waiting on you">{pinnedOff.map((item) => <PinnedLine key={item.kind} botId={bot.id} item={item} />)}</div>}
-        {!unreachable && !!bot.threads?.length && <BotThreadApprovals key={bot.id} botId={bot.id} threads={bot.threads} />}
         {/* Its computer is offline: the chat is the copy kept here, and nothing can be sent until it is back. */}
         {unreachable && bot.lives && <p className="bot-away-note" role="status">{bot.lives.name} is offline</p>}
-        {/* A secret the bot asked for: typed into its private card, never into the chat. */}
-        {!remote && <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} />}
         {/* /secform: the values go once to the secret store of the bot's computer, for the bot, never into the chat. A bot of
             another computer gets them over the encrypted link between the two (`bots.secrets.share`). */}
         {secform && !unreachable && (remote || bot.homeThreadId) && (
@@ -1814,8 +1808,25 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             />
           </div>
         )}
-        {/* Computer use one of the bot's turns asked to set up: whatever is chosen applies from its next turn. */}
-        {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} />}
+        {/* Everything that waits on the owner, one at a time in the needs-you slot, each drawn by its own card: questions,
+            permission asks, held actions and browser steps of the loaded messages; approvals of the threads it started;
+            secrets it asked for (typed into its private card, never into the chat); computer use it asked to set up
+            (applied from its next turn); and messages to other bots it holds. */}
+        {!unreachable && <>
+          {waiting.map((message) => <Fragment key={message.id}>
+            <NeedsYouQuestions bot={bot} message={message} {...(plainAnswers.get(message.id) ? { answer: plainAnswers.get(message.id)! } : {})}
+              onShow={() => void showMessage(bot.id, message.id)} onOther={(questionId) => reply(message, questionId)} />
+            <NeedsYouAsk bot={bot} message={message} onShow={() => void showMessage(bot.id, message.id)} />
+            <NeedsYouAction bot={bot} message={message} onShow={() => void showMessage(bot.id, message.id)} />
+            <NeedsYouBrowser bot={bot} message={message} onShow={() => void showMessage(bot.id, message.id)} />
+          </Fragment>)}
+          {!!bot.threads?.length && <BotThreadApprovals key={bot.id} botId={bot.id} threads={bot.threads} />}
+          {!remote && <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} />}
+          {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} wrap={(card) => <NeedsYouItem itemKey="computer-use">{card}</NeedsYouItem>} />}
+          {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
+          <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
+          <BotNeedsYouSlot />
+        </>}
         {/* What is typed lives in the composer alone, so a keystroke draws only the composer, never the chat above it. */}
         {!unreachable && <BotChatComposer
           bot={bot}
@@ -1831,8 +1842,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           grant={remote ? <BotChatGrantButton botId={bot.id} botName={bot.name} grant={chatGrant.grant} onGrant={setGrant} field={composerField} /> : null}
           notices={<>
             <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
-            {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
-            <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
             {remote && <BotChatGrantNotice botName={bot.name} state={chatGrant} onEnd={endGrant} />}
             <ComposerNoticeSlot />
             <BotBackgroundWork key={`background:${bot.id}`} bot={bot} />
@@ -1846,6 +1855,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     </section>
     {appletOpen && <BotAppletPane botId={bot.id} applet={appletOpen} onClose={() => setAppletOpen(null)} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     </div>
+    </NeedsYouProvider>
     {/* A bot of another computer: its terminal, files, and Agent settings at Full; a file it handed over opens from its copy here. */}
     <BotSidePanel bot={bot} state={side} folder={filesFolder} file={file} opened={fileOpened} onFile={setFile} {...(remote ? { views: REMOTE_SIDE_VIEWS } : {})} />
     {memoryOpen && <BotMemoryDialog bot={bot} {...(memoryOpen.focus ? { focus: memoryOpen.focus } : {})} />}

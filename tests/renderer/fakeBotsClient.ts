@@ -244,6 +244,16 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.chats[botId] = [...rows.map((entry) => (entry.id === bubble.id ? next : entry)), reply]
       return { message: reply, question: next }
     })),
+    // Skip writes no message: the question's bubble says it was skipped.
+    skipQuestion: vi.fn((botId, questionId) => record('skipQuestion', [botId, questionId], () => {
+      const rows = fake.chats[botId] ?? []
+      const bubble = rows.find((entry) => entry.question?.questionId === questionId)
+      if (!bubble?.question) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
+      if (bubble.question.status !== 'open') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
+      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, skipped: true as const } }
+      fake.chats[botId] = rows.map((entry) => (entry.id === bubble.id ? next : entry))
+      return { question: next }
+    })),
     setPermission: vi.fn((botId, permissionId, enabled) => record('setPermission', [botId, permissionId, enabled], () => {
       const next = permissionId === 'full_trust' ? { ...detail(botId), fullTrust: enabled } : { ...detail(botId), permissions: detail(botId).permissions.map((item) => item.id === permissionId ? { ...item, enabled } : item) }
       fake.details[botId] = next

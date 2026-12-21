@@ -107,6 +107,7 @@ export interface PersonalBotsClient {
   answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<BotsPersonalV2Result<'bots.chainHold.answer'>>
   /** A tap on one of a question's answers (`choice`), or the answers to a card of a thread's questions, sent together. */
   answerQuestion(botId: string, questionId: string, choice: string | BotCardAnswer[], clientRequestId: string): Promise<BotsPersonalV2Result<'bots.questions.answer'>>
+  skipQuestion(botId: string, questionId: string): Promise<BotsPersonalV2Result<'bots.questions.skip'>>
   setPermission(botId: string, permissionId: string, enabled: boolean): Promise<BotDetail>
   revokePermission(botId: string, permissionId: string): Promise<BotDetail>
   addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<BotDetail>
@@ -253,6 +254,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     answerAction: (botId, actionId, digest, answer) => call('bots.actions.answer', { botId, actionId, digest, answer }),
     answerChainHold: (botId, holdId, answer) => call('bots.chainHold.answer', { botId, holdId, answer }),
     answerQuestion: (botId, questionId, choice, clientRequestId) => call('bots.questions.answer', { botId, questionId, ...(Array.isArray(choice) ? { answers: choice } : { choice }), clientRequestId }),
+    skipQuestion: (botId, questionId) => call('bots.questions.skip', { botId, questionId }),
     setPermission: (botId, permissionId, enabled) => call('bots.permissions.set', { botId, permissionId, enabled }),
     revokePermission: (botId, permissionId) => call('bots.permissions.revoke', { botId, permissionId }),
     addSchedule: (botId, when, prompt, model) => call('bots.schedules.add', { botId, when, prompt, ...(model ? { model } : {}) }),

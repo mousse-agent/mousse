@@ -559,6 +559,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.secrets.list':
       secretsPerson(p)
       break
+    case 'bots.questions.skip':
+      ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
+      break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
       // A tap names one answer; a card's answers come together, one per question (version 2).
@@ -1883,6 +1886,16 @@ export function remoteBotMethods(options: {
           from: { limit: limitOf(context), node: context.caller.node }
         })
         return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)), ...(question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}) }
+      },
+      first((p, port) => port.questionCheck(botId(p), p.questionId as string))
+    ),
+    // Skip on a question, from another device: it closes with no answer, as here. One answered or closed meanwhile is
+    // refused before anything changes.
+    method(
+      'bots.questions.skip',
+      async (p, port, context) => {
+        const { question } = await port.skipQuestion({ botId: botId(p), questionId: p.questionId as string })
+        return question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),

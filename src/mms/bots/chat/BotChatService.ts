@@ -1107,6 +1107,16 @@ export class BotChatService {
     }
   }
 
+  /**
+   * The owner's Skip on a question in the needs-you slot (`BotEngine.skipQuestion`): it closes, and what asked carries on
+   * without the answer. No message is written: the question's bubble says "Skipped".
+   */
+  async skipQuestion(input: { botId: string; questionId: string }): Promise<{ question?: BotChatMessage }> {
+    this.engine.definitionOf(input.botId)
+    await this.engine.skipQuestion(input.botId, input.questionId)
+    return this.bubbleOf(input.questionId)
+  }
+
   async answerQuestion(input: { botId: string; questionId: string; choice?: string; answers?: readonly BotCardAnswer[]; clientRequestId: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
     this.engine.definitionOf(input.botId)
     const existing = this.store.messageByRequest(input.clientRequestId)
@@ -1230,14 +1240,14 @@ export class BotChatService {
   }
 
   /**
-   * A question of this bot whose bubble is shown and that a tap may answer: open, (a chat's) moved on, or one the bot went
-   * ahead on with its default and the owner hasn't answered late yet.
+   * A question of this bot whose bubble is shown and that a tap may answer: open, or one the bot went ahead on with its
+   * default and the owner hasn't answered late yet. One the owner moved on from (a chat's) is closed.
    */
   private questionToAnswer(botId: string, questionId: string): BotQuestionRow {
     const question = this.store.question(questionId)
     if (!question || question.botId !== botId || !question.messageId) throw new BotEngineError('question_not_found', 'This bot has no such question.')
     if (question.status === 'answered' || (question.status === 'defaulted' && question.answer?.late)) throw new BotEngineError('question_answered', 'This was already answered.')
-    if (question.status === 'withdrawn') throw new BotEngineError('question_closed', 'This question is no longer open.')
+    if (question.status === 'withdrawn' || question.status === 'moved_on') throw new BotEngineError('question_closed', 'This question is no longer open.')
     return question
   }
 
@@ -1250,8 +1260,8 @@ export class BotChatService {
     const named = chosen ? this.store.question(chosen) : undefined
     if (named && named.botId === row.botId && named.messageId === row.id) return named
     const first = row.questionId ? this.store.question(row.questionId) : undefined
-    if (!first || first.messageId !== row.id || first.status === 'open' || first.status === 'moved_on') return first
-    return this.store.activationQuestions(first.activationId).find((other) => other.messageId === row.id && (other.status === 'open' || other.status === 'moved_on')) ?? first
+    if (!first || first.messageId !== row.id || first.status === 'open') return first
+    return this.store.activationQuestions(first.activationId).find((other) => other.messageId === row.id && other.status === 'open') ?? first
   }
 
   /** The question's bubble as it is now. */
@@ -1339,11 +1349,12 @@ export class BotChatService {
         // A card of a thread's questions is answered only by its answers sent together, never by a reply in words or a
         // single tap; nor are those answers anything else's.
         const card = tap && 'card' in tap ? tap.card : undefined
-        const answering = asked && asked.lane === 'chat' && (asked.status === 'open' || asked.status === 'moved_on') && Boolean(asked.spec.relay?.parts) === Boolean(card) ? asked : undefined
+        const answering = asked && asked.lane === 'chat' && asked.status === 'open' && Boolean(asked.spec.relay?.parts) === Boolean(card) ? asked : undefined
         // A question the bot already went ahead on with its default (a chat's, or one whose work ended): the owner's late
         // answer, kept with the default, and the bot hears that it had gone ahead.
         const late = !answering && !card && asked?.status === 'defaulted' && !asked.answer?.late && (asked.lane === 'chat' || this.workAnswerMode(asked) === 'chat') ? asked : undefined
-        if (tap && !answering && !late) throw new BotEngineError(asked?.status === 'withdrawn' ? 'question_closed' : 'question_answered', asked?.status === 'withdrawn' ? 'This question is no longer open.' : 'This was already answered.')
+        const closed = asked?.status === 'withdrawn' || asked?.status === 'moved_on'
+        if (tap && !answering && !late) throw new BotEngineError(closed ? 'question_closed' : 'question_answered', closed ? 'This question is no longer open.' : 'This was already answered.')
         const answers = answering ?? late
         const posted = this.engine.chat.post({
           botId: input.botId,

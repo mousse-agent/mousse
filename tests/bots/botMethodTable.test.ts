@@ -84,6 +84,7 @@ describe('the bot method table', () => {
       'bots.work.stop': 'use',
       'bots.chat.markRead': 'use',
       'bots.questions.answer': 'use',
+      'bots.questions.skip': 'use',
       'bots.reminders.snooze': 'use',
       // A reaction is the owner's feeling about a message: it grants nothing.
       'bots.chat.react': 'use',

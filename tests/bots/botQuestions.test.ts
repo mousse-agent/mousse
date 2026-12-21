@@ -116,19 +116,31 @@ describe('a question in the chat', () => {
     expect(JSON.parse((await tool('use_model', typed.prepared, typed.payload.threadId, { model: 'Opus 4.6', scope: 'now' })).text)).toMatchObject({ ok: true })
   })
 
-  it('a tap while the chat waits at a permission ask leaves the ask open and waits its turn behind it', async () => {
+  it('the owner writing something else closes it: a tap or Skip is refused, nothing queues, and the ask the chat waits at stays open', async () => {
     const { bubble } = await asked()
+    const questionId = bubble.question!.questionId
     const other = await chatTurn('Book the Hackney one for me', 'b1')
     other.prepared.authority.escalate!({ permission: { tool: 'browser' }, reason: 'To book it on the site.' })
     await finish(f, other.payload, 'completed', { text: 'I need the browser for that.' })
     expect(f.store.activation(other.activation.id)?.status).toBe('waiting_grant')
-    // The question was moved on by that message, and a tap still answers it.
-    const { message } = await tap(bubble.question!.questionId, 'Flat A')
+    expect(chatOf(f, botId).find((row) => row.id === bubble.id)?.question?.status).toBe('moved_on')
+    const turns = f.store.listActivations(botId).length
+    await expect(tap(questionId, 'Flat A')).rejects.toMatchObject({ code: 'question_closed' })
+    await expect(call('bots.questions.skip', { botId, questionId })).rejects.toMatchObject({ code: 'question_closed' })
+    expect(f.store.listActivations(botId)).toHaveLength(turns)
     expect(chatOf(f, botId).find((row) => row.ask)?.ask?.status).toBe('open')
     expect(f.store.activation(other.activation.id)?.status).toBe('waiting_grant')
-    const queued = f.store.activation(message.activationId!)!
-    expect(queued).toMatchObject({ status: 'queued', lane: 'chat' })
-    expect(queued.idempotencyKey.startsWith('answer:')).toBe(true)
+  })
+
+  it('Skip closes it with no answer: no message, no turn, and its bubble says it was skipped', async () => {
+    const { bubble } = await asked()
+    const questionId = bubble.question!.questionId
+    const rows = chatOf(f, botId).length
+    const { question } = await call<{ question?: BotChatMessage }>('bots.questions.skip', { botId, questionId })
+    expect(question?.question).toMatchObject({ status: 'answered', skipped: true })
+    expect(chatOf(f, botId)).toHaveLength(rows)
+    expect(f.store.laneActivations(botId, 'chat', ['queued', 'running'])).toEqual([])
+    await expect(tap(questionId, 'Flat A')).rejects.toMatchObject({ code: 'question_answered' })
   })
 })
 

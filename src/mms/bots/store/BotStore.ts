@@ -3032,20 +3032,9 @@ export class BotStore {
     return row ? questionOf(row) : undefined
   }
 
-  /** An open question's follow-up moves to `nextAt` (the nudge budget, an owner's turn running); false when it is not open. */
+  /** An open question's follow-up moves to `nextAt` (an owner's turn running); false when it is not open. */
   setQuestionNext(id: string, nextAt: string | null): boolean {
     return this.run("UPDATE bot_questions SET next_at = ? WHERE id = ? AND status = 'open'", nextAt, id) > 0
-  }
-
-  /** A nudge for an open question was posted, its `nudges`th (compare-and-set on the count before); `nextAt` the next one's time, or null. */
-  recordNudge(id: string, nudges: number, nextAt: string | null): boolean {
-    return this.run("UPDATE bot_questions SET nudges = ?, next_at = ? WHERE id = ? AND status = 'open' AND nudges = ?", nudges, nextAt, id, nudges - 1) > 0
-  }
-
-  /** When a bot's nudges were posted (its rows that carry a question and are not its bubble), since `since`. */
-  nudgeTimes(botId: string, since: string): string[] {
-    return this.all(`SELECT m.at FROM bot_messages m JOIN bot_questions q ON q.id = m.question_id
-      WHERE m.bot_id = ? AND m.author = 'bot' AND m.id <> q.message_id AND m.at > ? ORDER BY m.at`, botId, since).map((row) => row.at as string)
   }
 
   /** Compare-and-set of an open question to `defaulted`: nobody answered in time, and the bot goes with its own default. */
@@ -3089,23 +3078,24 @@ export class BotStore {
   }
 
   /**
-   * Compare-and-set of a question to `answered` from `from` (open, or moved on: its buttons still answer it), with the
-   * owner's message that answered it; false when it was in neither (answered meanwhile, or withdrawn).
+   * Compare-and-set of a question to `answered` from `from` (open), with the owner's message that answered it (none for
+   * a Skip); false when it was not (answered meanwhile, moved on, or withdrawn).
    */
-  answerQuestion(id: string, answer: BotQuestionAnswer, messageId: string, from: readonly BotQuestionStatus[] = ['open', 'moved_on']): boolean {
+  answerQuestion(id: string, answer: BotQuestionAnswer, messageId: string | null, from: readonly BotQuestionStatus[] = ['open']): boolean {
     const marks = from.map(() => '?').join(', ')
     return this.run(`UPDATE bot_questions SET status = 'answered', answer_json = ?, answer_message = ?, answered_at = ?, next_at = NULL WHERE id = ? AND status IN (${marks})`,
       JSON.stringify(answer), messageId, this.now(), id, ...from) > 0
   }
 
   /**
-   * The owner wrote something else: the bot's open, shown chat questions are moved on; the ones moved. Not `answering`,
-   * nor the questions the same turn asked with it (one batch, shown together): answering one leaves the others open, with
-   * their follow-ups and defaults.
+   * The owner wrote something else: the bot's open, shown chat questions are moved on (closed); the ones moved. Not
+   * `answering`, nor the questions the same turn asked with it (one batch, shown together): answering one leaves the
+   * others open, with their defaults. Nor a thread's question the bot showed (`relay`): the thread still waits on it, so
+   * it stays open until it is answered, skipped or closed there.
    */
   moveOnQuestions(botId: string, byMessage: string, answering?: Pick<BotQuestionRow, 'id' | 'activationId' | 'dispatchN'>): BotQuestionRow[] {
-    const open = this.openChatQuestions(botId).filter((question) => !answering ||
-      (question.id !== answering.id && !(question.activationId === answering.activationId && question.dispatchN === answering.dispatchN)))
+    const open = this.openChatQuestions(botId).filter((question) => !question.spec.relay && (!answering ||
+      (question.id !== answering.id && !(question.activationId === answering.activationId && question.dispatchN === answering.dispatchN))))
     const at = this.now()
     return open.filter((question) => this.run("UPDATE bot_questions SET status = 'moved_on', answer_message = ?, answered_at = ?, next_at = NULL WHERE id = ? AND status = 'open'", byMessage, at, question.id) > 0)
   }

@@ -1,17 +1,18 @@
 /**
  * Follow-ups when the owner doesn't answer a bot's question (issue #1123, PR 3), over a real engine and a real `bots.db`
- * on a fake clock: the bot picks one when it asks (`ifNoAnswer`), and the reminders' timer (`armDue`,
- * `deliverDueReminders`, the startup pass) carries it out from `next_at`, so it survives a restart.
+ * on a fake clock: the bot may name a default when it asks (`ifNoAnswer`), and the reminders' timer (`armDue`,
+ * `deliverDueReminders`, the startup pass) carries it out from `next_at`, so it survives a restart. Nothing ever reminds
+ * the owner: the question waits in the chat's needs-you slot until they answer or skip it.
  *
  * What each case covers:
- * - a nudge: a fixed line from Mousse with no model call, the question's buttons again, at most two, at its time
- * - limits: the bot's nudges an hour apart across its questions; nothing is held for the night (a default too)
+ * - no default: nothing is posted, however long it waits
+ * - Skip: with a default, the bot goes with it at once and hears the owner skipped it
  * - a default: work carries on with "…so go with "A"…" (no owner row, same grant); a chat question queues a turn that is
  *   not the owner's (threads read-only, no owner's words)
  * - races: the owner writes in the chat first (no chat follow-up after it); a default that falls due while a chat turn
  *   the owner's message started runs waits for it, and that turn's `question_answer` wins
  * - questions that never follow up: answered, stopped (withdrawn), bubble forgotten, answer forgotten before it was read
- * - restarts: an overdue default is applied once and says how late it is; an overdue nudge is posted once
+ * - restarts: an overdue default is applied once and says how late it is
  * - a late answer: a note to work that still runs, the answer itself while the default is unread, a chat turn after the
  *   work ended
  * - Forget: the default's line goes from the work's prompt and from the chat turn it queued
@@ -115,6 +116,29 @@ describe('a default', () => {
     expect(resumed.prepared.authority.threadsReadOnly).toBe(work.prepared.authority.threadsReadOnly)
     await finish(f, resumed.payload, 'completed', { text: 'No answer, so I went with Flat A and booked Saturday.' })
     expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'No answer, so I went with Flat A and booked Saturday.' })
+  })
+})
+
+describe('no default', () => {
+  it('waits for the owner: nothing is posted to remind them, however long it waits', async () => {
+    const { bubble, questionId } = await workAsks(FLATS)
+    const rows = chatOf(f, botId).length
+    await reach(Date.parse(bubble.at) + 3 * 24 * HOUR)
+    expect(f.store.question(questionId)).toMatchObject({ status: 'open', nextAt: null })
+    expect(chatOf(f, botId)).toHaveLength(rows)
+  })
+})
+
+describe('Skip', () => {
+  it('goes with the bot’s default at once, and the work hears the owner skipped it', async () => {
+    const { workId, bubble, questionId } = await workAsks(DEFAULT_A)
+    const rows = chatOf(f, botId).length
+    await call('bots.questions.skip', { botId, questionId })
+    await flush()
+    expect(f.store.question(questionId)).toMatchObject({ status: 'defaulted', answer: { choice: 'Flat A', by: 'default', skipped: true }, answerMessage: null })
+    expect(bubbleNow(bubble.id).question).toMatchObject({ status: 'defaulted', skipped: true, answer: 'Flat A' })
+    expect(chatOf(f, botId)).toHaveLength(rows)
+    expect(mainDispatches(workId).at(-1)!.prompt.text).toContain(`Your owner skipped your question "${FLATS.question}", so go with "Flat A"`)
   })
 })
 
