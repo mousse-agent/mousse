@@ -96,7 +96,7 @@ export const relayTooltip = (destination: string, kind?: NetEngineRelayKind): st
  * over now, else the first address added for it, else the local network. `in`: it can't reach this computer; `out`:
  * this computer can't reach it.
  */
-export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out', lanAccess?: LanAccessState): string {
+export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): string {
   const name = device.name
   const added = device.addresses?.map((address) => parseRoute(address)).find(Boolean)
   const cls = device.route ?? (added ? routeClass(added) : device.source === 'ssh' || device.ssh ? 'ssh' : 'lan')
@@ -106,8 +106,6 @@ export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out', la
     return way === 'in'
       ? 'Check the address this computer shares, then Retry.'
       : `Check the address ${name} shares, then Retry.`
-  if (lanAccess?.state === 'blocked' && lanAccess.reason === 'local_network_denied')
-    return `${LOCAL_NETWORK_DENIED_SUMMARY}. ${LOCAL_NETWORK_DENIED_DETAIL}`
   return way === 'in'
     ? `${name} can't reach this computer. Let Mousse through this computer's firewall, then Retry.`
     : `This computer can't reach ${name}. Let Mousse through the firewall on ${name}, then Retry.`

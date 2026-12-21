@@ -972,7 +972,7 @@ export type LanAccessState =
   | { state: 'ok' }
   | { state: 'blocked'; reason: 'local_network_denied'; interfaces: string[]; errno: string }
 
-export const LOCAL_NETWORK_DENIED_SUMMARY = 'Local Network access is blocked on this Mac'
+export const LOCAL_NETWORK_DENIED_SUMMARY = 'Local Network access blocked'
 export const LOCAL_NETWORK_DENIED_DETAIL =
   'Turn on Mousse in System Settings › Privacy & Security › Local Network, then restart Mousse.'
 
