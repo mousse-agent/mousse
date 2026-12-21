@@ -1,14 +1,15 @@
 import { NetError } from '../../shared/net'
-import type {
-  NetEngineAccount,
-  NetEnginePlus,
-  NetEnginePlusPicture,
-  NetEnginePlusProfile,
-  NetEngineLinkState,
-  NetEngineRelayClass,
-  NetEngineRemoval,
-  NetEngineRemovalAsk,
-  NetEngineRemovalHost
+import {
+  plusLinked,
+  type NetEngineAccount,
+  type NetEnginePlus,
+  type NetEnginePlusPicture,
+  type NetEnginePlusProfile,
+  type NetEngineRelayClass,
+  type NetEngineRemoval,
+  type NetEngineRemovalAsk,
+  type NetEngineRemovalHost,
+  type PlusState
 } from '../../shared/netEngine/local'
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
@@ -177,6 +178,23 @@ function pool(value: unknown): NetEnginePlus['bulk'] {
   }
 }
 
+/**
+ * Plus's state from `plus.status` or a `plus.state` event (§7). A word it does not know reads as `unlinked`, never as
+ * connected; `offline` with no time reads as offline from now.
+ */
+export function readPlusState(value: Json): PlusState {
+  switch (value.state) {
+    case 'linking':
+    case 'connected':
+    case 'degraded':
+      return { state: value.state }
+    case 'offline':
+      return { state: 'offline', since: num(value.since) ?? Math.floor(Date.now() / 1000) }
+    default:
+      return { state: 'unlinked' }
+  }
+}
+
 function relayClass(value: unknown): NetEngineRelayClass | undefined {
   const c = obj(value)
   const state = str(c?.state)
@@ -242,13 +260,12 @@ function plusError(error: unknown, texts: Record<string, string> = PLUS_TEXT): N
  */
 export class EnginePlus {
   private plus?: NetEnginePlus
+  /** Plus had removed this computer when it last signed out (`plus.link` `already_unlinked`): said until a sign-in. */
   private revoked = false
   private statusRevision = 0
   private signingOut = false
   /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
-  /** The ids (hex) of the hosted relays the helper's relay events named since it said hello: Mousse's relays. */
-  private readonly hosted = new Set<string>()
   /** The Plus address the helper uses (`plus.status`'s `url`): a sign-in page must be on it. */
   private origin?: string
   /** Plus refused the last code handed back for the sign-in under way; cleared by a new start or code. */
@@ -262,22 +279,13 @@ export class EnginePlus {
   /** Phones on the Plus account (account trust); read again when Plus links or unlinks. */
   readonly account: EngineAccount
 
-  /** `hostedRelay` hears of a hosted relay id not named before. */
-  constructor(
-    private readonly changed: () => void,
-    private readonly hostedRelay: () => void = () => undefined
-  ) {
+  constructor(private readonly changed: () => void) {
     this.account = new EngineAccount(changed)
   }
 
   /** Whether this computer is signed in to Mousse ID, as the helper last said. */
   linked(): boolean {
-    return this.plus?.linked === true
-  }
-
-    /** The hosted relays' ids (hex) the helper named since it said hello. */
-  hostedRelays(): ReadonlySet<string> {
-    return this.hosted
+    return plusLinked(this.plus)
   }
 
   /** A helper said hello: nothing the last one said stands; read its state, and follow its events. */
@@ -288,7 +296,6 @@ export class EnginePlus {
     this.revoked = false
     this.statusRevision++
     this.relay = undefined
-    this.hosted.clear()
     this.origin = undefined
     this.codeRejected = false
     this.offered = new Set()
@@ -347,36 +354,28 @@ export class EnginePlus {
   private status(reply: Json): void {
     ++this.statusRevision
     const link = obj(reply.link)
-    const reported = reply.link_state
-    const linkState: NetEngineLinkState =
-      reported === 'revoked' || reported === 'Revoked' ? 'Revoked'
-      : reported === 'linked' || reported === 'Linked' ? 'Linked'
-      : reported === 'linking' || reported === 'Linking' ? 'Linking'
-      : reported === 'signed_out' || reported === 'SignedOut' ? 'SignedOut'
-      : reply.linked === true ? 'Linked'
-      : link ? 'Linking'
-      : this.revoked ? 'Revoked' : 'SignedOut'
-    this.revoked = linkState === 'Revoked'
-    const linked = linkState === 'Linked'
+    const state = readPlusState(reply)
+    if (state.state !== 'unlinked') this.revoked = false
+    const linked = plusLinked(state)
     const account = linked ? obj(reply.account) : undefined
     const usage = linked ? obj(reply.usage) : undefined
     const relay = this.relay
-    const wasLinked = this.plus?.linked
+    const wasLinked = this.plus && plusLinked(this.plus)
     this.origin = originOf(str(reply.url)) ?? this.origin
+    const linkResult = this.revoked ? 'revoked' : str(reply.link_result)
     const linkedAccount = linked ? str(reply.linked_account) : undefined
     // A Plus or helper without profiles sends none: the window shows the default picture. A status read before a newer
     // profile arrived (a picture just chosen, a `plus.profile` event) does not take it back while the account is the
     // same one.
     const read = linked ? profileOf(reply.profile, this.pictureOrigins()) : undefined
-    const held = linked && this.plus?.linked && this.plus.linkedAccount === linkedAccount ? this.plus.profile : undefined
+    const held = linked && this.plus && plusLinked(this.plus) && this.plus.linkedAccount === linkedAccount ? this.plus.profile : undefined
     const profile = held && (!read || read.revision < held.revision) ? held : read
     this.plus = {
+      ...state,
       configured: reply.configured !== false,
-      linked,
-      linkState,
       // A sign-in page off the Plus address is not shown.
-      ...(linkState === 'Linking' && link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
-      ...(str(reply.link_result) ? { linkResult: str(reply.link_result) } : {}),
+      ...(state.state === 'linking' && link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
+      ...(linkResult ? { linkResult } : {}),
       ...(linkedAccount ? { linkedAccount } : {}),
       ...(profile ? { profile } : {}),
       ...(this.codeRejected && link ? { codeRejected: true } : {}),
@@ -386,10 +385,9 @@ export class EnginePlus {
       ...(pool(usage?.bulk) ? { bulk: pool(usage?.bulk) } : {}),
       ...(pool(usage?.interactive) ? { interactive: pool(usage?.interactive) } : {}),
       ...(num(usage?.period_ends_at) ? { usageResetsAt: num(usage?.period_ends_at) } : {}),
-      ...(num(reply.unreachable_since) ? { unreachableSince: num(reply.unreachable_since) } : {}),
       ...(linked && relay ? { relay } : {})
     }
-    if (wasLinked !== undefined && wasLinked !== this.plus.linked) this.account.plusLinkChanged()
+    if (wasLinked !== undefined && wasLinked !== linked) this.account.plusLinkChanged()
     this.changed()
   }
 
@@ -406,7 +404,7 @@ export class EnginePlus {
   /** A new revision of the Mousse ID profile shows; an older one, or one while signed out, is dropped. */
   private showProfile(value: unknown): void {
     const profile = profileOf(value, this.pictureOrigins())
-    if (!this.plus?.linked || !profile || (this.plus.profile && this.plus.profile.revision > profile.revision)) return
+    if (!this.plus || !plusLinked(this.plus) || !profile || (this.plus.profile && this.plus.profile.revision > profile.revision)) return
     this.plus = { ...this.plus, profile }
     this.changed()
   }
@@ -424,13 +422,15 @@ export class EnginePlus {
   private event(event: Json): void {
     if (typeof event.ev === 'string' && event.ev.startsWith('plus.') && !enginePlusOn()) return
     switch (event.ev) {
+      // `plus.state` carries the whole status, on every change of the state (§7).
       case 'plus.status':
+      case 'plus.state':
         return this.status(event)
       case 'plus.link':
         this.statusRevision++
         if (event.state === 'unlinked') {
           this.revoked = !this.signingOut && event.already_unlinked === true
-          this.status({ configured: this.plus?.configured })
+          this.status({ configured: this.plus?.configured, state: 'unlinked' })
         }
         // Plus refused a code handed back (the sign-in goes on); otherwise the sign-in ended or the computer
         // signed out. Either way, read the whole state again.
@@ -442,19 +442,7 @@ export class EnginePlus {
         return
       case 'plus.profile':
         return this.showProfile(event)
-      case 'plus.reach': {
-        if (!this.plus) return
-        const since = num(event.since)
-        this.plus = { ...this.plus }
-        if (event.reachable === false && since) this.plus.unreachableSince = since
-        else delete this.plus.unreachableSince
-        return this.changed()
-      }
-      case 'plus.relay.block':
-        this.hostedId(event.relay)
-        return
       case 'plus.relay': {
-        this.hostedId(event.relay)
         const interactive = relayClass(event.interactive)
         const bulk = relayClass(event.bulk)
         return this.setRelay({ ...(interactive ? { interactive } : {}), ...(bulk ? { bulk } : {}) })
@@ -495,19 +483,10 @@ export class EnginePlus {
     }
   }
 
-  /** A hosted relay's id from a relay event: Mousse's relay, whatever address a device's relay info names it by. */
-  private hostedId(value: unknown): void {
-    if (typeof value !== 'string' || !/^[0-9a-f]{64}$/i.test(value)) return
-    const id = value.toLowerCase()
-    if (this.hosted.has(id)) return
-    this.hosted.add(id)
-    this.hostedRelay()
-  }
-
   /** The Plus relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
   private setRelay(relay: NonNullable<NetEnginePlus['relay']>): void {
     this.relay = relay
-    if (this.plus?.linked) this.plus = { ...this.plus, relay }
+    if (plusLinked(this.plus)) this.plus = { ...this.plus!, relay }
     this.changed()
   }
 
@@ -631,7 +610,7 @@ export class EnginePlus {
     const helper = this.helper
     const account = this.plus?.linkedAccount
     const reply = await this.call('plus.profile.set', { avatar: id }, PICTURE_TEXT)
-    if (this.helper !== helper || !this.plus?.linked || this.plus.linkedAccount !== account) return
+    if (this.helper !== helper || !plusLinked(this.plus) || this.plus?.linkedAccount !== account) return
     this.showProfile(reply.profile)
   }
 

@@ -119,7 +119,7 @@ interface Conn {
   ends: Set<End>
   up: boolean
   /** The route it came up on (1.1); a relay's (Phase 3) names its destination. */
-  route?: { kind: string; class: string; destination?: string }
+  route?: { kind: string; class: string; destination?: string; relay_kind?: string }
 }
 
 /** A Pair with IP invitation: one request per device that passed the code (pair-with-IP design §1.4). */
@@ -522,7 +522,9 @@ export class FakeNetwork {
    */
   route(from: string, identity: string, candidates?: string[]): Conn['route'] {
     const relay = this.relayed.get(identity)
-    if (relay) return { kind: 'relay', class: 'relay', destination: relay }
+    // As the helper names it (§7): a Mousse relay by its opaque key, whose `relay_kind` says so.
+    if (relay)
+      return { kind: 'relay', class: 'relay', destination: relay, relay_kind: relay.startsWith('mousse-relay:') ? 'mousse' : 'other' }
     if (this.minor < 1) return undefined
     const listens = this.listensOn(identity)
     const route = (candidates ?? this.candidates(from, identity)).find((candidate) =>

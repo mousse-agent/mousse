@@ -11,7 +11,8 @@ import {
   NO_PICTURES,
   PICTURE_NOT_OFFERED,
   PLUS_WEB_ORIGINS_VARIABLE,
-  PLUS_WRONG_PAGE
+  PLUS_WRONG_PAGE,
+  readPlusState
 } from '../../src/mms/netEngine/plus'
 import { registerNetEngineMethods } from '../../src/mms/netEngine/registerMethods'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
@@ -49,7 +50,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 const LINKED = {
   configured: true,
-  linked: true,
+  state: 'connected',
   url: 'https://plus.test',
   account: { plan: 'active', plan_id: 'free', period_ends_at: 1_800_000_000 },
   usage: { bulk: { allowance: 100, available: 40 }, interactive: { allowance: 50, available: 50 } }
@@ -91,31 +92,41 @@ describe('EnginePlus', () => {
     await settle()
     replies['plus.refresh'] = new NetError('forbidden', '', { details: { helper: 'unauthorized' } })
     await expect(plus.refresh()).rejects.toMatchObject({ details: { reason: 'unauthorized' } })
-    expect(plus.view().plus?.linkState).toBe('Linked')
+    expect(plus.view().plus?.state).toBe('connected')
 
-    replies['plus.status'] = { linked: false }
+    replies['plus.status'] = { state: 'unlinked' }
     h.emit({ ev: 'plus.link', state: 'unlinked', already_unlinked: true })
-    expect(plus.view().plus).toMatchObject({ linkState: 'Revoked', linked: false })
+    expect(plus.view().plus).toMatchObject({ state: 'unlinked', linkResult: 'revoked' })
     await settle()
-    expect(plus.view().plus?.linkState).toBe('Revoked')
+    expect(plus.view().plus).toMatchObject({ state: 'unlinked', linkResult: 'revoked' })
     await plus.signOut()
-    expect(plus.view().plus?.linkState).toBe('SignedOut')
+    expect(plus.view().plus?.linkResult).toBeUndefined()
   })
 
-  it('takes a cold-start link_state of revoked straight to Revoked', async () => {
-    const h = helper({ 'plus.status': { configured: true, linked: false, url: 'https://plus.test', link_state: 'revoked' } })
+  it('reads every Plus state the helper names, and anything else as unlinked', () => {
+    expect(readPlusState({ state: 'unlinked' })).toEqual({ state: 'unlinked' })
+    expect(readPlusState({ state: 'linking' })).toEqual({ state: 'linking' })
+    expect(readPlusState({ state: 'connected' })).toEqual({ state: 'connected' })
+    expect(readPlusState({ state: 'degraded' })).toEqual({ state: 'degraded' })
+    expect(readPlusState({ state: 'offline', since: 1_700_000_000 })).toEqual({ state: 'offline', since: 1_700_000_000 })
+    expect(readPlusState({ state: 'offline' })).toMatchObject({ state: 'offline', since: expect.any(Number) })
+    expect(readPlusState({ state: 'Linked' })).toEqual({ state: 'unlinked' })
+    expect(readPlusState({ link_state: 'linked' })).toEqual({ state: 'unlinked' })
+  })
+
+  it('follows plus.state, which carries the whole status: degraded, offline since a time and back', async () => {
+    const h = helper({ 'plus.status': LINKED })
     const plus = new EnginePlus(() => undefined)
     plus.attach(h.stub)
     await settle()
-    expect(plus.view().plus).toMatchObject({ linkState: 'Revoked', linked: false })
-  })
-
-  it('reads an older helper without link_state as signed out on a cold start', async () => {
-    const h = helper({ 'plus.status': { configured: true, linked: false, url: 'https://plus.test' } })
-    const plus = new EnginePlus(() => undefined)
-    plus.attach(h.stub)
-    await settle()
-    expect(plus.view().plus).toMatchObject({ linkState: 'SignedOut', linked: false })
+    h.emit({ ev: 'plus.state', ...LINKED, state: 'degraded', since: null })
+    expect(plus.view().plus).toMatchObject({ state: 'degraded', plan: 'active' })
+    h.emit({ ev: 'plus.state', ...LINKED, state: 'offline', since: 1_700_000_000 })
+    expect(plus.view().plus).toMatchObject({ state: 'offline', since: 1_700_000_000, plan: 'active' })
+    h.emit({ ev: 'plus.state', ...LINKED, state: 'connected', since: null })
+    expect(plus.view().plus).toMatchObject({ state: 'connected', plan: 'active' })
+    expect(plus.view().plus).not.toHaveProperty('since')
+    expect(plus.linked()).toBe(true)
   })
 
   it('starts from nothing when a new helper says hello', async () => {
@@ -143,12 +154,12 @@ describe('EnginePlus', () => {
 
   it('shows a sign-in code only with a page on the Plus address', async () => {
     const link = { user_code: 'WXYZ-1234', verify_url: 'https://elsewhere.test/link', expires_at: 99 }
-    const h = helper({ 'plus.status': { configured: true, linked: false, url: 'https://plus.test', link } })
+    const h = helper({ 'plus.status': { configured: true, state: 'linking', url: 'https://plus.test', link } })
     const plus = new EnginePlus(() => undefined)
     plus.attach(h.stub)
     await settle()
     expect(plus.view().plus?.link).toBeUndefined()
-    h.emit({ ev: 'plus.status', configured: true, linked: false, link: { ...link, verify_url: 'https://plus.test/link' } })
+    h.emit({ ev: 'plus.status', configured: true, state: 'linking', link: { ...link, verify_url: 'https://plus.test/link' } })
     expect(plus.view().plus?.link).toEqual({ userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 99 })
   })
 })
@@ -159,7 +170,7 @@ describe('the netEngine.* handlers for Plus and removals', () => {
     const methods = new Map<string, { validate: (p: unknown) => unknown; handle: (...args: unknown[]) => Promise<unknown> }>()
     const registry = { register: (m: { method: string }) => methods.set(m.method, m as never) }
     const h = helper({
-      'plus.status': { configured: true, linked: false, url: 'https://plus.test' },
+      'plus.status': { configured: true, state: 'unlinked', url: 'https://plus.test' },
       'plus.link.start': { user_code: 'WXYZ-1234', verify_url: 'https://plus.test/link', expires_at: 99 },
       'removal.plan': { hosts: [{ host: 'h1', name: 'Studio', grant: 4 }, { host: 'h2', name: 'Laptop' }] },
       'removal.confirm': {
@@ -193,7 +204,7 @@ describe('the netEngine.* handlers for Plus and removals', () => {
         sent.push(op)
         return op === 'plus.link.start'
           ? { user_code: 'WXYZ-1234', verify_url: page, expires_at: 99 }
-          : { configured: true, linked: false, url: 'https://plus.test' }
+          : { configured: true, state: 'unlinked', url: 'https://plus.test' }
       }
     }
     const before = process.env[PLUS_WEB_ORIGINS_VARIABLE]
@@ -273,7 +284,7 @@ describe('the netEngine.* handlers for Plus and removals', () => {
 describe('sign-in through the browser (design A.3, return links)', () => {
   const BROWSER_URL = 'https://dash.mousse.work/link/r/abc#v=verifier'
   const START = { user_code: 'WXYZ-1234', verify_url: 'https://plus.test/link', expires_at: 99, browser_url: BROWSER_URL }
-  const STATUS = { configured: true, linked: false, url: 'https://plus.test' }
+  const STATUS = { configured: true, state: 'unlinked', url: 'https://plus.test' }
 
   it('refuses, and cancels, a browser page off the Plus address and its websites', async () => {
     const evil = { ...START, browser_url: 'https://dash.mousse.work.evil.example/link/r/abc#v=x' }
@@ -304,7 +315,7 @@ describe('the Mousse ID profile', () => {
   it('has no profile when the helper or Plus sends none, or an empty one', async () => {
     for (const profile of [undefined, null, {}, { username: null, avatarUrl: null, revision: 1 }]) {
       const { plus } = await attached({ ...LINKED, ...(profile === undefined ? {} : { profile }) })
-      expect(plus.view().plus?.linked).toBe(true)
+      expect(plus.linked()).toBe(true)
       expect(plus.view().plus?.profile).toBeUndefined()
     }
   })
