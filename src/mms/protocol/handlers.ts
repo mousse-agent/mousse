@@ -1997,6 +1997,11 @@ function asWorktreeRowId(value: unknown): string {
   return asString(value, 'id', 4096)
 }
 
+/** What a confirmed Forget or Remove acts on, as the list showed it (`StorageWorktreeRow.confirm`). */
+function asWorktreeConfirm(value: unknown): string {
+  return asString(value, 'confirm', 65_536)
+}
+
 /** A change from the Storage page's list: only the person, from Settings → Storage, makes one. */
 function assertStorageGui(ctx: HandlerContext): void {
   if (ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only Settings → Storage can change worktrees')
@@ -2004,16 +2009,18 @@ function assertStorageGui(ctx: HandlerContext): void {
 
 /**
  * A Storage page row's action, from the app only. Why it could not be done ("Thread is in use", "This folder is no
- * longer listed") is the page's to show, so it reaches the app as it is; the reply is the list as it is after.
+ * longer listed") is the page's to show, so it reaches the app as it is; the reply is the list as it is after, with a
+ * note when the action found nothing to do ("Nothing to trim.").
  */
-async function worktreeRowAction(ctx: HandlerContext, work: () => Promise<void>): Promise<{ list: StorageWorktreeList }> {
+async function worktreeRowAction(ctx: HandlerContext, work: () => Promise<string | void>): Promise<{ list: StorageWorktreeList; notice?: string }> {
   assertStorageGui(ctx)
-  try { await work() }
+  let notice: string | void
+  try { notice = await work() }
   catch (error) {
     if (error instanceof DomainRpcError) throw error
     throw new DomainRpcError('storage_action_refused', error instanceof Error ? error.message : String(error))
   }
-  return { list: await ctx.mms.storageCleanup.worktreeRows() }
+  return { list: await ctx.mms.storageCleanup.worktreeRows(), ...(notice ? { notice } : {}) }
 }
 
 /**
@@ -7106,11 +7113,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'storage.worktrees.forget': {
       const p = isObject(params) ? params : {}
-      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.forgetWorktree(asWorktreeRowId(p.id)))
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.forgetWorktree(asWorktreeRowId(p.id), asWorktreeConfirm(p.confirm)))
     }
     case 'storage.worktrees.remove': {
       const p = isObject(params) ? params : {}
-      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.removeWorktree(asWorktreeRowId(p.id)))
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.removeWorktree(asWorktreeRowId(p.id), asWorktreeConfirm(p.confirm)))
     }
     // The profile's browser sessions (`profileBrowserPartitions`), for this computer's window to clear their cache.
     case 'storage.browserPartitions': {

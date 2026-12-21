@@ -22,8 +22,8 @@ import { IGNORED_LISTING_ARGS, parseIgnoredListing } from './ignoredContent'
 const ALWAYS = new Set(['node_modules'])
 /** Trimmed only with this project file beside them, where the folder is a build's output. */
 const BESIDE: ReadonlyMap<string, string> = new Map([['out', 'package.json'], ['dist', 'package.json'], ['build', 'package.json'], ['target', 'Cargo.toml']])
-/** A folder renamed aside for deletion: `<name>.mousse-trim-<12 hex>`. */
-const ASIDE = /^(node_modules|out|dist|build|target)\.mousse-trim-[0-9a-f]{12}$/i
+/** A folder renamed aside for deletion: `<name>.mousse-trim-<12 hex>` (a drop-list name, or a project's own). */
+const ASIDE = /^[^/\\]+\.mousse-trim-[0-9a-f]{12}$/i
 const foldCase = process.platform === 'win32' || process.platform === 'darwin'
 
 /** One folder to trim, relative to the worktree with `/`; `link` when it is a link or junction, which loses only itself. */
@@ -58,8 +58,9 @@ async function holdsMount(root: string, mounts: readonly string[] | undefined): 
 
 /**
  * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a link, or a real folder Git
- * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A build output folder
- * (`out`, `dist`, `build`, `target`) with a `.git` directly in it is a checkout of its own (a gh-pages worktree, say).
+ * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A folder other than
+ * `node_modules` (build output, or a project's own name) with a `.git` directly in it is a checkout of its own (a
+ * gh-pages worktree, say).
  */
 async function problem(root: string, folder: string, whole: boolean, rootDevice: number): Promise<{ reason: string } | { link: boolean }> {
   const path = resolve(root, folder)
@@ -70,7 +71,7 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
   // Git lists a folder with a trailing `/` only when it ignores all of it; without one, it saw a link or a file there.
   if (!stat.isDirectory() || !whole) return { reason: `${folder} is not a folder Git ignores whole` }
   if (stat.dev !== rootDevice) return { reason: `${folder} is on another drive or mount` }
-  if (BESIDE.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && await lstat(join(path, '.git')).then(() => true, () => false)) return { reason: `${folder} is a Git checkout` }
+  if (!ALWAYS.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && await lstat(join(path, '.git')).then(() => true, () => false)) return { reason: `${folder} is a Git checkout` }
   return { link: false }
 }
 

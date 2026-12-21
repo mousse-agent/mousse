@@ -405,6 +405,11 @@ export class WorktreeList {
     return undefined
   }
 
+  /** Why any live profile uses the folder at `path` that no record names (a folder Mousse did not make), or undefined. */
+  pathInUse(path: string): string | undefined {
+    return this.inUse({ schemaVersion: 1, id: '', path, repositoryId: '', branch: '', owner: { kind: 'folder', profileId: '', threadId: '', name: '' }, lastUsedAt: new Date(0).toISOString(), keepReady: false, state: { kind: 'live' } })
+  }
+
   /** The worktree at `path` is on `branch` now (Mousse renamed the branch it made). */
   async renameBranch(path: string, branch: string): Promise<void> {
     await this.ready()

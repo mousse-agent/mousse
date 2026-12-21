@@ -46,24 +46,26 @@ const worktreeList: StorageWorktreeList = {
     { id: 'live-1', group: 'live', label: 'Fix storage', threadId: 't1', projectId: 'p1', bytes: 400 * MB, lastUsedAt: ago(HOUR), reason: 'Used recently', keepReady: false, actions: ['trim', 'keepReady'] },
     { id: 'live-2', group: 'live', label: 'Small thread', threadId: 't5', bytes: 20 * MB, lastUsedAt: ago(2 * HOUR), reason: 'Used recently', keepReady: false, actions: ['trim', 'keepReady'] },
     { id: 'trimmed-1', group: 'trimmed', label: 'Add search', threadId: 't2', bytes: 50 * MB, lastUsedAt: ago(5 * 24 * HOUR), reason: 'Dependency folders trimmed 2026-12-16; saved and removed after 14 days unused', keepReady: false, actions: ['restore', 'keepReady'] },
-    { id: 'saved-1', group: 'saved', label: 'Landing page', threadId: 't3', lastUsedAt: ago(20 * 24 * HOUR), reason: 'Saved 2026-12-01; it comes back when the thread is used', keepReady: false, actions: ['restore', 'forget'] },
-    { id: 'saved-2', group: 'saved', label: 'Gone thread', lastUsedAt: ago(40 * 24 * HOUR), reason: 'Saved work of deleted thread Gone thread', keepReady: false, actions: ['restore', 'forget'] },
+    { id: 'saved-1', group: 'saved', label: 'Landing page', threadId: 't3', lastUsedAt: ago(20 * 24 * HOUR), reason: 'Saved 2026-12-01; it comes back when the thread is used', keepReady: false, actions: ['restore', 'forget'], confirm: 'c-saved-1' },
+    { id: 'saved-2', group: 'saved', label: 'Gone thread', lastUsedAt: ago(40 * 24 * HOUR), reason: 'Saved work of deleted thread Gone thread', keepReady: false, actions: ['restore', 'forget'], confirm: 'c-saved-2' },
     { id: 'lost-1', group: 'lost', label: 'Old idea', threadId: 't6', lastUsedAt: ago(60 * 24 * HOUR), reason: 'Its folder was deleted outside Mousse; it is rebuilt from the last turn when the thread is used', keepReady: false, actions: ['restore'] },
-    { id: 'cannot-1', group: 'cannot-save', label: 'Big assets', threadId: 't7', bytes: 900 * MB, lastUsedAt: ago(30 * 24 * HOUR), reason: 'More than 1,000 ignored files', keepReady: false, actions: ['trim', 'keepReady', 'remove'], removeLoses: 'assets (ignored) is deleted for good; the rest is saved and comes back with the thread.' },
-    { id: 'folder:/w/threads/stray', group: 'unclaimed', label: 'threads/stray', bytes: 30 * MB, lastUsedAt: ago(3 * 24 * HOUR), branch: 'old-branch', gitStatus: '2 changed files', reason: 'A Git worktree Mousse did not make', actions: ['trim', 'remove'], removeLoses: 'Its files are saved first and come back with Restore. Its branch stays.' }
+    { id: 'cannot-1', group: 'cannot-save', label: 'Big assets', threadId: 't7', bytes: 900 * MB, lastUsedAt: ago(30 * 24 * HOUR), reason: 'More than 1,000 ignored files', keepReady: false, actions: ['trim', 'keepReady', 'remove'], removeLoses: 'assets (ignored) is deleted for good; the rest is saved and comes back with the thread.', confirm: 'c-cannot-1' },
+    { id: 'folder:/w/threads/stray', group: 'unclaimed', label: 'threads/stray', bytes: 30 * MB, lastUsedAt: ago(3 * 24 * HOUR), branch: 'old-branch', gitStatus: '2 changed files', reason: 'A Git worktree Mousse did not make', actions: ['trim', 'remove'], removeLoses: 'Its files are saved first and come back with Restore. Its branch stays.', confirm: 'c-folder' }
   ],
   totalBytes: 1400 * MB,
   lastCheck: { at: ago(HOUR), trimmed: { count: 2, bytes: 310 * MB }, removed: { count: 1, bytes: 1200 * MB } },
   running: false
 }
 /** What the scripted daemon does for a row's action: what the real one does, as the page sees it. */
-function worktreeAction(action: string, id: string, keepReady?: boolean): { list: StorageWorktreeList } {
+function worktreeAction(action: string, id: string, options?: { keepReady?: boolean; confirm?: string }): { list: StorageWorktreeList } {
+  const keepReady = options?.keepReady
   if (daemon.actionFailure) { const message = daemon.actionFailure; daemon.actionFailure = ''; throw new Error(`Error invoking remote method 'storage:worktreeAction': Error: ${message}`) }
   const row = worktreeList.rows.find((entry) => entry.id === id)
   if (!row) throw new Error('This worktree is no longer listed')
   const replace = (next: StorageWorktreeRow | undefined) => { worktreeList.rows = worktreeList.rows.flatMap((entry) => entry.id === id ? (next ? [next] : []) : [entry]) }
   if (action === 'restore') replace({ ...row, group: 'live', bytes: 120 * MB, lastUsedAt: new Date().toISOString(), reason: row.threadId ? 'Used recently' : 'Kept ready: never trimmed or removed', keepReady: !row.threadId, actions: ['trim', 'keepReady'] })
-  else if (action === 'keepReady') replace({ ...row, keepReady, reason: keepReady ? 'Kept ready: never trimmed or removed' : 'Used recently' })
+  // A kept-ready worktree is never trimmed, so it offers no Trim.
+  else if (action === 'keepReady') replace({ ...row, keepReady, reason: keepReady ? 'Kept ready: never trimmed or removed' : 'Used recently', actions: keepReady ? ['keepReady'] : ['trim', 'keepReady'] })
   else if (action === 'trim') replace({ ...row, group: 'trimmed', bytes: 10 * MB, actions: ['restore', 'keepReady'] })
   else replace(undefined)
   worktreeList.totalBytes = worktreeList.rows.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0)

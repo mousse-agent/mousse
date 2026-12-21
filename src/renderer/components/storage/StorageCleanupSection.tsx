@@ -69,6 +69,8 @@ export function StorageCleanupSection({ hasRule, onDone }: { hasRule: boolean; o
   const [busyId, setBusyId] = useState<string>()
   const [confirm, setConfirm] = useState<{ row: StorageWorktreeRow; action: 'forget' | 'remove' }>()
   const [error, setError] = useState('')
+  /** A plain note from the last action that found nothing to do ("Nothing to trim."). */
+  const [notice, setNotice] = useState('')
   const [now, setNow] = useState(() => Date.now())
   const mounted = useRef(true)
 
@@ -94,7 +96,7 @@ export function StorageCleanupSection({ hasRule, onDone }: { hasRule: boolean; o
   }, [list, running, load])
 
   const cleanUp = async () => {
-    setError(''); setRunning(true)
+    setError(''); setNotice(''); setRunning(true)
     try { show(await window.mousse.storage.cleanupRun()); onDone() }
     catch (cause) {
       if (!mounted.current) return
@@ -103,9 +105,13 @@ export function StorageCleanupSection({ hasRule, onDone }: { hasRule: boolean; o
     } finally { if (mounted.current) setRunning(false) }
   }
   const act = async (row: StorageWorktreeRow, action: StorageWorktreeAction, keepReady?: boolean) => {
-    setError(''); setBusyId(row.id)
+    setError(''); setNotice(''); setBusyId(row.id)
+    // Forget and Remove send back what the list showed them acting on, so the daemon acts only if it is still that.
+    const options = action === 'keepReady' ? { keepReady } : action === 'forget' || action === 'remove' ? { confirm: row.confirm } : undefined
     try {
-      show(await window.mousse.storage.worktreeAction(action, row.id, keepReady))
+      const reply = await window.mousse.storage.worktreeAction(action, row.id, options)
+      show(reply)
+      if (mounted.current && typeof reply.notice === 'string') setNotice(reply.notice)
       if (action !== 'keepReady') onDone()
     } catch (cause) {
       if (!mounted.current) return
@@ -134,6 +140,7 @@ export function StorageCleanupSection({ hasRule, onDone }: { hasRule: boolean; o
       {loadError && <p className="storage-error" role="alert" data-testid="storage-worktrees-error">{loadError}</p>}
       {list && !list.rows.length && <p className="settings-muted storage-empty">{CLEANUP_COPY.empty}</p>}
       {list?.running && !running && <p className="settings-muted storage-notice" role="status" data-testid="storage-cleanup-notice">{CLEANUP_COPY.stillRunning}</p>}
+      {notice && <p className="settings-muted storage-notice" role="status" data-testid="storage-action-notice">{notice}</p>}
       {error && <p className="storage-error" role="alert" data-testid="storage-cleanup-error">{error}</p>}
     </SettingsGroup>
     {groups.map((group) => <SettingsGroup key={group.group} id={`storage-group-${group.group}`} title={`${group.title} · ${group.rows.length}`} className="storage-state-group">

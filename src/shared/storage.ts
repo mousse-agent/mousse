@@ -147,6 +147,11 @@ export interface StorageWorktreeRow {
   gitStatus?: string
   /** What Remove deletes for good, said in its confirmation. */
   removeLoses?: string
+  /**
+   * What a confirmed Forget or Remove acts on, as listed (the folder and the ignored folders left out, or the save). The
+   * page sends it back with the action, which is refused when it no longer matches. Opaque to the page.
+   */
+  confirm?: string
 }
 
 /** What the last cleanup run did, for the page's header. */

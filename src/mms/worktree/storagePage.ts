@@ -1,6 +1,6 @@
 import { lstat, readdir, rename, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
 import { canonicalPathAsync, pathsOverlap } from '../lifecycle/canonicalPath'
 import { runReadOnlyGitAsync } from '../git/readOnlyGit'
@@ -123,13 +123,27 @@ export async function overLimitFolders(path: string, trimmed: readonly string[] 
 }
 
 /**
- * Deletes a folder Mousse did not make, as the person confirmed: renamed aside in its own folder first (so nothing finds
- * it half deleted), then deleted without following links. A folder another program holds open on Windows fails the
- * rename and is left as it is.
+ * What a confirmed Remove or Forget acts on, as the page listed it (`StorageWorktreeRow.confirm`): the folder's identity
+ * (device and inode) and the ignored folders a save leaves out, or the save's commit. The action computes it again and
+ * acts only when it is the same.
  */
-export async function deleteFolder(path: string): Promise<void> {
+export async function removeTarget(path: string, leaveOut: readonly string[] = []): Promise<string> {
+  const stat = await lstat(path, { bigint: true })
+  return JSON.stringify({ folder: `${stat.dev}:${stat.ino}`, leaveOut: [...leaveOut].sort() })
+}
+export const forgetTarget = (commit: string): string => JSON.stringify({ commit })
+
+/**
+ * Deletes a folder Mousse did not make, as the person confirmed: renamed aside in its own folder first (so nothing finds
+ * it half deleted), then deleted without following links. A folder that is or holds a mount (on another device than the
+ * folder it is in, or in the Linux mount table, `mounts`) is refused: deleting it would reach into another drive. A
+ * folder another program holds open on Windows fails the rename and is left as it is.
+ */
+export async function deleteFolder(path: string, mounts: readonly string[] | undefined): Promise<void> {
   const stat = await lstat(path)
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${path} is not a folder`)
+  const real = await canonicalPathAsync(path)
+  if (stat.dev !== (await lstat(dirname(path))).dev || mounts?.some((mount) => mount === real || mount.startsWith(real + sep))) throw new Error(`${basename(path)} is or holds a mount, so it is not removed`)
   const aside = join(dirname(path), `.${basename(path)}.mousse-remove-${randomBytes(4).toString('hex')}`)
   try { await rename(path, aside) }
   catch (error) { throw new Error(`${basename(path)} could not be removed: files in it may be in use (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})`) }
@@ -138,17 +152,18 @@ export async function deleteFolder(path: string): Promise<void> {
 
 /**
  * The refs of a deleted thread in the repository whose common folder is `commonDir`, which nothing needs once its last
- * saved worktree is forgotten: its pins (`refs/mousse/threads/<id>/`), its publish (`refs/mousse/published/<id>`), the
- * results its subagent work left (`refs/mousse/delegations/<id>/`) and what older versions kept of its retired worktrees
- * (`refs/mousse/lifecycle/<profile>/<id>/`). Each is deleted only while it still names what was read. Returns how many.
+ * saved worktree is forgotten: its pins (`refs/mousse/threads/<id>/`), its publish (`refs/mousse/published/<id>`) and what
+ * older versions kept of its retired worktrees (`refs/mousse/lifecycle/<profile>/<id>/`). The results its subagent work
+ * left (`refs/mousse/delegations/<id>/`) stay: a parent thread's result notice names them. Each is deleted only while it
+ * still names what was read. Returns how many.
  */
 export async function dropThreadRefs(commonDir: string, profileId: string, threadIds: readonly string[]): Promise<number> {
-  const patterns = threadIds.flatMap((id) => [`refs/mousse/threads/${id}/`, `refs/mousse/published/${id}`, `refs/mousse/delegations/${id}/`, `refs/mousse/lifecycle/${profileId}/${id}/`])
+  const patterns = threadIds.flatMap((id) => [`refs/mousse/threads/${id}/`, `refs/mousse/published/${id}`, `refs/mousse/lifecycle/${profileId}/${id}/`])
   if (!patterns.length) return 0
   const listed = await lifecycleGitAsync(commonDir, ['for-each-ref', '--format=%(refname) %(objectname)', ...patterns], undefined, LISTING_MAX_BUFFER)
   const refs = listed.split(/\r?\n/).filter(Boolean).map((line) => line.split(' ') as [string, string])
     // `refs/mousse/published/<id>` also matches `refs/mousse/published/<id>/…`; only the thread's own name counts.
-    .filter(([ref]) => threadIds.some((id) => ref === `refs/mousse/published/${id}` || [`refs/mousse/threads/${id}/`, `refs/mousse/delegations/${id}/`, `refs/mousse/lifecycle/${profileId}/${id}/`].some((prefix) => ref.startsWith(prefix))))
+    .filter(([ref]) => threadIds.some((id) => ref === `refs/mousse/published/${id}` || [`refs/mousse/threads/${id}/`, `refs/mousse/lifecycle/${profileId}/${id}/`].some((prefix) => ref.startsWith(prefix))))
   if (!refs.length) return 0
   await lifecycleGitAsync(commonDir, ['update-ref', '--stdin'], ['start', ...refs.map(([ref, oid]) => `delete ${ref} ${oid}`), 'prepare', 'commit', ''].join('\n'))
   return refs.length

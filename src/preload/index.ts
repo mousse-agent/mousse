@@ -1153,7 +1153,8 @@ const api = {
     cleanupRun: (): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:cleanupRun'),
     /** The list of worktrees by state, and folders Mousse did not make. Each action answers the list as it is after. */
     worktrees: (): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:worktrees'),
-    worktreeAction: (action: import('../shared/storage').StorageWorktreeAction, id: string, keepReady?: boolean): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:worktreeAction', action, id, keepReady),
+    /** A row's action. `keepReady` for Keep ready; `confirm`, the row's own, for Forget and Remove. */
+    worktreeAction: (action: import('../shared/storage').StorageWorktreeAction, id: string, options?: { keepReady?: boolean; confirm?: string }): Promise<{ list: import('../shared/storage').StorageWorktreeList; notice?: string }> => storageInvoke('storage:worktreeAction', action, id, options),
     usage: (options?: { refresh?: boolean }): Promise<import('../shared/storage').StorageUsageSnapshot> => storageInvoke('storage:usage', options),
     /** Empties this computer's browser cache; sign-ins, cookies and site data stay. */
     clearBrowserCache: (): Promise<{ cleared: number; failed: number }> => storageInvoke('storage:clearBrowserCache'),

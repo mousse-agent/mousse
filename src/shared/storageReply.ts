@@ -139,7 +139,7 @@ function worktreeRow(value: unknown): StorageWorktreeRow {
     reason: text(row.reason, 'reason')!,
     ...(row.keepReady !== undefined ? { keepReady: bool(row.keepReady, 'keepReady') } : {}),
     actions,
-    ...optionalText('branch'), ...optionalText('gitStatus'), ...optionalText('removeLoses')
+    ...optionalText('branch'), ...optionalText('gitStatus'), ...optionalText('removeLoses'), ...optionalText('confirm', 1)
   }
 }
 

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
@@ -115,24 +115,26 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     expect((await mms.worktreeList.get(saved.id))?.keepReady).toBe(false)
   }, 120_000)
 
-  it('Forget drops the save, the record and, for the last save of a deleted thread, that thread\'s refs', async () => {
+  it('Forget drops the save, the record and, for the last save of a deleted thread, that thread\'s refs but not its delegation results', async () => {
     const { threadId } = await retiredThread()
     const record = (await mms.worktreeList.ownedByThread(mms.profileId, threadId))[0]!
     expect(record.state.kind).toBe('saved')
     await mms.worktreeList.handToDeletedThread(mms.profileId, threadId, { threadId, name: 'Gone thread' })
     const head = git(f.repo, 'rev-parse', 'HEAD')
-    const own = [`refs/mousse/threads/${threadId}/turn-1`, `refs/mousse/published/${threadId}`, `refs/mousse/delegations/${threadId}/d1`, `refs/mousse/lifecycle/${mms.profileId}/${threadId}/base`]
-    for (const ref of [...own, 'refs/mousse/threads/someone-else/turn-1']) git(f.repo, 'update-ref', ref, head)
+    const own = [`refs/mousse/threads/${threadId}/turn-1`, `refs/mousse/published/${threadId}`, `refs/mousse/lifecycle/${mms.profileId}/${threadId}/base`]
+    // A surviving parent's result notice names the delegation refs, so they stay.
+    const kept = [`refs/mousse/delegations/${threadId}/d1`, 'refs/mousse/threads/someone-else/turn-1']
+    for (const ref of [...own, ...kept]) git(f.repo, 'update-ref', ref, head)
     const row = rowOf(await listed(), (entry) => entry.id === record.id)!
     expect(row).toMatchObject({ group: 'saved', label: 'Gone thread', reason: 'Saved work of deleted thread Gone thread' })
     expect(refs(`refs/mousse/saved/${record.id}`)).toHaveLength(1)
-    const after = (await gui.request<{ list: StorageWorktreeList }>('storage.worktrees.forget', { id: record.id })).list
+    expect(row.confirm).toBeTruthy()
+    const after = (await gui.request<{ list: StorageWorktreeList }>('storage.worktrees.forget', { id: record.id, confirm: row.confirm })).list
     expect(rowOf(after, (entry) => entry.id === record.id)).toBeUndefined()
     expect(await mms.worktreeList.get(record.id)).toBeUndefined()
     expect(refs(`refs/mousse/saved/${record.id}`)).toEqual([])
     for (const ref of own) expect(refs(ref), ref).toEqual([])
-    expect(refs('refs/mousse/threads/someone-else')).toEqual(['refs/mousse/threads/someone-else/turn-1'])
-    git(f.repo, 'update-ref', '-d', 'refs/mousse/threads/someone-else/turn-1')
+    for (const ref of kept) { expect(refs(ref), ref).toEqual([ref]); git(f.repo, 'update-ref', '-d', ref) }
   }, 120_000)
 
   it('Remove deletes a plain folder Mousse did not make, and saves a Git worktree it did not make before its folder goes', async () => {
@@ -152,13 +154,23 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
       expect(manualRow).toMatchObject({ group: 'unclaimed', branch: 'manual-branch', gitStatus: '1 changed file', actions: ['remove'] })
 
       // A path the page did not list is refused, whatever it names.
-      await expect(gui.request('storage.worktrees.remove', { id: `folder:${f.repo}` })).rejects.toThrow('This folder is no longer listed')
+      await expect(gui.request('storage.worktrees.remove', { id: `folder:${f.repo}`, confirm: plainRow.confirm })).rejects.toThrow('This folder is no longer listed')
       expect(existsSync(f.repo)).toBe(true)
 
-      await gui.request('storage.worktrees.remove', { id: plainRow.id })
+      // The folder was replaced after the list was shown: Remove refuses, and the new folder stays.
+      renameSync(plain, `${plain}-old`)
+      mkdirSync(plain)
+      writeFileSync(join(plain, 'new.txt'), 'made after the list\n')
+      rmSync(`${plain}-old`, { recursive: true })
+      await expect(gui.request('storage.worktrees.remove', { id: plainRow.id, confirm: plainRow.confirm })).rejects.toThrow('Changed since the list was shown; check again')
+      expect(readFileSync(join(plain, 'new.txt'), 'utf8')).toBe('made after the list\n')
+
+      const fresh = rowOf(await listed(), (row) => row.id === plainRow.id)!
+      expect(fresh.confirm).not.toBe(plainRow.confirm)
+      await gui.request('storage.worktrees.remove', { id: plainRow.id, confirm: fresh.confirm })
       expect(existsSync(plain)).toBe(false)
 
-      const after = (await gui.request<{ list: StorageWorktreeList }>('storage.worktrees.remove', { id: manualRow.id })).list
+      const after = (await gui.request<{ list: StorageWorktreeList }>('storage.worktrees.remove', { id: manualRow.id, confirm: manualRow.confirm })).list
       expect(existsSync(manual)).toBe(false)
       const savedRow = rowOf(after, (row) => row.label === 'manual-checkout')!
       expect(savedRow).toMatchObject({ group: 'saved', actions: ['restore', 'forget'] })

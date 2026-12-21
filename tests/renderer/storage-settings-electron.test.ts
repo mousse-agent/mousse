@@ -96,14 +96,15 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(cleanup.menu).toEqual({ 'live-1': ['Keep ready'], 'saved-1': ['Forget…'], 'cannot-1': ['Keep ready', 'Remove…'], 'folder:/w/threads/stray': ['Remove…'] })
     // Restore acts at once and the row moves; the usage is measured again.
     expect(cleanup.restore).toEqual({ calls: [['restore', 'saved-1', null]], dialog: false, group: 'live' })
-    expect(cleanup.keepReady.call).toEqual(['keepReady', 'live-1', true])
+    expect(cleanup.keepReady.call).toEqual(['keepReady', 'live-1', { keepReady: true }])
     expect(cleanup.keepReady.row).toContain('Kept ready: never trimmed or removed')
     // Forget and Remove lose files for good: each asks first, says what goes, and sends nothing until confirmed.
     expect(cleanup.forgetDialog.text).toContain(CLEANUP_COPY.forgetTitle)
     expect(cleanup.forgetDialog.text).toContain('Gone thread')
     expect(cleanup.forgetDialog.text).toContain(CLEANUP_COPY.forget)
     expect(cleanup.forgetDialog).toMatchObject({ button: 'Forget', callsBefore: 2 })
-    expect(cleanup.forget.call).toEqual(['forget', 'saved-2', null])
+    // Forget sends back what the list showed it acting on.
+    expect(cleanup.forget.call).toEqual(['forget', 'saved-2', { confirm: 'c-saved-2' }])
     expect(cleanup.forget.groups.map((group: any) => group.id)).not.toContain('storage-group-saved')
     expect(cleanup.forget.groups[0]).toEqual({ id: 'storage-group-live', title: 'In use or recent · 3', rows: ['live-1', 'saved-1', 'live-2'] })
     expect(cleanup.removeDialog.text).toContain(CLEANUP_COPY.removeTitle)
