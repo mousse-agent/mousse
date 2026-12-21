@@ -667,48 +667,6 @@ interface RestoreReview {
 }
 
 /**
- * The transcript a loaded session shows: the database's at one read's position, with the session's unsaved messages
- * over it. A message the session holds is its own copy when it is unsaved, or when its row did not change since the
- * session last stored or loaded it (the copy is then the row); otherwise it is the row (`changed`), or gone when the
- * database no longer shows it (`removed`). A message the session lacks is placed after the nearest earlier message it
- * holds: at the start when there is none, at the end when that one is gone.
- */
-function withCommittedMessages(
-  own: ChatMessage[],
-  committed: { missing: Array<{ after: string | null; message: ChatMessage }>; changed: Map<string, ChatMessage>; removed: Set<string> },
-  isUnsaved: (message: ChatMessage) => boolean
-): ChatMessage[] {
-  const { missing, changed, removed } = committed
-  if (!missing.length && !changed.size && !removed.size) return own
-  const kept: ChatMessage[] = []
-  for (const message of own) {
-    const row = changed.get(message.id)
-    if (row) kept.push(isUnsaved(message) ? message : row)
-    else if (!removed.has(message.id) || isUnsaved(message)) kept.push(message)
-  }
-  const present = new Set(kept.map((message) => message.id))
-  const first: ChatMessage[] = []
-  const last: ChatMessage[] = []
-  const after = new Map<string, ChatMessage[]>()
-  for (const entry of missing) {
-    if (present.has(entry.message.id)) continue
-    if (entry.after === null) first.push(entry.message)
-    else if (!present.has(entry.after)) last.push(entry.message)
-    else after.set(entry.after, [...(after.get(entry.after) ?? []), entry.message])
-  }
-  const out = [...first]
-  for (const message of kept) {
-    out.push(message)
-    const placed = after.get(message.id)
-    if (placed) {
-      out.push(...placed)
-      after.delete(message.id)
-    }
-  }
-  return [...out, ...last]
-}
-
-/**
  * A visible message the person sent to start a turn. The answers to an agent's questions are stored as user messages
  * (`questionAnswers`) but shown as a step of the agent's turn, so Undo never names one as the turn's prompt.
  */
@@ -3513,21 +3471,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // A thread kept in thread.db is read off the event loop first, so loading its session below finds it in memory.
       await ctx.mms.threads.warmThread(threadId)
-      // The transcript is the database's at one read's position, with the session's unsaved messages over it. The read
-      // returns only what differs from the session's stored copies: messages it lacks (another writer's, or a write
-      // around the session), rows changed since it last stored or loaded them, and ones gone. The cursor is that
-      // read's position, so a reader catching up from `seq` misses nothing.
-      const held = withTranscript
-        ? { ids: ctx.mms.orchestrator.getMessages(threadId).map((message) => message.id), since: ctx.mms.orchestrator.storedTranscriptPosition(threadId) }
-        : null
-      const committed = await ctx.mms.threads.readTranscriptAgainst(threadId, held)
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       const session = ctx.mms.orchestrator.getOrCreateSession(threadId)
-      const own = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
-      if (committed) ctx.mms.orchestrator.maskThreadMessages(threadId, [...committed.missing.map((entry) => entry.message), ...committed.changed.values()])
-      const all = committed ? withCommittedMessages(own, committed, (message) => ctx.mms.orchestrator.isUnsavedMessage(threadId, message)) : own
+      const all = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
       const shown = newest ? newestPage(all, newest, ROUTED_SNAPSHOT_MESSAGE_BYTES) : { messages: all }
-      const position = committed && { seq: committed.seq, epoch: committed.epoch }
+      const position = ctx.mms.threads.threadDbPosition(threadId)
       const mark = ctx.mms.orchestrator.transcriptMark(threadId)
       return {
         ...common,

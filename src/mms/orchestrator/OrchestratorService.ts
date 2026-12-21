@@ -339,7 +339,6 @@ import { pinForkCheckpoint, readForkCheckpointPin, retireForkCheckpoint } from '
 import type { LineEditStatsStore } from '../stats/LineEditStatsStore'
 import type { ProjectManager } from '../data/ProjectManager'
 import type { SessionSnapshot, ThreadDataStore } from '../data/ThreadDataStore'
-import { sameAsSkeleton, type Skeleton } from '../data/threadDb/jsonSkeleton'
 import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { waitForFolderAccess, type WaitOptions } from '../files/folderAccess'
 import { disconnectedWorktreeFolder, driveNotConnectedText, waitForWorktreeFolder } from '../worktree/worktreeLayout'
@@ -13016,8 +13015,6 @@ export class OrchestratorService extends EventEmitter {
     const session = new ThreadSession(threadId)
     if (this.threadStore?.getThread(threadId)) {
       const data = snapshot?.data ?? this.threadStore.loadThreadData(threadId)
-      // What the transcript was loaded from: its messages match it until they change.
-      session.storedTranscript = snapshot ? this.threadStore.threadDbTranscriptSyncAt(snapshot) : this.threadStore.threadDbTranscriptSync(threadId)
       this.recoverApplets(threadId, data.messages)
       session.load(
         data.messages,
@@ -13506,34 +13503,6 @@ export class OrchestratorService extends EventEmitter {
     // What is saved never keeps a secret the running turn showed the person (`shownSecrets`).
     this.maskThreadSecrets(threadId, messages, true)
     return messages
-  }
-
-  /**
-   * What a save of the session's transcript gives the thread store: the session's own list (`liveMessagesForSave`), and
-   * the call that records what was stored once it is on disk (`isUnsavedMessage`). A change made to a message after the
-   * save worked out what to write differs from what it stored, so it stays unsaved.
-   */
-  transcriptForSave(threadId: string): { messages: ChatMessage[]; onTranscriptSynced: (sync: { dbId: string; seq: number; copies: ReadonlyMap<string, unknown> }) => void } {
-    const session = threadId === this.boundSession.threadId ? this.boundSession : this.getOrCreateSession(threadId)
-    return {
-      messages: this.liveMessagesForSave(threadId) as ChatMessage[],
-      onTranscriptSynced: (sync) => { session.storedTranscript = sync }
-    }
-  }
-
-  /**
-   * Whether a loaded session's message has changes not saved yet: it differs from what the session last stored or
-   * loaded for its id, or nothing was. Compared by content, so a change made in place counts as one made by replacing it.
-   */
-  isUnsavedMessage(threadId: string, message: ChatMessage): boolean {
-    const stored = this.loadedSession(threadId)?.storedTranscript?.copies.get(message.id)
-    return stored === undefined || !sameAsSkeleton(message, stored as Skeleton)
-  }
-
-  /** The database and position a loaded session's transcript was last stored at or loaded from; null when unknown. */
-  storedTranscriptPosition(threadId: string): { dbId: string; seq: number } | null {
-    const stored = this.loadedSession(threadId)?.storedTranscript
-    return stored ? { dbId: stored.dbId, seq: stored.seq } : null
   }
 
   getMessagesForPersistence(threadId?: string): ChatMessage[] {

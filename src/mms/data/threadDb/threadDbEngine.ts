@@ -72,23 +72,6 @@ export interface MessagePage {
   missing?: true
 }
 export interface MessageChanges { info: DbInfo; reset: boolean; messages: Array<{ ord: number; payload: string }>; removed: string[] }
-/**
- * What a reader holds, for `transcriptAgainst`: the ids of its messages, and the database and position its copies were
- * last stored at (`since`; null when it never stored them, which makes every held row count as changed).
- */
-export interface TranscriptHeld { ids: string[]; since: { dbId: string; seq: number } | null }
-/**
- * The visible transcript as one read saw it, against what a reader holds (`transcriptAgainst`): the position of that
- * read; each visible message the reader does not hold, with the id of the nearest earlier visible message it does
- * (`after`; null when none is); each message it holds whose row changed after `since` (`changed`); and the held ids
- * with no visible message (`removed`).
- */
-export interface TranscriptAgainst {
-  info: DbInfo
-  missing: Array<{ after: string | null; payload: string }>
-  changed: Array<{ id: string; payload: string }>
-  removed: string[]
-}
 
 
 const SCHEMA = `
@@ -554,50 +537,6 @@ export class ThreadDbEngine {
         if (Number(before.n) > 0) out.earlier = { before: rowCursor(db, first), count: Number(before.n) }
         if (Number(after.n) > 0) out.later = { after: rowCursor(db, last), count: Number(after.n) }
       }
-      return out
-    } finally {
-      if (db.isTransaction) db.exec('COMMIT')
-    }
-  }
-
-  /**
-   * The visible transcript against what a reader holds (`held`), read in one transaction: the position, the messages
-   * the reader lacks, the held ones whose rows changed since its copies were stored, and the held ids that are gone.
-   * Together with the reader's copies this is the transcript at that position. `held` null: the position alone.
-   */
-  transcriptAgainst(dir: string, held: TranscriptHeld | null): TranscriptAgainst {
-    const connection = this.open(dir)
-    const { db } = connection
-    db.exec('BEGIN')
-    try {
-      const info = readInfo(db)
-      const out: TranscriptAgainst = { info, missing: [], changed: [], removed: [] }
-      if (held === null) return out
-      const ids = new Set(held.ids)
-      // Copies stored in another database (or never stored) are older than every row.
-      const since = held.since && held.since.dbId === info.dbId ? held.since.seq : -1
-      const visible = this.statement(connection, "SELECT rid, msg_id, changed_seq FROM items WHERE coll = 'm' AND hidden = 0 ORDER BY ord ASC, rid ASC").all() as Array<{ rid: number; msg_id: string | null; changed_seq: number }>
-      const read = this.statement(connection, 'SELECT rid, coll, ord, payload, blob_paths FROM items WHERE rid = ?')
-      const payload = (rid: number): string | undefined => {
-        const raw = read.get(rid) as (DbRow & { blob_paths: string | null }) | undefined
-        return raw ? hydrateRows(dir, [raw])[0]!.payload : undefined
-      }
-      const present = new Set<string>()
-      let after: string | null = null
-      for (const row of visible) {
-        if (row.msg_id === null || !ids.has(row.msg_id)) {
-          const text = payload(row.rid)
-          if (text !== undefined) out.missing.push({ after, payload: text })
-          continue
-        }
-        present.add(row.msg_id)
-        after = row.msg_id
-        if (Number(row.changed_seq) > since) {
-          const text = payload(row.rid)
-          if (text !== undefined) out.changed.push({ id: row.msg_id, payload: text })
-        }
-      }
-      for (const id of ids) if (!present.has(id)) out.removed.push(id)
       return out
     } finally {
       if (db.isTransaction) db.exec('COMMIT')
