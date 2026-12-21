@@ -436,8 +436,18 @@ export function profileGroups(profile: string) {
     watching = target
     openWatch(target)
   }
+  let lastFocusSync = 0
+  function onFocusSync() {
+    if (pageHidden() || !current() || !ready || !hostedState?.linked) return
+    const now = Date.now()
+    if (now - lastFocusSync < 30_000) return
+    lastFocusSync = now
+    void call('groups.hosted.sync', {}).catch(() => undefined)
+  }
   function onVisibilityChange() {
-    if (pageHidden() || !pendingReconnect || !watching) return
+    if (pageHidden()) return
+    onFocusSync()
+    if (!pendingReconnect || !watching) return
     if (!watchable || !current() || !ready || state().chat !== chat) return
     pendingReconnect = false
     const target = watching
@@ -658,9 +668,11 @@ export function profileGroups(profile: string) {
   }
   const { app, chats, netEngine } = window.mousse
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
+  if (typeof window !== 'undefined') window.addEventListener('focus', onFocusSync)
   const off = [
     () => {
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (typeof window !== 'undefined') window.removeEventListener('focus', onFocusSync)
     },
     netEngine?.onChanged?.((change) => {
       if (!change.profileId || change.profileId === profile) void rehost()
