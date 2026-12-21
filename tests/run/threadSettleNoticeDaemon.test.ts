@@ -358,8 +358,11 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     expect((seen.delegations as { delegations: unknown[] }).delegations).toEqual([
       expect.objectContaining({ delegationId: task.delegationId, status: 'running', childRunStatus: 'completed', holdReasons: ['background_work'], currentRun: { runId: task.childRunId, status: 'completed' } })
     ])
-    const status = (w.d.orch as unknown as { taskStatus: (parent: string, ref: { subagent: string }, options: { acknowledge: false }) => Record<string, unknown> })
-      .taskStatus(w.parent.id, { subagent: 'Helper' }, { acknowledge: false })
+    const parentTools = w.d.orch as unknown as { taskStatus: (parent: string, ref: { subagent: string } | { delegationId: string }, options?: { acknowledge: false }) => Record<string, unknown> }
+    const status = parentTools.taskStatus(w.parent.id, { subagent: 'Helper' }, { acknowledge: false })
+    for (const ref of [{ subagent: 'Helper' }, { delegationId: task.delegationId }]) {
+      expect(parentTools.taskStatus(w.parent.id, ref)).toMatchObject({ notificationRegistered: true, nextAction: 'end_turn' })
+    }
     expect(status).toMatchObject({ state: 'waiting', workState: 'waiting_for_subagents', waitingOn: [], holdReasons: ['background_work'], currentRun: { status: 'completed' } })
     // A subagent on another computer: its runs here are stand-ins, so the delegation list says nothing about them.
     const getThread = w.d.store.getThread.bind(w.d.store)

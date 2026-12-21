@@ -13,7 +13,8 @@ import {
   CLAUDE_RELAY_TOOL_PREFIX,
   MOUSSE_MCP_SERVER_NAME,
   MOUSSE_RELAY_SERVER_NAME,
-  mousseServerToolOf
+  mousseServerToolOf,
+  type AcpMcpServerNames
 } from '../../../shared/harness/mcpNames'
 export { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../shared/harness/mcpNames'
 /** Environment variable that carries the bearer token to the stdio bridge (never argv). */
@@ -211,18 +212,20 @@ export type AcpMcpServer =
  */
 export function acpMcpServers(
   attachment: McpAttachment | null | undefined,
-  options: { http: boolean; cli?: CliCommand }
+  options: { http: boolean; cli?: CliCommand; names?: AcpMcpServerNames }
 ): AcpMcpServer[] {
   if (!attachment) return []
+  const mousseName = options.names?.mousse ?? MOUSSE_MCP_SERVER_NAME
+  const relayName = options.names?.relay ?? MOUSSE_RELAY_SERVER_NAME
   const relay = attachment.relay ? { ...attachment, url: attachment.relay.url } : null
   if (options.http) {
-    const servers: AcpMcpServer[] = [{ name: MOUSSE_MCP_SERVER_NAME, type: 'http', url: attachment.url, headers: [{ name: 'Authorization', value: bearerHeader(attachment) }] }]
-    if (relay) servers.push({ name: MOUSSE_RELAY_SERVER_NAME, type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: bearerHeader(attachment) }] })
+    const servers: AcpMcpServer[] = [{ name: mousseName, type: 'http', url: attachment.url, headers: [{ name: 'Authorization', value: bearerHeader(attachment) }] }]
+    if (relay) servers.push({ name: relayName, type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: bearerHeader(attachment) }] })
     return servers
   }
-  const servers = [acpStdioServer(MOUSSE_MCP_SERVER_NAME, attachment, options.cli)]
+  const servers = [acpStdioServer(mousseName, attachment, options.cli)]
   // The relay runs a second stdio bridge, pointed at the relay's path on the same listener.
-  if (relay) servers.push(acpStdioServer(MOUSSE_RELAY_SERVER_NAME, relay, options.cli))
+  if (relay) servers.push(acpStdioServer(relayName, relay, options.cli))
   return servers
 }
 

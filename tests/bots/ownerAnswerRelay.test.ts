@@ -128,9 +128,10 @@ describe('a card of a thread\'s questions in the bot chat', () => {
     await expect(answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { choice: 'To everyone at once' }] })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { text: '   ' }] })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(f.store.question(questionId)).toMatchObject({ status: 'open', answerMessage: null })
-    // A reply in words to the card's bubble is a message of its own: it answers nothing, and the card still takes its answers.
+    // A reply in words to the card's bubble is a message of its own: it answers nothing, and the card stays open (the
+    // thread still waits on it) and still takes its answers.
     await finish(f, (await chatTurn('Opus, and slowly', 'loose', bubble.id)).payload, 'completed', { text: 'Use the card.' })
-    expect(f.store.question(questionId)).toMatchObject({ status: 'moved_on' })
+    expect(f.store.question(questionId)).toMatchObject({ status: 'open' })
     const { message } = await answer({ questionId, answers: [{ choice: 'Opus 4.6' }, { text: CARD_WORDS }] }) as { message: { id: string; text: string } }
     expect(message.text).toBe(`1. Opus 4.6\n2. ${CARD_WORDS.trim()}`)
     expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answerMessage: message.id })

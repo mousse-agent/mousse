@@ -133,7 +133,7 @@ export interface PostInput {
   transcriptMessageId?: string
   /** The message this one answers. */
   replyTo?: string
-  /** A bot's message: the question it carries (its bubble, or a nudge of it). The owner's: the question it answered. */
+  /** A bot's message: the question it carries (its bubble). The owner's: the question it answered. */
   questionId?: string
   /**
    * A bot's message that asks (a chat turn's reply): every question it carries, in the order asked. The message is each
@@ -225,13 +225,12 @@ function onePerPath<T extends { path: string }>(files: readonly T[]): T[] {
 const ANSWER_SHOWN_CHARS = 120
 
 /**
- * A question as its bubble (or a nudge of it) shows it: its answers, where it stands, and the answer once there is one;
+ * A question as its bubble shows it: its answers, where it stands, and the answer once there is one;
  * for one from work, whether the work waits on it (`waits`) and whether the chat passed the answer on (`by: 'chat'`). An
  * open one with a default says what it goes with, and when; a defaulted one says what the bot went with, and what the
  * owner answered after.
  */
-function questionView(question: BotQuestionRow, waits: boolean, rowId: string): BotChatQuestion {
-  const nudge = rowId !== question.messageId
+function questionView(question: BotQuestionRow, waits: boolean): BotChatQuestion {
   const answered = (question.status === 'answered' || question.status === 'defaulted') && !question.answer?.redacted ? question.answer : undefined
   const words = answered?.choice ?? (answered?.text ? oneLine(answered.text, ANSWER_SHOWN_CHARS) : undefined)
   const late = question.status === 'defaulted' ? question.answer?.late : undefined
@@ -239,6 +238,7 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
   const goesWith = question.status === 'open' && question.follow?.kind === 'default' && question.follow.default && question.nextAt ? question.follow : undefined
   return {
     questionId: question.id,
+    words: question.spec.question,
     choices: question.spec.choices,
     other: question.spec.other,
     status: question.status,
@@ -248,16 +248,12 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
     ...(waits ? { waits: true as const } : {}),
     ...(goesWith ? { default: goesWith.default!, defaultAt: question.nextAt! } : {}),
     ...(lateWords ? { late: lateWords } : {}),
-    ...(nudge ? { nudge: true as const } : {}),
-    ...(rowId !== latestCarrier(question) ? { nudged: true as const } : {}),
+    ...((question.status === 'answered' || question.status === 'defaulted') && question.answer?.skipped ? { skipped: true as const } : {}),
+    ...(question.lane === 'run' ? { work: true as const } : {}),
     ...(question.spec.relay ? { thread: { threadId: question.spec.relay.threadId, title: question.spec.relay.title, ...(threadOptionsOf(question.spec) ? { options: threadOptionsOf(question.spec)! } : {}), ...(cardViewOf(question.spec) ? { card: cardViewOf(question.spec)! } : {}) } } : {})
   }
 }
 
-/** The row that carries a question's answers while it waits: its latest nudge, else its bubble. */
-function latestCarrier(question: Pick<BotQuestionRow, 'id' | 'messageId' | 'nudges'>): string | null {
-  return question.nudges > 0 ? `bm_${question.id}_n${question.nudges}` : question.messageId
-}
 
 /** The chat rows of every bot of a profile, and the summaries built from `bots.db`. */
 export class BotChatProjection {
@@ -362,7 +358,6 @@ export class BotChatProjection {
       }
       const at = this.store.now()
       // A question's bubble is journaled with its card and its answers as text, so the chat pack, search and Forget see
-      // them. A nudge of it (a later row carrying it) is journaled as its own fixed line: a copy would outlive a forget.
       // A reply that asks carries each of its questions the same way (`questionIds`), their answers numbered as its words.
       const carriedIds = input.author === 'bot' ? input.questionIds ?? (input.questionId ? [input.questionId] : []) : []
       const asked = carriedIds.map((questionId) => this.store.question(questionId)).filter((question): question is BotQuestionRow => question?.messageId === null)
@@ -455,7 +450,7 @@ export class BotChatProjection {
     const expiredRun = expiredAction ? this.store.activation(String(expiredAction.activation_id)) : undefined
     const escalation = row.askId ? this.store.escalation(row.askId) : undefined
     const question = row.questionId ? this.store.question(row.questionId) : undefined
-    // A question's bubble, or a nudge of it (any other bot row that carries it): its words, then its answers as plain text
+    // A question's bubble (a bot row that carries it): its words, then its answers as plain text
     // for an app that doesn't draw them (`plainFrom`).
     const asks = question && row.author === 'bot' && question.messageId ? question : undefined
     const relay = asks?.spec.relay
@@ -484,7 +479,7 @@ export class BotChatProjection {
       return answers && carried.length > 1 ? `${index + 1}. ${answers}` : answers
     })
     const plain = [plainCards(cards), ...plainAnswers].filter(Boolean).join('\n\n')
-    const viewOf = (one: BotQuestionRow) => questionView(one, one.lane === 'run' && one.status === 'open' && this.store.activation(one.activationId)?.endReason === 'question', row.id)
+    const viewOf = (one: BotQuestionRow) => questionView(one, one.lane === 'run' && one.status === 'open' && this.store.activation(one.activationId)?.endReason === 'question')
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
     const said = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
     const browserAsk = this.options.browserAsk?.(row.id)
@@ -530,8 +525,6 @@ export class BotChatProjection {
   }
 
   private actionForMessage(messageId: string): BotActionCard | undefined {
-    // Only the two known nudge ids refer back to an existing review; they never create actions.
-    messageId = messageId.replace(/_n[12]$/, '')
     const row = this.store.get('SELECT id, bot_id, activation_id, args_digest, args_json, card_json, status, created_at, ran_at, answered_at, target_json, result_json FROM bot_actions WHERE message_id = ?', messageId) as unknown as (ActionRow & { created_at: string }) | undefined
     if (!row) return undefined
     const storedMetadata = JSON.parse(row.card_json ?? '{}')
@@ -777,12 +770,16 @@ export class BotChatProjection {
     const pausedLine = !paused ? undefined : pausedHere
       ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
       : `Paused until ${clockTime(limitedUntil!)}`
-    // What waits on the owner, the first that does: a permission ask, an action to send, a question, held messages.
+    // What waits on the owner, the first that does: a permission ask, an action to send, a question, held messages. A
+    // thread it started that waits on the owner (its approval shows in the chat's needs-you slot) counts for presence
+    // only: the older status fields keep what they said.
     const asked = waitingOn[0] ?? chatQuestions[0]
+    const threadWaits = paused ? undefined : threads.find((thread) => thread.status === 'needs_input' && !thread.unreached)
     const needsLine = asks[0] ? `Wants to ${this.card(asks[0]).title}`
       : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(approvalLabel, 80)}`
         : asked ? `Asked: ${oneLine(asked.spec.question || 'Your answer is needed', 80)}`
-          : needsOwner ? 'Needs you' : undefined
+          : needsOwner ? 'Needs you'
+            : threadWaits ? `Waiting for you in ${oneLine(threadWaits.title, 60)}` : undefined
     const stateText = state === 'paused' ? pausedLine!
       : state === 'stuck' ? `Needs you: ${error!.text}`
         : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(asked?.spec.question ?? 'Your answer is needed', 80)}`)

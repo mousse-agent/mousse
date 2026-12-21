@@ -218,6 +218,17 @@ export interface BotChatMessage {
 }
 
 /**
+ * Whether a bot's message carries something that waits on the owner: an open question, permission ask, held action or
+ * browser step. These are what the chat's needs-you slot shows (`bots.chat.list`'s `open`).
+ */
+export function waitsOnOwner(message: Pick<BotChatMessage, 'author' | 'question' | 'questions' | 'ask' | 'action' | 'browserAsk'>): boolean {
+  if (message.author !== 'bot') return false
+  const questions = message.questions ?? (message.question ? [message.question] : [])
+  return questions.some((question) => question.status === 'open') || message.ask?.status === 'open' ||
+    message.action?.status === 'open' || message.browserAsk?.status === 'open'
+}
+
+/**
  * An applet a bot made: the bot's thread it was published in (the app reads and runs it from there, in the same sandbox
  * as a thread's) and its reference. A bot of another computer's applet has no thread here: the app opens it through
  * that bot (`bots.remote.applet`), by the message that shows it.

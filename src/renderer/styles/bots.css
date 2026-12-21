@@ -1250,3 +1250,31 @@ html[data-theme='blacksphere-plus'] .chat-list-row:not(.active):hover { backgrou
 .bot-transfer-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .bot-transfer-row .ui-select { width: 100%; }
 .bot-sandbox-approvals, .bot-sandbox-forward, .bot-sandbox-allowance { display: inline-flex; align-items: center; gap: 4px; }
+
+/* The needs-you slot above the composer (docs/plans/bot-one-person.md): one thing that waits on the owner at a time,
+   drawn by its own card, and how many more wait after it. It takes no room while nothing waits. */
+.bot-needs-you { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; }
+.bot-needs-you[hidden], .bot-needs-you-item:empty { display: none; }
+/* A question, permission ask, held action, browser step or held messages: one lit card, its line on top. Cards that
+   bring their own surface (a secret, computer use, a thread's approval) sit in the slot as they are. */
+:is(.bot-needs-you-question, .bot-needs-you-ask, .bot-needs-you-action, .bot-needs-you-browser, .bot-needs-you-hold) {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px 14px; border-radius: var(--ui-card-radius);
+  color: var(--text-primary); background: var(--ui-raised); box-shadow: var(--ui-dialog-edge); animation: approval-in .22s ease;
+}
+.bot-needs-you-hold { padding: 4px 4px 4px 0; }
+.bot-needs-you-head { display: flex; align-items: flex-start; gap: 4px; }
+.bot-needs-you-line { flex: 1; min-width: 0; padding-top: 2px; }
+.bot-needs-you-line > .bot-bubble-ask { margin: 0; }
+.bot-needs-you-words { margin: 0; font-size: 13.5px; line-height: 20px; overflow-wrap: anywhere; }
+.bot-needs-you-subwords { margin: 0 0 6px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-needs-you-skip { flex: none; height: 24px; padding: 0 8px; border-radius: 7px; font-size: var(--bot-meta); color: var(--text-secondary); }
+.bot-needs-you-show { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; color: var(--text-secondary); }
+:is(.bot-needs-you-skip, .bot-needs-you-show):hover:not(:disabled) { background: var(--ui-hover); color: var(--text-primary); }
+.bot-needs-you-skip:disabled { opacity: .5; }
+.bot-needs-you-more { margin: 0; padding: 0 14px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-secondary); }
+.bot-needs-you .bot-ask-replies { max-width: none; }
+.bot-needs-you .cu-setup-card, .bot-needs-you .composer-question-modal.secret-request-card.is-inline { margin: 0; max-width: none; }
+.bot-needs-you .bot-thread-approvals:not(:empty) { margin-bottom: 0; }
+/* "Answering <question>": what is typed goes to the one job question waiting; × writes to the chat instead. */
+.bot-answering > strong { font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { :is(.bot-needs-you-question, .bot-needs-you-ask, .bot-needs-you-action, .bot-needs-you-browser, .bot-needs-you-hold) { animation: none; } }

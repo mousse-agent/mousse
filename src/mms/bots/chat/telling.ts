@@ -7,7 +7,7 @@ const classes: Array<[ (c: Context) => boolean, Tell | null ]> = [
   [({ message: m }) => m.id.includes('_sched_dropped_'), 'later'],
   [c => c.reminder && c.reminderOwner !== false, 'now'],
   [c => c.scheduleLine?.say !== undefined && c.scheduleLine.ownerAsked === true, 'now'],
-  [c => c.ownerTurn && !c.message.question?.nudge && (c.message.kind === 'text' || !!c.message.ask || !!c.message.question), 'now'],
+  [c => c.ownerTurn && (c.message.kind === 'text' || !!c.message.ask || !!c.message.question), 'now'],
   [c => c.message.kind === 'error' || !!c.message.error, 'soon'],
   [c => !!c.message.action, 'soon'],
   [c => c.quiet && c.message.kind === 'run_report', 'later'],

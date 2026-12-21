@@ -4,10 +4,12 @@
  * in exactly one group's entry, and the base text keeps the safety and message rules. Also which turns get it.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { CLIENT_REQUEST_ID_BULLET, LOAD_LISTED_TOOL_BULLET, mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { CLIENT_REQUEST_ID_BULLET, FILES_ATTACH_BULLET, LOAD_LISTED_TOOL_BULLET, mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
 import { listsTool, SUBAGENT_OMITTED_UI_TOOLS } from '../../src/mms/run/mcp/appTools/authority'
 import { RELAY_SESSION_INSTRUCTION, sessionInstructions, turnPreamble } from '../../src/mms/run/mcp/appTools/assemble'
 import { THREAD_CATALOGUE, THREAD_CATALOGUE_DECLARATIONS, THREAD_CORE_TOOLS, threadCatalogueGroups, threadCatalogueInstructions } from '../../src/mms/run/mcp/appTools/threadCatalogue'
+import { FILES_ATTACH_TOOL } from '../../src/mms/run/mcp/appTools/handedFiles'
+import { botCatalogueGroup } from '../../src/shared/bots/personal/catalogue'
 import { appToolRegistry, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -70,8 +72,6 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     expect(subOrch).not.toContain('publish_applet')
     expect(subOrch).not.toContain('theme_read')
     expect(subOrch).not.toContain('voice_settings_set')
-    expect(subOrch).toContain('files_attach')
-    expect(mousseOrchestrationInstructions()).toContain('files_attach')
 
     const subCatalogue = threadCatalogueInstructions({ subagent: true })
     expect(subCatalogue).not.toContain('- themes:')
@@ -80,8 +80,7 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     expect(subCatalogue).not.toContain('applets under your reply')
     const showing = threadCatalogueGroups({ subagent: true }).find((g) => g.id === 'showing')
     expect(showing?.tools).toEqual(['files_attach'])
-    expect(showing?.guidance).toContain('files_attach')
-    expect(THREAD_CATALOGUE.find((g) => g.id === 'showing')?.guidance).toContain('files_attach')
+    expect(showing?.guidance).toBe(FILES_ATTACH_BULLET.replace(/^- /, ''))
 
     const subSession = sessionInstructions({ mcp: true, appletGuidance: 'APPLET GUIDE', subagent: true })
     expect(subSession).not.toContain('APPLET GUIDE')
@@ -110,6 +109,15 @@ describe('the thread catalogue covers every thread tool and every sentence of th
       expect(instructions).toContain('task_update')
       expect(instructions).toMatch(/run.*first/i)
       expect(instructions).toMatch(/repeat.*full answer/i)
+    }
+  })
+
+  it('keeps file delivery selective on each surface where agents choose whether to attach', () => {
+    const pi = THREAD_CATALOGUE.find((group) => group.id === 'showing')!.guidance
+    const bot = botCatalogueGroup('showing')!.guidance
+    for (const surface of [mousseOrchestrationInstructions(), pi, bot, FILES_ATTACH_TOOL.description]) {
+      expect(surface).toMatch(/requested.*primary deliverable/i)
+      expect(surface).toMatch(/once.*final form/i)
     }
   })
 })

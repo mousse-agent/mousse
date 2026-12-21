@@ -23,7 +23,7 @@ export class TaskControlTools {
       {
         name: 'task_create',
         description:
-          'Create a task in the thread queue. agentId is optional — unassigned tasks are valid and editable.',
+          'Create a task in the thread queue (use a checklist only when the user asks or for work spanning turns). agentId is optional — unassigned tasks are valid and editable.',
         parameters: Type.Object({
           description: Type.String({ description: 'What the task is about.' }),
           status: Type.Optional(

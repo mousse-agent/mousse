@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcRefusal } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { NetError, newId } from '../../../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
-import { REMOTE_BOT_METHODS, remoteBotMessage, remoteBotMethods, remoteBotSummary, validateRemoteBotParams, type RemoteBotMethod, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
+import { REMOTE_BOT_METHODS, fittedBotPage, remoteBotMessage, remoteBotMethods, remoteBotSummary, validateRemoteBotParams, type RemoteBotMethod, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { BotStaging } from '../../../../src/mms/bridge/remote/botStaging'
 import { looksLikeSvg } from '../../../../src/mms/bridge/remote/botFiles'
@@ -293,6 +293,7 @@ describe('the bot level of the calling device', () => {
       'bots.secrets.list': { botId: BOT, window: 'person' },
       'bots.secrets.revoke': { botId: BOT, shareId: 'share-1', window: 'person' },
       'bots.questions.answer': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
+      'bots.questions.skip': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000' },
       'bots.personal.pause': { botId: BOT },
       'bots.personal.resume': { botId: BOT },
       'bots.create': { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy', clientRequestId: 'c1' },
@@ -342,7 +343,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.view', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.questions.skip', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.view', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
@@ -670,4 +671,16 @@ describe('a live browser on the phone', () => {
     await expect(view('b', progress)).rejects.toMatchObject({ code: 'stream_unknown' })
     expect(progress).toHaveBeenCalledTimes(1)
   })
+})
+
+// What waits on the owner comes with another device's newest page (`open`), whatever its age, so its needs-you slot
+// shows it; one the page itself keeps comes once, in the page.
+it('a page cut to fit one reply keeps every open item, each once', () => {
+  const row = (seq: number, over: Partial<BotChatMessage> = {}): BotChatMessage => ({ seq, id: `m${seq}`, at: '2026-12-01T09:00:00.000Z', author: 'bot', kind: 'text', text: 'x'.repeat(2000), chips: [], ...over })
+  const ask = row(1, { ask: { askId: 'k1', title: 'use the browser', note: '', status: 'open' } })
+  const asking = row(80, { question: { questionId: 'q_1', choices: [{ label: 'Yes' }], other: true, status: 'open' } })
+  const page = fittedBotPage({ messages: [...Array.from({ length: 49 }, (_, index) => row(index + 31)), asking], open: [ask, asking] }, BOT, undefined)
+  expect(page.messages.length).toBeLessThan(50)
+  expect(page.messages.at(-1)?.id).toBe('m80')
+  expect(page.open?.map((message) => message.id)).toEqual(['m1'])
 })

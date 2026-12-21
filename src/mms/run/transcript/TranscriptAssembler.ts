@@ -1,3 +1,4 @@
+import { splitMcpName } from '../../../shared/harness/mcpNames'
 import { v4 as uuidv4 } from 'uuid'
 import {
   ACTIVITY_CHECKPOINT_MS,
@@ -120,8 +121,8 @@ function shownToolName(message: ChatMessage): string {
       return 'subagent'
   }
   const raw = toolNameOf(message)
-  const mcp = raw.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/) ?? raw.match(/^mcp_(mousse-relay|mousse)_(.+)$/)
-  if (mcp) return mcpDisplayName(mcp[2]!)
+  const mcp = splitMcpName(raw)
+  if (mcp) return mcpDisplayName(mcp.tool)
   // A provider that names the server apart (Codex): `server` with the tool's own name.
   if (activity?.kind === 'generic' && activity.server) return mcpDisplayName(raw)
   if (!raw) return 'tool'

@@ -85,7 +85,7 @@ const refuse = (reason: string): BotItemSaveResult => ({ error: 'refused', reaso
 
 function checkedText(text: string, max: number, what: string): string | BotItemSaveResult {
   const line = oneLine(text)
-  if (line.length > max) return refuse(`Keep ${what} to one line under ${max} characters: the details are in the chat row it points to.`)
+  if (line.length > max) return refuse(`Keep ${what} to one line of at most ${max} characters (got ${line.length}): the details are in the chat row it points to.`)
   const guard = guardMemoryText(line)
   return guard.ok ? line : refuse(guard.message)
 }
@@ -115,17 +115,21 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
   for (const value of input.links ?? []) {
     const link = oneLine(value)
     if (!link) continue
-    if (link.length > MAX_BOT_ITEM_LINK_CHARS) return refuse(`A link is at most ${MAX_BOT_ITEM_LINK_CHARS} characters.`)
+    if (link.length > MAX_BOT_ITEM_LINK_CHARS) return refuse(`A link is at most ${MAX_BOT_ITEM_LINK_CHARS} characters (got ${link.length}).`)
     const guard = guardMemoryText(link)
     if (!guard.ok) return refuse(guard.message)
     if (!links.includes(link)) links.push(link)
   }
+  if (input.id === undefined && links.length > MAX_BOT_ITEM_LINKS)
+    return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links (got ${links.length}).`)
   if (input.state !== undefined && !(BOT_ITEM_STATES as readonly unknown[]).includes(input.state)) return refuse(`state is one of ${BOT_ITEM_STATES.join(', ')}.`)
   let source: number | undefined
   if (input.source !== undefined) {
     source = parseJournalRef(input.source)
     const row = source === undefined ? undefined : store.journalRow(botId, source)
-    if (!row || row.redactedAt || !isSourceRow(row)) return refuse(`${String(input.source)} is not a row of your chat. memory_search finds the message it came from; its ref looks like j123.`)
+    if (!row) return refuse(`${String(input.source)} is not a row of your chat. memory_search finds the message it came from; its ref looks like j123.`)
+    if (row.redactedAt) return refuse(`${String(input.source)} was removed from your chat and cannot be used as an item source.`)
+    if (!isSourceRow(row)) return refuse(`${String(input.source)} is a ${row.kind} row; an item source must be a chat row (owner_msg, bot_msg, ask, run_report, or a bot message notice).`)
   }
   return store.write((): BotItemSaveResult => {
     const all = botItems(store, botId)
@@ -139,13 +143,13 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       if (!text) return refuse('A new item needs its text: what was asked or promised, in one line.')
       const same = input.ownerAsk ? undefined : all.find((entry) => !BOT_ITEM_CLOSED.has(entry.state) && sameText(entry.text, text))
       if (same) return { item: same, added: false, open: openItems(all).length }
-      if (all.length >= MAX_BOT_ITEMS) return refuse('The list is full. Tell your owner.')
+      if (all.length >= MAX_BOT_ITEMS) return refuse(`The list is full (${all.length}/${MAX_BOT_ITEMS} items, open and closed). Tell your owner.`)
       const next = Math.max(store.getState<number>(botId, BOT_ITEM_NEXT_KEY) ?? 0, ...all.map((entry) => Number(entry.id.slice(1)) || 0)) + 1
       const state = input.state ?? 'todo'
       if (!input.ownPromise) source ??= defaultSource(store, botId, input)
       item = {
         id: `i${next}`, text, state, ...(note ? { note } : {}), ...(source !== undefined ? { source } : {}),
-        links: links.slice(0, MAX_BOT_ITEM_LINKS), by, createdAt: at, updatedAt: at,
+        links, by, createdAt: at, updatedAt: at,
         ...(BOT_ITEM_CLOSED.has(state) ? { closedAt: at } : {}), ...(input.ownerAsk ? { ownerAsk: input.ownerAsk } : {}), rev, ...conversation
       }
       store.setState(botId, BOT_ITEM_NEXT_KEY, next)
@@ -154,10 +158,11 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       const id = parseItemRef(input.id)
       const current = id ? all.find((entry) => entry.id === id) : undefined
       if (!current) return { error: 'not_found', reason: `There is no item ${input.id}. item_list shows your items.` }
+      if (text === '') return refuse('An item text cannot be empty; omit text to keep the current wording.')
       if (text === undefined && note === undefined && input.state === undefined && !links.length && source === undefined)
         return refuse('Say what changes: text, state, note, links or source.')
       const merged = [...current.links, ...links.filter((link) => !current.links.includes(link))]
-      if (merged.length > MAX_BOT_ITEM_LINKS) return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links.`)
+      if (merged.length > MAX_BOT_ITEM_LINKS) return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links (currently ${current.links.length}, total would be ${merged.length}).`)
       const state = input.state ?? current.state
       const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, ...rest } = current
       const nextNote = note === undefined ? oldNote : note

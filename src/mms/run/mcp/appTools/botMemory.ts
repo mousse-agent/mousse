@@ -80,7 +80,7 @@ export const BOT_MEMORY_TOOL_DEFINITIONS: Record<BotMemoryTool, Tool> = {
   },
   memory_save: {
     name: 'memory_save',
-    description: `Save something to remember in every later turn. Save the owner's wishes and corrections ("don't…", "always…", "call me Sam"), including how or when to be told, as kind owner the moment they say them; every later turn follows them. One fact or note an entry, under ${MAX_BOT_MEMORY_TEXT_CHARS} characters, without today's date (each shows it); other dates in full. kind owner: a fact about the owner, only from what the owner said; kind note: your own standing note. When it changes or contradicts an entry, pass replaces with that entry's ref (m12, or m12v2 for its second version). When memory is full, the save fails with the current list: combine entries of the same kind using merges: their current refs. Their text stays in history; replaces on a superseded current ref puts it back, except exact copies: follow the refusal and replace the kept entry instead. In a run or a chat turn you started yourself, saves become run notes.`,
+    description: `Save something to remember in every later turn. Save the owner's wishes and corrections ("don't…", "always…", "call me Sam"), including how or when to be told, as kind owner the moment they say them; every later turn follows them. One fact or note an entry, at most ${MAX_BOT_MEMORY_TEXT_CHARS} characters, without today's date (each shows it); other dates in full. kind owner: a fact about the owner, only from what the owner said; kind note: your own standing note. When it changes or contradicts an entry, pass replaces with that entry's ref (m12, or m12v2 for its second version). When memory is full, the save fails with the current list: combine entries of the same kind using merges: their current refs. Their text stays in history; replaces on a superseded current ref puts it back, except exact copies: follow the refusal and replace the kept entry instead. In a run or a chat turn you started yourself, saves become run notes.`,
     parameters: Type.Object({
       text: Type.String(),
       kind: Type.Union([Type.Literal('owner'), Type.Literal('note')]),
@@ -212,9 +212,19 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
     }),
     tool('memory_save', (args) => `Remember · ${str(args.text)?.slice(0, 60) ?? ''}`, (args, ctx, activation, store) => {
       const text = str(args.text)
-      if (!text) return error('memory_save needs the text to remember.')
-      if (args.merges !== undefined && (!Array.isArray(args.merges) || args.merges.some((ref) => typeof ref !== 'string')))
-        return error('merges must be a list of memory refs.')
+      if (!text) return refused('invalid_arguments', 'memory_save needs the text to remember.')
+      if (args.kind !== undefined && args.kind !== 'owner' && args.kind !== 'note')
+        return refused('invalid_arguments', 'kind must be "owner" or "note".')
+      if (activation.lane === 'chat' && args.kind === undefined)
+        return refused('invalid_arguments', 'memory_save needs kind ("owner" or "note").')
+      if (args.merges !== undefined && (!Array.isArray(args.merges) || args.merges.some((ref) => typeof ref !== 'string' || !ref.trim())))
+        return refused('invalid_arguments', 'merges must be a list of memory refs like m12 or m12v2.')
+      if (args.replaces !== undefined && (typeof args.replaces !== 'string' || !args.replaces.trim()))
+        return refused('invalid_arguments', 'replaces must be a memory ref like m12 or m12v2.')
+      if (args.validFrom !== undefined && (typeof args.validFrom !== 'string' || !args.validFrom.trim()))
+        return refused('invalid_arguments', 'validFrom must be a date like 2026-11-12.')
+      if (args.expiresAt !== undefined && (typeof args.expiresAt !== 'string' || !args.expiresAt.trim()))
+        return refused('invalid_arguments', 'expiresAt must be a date like 2026-11-12.')
       const result = store.save(activation.botId, {
         ...(Array.isArray(args.merges) ? { merges: args.merges as string[] } : {}),
         lane: activation.lane,
@@ -237,12 +247,22 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
     }),
     tool('memory_forget', () => 'Forget', (args, ctx, activation, store) => {
       if (activation.lane === 'run') return refused('scope_denied', 'Ask the owner in the chat.')
-      if (!str(args.reason)) return error('memory_forget needs a reason.')
-      const refs = Array.isArray(args.refs) ? args.refs.filter((ref): ref is string => typeof ref === 'string').slice(0, 100) : []
-      if (!str(args.id) && !refs.length) return error('Say which entry (id) or rows (refs) to forget.')
+      if (!str(args.reason)) return refused('invalid_arguments', 'memory_forget needs a reason.')
+      if (args.id !== undefined && (typeof args.id !== 'string' || !args.id.trim()))
+        return refused('invalid_arguments', 'id must be a memory ref like m12.')
+      if (args.refs !== undefined && (!Array.isArray(args.refs) || args.refs.some((ref) => typeof ref !== 'string' || !ref.trim())))
+        return refused('invalid_arguments', 'refs must be a list of refs like j123 or m12.')
+      if (Array.isArray(args.refs) && args.refs.length > 100)
+        return refused('invalid_arguments', `memory_forget accepts at most 100 refs at once (got ${args.refs.length}). Split them into smaller calls.`)
+      const refs = Array.isArray(args.refs) ? (args.refs as string[]) : []
+      if (!str(args.id) && !refs.length) return refused('invalid_arguments', 'Say which entry (id) or rows (refs) to forget.')
       const id = str(args.id)
       const result = store.forget(activation.botId, { ...(id ? { id } : {}), refs, by: 'chat', activationId: activation.activationId })
-      if ('error' in result) return error(result.error)
+      if ('error' in result) {
+        if ('holders' in result && Array.isArray(result.holders))
+          return refused('conflict', result.error, { data: { holders: result.holders.map((holder) => holder.ref) } })
+        return error(result.error)
+      }
       // Without the forgotten text: its chip is stored with the message, and says only that something was forgotten.
       report(ctx, activation, 'memory_forget', result)
       return json({ ...result, next: 'Tell the owner what you removed, and offer to look for other mentions.' })

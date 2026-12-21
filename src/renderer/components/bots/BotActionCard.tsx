@@ -139,8 +139,11 @@ export function actionStatus(card: BotActionCardData): string {
   return status && card.at ? `${status} · ${botGroupTime(card.at)}` : status
 }
 
-/** `readOnly`: the copy of a bot whose computer is away; the action shows, and is answered once that computer is back. */
-export function BotActionCard({ card, botId, botName, messageId, readOnly = false }: { card: BotActionCardData; botId: string; botName: string; messageId: string; readOnly?: boolean }) {
+/**
+ * `readOnly`: no Send or Not now (the chat's history, or the copy of a bot whose computer is away). `compact`: an open
+ * action as the chat's history shows it, its title alone: its full review, with Send and Not now, is in the needs-you slot.
+ */
+export function BotActionCard({ card, botId, botName, messageId, readOnly = false, compact = false }: { card: BotActionCardData; botId: string; botName: string; messageId: string; readOnly?: boolean; compact?: boolean }) {
   const [sending, setSending] = useState(false)
   const [refusal, setRefusal] = useState<BotActionRefusal | null>(null)
   const [error, setError] = useState('')
@@ -163,8 +166,13 @@ export function BotActionCard({ card, botId, botName, messageId, readOnly = fals
   const argumentsView = <>
     {!card.tooLarge && <Arguments value={card.args} />}
   </>
+  const title = <p className="bot-action-title" aria-label="Action summary"><span data-find-text data-message-id={messageId} data-part-index="0">{actionTitle(card)}</span>{!card.forgotten && <> · <span className="bot-action-server">{actionText(card.serverName)}</span></>}</p>
+  if (compact && card.status === 'open' && !card.forgotten) return <section className="bot-action-card bot-ask-replies is-compact" aria-label="Held action">
+    {title}
+    <p role="status" className="bot-action-outcome">Waiting for you to send it</p>
+  </section>
   return <section className="bot-action-card bot-ask-replies" aria-label="Action to review">
-    <p className="bot-action-title" aria-label="Action summary"><span data-find-text data-message-id={messageId} data-part-index="0">{actionTitle(card)}</span>{!card.forgotten && <> · <span className="bot-action-server">{actionText(card.serverName)}</span></>}</p>
+    {title}
     {identity && <><blockquote className="bot-action-identification" aria-label="Request identification">{identity}</blockquote><AlphabetWarning text={identity} /></>}
     {actionStatus(card) && <p role="status" className="bot-action-outcome" data-find-text data-message-id={messageId} data-part-index="1">{card.at ? <>{outcomeLabel(card)} · <time dateTime={card.at}>{botGroupTime(card.at)}</time></> : actionStatus(card)}</p>}
     {card.status === 'expired' && !card.forgotten && card.askedAt && <p aria-label="Asked time">Asked <time dateTime={card.askedAt}>{botGroupTime(card.askedAt)}</time></p>}

@@ -121,6 +121,32 @@ export class ThreadWatches {
     return rows.map(toWatch)
   }
 
+  /** Active watch for this exact watcher thread, target thread (local when `targetNode` is null/omitted) and run id. */
+  findActiveForWatcherAndRun(input: {
+    watcherThreadId: string
+    targetThreadId: string
+    targetNode?: string | null
+    runId: string
+  }): ThreadWatchRecord | null {
+    const node = input.targetNode ?? null
+    const row = node === null
+      ? this.store.db
+        .statement(
+          `SELECT * FROM thread_watches
+           WHERE state = 'active' AND watcher_thread_id = ? AND target_node IS NULL AND target_thread_id = ? AND run_id = ?
+           ORDER BY created_at, rowid LIMIT 1`
+        )
+        .get(input.watcherThreadId, input.targetThreadId, input.runId)
+      : this.store.db
+        .statement(
+          `SELECT * FROM thread_watches
+           WHERE state = 'active' AND watcher_thread_id = ? AND target_node = ? AND target_thread_id = ? AND run_id = ?
+           ORDER BY created_at, rowid LIMIT 1`
+        )
+        .get(input.watcherThreadId, node, input.targetThreadId, input.runId)
+    return row ? toWatch(row) : null
+  }
+
   /** Active watches on threads of other computers (followed there by `RemoteSettleFollower`), oldest first. */
   listActiveRemote(): ThreadWatchRecord[] {
     return this.store.db

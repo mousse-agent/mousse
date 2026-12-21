@@ -138,7 +138,7 @@ const REMINDERS_GUIDANCE = [
 
 const COMMANDS_GUIDANCE = [
   "When what you wait on is a command (a build, tests, `gh run watch` on a nightly), start it with watch_start in the chat: it runs in the background and you wake when it ends, prints the line you are looking for (match), or reaches its time limit, with its output. It needs \"run commands\". In work, run the command there. Never sleep or check again and again. watch_list shows what runs, and with its watcherId all of a command's output, also for a while after it ended; stop what is no longer needed with watch_stop.",
-  'Before you start a server or another long-running command (with watch_start, or in work), check what already runs in your folders: the turn\'s "Running now" note, or running_list. Reuse a running server and its address instead of starting another copy; restart it only when your owner asks or when it has to.'
+  'Before you start a server or another long-running command (with watch_start, or in work), check the turn\'s "Running now" note, refreshing with running_list when needed. Reuse a running server and its address instead of starting another copy; restart it only when your owner asks or when it has to.'
 ].join('\n')
 
 const FILES_GUIDANCE = 'Read, list and write files by full path; use them for folders your owner allowed.'
@@ -155,7 +155,7 @@ const MEMORY_GUIDANCE = 'memory_list lists your saved entries; memory_forget rem
 const SHOWING_GUIDANCE = [
   'When a chart, a comparison, a calculator or a small dashboard says more than words, publish an applet with publish_applet beside a short answer: it shows under your message. Simple answers stay words.',
   'make_image makes a picture, when your owner picked an image model for you: put the line it gives you in your reply to show it, and say in a few words what you made.',
-  'To give your owner a file you made or found, call files_attach with its full path: it shows under your next message, and any file outside your files folder is copied into it first. Never write its path as a link instead.',
+  'Attach only files your owner requested or primary deliverables with files_attach (full path), once, in final form: each shows under your next message, and any file outside your files folder is copied into it first. Keep workspace source references as links, and skip intermediate, incidental, or unchanged duplicate files.',
   APPLET_GENERATION_GUIDANCE.trim()
 ].join('\n')
 

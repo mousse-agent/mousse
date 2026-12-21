@@ -1,6 +1,7 @@
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk'
 import { isToolAlias, toolVariant } from '../../../shared/toolAliases'
-import { mousseServerToolOf, READ_ONLY_MOUSSE_TOOLS } from '../../run/mcp/attachment'
+import { acpMcpToolOf, type AcpMcpServerNames } from '../../../shared/harness/mcpNames'
+import { READ_ONLY_MOUSSE_TOOLS } from '../../run/mcp/attachment'
 import { AGY_MCP_CALL_TOOL, agyMcpCallOf } from './botApprovals'
 import type { ClassifiedOption, ClassifyOption } from './permissions'
 
@@ -43,7 +44,7 @@ export function mousseToolReadsOnly(tool: string, args: Record<string, unknown>)
 export function answerReadOnlyChildPermission(
   request: RequestPermissionRequest,
   classify: ClassifyOption,
-  context: { toolName?: string; onRefused(reason: string): void }
+  context: { mcpServerNames?: AcpMcpServerNames; toolName?: string; onRefused(reason: string): void }
 ): RequestPermissionResponse {
   const shown = request.options
     .map(classify)
@@ -58,10 +59,11 @@ export function answerReadOnlyChildPermission(
   }
   const call = request.toolCall
   const name = call.name ?? context.toolName
-  // A Mousse tool, whatever kind the agent reports for it (agy gives its MCP call the kind of a command).
-  const enveloped = agyMcpCallOf(name, call.rawInput)
-  const served = enveloped ? { ...enveloped, exact: true } : name ? mousseServerToolOf(name) : undefined
-  if (served?.exact) {
+  const serverNames = context.mcpServerNames
+  // A Mousse tool on this session's exact attached server, whatever kind the agent reports for it (agy gives its MCP call the kind of a command).
+  const enveloped = serverNames ? agyMcpCallOf(name, call.rawInput, serverNames) : undefined
+  const served = enveloped ?? (serverNames && name ? acpMcpToolOf(name, serverNames) : undefined)
+  if (served) {
     if (served.server !== 'mousse') return refuse('This subagent is read-only; tools from other MCP servers are not available to it.')
     return mousseToolReadsOnly(served.tool, callArguments(call.rawInput, Boolean(enveloped)))
       ? pick('allow_once')

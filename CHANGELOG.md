@@ -7,13 +7,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Long dictations from your phone now show up about as fast as short ones, because your computer transcribes them while you talk.
+- What a bot needs from you shows one thing at a time above the message box, with Skip on questions, and bots no longer send "Still need your answer" reminders.
 - Starting networking over now keeps your saved local network and route settings, and Settings shows local network discovery as off whenever the network helper is not serving it.
 - Computers can read the Mousse relay list from the live Mousse Plus server again and reconnect over relays.
 - A bot's chat shows one live bubble at most, with "+2 more" when several things run, and says what the bot is doing in one place.
 - Bots now reply in one message: a question sits inside the reply, a job's report is no longer followed by a second reply, and bots ask fewer questions.
 - Hosted Group chats stay connected while idle instead of dropping and reconnecting behind proxies.
 - Bots no longer say "Waiting for internet" when your computer is only busy, and when the internet is really gone they show it once and carry on by themselves when it is back.
-- Antigravity artifacts and files agents hand over now show as openable chips under the reply on any device, and home-relative file paths (`~/...`) open from chat on this computer.
+- Files agents explicitly hand over now show as openable chips under the reply on any device, and home-relative file paths (`~/...`) open from chat on this computer.
 - Stopping a thread no longer freezes Mousse for a few seconds when the computer is busy.
 - Threads, subagents and background work cut off by an update, a restart or a crash now carry on by themselves, with a note that Mousse restarted. After you quit Mousse they wait for Continue. You can turn this off in Settings.
 - Devices already connected over your local network are no longer probed every minute in the background.

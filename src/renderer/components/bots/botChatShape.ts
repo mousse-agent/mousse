@@ -213,19 +213,12 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
     latestAction.set(message.action.actionId, { ...message, action: { ...message.action, askedAt: message.action.askedAt ?? first?.action?.askedAt ?? first?.at ?? message.at } })
   }
   const foldedActions = new Set(messages.filter(message => message.expiredActionSchedule && message.action).map(message => message.action!.actionId))
-  const nudgeOf = (message: BotChatMessage) => Boolean(message.action && /^bm_action_.*_n[12]$/.test(message.id))
   const earlierLine = (message: BotChatMessage): Extract<BotChatRow, { kind: 'system' }> => ({
     kind: 'system', id: message.id, at: message.at, of: message.id,
-    text: `${guardTextCharacters(message.action!.title).replace(/\s+/g, ' ')} · ${nudgeOf(message) ? 'Reminded' : 'Asked'} ${botGroupTime(message.at)}`
+    text: `${guardTextCharacters(message.action!.title).replace(/\s+/g, ' ')} · Asked ${botGroupTime(message.at)}`
   })
   for (const message of messages) {
-    const nudge = nudgeOf(message)
-    if (nudge && message.action && foldedActions.has(message.action.actionId)) {
-      // The newest review is represented inside its schedule fold. Earlier nudge copies stay quiet here.
-      // All history for this call belongs inside its expired review.
-      continue
-    }
-    if (!nudge && message.expiredActionSchedule) {
+    if (message.expiredActionSchedule) {
       if (expired?.schedule === message.expiredActionSchedule) expired.count++
       else {
         const line: Extract<BotChatRow, { kind: 'system' }> = { kind: 'system', id: message.id, at: message.at, text: 'Expired · not sent', of: message.id }
@@ -242,7 +235,7 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
       expired.row.text = `${expired.count === 1 ? 'Expired' : `${expired.count} expired`} · not sent${name}`
       continue
     }
-    if (!nudge) expired = undefined
+    expired = undefined
     if (message.action && latestAction.get(message.action.actionId)?.id !== message.id) {
       rows.push(earlierLine(message))
       continue

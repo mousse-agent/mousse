@@ -435,7 +435,7 @@ export class RemoteLaunchedThreads {
    * `thread_read` view `messages`: the rows of one page, built there from `afterIndex` with each text cut to the tool's
    * limit, so only what the tool returns crosses.
    */
-  async messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }> {
+  async messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number; hasMore: boolean }> {
     const { value } = await this.read(target, 'thread.messages', {
       index: page.afterIndex,
       limit: page.limit,
@@ -444,7 +444,9 @@ export class RemoteLaunchedThreads {
     }, 'reading its messages', { known: Boolean(target.record) })
     const raw = isRecord(value) && Array.isArray(value.messages) ? value.messages : []
     const messages = raw.filter(isRecord).map(({ content, ...row }) => ({ ...row, text: typeof content === 'string' ? content : '' }) as unknown as MessageRow)
-    return { messages, total: isRecord(value) && typeof value.total === 'number' ? value.total : messages.length }
+    const total = isRecord(value) && typeof value.total === 'number' ? value.total : messages.length
+    const hasMore = isRecord(value) && typeof value.hasMore === 'boolean' ? value.hasMore : false
+    return { messages, total, hasMore }
   }
 
   /**
@@ -538,8 +540,9 @@ export class RemoteLaunchedThreads {
     let last: RunWaitReply | undefined
     for (;;) {
       if (request.signal?.aborted) return { ...(last ?? { status: 'timeout' }), callerEnded: true }
-      const left = until - this.now()
-      if (left <= 0) return { ...(last ?? {}), status: 'timeout' }
+      // A zero-duration request takes exactly one remote snapshot.
+      const left = Math.max(0, until - this.now())
+      if (last && left === 0) return { ...last, status: 'timeout' }
       let reply: RunWaitReply
       try {
         const result = await this.call(target, 'runs.wait', {

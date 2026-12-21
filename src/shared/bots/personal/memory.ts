@@ -130,10 +130,26 @@ export interface BotMemoryEntry {
   status: BotMemoryStatus
 }
 
-/** `memory_list` / `bots.memory.list`: the entries and the fill gauge ("core 1,240/2,000 (owner 590/600) · run notes 0/500"). */
+/** Numeric token capacity for one memory bucket (estimated tokens, ~4 characters each). */
+export interface BotMemoryKindCapacity {
+  used: number
+  cap: number
+  remaining: number
+}
+
+/** Numeric token capacity across memory buckets, computed from the same accounting as the gauges. */
+export interface BotMemoryCapacity {
+  owner: BotMemoryKindCapacity
+  note: BotMemoryKindCapacity
+  run_note: BotMemoryKindCapacity
+  core: BotMemoryKindCapacity
+}
+
+/** `memory_list` / `bots.memory.list`: the entries, fill gauge, and numeric remaining capacity per kind. */
 export interface BotMemoryListing {
   entries: BotMemoryEntry[]
   gauge: string
+  capacity?: BotMemoryCapacity
 }
 
 /** One `memory_search` hit. `ref` is `j<seq>` for a journal row, `m<id>` for a memory entry. */
@@ -182,12 +198,17 @@ export interface BotMemorySaveInput {
 
 /** `ref` is how the bot names that version next (`memoryRef`). */
 export type BotMemorySaveResult =
-  | { id: string; version: number; ref: string; gauge: string; absorbed?: Array<{ ref: string; text: string }> }
+  | { id: string; version: number; ref: string; gauge: string; remaining: number; absorbed?: Array<{ ref: string; text: string }> }
   | {
     error: 'over_cap'
     /** What the bot can do about it: how many tokens to free, and how. */
     reason: string
     gauge: string
+    /** Current used tokens, kind cap, remaining tokens before this save, and this entry's estimated token size. */
+    used: number
+    cap: number
+    remaining: number
+    size: number
     /** Estimated tokens to free before this save fits. */
     needed: number
     /** The entries of this kind, each with its size in estimated tokens. */

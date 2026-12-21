@@ -39,7 +39,7 @@ import type { BotJournalInput, BotStoreTx } from '../seams'
 import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, foldChatSummary, staleDigests } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, relativeDateRefusal } from './guard'
-import { agoLabel, coreGauge, cut, dayLabel, runNotesGauge, usedTokens, zonedDayBound } from './render'
+import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, runNotesGauge, usedTokens, zonedDayBound } from './render'
 
 /**
  * The bot memory store (docs/plans/bot-context.md §3, §6–§8) over `bots.db`: the journal (append,
@@ -167,15 +167,21 @@ const SEARCH_KIND_SQL: Record<Exclude<BotMemorySearchKind, 'memory'>, string> = 
  */
 function overCap(kind: BotMemoryKind, entries: readonly BotMemoryEntry[], room: number, needed: number, size: number, replaced: BotMemoryVersion | undefined, absorbed: readonly BotMemoryVersion[]): Extract<BotMemorySaveResult, { error: 'over_cap' }> {
   const [label, name, entry] = kind === 'owner' ? ['owner', 'Owner memory', 'owner'] : kind === 'note' ? ['notes', 'Notes', 'note'] : ['run notes', 'Run notes', 'run note']
+  const used = usedTokens(entries)
+  const remaining = Math.max(0, room - used)
   const freed = [replaced, ...absorbed].filter((version): version is BotMemoryVersion => !!version)
   const growth = freed.length
     ? ` Only the growth counts: ${freed.map((version) => `${memoryRef(version.id, version.version)} (${estimateTokens(version.text ?? '')})`).join(' + ')} ${freed.length > 1 ? 'become' : 'becomes'} ${size}.`
     : ''
   return {
     error: 'over_cap',
-    reason: `${name} would go ${needed} over its room of ${room} (sizes are estimated tokens, about 4 characters each; this entry is ${size}).${growth} `
+    reason: `${name} would go ${needed} over its room of ${room} (${used} used, ${remaining} remaining; sizes are estimated tokens, about 4 characters each; this entry is ${size}).${growth} `
       + `Free at least ${needed}: say it shorter, replace a longer ${entry} entry with shorter text (replaces: its ref), or combine ${entry} entries into this one (merges: their refs). core lists each ${entry} entry with its tokens.`,
-    gauge: memoryGauge(label, usedTokens(entries), room),
+    gauge: memoryGauge(label, used, room),
+    used,
+    cap: room,
+    remaining,
+    size,
     needed,
     core: entries.map((item) => ({ id: item.id, ref: item.ref, text: item.text ?? '', tokens: estimateTokens(item.text ?? '') }))
   }
@@ -834,7 +840,7 @@ export class BotMemoryStore {
       ? this.all('SELECT * FROM bot_memories WHERE bot_id = ? ORDER BY CAST(substr(id, 2) AS INTEGER), version', botId)
       : this.all("SELECT * FROM bot_memories WHERE bot_id = ? AND status IN ('active','expired') ORDER BY learned_at, row_id", botId)
     const active = this.active(botId)
-    return { entries: rows.map((row) => entryOf(versionOf(row))), gauge: `${coreGauge(active)} · ${runNotesGauge(active)}` }
+    return { entries: rows.map((row) => entryOf(versionOf(row))), gauge: `${coreGauge(active)} · ${runNotesGauge(active)}`, capacity: memoryCapacity(active) }
   }
 
   /** The gauge a lane's saves are held to. */
@@ -865,7 +871,7 @@ export class BotMemoryStore {
   save(botId: string, input: BotMemorySave): BotMemorySaveResult {
     const text = input.text.trim().replace(/\s+/g, ' ')
     if (!text) return { error: 'refused', reason: 'There is nothing to save.' }
-    if (text.length > MAX_BOT_MEMORY_TEXT_CHARS) return { error: 'refused', reason: `Keep each entry under ${MAX_BOT_MEMORY_TEXT_CHARS} characters: split it, or say it shorter.` }
+    if (text.length > MAX_BOT_MEMORY_TEXT_CHARS) return { error: 'refused', reason: `Keep each entry to at most ${MAX_BOT_MEMORY_TEXT_CHARS} characters (got ${text.length}): split it, or say it shorter.` }
     const guard = guardMemoryText(text)
     if (!guard.ok) return { error: 'refused', reason: guard.message }
     const relative = relativeDateRefusal(text, this.clock(), this.zone())
@@ -918,7 +924,14 @@ export class BotMemoryStore {
       const duplicate = duplicates.find((entry) => entry.kind === kind)
       if (duplicate && !replaced && !absorbed.size) {
         const version = versionOf(duplicate)
-        return { id: version.id, version: version.version, ref: memoryRef(version.id, version.version), gauge: this.gauge(botId, input.lane) }
+        const current = this.active(botId)
+        return {
+          id: version.id,
+          version: version.version,
+          ref: memoryRef(version.id, version.version),
+          gauge: input.lane === 'run' ? runNotesGauge(current) : coreGauge(current),
+          remaining: memoryCapacity(current)[kind].remaining
+        }
       }
       const active = this.active(botId)
       const others = active.filter((entry) => entry.kind === kind && entry.id !== replaced?.id && !absorbed.has(entry.id))
@@ -949,8 +962,11 @@ export class BotMemoryStore {
       }, at)
       // The next dispatch of every activation, a resumed one too, carries the new entry.
       this.dropPacks(botId)
+      const after = this.active(botId)
       return {
-        id, version, ref: memoryRef(id, version), gauge: this.gauge(botId, input.lane),
+        id, version, ref: memoryRef(id, version),
+        gauge: input.lane === 'run' ? runNotesGauge(after) : coreGauge(after),
+        remaining: memoryCapacity(after)[kind].remaining,
         ...(absorbed.size ? { absorbed: [...absorbed.values()].map((entry) => ({ ref: memoryRef(entry.id, entry.version), text: entry.text ?? '' })) } : {})
       }
     })

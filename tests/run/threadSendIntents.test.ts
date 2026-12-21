@@ -110,13 +110,38 @@ describe('thread_send intents', () => {
     expect(host.sendToThread).toHaveBeenCalledTimes(2)
   })
 
-  it('outside the family a note needs the runId and joins that running turn as a steer; a read-only subagent cannot send one', async () => {
-    const { send, result, notes, runs, steered, readers, grandchild } = await family()
-    // `parent` is the grandchild's grandparent: outside its family.
-    expect(await denied(send(grandchild, { threadId: 'parent', content: 'fyi', intent: 'note' }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_needed' } })
+  it('outside the family a note needs the runId, reports readable current run or idle state, and joins that running turn without turning into new work', async () => {
+    const { f, send, result, notes, runs, steered, readers, threads, grandchild, child2, host } = await family()
+    // `parent` is the grandchild's grandparent: outside its family, currently active.
+    const missingActive = await denied(send(grandchild, { threadId: 'parent', content: 'fyi', intent: 'note' }))
+    expect(missingActive).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_needed', activeRunId: runs.parent, status: 'active' } })
+    expect(missingActive!.message).toContain(runs.parent)
+    // Idle thread outside the family: reports idle and does not suggest turning the note into work.
+    threads.set('outsider', thread('outsider', { name: 'Outsider' }))
+    const missingIdle = await denied(send(grandchild, { threadId: 'outsider', content: 'fyi', intent: 'note' }))
+    expect(missingIdle).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_needed', activeRunId: null, status: 'idle' } })
+    expect(missingIdle!.message).toContain('idle')
+    // Private thread from a shared caller: never leaks activeRunId or idle status.
+    const privateRun = await f.runningRun('secret')
+    threads.set('secret', thread('secret', { name: 'Secret', localOnly: true }))
+    const missingPrivate = await denied(send(grandchild, { threadId: 'secret', content: 'fyi', intent: 'note' }))
+    expect(missingPrivate).toMatchObject({ code: 'mousse_scope_denied' })
+    expect(missingPrivate!.details).not.toHaveProperty('activeRunId')
+    expect(missingPrivate!.message).not.toContain(privateRun.runId)
+    // Paused run: reports paused runId without telling caller to send as work.
+    const pausedRun = await f.runningRun(child2)
+    f.engine.pauseRun({
+      runId: pausedRun.runId,
+      pause: { reason: 'usage_limit', until: '2026-10-12T05:00:00.000Z', estimated: false, count: 1, autoResume: true },
+      resumeAt: '2026-10-12T05:00:00.000Z'
+    })
+    const missingPaused = await denied(send(grandchild, { threadId: child2, content: 'fyi', intent: 'note' }))
+    expect(missingPaused).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_needed', activeRunId: pausedRun.runId, status: 'paused' } })
+    // With explicit runId, joins with joinOnly: true.
     const sent = await result(send(grandchild, { threadId: 'parent', content: 'fyi', intent: 'note', runId: runs.parent }))
     expect(sent).toMatchObject({ intent: 'note', delivery: 'presented', runId: runs.parent })
     expect(steered).toEqual([{ threadId: 'parent', runId: runs.parent, text: 'fyi' }])
+    expect(host.steerRun).toHaveBeenLastCalledWith('parent', runs.parent, 'fyi', expect.objectContaining({ joinOnly: true }))
     expect(notes('parent')).toEqual([])
     readers.add(grandchild)
     expect((await denied(send(grandchild, { threadId: 'parent', content: 'fyi', intent: 'note', runId: runs.parent })))!.code).toBe('mousse_read_only')
