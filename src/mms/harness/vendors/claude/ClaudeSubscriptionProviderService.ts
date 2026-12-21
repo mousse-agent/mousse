@@ -60,7 +60,7 @@ import {
   type StoredCliConfig
 } from '../../cliConfig'
 import { resolveWindowsShim } from '../../resolveWindowsShim'
-import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
+import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveEnvironment, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
 import {
   ClaudeMetricsCollector,
   ClaudeNativeEditCounter,
@@ -938,6 +938,36 @@ function isAnthropicApi(baseUrl: string): boolean {
     return new URL(baseUrl.trim()).hostname === 'api.anthropic.com'
   } catch {
     return false
+  }
+}
+
+/** Claude Code mixes built-in aliases into gateway discovery. Keep its policy and capability
+ * checks, but require the gateway to advertise the resolved id too. Never read a saved login. */
+async function gatewayModelIds(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<Set<string> | undefined> {
+  const base = env.ANTHROPIC_BASE_URL?.trim()
+  const enabled = (name: string) => /^(1|true|yes|on)$/i.test(env[name]?.trim() ?? '')
+  if (!base || isAnthropicApi(base) || !enabled('CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY') || CLAUDE_CLOUD_ROUTES.some(enabled)) return
+  const url = new URL(base)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+    throw new Error('Invalid Claude gateway address')
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/v1/models'
+  const headers: Record<string, string> = { 'anthropic-version': '2023-06-01' }
+  if (env.ANTHROPIC_AUTH_TOKEN) headers.authorization = 'Bearer ' + env.ANTHROPIC_AUTH_TOKEN
+  else if (env.ANTHROPIC_API_KEY) headers['x-api-key'] = env.ANTHROPIC_API_KEY
+  const ids = new Set<string>()
+  for (;;) {
+    const response = await fetch(url, { headers, signal, redirect: 'error' })
+    if (!response.ok) throw new Error('Claude gateway model discovery failed (' + response.status + ')')
+    const page = await response.json()
+    if (!Array.isArray(page?.data)) throw new Error('Invalid Claude gateway model list')
+    for (const model of page.data) {
+      if (typeof model?.id !== 'string' || !model.id) throw new Error('Invalid Claude gateway model id')
+      ids.add(model.id)
+    }
+    if (!page.has_more) return ids
+    if (typeof page.last_id !== 'string' || !page.last_id || page.last_id === url.searchParams.get('after_id'))
+      throw new Error('Invalid Claude gateway model page')
+    url.searchParams.set('after_id', page.last_id)
   }
 }
 
@@ -2564,8 +2594,9 @@ export class ClaudeSubscriptionProviderService {
           controller.signal.addEventListener('abort', () => resolveIdle(), { once: true })
         )
       }
+      const options = this.housekeepingOptions(cwd, controller)
       const pending = this.createQuery(idle(), {
-        ...this.housekeepingOptions(cwd, controller),
+        ...options,
         tools: [],
         canUseTool: async () => ({ behavior: 'deny', message: 'Model discovery cannot run tools' })
       }).then((created) => {
@@ -2574,13 +2605,18 @@ export class ClaudeSubscriptionProviderService {
       })
       query = await Promise.race([pending, aborted])
       controller.signal.throwIfAborted()
-      const listed = await Promise.race([query.supportedModels(), aborted])
+      const env = options.env ?? {}
+      const [supported, gateway] = await Promise.race([
+        Promise.all([query.supportedModels(), gatewayModelIds(options.settingSources ? env : claudeEffectiveEnvironment(env), controller.signal)]),
+        aborted
+      ])
+      const listed = gateway ? supported.filter((model) => gateway.has(bareModelId(model.resolvedModel || model.value))) : supported
       controller.signal.throwIfAborted()
       // A model whose catalog route needs a newer Mousse is not offered, even when Claude Code lists it.
       const { read, gated } = this.catalogs()
       const models = claudeLiveModelsForThisMousse(listed, read, gated)
       // A listing whose every model is gated still replaces the saved one: it is empty, not unknown.
-      if (listed.length) {
+      if (gateway || listed.length) {
         const extras = models.length
           ? await Promise.race([claudeModelExtras(query, models, controller.signal), aborted]).catch((error) => {
               // Discovering optional reasoning settings can time out after the live list arrived.
@@ -2591,11 +2627,12 @@ export class ClaudeSubscriptionProviderService {
         signal?.throwIfAborted()
         if (controller.signal.reason !== timeout) controller.signal.throwIfAborted()
         this.settings.models = claudeModelOptions(models, extras)
+        if (gateway) delete this.settings.olderModels
         this.settings.modelRoutes = Object.fromEntries(models.flatMap((model) => (model.resolvedModel ? [[model.value, bareModelId(model.resolvedModel)]] : [])))
         this.settings.modelsRefreshedAt = new Date().toISOString()
         this.save()
         try {
-          if (!controller.signal.aborted) handedOver = this.startOlderCheck(query, controller, listed)
+          if (!gateway && !controller.signal.aborted) handedOver = this.startOlderCheck(query, controller, listed)
         } catch {
           // The live list is saved; the older models wait for the next refresh.
         }

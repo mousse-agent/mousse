@@ -1259,6 +1259,28 @@ describe('older Claude models', () => {
     'ember-unknown': { applied: null }
   }
 
+  it('limits a gateway refresh to advertised models, including resolved aliases, even after an older check', async () => {
+    const custom = { value: 'ember-new', displayName: 'New', description: 'From gateway' }
+    const { service, home, setLaunch, openService } = fixture(() => olderQuery(standard, [live, custom]).query, true, undefined, undefined, { modelCatalog: () => catalog })
+    await service.refreshModels(home)
+    await service.olderCheck
+    expect(service.models().map(m => m.id)).toContain('ember-runs')
+    setLaunch({ env: { ANTHROPIC_BASE_URL: 'https://gateway.invalid/api/', CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1' } })
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ data: [{ id: 'ember-live' }] }))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'ember-new' }] }))
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+    try {
+      await service.refreshModels(home)
+      expect(service.models().map(m => m.id)).toEqual(['ember'])
+      await service.refreshModels(home)
+      expect(openService().models().map(m => m.id)).toEqual(['ember-new'])
+      await service.refreshModels(home)
+      expect(openService().models()).toEqual([])
+    } finally {
+      request.mockRestore()
+    }
+  })
+
   it('does not offer a model Claude Code lists when its catalog route needs a newer Mousse', async () => {
     vi.stubEnv('MOUSSE_VERSION', '1.2.0')
     const limited = parseModelCatalog({
