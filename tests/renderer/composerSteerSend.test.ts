@@ -393,6 +393,23 @@ describe('a steer on its way into the reply', () => {
     await settle()
     expect(steeredShown()).toEqual([])
   })
+
+  it('keeps one row when Stop sends an unread steer back to the queue', async () => {
+    const { useAppStore: store } = await import('../../src/renderer/stores/appStore')
+    store.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-1' } } as never })
+    orchestrator.steer = vi.fn(async () => true)
+    await mount()
+    await send('Use the id', { ctrlKey: true })
+    expect(steeredShown()).toEqual(['Use the id'])
+
+    // Stop lands before this window sees the queued steer. The first list already holds it for the next turn.
+    const item = { id: 'q-stop', threadId: 'thread-a', content: 'Use the id', intent: 'normal', state: 'pending', heldAfterStop: true, enqueuedAt: new Date().toISOString(), order: 0 }
+    await act(async () => { for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [item] }) })
+    expect(host.querySelector('[data-queued-id="q-stop"]')?.textContent).toContain('Use the id')
+    expect(steeredShown()).toEqual([])
+    await act(async () => { for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [] }) })
+    expect(steeredShown()).toEqual([])
+  })
 })
 
 describe('a steer made while a prompt is on its way', () => {

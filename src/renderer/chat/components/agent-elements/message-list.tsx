@@ -1120,14 +1120,14 @@ export function readSteerGroup(message: UIMessage): UIMessage[] | undefined {
   return Array.isArray(group) ? (group as UIMessage[]) : undefined;
 }
 
-/** True when a turn segment is a steer group whose messages are all still unread (`waiting` or `uncertain`). */
+/** True when a turn segment is a steer group whose messages are still sending or unread. */
 function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[]): boolean {
   if (segment.kind !== "message") return false;
   const group = readSteerGroup(answerMsgs[segment.msgIndex]!);
   if (!group || group.length === 0) return false;
   return group.every((message) => {
     const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
-    return state === "waiting" || state === "uncertain";
+    return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
   });
 }
 

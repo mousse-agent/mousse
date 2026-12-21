@@ -1,5 +1,4 @@
 import type { ChatMessage, QueuedMessage, TurnState } from '../../shared/types'
-import { withoutLandedCopies } from '../stores/appStore'
 
 /**
  * Whether the thread's turn runs and takes a steer now: its prompt is in the transcript, so a steer joins its reply. Not
@@ -51,10 +50,5 @@ export function withPendingSteers(messages: ChatMessage[], steers: readonly Queu
       steerState: kind
     }
   })
-  // The service can list a Steer before the reply reads it. Its queue row replaces the copy shown at the click.
-  const previews = messages.filter((message) => message.steered && message.id.startsWith('optimistic:'))
-  if (!previews.length) return [...messages, ...rows]
-  const remaining = new Set(withoutLandedCopies(previews, rows.filter((row) => row.steerState === 'waiting')))
-  const replaced = new Set(previews.filter((message) => !remaining.has(message)))
-  return [...messages.filter((message) => !replaced.has(message)), ...rows]
+  return [...messages, ...rows]
 }

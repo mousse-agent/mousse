@@ -39,7 +39,7 @@ import { startSideChat, takeSideChatStart } from '../stores/sideChatsStore'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
-import { deletedThreadIds, useAppStore, withoutLandedCopies, type AppState } from '../stores/appStore'
+import { deletedThreadIds, peekCachedMessages, useAppStore, withoutLandedCopies, type AppState } from '../stores/appStore'
 import { useCommand } from '../commands/commandRegistry'
 import {
   ChatComposer,
@@ -761,20 +761,39 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<QueuedMessage[]>([])
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
-  const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void }>())
-  const onQueueObserved = useCallback((id: string, items: QueuedMessage[]) => {
+  const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void; steerPreviewId?: string | null }>())
+  const onQueueObserved = useCallback((id: string, items: QueuedMessage[], previous: readonly QueuedMessage[]) => {
+    if (pane.getState().profileId !== profileId) return
     for (const item of items) {
       const sent = item.clientRequestId && sendsAwaitingQueue.current.get(item.clientRequestId)
       if (sent && sent.threadId === id) {
         sent.observed = true
         sent.onObserved?.()
+        if (sent.steerPreviewId) pane.getState().dropMessage(id, sent.steerPreviewId)
       }
     }
     if (items.length) setOptimisticQueueItems((current) => {
       const remaining = current.filter((optimistic) => optimistic.threadId !== id || !items.some((item) => sameQueuedSend(item, optimistic)))
       return remaining.length === current.length ? current : remaining
     })
-  }, [])
+    // Direct Steer has no request id. Retire its preview when the service lists the steer, including a first list
+    // after Stop already put it back in the queue. A repeated list must not consume a later send of the same words.
+    const state = pane.getState()
+    const transcript = state.activeThreadId === id ? state.messages : peekCachedMessages(id)
+    if (!transcript) return
+    const previews = transcript.filter((message) => message.steered && message.id.startsWith('optimistic:'))
+    if (!previews.length) return
+    const confirmed: ChatMessage[] = items.filter((item) => !item.clientRequestId && !item.internal && !item.origin &&
+      (item.intent === 'steer' || item.heldAfterStop) &&
+      !previous.some((before) => before.id === item.id && (before.intent === 'steer' || before.heldAfterStop)) &&
+      !transcript.some((message) => message.id === item.id || message.queueItemId === item.id)
+    )
+      .map((item) => ({ id: item.id, role: 'user', content: item.content, timestamp: item.enqueuedAt }))
+    const remaining = new Set(withoutLandedCopies(previews, confirmed))
+    for (const preview of previews) {
+      if (!remaining.has(preview)) state.dropMessage(id, preview.id)
+    }
+  }, [pane, profileId])
   // A compaction the person started is running: a message sent now waits in the queue until it ends.
   const compactionRunning = useMemo(
     () => messages.some((message) => message.kind === 'context_compaction' && message.streaming === true && message.compaction?.manual === true),
@@ -1441,7 +1460,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const sentId = requestId
         // While a send again after a reconnect is on its way: the service took it (`sendWhileReconnecting`).
         let admittedAgain: (() => void) | undefined
-        const pendingQueue = targetThreadId ? { threadId: targetThreadId, observed: false, onObserved: () => { admit(); admittedAgain?.() } } : undefined
+        const pendingQueue = targetThreadId ? {
+          threadId: targetThreadId, observed: false, onObserved: () => { admit(); admittedAgain?.() },
+          steerPreviewId: steeringNow ? optimisticMessageId : null
+        } : undefined
         if (pendingQueue) sendsAwaitingQueue.current.set(sentId, pendingQueue)
         // The daemon's item carries the same id: whichever arrives first, the queue shows one.
         if (optimisticQueueId) setOptimisticQueueItems((current) => current.map((item) => item.id === optimisticQueueId ? { ...item, clientRequestId: sentId } : item))
