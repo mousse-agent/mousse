@@ -31,12 +31,52 @@ describe('Electron vault context', () => {
   })
 })
 
+import { EventEmitter } from 'node:events'
+
 describe('Electron CLI completion', () => {
-  it('quits gracefully after success so Chromium can flush its vault key', () => {
+  it('exits directly after success so lingering handles cannot keep Electron alive', () => {
     const app = { quit: vi.fn(), exit: vi.fn() }
     finishElectronCli(app, 0)
-    expect(app.quit).toHaveBeenCalledOnce()
+    expect(app.exit).toHaveBeenCalledExactlyOnceWith(0)
+    expect(app.quit).not.toHaveBeenCalled()
+  })
+
+  it('exits with a nonzero code after flushing buffered output', async () => {
+    const app = { quit: vi.fn(), exit: vi.fn() }
+    let flush: (() => void) | undefined
+    const stream = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writable: true,
+      writableLength: 16,
+      write: (_chunk: string, cb?: () => void) => {
+        flush = cb
+        return true
+      }
+    }) as unknown as NodeJS.WriteStream
+    finishElectronCli(app, 2, [stream])
     expect(app.exit).not.toHaveBeenCalled()
+    flush?.()
+    await vi.waitFor(() => expect(app.exit).toHaveBeenCalledExactlyOnceWith(2))
+    expect(app.quit).not.toHaveBeenCalled()
+  })
+
+  it('exits nonzero when buffered output does not flush before the timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const app = { quit: vi.fn(), exit: vi.fn() }
+      const stream = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writable: true,
+        writableLength: 64,
+        write: () => true
+      }) as unknown as NodeJS.WriteStream
+      finishElectronCli(app, 0, [stream])
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(app.exit).toHaveBeenCalledExactlyOnceWith(1)
+      expect(app.quit).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

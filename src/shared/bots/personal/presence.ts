@@ -152,6 +152,14 @@ export function summaryPresence(bot: Pick<BotSummary, 'presence' | 'state' | 'st
   return { ...decided, state: offline ? 'offline' : 'working', line: offline ? WAITING_FOR_INTERNET : text || 'Working…' }
 }
 
+/**
+ * Whether the presence's line says it waits for the internet: everything it runs does (`offline`), or its lead does. The
+ * chat's live bubble says so; nothing else repeats it.
+ */
+export function presenceWaitsForInternet(presence: Pick<BotPresence, 'state' | 'line'>): boolean {
+  return presence.state === 'offline' || presence.line === WAITING_FOR_INTERNET
+}
+
 /** Whether the bot is busy now: it answers, works, or waits for the internet to go on. */
 export function presenceBusy(presence: Pick<BotPresence, 'state'>): boolean {
   return presence.state === 'typing' || presence.state === 'working' || presence.state === 'offline'

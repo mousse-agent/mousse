@@ -54,7 +54,7 @@ import { SECFORM_OPEN_EVENT } from './runBotCommand'
 import type { SecformField } from '../../../shared/secform'
 import { ComputerUseSetupCard } from '../ComputerUseSetupCard'
 import { BotCards, galleryPaths } from './BotCards'
-import { BotActivitySticker, BotJobsButton } from './BotPresence'
+import { BotActivitySticker, BotJobsButton, BotPresenceLine } from './BotPresence'
 import { BotBackgroundWork } from './BotBackgroundWork'
 import { askAnswerLine } from '../asks/AskCard'
 import { BotMenu } from './BotMenu'
@@ -1751,6 +1751,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           {remote
             ? <span className="bot-header-name"><h1>{bot.name}</h1>{bot.lives && <ComputerBadgeView name={bot.lives.name} state={unreachable ? 'offline' : 'online'} of="bot" className="bot-header-computer" />}</span>
             : <button type="button" className="bot-header-name" tabIndex={-1} aria-hidden onClick={toggleAbout}><h1>{bot.name}</h1></button>}
+          {/* What it does now. Its computer offline is said once, above the composer. */}
+          {!unreachable && <BotPresenceLine presence={presence} />}
         </div>
         {!unreachable && <BotJobsButton bot={bot} />}
         <BotTasksButton botId={bot.id} tasks={bot.tasks} />

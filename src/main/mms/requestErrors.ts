@@ -1,5 +1,5 @@
-import { AppError, SERVICE_ANSWERED_LATE, SERVICE_STOPPED_ANSWERING, createErrorProvider, knownAppError, normalizeAppError, serializeAppError } from '../../shared/errors'
-import { MmsProtocolError } from '../../mms/protocol/client'
+import { AppError, SERVICE_ANSWERED_LATE, SERVICE_RECONNECTING, SERVICE_STOPPED_ANSWERING, createErrorProvider, knownAppError, normalizeAppError, serializeAppError } from '../../shared/errors'
+import { HELLO_TIMEOUT_CODE, MmsProtocolError } from '../../mms/protocol/client'
 
 const connectionErrors = createErrorProvider({
   workspace_connection_lost: {
@@ -11,6 +11,8 @@ const connectionErrors = createErrorProvider({
     message: 'No answer came in time, so the message may have arrived. Sending it again will not run it twice.'
   },
   service_connection_lost: { category: 'unavailable', retryable: true, message: SERVICE_STOPPED_ANSWERING },
+  // The request was never written (`neverWritten`): a window may send it again, with the same id, once it reconnects.
+  service_reconnecting: { category: 'unavailable', retryable: true, message: SERVICE_RECONNECTING },
   service_timeout: { category: 'timeout', retryable: true, message: SERVICE_ANSWERED_LATE },
   // A frame past the protocol's limit is refused before it is written, so nothing was sent.
   request_too_large: {
@@ -33,17 +35,28 @@ function transportFailure(error: unknown): 'lost' | 'timeout' | undefined {
 }
 
 /**
- * This app's own refusals while its connection to the service is down or being opened again (`GuiMmsController`): the
- * request was never written. The window may send it again once the service is back.
+ * This app's own refusals while its connection to the service is down or being opened again (`GuiMmsController`),
+ * including a connection whose handshake the service never answered (`hello_timeout`): the request was never written.
+ * The window may send it again once the service is back.
  */
-const BETWEEN_CONNECTIONS = new Set(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exiting', 'service_exited', 'service_unresponsive'])
-function betweenConnections(error: unknown): boolean {
-  const code = error instanceof Error && 'code' in error ? (error as { code?: unknown }).code : undefined
-  return typeof code === 'string' && BETWEEN_CONNECTIONS.has(code)
+const BETWEEN_CONNECTIONS = new Set(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exiting', 'service_exited', 'service_unresponsive', HELLO_TIMEOUT_CODE])
+
+/**
+ * Whether a request failed before it could reach the service: refused between connections, refused by the client
+ * because it was not connected (`Not connected`), or failed while its connection was still being opened (`Connection
+ * closed before hello`). Any failure after the handshake may have been written, and is never one of these.
+ */
+function neverWritten(error: unknown): boolean {
+  if (!(error instanceof Error) || error instanceof MmsProtocolError) return false
+  const code = 'code' in error ? (error as { code?: unknown }).code : undefined
+  if (typeof code === 'string' && BETWEEN_CONNECTIONS.has(code)) return true
+  return error.message === 'Not connected' || error.message === 'Connection closed before hello'
 }
 
 /** A disconnected send has an unknown outcome; it must never invite blind replay. */
 export function guiChatRequestError(error: unknown): AppError {
+  // Nothing reached the service: the window keeps the message and sends it again once its connection is open.
+  if (neverWritten(error)) return connectionErrors.create('service_reconnecting', error)
   // `Client closed` is this app closing its own connection (quitting, restarting) with requests still waiting. The
   // service keeps them: a send waits for its whole turn, so the turn it started goes on without this window.
   const transport = transportFailure(error)
@@ -58,14 +71,15 @@ export function guiChatRequestError(error: unknown): AppError {
 
 /**
  * A window's platform request (sign-in, networking, connect links, settings) that failed, as the window is answered:
- * the service's own refusal as it said it; a dropped connection, a request the client could not send (`Not
- * connected`) or one that got no answer in time in plain words; anything else as the generic message with a
+ * the service's own refusal as it said it; a request this app never wrote (`service_reconnecting`), a dropped
+ * connection or one that got no answer in time in plain words; anything else as the generic message with a
  * reference, whose cause goes to the error reference log under `method`.
  */
 export function guiPlatformRequestError(error: unknown, method?: string): AppError {
   if (error instanceof MmsProtocolError) return knownAppError({ code: error.code, message: error.message, details: error.details, errorInfo: error.errorInfo })
+  if (neverWritten(error)) return connectionErrors.create('service_reconnecting', error)
   const transport = transportFailure(error)
-  if (transport === 'lost' || (error instanceof Error && error.message === 'Not connected') || betweenConnections(error)) return connectionErrors.create('service_connection_lost', error)
+  if (transport === 'lost') return connectionErrors.create('service_connection_lost', error)
   if (transport === 'timeout') return connectionErrors.create('service_timeout', error)
   return normalizeAppError(error, 'platform_request_failed', method)
 }
