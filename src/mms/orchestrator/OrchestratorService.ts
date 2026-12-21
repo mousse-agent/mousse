@@ -18432,7 +18432,8 @@ export class OrchestratorService extends EventEmitter {
       // The turn's own thread and async context, whichever context the runtime calls from (`inTurn`). A late call,
       // made while a newer turn runs in the thread, would land in that turn's rows: it is dropped.
       let outputNotified = false
-      // Each event from the provider tells a bot's internet monitor that data got through.
+      // What the model sends over the wire (its text, thinking and tool calls) tells a bot's internet monitor that data
+      // got through. A tool's result or progress is made on this computer and never does.
       const botReceived = opts?.bot?.received
       const heardFromProvider = (): void => {
         if (!botReceived) return
@@ -18470,9 +18471,10 @@ export class OrchestratorService extends EventEmitter {
           this.handleStreamingThinkingEvent(event)
         },
         tool: (event) => {
-          heardFromProvider()
+          const modelCall = event.phase === 'start' && (event.kind === 'mcp_tool_call' || event.kind === 'build_tool_call')
+          if (modelCall) heardFromProvider()
           turnBoundaryOutput(session.threadId, false)
-          if (event.phase === 'start' && (event.kind === 'mcp_tool_call' || event.kind === 'build_tool_call')) confirmBotOutput()
+          if (modelCall) confirmBotOutput()
           if (event.kind !== 'skill_loaded') conversationToolsUsed = true
           this.handleStreamingToolEvent(event)
           // A native helper's call is written to its mirror's log too; the hosting thread's log is unchanged.

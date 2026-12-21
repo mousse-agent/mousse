@@ -22,6 +22,8 @@ export type BotApiHost = string | 'local' | undefined
 export function botApiHost(driver: string | undefined, provider?: string): BotApiHost {
   if (driver === 'claude') return 'api.anthropic.com'
   if (driver === 'codex') return 'chatgpt.com'
+  // Antigravity's agent (`agy`) calls Google's Cloud Code API, its built-in endpoint when none is set; Mousse sets none.
+  if (driver === 'antigravity') return 'cloudcode-pa.googleapis.com'
   if (driver !== 'pi' || !provider) return undefined
   const id = provider.toLowerCase()
   if (/^(?:ollama|lmstudio|lm-studio|llamacpp|llama-cpp|local|vllm)/.test(id)) return 'local'
@@ -110,6 +112,8 @@ export interface BotInternet {
   remote(instanceId: string | undefined): boolean
   /** A bot turn on `instanceId` got data from its provider (model text, thinking or a tool call). Cheap: called per event. */
   heard(instanceId: string | undefined): void
+  /** A bot turn on `instanceId` waits for the internet: its provider's host is checked in the rounds from now on. */
+  waiting(instanceId: string | undefined): void
   /** Whether the monitor found the internet gone and has not seen it back since. */
   offline(): boolean
   /**
@@ -233,6 +237,9 @@ export function createBotInternet(options: {
       if (gone || deciding) online()
     },
     offline: () => gone,
+    waiting: (instanceId) => {
+      if (!closed) remember(hostOf(instanceId))
+    },
     check: (instanceId) => {
       if (closed) return Promise.resolve(true)
       remember(hostOf(instanceId))

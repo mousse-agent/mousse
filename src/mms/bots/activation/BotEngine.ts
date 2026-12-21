@@ -6454,9 +6454,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The activation waits for the internet: its `end_reason` says so, which the chat shows as its live line ("Waiting for
-   * internet"). Nothing is posted: no notice, no error row, no failure, no time.
+   * internet"). Nothing is posted: no notice, no error row, no failure, no time. Its provider's host is checked in the
+   * monitor's rounds from now on (`BotInternet.waiting`): it may be the one host that answers.
    */
   private enterOffline(row: BotActivationRow): boolean {
+    this.host.internet?.waiting(row.selection?.instanceId)
     const entered = this.recorded(row, () => this.store.setOffline(row.id, true)) ?? false
     if (entered) this.changed({ botId: row.botId, activationId: row.id })
     return entered
@@ -6471,6 +6473,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         console.warn('a bot could not carry on after the internet came back', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       })
     }
+  }
+
+  /**
+   * At startup, an activation still marked as waiting for the internet. The monitor is new and has checked nothing, so it
+   * is asked first (`BotInternet.check`): there, the activation carries on now (`resumeOnline`); gone, it keeps waiting
+   * and the monitor's back event carries it on. False when it does not wait on the monitor (no monitor, a provider on
+   * this computer, or not marked): the startup pass moves it on as before.
+   */
+  private resumeWhenChecked(row: BotActivationRow): boolean {
+    const internet = this.host.internet
+    if (!row.offline || !internet || !this.needsInternet(row)) return false
+    internet.waiting(row.selection?.instanceId)
+    void internet.check(row.selection?.instanceId).then(async (online) => {
+      if (online && !this.closed) await this.resumeOnline(row.id)
+    }).catch((error: unknown) => {
+      console.warn('a bot waiting for the internet could not carry on after a restart', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+    })
+    return true
   }
 
   /**
@@ -10878,6 +10898,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Row 6: the dispatch intent was written, its run never was: send it again with the same request id.
     if (!run) {
       if (!this.grantHolds(row)) return void this.block(row, 'bot_grant_revoked', 'The bot\'s permissions were revoked or changed.')
+      // One that waited for the internet asks the new monitor first; it is sent once the internet is there.
+      if (this.resumeWhenChecked(row)) return
       // The same options the intent was written with (the run it continues, the owner's acknowledgement).
       await this.sendDispatch(row, main)
       return
@@ -10900,10 +10922,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       await this.sendDispatch(row, this.store.dispatch(row.id, n)!)
       return
     }
-    // A run that ended while the activation waited for the internet: it waits again, and carries
-    // on once the internet is back (`advance`); never an automatic restart or a budget wall.
+    // A run that ended while the activation waited for the internet: it waits again, and carries on once the new monitor
+    // finds the internet there (`resumeWhenChecked`, then `advance`); never an automatic restart or a budget wall.
     if (row.offline && (run.status === 'interrupted' || run.status === 'failed')) {
-      await this.advance(row.id)
+      if (!this.resumeWhenChecked(row)) await this.advance(row.id)
       return
     }
     // Rows 8 and 9: the run ended before bots.db was updated.

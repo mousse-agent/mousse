@@ -60,8 +60,9 @@ export interface PreparedBotTurn {
   /** The runtime produced model text, thinking or a tool call: its prompt reached the model. */
   modelOutput?(): void
   /**
-   * Called on each event of model text, thinking or a tool call: data came from the provider, which the internet monitor
-   * hears (`BotInternet.heard`). Must be cheap and must not throw.
+   * Called on each event the model sends over the wire: its text, its thinking, a tool call it makes (a call's start).
+   * Never for a tool's result or progress, which this computer produces. The internet monitor hears it
+   * (`BotInternet.heard`). Must be cheap and must not throw.
    */
   received?(): void
   /**

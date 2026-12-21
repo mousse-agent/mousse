@@ -125,6 +125,16 @@ describe('the internet monitor', () => {
     expect(m.internet.remote(instanceId)).toBe(instanceId !== 'ollama')
   })
 
+  it('a waiting turn\'s provider is checked too: it answering is online while the well-known hosts are not reached', async () => {
+    const m = monitor()
+    m.internet.waiting('claude')
+    const answer = m.internet.check()
+    await m.wait(0)
+    expect(m.asked).toEqual(['api.anthropic.com', ...GENERIC_PROBE_HOSTS])
+    await m.round('ok', 'api.anthropic.com')
+    expect(await state(answer)).toBe(true)
+  })
+
   it('one host answering in a round is online', async () => {
     const m = monitor()
     const answer = m.internet.check()

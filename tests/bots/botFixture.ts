@@ -336,16 +336,18 @@ export function payloadOf(f: BotFixture, activationId: string, n = 1): BotTurnPa
  * `check` waits for `answer`, or answers false at once while `gone`; `back` brings the internet back as the monitor's one
  * event does. A provider whose instance id starts with `local` runs on this computer.
  */
-export function scriptedInternet(): BotInternet & { gone: boolean; checks: number; heardFrom: Array<string | undefined>; answer(online: boolean): Promise<void>; back(): Promise<void> } {
+export function scriptedInternet(): BotInternet & { gone: boolean; checks: number; heardFrom: Array<string | undefined>; waitingFor: Array<string | undefined>; answer(online: boolean): Promise<void>; back(): Promise<void> } {
   const listeners = new Set<() => void>()
   const waiting: Array<(online: boolean) => void> = []
   const net = {
     gone: false,
     checks: 0,
     heardFrom: [] as Array<string | undefined>,
+    waitingFor: [] as Array<string | undefined>,
     remote: (instanceId: string | undefined) => !instanceId?.startsWith('local'),
     heard: (instanceId: string | undefined) => { net.heardFrom.push(instanceId) },
     offline: () => net.gone,
+    waiting: (instanceId: string | undefined) => { net.waitingFor.push(instanceId) },
     check: () => {
       net.checks += 1
       return net.gone ? Promise.resolve(false) : new Promise<boolean>((resolve) => { waiting.push(resolve) })

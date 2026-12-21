@@ -8,12 +8,14 @@
  *   call for a minute.
  * - The monitor's answer: there (the failure is the provider's), gone (the turn waits).
  * - Lane: the chat, work. Provider: over the internet, or on this computer.
- * - Actors: the monitor's one "back" event, a restart while waiting, the owner's Stop while the monitor decides.
+ * - Actors: the monitor's one "back" event, a restart while waiting (with a new monitor, as a real restart makes), the
+ *   owner's Stop while the monitor decides.
  *
  * A turn waiting for the internet posts nothing: it shows only as the bot's live state ("Waiting for internet").
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_OFFLINE_STALL_MS, BOT_OFFLINE_WATCH_MS, BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { createBotInternet } from '../../src/mms/bots/activation/connectivity'
 import { botFixture, chatOf, createBot, finish, flush, PI, scriptedInternet, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -122,6 +124,8 @@ describe('while the monitor finds the internet gone', () => {
       expect(f.store.dispatch(id, 1)!.runId).toBeNull()
     }
     expect(net.checks).toBe(0)
+    // Their provider's host is checked from now on.
+    expect(net.waitingFor).toContain(PI.instanceId)
     expect(internetShown()).toEqual({ posted: [], stateText: 'Waiting for internet', waiting: 'internet' })
     await net.back()
     for (const id of [chat.id, work.activationId]) {
@@ -163,25 +167,74 @@ describe('a live turn that makes no call', () => {
 })
 
 describe('a restart while waiting', () => {
+  /** The monitor's rounds, apart from the engine's timers. */
+  let netTimers: Array<{ fn: () => void; cleared: boolean }> = []
+  /** What each probe answers, and the hosts probed. */
+  const probe = { outcome: 'ENETUNREACH', hosts: [] as string[] }
+  /** Mousse starts again with a new monitor, as a real restart makes: it has checked nothing yet. */
   const restart = async (): Promise<void> => {
     f.bots.close()
+    netTimers = []
+    probe.hosts = []
+    f.host.internet = createBotInternet({
+      apiHost: () => 'openrouter.ai',
+      probe: async (host) => {
+        probe.hosts.push(host)
+        return probe.outcome
+      },
+      now: () => f.clock.now,
+      setTimer: (fn) => {
+        const timer = { fn, cleared: false }
+        netTimers.push(timer)
+        return { clear: () => { timer.cleared = true } }
+      }
+    })
     f.bots = new BotEngine(f.host)
     await f.bots.reconcileOnStartup()
     await flush(12)
   }
+  /** The monitor's next check round. */
+  const round = async (): Promise<void> => {
+    const timer = netTimers.find((entry) => !entry.cleared)
+    if (!timer) throw new Error('the monitor has no round due')
+    timer.cleared = true
+    timer.fn()
+    await flush(12)
+  }
 
-  it('a dispatch ended for the internet continues after the restart, never as an automatic restart', async () => {
+  it('a dispatch ended for the internet: the new monitor checks first, and it continues only once the internet is there', async () => {
     const activation = await ask()
     const { payload } = await start(f, activation.id)
     net.gone = true
     f.clock.now += BOT_OFFLINE_STALL_MS
     await fire(BOT_OFFLINE_WATCH_MS)
     await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    probe.outcome = 'ENETUNREACH'
     await restart()
+    // Nothing continues before the new monitor has checked.
+    expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
+    await round()
+    await round()
+    expect(f.host.internet!.offline()).toBe(true)
+    // The waiting turn's provider is among the hosts checked.
+    expect(probe.hosts).toContain('openrouter.ai')
     expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: true, autoRestarts: 0 })
     expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
-    await net.back()
+    probe.outcome = 'ok'
+    await round()
     expect(f.store.dispatch(activation.id, 2)!.prompt.text).toMatch(/internet connection dropped/)
     expect(f.store.activation(activation.id)).toMatchObject({ autoRestarts: 0 })
+  })
+
+  it('a dispatch never sent is sent after the restart once the new monitor finds the internet there', async () => {
+    net.gone = true
+    const activation = await ask()
+    expect(f.store.dispatch(activation.id, 1)!.runId).toBeNull()
+    probe.outcome = 'ok'
+    await restart()
+    expect(f.store.dispatch(activation.id, 1)!.runId).toBeNull()
+    await round()
+    expect(f.store.dispatch(activation.id, 1)!.runId).not.toBeNull()
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: false })
   })
 })
