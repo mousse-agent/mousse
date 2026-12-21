@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Settings → Storage no longer shows the browser captures rule, the paused cleanup notice or the recommended rules notice, which no longer did anything.
+- Picking Browser in a bot's side panel now shows one new tab instead of two.
 - Deleting a thread is faster, and its worktrees are now saved instead of kept on disk, so they no longer fill it up.
 - Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
 - Bug reports still go through when one Mousse Plus server is down.
