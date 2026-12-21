@@ -708,7 +708,7 @@ export interface AppState {
    * Shows the held thread now: a cached one once the frame that highlights its row has been drawn, or one whose view is
    * slow (another computer, a busy service), which then waits with an empty transcript.
    */
-  showOpeningThread: (threadId: string) => void
+  showOpeningThread: (threadId: string, refreshing?: boolean) => void
   /** A message (or a change to one) of the thread being opened, which arrived before its view. */
   holdOpeningMessage: (threadId: string, message: ChatMessage) => void
   /** The selected (or held) thread's transcript will not arrive (its select failed): stop waiting for it. */
@@ -1309,8 +1309,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set({ openingThreadId: id, ...workspace })
     return 'held'
   },
-  showOpeningThread: (threadId) =>
-    set((s) => (s.openingThreadId === threadId ? switchPatch(s, threadId) : s)),
+  showOpeningThread: (threadId, refreshing) =>
+    set((s) => s.openingThreadId === threadId
+      ? { ...switchPatch(s, threadId), ...(refreshing ? { transcriptPending: true } : {}) }
+      : s),
   holdOpeningMessage: (threadId, message) => {
     if (get().openingThreadId !== threadId) return
     const held = openingEarly?.threadId === threadId ? openingEarly.messages : []

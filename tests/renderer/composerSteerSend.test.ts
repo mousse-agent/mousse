@@ -355,7 +355,7 @@ const steeredShown = () =>
     .map((message) => (message.parts ?? []).filter((part) => part.type === 'text').map((part) => part.text).join(''))
 
 describe('a steer on its way into the reply', () => {
-  it('shows in the reply once the service lists it, and once when the turn reads it', async () => {
+  it('shows once from the click through the service listing it and the turn reading it', async () => {
     // The thread's turn runs: the transcript's last turn is the one the steer joins.
     const { useAppStore: store } = await import('../../src/renderer/stores/appStore')
     store.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-1' } } as never })
@@ -364,6 +364,8 @@ describe('a steer on its way into the reply', () => {
     await mount()
     await send('Use the id', { ctrlKey: true })
     expect(host.querySelector<HTMLTextAreaElement>('.composer-input')!.value).toBe('')
+    expect(steeredShown()).toEqual(['Use the id'])
+    expect(store.getState().messages.some((message) => message.steered && message.id.startsWith('optimistic:'))).toBe(true)
 
     // The service lists it as the turn's steer: it shows in the reply, not in the queue.
     const steer = { id: 'q-s', threadId: 'thread-a', content: 'Use the id', state: 'steering', intent: 'steer', steerRunId: 'run-1', enqueuedAt: new Date().toISOString(), order: 0 }
@@ -373,9 +375,9 @@ describe('a steer on its way into the reply', () => {
     expect(host.querySelector('[data-queued-id]')).toBeNull()
 
     // The turn reads it: the row the service writes has its id, and replaces it in place. Shown once.
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const { landMessage } = await import('../../src/renderer/stores/liveTextStore')
     await act(async () => {
-      useAppStore.getState().addMessage({ id: 'q-s', role: 'user', content: 'Use the id', timestamp: new Date(Date.now() + 1000).toISOString(), steered: true } as never)
+      landMessage({ id: 'q-s', role: 'user', content: 'Use the id', timestamp: new Date(Date.now() + 1000).toISOString(), steered: true }, () => {})
     })
     expect(steeredShown()).toEqual(['Use the id'])
     await act(async () => { answer(true) })
