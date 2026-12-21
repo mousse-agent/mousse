@@ -6,7 +6,7 @@ import {
   type LineEditFilter,
   type LineEditStatsSnapshot,
   type UsageStatsSnapshot,
-  buildUsageStatsSnapshot,
+  filterUsageStatsSnapshot,
   buildLineEditSnapshot
 } from '../../shared/lineEditStats'
 import { Segmented, SettingsGroup, type SegmentedOption } from './settings/SettingsRow'
@@ -157,9 +157,10 @@ export function LineEditHeatmap({ stats: loadedStats, statsFailed = false, usage
   const [metric, setMetric] = useState<Metric>('lines')
   const [provider, setProvider] = useState('all')
   const [model, setModel] = useState('all')
-  const filteredUsage = useMemo(() => buildUsageStatsSnapshot((usage?.turns ?? []).filter((turn) =>
-    (provider === 'all' || turn.provider === provider) && (model === 'all' || turn.model === model)
-  )), [usage, provider, model])
+  const filteredUsage = useMemo(
+    () => filterUsageStatsSnapshot(usage, provider, model),
+    [usage, provider, model]
+  )
   const tokenDays = useMemo(() => Object.fromEntries(Object.entries(filteredUsage.days).map(([date, day]) =>
     [date, { orchestrator: day.tokens, manual: 0 }]
   )), [filteredUsage.days])
@@ -177,11 +178,12 @@ export function LineEditHeatmap({ stats: loadedStats, statsFailed = false, usage
     ? Math.max(0, ...Object.values(filteredUsage.days).map((day) => day.tokens))
     : maxDayCount(stats, filter)
   const unit = metric === 'tokens' ? 'tokens' : 'lines'
-  const hasUsage = filteredUsage.turns.length > 0
+  const hasAnyUsage = Boolean(usage && (Object.keys(usage.days).length > 0 || usage.turns.length > 0))
+  const hasUsage = Object.keys(filteredUsage.days).length > 0 || filteredUsage.turns.length > 0
   // Cache ratio = cache reads / (uncached input + cache reads); undefined when nothing was read or sent.
   const cacheEligible = filteredUsage.totals.input + filteredUsage.totals.cacheRead
   /** Why the usage figures are absent, or null when there are some. */
-  const usageGap = !usage ? (usageFailed ? USAGE_UNAVAILABLE : null) : !usage.turns.length ? NO_USAGE : !hasUsage ? NO_USAGE_MATCH : null
+  const usageGap = !usage ? (usageFailed ? USAGE_UNAVAILABLE : null) : !hasAnyUsage ? NO_USAGE : !hasUsage ? NO_USAGE_MATCH : null
   const usagePending = !usage && !usageFailed
   // The heatmap's line for a missing or empty history: '' while its source is still loading, null when there is history.
   const historyGap = metric === 'tokens'
