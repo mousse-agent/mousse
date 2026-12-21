@@ -34,6 +34,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Devices already connected over your local network are no longer probed every minute in the background.
 - A computer on your Mousse ID account now keeps its Mousse relay route listed under Devices routes when connected over another route, so you can see and pick it.
 - Answering an approval for Claude's background work after its reply no longer blocks your next message to that thread.
+- A message shows as sending as soon as you click Send, even while its files are getting ready.
+- A quote opens the folded reply it points to and highlights the quoted words.
+- Local threads show when they are opening or refreshing a saved conversation.
 - Phones and computers on the newest network engine reach computers on older Mousse builds through Mousse relays again.
 - The takeaway note above the message box now goes away once it is sent.
 - On macOS and Linux, threads no longer show a false "Drive not connected" warning for folders on your main drive when the computer is busy.

@@ -811,6 +811,8 @@ export type NetEnginePlus = PlusState & {
   relay?: { interactive?: NetEngineRelayClass; bulk?: NetEngineRelayClass }
   /** A connection with a paired device runs through a Mousse relay now: only then does Settings show `relay`. */
   relayInUse?: boolean
+  /** The Plus website the dashboard links open (its origin): the configured one, else the default. */
+  dashboard?: string
 }
 
 /**
