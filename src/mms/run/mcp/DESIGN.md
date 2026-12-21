@@ -8,7 +8,9 @@ outside this design.
 
 Shared guidance explains decisions that precede tool selection. Each selected
 tool owns its input rules and recovery advice. Providers use the live catalogue
-for server names. Antigravity gets a bounded rendering that preserves essential
+for server names. Antigravity names each thread’s attached servers using a stable
+thread-derived suffix so shared sessions and reconnects use the same addresses.
+Permission checks match the actual attachment. Its bounded catalogue preserves essential
 field constraints. Session credentials and turn isolation stay with the harness.
 
 Use a checklist on request or for work spanning turns. Check Running now before
@@ -50,7 +52,7 @@ execution records. No additional table or feature flag is needed.
   stagedArtifacts. Explicit files_attach owns file delivery.
 * Mandatory task bookkeeping, paired terminal checks, sequential catch-up reads,
   the ban on user-created subagents and unconditional wait-again hints.
-* Literal runtime server routing, length-based deletion of field rules and
+* Shared bare Antigravity server names, literal runtime server routing, length-based deletion of field rules and
   thread-only workspace choices advertised for subagents.
 * Agent-facing afterIndex, textOffset and nextAfterIndex message paging,
   manual continuation instructions and separate per-target cursor formats.
