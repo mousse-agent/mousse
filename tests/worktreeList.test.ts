@@ -11,7 +11,7 @@
  * - last used: the stamp, the index, the HEAD log, a changed tracked file, an untracked file; reading it must not
  *   count as activity (Git's status would otherwise rewrite the index)
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
@@ -177,4 +177,31 @@ test('last used is the newest of the stamp, Git activity and changed files, and 
   const beforeNote = Date.now() - 1_000
   writeFileSync(join(worktree, 'notes', 'todo.md'), 'x\n')
   expect(await worktreeLastUsed(record)).toBeGreaterThanOrEqual(beforeNote)
+})
+
+/**
+ * Rule 1: only the list's module makes worktrees. Its makers go through the checkout helper (`worktreeCheckout.ts`,
+ * `addWorktree`), which records each in the list; nothing else in the source runs `git worktree add`, in an argument list
+ * or a command line. Comments are not code and are left out.
+ */
+test('no code but the checkout helper runs `git worktree add`', () => {
+  const allowed = new Set([join('src', 'mms', 'worktree', 'worktreeCheckout.ts')])
+  const sources: string[] = []
+  const walk = (folder: string): void => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (/\.(ts|tsx|js|mjs|cjs)$/.test(entry.name)) sources.push(path)
+    }
+  }
+  walk('src')
+  const runs = /['"`]worktree['"`]\s*,\s*['"`]add['"`]|['"`][^'"`\n]*\bgit\b[^'"`\n]*\bworktree\s+add\b/
+  const offenders = sources.filter((path) => {
+    const code = readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
+    return runs.test(code) && !allowed.has(path)
+  })
+  expect(sources.length).toBeGreaterThan(100)
+  expect(offenders).toEqual([])
+  // The pattern finds the helper's own call.
+  expect(runs.test(readFileSync(join('src', 'mms', 'worktree', 'worktreeCheckout.ts'), 'utf8'))).toBe(true)
 })

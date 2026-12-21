@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { StorageSettings } from '../../../src/renderer/components/StorageSettings'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
-import { STORAGE_POLICY_DEFAULTS, STORAGE_POLICY_EXISTING_INSTALL, type StoragePolicy } from '../../../src/shared/storage'
+import { STORAGE_POLICY_DEFAULTS, type StoragePolicy } from '../../../src/shared/storage'
 // The page's own styles and theme tokens; global.css adds Tailwind, which this page does not use.
 import '../../../src/renderer/styles/themes/index.css'
 import '../../../src/renderer/styles/layout-tokens.css'
@@ -24,10 +24,7 @@ window.addEventListener('unhandledrejection', (event) => failures.push(String(ev
 
 const MB = 1024 * 1024
 const daemon = {
-  trash: { schemaVersion: 1 as const, graceDays: 30, automaticPurge: false },
-  // A profile that was already in use when the recommended rules arrived: its own rules, and a review waiting.
-  policy: structuredClone(STORAGE_POLICY_EXISTING_INSTALL) as StoragePolicy,
-  reviewRecommended: true,
+  policy: structuredClone(STORAGE_POLICY_DEFAULTS) as StoragePolicy,
   usageMode: 'ok' as 'ok' | 'malformed',
   report: null as unknown,
   runMode: 'ok' as 'ok' | 'fail' | 'timeout',
@@ -83,7 +80,7 @@ const report = () => ({
     { rule: 'worktree-inactive', label: 'Fix storage', bytes: 0, outcome: 'kept', reason: 'Has ignored files (node_modules/)' },
     { rule: 'worktree-inactive', threadId: 't2', label: 'Add search', bytes: 200 * MB, outcome: 'removed', reason: 'Inactive for 41 days' },
     { rule: 'worktree-merged', label: 'Old branch', bytes: 50 * MB, bytesApproximate: true, outcome: 'removed', reason: 'Work is merged into the default branch' },
-    { rule: 'browser-capture', label: 'Browser session s1', bytes: 0, outcome: 'failed', reason: 'Repository is busy' }
+    { rule: 'dispatch-worktree', label: 'Dispatch worktree d1', bytes: 0, outcome: 'failed', reason: 'Repository is busy' }
   ]
 })
 
@@ -93,9 +90,8 @@ Object.assign(window, {
       select: record('threads.select', async (_id: string) => undefined)
     },
     storage: {
-      policy: async () => ({ trash: daemon.trash, trashSweepStatus: { suspended: false }, policy: daemon.policy, clockSuspended: false, reviewRecommended: daemon.reviewRecommended }),
-      configure: record('storage.configure', (next: StoragePolicy) => { daemon.policy = structuredClone(next); daemon.reviewRecommended = false; return { policy: daemon.policy } }),
-      reviewDismiss: record('storage.reviewDismiss', () => { daemon.reviewRecommended = false; return { reviewRecommended: false } }),
+      policy: async () => ({ policy: daemon.policy }),
+      configure: record('storage.configure', (next: StoragePolicy) => { daemon.policy = structuredClone(next); return { policy: daemon.policy } }),
       usage: record('storage.usage', (options?: { refresh?: boolean }) => localUsage(options?.refresh === true)),
       cleanupLastReport: async () => ({ report: daemon.report }),
       worktreeFolder: async () => ({ status: structuredClone(daemon.worktreeFolder) }),
@@ -188,8 +184,8 @@ const swatchesMatch = () => $$(tid('storage-usage-row')).every((row) => {
   return !!arc && !!swatch && swatch.style.background === arc.getAttribute('stroke')
 })
 const viewOf = () => ({ rows: rowsOf(), total: text(tid('storage-usage-total')), arcs: $$(tid('storage-donut-arc')).length, legend: $$('[data-testid="storage-legend-item"]').length, swatchesMatch: swatchesMatch() })
-// The page's sections in document order; the rule-review notice, when shown, is part of it.
-const pageOrder = () => $$('[data-testid="storage-review-notice"], #storage-usage, #storage-cleanup, #storage-worktrees, #storage-browser').map((element) => element.id || element.dataset.testid!)
+// The page's sections in document order.
+const pageOrder = () => $$('#storage-usage, #storage-cleanup, #storage-worktrees').map((element) => element.id)
 const valueOf = (testId: string) => $(tid(testId))?.dataset.value
 const unavailable = () => text(tid('storage-usage-unavailable'))
 
@@ -207,41 +203,13 @@ async function run() {
   await settled()
   const evidence: Record<string, unknown> = {}
 
-  // A profile that was already in use sees its own rules, a notice, and nothing turned on for it.
-  const review: Record<string, unknown> = {}
-  await until(() => $(tid('storage-review-notice')), 'review notice')
-  review.legacy = { order: pageOrder(), notice: text(tid('storage-review-notice')), remove: valueOf('storage-remove-select'), captures: valueOf('storage-captures-select'), trim: valueOf('storage-trim-select'), subagents: valueOf('storage-subagents-select'), configureCalls: callsOf('storage.configure').length }
-  $<HTMLButtonElement>(tid('storage-review-open'))!.click()
-  await until(() => $(tid('storage-review-rules')), 'review dialog')
-  review.dialog = text(tid('storage-review-rules'))
-  review.dialogTooltips = Array.from(document.querySelectorAll(`${tid('storage-review-rules')} [title]`), (node) => node.getAttribute('title')).join(' ')
-  $<HTMLButtonElement>('[role="dialog"] .modal-close')!.click()
-  await until(() => !$(tid('storage-review-rules')), 'review dialog closed')
-  review.notNow = { configureCalls: callsOf('storage.configure').length, notice: Boolean($(tid('storage-review-notice'))) }
-  $<HTMLButtonElement>(tid('storage-review-open'))!.click()
-  await until(() => $(tid('storage-review-turn-on')), 'turn on button')
-  $<HTMLButtonElement>(tid('storage-review-turn-on'))!.click()
-  await until(() => !$(tid('storage-review-notice')) && valueOf('storage-captures-select') === '30', 'recommended rules on')
-  review.turnedOn = { saved: structuredClone(callsOf('storage.configure').at(-1)!.args[0]), noticeGone: !$(tid('storage-review-notice')) }
-  // Dismissing the notice again leaves every rule as it is.
-  daemon.reviewRecommended = true
-  document.dispatchEvent(new Event('visibilitychange'))
-  await until(() => $(tid('storage-review-dismiss')), 'notice back', 8000)
-  const configureBefore = callsOf('storage.configure').length
-  $<HTMLButtonElement>(tid('storage-review-dismiss'))!.click()
-  await until(() => !$(tid('storage-review-notice')), 'notice dismissed')
-  review.dismissed = { dismissCalls: callsOf('storage.reviewDismiss').length, configureCallsAdded: callsOf('storage.configure').length - configureBefore, remove: valueOf('storage-remove-select') }
-  evidence.review = review
-
   // The saved values reach the controls, and the rules say what they delete and never delete.
   evidence.initial = {
-    remove: valueOf('storage-remove-select'), captures: valueOf('storage-captures-select'),
+    remove: valueOf('storage-remove-select'),
     trim: valueOf('storage-trim-select'), subagents: valueOf('storage-subagents-select'),
-    ruleRows: ['storage-trim', 'storage-subagents', 'storage-remove', 'storage-captures'].map((id) => ({ id, text: text(tid(id)) })),
+    ruleRows: ['storage-trim', 'storage-subagents', 'storage-remove'].map((id) => ({ id, text: text(tid(id)) })),
     worktreesNote: text('#storage-worktrees .settings-group-desc'),
-    groups: ['storage-worktrees', 'storage-browser', 'storage-usage', 'storage-cleanup'].map((id) => Boolean(document.getElementById(id))),
-    // Threads no longer wait in a trash, and a deleted thread's worktree goes with it: neither has a rule here.
-    noTrashRules: !document.getElementById('storage-trash') && !$(tid('storage-auto-empty')) && !$(tid('storage-remove-deleted')),
+    groups: ['storage-worktrees', 'storage-usage', 'storage-cleanup'].map((id) => Boolean(document.getElementById(id))),
     machineSelect: Boolean($(tid('storage-machine-select'))),
     measuredAt: text(tid('storage-measured-at')),
     projectRows: rowsOf(), order: pageOrder()
@@ -268,21 +236,21 @@ async function run() {
   // Policy editing: each setting is sent, saved by the daemon and read back.
   const policy: Record<string, unknown> = {}
   // Choosing Custom and leaving the field empty, or pressing Escape, goes back to the saved value.
-  await pick('storage-captures-select', 'custom')
-  const emptyInput = await until(() => $<HTMLInputElement>(tid('storage-captures-select-custom')), 'custom input')
+  await pick('storage-trim-select', 'custom')
+  const emptyInput = await until(() => $<HTMLInputElement>(tid('storage-trim-select-custom')), 'custom input')
   // React's onBlur listens for focusout; the window itself may not hold focus.
   emptyInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
-  await until(() => !$(tid('storage-captures-select-custom')), 'empty custom left')
-  policy.emptyBlur = { shown: valueOf('storage-captures-select'), configureCalls: callsOf('storage.configure').length - 1 }
-  await pick('storage-captures-select', 'custom')
-  press(await until(() => $<HTMLInputElement>(tid('storage-captures-select-custom')), 'custom input again'), 'Escape')
-  await until(() => !$(tid('storage-captures-select-custom')), 'escape left custom')
-  policy.escape = { shown: valueOf('storage-captures-select') }
+  await until(() => !$(tid('storage-trim-select-custom')), 'empty custom left')
+  policy.emptyBlur = { shown: valueOf('storage-trim-select'), configureCalls: callsOf('storage.configure').length }
+  await pick('storage-trim-select', 'custom')
+  press(await until(() => $<HTMLInputElement>(tid('storage-trim-select-custom')), 'custom input again'), 'Escape')
+  await until(() => !$(tid('storage-trim-select-custom')), 'escape left custom')
+  policy.escape = { shown: valueOf('storage-trim-select') }
   const typed45 = await customDays('storage-remove-select', '45')
   await until(() => valueOf('storage-remove-select') === '45', 'remove shows 45')
   policy.custom45 = { ...typed45, saved: (callsOf('storage.configure').at(-1)!.args[0] as StoragePolicy).worktrees.removeDays, shown: valueOf('storage-remove-select'), inputGone: !$(tid('storage-remove-select-custom')) }
   policy.invalid = [await customDays('storage-remove-select', '0'), await customDays('storage-remove-select', '4000'), await customDays('storage-remove-select', 'abc'), await customDays('storage-remove-select', '4.5')]
-  policy.stillSaved = { daemon: daemon.policy.worktrees.removeDays, configureCalls: callsOf('storage.configure').length - 1 }
+  policy.stillSaved = { daemon: daemon.policy.worktrees.removeDays, configureCalls: callsOf('storage.configure').length }
   // A valid number after a refusal goes through and clears the message.
   const typed60 = await customDays('storage-remove-select', '60')
   await until(() => valueOf('storage-remove-select') === '60', 'remove shows 60')
@@ -293,9 +261,6 @@ async function run() {
   await pick('storage-remove-select', '7')
   await until(() => valueOf('storage-remove-select') === '7', 'remove 7')
   policy.remove7 = daemon.policy.worktrees.removeDays
-  await pick('storage-captures-select', '90')
-  await until(() => valueOf('storage-captures-select') === '90', 'captures 90')
-  policy.captures90 = daemon.policy.browser.captureDays
   await pick('storage-trim-select', '7')
   await until(() => valueOf('storage-trim-select') === '7', 'trim 7')
   policy.trim7 = daemon.policy.worktrees.trimDays
@@ -464,8 +429,7 @@ async function run() {
 
   // With every rule off, Preview cleanup has nothing to do and says so.
   await pick('storage-remove-select', 'off')
-  await pick('storage-captures-select', 'off')
-  await until(() => valueOf('storage-captures-select') === 'off', 'captures off')
+  await until(() => valueOf('storage-remove-select') === 'off', 'remove off again')
   await pick('storage-trim-select', 'off')
   await until(() => valueOf('storage-trim-select') === 'off', 'trim off')
   const planCallsBefore = callsOf('storage.cleanupPlan').length

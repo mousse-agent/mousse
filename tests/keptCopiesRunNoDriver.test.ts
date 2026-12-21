@@ -12,12 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { discardPendingChangesAsync, gitAsync, guardedAsync } from '../src/mms/actions/git'
 import { KEEP_COPY_LIMITS, KeepCopyTooLargeError, keepCopy, keptCopyRestoreCommand, type KeptCopy } from '../src/mms/actions/keptCopies'
 import { withDrivers } from '../src/mms/git/gitEnv'
-import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
-import { ownedHome } from './support/fixtureGit'
 import { pressed } from './support/userRequest'
 
 const roots: string[] = []
-const owned: Array<() => void> = []
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const blob = (cwd: string, ref: string, path: string): Buffer => execFileSync('git', ['cat-file', 'blob', `${ref}:${path}`], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
 const blobId = (bytes: Buffer | string): string => { const data = Buffer.from(bytes); return createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex') }
@@ -30,7 +27,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs()
   KEEP_COPY_LIMITS.bytes = 2 * 1024 ** 3
-  for (const undo of owned.splice(0)) undo()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -176,29 +172,5 @@ describe('Discard and Abort keep their copy without a driver', () => {
     expect(during).toEqual([])
     expect(readFileSync(join(f.cwd, 'base.txt'), 'utf8')).toBe('base\n')
     expect(restored(kept, 'base.txt').toString()).toBe('my edit 41c0\r\n')
-  })
-})
-
-describe('a dispatch\'s cleanup copies a filtered file raw', () => {
-  it('cleans up a worktree whose filtered file Git cannot write back without its driver, and the copy restores it', async () => {
-    const f = fixture({ probe: { clean: 'cat', smudge: 'cat' } })
-    const home = join(f.root, 'home'); mkdirSync(home)
-    owned.push(ownedHome(home))
-    // Checked out with no driver, `eol=crlf` still writes CRLF: Git's form of the file needs the driver, so the
-    // cleanup cannot prove it held by its blob and keeps a copy of its raw bytes.
-    writeFileSync(join(f.cwd, '.gitattributes'), 'notes.txt filter=probe eol=crlf\n'); writeFileSync(join(f.cwd, 'notes.txt'), 'line one\nline two\n')
-    git(f.cwd, 'add', '.'); git(f.cwd, 'commit', '-qm', 'notes')
-    const manager = new WorktreeManager(f.cwd, home)
-    f.clear()
-    const info = await manager.createWorktree('dispatch-filtered', f.cwd, undefined, undefined, { safeCheckout: true })
-    const crlf = Buffer.from('line one\r\nline two\r\n')
-    expect(readFileSync(join(info.path, 'notes.txt')).equals(crlf)).toBe(true)
-    const result = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
-    expect(result).toMatchObject({ success: true })
-    expect(existsSync(info.path)).toBe(false)
-    expect(f.runs()).toEqual([])
-    expect(blob(f.cwd, result.copy!.ref, 'notes.txt').equals(crlf)).toBe(true)
-    // Restored by the command its notice shows, in the repository the copy is in.
-    expect(restored({ ref: result.copy!.ref, top: f.cwd }, 'notes.txt').equals(crlf)).toBe(true)
   })
 })

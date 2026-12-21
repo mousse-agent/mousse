@@ -1,6 +1,4 @@
-import type { TrashRetentionPolicy } from './resourceLifecycle'
-
-/** Storage cleanup rules kept next to the trash policy (`storage-policy.json`). `null` turns a rule off. */
+/** Storage cleanup rules (`<profile>/lifecycle/storage-policy.json`). `null` turns a rule off. */
 export interface StoragePolicy {
   schemaVersion: 1
   worktrees: {
@@ -14,9 +12,6 @@ export interface StoragePolicy {
     /** Days a subagent's worktree is unused before it is trimmed, and then saved and removed. */
     subagentDays: number | null
   }
-  browser: {
-    captureDays: number | null
-  }
 }
 
 export const STORAGE_POLICY_MAX_DAYS = 3650
@@ -28,23 +23,12 @@ export const STORAGE_TRIM_DEFAULTS = { trimDays: 3, subagentDays: 1 } as const
 export const STORAGE_REMOVE_DAYS_DEFAULT = 14
 
 /**
- * A new profile saves and removes worktrees unused for 14 days (they come back on use), trims dependency folders of
- * unused worktrees, and deletes browser captures after 30 days. Each rule can be changed in Settings → Storage.
+ * A profile with no saved policy saves and removes worktrees unused for 14 days (they come back on use) and trims
+ * dependency folders of unused worktrees. Each rule can be changed in Settings → Storage.
  */
 export const STORAGE_POLICY_DEFAULTS: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, ...STORAGE_TRIM_DEFAULTS },
-  browser: { captureDays: 30 }
-}
-
-/**
- * Existing profiles without a saved policy start with the capture rule off until the person enables it. Trimming and
- * removing worktrees are on: a removed worktree is saved first and comes back when its thread is used.
- */
-export const STORAGE_POLICY_EXISTING_INSTALL: StoragePolicy = {
-  schemaVersion: 1,
-  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, ...STORAGE_TRIM_DEFAULTS },
-  browser: { captureDays: null }
+  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, ...STORAGE_TRIM_DEFAULTS }
 }
 
 /** True when a trim rule is on. */
@@ -57,23 +41,24 @@ export function storagePolicySavesWorktrees(policy: StoragePolicy): boolean {
   return policy.worktrees.removeDays !== null || policy.worktrees.subagentDays !== null
 }
 
-/** True when a rule that removes worktrees, trash or captures is on, including automatic trash emptying. */
-export function storagePolicyRemoves(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
-  return trash.automaticPurge
-    || storagePolicySavesWorktrees(policy)
-    || policy.browser.captureDays !== null
+/** True when a rule that removes worktrees is on. */
+export function storagePolicyRemoves(policy: StoragePolicy): boolean {
+  return storagePolicySavesWorktrees(policy)
 }
 
-/** True when any cleanup rule, including trimming and automatic trash emptying, would act on a run. */
-export function storagePolicyHasRule(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
-  return storagePolicyRemoves(policy, trash) || storagePolicyTrims(policy)
+/** True when any cleanup rule, including trimming, would act on a run. */
+export function storagePolicyHasRule(policy: StoragePolicy): boolean {
+  return storagePolicyRemoves(policy) || storagePolicyTrims(policy)
 }
 
 export type StorageCleanupRule =
   | 'worktree-deleted'
   /** An unused worktree saved (`refs/mousse/saved/<record>`) and removed; it comes back when its thread is used. */
   | 'worktree-unused'
-  /** Rules that are gone, named by reports written before: an inactive or merged worktree moved to the trash. */
+  /**
+   * Rules that are gone, named by reports written before: an inactive or merged worktree moved to the trash, and a
+   * browser capture deleted.
+   */
   | 'worktree-inactive'
   | 'worktree-merged'
   /** Dependency folders deleted from an unused worktree, which stays where it is. */
@@ -85,7 +70,7 @@ export type StorageCleanupRule =
 
 export interface StorageCleanupItem {
   rule: StorageCleanupRule
-  /** What a confirmed plan names this item by (`worktree:<thread>`, `trash:<thread>`, `capture:<session>`). */
+  /** What a confirmed plan names this item by (`worktree:<record>`, `worktree-trim:<record>`). */
   key?: string
   threadId?: string
   projectId?: string
@@ -110,8 +95,6 @@ export interface StorageCleanupReport {
   bytesApproximate: boolean
   /** `bytesRecovered` is a proven lower bound: every approximate removed item was cut short, none estimated. */
   bytesLowerBound?: boolean
-  clockNote?: string
-  suspended?: string
   counts: { removed: number; kept: number; failed: number }
   items: StorageCleanupItem[]
   omittedCount: number

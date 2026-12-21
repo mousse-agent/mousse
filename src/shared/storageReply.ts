@@ -1,4 +1,3 @@
-import type { TrashRetentionPolicy } from './resourceLifecycle'
 import {
   STORAGE_POLICY_MAX_DAYS,
   STORAGE_REMOVE_DAYS_DEFAULT,
@@ -140,8 +139,6 @@ export function parseCleanupReport(value: unknown): StorageCleanupReport {
   if (typeof raw.bytesApproximate !== 'boolean') throw new StorageReplyError('report bytesApproximate is not a flag')
   if (raw.bytesLowerBound !== undefined && typeof raw.bytesLowerBound !== 'boolean') throw new StorageReplyError('report bytesLowerBound is not a flag')
   const counts = record(raw.counts, 'report counts')
-  const clockNote = text(raw.clockNote, 'clockNote', true)
-  const suspended = text(raw.suspended, 'suspended', true)
   const items = list(raw.items, 'report items').map(reportItem)
   const total = { removed: count(counts.removed, 'removed'), kept: count(counts.kept, 'kept'), failed: count(counts.failed, 'failed') }
   const omitted = count(raw.omittedCount, 'omittedCount')
@@ -156,8 +153,6 @@ export function parseCleanupReport(value: unknown): StorageCleanupReport {
     bytesRecovered: count(raw.bytesRecovered, 'bytesRecovered'),
     bytesApproximate: raw.bytesApproximate,
     ...(raw.bytesLowerBound !== undefined ? { bytesLowerBound: raw.bytesLowerBound as boolean } : {}),
-    ...(clockNote !== undefined ? { clockNote } : {}),
-    ...(suspended !== undefined ? { suspended } : {}),
     counts: total,
     items,
     omittedCount: omitted
@@ -228,7 +223,6 @@ export function parseStoragePolicy(value: unknown): StoragePolicy {
   // A newer daemon's policy has fields this page does not know; saving it back as version 1 would drop them.
   if (raw.schemaVersion !== 1) throw new StorageReplyError('policy version is not supported')
   const worktrees = record(raw.worktrees, 'worktree rules')
-  const browser = record(raw.browser, 'browser rules')
   return {
     schemaVersion: 1,
     worktrees: {
@@ -236,34 +230,15 @@ export function parseStoragePolicy(value: unknown): StoragePolicy {
       // A policy saved before the trim rules existed has the defaults.
       trimDays: worktrees.trimDays === undefined ? STORAGE_TRIM_DEFAULTS.trimDays : days(worktrees.trimDays, 'trimDays'),
       subagentDays: worktrees.subagentDays === undefined ? STORAGE_TRIM_DEFAULTS.subagentDays : days(worktrees.subagentDays, 'subagentDays')
-    },
-    browser: { captureDays: days(browser.captureDays, 'captureDays') }
+    }
   }
 }
 
 export interface StoragePolicyReply {
-  /** The recommended rules are waiting for the person to look at them. */
-  reviewRecommended: boolean
-  trash: TrashRetentionPolicy
-  trashSweepStatus: { suspended: boolean; reason?: string }
   policy: StoragePolicy
-  clockSuspended: boolean
 }
 
-/** The reply of `storage.policy`: both policies and whether either clock guard has paused its rules. */
+/** The reply of `storage.policy`: the stored cleanup rules. */
 export function parseStoragePolicyReply(value: unknown): StoragePolicyReply {
-  const raw = record(value, 'storage policy')
-  const trash = record(raw.trash, 'trash policy')
-  const status = record(raw.trashSweepStatus, 'trash status')
-  if (trash.schemaVersion !== 1) throw new StorageReplyError('trash policy version is not supported')
-  const grace = trash.graceDays
-  if (typeof grace !== 'number' || !Number.isSafeInteger(grace) || grace < 1 || grace > STORAGE_POLICY_MAX_DAYS) throw new StorageReplyError('graceDays is not a number of days')
-  const reason = text(status.reason, 'trash status reason', true)
-  return {
-    trash: { schemaVersion: 1, graceDays: grace, automaticPurge: bool(trash.automaticPurge, 'automaticPurge') },
-    trashSweepStatus: { suspended: bool(status.suspended, 'suspended'), ...(reason !== undefined ? { reason } : {}) },
-    policy: parseStoragePolicy(raw.policy),
-    clockSuspended: bool(raw.clockSuspended, 'clockSuspended'),
-    reviewRecommended: raw.reviewRecommended === undefined ? false : bool(raw.reviewRecommended, 'reviewRecommended')
-  }
+  return { policy: parseStoragePolicy(record(value, 'storage policy').policy) }
 }

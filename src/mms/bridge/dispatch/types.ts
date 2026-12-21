@@ -83,23 +83,8 @@ export interface DispatchRecord {
   result?: Signed
   error?: string
   cleanupError?: 'worktree_cleanup_failed' | 'quarantine_cleanup_failed'
-  /** Why the worktree's cleanup did not finish, such as "Kept: it has uncommitted changes (a.txt). Nothing in it was changed." */
+  /** Why the cleanup did not finish, such as the worktree list that could not be written. */
   cleanupReason?: string
-  /**
-   * A worktree cleanup under way, recorded before the worktree's ignored files and Git's own data of it are kept, and
-   * again once they are kept and the proof is recorded, before the folder is renamed to `path` and deleted against the
-   * proof (`ref` and `sha` name the copy of the files Git cannot write back, `admin` the copy of Git's data).
-   * One a start-up finds in `deleting` is finished against the recorded proof. One in `keeping` (or `removing`, from
-   * before cleanup deleted against a proof) is settled from what is there, never repeated.
-   */
-  worktreeCleanup?: { phase: 'keeping' | 'removing' | 'deleting'; owner: string; files: number; ref?: string; sha?: string; admin?: { ref: string; sha: string }; path?: string }
-  /** The copy of the worktree's ignored files, kept before the worktree was removed. */
-  worktreeCopy?: { ref: string; sha: string; files: number }
-  /**
-   * The worktree was not removed and stays where it was: its ignored files could not be kept first, or its cleanup
-   * stopped part way. `reason` starts "Kept, N ignored files". Storage lists it, where it can be deleted.
-   */
-  worktreeKept?: { ignoredFiles: number; reason: string }
   createdAt: number
   updatedAt: number
 }

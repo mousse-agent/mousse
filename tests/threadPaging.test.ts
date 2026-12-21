@@ -140,7 +140,7 @@ describe('thread pages from thread.db', () => {
     const before = readFileSync(path)
     await expect(client.call('page', dir, { limit: 20, maxBytes: 1_000_000 })).rejects.toMatchObject({ code: 'format' })
     expect(readFileSync(path)).toEqual(before)
-    expect(() => client.callSync('readLifecycleRecords', dir)).toThrow(/Unsupported thread database format/)
+    expect(() => client.callSync('readRecord', dir, 'agents.json')).toThrow(/Unsupported thread database format/)
     expect(readFileSync(path)).toEqual(before)
   })
 })

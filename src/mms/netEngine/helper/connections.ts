@@ -2,7 +2,7 @@ import { NetError } from '../../../shared/net/errors'
 import { logBusy } from '../../../shared/net/busy'
 import type { NodeId } from '../../../shared/net'
 import { ROUTED_LARGE_READS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../../shared/bridge/routed'
-import { parseRelayDestination } from '../../../shared/netEngine/routes'
+import { relayDestination } from '../../../shared/netEngine/routes'
 import { engineLimits } from '../limits'
 import {
   ENGINE_LABELS,
@@ -16,7 +16,7 @@ import {
   type EngineStream
 } from '../session/transport'
 import type { AppChannel, HandleSink, StreamClass } from './appChannel'
-import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice } from '../../../shared/netEngine/local'
+import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice, type NetEngineRelayKind } from '../../../shared/netEngine/local'
 
 /**
  * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures (which
@@ -1152,33 +1152,33 @@ function readGrant(value: unknown): string | undefined {
 const ROUTE_KINDS = new Set(['tcp', 'ws', 'ssh'])
 const ROUTE_CLASSES = new Set(['lan', 'tailnet', 'public', 'tunnel', 'ssh'])
 const RELAY_CLASSES = new Set(['relay', 'relay_bulk'])
+const RELAY_KINDS = new Set<NetEngineRelayKind>(['mousse', 'own', 'other'])
 type PipeRoute = Exclude<EngineRoute, { kind: 'quic' }>
 
 /** `conn.up.route` as the app keeps it; anything else is no route. */
 export function readRoute(value: unknown): EngineRoute | undefined {
   if (!value || typeof value !== 'object') return undefined
-  const { kind, class: cls, destination, address, relay } = value as {
+  const { kind, class: cls, destination, address, relay_kind: relayKind } = value as {
     kind?: unknown
     class?: unknown
     destination?: unknown
     address?: unknown
-    relay?: unknown
+    relay_kind?: unknown
   }
   // A Direct QUIC path (Phase 7): the dialling side names the class it reached, the answering side none.
   if (kind === 'quic') return cls === 'lan' || cls === 'public' ? { kind, class: cls } : { kind }
   if (typeof kind !== 'string' || typeof cls !== 'string') return undefined
-  // A relay connection (Phase 3): its class and the relay it runs through.
-  if (kind === 'relay')
-    return RELAY_CLASSES.has(cls)
-      ? {
-          kind,
-          class: cls as PipeRoute['class'],
-          ...(typeof destination === 'string' && parseRelayDestination(destination)
-            ? { destination }
-            : {}),
-          ...(typeof relay === 'string' && /^[0-9a-f]{64}$/i.test(relay) ? { relay: relay.toLowerCase() } : {})
-        }
-      : undefined
+  // A relay connection (Phase 3): its class, the relay it runs through and whose relay that is.
+  if (kind === 'relay') {
+    if (!RELAY_CLASSES.has(cls)) return undefined
+    const shown = typeof destination === 'string' ? relayDestination(destination) : undefined
+    return {
+      kind,
+      class: cls as PipeRoute['class'],
+      ...(shown ? { destination: shown } : {}),
+      ...(RELAY_KINDS.has(relayKind as NetEngineRelayKind) ? { relayKind: relayKind as NetEngineRelayKind } : {})
+    }
+  }
   return ROUTE_KINDS.has(kind) && ROUTE_CLASSES.has(cls)
     ? {
         kind: kind as PipeRoute['kind'],

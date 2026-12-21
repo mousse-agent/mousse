@@ -608,7 +608,7 @@ describe('Settings → Devices, new networking', () => {
   it('identifies an automatic computer and shows its own mode and bot controls', async () => {
     const d = daemon({
       devices: [device({ node: 'n1', fromAccount: true, automaticComputer: true, route: 'relay' })],
-      plus: { configured: true, linked: true, plan: 'active' },
+      plus: { configured: true, state: 'connected', plan: 'active' },
       automaticComputers: true
     }, {
       'bridge.nodes': () => ({

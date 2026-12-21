@@ -109,25 +109,6 @@ export interface RoutedRow {
 }
 
 const FOLDER = ['threadId', 'projectId'] as const
-/** A thread's lifecycle record names its thread `taskId`, and what the thread owns names it `ownerTaskId`. */
-const INVENTORY: MethodRefs = {
-  keys: 'routed',
-  result: {
-    threads: [
-      'taskId',
-      'thread.id',
-      'threads[].id',
-      'resources[].ownerTaskId',
-      'lifecycles[].taskId',
-      'lifecycles[].ownerTaskId',
-      'lifecycles[].resources[].ownerTaskId',
-      'lifecycle.taskId',
-      'lifecycle.ownerTaskId',
-      'inventory.taskId',
-      'taskNames{}'
-    ]
-  }
-}
 const GEN = 'expectedJournalGeneration'
 const GIT_READ = ['workspaceGeneration', 'attempt'] as const
 const gitReadV2 = { version: 2, since: { workspaceGeneration: 2, attempt: 2 } }
@@ -787,9 +768,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId'], THREAD_AND_PROJECT),
-  // Version 2: `discard`, the person confirmed the delete in a window, so files that may be the only copy go with it. An
-  // owner from before it refuses every delete from another computer, so the call is sent without it there.
-  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration', 'discard'], { keys: 'routed', result: { threads: ['taskId', 'thread.id', 'lifecycle.taskId', 'lifecycle.ownerTaskId'] } }, { version: 2, since: { discard: 2 } }),
+  // Version 3: no `discard` any more. Every delete keeps the thread's worktrees as saved work (the worktree list), so
+  // there is nothing left for a window to confirm discarding; an owner from before it is never sent it either.
+  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration'], { keys: 'routed', result: { threads: ['taskId', 'thread.id', 'lifecycle.taskId', 'lifecycle.ownerTaskId'] } }, { version: 3 }),
   'threads.regenerateTitle': write('thread', ['threadId'], THREAD_AND_PROJECT),
   // Show in sidebar, and hiding again, of a thread an agent or a bot started there (`Thread.hidden`). The owner refuses to
   // hide a thread a person started, from anywhere.
@@ -1045,7 +1026,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // `titlesOnly`, thread titles only, archived ones too (the composer's `#` list); an owner from before it answers with
   // every hit, of which the caller keeps the title matches.
   'threads.search': read('computer', ['query', 'limit', 'perThread', 'titlesOnly'], KEYS, { required: ['query'], version: 3, since: { perThread: 2, titlesOnly: 3 } }),
-  'threads.inventory': read('computer', ['threadId'], INVENTORY),
   'activity.snapshot': read('computer', [], { keys: 'routed', result: { threads: ['activity{}'] } }),
   'chatReferences.resolve': read('computer', ['reference'], KEYS, { required: ['reference'] }),
   'providers.snapshots': read('computer', ['scope'], KEYS),

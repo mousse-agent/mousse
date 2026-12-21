@@ -1,6 +1,6 @@
 import { GRANT_WAYS, type GrantWay, type NetEngineDevice, type NetEngineDirectMiss, type NetEngineRelayKind, type NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
-import { parseRelayDestination, parseRoute, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
+import { parseRoute, relayDestination, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
 
 /**
@@ -64,22 +64,19 @@ export const relayLimitDetail = (callersMax?: number): string =>
 
 /**
  * The one line a device's row shows for a relay route waiting for the owner's Allow (§B.11), naming the relay by
- * whose it is (`kind`); its address goes in the tooltip. A relay known as neither this computer's nor Mousse's is
- * one the owner has never trusted here, and the line says what allowing it means.
+ * whose it is (`kind`); its address goes in the tooltip. Any other relay is one the owner has never trusted here,
+ * and the line says what allowing it means.
  */
 export const relayOfferLine = (name: string, kind?: NetEngineRelayKind): string =>
-  kind
+  kind === 'own' || kind === 'mousse'
     ? `${name} can also be reached through ${relayName(kind)}. Allow?`
     : `${name} can also be reached through a relay you haven't used before. Mousse traffic stays encrypted end to end. Allow?`
 
 /** The menu item that takes an allowed relay back, by whose it is; the address goes in its tooltip. */
 export const stopRelayLabel = (kind?: NetEngineRelayKind): string =>
-  kind ? `Stop using ${relayName(kind)}` : 'Stop using this relay'
+  kind === 'own' || kind === 'mousse' ? `Stop using ${relayName(kind)}` : 'Stop using this relay'
 
-/**
- * A relay's address for a tooltip: "Relay 203.0.113.9:8443". None for a Mousse relay: its address is never shown,
- * not even in details.
- */
+/** A relay's address for a tooltip: "Relay 203.0.113.9:8443". None for a Mousse relay, which comes with no address. */
 export const relayTooltip = (destination: string, kind?: NetEngineRelayKind): string | undefined =>
   kind === 'mousse' ? undefined : `Relay ${relayText(destination)}`
 
@@ -401,8 +398,7 @@ const MISS_WORDS: Readonly<Record<string, string>> = Object.freeze({
 const routeIdentity = (address: string): string => parseRoute(address)?.canonical ?? address.trim()
 
 /** A relay's identity: its destination, `relay://<lower-case host>:<port>`. */
-const relayIdentity = (destination: string): string =>
-  parseRelayDestination(destination)?.destination ?? destination.trim()
+const relayIdentity = (destination: string): string => relayDestination(destination) ?? destination.trim()
 
 /**
  * The row of the exact address `address`, by identity: an address row, the device's SSH row when it is the address
@@ -695,7 +691,7 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
         ...(used.key === 'local' && address ? shown(routeText(address)) : {}),
         ...(note ? { link: note } : {})
       })
-      // A relay in use is named by the connection, whose relay key the helper checked: it may know more than the address.
+      // A relay in use is named by whose it is, as the helper says of the connection.
       if (used.cls === 'relay' && device.viaKind) {
         used.address = relayLabel(device.viaKind)
         const tip = device.viaDestination ? relayTooltip(device.viaDestination, device.viaKind) : undefined

@@ -44,37 +44,10 @@ it.each([false, true])('drains skill reads and preserves the final fence for a l
       expect(readFileSync(join(location, 'preserved.txt'), 'utf8')).toBe('only copy')
     } else {
       expect(result.ok).toBe(true)
-      await f.services.storageCleanup.deletesSettled()
+      await f.services.deletesSettled()
       expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
       expect(existsSync(location)).toBe(false)
     }
     await expect(peer.request('threads.create', { name: 'admission resumed' })).resolves.toHaveProperty('thread.id')
   } finally { release(); await poll?.catch(() => {}); await latePoll?.catch(() => {}); await trash?.catch(() => {}); if (lease) releaseExecutionLeaseHandle(lease); vi.restoreAllMocks(); await f.close() }
-})
-
-it('settles admitted skill reads before the delete that finishes a purge', async () => {
-  const f = await lifecycleHarness()
-  let release = () => {}, poll: Promise<unknown> | undefined, operation: Promise<unknown> | undefined
-  try {
-    const { thread } = await f.rpc.request<{ thread: { id: string } }>('threads.create', { name: 'purge with GUI polling' })
-    f.services.threads.setThreadArchived(thread.id, true)
-    await f.services.trashThread(thread.id)
-    const peer = await f.connect()
-    const registry = f.services.skillsRegistry
-    const discover = registry.discover.bind(registry)
-    const hold = new Promise<void>((resolve) => { release = resolve })
-    const mock = vi.spyOn(registry, 'discover').mockImplementation(async options => { await hold; return discover(options) })
-    poll = peer.request('skills.list', {})
-    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:skills.list']).toBe(1))
-    // The thread a delete left in the trash: Delete again finishes it, once the poll has settled.
-    operation = f.rpc.request('threads.delete', { threadId: thread.id })
-    await vi.waitFor(() => expect(f.services.getOwnedActivity()['rpc:threads.delete']).toBe(1))
-    expect(existsSync(f.services.threads.lifecycleStore.require(thread.id).location)).toBe(true)
-    release(); await poll
-    await operation
-    mock.mockRestore()
-    await f.services.storageCleanup.deletesSettled()
-    expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
-    await expect(peer.request('threads.list', {})).resolves.toHaveProperty('threads')
-  } finally { release(); await poll?.catch(() => {}); await operation?.catch(() => {}); vi.restoreAllMocks(); await f.close() }
 })

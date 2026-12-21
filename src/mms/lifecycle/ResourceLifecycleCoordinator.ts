@@ -5,79 +5,53 @@ import { atomicWriteJsonSync, fsyncDirectorySync } from '../data/AtomicFs'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { pathsEqual } from '../profiles/pathSafety'
 import { currentLifecycleOperation } from '../../shared/resourceLifecycle'
-import type { LifecycleOperation, LifecycleOperationKind, LifecycleOperationPhase, ResourceInventorySnapshot, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
-import { ResourceLifecycleError, ResourceLifecycleStore, validateResourceInventory } from './ResourceLifecycleStore'
-import { buildResourceInventory } from './ResourceInventory'
-import { ResourcePurgeService } from './ResourcePurgeService'
+import type { LifecycleOperation, LifecycleOperationKind, LifecycleOperationPhase, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import { ResourceLifecycleError, ResourceLifecycleStore } from './ResourceLifecycleStore'
 import { renameFolder } from './renameFolder'
-import { withMovingUndoClaims } from './threadUndoClaims'
 
-/** `keepWork`: a trash that is a step of a delete keeping the thread's work (`LifecycleOperation.keepWork`). */
-export interface LifecycleRequest { taskId: string; operationId: string; expectedGeneration?: number; keepWork?: boolean; chatOnly?: boolean }
+export interface LifecycleRequest { taskId: string; operationId: string; expectedGeneration?: number }
 export interface ResourceLifecycleHooks {
   /** Atomic with installing the fence. Reject active work before affecting its writes. */
-  /**
-   * `keepWork`: the trash or purge keeps the thread's worktrees, branches and Git refs (a person's delete). Without it
-   * the work may be removed (an expiry), so work in the same repository counts too.
-   */
-  assertCanTrash?(record: TaskLifecycleRecord, options?: { keepWork?: boolean }): void
+  assertCanTrash?(record: TaskLifecycleRecord): void
   /** No stable/task/repository lock is held across this await. Never replay model/tool work. */
-  drain(record: TaskLifecycleRecord): Promise<void | ResourceInventorySnapshot>
-  inventory?(record: TaskLifecycleRecord): Promise<ResourceInventorySnapshot> | ResourceInventorySnapshot
+  drain(record: TaskLifecycleRecord): Promise<void>
   /** Acquire/prove execution+data+queue quiescence, then RELEASE every movable lock before returning. */
   settleMutationOwnership(record: TaskLifecycleRecord): Promise<void>
   /** Idempotent index/cache projection. Durable location authority is already updated. */
   projectIndex(record: TaskLifecycleRecord): Promise<void> | void
-  projectPurged?(record: TaskLifecycleRecord): Promise<void> | void
-  configurationChanged?(): void
   /**
-   * Called before a thread's folder is moved or removed. Stops background disk measurement (it holds
-   * handles that make Windows refuse a rename) until the returned function is called.
+   * Called before a thread's folder is moved. Stops background disk measurement (it holds handles that make Windows
+   * refuse a rename) until the returned function is called.
    */
   quiesceDisk?(): Promise<() => void>
-  quiesceThreadStorage?(location: string): void
-  /** The trashed thread's own expiry has passed (`Thread.expiresAt`); see `ResourcePurgeService.purge`. */
-  expired?(record: TaskLifecycleRecord): boolean
   /** Fault injection / observability after durable boundaries, never used to authorize a move. */
   onPhase?(record: TaskLifecycleRecord, phase: LifecycleOperationPhase): Promise<void> | void
-  /**
-   * Run on every pass of a permanent delete, the first and each resumed one, before anything is removed: what the
-   * deleted threads hold outside their folders (snapshot stores) is let go. It must be safe to run again; a failure
-   * stops the pass, and the purge stays started and resumes later.
-   */
-  beforePurgeRemoval?(record: TaskLifecycleRecord): Promise<void> | void
 }
 
 const running = new Set<string>()
 const LOCATION_MARKER = '.lifecycle-location.json'
 const MOVABLE_LOCKS = ['execution.lease', 'thread-data.mut.lock']
 
-/** Phase 1 only: reversible metadata moves. No resource deletion, ref updates or Git maintenance. */
+/**
+ * Moves a thread's folder into the trash (the first step of its delete: `ThreadDeleter`) and back out of it, behind a
+ * fence no writer passes, with a marker in the folder so a move a stop cut short finishes at the next start. It deletes
+ * nothing.
+ */
 export class ResourceLifecycleCoordinator {
-  readonly cleanup: ResourcePurgeService
-  constructor(readonly store: ResourceLifecycleStore, private readonly hooks: ResourceLifecycleHooks) {
-    this.cleanup = new ResourcePurgeService(store, { assertIdle: (taskId, options) => hooks.assertCanTrash?.(store.require(taskId), options), projectPurged: (record) => hooks.projectPurged?.(record), onBoundary: (record) => hooks.onPhase?.(record, 'purge-started'), beforeRemoval: (record) => hooks.beforePurgeRemoval?.(record), configurationChanged: hooks.configurationChanged, quiesceDisk: hooks.quiesceDisk, quiesceThreadStorage: hooks.quiesceThreadStorage, expired: (record) => hooks.expired?.(record) === true })
-  }
+  constructor(readonly store: ResourceLifecycleStore, private readonly hooks: ResourceLifecycleHooks) {}
 
   trash(request: LifecycleRequest): Promise<TaskLifecycleRecord> { return this.run('trash', request) }
   restore(request: LifecycleRequest): Promise<TaskLifecycleRecord> { return this.run('restore', request) }
-  purge(input: Parameters<ResourcePurgeService['purge']>[0] | string): Promise<TaskLifecycleRecord> {
-    if (typeof input === 'string') throw new ResourceLifecycleError('unsupported', 'Permanent purge is unavailable without an exact reviewed inventory')
-    return this.cleanup.purge(input)
-  }
   getOperationResult(taskId: string, operationId: string) {
     return this.findOperation(this.store.require(taskId), operationId)?.result
   }
 
   private findOperation(record: TaskLifecycleRecord, id: string): LifecycleOperation | undefined {
-    if (record.chatDelete?.id === id) return record.chatDelete
     return record.operations.find((operation) => operation.id === id)
-      ?? record.chatDeleteHistory?.find((operation) => operation.id === id)
   }
 
   async recover(taskId: string): Promise<TaskLifecycleRecord> {
     const record = this.store.require(taskId)
-    if (record.state === 'purge-started' && record.purge) return this.purge({ taskId, operationId: record.purge.operationId })
     const operation = currentLifecycleOperation(record)
     if (!operation || ['completed', 'rejected'].includes(operation.phase)) return record
     return this.run(operation.kind, { taskId, operationId: operation.id, expectedGeneration: operation.expectedGeneration })
@@ -102,31 +76,24 @@ export class ResourceLifecycleCoordinator {
       if (record.pendingFork) throw new ResourceLifecycleError('unavailable', 'Fork acceptance is pending')
       const old = this.findOperation(record, request.operationId)
       if (old) {
-        if (old.kind !== kind || (request.chatOnly === true && !old.chatOnly) || (request.expectedGeneration !== undefined && request.expectedGeneration !== old.expectedGeneration)) throw new ResourceLifecycleError('stale', 'Lifecycle operation identity was reused with different input')
+        if (old.kind !== kind || (request.expectedGeneration !== undefined && request.expectedGeneration !== old.expectedGeneration)) throw new ResourceLifecycleError('stale', 'Lifecycle operation identity was reused with different input')
         if (old.phase === 'rejected') throw new ResourceLifecycleError('unavailable', 'Lifecycle operation was rejected; submit a new operation')
         if (old.phase === 'completed') { terminalReplay = true; return }
         if (old !== currentLifecycleOperation(record)) throw new ResourceLifecycleError('stale', 'Lifecycle operation is no longer current')
         if (old.runner && (running.has(old.runner.token) || isOwnerLive(old.runner))) throw new ResourceLifecycleError('busy', 'Lifecycle operation is already running')
       } else {
-        if (record.cleanupOwner && isOwnerLive(record.cleanupOwner)) throw new ResourceLifecycleError('busy', 'Task storage cleanup is running')
         if (request.expectedGeneration !== undefined && request.expectedGeneration !== record.generation) throw new ResourceLifecycleError('stale', 'Task lifecycle generation changed')
-        if (record.state !== (kind === 'trash' ? 'active' : 'trashed')) throw new ResourceLifecycleError('unavailable', `Cannot ${kind} a ${record.state} task`)
-        if (kind === 'trash') this.hooks.assertCanTrash?.(record, { keepWork: request.keepWork === true })
-        const lastTrash = currentLifecycleOperation(record)?.kind === 'trash' ? currentLifecycleOperation(record) : record.operations.filter((item) => item.kind === 'trash').at(-1)
-        const chatOnly = kind === 'trash' ? request.chatOnly === true : lastTrash?.chatOnly === true
-        const to = kind === 'restore' || chatOnly
+        // A thread a delete was decided for (`deleting`) keeps that state through its move: a stop anywhere leaves it a delete.
+        const from = kind === 'trash' ? ['active', 'deleting'] : ['trashed']
+        if (!from.includes(record.state)) throw new ResourceLifecycleError('unavailable', `Cannot ${kind} a ${record.state} task`)
+        if (kind === 'trash') this.hooks.assertCanTrash?.(record)
+        const to = kind === 'restore'
           ? record.originalLocation
           : join(this.store.profileHome, 'trash', 'threads', `${record.taskId}-${createHash('sha256').update(request.operationId).digest('hex').slice(0, 20)}`)
-        const keepWork = chatOnly || (kind === 'trash' ? request.keepWork === true : lastTrash?.keepWork === true)
-        const operation: LifecycleOperation = { id: request.operationId, kind, expectedGeneration: record.generation, phase: 'fenced', from: record.location, to, startedAt: new Date().toISOString(), ...(keepWork ? { keepWork: true } : {}) }
-        if (record.chatDelete) {
-          (record.chatDeleteHistory ??= []).push(record.chatDelete)
-          delete record.chatDelete
-        }
-        if (chatOnly) record.chatDelete = { ...operation, chatOnly: true }
-        else record.operations.push(operation)
+        const operation: LifecycleOperation = { id: request.operationId, kind, expectedGeneration: record.generation, phase: 'fenced', from: record.location, to, startedAt: new Date().toISOString() }
+        record.operations.push(operation)
         if (!record.locations.some((path) => pathsEqual(path, to))) record.locations.push(to)
-        record.state = kind === 'trash' ? 'draining' : 'restore-moving'
+        if (record.state !== 'deleting') record.state = kind === 'trash' ? 'draining' : 'restore-moving'
       }
       const operation = currentLifecycleOperation(record)!
       operation.runner = { pid: process.pid, processInstanceId: PROCESS_INSTANCE_ID, token }
@@ -135,10 +102,7 @@ export class ResourceLifecycleCoordinator {
       claimed = true
     })
     if (terminalReplay) return this.store.require(request.taskId)
-    // A chat delete's trash moves nothing (its folder stays where it is), so no other thread's database or the disk
-    // measurement needs to let go of anything; its purge quiesces what it removes.
-    const movesNothing = kind === 'trash' && currentLifecycleOperation(this.store.require(request.taskId))?.chatOnly === true
-    const resumeDisk = movesNothing ? undefined : await this.hooks.quiesceDisk?.()
+    const resumeDisk = await this.hooks.quiesceDisk?.()
     running.add(token)
     try {
       let record = this.store.require(request.taskId)
@@ -146,19 +110,15 @@ export class ResourceLifecycleCoordinator {
       if (operation.phase === 'fenced') {
         await this.hooks.onPhase?.(record, 'fenced')
         try {
-          const drained = kind === 'trash' ? await this.store.withDrainWrites(request.taskId, request.operationId, () => this.hooks.drain(record)) : undefined
-          const inventory = drained ?? await (this.hooks.inventory?.(record) ?? buildResourceInventory(this.store, record, { keepWork: operation.keepWork === true, threadLocal: operation.chatOnly === true }))
-          validateResourceInventory(inventory)
-          if (inventory.profileId !== record.profileId || inventory.taskId !== record.taskId || inventory.generation !== record.generation) throw new ResourceLifecycleError('stale', 'Inventory has a different lifecycle owner or generation')
-          if (inventory.blockers.length || inventory.sources.some((source) => source.status !== 'verified')) throw new ResourceLifecycleError('ambiguous', `Resource ownership is not established: ${inventory.blockers.join('; ') || 'unknown source'}`)
-          record = this.advance(request.taskId, token, 'drained', (current) => { currentLifecycleOperation(current)!.inventory = inventory })
+          if (kind === 'trash') await this.store.withDrainWrites(request.taskId, request.operationId, () => this.hooks.drain(record))
+          record = this.advance(request.taskId, token, 'drained')
         } catch (error) {
           // No move has been attempted: rejecting a busy operation must not strand an admitted writer.
           this.store.update(request.taskId, (current) => {
             this.assertRunner(current, token)
             const active = currentLifecycleOperation(current)!
             active.phase = 'rejected'; active.error = (error as Error).message; active.completedAt = new Date().toISOString()
-            current.state = kind === 'trash' ? 'active' : 'trashed'
+            if (current.state !== 'deleting') current.state = kind === 'trash' ? 'active' : 'trashed'
           })
           throw error
         }
@@ -175,11 +135,10 @@ export class ResourceLifecycleCoordinator {
             this.assertNoMovableLocks(active.from)
             this.store.withMutationSettlement(request.taskId, request.operationId, () => atomicWriteJsonSync(join(active.from, LOCATION_MARKER), this.marker(current, active)))
             active.phase = 'move-prepared'
-            current.state = kind === 'trash' ? 'trash-moving' : 'restore-moving'
+            if (current.state !== 'deleting') current.state = kind === 'trash' ? 'trash-moving' : 'restore-moving'
           })
           await this.hooks.onPhase?.(record, 'move-prepared')
         }
-        const moveLocation = existsSync(operation.from) ? operation.from : operation.to
         let applyingMove = false
         const apply = () => {
           applyingMove = true
@@ -187,23 +146,20 @@ export class ResourceLifecycleCoordinator {
             this.assertRunner(current, token)
             const active = currentLifecycleOperation(current)!
             const source = existsSync(active.from), target = existsSync(active.to)
-            if (active.chatOnly && (!source || !pathsEqual(active.from, active.to)))
-              throw new ResourceLifecycleError('ambiguous', 'Conversation directory changed')
-            if (!active.chatOnly && source === target)
+            if (source === target)
               throw new ResourceLifecycleError('ambiguous', 'Lifecycle move has both or neither source and destination')
             const actual = source ? active.from : active.to
             this.store.assertTaskIdentity(actual, current.taskId)
             this.assertMarker(current, active, actual)
             this.assertNoMovableLocks(actual)
-            if (source && !active.chatOnly) this.moveTaskFolder(active.from, active.to)
+            if (source) this.moveTaskFolder(active.from, active.to)
             // This update can be recovered from the exact marker if the process exits after rename.
             current.location = active.to
             current.generation = active.expectedGeneration + 1
             active.phase = 'moved'
           })
         }
-        // A chat delete leaves every Undo source at its existing location, so no repository lease is needed.
-        record = await (operation.chatOnly ? Promise.resolve().then(apply) : withMovingUndoClaims(moveLocation, apply, kind === 'restore')).catch((error: unknown) => {
+        record = await Promise.resolve().then(apply).catch((error: unknown) => {
           if (kind === 'restore' && !applyingMove) this.store.update(request.taskId, (current) => {
             this.assertRunner(current, token)
             const active = currentLifecycleOperation(current)!
@@ -236,7 +192,7 @@ export class ResourceLifecycleCoordinator {
       }
       if (operation.phase === 'indexed') {
         record = this.advance(request.taskId, token, 'completed', (current) => {
-          current.state = kind === 'trash' ? 'trashed' : 'active'
+          if (current.state !== 'deleting') current.state = kind === 'trash' ? 'trashed' : 'active'
           currentLifecycleOperation(current)!.completedAt = new Date().toISOString()
           if (kind === 'trash') current.trashedAt = currentLifecycleOperation(current)!.completedAt
           const operation = currentLifecycleOperation(current)!
@@ -276,8 +232,7 @@ export class ResourceLifecycleCoordinator {
     if (currentLifecycleOperation(record)?.runner?.token !== token) throw new ResourceLifecycleError('stale', 'Lifecycle operation ownership changed')
   }
   private verifyMoveSource(record: TaskLifecycleRecord, operation: LifecycleOperation): void {
-    const destinationValid = operation.chatOnly ? pathsEqual(operation.from, operation.to) : !existsSync(operation.to)
-    if (!pathsEqual(record.location, operation.from) || !existsSync(operation.from) || !destinationValid) throw new ResourceLifecycleError('ambiguous', 'Lifecycle source or destination changed')
+    if (!pathsEqual(record.location, operation.from) || !existsSync(operation.from) || existsSync(operation.to)) throw new ResourceLifecycleError('ambiguous', 'Lifecycle source or destination changed')
     this.store.assertTaskIdentity(operation.from, record.taskId)
   }
   private marker(record: TaskLifecycleRecord, operation: LifecycleOperation) {

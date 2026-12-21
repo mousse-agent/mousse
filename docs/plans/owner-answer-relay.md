@@ -27,10 +27,11 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
    answered row; the `question_ask` tool row keeps a fixed line instead. That copy follows Forget, a wipe of the bot's
    history, a reset and a purge. A fork of a thread holding one never branches its provider session. The words a model
    already received stay in its provider session. Mousse says so and does not claim otherwise.
-9. Words that hold a value saved as a secret are never forwarded. That means the target thread's secrets, the bot's,
-   and the profile's store, read once and strictly (`SecretVault.strictMasker`): secret files that can't be read, or a
-   check that fails, refuse. A value saved as a secret later is masked in the row wherever it is kept or shown, as every
-   transcript string is.
+9. The owner's words are forwarded as they wrote them, even when they hold a value saved as a secret (the thread's, the
+   bot's or the profile's store): when the owner types a key into an answer, they mean the thread to use it, as with a
+   key they paste in chat and say to use (#3133). A value saved as a secret is masked in the row wherever it is kept or
+   shown, as every transcript string is, including one saved after the relay. The words the thread's model already
+   received stay in its provider session.
 10. A thread question shown in the bot's chat closes once the thread no longer waits on it: answered there, withdrawn,
     or its run ended. At startup every shown question whose request is gone closes, because a waiting question never
     outlives the process that asked it.
@@ -57,7 +58,7 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
     running turn counts once its note is applied
   - the row is not redacted and has no attachments
 
-  Mousse then refuses words holding a saved secret, reserves the binding in `bots.db` with the id of the thread row it
+  Mousse then reserves the binding in `bots.db` with the id of the thread row it
   will write (so Forget finds that row even after a crash before the next step), settles through
   `UserQuestionService.settleOwnerRelay`, writes the row and the target receipt in `run.db` with the outcome, and marks
   the binding delivered.

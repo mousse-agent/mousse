@@ -298,11 +298,9 @@ export class ThreadRouter implements ThreadRouterPort {
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { node, self: this.selfNode() }
     const owner = this.ownerParams(method, row, split.params, context)
-    // The command line routes as it works here: no discarding on a delete, a first message sent unbound, and no answer to a
-    // held chain. Only a window's call carries what a window adds.
+    // The command line routes as it works here: a first message sent unbound, and no answer to a held chain. Only a
+    // window's call carries what a window adds.
     const fromWindow = ctx.connection.clientType === 'gui'
-    // Only a window asks the person before a delete; the command line's delete keeps files that may be the only copy.
-    if (method === 'threads.delete' && !fromWindow) delete owner.discard
     // The owner holds a window's send to the rule for a chat's first message, as for its own.
     if (method === 'orchestrator.send' && fromWindow)
       owner[ROUTED_SEND_WINDOW_KEY] = ctx.connection.capabilities.has(FIRST_SEND_BINDING_CAPABILITY) ? 'binds' : 'older'

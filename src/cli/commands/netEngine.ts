@@ -551,7 +551,8 @@ async function join(
     }
     confirmed = check.hostDevice
   }
-  const destination = (entry: NetEngineJoinPreview['destinations'][number]): string => `${entry.label} (${entry.cls})`
+  const destination = (entry: NetEngineJoinPreview['destinations'][number]): string =>
+    entry.cls === 'relay' ? entry.label : `${entry.label} (${entry.cls})`
   const other = preview.name ?? facts.name ?? 'the computer in this link'
   io.say(
     [

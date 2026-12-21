@@ -15,6 +15,7 @@ import {
 } from '../../shared/netEngine/local'
 import { DomainRpcError, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { NetEngineService } from './NetEngineService'
+import { isPlusPictureId } from './plus'
 import type { SshRemote } from './ssh/remote'
 import { KEYS } from '../../shared/bridge/refDeclarations'
 
@@ -26,6 +27,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.join': ['ticket'],
   'netEngine.join.code': ['invitation', 'code'],
   'netEngine.plus.code': ['code'],
+  'netEngine.plus.setPicture': ['id'],
   'netEngine.retry': ['node'],
   'netEngine.route.choose': ['node', 'key'],
   'netEngine.grant.setWays': ['node'],
@@ -145,6 +147,8 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} takes address as text (empty clears it)`)
   if (method === 'netEngine.plus.code' && String(fields.code).length > 64)
     throw new DomainRpcError('bad_request', `${method}: code too long`)
+  if (method === 'netEngine.plus.setPicture' && !isPlusPictureId(fields.id))
+    throw new DomainRpcError('bad_request', `${method} takes id, a default picture's id`)
   if (method === 'netEngine.workOnThreads' && typeof fields.enabled !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs enabled`)
   if (method === 'netEngine.invite' && fields.kind !== undefined && fields.kind !== 'link' && fields.kind !== 'direct')
@@ -359,6 +363,11 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.plus.signOut':
               await engine.plus.signOut()
+              return engine.status()
+            case 'netEngine.plus.pictures':
+              return { pictures: await engine.plus.pictures() }
+            case 'netEngine.plus.setPicture':
+              await engine.plus.setPicture(p.id)
               return engine.status()
             case 'netEngine.removeEverywhere.plan': {
               const { identity } = engine.device(p.node)

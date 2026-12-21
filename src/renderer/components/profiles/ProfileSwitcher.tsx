@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Archive, Check, ChevronUp, ExternalLink, Logout, MoreHorizontal, Palette, Pencil, Plus, Settings, UserCircle } from '../../lib/icons'
 import type { ProfilePublicDto } from '../../../shared/profiles/types'
+import { plusLinked } from '../../../shared/netEngine/local'
 import { confirmNavigation } from '../../services/navigationGuards'
 import { nextProfileColor, profileColor } from '../../lib/profilePalette'
 import { beginProfileSwitch } from '../../lib/providerSnapshots'
@@ -56,9 +57,9 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
   // With networking off on a fresh install, Sign in shows too: it turns networking on first.
   const withPlus = plusAccount.available || plusAccount.offline
   const withAccount = withPlus
-  const plusLinked = withPlus && !!plusAccount.plus?.linked
+  const signedIn = withPlus && plusLinked(plusAccount.plus)
   // A sign-in stops waiting at its code's expiry, as in Settings, without waiting for the helper to say so.
-  const linkExpiresAt = withPlus && !plusLinked && plusAccount.plus?.link ? plusAccount.plus.link.expiresAt * 1000 : undefined
+  const linkExpiresAt = withPlus && !signedIn && plusAccount.plus?.link ? plusAccount.plus.link.expiresAt * 1000 : undefined
   const [, setExpiryTick] = useState(0)
   useEffect(() => {
     if (!linkExpiresAt) return
@@ -66,7 +67,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     return () => clearTimeout(timer)
   }, [linkExpiresAt])
   const plusPending = linkExpiresAt !== undefined && (linkExpiresAt === 0 || linkExpiresAt > Date.now())
-  const signedIn = plusLinked
   const accountName = plusAccountName(plusAccount.plus)
   const accountPending = plusPending
   const sidebarMenuStyle = useFloatingPosition({
@@ -364,11 +364,11 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     plusAccount.read()
   }
 
-  const plusPlan = plusLinked && plusAccount.plus ? planLine(plusAccount.plus) : undefined
+  const plusPlan = signedIn && plusAccount.plus ? planLine(plusAccount.plus) : undefined
   const plusColumn = withPlus && <div className="profile-menu-col profile-menu-account" role="group" aria-label="Account">
     <div className="profile-account-identity">
       <PlusAvatar plus={plusAccount.plus} large />
-      {plusLinked && <>
+      {signedIn && <>
         <strong>{accountName}</strong>
         {plusPlan && <span>{plusPlan}</span>}
         {plusAccountEmail(plusAccount.plus) && <HiddenEmail key={plusAccountEmail(plusAccount.plus)} email={plusAccountEmail(plusAccount.plus)!} className="profile-account-email" />}
@@ -376,12 +376,12 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
         {!plusAccount.plus?.linkedAccount && <span id="profile-account-hint" className="profile-account-hint">Sign out and sign in again to show your email.</span>}
       </>}
     </div>
-    {!plusLinked && (
+    {!signedIn && (
       <button className="profile-menu-row" type="button" role="menuitem" onClick={() => plusPending ? openAccount() : void plusSignIn()}>
         <UserCircle size={16} /><span>{plusPending ? 'Signing in…' : 'Sign in with Mousse ID'}</span>
       </button>
     )}
-    {plusLinked && (
+    {signedIn && (
       <button className="profile-menu-row" type="button" role="menuitem" onClick={() => { setOpen(false); openPlusDashboard() }}>
         <ExternalLink size={16} /><span>Manage in dashboard</span>
       </button>
@@ -389,7 +389,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     <button className="profile-menu-row" type="button" role="menuitem" onClick={openAccount}>
       <Settings size={16} /><span>Account settings</span>
     </button>
-    {plusLinked && (
+    {signedIn && (
       <button className="profile-menu-row" type="button" role="menuitem" onClick={() => void plusSignOut()}
         aria-describedby={plusAccount.plus?.linkedAccount ? undefined : 'profile-account-hint'}>
         <Logout size={16} /><span>Sign out</span>

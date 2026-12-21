@@ -9,7 +9,7 @@ import { decideGitCommand, userAction } from '../src/mms/git/gitPolicy'
 import { readOnlyGitAsync, runReadOnlyGitAsync } from '../src/mms/git/readOnlyGit'
 import { conflictPair, readWorkingTreeStatus, readWorkingTreeStatusSync } from '../src/mms/git/workingTreeStatus'
 import { git as actionGit, inspectPendingChangesAsync } from '../src/mms/actions/git'
-import { lifecycleGitAsync, lifecycleReadAsync, readDirectLifecycleRefAsync } from '../src/mms/lifecycle/WorktreeRetirementService'
+import { lifecycleGitAsync, lifecycleReadAsync, readDirectLifecycleRefAsync } from '../src/mms/lifecycle/lifecycleGit'
 
 /** The user's request a test passes to a GitService change. */
 const USER = userAction('button', 'Test action')

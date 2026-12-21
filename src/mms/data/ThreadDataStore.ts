@@ -46,7 +46,7 @@ import { getMousseHomeDir } from './paths'
 import { atomicWriteJsonSync } from './AtomicFs'
 import { ThreadStorageLayout } from './ThreadStorageLayout'
 import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
-import { currentLifecycleOperation, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { pullRequestSummaryFields, summaryOfLink, threadPullRequestsOf, withThreadPullRequest, type GitPullRequestInfo, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { ThreadGoal } from '../../shared/threadGoal'
 import { registerThreadLifecycleGate, withThreadLifecyclePath, withThreadLifecyclePaths } from '../queue/ThreadLifecycleAdmission'
@@ -2012,7 +2012,7 @@ export class ThreadDataStore extends EventEmitter {
     }
     if (projectId) this.projectListWrite(projectId, () => undefined)
     this.removeFromStandaloneIndex(record.taskId)
-    const restoring = record.chatDelete ? currentLifecycleOperation(record)?.kind === 'restore' : record.location === record.originalLocation
+    const restoring = record.location === record.originalLocation
     if (restoring) {
       const meta = readThreadMeta<ThreadMeta>(join(record.location, 'meta.json'))
       if (meta.id !== record.taskId) throw new Error('Lifecycle thread identity mismatch')

@@ -17,7 +17,7 @@ export const GUI_REQUIRED_METHODS = [
   'threads.focus',
   // Archive and Unarchive; a service from before archived threads were called archived lacks it.
   'threads.archive',
-  'storage.policy', 'storage.configure', 'storage.reviewDismiss', 'storage.cleanup.plan', 'storage.cleanup.run', 'storage.cleanup.lastReport',
+  'storage.policy', 'storage.configure', 'storage.cleanup.plan', 'storage.cleanup.run', 'storage.cleanup.lastReport',
   'storage.usage',
   'subagents.list',
   // The composer's status row of a thread's background work; an older service lacks it.
