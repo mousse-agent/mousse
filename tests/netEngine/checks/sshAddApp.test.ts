@@ -378,6 +378,42 @@ describe('phase1b.ssh-add-app', () => {
     })
   }, 180_000)
 
+  /** The SSH routes A's rows for B show, by route id. */
+  const shownSsh = (a: Computer) =>
+    a.mms.netEngine
+      .peerRows()
+      .filter((row) => row.endpoint === b.endpoint && !['removed', 'replaced'].includes(row.state) && row.ssh?.routeId)
+      .map((row) => row.ssh!.routeId)
+  /** The SSH routes A's helper keeps for B, by route id (what it dials and what a route check may try). */
+  const keptSsh = (a: Computer) =>
+    fabric.network.knownFor(a.endpoint, b.endpoint).ssh.map((entry) => String(entry.route_id))
+
+  it('adds a computer its helper keeps no record of over SSH in full, so the SSH route a row shows is one it keeps', async () => {
+    const a = await make(`a${++made}`)
+    // A and B let each other in with no ceremony, and A's helper keeps no peer record of B: as for two computers the
+    // Mousse ID account lists.
+    await fabric.fixtureGrant(a, b.endpoint, 'b')
+    await fabric.fixtureGrant(b, a.endpoint, 'a')
+    fabric.network.forget(a.endpoint, b.endpoint)
+    const { resolved } = await begin(a)
+    const went = await connect(a, resolved.routeId, { selector: bSelector() })
+    expect(shownSsh(a)).toEqual([resolved.routeId])
+    expect(keptSsh(a)).toEqual([resolved.routeId])
+    expect(went, lastError).toBe(true)
+    await eventually(() => expect(sshRow(a)!.state).toBe('connected'), 30_000)
+  }, 120_000)
+
+  it('gives the helper back a row’s SSH route it lost, when networking starts', async () => {
+    const a = await make(`a${++made}`)
+    const { resolved } = await begin(a)
+    expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
+    await eventually(() => expect(sshRow(a)!.state).toBe('connected'), 30_000)
+    // The helper keeps B's record but not its SSH route, as an earlier build could leave it.
+    fabric.network.knownFor(a.endpoint, b.endpoint).ssh = []
+    await fabric.restartHelper(a)
+    await eventually(() => expect(keptSsh(a)).toEqual([resolved.routeId]), 30_000)
+  }, 120_000)
+
   it('never starts a daemon from net-engine ssh', async () => {
     const asked: Array<{ disableAutoStart?: boolean }> = []
     const stdin = new PassThrough()
