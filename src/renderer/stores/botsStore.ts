@@ -2,7 +2,7 @@ import type { FileAsset } from '../../shared/types'
 import { botActionRefusal } from '../../shared/bots/personal/actionRefusal'
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { waitsOnOwner, type BotChatMessage, type BotChatQuote, type BotChip, type BotDetail, type BotSummary } from '../../shared/bots/personal/chat'
+import { BOT_TYPING_SIGNAL_MS, waitsOnOwner, type BotChatMessage, type BotChatQuote, type BotChip, type BotDetail, type BotSummary } from '../../shared/bots/personal/chat'
 import { presenceBusy, summaryPresence, type BotPresenceState } from '../../shared/bots/personal/presence'
 import type { BotTalkUsage } from '../../shared/bots/personal/talkUsage'
 import type { BotLook } from '../../shared/bots/personal/look'
@@ -301,6 +301,11 @@ interface BotsState {
   findMessage(botId: string, messageId: string, isCurrent?: () => boolean): Promise<BotMessageSearch>
   markRead(botId: string): void
   /**
+   * The owner typed in the bot's message box: its service hears it at most every `BOT_TYPING_SIGNAL_MS`
+   * (`bots.chat.typing`), and holds the bot's messages until theirs lands or a few seconds after they stop.
+   */
+  typing(botId: string): void
+  /**
    * What this computer marks on the bots it lists, by bot ref (`bot-marks.json` on this computer): pinned, hidden, muted,
    * marked unread. Read once the list shows, and again when any window here changes them.
    */
@@ -526,6 +531,8 @@ function stopRecheck(): void {
 /** Bots made here that no list has carried yet. */
 const created = new Set<string>()
 const readSeq = new Map<string, number>()
+/** When this window last told each bot's service that its owner types (`typing`). */
+const typingSent = new Map<string, number>()
 /** The bots of other computers whose chats this window shows, by how many views show each (`focusRemote`). */
 const focusedRemote = new Map<string, number>()
 /** This computer's bots whose `reach` this window asked for, read or not: a reconnect reads each again. */
@@ -1247,6 +1254,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
       void bots().markRead(botId, last.seq).catch(() => readSeq.delete(botId))
     },
 
+    typing(botId) {
+      const now = Date.now()
+      if (now - (typingSent.get(botId) ?? -Infinity) < BOT_TYPING_SIGNAL_MS) return
+      // A computer that is offline holds nothing: its bots post nothing to hold.
+      if (get().bots.find((bot) => bot.id === botId)?.lives?.offline) return
+      typingSent.set(botId, now)
+      void bots().typing(botId).catch(() => typingSent.delete(botId))
+    },
+
     focusRemote(botId, focused) {
       const count = (focusedRemote.get(botId) ?? 0) + (focused ? 1 : -1)
       if (count > 0) focusedRemote.set(botId, count)
@@ -1311,6 +1327,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     async send(botId, spokenText, onSaved, options) {
+      // The owner's message ends the hold on the bot's messages: the next key they press starts one again at once.
+      typingSent.delete(botId)
       // A file's chip goes as its bracket (`[image: shot.png]`), as a thread's prompt sends it: the bot reads which file
       // is meant where (it gets every file by its path), and the bubble draws the bracket as the file's chip again.
       const typedText = spokenText?.trim() ?? expandComposerAttachmentChips(

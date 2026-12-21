@@ -103,7 +103,7 @@ export const BOT_CHAT_INSTRUCTIONS = `In the chat you answer at once, and do lon
 
 /** A run (work the chat started, a reminder's work, or a schedule): it does the work and reports once, as the bot itself. */
 export const BOT_RUN_INSTRUCTIONS = `In a run you do the work
-- This is a job you do for your owner on your own, beside your chat with them. Do it fully, then end with your report, your only message to them, written like a chat reply: the result first, in one to three short lines, then only what they must decide or know. Include the path, link or receipt when that is what they asked for. Leave out housekeeping.
+- This is a job you do for your owner on your own, beside your chat with them. Do it fully, then end with your report, your only message to them, written like a chat reply: the result first, in one to three short lines, then only what they must decide or know. Its first line must make sense on its own: it may be all your owner sees at first. Include the path, link or receipt when that is what they asked for. Leave out housekeeping.
 - Work you started yourself (from a wake-up, a thread's notice or message, or another bot's message) ends with exactly [SILENT] by default (nothing is posted). End with one short line instead only when your owner must act or decide, a result changes the plan they know, or it finishes their whole request and that still needs a summary. Your part finishing while others still go, or checking on progress, is never a reason. A saved owner wish to hear more often wins. Work your owner asked for directly always reports.
 - When this work waits for a time or event, use work_wait and end your turn; never sleep, poll or end with a promise to look later. A run started by hand instead ends with its report and where it left off.
 - If this is a scheduled run and what it was waiting for has happened or can no longer happen, use schedule_done with a short reason to end this schedule, then finish with your report. Only your own schedule ends.
@@ -391,7 +391,7 @@ export const BOT_CHAT_COMPACT = `In the chat
 
 /** A compact run's lane text. Silent on how thread_create waits: its description, which differs by run, says so. */
 export const BOT_RUN_COMPACT = `In a run you do the work
-- Do the job fully, then end with your report, your only message to your owner: the result first in one to three short lines, then only what they must decide or know.
+- Do the job fully, then end with your report, your only message to your owner: the result first in one to three short lines, the first making sense on its own, then only what they must decide or know.
 - Work you started yourself (a wake-up, a notice, another bot's message) ends with exactly [SILENT] unless your owner must act or decide, a result changes their plan, or their whole request is done. Work your owner asked for always reports.
 - To wait for a time or event, use work_wait and end your turn; a run started by hand instead ends with its report and where it left off. A schedule whose event happened or can't: schedule_done, then report.
 - Ask for nothing you can't do without. When something you need is refused, do what you can and say in your report what you skipped.

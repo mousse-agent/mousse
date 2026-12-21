@@ -59,7 +59,7 @@ The message box stays free. Typed text goes straight to a job only when exactly 
 
 The window and the phone report whether the owner is here and reading, typing, or away. Reading is already tracked (`bots.chat.markRead`); typing is new.
 
-- While the owner types, no bot message posts. The hold ends 10 seconds after the last typing signal, so a closed laptop never holds a bot forever. Held messages post right after the owner's message lands.
+- While the owner types, no update they haven't seen posts: job reports, notices and wake-ups wait. The reply to their own message, which they watched stream, posts at once, and so does anything that needs them. The hold ends 10 seconds after the last typing signal, so a closed laptop never holds a bot forever. Held messages post right after the owner's message lands.
 - While the owner has not read the bot's latest message, new updates show grouped in one "While you were away" view, one line each, expandable. Grouping is display only, like the fold for other bots' messages; stored messages never change. Notifications reuse the existing batching in `BotTellings`. Reports open with a line that stands on its own, which is what the grouped view shows.
 - Anything that needs the owner goes to the needs-you slot and is never grouped. Output of schedules and automations is never grouped: the owner asked for it.
 

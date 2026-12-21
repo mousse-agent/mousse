@@ -78,7 +78,7 @@ import { NeedsYouStore, plainAnswerOf, settledQuestionLine } from './needsYouSlo
 import { botGroupTime, placeMessages } from './messageGroups'
 import { carriedTaggable, tagDeliveryMark } from './botChatShape'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
-import { botDoingLine, botExchanges, chatRows, moreText, savedMemory, stepText, threadSenderOf, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
+import { awayGroup, awayLine, botDoingLine, botExchanges, chatRows, moreText, savedMemory, stepText, threadSenderOf, watcherInSteps, withNotes, type BotAwaySpan, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { summaryPresence, type BotPresenceLead } from '../../../shared/bots/personal/presence'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { jumpToMessage } from './botMessageJump'
@@ -702,6 +702,16 @@ function BotExchangeLine({ exchange, open, onToggle, chatBot, remote }: { exchan
   </p>
 }
 
+/** One update in "While you were away" (`awayGroup`): its opening line, which opens its message under it and folds it again. */
+function BotAwayItem({ message, open, onToggle }: { message: BotChatMessage; open: boolean; onToggle(id: string): void }) {
+  return <p className="bot-away-item">
+    <button type="button" aria-expanded={open} onClick={() => onToggle(message.id)}>
+      <span>{awayLine(message)}</span>
+      <ChevronRight size={12} className="bot-exchange-chevron" aria-hidden />
+    </button>
+  </p>
+}
+
 /**
  * What the chat's one live bubble shows: what its lead is doing now (`doing`), and how many more things run beside it
  * (`more`, "+2 more"). `work`: the lead is a job the owner asked for (`useWorkBubble`), not the chat's turn: it never
@@ -1238,7 +1248,8 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
           </div>}
         </>}
         input={draft}
-        onInputChange={pasted.change}
+        // While the owner types, the bot's messages wait (`bots.chat.typing`).
+        onInputChange={(text) => { pasted.change(text); if (text.trim()) store().typing(bot.id) }}
         keyHint={pasted.keyHint}
         attachedFiles={files}
         onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
@@ -1327,6 +1338,19 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const turn = chatLead?.activationId
   const status = useBotsStore((s) => (turn ? s.statuses[turn] : undefined))
   const lastSeq = messages.at(-1)?.seq
+  // What came while the owner was away (`awayGroup`): the bot's messages still unread when they came back to this chat
+  // (it opened, or the window came back into view), noted just before they are marked read, and kept while it shows.
+  const [awayAt, setAwayAt] = useState<{ botId: string; span: BotAwaySpan } | undefined>(undefined)
+  const awaySpan = awayAt?.botId === bot.id ? awayAt.span : undefined
+  const unreadRef = useRef(bot.unread)
+  unreadRef.current = bot.unread
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  const cameBack = useCallback(() => {
+    const count = unreadRef.current
+    const unread = count >= 2 ? messagesRef.current.filter((message) => message.author === 'bot').slice(-count) : []
+    if (unread.length >= 2) setAwayAt({ botId: bot.id, span: { from: unread[0]!.seq, to: unread.at(-1)!.seq } })
+  }, [bot.id])
   // The bot whose chat shows now, for an older page that arrives after the view moved to another.
   const botIdRef = useRef(bot.id)
   botIdRef.current = bot.id
@@ -1350,11 +1374,21 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     }
     return ids
   }, [bot.watchers, messages])
-  const { rows, marks } = useMemo(() => {
+  const { rows, marks, awayRun } = useMemo(() => {
     const shaped = chatRows(resumeOn ? messages.filter((message) => message.id !== resumeOn) : messages, bot.name, (message) => (message.ask ? askAnswerLine(message.ask, message.kind === 'notice') : undefined), hiddenWatchers)
     const lines = cuts.length ? [...notes, ...cuts.map((cut) => ({ id: cut.id, at: cut.at, text: cut.text, cut: true as const }))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) : notes
-    return { rows: withNotes(shaped.rows, lines), marks: shaped.marks }
-  }, [messages, resumeOn, bot.name, notes, cuts, hiddenWatchers])
+    const grouped = awayGroup(withNotes(shaped.rows, lines), awaySpan)
+    return { rows: grouped.rows, marks: shaped.marks, awayRun: grouped.group }
+  }, [messages, resumeOn, bot.name, notes, cuts, hiddenWatchers, awaySpan])
+  // The updates of "While you were away" opened to their message, by message id.
+  const [openAway, setOpenAway] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleAway = useCallback((id: string) => setOpenAway((open) => {
+    const next = new Set(open)
+    if (!next.delete(id)) next.add(id)
+    return next
+  }), [])
+  const awayRunRef = useRef(awayRun)
+  awayRunRef.current = awayRun
   // A bot of another computer sends no change events here: its chips are read again when a chip's line arrives (shared
   // from another window or device) and when its computer is back.
   const shareLines = useMemo(() => rows.map((row) => (row.kind === 'system' ? row.secretShare : undefined)).filter(Boolean).join(' '), [rows])
@@ -1411,6 +1445,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       if (index >= 0 && index < startOf(rows, fromRef.current)) setFrom(rowKey(rows[index]!))
       const folded = exchangeAtRef.current.get(index)
       if (folded) setOpenExchanges((open) => (open.has(folded.id) ? open : new Set(open).add(folded.id)))
+      const group = awayRunRef.current
+      if (group && index >= group.start && index < group.end) setOpenAway((open) => (open.has(id) ? open : new Set(open).add(id)))
     })
     return () => {
       revealers.delete(bot.id)
@@ -1485,19 +1521,29 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     void window.mousse.app.setViewedBot?.(bot.id)?.catch(() => undefined)
     return () => { void window.mousse.app.setViewedBot?.(null)?.catch(() => undefined) }
   }, [bot.id])
+  // The chat opened here, or the owner came back to the window: what they had not read is what came while they were
+  // away, grouped (`cameBack`) before it is marked read. Nothing is read before the chat's first page is.
+  const openedFor = useRef<string | undefined>(undefined)
+  const loaded = Boolean(chat?.loaded)
   useEffect(() => {
-    const readVisible = (): void => {
-      if (lastSeq !== undefined && document.visibilityState === 'visible' && document.hasFocus()) store().markRead(bot.id)
+    if (!loaded) return
+    const readVisible = (back: boolean): void => {
+      if (lastSeq === undefined || document.visibilityState !== 'visible' || !document.hasFocus()) return
+      if (back) cameBack()
+      store().markRead(bot.id)
     }
-    readVisible()
-    window.addEventListener('focus', readVisible)
-    document.addEventListener('visibilitychange', readVisible)
+    const opened = openedFor.current !== bot.id
+    openedFor.current = bot.id
+    readVisible(opened)
+    const back = (): void => readVisible(true)
+    window.addEventListener('focus', back)
+    document.addEventListener('visibilitychange', back)
     return () => {
-      window.removeEventListener('focus', readVisible)
-      document.removeEventListener('visibilitychange', readVisible)
+      window.removeEventListener('focus', back)
+      document.removeEventListener('visibilitychange', back)
     }
     // A computer back from offline is told what was read while it was away.
-  }, [bot.id, lastSeq, store, unreachable])
+  }, [bot.id, lastSeq, store, unreachable, loaded, cameBack])
 
   // Every scroll of the transcript goes through one controller (useBotTranscriptScroll.ts): it follows the end, or
   // holds the row the reader is looking at through every change above or below it. A message the owner sends from
@@ -1765,13 +1811,23 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             ? <Fragment>{day}<BotExchangeLine exchange={exchange} open={exchangeOpen} onToggle={toggleExchange} chatBot={bot.id} remote={remote} /></Fragment>
             : day
           if (exchange && !exchangeOpen) return lead && <Fragment key={key}>{lead}{null}</Fragment>
+          // An update in "While you were away": its line (under the view's own line, on its first row drawn), and its
+          // message only while it is open.
+          const inAway = Boolean(awayRun && index >= awayRun.start && index < awayRun.end)
+          const awayOpen = inAway && openAway.has(message.id)
+          const heading = <Fragment>
+            {lead}
+            {inAway && (index === awayRun!.start || index === start) && <p className="bot-system-line bot-away-line"><span>While you were away</span></p>}
+            {inAway && <BotAwayItem message={message} open={awayOpen} onToggle={toggleAway} />}
+          </Fragment>
+          if (inAway && !awayOpen) return <Fragment key={key}>{heading}{null}</Fragment>
           const sending = index >= rows.length
           // The owner's reply always shows what it answers, so its quote stays from sending to sent. The bot's reply
           // shows it unless that is the message right above it.
           const above = shown[index - 1]
           const quote = Boolean(message.replyTo) && (sending || message.author === 'owner' || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
           return <Fragment key={key}>
-            {lead}
+            {heading}
             {message.author === 'owner'
               ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}

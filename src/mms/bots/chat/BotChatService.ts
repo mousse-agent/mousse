@@ -1544,6 +1544,12 @@ export class BotChatService {
     return { message: this.engine.chat.republish(messageId)! }
   }
 
+  /** `bots.chat.typing`: the owner is typing to the bot; its messages wait (`BotEngine.ownerTyping`). */
+  typing(botId: string): Record<string, never> {
+    this.engine.ownerTyping(botId)
+    return {}
+  }
+
   /** `bots.chat.markRead`: the owner has read up to `seq`. */
   markRead(botId: string, seq: number): Record<string, never> {
     this.engine.markRead(botId, seq)

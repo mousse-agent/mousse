@@ -1862,6 +1862,7 @@ export function remoteBotMethods(options: {
       }
     }),
     method('bots.chat.markRead', async (p, port) => port.markRead(botId(p), p.seq as number)),
+    method('bots.chat.typing', async (p, port) => port.typing(botId(p))),
     method(
       'bots.asks.answer',
       async (p, port, context) => {
