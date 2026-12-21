@@ -310,6 +310,13 @@ export class WorktreeList {
     return handed
   }
 
+  /** Marks the worktree "Keep ready" (never trimmed or removed), or clears it. */
+  async setKeepReady(id: string, keepReady: boolean): Promise<WorktreeRecord | undefined> {
+    await this.ready()
+    await this.update(id, (current) => current.keepReady === keepReady ? undefined : { ...current, keepReady })
+    return this.byId.get(id)
+  }
+
   /**
    * One profile's way to tell whether a worktree is in use now (a turn, queued messages, an open question, a terminal, a
    * command, another thread working in it, a project folder inside it). The list is the installation's, so every live
