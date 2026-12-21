@@ -190,7 +190,8 @@ function sameActiveStatus(
     after?.state === 'active' &&
     before.account === after.account &&
     before.epoch === after.epoch &&
-    before.sequence === after.sequence
+    before.sequence === after.sequence &&
+    before.notAfter === after.notAfter
   )
 }
 

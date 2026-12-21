@@ -404,6 +404,33 @@ describe('account-computer row stability across reconcileGrants', () => {
     expect(statusCalls).toBe(2)
   })
 
+  it('keeps the row when a renewal restores the same sequence with a later notAfter after empty reads', async ({
+    onTestFinished
+  }) => {
+    const s = setup()
+    onTestFinished(s.close)
+    let statusCalls = 0
+    const helper = s.use(
+      s.makeHelper({
+        grants: [],
+        status: () =>
+          ++statusCalls === 1
+            ? { state: 'active', account: 'ab', epoch: 1, sequence: 5, notAfter: 1000 }
+            : { state: 'active', account: 'ab', epoch: 1, sequence: 5, notAfter: 2000 },
+        members: []
+      })
+    )
+    await s.pairing.reconcileGrants(helper, true, false)
+    expect(s.peers.get(s.row.localId)).toMatchObject({
+      localId: s.row.localId,
+      state: 'connected',
+      computerBinding: BINDING_A
+    })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.tornDown).toEqual([])
+    expect(statusCalls).toBe(2)
+  })
+
   it('retries startup recovery when account status starts off and settles signed_out with no event', async ({
     onTestFinished
   }) => {
