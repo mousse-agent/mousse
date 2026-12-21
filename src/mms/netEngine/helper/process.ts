@@ -160,11 +160,14 @@ export function helperProfileId(profileId: string): string {
 /**
  * What the helper hashes, with this computer's machine id and OS user, into the device mark it sends when it signs in to
  * Plus (docs/plans/plus-device-replace.md §2.1). The installation's default profile uses the installation's home, so a
- * wipe or reinstall in the same folder (a new default profile id) is still the same device, and two installations (a dev
- * build and a nightly) never are. Any other profile uses its id. The value never leaves the computer; only the hash does.
+ * wipe or reinstall in the same folder (a new default profile id) is still the same device. Any other profile adds its
+ * id to the home. Two installations (a dev build and a nightly, or a copied folder) never share one. The value never
+ * leaves the computer; only the hash does.
  */
 export function helperDeviceScope(profile: { defaultProfile: boolean; installationHome: string; profileId: string }): string {
-  return profile.defaultProfile ? `default:${profile.installationHome}` : profile.profileId
+  return profile.defaultProfile
+    ? `default:${profile.installationHome}`
+    : `profile:${profile.installationHome}:${profile.profileId}`
 }
 
 /** One run of a helper: its stdio as the app channel's pipe, how it ended, and a kill. */

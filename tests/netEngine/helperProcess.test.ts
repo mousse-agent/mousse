@@ -90,13 +90,20 @@ describe.skipIf(process.platform === 'win32')("init's exit status", () => {
 })
 
 describe('the device scope', () => {
-  it('is the installation home for the default profile, so a reinstall matches and a second installation does not', () => {
+  // Plan rule 8: two profiles or two installations on one computer are never the same device.
+  it('keeps a reinstall of the default profile, and never matches another profile or installation', () => {
     const scope = (defaultProfile: boolean, installationHome: string, profileId: string) =>
       helperDeviceScope({ defaultProfile, installationHome, profileId })
     expect(scope(true, '/home/a/.mousse', 'p1')).toBe(scope(true, '/home/a/.mousse', 'p2'))
-    expect(scope(true, '/home/a/.mousse', 'p1')).not.toBe(scope(true, '/home/a/.mousse-dev', 'p1'))
-    expect(scope(false, '/home/a/.mousse', 'p1')).toBe('p1')
-    expect(scope(false, '/home/a/.mousse', 'p1')).not.toBe(scope(false, '/home/a/.mousse', 'p2'))
+    const all = [
+      scope(true, '/home/a/.mousse', 'p1'),
+      scope(true, '/home/a/.mousse-dev', 'p1'),
+      scope(false, '/home/a/.mousse', 'p2'),
+      // A copied folder keeps its profile ids.
+      scope(false, '/home/a/.mousse-copy', 'p2'),
+      scope(false, '/home/a/.mousse', 'p3')
+    ]
+    expect(new Set(all).size).toBe(all.length)
   })
 })
 
