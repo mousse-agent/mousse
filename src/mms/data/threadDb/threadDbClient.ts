@@ -17,7 +17,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads'
-import { ThreadDbEngine, ThreadDbError } from './threadDbEngine'
+import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine, ThreadDbError } from './threadDbEngine'
 import { finishAllBackgroundSaves } from '../backgroundSaves'
 
 export type ThreadDbOps = {
@@ -108,7 +108,7 @@ export const WORKER_CRASH_BACKOFF = { firstMs: 1_000, maxMs: 5 * 60_000 }
 /** The code of the error an index request gets while its worker backs off: it is skipped, not run. */
 export const WORKER_BACKOFF_CODE = 'THREAD_DB_WORKER_BACKOFF'
 
-type AsyncRole = 'read' | 'index'
+type AsyncRole = 'read' | 'index' | 'maintenance'
 
 /** Unexpected stops in a row of one worker role, and when it may start again. */
 interface CrashRun { crashes: number; delayMs: number; until: number; fellBack?: boolean }
@@ -260,6 +260,8 @@ export class ThreadDbClient {
   private writerStats?: Int32Array
   private reader?: AsyncWorker
   private indexer?: AsyncWorker
+  private maintenance?: AsyncWorker
+  private readonly pendingCheckpoints = new Set<string>()
   private script?: string
   private syncPort?: MessagePort
   /**
@@ -293,7 +295,7 @@ export class ThreadDbClient {
     const script = options.script === null ? undefined : options.script ?? threadDbWorkerScript()
     if (!script) {
       this.mode = 'inline'
-      this.inlineWrite = new ThreadDbEngine({ idleCloseMs: 2_000 })
+      this.inlineWrite = new ThreadDbEngine({ idleCloseMs: THREAD_DB_WRITE_IDLE_CLOSE_MS })
       this.inlineRead = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
       return
     }
@@ -318,8 +320,14 @@ export class ThreadDbClient {
       transferList: [port2],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
     })
+    this.writer.on('message', (message: { maintenance?: string; dir?: string }) => {
+      if (message?.maintenance === 'checkpoint' && typeof message.dir === 'string') {
+        void this.scheduleCheckpoint(message.dir)
+      }
+    })
     this.writer.once('exit', () => markEnded(stats))
     this.writerStats = stats
+    // After the listeners: adding a message listener refs a worker again.
     this.writer.unref()
     // The port is only read synchronously; it must not keep the process alive.
     port1.unref()
@@ -565,11 +573,35 @@ export class ThreadDbClient {
   }
 
   /**
+   * Queues idle WAL checkpoint and incremental vacuum on the dedicated maintenance worker lane,
+   * keeping heavy maintenance off the write worker and out of `Atomics.wait`.
+   */
+  scheduleCheckpoint(dir: string): Promise<void> {
+    if (this.closed || this.inlineWrite) return Promise.resolve()
+    if (this.pendingCheckpoints.has(dir)) return Promise.resolve()
+    this.pendingCheckpoints.add(dir)
+    if (!this.maintenance) {
+      const run = this.backingOff('maintenance')
+      if (run) {
+        this.pendingCheckpoints.delete(dir)
+        return Promise.resolve()
+      }
+      this.maintenance = this.startIdleWorker('maintenance')
+    }
+    return this.maintenance.call('checkpoint', [dir]).then(
+      () => undefined,
+      () => undefined
+    ).finally(() => {
+      this.pendingCheckpoints.delete(dir)
+    })
+  }
+
+  /**
    * An asynchronous worker that ends itself once idle. It is forgotten first, so a request that comes while it
    * closes starts a new worker instead of reaching this one.
    */
   private startIdleWorker(role: AsyncRole): AsyncWorker {
-    const slot = role === 'read' ? 'reader' : 'indexer'
+    const slot = role === 'read' ? 'reader' : role === 'index' ? 'indexer' : 'maintenance'
     const forget = (): boolean => {
       if (this[slot] !== worker) return false
       this[slot] = undefined
@@ -597,7 +629,7 @@ export class ThreadDbClient {
   /** Workers running now, by role, for tests and diagnostics. */
   workerRoles(): string[] {
     if (this.mode === 'inline') return []
-    return [this.writer && 'write', this.reader && 'read', this.indexer && 'index'].filter((role): role is string => Boolean(role))
+    return [this.writer && 'write', this.reader && 'read', this.indexer && 'index', this.maintenance && 'maintenance'].filter((role): role is string => Boolean(role))
   }
 
   /** Closes the write worker's connection to a thread's database (checkpointing it) before its folder moves. */
@@ -618,7 +650,7 @@ export class ThreadDbClient {
     if (this.inlineWrite) {
       return { workers: 0, connections: this.inlineWrite.openCount() + (this.inlineRead?.openCount() ?? 0), workerHeaps: [], workerCrashes: 0 }
     }
-    const held = [this.writerStats, this.reader?.stats, this.indexer?.stats]
+    const held = [this.writerStats, this.reader?.stats, this.indexer?.stats, this.maintenance?.stats]
     let workers = 0
     let connections = 0
     const workerHeaps: number[] = []
@@ -663,7 +695,7 @@ export class ThreadDbClient {
     this.closed = true
     this.inlineRead?.closeEverything()
     this.fallbackRead?.closeEverything()
-    await Promise.all([this.writer?.terminate(), this.reader?.terminate(), this.indexer?.terminate(), ...this.retiring])
+    await Promise.all([this.writer?.terminate(), this.reader?.terminate(), this.indexer?.terminate(), this.maintenance?.terminate(), ...this.retiring])
   }
 }
 

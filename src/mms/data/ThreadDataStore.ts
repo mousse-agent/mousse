@@ -557,10 +557,19 @@ export class ThreadDataStore extends EventEmitter {
     return this.threadDb().saveCount(this.getThreadDir(id))
   }
 
-  /** The thread database's change sequence and epoch. */
+  /** The thread database's change sequence and epoch (from memory when warm to avoid `Atomics.wait`). */
   threadDbPosition(id: string): { seq: number; epoch: number } {
     const dir = this.getThreadDir(id)
+    const cached = this.threadDb().cachedInfo(dir)
+    if (cached) return { seq: cached.seq, epoch: cached.epoch }
     const info = this.threadDb().info(dir)
+    return { seq: info.seq, epoch: info.epoch }
+  }
+
+  /** The thread database's change sequence and epoch without blocking the main thread (read worker on cold miss). */
+  async threadDbPositionAsync(id: string): Promise<{ seq: number; epoch: number }> {
+    const dir = this.getThreadDir(id)
+    const info = await this.threadDb().infoAsync(dir)
     return { seq: info.seq, epoch: info.epoch }
   }
 

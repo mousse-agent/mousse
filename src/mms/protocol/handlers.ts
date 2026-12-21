@@ -3474,7 +3474,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const session = ctx.mms.orchestrator.getOrCreateSession(threadId)
       const all = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
       const shown = newest ? newestPage(all, newest, ROUTED_SNAPSHOT_MESSAGE_BYTES) : { messages: all }
-      const position = ctx.mms.threads.threadDbPosition(threadId)
+      const position = await ctx.mms.threads.threadDbPositionAsync(threadId)
       const mark = ctx.mms.orchestrator.transcriptMark(threadId)
       return {
         ...common,

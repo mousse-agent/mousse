@@ -204,11 +204,19 @@ export function dataFromLoad(load: DbLoad): StoredThreadData {
   return compose(collections, state)
 }
 
+/** How long the write worker keeps an idle thread database open before closing it and queuing maintenance. */
+export const THREAD_DB_WRITE_IDLE_CLOSE_MS = 60_000
+
 export class ThreadDbEngine {
   private readonly connections = new Map<string, Connection>()
 
   /** `onOpenCount` hears the number of open connections each time it changes (the memory monitor's shared counter). */
-  constructor(private readonly options: { idleCloseMs: number; checkpointOnClose?: boolean; onOpenCount?: (count: number) => void }) {}
+  constructor(private readonly options: {
+    idleCloseMs: number
+    checkpointOnClose?: boolean
+    onOpenCount?: (count: number) => void
+    onIdleClose?: (dir: string) => void
+  }) {}
 
   /** Open SQLite connections held by this engine (the memory monitor's count). */
   openCount(): number {
@@ -250,7 +258,10 @@ export class ThreadDbEngine {
     }
     if (connection.timer) clearTimeout(connection.timer)
     if (this.options.idleCloseMs > 0) {
-      const timer = setTimeout(() => this.close(dir), this.options.idleCloseMs)
+      const timer = setTimeout(() => {
+        this.close(dir, this.options.checkpointOnClose !== false)
+        this.options.onIdleClose?.(dir)
+      }, this.options.idleCloseMs)
       timer.unref?.()
       connection.timer = timer
     }
@@ -267,14 +278,14 @@ export class ThreadDbEngine {
     return existsSync(this.path(dir))
   }
 
-  /** Closes the connection; the last close checkpoints the WAL and SQLite removes it. */
-  close(dir: string): void {
+  /** Closes the connection; checkpoints the WAL when requested (default matches `checkpointOnClose`). */
+  close(dir: string, checkpoint = this.options.checkpointOnClose !== false): void {
     const connection = this.connections.get(dir)
     if (!connection) return
     this.connections.delete(dir)
     this.options.onOpenCount?.(this.connections.size)
     if (connection.timer) clearTimeout(connection.timer)
-    if (this.options.checkpointOnClose !== false) try {
+    if (checkpoint) try {
       connection.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
       const free = Number((connection.db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count)
       if (free > 256) connection.db.exec('PRAGMA incremental_vacuum')
@@ -282,6 +293,29 @@ export class ThreadDbEngine {
       // A checkpoint that cannot run now runs at the next open.
     }
     connection.db.close()
+  }
+
+  /**
+   * Runs WAL truncation and incremental vacuum on its own maintenance lane, so idle maintenance never
+   * head-of-line blocks writes or reads on the write worker.
+   */
+  checkpoint(dir: string): { busy: number; log: number; checkpointed: number; vacuumed: boolean } {
+    const connection = this.open(dir)
+    const row = connection.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as
+      | { busy: number; log: number; checkpointed: number }
+      | undefined
+    const busy = Number(row?.busy ?? 0)
+    const log = Number(row?.log ?? 0)
+    const checkpointed = Number(row?.checkpointed ?? 0)
+    let vacuumed = false
+    if (busy === 0) {
+      const free = Number((connection.db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count)
+      if (free > 256) {
+        connection.db.exec('PRAGMA incremental_vacuum')
+        vacuumed = true
+      }
+    }
+    return { busy, log, checkpointed, vacuumed }
   }
 
   closeAll(): void {
@@ -747,6 +781,6 @@ export class ThreadDbEngine {
 
   /** Checkpoints and closes the thread's database before its folder is moved or purged. */
   quiesce(dir: string): void {
-    this.close(dir)
+    this.close(dir, true)
   }
 }
