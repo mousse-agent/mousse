@@ -19,7 +19,8 @@ import { RemoteApi, MmsRemoteBackend, ThreadStreamAdapter, type ThreadSourceEven
 import { newId, type NodeDelegation } from '../../../../src/shared/net'
 import { memoryPair } from '../../harness/MemoryTransport'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
-import { piAdapter } from '../../../run/phase6Fixture'
+import { PI, piAdapter } from '../../../run/phase6Fixture'
+import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../../../src/mms/queue/ThreadExecutionLease'
 
 const resources: Array<() => void | Promise<void>> = [],
   paths: string[] = []
@@ -33,8 +34,8 @@ function temp() {
   return path
 }
 
-async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
-  const mms = await MousseMainService.create({ homeDir: temp(), headless: true, ownerKind: 'test' })
+async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write'], homeDir = temp()) {
+  const mms = await MousseMainService.create({ homeDir, headless: true, ownerKind: 'test' })
   await mms.start()
   resources.push(() => mms.stop())
   const aPath = mms.getProfileHomeDir(),
@@ -136,7 +137,7 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
     await Promise.all([a.opened, b.opened])
     return { a, b }
   }
-  return { mms, aDb, aStore, bStore, aKeys, aIdentity, connect }
+  return { mms, aDb, aStore, bStore, aKeys, aIdentity, connect, dispatcher }
 }
 
 /** A clock whose timers run only when the test flushes them. */
@@ -272,9 +273,9 @@ describe('remote approval requests (SPEC §17)', () => {
     options: [{ id: 'allow', decision: 'allow' as const, scope: 'once' as const }, { id: 'reject', decision: 'reject' as const }],
     tool: { name: 'Bash', input: { command: 'npm test' } }
   }
-  const ask = (p: Awaited<ReturnType<typeof setup>>, threadId: string) => {
-    const outcome = p.mms.questions.requestAnswers(question, threadId, { approval: tag }).then((value) => value, (error: Error) => error.message)
-    return { outcome, requestId: p.mms.questions.listPendingForThread(threadId)[0]!.requestId }
+  const ask = (mms: MousseMainService, threadId: string) => {
+    const outcome = mms.questions.requestAnswers(question, threadId, { approval: tag }).then((value) => value, (error: Error) => error.message)
+    return { outcome, requestId: mms.questions.listPendingForThread(threadId)[0]!.requestId }
   }
   const answer = (b: Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['connect']>>['b'], threadId: string, requestId: string, answers: Record<string, string>, idem = 'a-' + newId('rpc')) =>
     b.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, rpc(idem))
@@ -283,9 +284,8 @@ describe('remote approval requests (SPEC §17)', () => {
     const p = await setup(),
       { b } = await p.connect(),
       thread = p.mms.threads.createThread('Waits'),
-      { outcome, requestId } = ask(p, thread.id)
-    // The phone's message runs on the profile's default model, a pi instance over a scripted adapter: nothing leaves
-    // the process.
+      { outcome, requestId } = ask(p.mms, thread.id)
+    // Any turn in this fixture uses the scripted adapter.
     const pi = piAdapter(() => 'ok')
     p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
     p.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
@@ -296,6 +296,215 @@ describe('remote approval requests (SPEC §17)', () => {
     expect(pending).toEqual([expect.objectContaining({ requestId })])
     expect(p.mms.runEngine.approvals.get(requestId)).toMatchObject({ status: 'pending', decision: null })
     expect(settled).toBe(false)
+  }, 60_000)
+
+  it('holds a steer while a turn started by the phone waits for an answer', async () => {
+    const p = await setup()
+    const { b } = await p.connect()
+    const thread = p.mms.threads.createThread('Remote turn with a card')
+    const asked = Promise.withResolvers<string>()
+    const received: string[] = []
+    const pi = piAdapter(() => 'ok', { humanSteerMode: 'native', interrupt: true })
+    const start = pi.startTurn.bind(pi)
+    pi.startTurn = async (input, sink, { delivery, ...control }, host) => {
+      const { outcome, requestId } = ask(p.mms, thread.id)
+      const unregister = delivery.register({
+        offer: (batch) => {
+          received.push(batch.text)
+          delivery.consumed(batch.token)
+        }
+      })
+      try {
+        asked.resolve(requestId)
+        await outcome
+        await delivery.atBoundary()
+        return await start(input, sink, { delivery, ...control }, host)
+      } finally {
+        unregister()
+      }
+    }
+    p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
+    p.mms.orchestrator.setThreadModelOverride(thread.id, PI)
+    const send = { ...rpc('start-phone-turn'), deadlineMs: 15_000 }
+    const sending = b.rpc('orchestrator.send', { threadId: thread.id, content: 'Start a scripted turn' }, send)
+    try {
+      const requestId = await Promise.race([asked.promise, sending.then(() => { throw new Error('Turn ended before asking') })])
+      const text = 'Send this after the card'
+      expect(await b.rpc('orchestrator.steer', { threadId: thread.id, run: send.id, text }, rpc('steer-while-waiting'))).toMatchObject({ ok: true })
+      expect(received).toEqual([])
+      expect(p.mms.questions.getPending(requestId)).not.toBeNull()
+      expect(await answer(b, thread.id, requestId, { permission: 'reject' })).toMatchObject({ ok: true })
+      expect(await sending).toMatchObject({ text: 'ok' })
+      expect(received).toEqual([text])
+    } finally {
+      p.mms.questions.dismissAllForThread(thread.id)
+      await sending.catch(() => undefined)
+    }
+  }, 60_000)
+
+  async function restartWithApproval() {
+    const homeDir = temp()
+    const first = await MousseMainService.create({ homeDir, headless: true, ownerKind: 'test' })
+    await first.start()
+    const thread = first.threads.createThread('Restored approval')
+    let requestId: string
+    try {
+      first.orchestrator.setThreadModelOverride(thread.id, PI)
+      const run = await first.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-restart', source: 'gui' })
+      if (run.status !== 'accepted') throw new Error('Could not start the scripted run')
+      first.runEngine.markStarting(run.runId)
+      first.runEngine.markRunning(run.runId)
+      first.runEngine.recordExecutionBinding(run.runId, {
+        instanceId: PI.instanceId, driver: 'pi', accountGeneration: 0, homeId: 'default', configRevision: 0, model: PI.model,
+        policy: { mode: 'default', origin: 'interactive', approvals: 'ask', permissionMode: 'accept_edits' }
+      })
+      requestId = ask(first, thread.id).requestId
+    } finally {
+      await first.stop()
+    }
+    return { ...await setup(undefined, homeDir), thread, requestId }
+  }
+
+  it.each(['the person', 'the person while another process owns the lease', 'an agent'] as const)('delivers a phone message once after a restored approval answered by %s', async (actor) => {
+    const p = await restartWithApproval()
+    const { thread, requestId } = p
+    const { b } = await p.connect()
+    const message = 'Please skip the sample action'
+    const delivered = Promise.withResolvers<void>()
+    const pi = piAdapter(input => {
+      if (input.prompt.endsWith(message)) delivered.resolve()
+      return 'ok'
+    })
+    p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
+    expect(p.mms.runEngine.approvals.get(requestId)).toMatchObject({ status: 'pending', answerPath: 'continue' })
+    expect(p.mms.orchestrator.isTurnActive(thread.id)).toBe(false)
+
+    const params = { threadId: thread.id, content: message }
+    const sent = await b.rpc('orchestrator.send', params, rpc('phone-after-restart'))
+    expect(sent).toMatchObject({ status: 'queued' })
+    expect(await b.rpc('orchestrator.send', params, rpc('phone-after-restart'))).toEqual(sent)
+    expect(pi.turns).toEqual([])
+    expect(await b.rpc('queue.list', { threadId: thread.id }, rpc())).toMatchObject({ items: [{ content: message }] })
+    expect(p.mms.runEngine.approvals.get(requestId)).toMatchObject({ status: 'pending', decision: null })
+
+    const peerLease = actor === 'the person while another process owns the lease'
+    const lease = peerLease ? tryAcquireExecutionLease(p.mms.threads.getThreadDir(thread.id), { source: 'test-peer' }) : null
+    try {
+      if (peerLease) expect(lease).not.toBeNull()
+      if (actor === 'an agent') {
+        p.mms.runEngine.delegations.createLineage({ threadId: thread.id, parentThreadId: 'parent-thread', parentRunId: 'parent-run', relationship: 'subagent' })
+        expect(p.mms.questions.settle(requestId, { permission: 'reject' }, {
+          kind: 'agent', threadId: 'parent-thread', runId: 'parent-run', permissionMode: 'full'
+        })).toMatchObject({ ok: true })
+      } else {
+        expect(await answer(b, thread.id, requestId, { permission: 'reject' })).toMatchObject({ ok: true })
+      }
+      if (lease) {
+        await vi.waitFor(() => expect(p.mms.runEngine.queue.list(thread.id).map(item => item.content))
+          .toEqual(['Continue where you left off.', message]))
+        expect(pi.turns).toEqual([])
+      }
+    } finally {
+      if (lease) releaseExecutionLeaseHandle(lease)
+    }
+    await delivered.promise
+    expect(pi.turns.map(turn => turn.prompt)).toEqual(actor === 'an agent'
+      ? [expect.stringMatching(/denied:[\s\S]*Please skip the sample action$/)]
+      : [expect.stringContaining('Continue where you left off.'), message])
+    expect(p.mms.orchestrator.getMessages(thread.id).filter(row => row.role === 'user' && row.content === message)).toHaveLength(1)
+  }, 60_000)
+
+  it.each([false, true])('only acknowledges input saved during shutdown (cancel first: %s)', async (cancelFirst) => {
+    const p = await setup()
+    const { a } = await p.connect()
+    const thread = p.mms.threads.createThread('Phone send during shutdown')
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const pi = piAdapter(() => 'ok')
+    p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
+    p.mms.orchestrator.setThreadModelOverride(thread.id, PI)
+    const gate = vi.spyOn(p.mms.orchestrator, 'waitForThreadFolders').mockImplementationOnce(async (_threadId, _folders, signal) => {
+      entered.resolve()
+      await release.promise
+      return signal?.aborted ? 'aborted' : 'ready'
+    })
+    const signal = new AbortController()
+    const params = { threadId: thread.id, content: 'Send during setup' }
+    const context = { id: newId('rpc'), caller: a.peer, signal: signal.signal, deadlineAt: Date.now() + 15_000, progress: () => undefined }
+    const sent = p.dispatcher.dispatch('orchestrator.send', params, 'send-during-shutdown', context)
+    const settled = sent.catch((error: unknown) => error)
+    try {
+      await Promise.race([entered.promise, sent.then(() => { throw new Error('Turn ended before setup') })])
+      if (cancelFirst) signal.abort()
+      p.mms.beginShutdown()
+      if (!cancelFirst) signal.abort()
+      release.resolve()
+      const result = await settled
+      if (cancelFirst) {
+        expect(result).toBeInstanceOf(Error)
+        expect(p.mms.runEngine.queue.list(thread.id)).toEqual([])
+      } else {
+        expect(result).toMatchObject({ status: 'queued' })
+        expect(await p.dispatcher.dispatch('orchestrator.send', params, 'send-during-shutdown', {
+          ...context, id: newId('rpc'), signal: new AbortController().signal
+        })).toEqual(result)
+        expect(p.mms.runEngine.queue.list(thread.id)).toMatchObject([{ content: params.content }])
+      }
+      expect(pi.turns).toEqual([])
+    } finally {
+      release.resolve()
+      await settled
+      gate.mockRestore()
+    }
+  }, 60_000)
+
+  it.each(['cancelled before the queue write', 'cancelled after the queue write', 'queue write fails'] as const)('settles a phone message when %s', async (when) => {
+    const p = await restartWithApproval()
+    const { a } = await p.connect()
+    const signal = new AbortController()
+    const params = { threadId: p.thread.id, content: 'Keep this message' }
+    const context = { id: newId('rpc'), caller: a.peer, signal: signal.signal, deadlineAt: Date.now() + 5_000, progress: () => undefined }
+    const send = () => p.dispatcher.dispatch('orchestrator.send', params, 'send-before-answer', context)
+    if (when === 'cancelled before the queue write') {
+      const dispatch = p.mms.runEngine.dispatch.bind(p.mms.runEngine)
+      const hook = vi.spyOn(p.mms.runEngine, 'dispatch').mockImplementationOnce((...args) => {
+        signal.abort()
+        return dispatch(...args)
+      })
+      try {
+        await expect(send()).rejects.toBeInstanceOf(Error)
+      } finally {
+        hook.mockRestore()
+      }
+      expect(p.mms.runEngine.queue.list(p.thread.id)).toEqual([])
+    } else if (when === 'cancelled after the queue write') {
+      p.mms.orchestrator.once('queue-updated', () => signal.abort())
+      const result = await send()
+      expect(signal.signal.aborted).toBe(true)
+      expect(result).toMatchObject({ status: 'queued' })
+      expect(await p.dispatcher.dispatch('orchestrator.send', params, 'send-before-answer', {
+        ...context, id: newId('rpc'), signal: new AbortController().signal
+      })).toEqual(result)
+      expect(p.mms.runEngine.queue.list(p.thread.id)).toMatchObject([{ content: params.content }])
+    } else {
+      const mutate = p.mms.runEngine.queue.mutate.bind(p.mms.runEngine.queue)
+      const hook = vi.spyOn(p.mms.runEngine.queue, 'mutate').mockImplementation((threadId, change, options) =>
+        mutate(threadId, (items) => {
+          const next = change(items)
+          if (next.some(item => item.content === params.content)) throw new Error('Fixture queue write failure')
+          return next
+        }, options)
+      )
+      try {
+        await expect(send()).resolves.toEqual({ text: '', silent: false, error: 'Fixture queue write failure' })
+      } finally {
+        hook.mockRestore()
+      }
+      expect(p.mms.runEngine.queue.list(p.thread.id)).toEqual([])
+      expect(p.mms.runEngine.store.listQueuedRuns(p.thread.id)).toEqual([])
+    }
+    expect(p.mms.questions.getPending(p.requestId)).not.toBeNull()
+    expect(p.mms.orchestrator.isTurnActive(p.thread.id)).toBe(false)
   }, 60_000)
 
   it('a phone is not offered "Always for this thread" and cannot make a rule: it can allow once, and it has no way to list or revoke rules', async () => {
