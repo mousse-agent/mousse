@@ -49,9 +49,9 @@ describe('bots.db v10 → v11', () => {
     expect(store.db.userVersion()).toBe(BOTS_DB_VERSION)
     for (const [table, rows] of Object.entries(before)) {
       const columns = Object.keys(rows[0]!).join(',')
-      // v25 resets the count of reminders: nothing reminds the owner any more (the needs-you slot).
-      const kept = table === 'bot_questions' || table === 'bot_actions' ? rows.map((row) => ({ ...row, nudges: 0 })) : rows
-      expect(store.all(`SELECT ${columns} FROM ${table}`)).toEqual(kept)
+      // v25 clears the reminder counts of questions and held actions; every other field stays as it was.
+      const expected = table === 'bot_questions' || table === 'bot_actions' ? rows.map((row) => ({ ...row, nudges: 0 })) : rows
+      expect(store.all(`SELECT ${columns} FROM ${table}`)).toEqual(expected)
     }
     expect(store.get('SELECT work_id FROM bot_reminders')).toEqual({ work_id: null })
     const schema = (s: BotStore) => s.all("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")
