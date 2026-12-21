@@ -188,7 +188,7 @@ async function loadExplicitSkills(
 }
 
 /** The session sentence of a turn that attaches the MCP relay. */
-export const RELAY_SESSION_INSTRUCTION = 'The user\'s MCP servers set up in Mousse are also available through the "mousse-relay" server as <server>__<tool>.'
+export const RELAY_SESSION_INSTRUCTION = 'The user\'s MCP servers set up in Mousse are also available through the Mousse relay MCP server listed in this session (named "mousse-relay" or a suffixed name such as "mousse-relay_<id>") as <server>__<tool>.'
 
 /**
  * The session sentence every thread agent gets, with or without Mousse's tools. A finished turn shows only its last

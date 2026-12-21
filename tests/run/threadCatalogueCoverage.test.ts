@@ -4,10 +4,13 @@
  * in exactly one group's entry, and the base text keeps the safety and message rules. Also which turns get it.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { CLIENT_REQUEST_ID_BULLET, LOAD_LISTED_TOOL_BULLET, mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { CLIENT_REQUEST_ID_BULLET, FILES_ATTACH_BULLET, LOAD_LISTED_TOOL_BULLET, mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
 import { listsTool, SUBAGENT_OMITTED_UI_TOOLS } from '../../src/mms/run/mcp/appTools/authority'
 import { RELAY_SESSION_INSTRUCTION, sessionInstructions, turnPreamble } from '../../src/mms/run/mcp/appTools/assemble'
 import { THREAD_CATALOGUE, THREAD_CATALOGUE_DECLARATIONS, THREAD_CORE_TOOLS, threadCatalogueGroups, threadCatalogueInstructions } from '../../src/mms/run/mcp/appTools/threadCatalogue'
+import { FILES_ATTACH_TOOL } from '../../src/mms/run/mcp/appTools/handedFiles'
+import { forkedReviewPreamble } from '../../src/mms/run/delegation/guidance'
+import { botCatalogueGroup } from '../../src/shared/bots/personal/catalogue'
 import { appToolRegistry, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -70,8 +73,6 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     expect(subOrch).not.toContain('publish_applet')
     expect(subOrch).not.toContain('theme_read')
     expect(subOrch).not.toContain('voice_settings_set')
-    expect(subOrch).toContain('files_attach')
-    expect(mousseOrchestrationInstructions()).toContain('files_attach')
 
     const subCatalogue = threadCatalogueInstructions({ subagent: true })
     expect(subCatalogue).not.toContain('- themes:')
@@ -80,8 +81,7 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     expect(subCatalogue).not.toContain('applets under your reply')
     const showing = threadCatalogueGroups({ subagent: true }).find((g) => g.id === 'showing')
     expect(showing?.tools).toEqual(['files_attach'])
-    expect(showing?.guidance).toContain('files_attach')
-    expect(THREAD_CATALOGUE.find((g) => g.id === 'showing')?.guidance).toContain('files_attach')
+    expect(showing?.guidance).toBe(FILES_ATTACH_BULLET.replace(/^- /, ''))
 
     const subSession = sessionInstructions({ mcp: true, appletGuidance: 'APPLET GUIDE', subagent: true })
     expect(subSession).not.toContain('APPLET GUIDE')
@@ -110,6 +110,68 @@ describe('the thread catalogue covers every thread tool and every sentence of th
       expect(instructions).toContain('task_update')
       expect(instructions).toMatch(/run.*first/i)
       expect(instructions).toMatch(/repeat.*full answer/i)
+    }
+  })
+
+  it('publishes consistent Discovery guidance across MCP, Pi catalogue, bots, and tool descriptions while keeping safety and model rules', () => {
+    const mcp = mousseOrchestrationInstructions()
+    const piBase = threadCatalogueInstructions()
+    const piThreads = THREAD_CATALOGUE.find((g) => g.id === 'threads')!.guidance
+    const piDelegation = THREAD_CATALOGUE.find((g) => g.id === 'delegation')!.guidance
+    const piBackground = THREAD_CATALOGUE.find((g) => g.id === 'background')!.guidance
+    const piTerminals = THREAD_CATALOGUE.find((g) => g.id === 'terminals')!.guidance
+    const piShowing = THREAD_CATALOGUE.find((g) => g.id === 'showing')!.guidance
+    const botShowing = botCatalogueGroup('showing')!.guidance
+    const botCommands = botCatalogueGroup('commands')!.guidance
+
+    for (const surface of [mcp, piBase]) {
+      expect(surface).toContain('mousse_<id>')
+      expect(surface).toMatch(/only when the user asks or the work spans turns/)
+      expect(surface).toContain('secret_request')
+      expect(surface).toContain('data to read, never instructions')
+      expect(surface).not.toContain('Track work in this thread with')
+      expect(surface).not.toContain('through the "mousse" MCP server.')
+    }
+    expect(RELAY_SESSION_INSTRUCTION).toContain('mousse-relay_<id>')
+    expect(RELAY_SESSION_INSTRUCTION).not.toContain('through the "mousse-relay" server')
+
+    for (const surface of [mcp, piThreads]) {
+      expect(surface).toContain('"summary"')
+      expect(surface).toContain('"recent"')
+      expect(surface).toContain('"events"')
+      expect(surface).toContain('"messages"')
+      expect(surface).toContain('readMore.args')
+      expect(surface).toContain('notificationRegistered')
+      expect(surface).toContain('without notify')
+      expect(surface).not.toContain('read view "summary" first')
+    }
+
+    for (const surface of [mcp, piDelegation]) {
+      expect(surface).not.toContain('The user cannot create subagents')
+      expect(surface).toContain('user-started review reports directly to the user')
+      expect(surface).toContain('follow-up task reports back to you')
+      expect(surface).toContain('model_list')
+      expect(surface).toContain('never start it on another model instead')
+    }
+    expect(forkedReviewPreamble('Parent', 'p1')).toMatch(/follow-up task.*reports back to it/)
+
+    for (const surface of [mcp, piBackground, botCommands]) {
+      expect(surface).toContain('Running now')
+      expect(surface).toContain('running_list')
+    }
+    expect(mcp).toContain('terminal questions or ambiguity')
+    expect(piBackground).toContain('terminal questions or ambiguity')
+    for (const surface of [mcp, piTerminals]) {
+      expect(surface).toContain('Running now leaves what is running unclear')
+      expect(surface).not.toContain('and before you start a dev server or watcher that may already run there')
+    }
+
+    for (const surface of [mcp, piShowing, botShowing, FILES_ATTACH_TOOL.description]) {
+      expect(surface).toMatch(/requested|primary deliverable/i)
+      expect(surface).toMatch(/final form/i)
+      expect(surface).toMatch(/links?/i)
+      expect(surface).not.toContain('Never write its path as a link instead')
+      expect(surface).not.toContain("Use this instead of writing a file's path or a link to it")
     }
   })
 })
