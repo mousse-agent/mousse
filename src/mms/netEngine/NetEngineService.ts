@@ -1658,11 +1658,11 @@ export class NetEngineService implements EngineDirectoryPort {
     return (answer as Record<string, unknown>).cancelled === true
   }
 
-  /** The helper running now. */
+  /** The helper running now, once it has answered `hello`: it takes no other request before. */
   private running(): EngineHelper {
     this.require()
     const helper = this.helper
-    if (!helper) throw new NetError('peer_offline', 'Networking is starting.')
+    if (!helper?.ready()) throw new NetError('peer_offline', 'Networking is starting.')
     return helper
   }
 
