@@ -246,7 +246,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     } as never)
     const makeHelper = (replies: {
       grants: Array<Record<string, unknown>>
-      status?: Record<string, unknown>
+      status?: Record<string, unknown> | (() => Record<string, unknown>)
       members?: Array<Record<string, unknown>>
     }): EngineHelper =>
       ({
@@ -255,7 +255,8 @@ describe('account-computer row stability across reconcileGrants', () => {
         reattach: () => {},
         request: async (op: string) => {
           if (op === 'grants.list') return { grants: replies.grants }
-          if (op === 'account.status') return replies.status ?? {}
+          if (op === 'account.status')
+            return (typeof replies.status === 'function' ? replies.status() : replies.status) ?? {}
           if (op === 'account.devices') return replies.members ? { members: replies.members } : {}
           return {}
         }
@@ -265,6 +266,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       return h
     }
     const close = () => {
+      pairing.stop()
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
@@ -373,5 +375,90 @@ describe('account-computer row stability across reconcileGrants', () => {
     expect(s.policies.has(s.row.localId)).toBe(false)
     expect(s.policies.get(next.localId)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
     expect(s.tornDown).toEqual([s.row.localId])
+  })
+
+  it('keeps the row when the device list expires between status read and list replies', async ({
+    onTestFinished
+  }) => {
+    const s = setup()
+    onTestFinished(s.close)
+    let statusCalls = 0
+    const helper = s.use(
+      s.makeHelper({
+        grants: [],
+        status: () =>
+          ++statusCalls === 1
+            ? { state: 'active', account: 'ab', epoch: 1, sequence: 5 }
+            : { state: 'error', why: 'expired' },
+        members: []
+      })
+    )
+    await s.pairing.reconcileGrants(helper, true, false)
+    expect(s.peers.get(s.row.localId)).toMatchObject({
+      localId: s.row.localId,
+      state: 'connected',
+      computerBinding: BINDING_A
+    })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.tornDown).toEqual([])
+    expect(statusCalls).toBe(2)
+  })
+
+  it('retries startup recovery when account status starts off and settles signed_out with no event', async ({
+    onTestFinished
+  }) => {
+    vi.useFakeTimers()
+    const s = setup()
+    onTestFinished(() => {
+      s.close()
+      vi.useRealTimers()
+    })
+    let state = 'off'
+    const helper = s.use(
+      s.makeHelper({
+        grants: [],
+        status: () => ({ state })
+      })
+    )
+    await s.pairing.reconcileGrants(helper, false, false)
+    expect(s.peers.get(s.row.localId)).toMatchObject({
+      localId: s.row.localId,
+      state: 'connected'
+    })
+    // Helper task settles signed_out without publishing an event.
+    state = 'signed_out'
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
+    expect(s.policies.has(s.row.localId)).toBe(false)
+    expect(s.tornDown).toEqual([s.row.localId])
+  })
+
+  it('stops startup off retries after 15 attempts when status never settles', async ({
+    onTestFinished
+  }) => {
+    vi.useFakeTimers()
+    const s = setup()
+    onTestFinished(() => {
+      s.close()
+      vi.useRealTimers()
+    })
+    let statusCalls = 0
+    const helper = s.use(
+      s.makeHelper({
+        grants: [],
+        status: () => {
+          statusCalls += 1
+          return { state: 'off' }
+        }
+      })
+    )
+    await s.pairing.reconcileGrants(helper, false, false)
+    await vi.advanceTimersByTimeAsync(20_000)
+    // Initial startup check + 15 bounded retries.
+    expect(statusCalls).toBe(16)
+    expect(s.peers.get(s.row.localId)).toMatchObject({
+      localId: s.row.localId,
+      state: 'connected'
+    })
   })
 })
