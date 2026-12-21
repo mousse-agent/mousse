@@ -303,10 +303,12 @@ const STANDALONE_INDEX_WRITE_MS = 1_000
 
 /**
  * The standalone index's writer: its entries as last read or written, the entry edits not yet written, the debounce
- * timer and the flush on its way. One per `threads-index.json` in this process, shared by every store on that folder
- * (`acquireStandaloneIndexWriter`), so a flush is never stale against a write another store made: they bump one
- * generation. Another process never writes the file meanwhile: one daemon owns an installation (the owner lease in
- * `MousseMainService.create`).
+ * timer and the flush on its way. One per `threads-index.json` in this process, shared by every store on that folder,
+ * so a flush is never stale against a write another store made: they bump one generation. A store never keeps the
+ * writer itself; it looks it up by path on each use (`standaloneIndexWriterAt`), so no store can write through an
+ * old one. The writer is dropped only when no store has it open and it has no work left (`dropIdleStandaloneIndexWriter`);
+ * a store that opens while a flush, retry or debounce is outstanding joins that same writer. Another process never
+ * writes the file meanwhile: one daemon owns an installation (the owner lease in `MousseMainService.create`).
  */
 interface StandaloneIndexWriter {
   entries: Thread[] | null
@@ -318,27 +320,28 @@ interface StandaloneIndexWriter {
   writeInFlight: Promise<void> | null
   dirty: boolean
   gen: number
+  /** Stores that have it open (constructed and not yet closed). */
   users: number
 }
 
 const standaloneIndexWriters = new Map<string, StandaloneIndexWriter>()
 
-function acquireStandaloneIndexWriter(indexPath: string): StandaloneIndexWriter {
-  const key = resolve(indexPath)
+function standaloneIndexWriterAt(key: string): StandaloneIndexWriter {
   let writer = standaloneIndexWriters.get(key)
   if (!writer) {
     writer = { entries: null, stamp: undefined, pending: new Map(), entrySeq: 0, writeInFlight: null, dirty: false, gen: 0, users: 0 }
     standaloneIndexWriters.set(key, writer)
   }
-  writer.users += 1
   return writer
 }
 
-function releaseStandaloneIndexWriter(indexPath: string, writer: StandaloneIndexWriter): void {
-  writer.users -= 1
-  const key = resolve(indexPath)
-  if (writer.users <= 0 && standaloneIndexWriters.get(key) === writer) standaloneIndexWriters.delete(key)
+/** Drops the writer once nothing needs it: no open store, no flush on its way, no retry or debounce timer, no unwritten edit. */
+function dropIdleStandaloneIndexWriter(key: string): void {
+  const writer = standaloneIndexWriters.get(key)
+  if (!writer || writer.users > 0 || writer.writeInFlight || writer.timer || writer.pending.size || writer.dirty) return
+  standaloneIndexWriters.delete(key)
 }
+
 /** Ids `getThread` found nowhere, kept while the lists are as they were; dropped whole past this many. */
 const MISSING_THREADS_MAX = 1_000
 /** `freshGroups` key of the standalone index file itself (group keys are '' and project ids). */
@@ -441,7 +444,8 @@ export class ThreadDataStore extends EventEmitter {
 
   constructor(private projectManager: ProjectManager, private readonly homeDir = getMousseHomeDir(), options: { profileId?: string } = {}) {
     super()
-    this.indexWriter = acquireStandaloneIndexWriter(join(homeDir, 'threads-index.json'))
+    this.indexWriterKey = resolve(join(homeDir, 'threads-index.json'))
+    this.indexWriter.users += 1
     this.storageLayout = new ThreadStorageLayout(homeDir)
     this.lifecycleStore = new ResourceLifecycleStore({ profileId: options.profileId ?? 'default', profileHome: homeDir })
     registerThreadLifecycleGate(homeDir, this.lifecycleStore)
@@ -631,9 +635,10 @@ export class ThreadDataStore extends EventEmitter {
   closeThreadStorage(): void {
     this.flushMetaTouches()
     this.flushStandaloneIndex()
-    if (!this.indexWriterReleased) {
-      this.indexWriterReleased = true
-      releaseStandaloneIndexWriter(this.standaloneIndexPath(), this.indexWriter)
+    if (!this.indexWriterClosed) {
+      this.indexWriterClosed = true
+      this.indexWriter.users -= 1
+      dropIdleStandaloneIndexWriter(this.indexWriterKey)
     }
     this.stopSearchIndexSweep()
     const store = this.threadDbStore
@@ -2760,8 +2765,12 @@ export class ThreadDataStore extends EventEmitter {
    * once, so a crash can lose a second of list metadata but never a thread. A write from outside shows as a new stamp
    * on the file, checked at most once per stretch of work; the file is then read again with the unwritten changes kept.
    */
-  private readonly indexWriter: StandaloneIndexWriter
-  private indexWriterReleased = false
+  private readonly indexWriterKey: string
+  private indexWriterClosed = false
+  /** Looked up on every use, never kept: see `StandaloneIndexWriter`. */
+  private get indexWriter(): StandaloneIndexWriter {
+    return standaloneIndexWriterAt(this.indexWriterKey)
+  }
 
   /** The index entries, every thread's, visible or not; never to be changed by the caller. `now`: compare with the file now. */
   private standaloneIndexEntries(now = false): Thread[] {
@@ -2853,6 +2862,7 @@ export class ThreadDataStore extends EventEmitter {
       return this.indexWriter.writeInFlight
     }
     if (!this.indexWriter.pending.size && !this.indexWriter.dirty) {
+      dropIdleStandaloneIndexWriter(this.indexWriterKey)
       return Promise.resolve()
     }
     let snapshot: Thread[]
@@ -2901,6 +2911,7 @@ export class ThreadDataStore extends EventEmitter {
       if (!failed && (this.indexWriter.dirty || this.indexWriter.pending.size)) {
         void this.flushStandaloneIndexAsync()
       }
+      dropIdleStandaloneIndexWriter(this.indexWriterKey)
     })
     this.indexWriter.writeInFlight = run
     return run

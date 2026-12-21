@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const fsyncCalls = vi.hoisted(() => ({ count: 0 }))
+/** How many coming synchronous renames onto `threads-index.json` fail with EIO. */
+const syncIndexRenameFailures = vi.hoisted(() => ({ left: 0 }))
 const asyncWriteGate = vi.hoisted(() => ({
   syncGate: null as { entered: () => void; wait: Promise<void> } | null,
   renameGate: null as { entered: () => void; wait: Promise<void> } | null,
@@ -15,6 +17,13 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return {
     ...actual,
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      if (syncIndexRenameFailures.left > 0 && String(args[1]).endsWith('threads-index.json')) {
+        syncIndexRenameFailures.left -= 1
+        throw Object.assign(new Error('EIO: injected rename failure'), { code: 'EIO' })
+      }
+      return actual.renameSync(...args)
+    },
     fsyncSync: (...args: Parameters<typeof actual.fsyncSync>) => {
       fsyncCalls.count += 1
       return actual.fsyncSync(...args)
@@ -72,6 +81,13 @@ vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>()
   return {
     ...actual,
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      if (syncIndexRenameFailures.left > 0 && String(args[1]).endsWith('threads-index.json')) {
+        syncIndexRenameFailures.left -= 1
+        throw Object.assign(new Error('EIO: injected rename failure'), { code: 'EIO' })
+      }
+      return actual.renameSync(...args)
+    },
     fsyncSync: (...args: Parameters<typeof actual.fsyncSync>) => {
       fsyncCalls.count += 1
       return actual.fsyncSync(...args)
@@ -99,6 +115,7 @@ describe('daemon hot writes budget', () => {
     asyncWriteGate.syncGate = null
     asyncWriteGate.renameGate = null
     asyncWriteGate.dirSyncGate = null
+    syncIndexRenameFailures.left = 0
     previousHome = process.env.MOUSSE_HOME
     root = mkdtempSync(join(tmpdir(), 'mousse-hot-writes-'))
     process.env.MOUSSE_HOME = root
@@ -220,6 +237,45 @@ describe('daemon hot writes budget', () => {
     expect(after.find((entry) => entry.id === first.id)?.archivedAt).toBeTruthy()
     a.closeThreadStorage()
     b.closeThreadStorage()
+  })
+
+  it('keeps a thread a reopened store creates while the closed store retries its failed close flush', async () => {
+    const projects = new ProjectManager(root)
+    const old = new ThreadDataStore(projects, root)
+    projects.setThreadStore(old)
+    const first = old.createThread('First')
+    // Only the retry timer is passed in; every write still runs for real.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let reopened: ThreadDataStore
+    let release!: () => void
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => { markEntered = resolve })
+    const wait = new Promise<void>((resolve) => { release = resolve })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      old.setThreadArchived(first.id, true)
+      syncIndexRenameFailures.left = 1
+      old.closeThreadStorage()
+      expect(syncIndexRenameFailures.left).toBe(0)
+      const reopenedProjects = new ProjectManager(root)
+      reopened = new ThreadDataStore(reopenedProjects, root)
+      reopenedProjects.setThreadStore(reopened)
+      asyncWriteGate.syncGate = { entered: markEntered, wait }
+      vi.advanceTimersByTime(1_000)
+    } finally {
+      vi.useRealTimers()
+      warn.mockRestore()
+    }
+    await entered
+    const second = reopened.createThread('Second')
+    release()
+    await drainIndexWrites(old)
+    await drainIndexWrites(reopened)
+
+    const disk = JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string; archivedAt?: string }>
+    expect(disk.map((entry) => entry.id)).toEqual(expect.arrayContaining([first.id, second.id]))
+    expect(disk.find((entry) => entry.id === first.id)?.archivedAt).toBeTruthy()
+    reopened.closeThreadStorage()
   })
 
   it('keeps a thread created while an async standalone index flush is in flight', async () => {
