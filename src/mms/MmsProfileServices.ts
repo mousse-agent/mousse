@@ -3284,9 +3284,10 @@ export class MmsProfileServices {
     this.mcpManager.beginShutdown()
     this.chatNetwork?.beginShutdown()
     this.updateRolloutsInstance?.stop()
+    // The turn sees the profile shutdown before its device connection closes.
+    this.orchestrator.beginShutdown()
     this.net.beginShutdown()
     this.platform.beginShutdown()
-    this.orchestrator.beginShutdown()
     this.scheduled.beginShutdown()
     if (this.botSweepTimer) clearInterval(this.botSweepTimer)
     this.botSweepTimer = null

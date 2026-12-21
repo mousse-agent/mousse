@@ -995,9 +995,10 @@ export interface RpcMethod {
   /**
    * The handler never stops for a cancel (it does not read `signal`), so a result it returns is its whole outcome: it is
    * recorded as done even when the caller left while it ran, and a retry under the same key gets it. Without this, a
-   * handler that returns after a cancel is recorded as uncertain, since it may have stopped half way.
+   * handler that returns after a cancel is recorded as uncertain, since it may have stopped half way. A predicate
+   * can recognize receipts from handlers that allow cancellation before saving their input.
    */
-  finishesOnCancel?: boolean
+  finishesOnCancel?: boolean | ((result: unknown) => boolean)
   /**
    * An earlier call under the same key ended with no known outcome (this computer stopped while it ran, or its handler
    * failed half way), and none runs now. `recover` finds what that call did, by the request's own id in the params (a
