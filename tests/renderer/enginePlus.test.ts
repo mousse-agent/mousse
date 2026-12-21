@@ -470,7 +470,14 @@ describe('Mousse ID in Settings → Devices', () => {
     expect(host.querySelector('[data-plus-account] .hidden-email')?.getAttribute('aria-label')).toBe('Show email')
     expect(host.querySelector('[data-settings-anchor="account-mousse-plus"] .plus-avatar')?.getAttribute('data-plus-avatar')).toBe('default')
     await click(button('Manage in dashboard'))
-    expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.mousse.work')
+    expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.mousse.work/')
+  })
+
+  it('opens Manage in dashboard on the Plus website this computer uses', async () => {
+    const d = daemon({ plus: { ...LINKED, dashboard: 'https://dash.plus.test' } })
+    await mount()
+    await click(button('Manage in dashboard'))
+    expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.plus.test/')
   })
 
   it('names the username and shows the picture once Plus has a profile', async () => {
@@ -941,6 +948,14 @@ describe('a phone let in from the Mousse ID account (release E2E, F3)', () => {
     await click(menuItem('Remove from your account in the dashboard'))
     expect(d.openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/devices')
     expect(d.called('netEngine.remove')).toEqual([])
+  })
+
+  it('opens Devices on the Plus website this computer uses', async () => {
+    const d = daemon({ plus: { ...LINKED, dashboard: 'https://dash.plus.test' }, devices: [{ ...phone, fromAccount: true }] })
+    await mount()
+    await click(canUseActions('Phone'))
+    await click(menuItem('Remove from your account in the dashboard'))
+    expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.plus.test/devices')
   })
 
   it('a paired phone still offers Remove', async () => {

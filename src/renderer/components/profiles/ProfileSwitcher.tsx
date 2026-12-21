@@ -382,7 +382,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       </button>
     )}
     {signedIn && (
-      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => { setOpen(false); openPlusDashboard() }}>
+      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => { setOpen(false); openPlusDashboard(plusAccount.plus) }}>
         <ExternalLink size={16} /><span>Manage in dashboard</span>
       </button>
     )}

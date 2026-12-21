@@ -511,7 +511,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         label: 'Remove from your account in the dashboard',
         action: 'engine-account-dashboard',
         title: 'It is on your Mousse ID account: it goes from every computer when you remove it there.',
-        onSelect: openPlusDevices
+        onSelect: () => openPlusDevices(status?.plus)
       })
     if (removable.length && status?.identity && !retired)
       menu.push({
