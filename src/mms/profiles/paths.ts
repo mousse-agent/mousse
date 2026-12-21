@@ -62,6 +62,7 @@ export interface ProfilePaths {
   /** Everything Mousse Extensions keeps for this profile: registries, catalog cache, package blobs, state, sessions. */
   readonly extensionsDir: string
   readonly lineEditsJson: string
+  readonly lineEditsDb: string
 }
 
 export function createInstallationPaths(homeDir: string): InstallationPaths {
@@ -128,7 +129,8 @@ export function createProfilePaths(installation: InstallationPaths, profileId: s
     mcpOAuthDir: join(root, 'secrets', 'mcp-oauth'),
     agentConfigsDir: join(root, 'agent-configs'),
     extensionsDir: join(root, 'extensions'),
-    lineEditsJson: join(root, 'line-edits.json')
+    lineEditsJson: join(root, 'line-edits.json'),
+    lineEditsDb: join(root, 'line-edits.db')
   }
   return Object.freeze(paths)
 }
