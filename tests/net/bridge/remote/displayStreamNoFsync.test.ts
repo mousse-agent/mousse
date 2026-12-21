@@ -54,57 +54,57 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
     expect(autoCp).toBe(0)
   })
 
-  it('commits storeSealed display events with synchronous=NORMAL and restores FULL immediately', async () => {
+  const level = (db: NetDatabase): number =>
+    (db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
+
+  it('commits storeSealed display events on the display connection at NORMAL while the ledger connection stays FULL', async () => {
     const { db, store, emit } = await setup()
-    const seenModes: number[] = []
+    const seen: Array<{ level: number; autocheckpoint: number; sizeLimit: number }> = []
     const origAppend = store.appendAsAuthority.bind(store)
     store.appendAsAuthority = (...args) => {
-      const mode = (db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
-      seenModes.push(mode)
+      seen.push({
+        level: level(db),
+        autocheckpoint: (db.database.prepare('PRAGMA wal_autocheckpoint').get() as { wal_autocheckpoint: number })
+          .wal_autocheckpoint,
+        sizeLimit: (db.database.prepare('PRAGMA journal_size_limit').get() as { journal_size_limit: number })
+          .journal_size_limit
+      })
       return origAppend(...args)
     }
-
     emit({ type: 'turn.started', data: {} })
     emit({ snapshot: true, value: { text: 'updated' } })
-    expect(seenModes.length).toBeGreaterThanOrEqual(2)
-    expect(seenModes.every((mode) => mode === 1)).toBe(true)
-    // Connection returns to FULL (2) immediately after storeSealed finishes.
-    const afterMode = (db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
-    expect(afterMode).toBe(2)
-
-    // net_executions ledger transactions stay FULL (2).
-    let execMode = -1
-    db.transaction(() => {
-      execMode = (db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
-    })
-    expect(execMode).toBe(2)
+    expect(seen.length).toBeGreaterThanOrEqual(2)
+    // No checkpoint inside a display commit either, and the same WAL trim as the ledger connection.
+    for (const entry of seen) expect(entry).toEqual({ level: 1, autocheckpoint: 0, sizeLimit: WAL_SIZE_LIMIT_BYTES })
+    expect(level(db)).toBe(2)
   })
 
-  it('restores synchronous=FULL even when a display transaction throws', async () => {
-    const { db } = await setup()
-    const displayTx = (db as unknown as { displayTransaction?: <T>(work: () => T) => T }).displayTransaction
-    expect(typeof displayTx).toBe('function')
+  it('commits a ledger write at FULL after a display transaction throws', async () => {
+    const probe = commitLevels()
+    const { db } = await setup({ fault: probe.fault })
+    probe.bind(db)
     expect(() =>
-      displayTx!.call(db, () => {
-        expect((db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous).toBe(1)
+      db.displayTransaction(() => {
+        expect(level(db)).toBe(1)
         throw new Error('boom')
       })
     ).toThrow('boom')
-    expect((db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous).toBe(2)
+    db.transaction(() => undefined)
+    expect(probe.levels).toEqual([2])
   })
 
-  it('runs afterCommit callbacks after restoring synchronous=FULL', async () => {
+  it('runs a display commit\'s afterCommit observers on the ledger connection at FULL', async () => {
     const { db } = await setup()
-    let modeInAfterCommit = -1
-    let modeInBody = -1
+    let inObserver = -1
+    let inBody = -1
     db.displayTransaction(() => {
-      modeInBody = (db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
+      inBody = level(db)
       db.afterCommit(() => {
-        modeInAfterCommit = (db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
+        inObserver = level(db)
       })
     })
-    expect(modeInBody).toBe(1)
-    expect(modeInAfterCommit).toBe(2)
+    expect(inBody).toBe(1)
+    expect(inObserver).toBe(2)
   })
 
   /** The `synchronous` level each commit ran at, read just before its COMMIT. */
@@ -133,7 +133,7 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
     }
   }
 
-  // However deep a ledger write sits under a display transaction, the outermost transaction's NORMAL would commit it.
+  // However deep a ledger write sits under a display transaction, it would join the display connection's NORMAL commit.
   it.each([
     { nesting: 'directly', wrap: (_db: NetDatabase, work: () => void) => work() },
     { nesting: 'in a nested display transaction', wrap: (db: NetDatabase, work: () => void) => db.displayTransaction(work) },
@@ -156,86 +156,65 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
     expect(probe.levels).toEqual([])
   })
 
-  it('never commits an ordinary write at NORMAL after SQLite refused to restore FULL', async () => {
+  it('refuses a display write at once while a service holds a write transaction on the ledger connection', async () => {
+    const { db } = await setup()
+    db.database.exec('CREATE TABLE ledger_probe(x)')
+    db.database.exec('BEGIN IMMEDIATE')
+    try {
+      db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
+      // Without the check, the display connection waits out its busy timeout on this thread, then fails as locked.
+      expect(() => db.displayTransaction(() => undefined)).toThrow('inside an open ledger transaction')
+    } finally {
+      db.database.exec('ROLLBACK')
+    }
+  })
+
+  it('commits ledger writes at FULL from reentrant observers even when SQLite would refuse to set FULL', async () => {
     const probe = commitLevels()
     const { db } = await setup({ fault: probe.fault })
     probe.bind(db)
     db.database.exec('CREATE TABLE ledger_probe(x)')
-    // Refused for the restore and its one retry.
-    refuse(db, 'PRAGMA synchronous=FULL', 2)
-    try {
-      db.displayTransaction(() => undefined)
-    } catch {
-      /* The display write committed; only the restore failed. */
-    }
-    db.transaction(() => {
-      db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
-    })
-    expect(probe.levels).toEqual([1, 2])
-
-    // Still refused: the write is not made at all.
-    refuse(db, 'PRAGMA synchronous=FULL', 3)
-    db.displayTransaction(() => undefined)
-    expect(() =>
-      db.transaction(() => {
-        db.database.prepare('INSERT INTO ledger_probe VALUES(2)').run()
-      })
-    ).toThrow('could not restore FULL durability')
-    expect(probe.levels).toEqual([1, 2, 1])
-    expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 1 })
-  })
-
-  it('runs no observer at NORMAL after a failed restore, and runs it once FULL is confirmed', async () => {
-    const { db } = await setup()
-    db.database.exec('CREATE TABLE ledger_probe(x)')
-    const seen: number[] = []
-    refuse(db, 'PRAGMA synchronous=FULL', 2)
+    // The ledger connection is never switched, so a refusal to set FULL on it can never leave it at NORMAL.
+    refuse(db, 'PRAGMA synchronous=FULL', 100)
     db.displayTransaction(() => {
       db.afterCommit(() => {
-        seen.push((db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous)
-        db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
+        db.displayTransaction(() => {
+          db.afterCommit(() =>
+            db.transaction(() => {
+              db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
+            })
+          )
+        })
       })
     })
-    expect(seen).toEqual([])
-    expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 0 })
-
-    // The next write confirms FULL first; the held observer runs then, at FULL.
-    db.transaction(() => undefined)
-    expect(seen).toEqual([2])
-    expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 1 })
+    db.transaction(() => {
+      db.database.prepare('INSERT INTO ledger_probe VALUES(2)').run()
+    })
+    expect(probe.levels).toEqual([1, 1, 2, 2])
+    expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 2 })
   })
 
-  it('trims the WAL to its size limit on the first write after a complete checkpoint', async () => {
+  // One WAL serves both connections: a checkpoint covers display commits, and either connection trims it.
+  it.each([
+    { through: 'ledger', write: (db: NetDatabase, work: () => void) => db.transaction(work) },
+    { through: 'display', write: (db: NetDatabase, work: () => void) => db.displayTransaction(work) }
+  ])('trims the WAL to its size limit on the first $through write after a complete checkpoint', async ({ write }) => {
     const { db } = await setup()
     db.database.exec('CREATE TABLE filler(data BLOB)')
-    const insert = db.database.prepare('INSERT INTO filler VALUES(randomblob(?))')
-    for (let i = 0; i < 6; i++) insert.run(1024 * 1024)
+    write(db, () => {
+      const insert = db.database.prepare('INSERT INTO filler VALUES(randomblob(?))')
+      for (let i = 0; i < 6; i++) insert.run(1024 * 1024)
+    })
     const walPath = `${db.path}-wal`
     expect(statSync(walPath).size).toBeGreaterThan(6 * 1024 * 1024)
     await db.checkpointWal()
     const last = db.walCheckpointStatus().last!
     expect(last).toMatchObject({ where: 'worker', busy: 0 })
     expect(last.checkpointed).toBe(last.log)
-    db.transaction(() => {
+    write(db, () => {
       db.database.prepare('INSERT INTO filler VALUES(randomblob(16))').run()
     })
     expect(statSync(walPath).size).toBe(WAL_SIZE_LIMIT_BYTES)
-  })
-
-  it('commits at FULL and still runs observers when SQLite refused to lower durability', async () => {
-    const probe = commitLevels()
-    const { db } = await setup({ fault: probe.fault })
-    probe.bind(db)
-    refuse(db, 'PRAGMA synchronous=NORMAL', 1)
-    const seen: string[] = []
-    db.displayTransaction(() => {
-      db.afterCommit(() => seen.push('display'))
-    })
-    db.transaction(() => {
-      db.afterCommit(() => seen.push('ledger'))
-    })
-    expect(seen).toEqual(['display', 'ledger'])
-    expect(probe.levels).toEqual([2, 2])
   })
 
   it('survives a checkpoint worker that cannot start and counts the failures for diagnostics', async () => {

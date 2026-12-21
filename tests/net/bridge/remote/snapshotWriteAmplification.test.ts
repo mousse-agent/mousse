@@ -27,17 +27,15 @@ afterEach(() => {
 
 const AT = '2026-12-08T19:14:00.000Z'
 
+/** Write transactions committed, on either connection (display records commit on their own connection). */
+const commitCounts = new WeakMap<NetDatabase, { n: number }>()
 function spyWriteTransactions(db: NetDatabase): { count: () => number; reset: () => void } {
-  let commits = 0
-  const rawExec = db.database.exec.bind(db.database)
-  db.database.exec = ((sql: string) => {
-    if (sql.trim().toUpperCase().startsWith('BEGIN IMMEDIATE')) commits++
-    return rawExec(sql)
-  }) as typeof db.database.exec
+  const commits = commitCounts.get(db)!
+  commits.n = 0
   return {
-    count: () => commits,
+    count: () => commits.n,
     reset: () => {
-      commits = 0
+      commits.n = 0
     }
   }
 }
@@ -45,7 +43,14 @@ function spyWriteTransactions(db: NetDatabase): { count: () => number; reset: ()
 async function makeNetFixture() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-snap-amp-')))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
-  const db = new NetDatabase({ profileDir: dir })
+  const commits = { n: 0 }
+  const db = new NetDatabase({
+    profileDir: dir,
+    fault: (point) => {
+      if (point === 'transaction.beforeCommit') commits.n++
+    }
+  })
+  commitCounts.set(db, commits)
   cleanups.push(() => db.close())
   const keys = new FileKeyStore(dir)
   const identity = new NetIdentityService({ database: db.database, keys, clock: systemClock, coordinator: db })
