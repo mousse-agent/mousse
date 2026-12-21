@@ -253,4 +253,23 @@ describe('GuiMmsController lifecycle', () => {
       rmSync(launchdHome, { recursive: true, force: true })
     }
   })
+
+  it('never falls through to spawnDaemon when launchdService fails for a launchd-owned home', async () => {
+    const launchdHome = mkdtempSync(join(tmpdir(), 'mousse-gui-launchd-fail-'))
+    const start = vi.fn(async () => ({ ok: false, detail: 'launchctl refused' }))
+    const gui = new GuiMmsController({
+      homeDir: launchdHome,
+      systemdService: null,
+      launchdService: { runsHome: (h) => h === launchdHome, start }
+    })
+    try {
+      const spawnSpy = vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<never> }, 'spawnDaemon')
+      await expect(gui.start()).rejects.toMatchObject({ code: 'service_not_ready', message: expect.stringContaining('launchctl refused') })
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(spawnSpy).not.toHaveBeenCalled()
+    } finally {
+      await gui.stop().catch(() => undefined)
+      rmSync(launchdHome, { recursive: true, force: true })
+    }
+  })
 })

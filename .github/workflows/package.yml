@@ -468,7 +468,8 @@ jobs:
           helper="$(echo release/mac*/Mousse.app)/Contents/Resources/net-helper/mousse-helper"
           info=$(codesign -dv --verbose=4 "$helper" 2>&1)
           echo "$info"
-          echo "$info" | grep -q '^Identifier=com\.ryspa\.mousse\.net-helper$'
+          # Pinned to preserve existing Developer ID "Mousse Net" legacy Keychain ACLs across updates.
+          echo "$info" | grep -q '^Identifier=mousse-helper$'
           ents=$(codesign -d --entitlements - --xml "$helper" 2>&1 || true)
           echo "$ents"
           for banned in allow-jit allow-unsigned-executable-memory disable-library-validation device.audio-input device.camera; do

@@ -1,9 +1,10 @@
 // Custom macOS signing hook for electron-builder (`mac.sign`).
 //
-// Signs `Contents/Resources/net-helper/mousse-helper` with its own reverse-DNS identifier and minimal entitlements
-// (no Electron JIT, unsigned memory, library-validation, camera, or microphone entitlements), then delegates the rest
-// of the bundle to `@electron/osx-sign` while ignoring that file so `Mousse.app` is signed once and seals the helper
-// without overwriting its signature or entitlements.
+// Signs `Contents/Resources/net-helper/mousse-helper` with minimal entitlements (no Electron JIT, unsigned memory,
+// library-validation, camera, or microphone entitlements) while preserving the `mousse-helper` signing identifier so
+// existing Developer ID "Mousse Net" Keychain ACLs remain readable across updates, then delegates the rest of the
+// bundle to `@electron/osx-sign` while ignoring that file so `Mousse.app` is signed once and seals the helper without
+// overwriting its signature or entitlements.
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -13,7 +14,9 @@ import { fileURLToPath } from 'node:url'
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 
-export const HELPER_IDENTIFIER = 'com.ryspa.mousse.net-helper'
+// Keep bare `mousse-helper` until mousse-net migrates off legacy SecKeychain ACLs: changing this identifier turns
+// existing Developer ID "Mousse Net" Keychain items into identity_lost (exit 20) and retires pairings.
+export const HELPER_IDENTIFIER = 'mousse-helper'
 export const HELPER_RELATIVE_PATH = 'Contents/Resources/net-helper/mousse-helper'
 export const HELPER_ENTITLEMENTS_PATH = join(project, 'build', 'entitlements.net-helper.mac.plist')
 

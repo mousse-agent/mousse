@@ -186,10 +186,18 @@ export function launchdAgentRunsHome(
   return path.posix.resolve(unescapeXml(raw)) === path.posix.resolve(homeDir)
 }
 
+const ALREADY_LOADED_ERROR = /already loaded|already exists|EALREADY/iu
+
 /**
  * Starts the launchd agent, as the desktop app does when no service runs and the agent runs its home: one supervised
- * service runs instead of the app spawning a second copy that fights launchd for `mms.owner.json`. Tries `kickstart`
- * first; if the job is not loaded yet, falls back to `bootstrap` (which starts it because `RunAtLoad` is true).
+ * service runs instead of the app spawning a second copy that fights launchd for `mms.owner.json`.
+ *
+ * - If launchd still holds a cached job pointing at the old `Contents/Resources/mousse-cli` shim (for example after a
+ *   detached start upgraded the plist on disk), reloads the job with `bootout` + `bootstrap`.
+ * - Otherwise tries `kickstart` first; if the job is not loaded yet, falls back to `bootstrap` (which starts it
+ *   because `RunAtLoad` is true).
+ * - If launchd loads the job between `kickstart` and `bootstrap` ("already loaded"), retries `kickstart` once and
+ *   treats the loaded job as success so the GUI never falls through to a competing detached spawn.
  */
 export async function startMacosLaunchdService(
   run: typeof runCommand = runCommand,
@@ -198,11 +206,27 @@ export async function startMacosLaunchdService(
 ): Promise<{ ok: boolean; detail?: string }> {
   try {
     const target = `${getGuiDomain(uid)}/${MACOS_LABEL}`
+    const plistPath = getLaunchAgentPath(userHome)
+    const printed = await run('launchctl', ['print', target]).catch(() => undefined)
+    if (printed?.code === 0 && /^\s*program = .*\/Contents\/Resources\/mousse-cli$/mu.test(printed.stdout)) {
+      await run('launchctl', ['bootout', target]).catch(() => undefined)
+      const reloaded = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
+      if (reloaded.code === 0 || ALREADY_LOADED_ERROR.test(`${reloaded.stderr}\n${reloaded.stdout}`)) {
+        return { ok: true }
+      }
+      return {
+        ok: false,
+        detail: reloaded.stderr.trim() || `reload bootstrap exit ${reloaded.code}`
+      }
+    }
     const kicked = await run('launchctl', ['kickstart', target])
     if (kicked.code === 0) return { ok: true }
-    const plistPath = getLaunchAgentPath(userHome)
     const bootstrapped = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
     if (bootstrapped.code === 0) return { ok: true }
+    if (ALREADY_LOADED_ERROR.test(`${bootstrapped.stderr}\n${bootstrapped.stdout}`)) {
+      await run('launchctl', ['kickstart', target]).catch(() => undefined)
+      return { ok: true }
+    }
     return {
       ok: false,
       detail:

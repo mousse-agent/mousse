@@ -12,7 +12,7 @@ import { Writable } from 'node:stream'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { installFolderLockPath, takeInstallFolderLock, takeOverInstallFolderLock } from '../../src/main/updates/installFolderLock'
 import { downloadVerified, DownloadError } from '../../src/mms/updates/selfInstall/download'
-import { launchdPrintMatches, supervisingTask, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
+import { launchdJobRuns, launchdPrintMatches, supervisingTask, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
 import { lockFolderOf, runProgram } from '../../src/mms/updates/selfInstall/installer'
 import { readReleaseRecord, treeDigest, writeReleaseRecord } from '../../src/mms/updates/selfInstall/integrity'
 import { atomicExchange, checkBundle, cloneBundle, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
@@ -303,14 +303,20 @@ describe('macOS: the signed bundle', () => {
     }
   })
 
-  it('restarts through a login agent only when the agent starts this bundle\'s CLI', () => {
-    const bin = '/Users/u/Applications/Mousse.app/Contents/MacOS/Mousse'
-    const cli = '/Users/u/Applications/Mousse.app/Contents/Resources/mousse-cli'
+  it('restarts through a login agent only when the agent starts this bundle\'s executable', async () => {
+    const app = '/Users/u/Applications/Mousse.app'
+    const bin = `${app}/Contents/MacOS/Mousse`
+    const cli = `${app}/Contents/Resources/mousse-cli`
     const printed = (program: string, pid = 42, extra = '') => `gui/501/com.example.test = {\n\tactive count = 1\n\tprogram = ${program}\n\targuments = {\n\t\t${program}\n${extra}\t\tservice\n\t\trun\n\t}\n\tpid = ${pid}\n}\n`
     expect(launchdPrintMatches(printed(bin, 42, '\t\t--cli\n'), bin, 42)).toBe(true)
     expect(launchdPrintMatches(printed(cli), cli, 42)).toBe(true)
     expect(launchdPrintMatches(printed(cli), cli, 43)).toBe(false)
     expect(launchdPrintMatches(printed('/Applications/Other.app/Contents/Resources/mousse-cli'), cli)).toBe(false)
+
+    const target = { platform: 'darwin' as const, root: '/Users/u/Applications/.mousse-versions', app, arch: 'arm64' as const }
+    expect(await launchdJobRuns('com.example.test', target, 42, async () => ({ code: 0, stdout: printed(bin, 42, '\t\t--cli\n'), stderr: '' }))).toBe(true)
+    expect(await launchdJobRuns('com.example.test', target, 42, async () => ({ code: 0, stdout: printed(cli, 42), stderr: '' }))).toBe(true)
+    expect(await launchdJobRuns('com.example.test', target, 42, async () => ({ code: 0, stdout: printed('/Applications/Other.app/Contents/MacOS/Mousse', 42, '\t\t--cli\n'), stderr: '' }))).toBe(false)
   })
 })
 

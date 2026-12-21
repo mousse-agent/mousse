@@ -6,8 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- On macOS, the network helper is signed with its own identifier and minimal entitlements, the LaunchAgent runs Mousse directly instead of the shell wrapper, and only one background service runs.
-
+- On macOS, the network helper gets minimal entitlements while keeping its signing identifier so existing pairings stay intact, the LaunchAgent runs Mousse directly instead of the shell wrapper, and only one background service runs.
+- A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
 - A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.

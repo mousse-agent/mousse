@@ -1595,8 +1595,7 @@ export class GuiMmsController extends EventEmitter {
     }
     const agent = this.launchdAgentForHome()
     if (agent) {
-      const viaAgent = await this.startThroughLaunchd(agent)
-      if (viaAgent) return viaAgent
+      return this.startThroughLaunchd(agent)
     }
     const child = await this.spawnDaemon()
     const record = await this.waitForSpawnedDaemon(child)
@@ -1654,13 +1653,19 @@ export class GuiMmsController extends EventEmitter {
 
   /**
    * macOS: when the LaunchAgent plist runs this home, the service starts through launchd instead of spawning a
-   * competing detached child that fights launchd for `mms.owner.json`. Undefined when launchctl refused.
+   * competing detached child that fights launchd for `mms.owner.json`. Never falls through to `spawnDaemon()`.
    */
-  private async startThroughLaunchd(agent: SystemdService): Promise<MmsRuntimeRecord | undefined> {
+  private async startThroughLaunchd(agent: SystemdService): Promise<MmsRuntimeRecord> {
     prepareOwnMacKeychainItem()
     const started = await agent.start()
     this.log('service.launchd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
-    if (!started.ok) return undefined
+    if (!started.ok) {
+      throw linkError(
+        'service_not_ready',
+        `The Mousse service (launchd agent com.ryspa.mousse.mms) could not be started${started.detail ? `: ${started.detail}` : ''}. ` +
+          'See launchctl print gui/$(id -u)/com.ryspa.mousse.mms.'
+      )
+    }
     const record = await pollUntilRuntimeReady(this.homeDir, {
       timeoutMs: GUI_DAEMON_START_TIMEOUT_MS,
       intervalMs: SERVICE_POLL_INTERVAL_MS,

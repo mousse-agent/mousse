@@ -1,6 +1,7 @@
 /**
- * Custom macOS signing hook (`scripts/sign-mac.mjs`): signs `mousse-helper` with its own reverse-DNS identifier and
- * minimal entitlements before `@electron/osx-sign` signs and seals the outer `Mousse.app` bundle.
+ * Custom macOS signing hook (`scripts/sign-mac.mjs`): signs `mousse-helper` with minimal entitlements while keeping
+ * the `mousse-helper` signing identifier so existing Developer ID "Mousse Net" Keychain ACLs remain readable across
+ * updates, before `@electron/osx-sign` signs and seals the outer `Mousse.app` bundle.
  */
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,8 +22,9 @@ afterEach(() => {
 })
 
 describe('scripts/sign-mac.mjs', () => {
-  it('builds codesign args with identifier and minimal entitlements for Developer ID and ad-hoc', () => {
+  it('builds codesign args preserving mousse-helper identifier with minimal entitlements for Developer ID and ad-hoc', () => {
     const helperPath = '/tmp/Mousse.app/Contents/Resources/net-helper/mousse-helper'
+    expect(HELPER_IDENTIFIER).toBe('mousse-helper')
     expect(
       buildHelperCodesignArgs({
         helperPath,

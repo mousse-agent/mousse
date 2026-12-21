@@ -121,9 +121,14 @@ function samePath(a: string, b: string): boolean {
  * `Contents/Resources/mousse-cli` shim of `target.app`) and runs `pid` now: only then does `launchctl kickstart`
  * start this service again.
  */
-export async function launchdJobRuns(label: string, target: Extract<InstallTarget, { platform: 'darwin' }>, pid?: number): Promise<boolean> {
+export async function launchdJobRuns(
+  label: string,
+  target: Extract<InstallTarget, { platform: 'darwin' }>,
+  pid?: number,
+  run: typeof runCommand = runCommand
+): Promise<boolean> {
   if (!LAUNCHD_LABEL.test(label)) return false
-  const printed = await runCommand('launchctl', ['print', `gui/${userInfo().uid}/${label}`]).catch(() => undefined)
+  const printed = await run('launchctl', ['print', `gui/${userInfo().uid}/${label}`]).catch(() => undefined)
   if (printed?.code !== 0) return false
   return (
     launchdPrintMatches(printed.stdout, join(target.app, 'Contents', 'MacOS', 'Mousse'), pid) ||
