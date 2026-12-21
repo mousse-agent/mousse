@@ -8,9 +8,8 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { closeSync, existsSync, fsyncSync, linkSync, openSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { sqliteFilePath } from '../sqliteFilePath'
+import { existingSqliteFileUri, sqliteFilePath } from '../sqliteFilePath'
 import { compose, rowFields, type StoredThreadData } from './collections'
 import { formatCursor, parseCursor } from '../../../shared/pageCursor'
 import { keepImagesWithin } from '../../protocol/transcriptPaging'
@@ -108,6 +107,9 @@ export class ThreadDbError extends Error {
     this.name = 'ThreadDbError'
   }
 }
+
+/** How long a statement waits for a lock another connection holds. */
+const LOCK_WAIT_MS = 5_000
 
 interface Connection { db: DatabaseSync; ino: number; statements: Map<string, StatementSync>; timer?: ReturnType<typeof setTimeout> }
 
@@ -231,8 +233,6 @@ export class ThreadDbEngine {
     onOpenCount?: (count: number) => void
     /** The most connections kept open; opening one more closes the least recently used (it checkpoints as it closes). */
     maxOpen?: number
-    /** Never create a database: one missing when the connection opens is an error, not a new empty file. */
-    noCreate?: boolean
   }) {}
 
   /** Open SQLite connections held by this engine (the memory monitor's count). */
@@ -259,9 +259,9 @@ export class ThreadDbEngine {
       connection = undefined
     }
     if (!connection) {
-      const db = new DatabaseSync(this.options.noCreate ? `${pathToFileURL(path).href}?mode=rw` : sqliteFilePath(path))
+      const db = new DatabaseSync(sqliteFilePath(path))
       try {
-        db.exec('PRAGMA busy_timeout=5000')
+        db.exec(`PRAGMA busy_timeout=${LOCK_WAIT_MS}`)
         assertThreadDbFormat(db, path)
         db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
         ensureVisibleOrderIndex(db)
@@ -300,14 +300,18 @@ export class ThreadDbEngine {
     return existsSync(this.path(dir))
   }
 
-  /** Closes the connection; checkpoints the WAL when requested (default matches `checkpointOnClose`). */
-  close(dir: string, checkpoint = this.options.checkpointOnClose !== false): void {
+  /**
+   * Closes the connection; checkpoints the WAL when requested (default matches `checkpointOnClose`), waiting up to
+   * `readerWaitMs` for readers of older snapshots. Past that, what they still need stays in the WAL.
+   */
+  close(dir: string, checkpoint = this.options.checkpointOnClose !== false, readerWaitMs = LOCK_WAIT_MS): void {
     const connection = this.connections.get(dir)
     if (!connection) return
     this.connections.delete(dir)
     this.options.onOpenCount?.(this.connections.size)
     if (connection.timer) clearTimeout(connection.timer)
     if (checkpoint) try {
+      connection.db.exec(`PRAGMA busy_timeout=${readerWaitMs}`)
       connection.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
       const free = Number((connection.db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count)
       if (free > 256) connection.db.exec('PRAGMA incremental_vacuum')
@@ -323,52 +327,63 @@ export class ThreadDbEngine {
   }
 
   /**
-   * Runs a passive WAL checkpoint and incremental vacuum on its own maintenance lane, so idle maintenance
-   * never waits on readers or blocks concurrent writers. Full truncation runs on explicit `quiesce`/`closeAll(true)`.
+   * Copies what no reader still needs from the WAL into the database (`PASSIVE`: it waits for nobody and blocks no
+   * writer), then gives free pages back. For the maintenance worker, on a connection of its own that does nothing else:
+   * no schema change, no format or journal setup, and no new file.
+   *
+   * It runs only on the database file it was asked for (`ino`): a folder moved or replaced since has another file
+   * there, or none. The file is checked once it is open and before the first statement, so SQLite has not looked at a
+   * WAL yet and closing a wrong one leaves it as it was.
    */
-  checkpoint(dir: string, ino?: number, abandoned?: () => boolean): { busy: number; log: number; checkpointed: number; vacuumed: boolean } | { skipped: true } {
-    // Only the database it was asked for: a folder moved or replaced since has another file there, or none.
-    const sameFile = (found: number): boolean => ino === undefined || found === ino
-    let stat
-    try { stat = statSync(this.path(dir)) } catch { return { skipped: true } }
-    if (!sameFile(stat.ino) || abandoned?.()) return { skipped: true }
-    const connection = this.open(dir)
-    if (!sameFile(connection.ino) || abandoned?.()) {
-      this.close(dir, false)
-      return { skipped: true }
+  checkpoint(dir: string, ino: number, abandoned?: () => boolean): { busy: number; log: number; checkpointed: number; vacuumed: boolean } | { skipped: true } {
+    const path = this.path(dir)
+    let db: DatabaseSync
+    try {
+      db = new DatabaseSync(existingSqliteFileUri(path))
+    } catch (error) {
+      if (!existsSync(path)) return { skipped: true }
+      throw error
     }
-    const row = connection.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() as
-      | { busy: number; log: number; checkpointed: number }
-      | undefined
-    const busy = Number(row?.busy ?? 0)
-    const log = Number(row?.log ?? 0)
-    const checkpointed = Number(row?.checkpointed ?? 0)
-    let vacuumed = false
-    if (busy === 0 && log === checkpointed) {
-      const free = Number((connection.db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count)
-      if (free > 256) {
-        connection.db.exec('PRAGMA incremental_vacuum')
-        vacuumed = true
+    this.options.onOpenCount?.(this.connections.size + 1)
+    try {
+      if (abandoned?.() || statSync(path, { throwIfNoEntry: false })?.ino !== ino) return { skipped: true }
+      db.exec(`PRAGMA busy_timeout=${LOCK_WAIT_MS}; PRAGMA synchronous=FULL;`)
+      const { busy, log, checkpointed } = db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() as { busy: number; log: number; checkpointed: number }
+      let vacuumed = false
+      if (busy === 0 && log === checkpointed) {
+        const free = Number((db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count)
+        if (free > 256) {
+          db.exec('PRAGMA incremental_vacuum')
+          vacuumed = true
+        }
       }
+      return { busy, log, checkpointed, vacuumed }
+    } finally {
+      db.close()
+      this.options.onOpenCount?.(this.connections.size)
     }
-    return { busy, log, checkpointed, vacuumed }
   }
 
+  /**
+   * Closes every connection. With `checkpoint`, also empties the WALs left behind earlier, without waiting for readers:
+   * with many databases those waits add up, and a WAL a reader still needs is complete on disk and stays with its database.
+   */
   closeAll(checkpoint = this.options.checkpointOnClose !== false): void {
-    for (const dir of [...this.connections.keys()]) this.close(dir, checkpoint)
-    if (checkpoint) for (const dir of [...this.unflushed]) this.flushClosed(dir)
+    const leftBehind = checkpoint ? [...this.unflushed].filter((dir) => !this.connections.has(dir)) : []
+    for (const dir of [...this.connections.keys()]) this.close(dir, checkpoint, 0)
+    for (const dir of leftBehind) this.flushClosed(dir, 0)
   }
 
   /** Checkpoints a database closed with its WAL left behind, opening it again for that. */
-  private flushClosed(dir: string): void {
-    if (this.connections.has(dir) || !this.unflushed.has(dir)) return
+  private flushClosed(dir: string, readerWaitMs?: number): void {
+    if (!this.unflushed.has(dir)) return
     try {
       this.open(dir)
     } catch {
       this.unflushed.delete(dir)
       return
     }
-    this.close(dir, true)
+    this.close(dir, true, readerWaitMs)
   }
 
   /** Closes the search index too (at shutdown; the read worker keeps it open between requests). */
@@ -805,7 +820,7 @@ export class ThreadDbEngine {
 
   /** Checkpoints and closes the thread's database before its folder is moved or purged. */
   quiesce(dir: string): void {
-    this.close(dir, true)
-    this.flushClosed(dir)
+    if (this.connections.has(dir)) this.close(dir, true)
+    else this.flushClosed(dir)
   }
 }

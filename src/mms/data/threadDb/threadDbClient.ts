@@ -70,6 +70,7 @@ export function threadDbWorkerScript(): string | undefined {
   return undefined
 }
 
+/** How long a write or a checkpoint may go unanswered before its worker is replaced. */
 const SYNC_TIMEOUT_MS = 120_000
 
 /**
@@ -147,7 +148,7 @@ export type CheckpointOutcome =
   | 'cancelled'
   /** No maintenance worker can run it now (it is backing off after crashes, or the client is closing). */
   | 'unavailable'
-  /** It failed: the folder moved, or the worker stopped. */
+  /** It failed: the folder moved, or the worker stopped or never answered. */
   | 'failed'
 
 /** A worker's stats once it stopped: nothing open, not running. */
@@ -687,41 +688,66 @@ export class ThreadDbClient {
     return promise
   }
 
-  /**
-   * Sends the next waiting checkpoint once the last one was answered. It names the database file as it is now (its
-   * inode): the worker skips a folder whose database was replaced meanwhile, and never creates one.
-   */
+  /** Works through the waiting checkpoints until one is on its way to the maintenance worker; its answer goes on from there. */
   private sendNextCheckpoint(): void {
-    if (this.checkpointSent || this.closed) return
-    const next = this.checkpointQueue.values().next().value
-    if (!next) return
-    this.checkpointQueue.delete(next.dir)
+    while (!this.checkpointSent && !this.closed) {
+      const next = this.checkpointQueue.values().next().value
+      if (!next) return
+      this.checkpointQueue.delete(next.dir)
+      const notSent = this.sendCheckpoint(next)
+      if (notSent) next.settle(notSent)
+    }
+  }
+
+  /**
+   * Sends one checkpoint, or says why it cannot run. It names the database file as it is now (its inode): the worker
+   * skips a folder whose database was replaced meanwhile.
+   */
+  private sendCheckpoint(job: CheckpointJob): CheckpointOutcome | undefined {
+    if (!this.maintenance && this.backingOff('maintenance')) return 'unavailable'
     let ino: number
     try {
-      ino = statSync(join(next.dir, THREAD_DB_FILE)).ino
+      ino = statSync(join(job.dir, THREAD_DB_FILE)).ino
     } catch {
-      next.settle('failed')
-      return this.sendNextCheckpoint()
+      return 'failed'
     }
-    if (!this.maintenance) {
-      if (this.backingOff('maintenance')) {
-        next.settle('unavailable')
-        return this.sendNextCheckpoint()
-      }
-      this.maintenance = this.startIdleWorker('maintenance')
-    }
-    const { state, promise } = this.maintenance.callCancellable('checkpoint', [next.dir, ino])
-    next.state = state
-    next.stats = this.maintenance.stats
-    this.checkpointSent = next
-    void promise.then(
-      (value): CheckpointOutcome => ((value as { skipped?: boolean } | undefined)?.skipped ? 'cancelled' : 'ran'),
-      (): CheckpointOutcome => 'failed'
-    ).then((outcome) => {
-      next.settle(outcome)
-      if (this.checkpointSent === next) this.checkpointSent = undefined
+    const worker = (this.maintenance ??= this.startIdleWorker('maintenance'))
+    const { state, promise } = worker.callCancellable('checkpoint', [job.dir, ino])
+    job.state = state
+    job.stats = worker.stats
+    this.checkpointSent = job
+    const finish = (outcome: CheckpointOutcome): void => {
+      clearTimeout(timer)
+      job.settle(outcome)
+      if (this.checkpointSent !== job) return
+      this.checkpointSent = undefined
       this.sendNextCheckpoint()
-    })
+    }
+    const timer = setTimeout(() => {
+      // Answered: the answer is waiting for this turn of the loop to end.
+      if (Atomics.load(state, 0) === REQUEST_DONE) return
+      this.dropStuckMaintenance(worker, state)
+      finish('failed')
+    }, this.syncTimeoutMs)
+    timer.unref?.()
+    void promise.then(
+      (value) => finish((value as { skipped?: boolean } | undefined)?.skipped ? 'cancelled' : 'ran'),
+      () => finish('failed')
+    )
+    return undefined
+  }
+
+  /**
+   * Ends a maintenance worker that never answered. It counts as a crash, so a worker that hangs every time is started
+   * less and less often. One stuck inside SQLite ends when that call returns, and drops its request if it has not
+   * reached the database yet.
+   */
+  private dropStuckMaintenance(worker: AsyncWorker, state: Int32Array): void {
+    Atomics.store(state, 0, REQUEST_ABANDONED)
+    if (this.maintenance === worker) this.maintenance = undefined
+    console.warn(`thread database checkpoint did not finish in ${this.syncTimeoutMs / 1000} s`)
+    this.noteCrash('maintenance')
+    void worker.terminate()
   }
 
   /**
@@ -868,22 +894,16 @@ export class ThreadDbClient {
     // Background saves first: each takes its answer into memory and gives its thread's lock back.
     finishAllBackgroundSaves()
     try {
-      if (this.inlineWrite) this.inlineWrite.closeAll(true)
-      else this.callSync('closeAll', true)
+      this.quiesceAll()
     } catch {
       // Closing is best effort; SQLite recovers an unclosed WAL at the next open.
     }
     this.closed = true
-    for (const timer of this.checkpointTimers.values()) clearTimeout(timer)
-    this.checkpointTimers.clear()
-    for (const waiting of this.checkpointQueue.values()) waiting.settle('unavailable')
-    this.checkpointQueue.clear()
-    const maint = this.maintenance
-    this.maintenance = undefined
     this.inlineRead?.closeEverything()
     this.fallbackRead?.closeEverything()
     await Promise.all([
-      maint?.retire().catch(() => undefined),
+      // No checkpoint is running on it now, unless it is stuck: `quiesceAll` settled them.
+      this.maintenance?.terminate(),
       this.writer?.terminate(),
       this.reader?.terminate(),
       this.indexer?.terminate(),

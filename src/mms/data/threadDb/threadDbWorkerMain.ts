@@ -54,8 +54,7 @@ if (data.role === 'write') {
 } else {
   // Reads and index work open a connection per thread request and close it after, so
   // these workers hold no thread database open between requests.
-  // The maintenance worker only checkpoints databases that exist: it never creates one.
-  const engine = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false, onOpenCount, noCreate: data.role === 'maintenance' })
+  const engine = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false, onOpenCount })
   process.on('exit', () => engine.closeEverything())
   parentPort!.on('message', (request: { id: number; op: string; args: unknown[]; state?: Int32Array }) => {
     // A cancellable request `quiesce` cancelled before this worker took it is skipped: its folder may be moving.
