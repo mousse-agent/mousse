@@ -1,4 +1,5 @@
 import type { BotChatMessage, BotDetail, BotSummary, BotWorkItem, BotLaunchedThread } from '../../../shared/bots/personal/chat'
+import { summaryPresence } from '../../../shared/bots/personal/presence'
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import type { LlmProviderOption } from '../../../shared/settings'
@@ -157,7 +158,8 @@ const THREAD_STATE: Record<BotLaunchedThread['status'], string> = { running: 'ru
 export function statusText(bot: BotSummary | undefined, detail: BotDetail, now = Date.now()): string {
   const summary = detail.summary ?? bot
   const lines: string[] = []
-  if (summary?.state === 'paused') lines.push(summary.stateText.startsWith('Paused') ? `${summary.stateText}.` : 'Paused.')
+  const presence = summary ? summaryPresence(summary) : undefined
+  if (presence?.state === 'paused') lines.push(`${(presence.line || 'Paused').replace(/\.$/, '')}.`)
   if (summary?.chat) lines.push('Chat: replying')
   const work = summary?.work ?? []
   lines.push(work.length

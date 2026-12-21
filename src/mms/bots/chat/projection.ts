@@ -16,6 +16,7 @@ import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
 import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
 import { botState, PAUSED_HINT_PREFIX } from '../../../shared/bots/personal/state'
+import { decidePresence } from '../../../shared/bots/personal/presence'
 import { normalizeBotLook } from '../../../shared/bots/personal/look'
 import { workModelDetail } from '../../../shared/bots/personal/chips'
 import type { BotJournal } from '../seams'
@@ -773,14 +774,31 @@ export class BotChatProjection {
     const ended = this.store.lastEndedActivation(definition.id)
     const replied = last?.author === 'bot' && last.text ? last : this.store.lastBotReply(definition.id)
     const lastReply = replied?.text ? replyPreviewText(replied.text) : undefined
-    const stateText = state === 'paused'
-      ? pausedHere
-        ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
-        : `Paused until ${clockTime(limitedUntil!)}`
+    const pausedLine = !paused ? undefined : pausedHere
+      ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
+      : `Paused until ${clockTime(limitedUntil!)}`
+    // What waits on the owner, the first that does: a permission ask, an action to send, a question, held messages.
+    const asked = waitingOn[0] ?? chatQuestions[0]
+    const needsLine = asks[0] ? `Wants to ${this.card(asks[0]).title}`
+      : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(approvalLabel, 80)}`
+        : asked ? `Asked: ${oneLine(asked.spec.question || 'Your answer is needed', 80)}`
+          : needsOwner ? 'Needs you' : undefined
+    const stateText = state === 'paused' ? pausedLine!
       : state === 'stuck' ? `Needs you: ${error!.text}`
-        : state === 'needs_you' ? (asks[0] ? `Wants to ${this.card(asks[0]).title}` : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(approvalLabel, 80)}` : `Asked: ${oneLine((waitingOn[0] ?? chatQuestions[0])?.spec.question ?? 'Your answer is needed', 80)}`)
+        : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(asked?.spec.question ?? 'Your answer is needed', 80)}`)
           : state === 'working' ? (offline ? 'Waiting for internet' : chatTurn ? 'Working…' : work.length ? workingOn(work) : managing.length ? managingLine(managing) : 'Working…')
             : last ? oneLine(last.text || last.error?.text || plainCards(last.cards)) : ''
+    // The one presence the window draws. Offline is the internet monitor's, on every turn that runs: none of it gets through.
+    const presence = decidePresence({
+      ...(pausedLine ? { paused: pausedLine } : {}),
+      ...(!paused && error ? { stuck: `Needs you: ${error.text}` } : {}),
+      ...(!paused && needsLine ? { needsYou: needsLine } : {}),
+      offline: running.length > 0 && running.every((row) => row.offline),
+      ...(chatTurn ? { chat: { activationId: chatTurn.id, ...(chatTurn.offline ? { offline: true } : {}) } } : {}),
+      // Work at a card the owner must answer (a command's approval, a permission ask) is listed as running, yet waits on them.
+      waitsOnOwner: workRows.filter((row) => row.status === 'waiting_grant' || asks.some((ask) => ask.activationId === row.id)).map((row) => row.id),
+      work, threads, watchers
+    })
     return {
       id: definition.id,
       name: definition.name,
@@ -790,6 +808,7 @@ export class BotChatProjection {
       // The owner's edit of Mousse's text: behind once this build's text differs from the one it was made from.
       ...(definition.systemText?.chat ? { systemEdited: definition.systemText.chat.from === botMousseTextHash() ? true as const : 'behind' as const } : {}),
       look: normalizeBotLook(definition.look),
+      presence,
       state,
       ...(needsOwner ? { needsOwner: true as const } : {}),
       stateText,

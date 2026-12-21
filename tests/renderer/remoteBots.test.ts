@@ -723,7 +723,7 @@ describe('its reply as it is written', () => {
 })
 
 describe('a bot whose computer is offline', () => {
-  it('opens read only from the copy: one line in the composer\'s place, no typing, no answers', async () => {
+  it('opens read only from the copy: one line in the composer\'s place says it is offline, once; no typing, no answers', async () => {
     const question = message(2, { id: 'qb', text: 'Which one?\n\nA · B', plainFrom: 'Which one?'.length, question: { questionId: 'q_1', choices: [{ label: 'A' }, { label: 'B' }], other: false, status: 'open' } })
     await open(away({ state: 'working', chat: { activationId: 'act1' }, unread: 1 }), [message(0, { id: 'o0', author: 'owner', text: 'Any invoices?' }), message(1, { text: 'Three new invoices.' }), question])
     expect(transcript().textContent).toContain('Three new invoices.')
@@ -733,7 +733,10 @@ describe('a bot whose computer is offline', () => {
     expect(host.querySelector('.bot-away-note')?.textContent).toBe('Laptop is offline')
     expect(transcript().querySelector('.bot-typing, .bot-turn-typing')).toBeNull()
     expect(transcript().querySelector('.bot-question-replies')).toBeNull()
-    expect(host.querySelector('.bot-header-who [role="status"]')?.textContent).toBe('Offline')
+    // The header and the open chat's row say nothing more about it.
+    expect(host.querySelector('.bot-header-who')?.textContent).toBe('Inbox helper')
+    expect(row('Inbox helper').getAttribute('data-away')).toBe('true')
+    expect(row('Inbox helper').querySelector('.bot-row-state')).toBeNull()
     expect(fake.calls.some(([name]) => name === 'markRead')).toBe(false)
   })
 

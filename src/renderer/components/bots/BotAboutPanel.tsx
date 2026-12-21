@@ -4,6 +4,8 @@ import {
   FolderSearch, GitPullRequest, Globe, Lock, MessagesSquare, Monitor, Palette, Pause, Pencil, Play, Plug, Search, ShieldCheck, Sparkles, Terminal, Trash2, X, Zap
 } from '../../lib/icons'
 import type { BotContextSummary, BotDetail, BotPermissionItem, BotReminderItem, BotRunItem, BotSummary, BotTurnUsageSummary } from '../../../shared/bots/personal/chat'
+import { summaryPresence } from '../../../shared/bots/personal/presence'
+import { moreText } from './botChatShape'
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotComputerChoice, BotShownRows, BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
@@ -493,14 +495,10 @@ function Memory({ botId, detail }: { botId: string; detail: unknown }) {
   </button>
 }
 
-/** What the bot does now, in words: its work, its chat turn, paused, stuck, or free since its last message. */
+/** What the bot does now, in words: its presence line ("+2 more" when more runs), or free since its last message. */
 function doingText(bot: BotSummary, now: number): string {
-  if (bot.state === 'paused') return 'Paused'
-  const work = bot.work?.find((item) => item.status === 'running') ?? bot.work?.[0]
-  if (work) return capital(work.title)
-  if (bot.chat) return bot.chat.offline ? 'Waiting for the internet' : 'Writing a reply'
-  if (bot.error) return bot.stateText || 'Stuck'
-  if (bot.needsOwner) return bot.stateText || 'Waiting for you'
+  const { state, line, more } = summaryPresence(bot)
+  if (line) return capital(state === 'working' && more ? `${line} ${moreText(more)}` : line)
   return bot.last ? `Free · last message ${agoText(bot.last.at, now)}` : 'Free'
 }
 

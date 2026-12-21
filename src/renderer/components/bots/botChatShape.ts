@@ -7,6 +7,7 @@ import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/person
 import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import type { TaggableBot } from '../../lib/composerBotChips'
+import type { BotPresence } from '../../../shared/bots/personal/presence'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -149,56 +150,6 @@ const sameSender = (a: BotExchangeSender, b: BotExchangeSender) => (a.threadId |
 /** The quiet line an answer the owner tapped leaves in place of their bubble: "You answered “Flat B”". */
 export function tappedAnswerLine(label: string): string {
   return `You answered “${label}”`
-}
-
-/**
- * The work the owner's newest answer set going again (a tap on, or a reply to, the question it asked them), while it
- * runs or waits its turn and has posted nothing in the chat since. Such an answer starts no chat turn, so without this
- * the chat shows nothing until the work's next message; `item` is that work as the bot's summary lists it.
- */
-export function resumedWork(messages: readonly BotChatMessage[], work: readonly BotWorkItem[] | undefined): BotWorkItem | undefined {
-  if (!work?.length) return undefined
-  const spoke = new Set<string>()
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]!
-    if (!message.activationId) continue
-    if (message.author === 'bot') { spoke.add(message.activationId); continue }
-    if (!message.answers) continue
-    if (spoke.has(message.activationId)) return undefined
-    const item = work.find((entry) => entry.id === message.activationId)
-    return item && (item.status === 'running' || item.status === 'queued') ? item : undefined
-  }
-  return undefined
-}
-
-/** The quiet line under that answer: "alpha is back on GitHub App", or "alpha will get back to GitHub App" while it waits its turn. */
-export function resumedWorkLine(botName: string, item: Pick<BotWorkItem, 'title' | 'status'>): string {
-  return item.status === 'queued' ? `${botName} will get back to ${item.title}` : `${botName} is back on ${item.title}`
-}
-
-/**
- * Whether work the owner asked for shows its live bubble in the chat (`forOwner`): while it runs, waits its turn, waits
- * for the internet or for the owner's answer, or is held. Work that waits for a time or an event (`wait`) may wait for
- * hours, so it shows none: the header's list has it.
- */
-export function workBubbleShown(item: BotWorkItem): boolean {
-  return Boolean(item.forOwner) && !item.wait
-}
-
-/**
- * The one line in a work's live bubble, replaced in place as the work goes on: the work's own words of what it does now
- * (`status`), else its live step in plain words (`chip`, as `stepText` words it), else "Working on <title>". While it
- * can't go on: "Waiting on your answer" (or the held action it waits on), "Starting soon", "Waiting for internet",
- * "Held for now"; `waiting` then, and the dots stand still.
- */
-export function workBubbleLine(item: Pick<BotWorkItem, 'title' | 'status' | 'waitsFor' | 'detail'>, chip: BotChip | undefined, status: string | undefined): { text: string; waiting?: true } {
-  if (item.status === 'queued') return { text: 'Starting soon', waiting: true }
-  if (item.status === 'waiting_for_internet') return { text: 'Waiting for internet', waiting: true }
-  if (item.status === 'paused') return { text: item.waitsFor === 'answer' ? item.detail ? `Waiting on you · ${item.detail}` : 'Waiting on your answer' : 'Held for now', waiting: true }
-  const own = status?.trim()
-  if (own) return { text: own }
-  if (chip) return { text: stepText(chip) }
-  return { text: `Working on ${item.title}` }
 }
 
 /**
@@ -371,19 +322,6 @@ export function botDoingLine(now: { status?: string }): { text: string; own?: tr
 }
 
 /**
- * What the header says under the bot's name, and how it reads. `lead`: the work the line names, whose activity the
- * sticker shows. `short`: the same line without what the work is doing ("System check +1"), for a narrow row.
- */
-export type BotPresence = { kind: 'typing' | 'busy' | 'free' | 'offline' | 'paused'; text: string; short?: string; lead?: BotWorkItem }
-
-/** What a piece of work is doing, in a word or two before its title: "working", "waiting on you", "starting". */
-export function workState(item: Pick<BotWorkItem, 'status' | 'waitsFor' | 'wait'>): string {
-  if (item.status === 'queued') return 'starting'
-  if (item.status === 'paused') return item.waitsFor === 'answer' ? 'waiting on you' : item.wait ? 'waiting' : 'held'
-  return 'working'
-}
-
-/**
  * A bot's work in the order its list shows it: what runs now first (waiting for the internet included), then what waits
  * (held, on a time or an event, or on the owner's answer), then what waits its turn; each in the order it started. Work
  * held for hours never goes ahead of work that runs.
@@ -393,39 +331,9 @@ export function orderedWork(work: readonly BotWorkItem[]): BotWorkItem[] {
   return [...work].sort((a, b) => rank(a) - rank(b) || a.startedAt.localeCompare(b.startedAt))
 }
 
-/** The work the header names: the one running longest, else the first that waits, else the first to start. */
-export function leadWork(work: readonly BotWorkItem[]): BotWorkItem | undefined {
-  return orderedWork(work)[0]
-}
-
-/**
- * The bot's presence under its name: "typing…" while its chat turn writes, "working · System check +1" while work runs
- * or waits (what the work running longest is doing, its title, and how many more, threads it manages included; never
- * "+0": "waiting on you · …" while it waits on the owner's answer, "starting · …" while it waits its turn), "Managing Dictation mock-ups"
- * or "Managing 2 threads" while only threads it started still work, "paused", "waiting for internet", and "free"
- * otherwise. Threads that ended, sit idle or are on hold for the owner are listed but never make it busy. Typing wins
- * over work; the line still opens the list.
- */
-export function presenceOf(bot: Pick<BotSummary, 'state' | 'work' | 'threads' | 'watchers'>, chat: { typing: boolean; offline: boolean }): BotPresence {
-  if (bot.state === 'paused') return { kind: 'paused', text: 'paused' }
-  if (chat.offline) return { kind: 'offline', text: 'waiting for internet' }
-  if (chat.typing) return { kind: 'typing', text: 'typing…' }
-  const work = bot.work ?? []
-  const threads = botActiveThreads(bot)
-  const watchers = bot.watchers ?? []
-  const lead = leadWork(work)
-  if (lead) {
-    const more = work.length - 1 + threads.length + watchers.length
-    const short = more > 0 ? `${lead.title} +${more}` : lead.title
-    return { kind: 'busy', text: `${workState(lead)} · ${short}`, short, lead }
-  }
-  const more = watchers.length ? ` +${watchers.length}` : ''
-  if (threads.length === 1) return { kind: 'busy', text: `Managing ${threads[0]!.title}${more}` }
-  if (threads.length) return { kind: 'busy', text: `Managing ${threads.length} threads${more}` }
-  // Only background commands: it is free to talk, and says what it waits on.
-  if (watchers.length === 1) return { kind: 'free', text: `Waiting on ${watchers[0]!.title}` }
-  if (watchers.length) return { kind: 'free', text: `Waiting on ${watchers.length} things` }
-  return { kind: 'free', text: 'free' }
+/** "+2 more": the other things a bot runs beside the one its presence names. */
+export function moreText(more: number): string {
+  return `+${more} more`
 }
 
 /**
@@ -436,43 +344,21 @@ export function botActiveThreads(bot: Pick<BotSummary, 'threads'>): BotLaunchedT
   return (bot.threads ?? []).filter(launchedActive).sort(compareLaunched)
 }
 
-/**
- * The first line of a bot's hover card in the sidebar: how its chat stands ("Free to chat", "Typing…", "Paused",
- * "Waiting for internet", what it needs from the owner), then how many threads it works on, counted from
- * `botActiveThreads` like the line under its name: "Free to chat · working on 2 threads".
- */
-export function botCardStatus(bot: Pick<BotSummary, 'state' | 'stateText' | 'needsOwner' | 'waiting' | 'chat' | 'threads'>): string {
-  const offline = Boolean(bot.chat?.offline) || bot.waiting === 'internet'
-  const chat = bot.state === 'paused' ? 'Paused'
-    : bot.needsOwner || bot.state === 'needs_you' || bot.state === 'stuck' ? bot.stateText || 'Needs you'
-    : offline ? 'Waiting for internet'
-    : bot.chat ? 'Typing…'
-    : 'Free to chat'
-  const count = botActiveThreads(bot).length
-  return count ? `${chat} · working on ${count === 1 ? '1 thread' : `${count} threads`}` : chat
-}
-
 /** How a bot's line in the sidebar reads: `working` in purple, `needs` (it waits on its owner) in amber, `idle` in grey. */
 export type BotRowTone = 'working' | 'needs' | 'idle'
 
 /**
- * The line under a bot's name in the sidebar's Bots list, in words coloured by `tone`: what waits on the owner ("Wants to
- * use files on this computer"), what it works on (the header's line: "System check +1", "Typing…"), or "Paused",
- * "Waiting for internet", "Waiting on …", and "Idle" when there is nothing at all. `resting` (only for "Idle"): its face
- * sleeps.
+ * How a bot's presence reads as a line in the sidebar's Bots list and its hover card: its line ("Asked: Which flat?",
+ * "Working on System check +1 more", "Typing…", "Paused", "Waiting for internet"), coloured by `tone`, and "Idle" when
+ * it is free with nothing to say. `resting` (only then): its face sleeps.
  */
-export function botRowLine(bot: Pick<BotSummary, 'state' | 'stateText' | 'needsOwner' | 'waiting' | 'chat' | 'work' | 'threads' | 'watchers'>): { tone: BotRowTone; text: string; resting: boolean } {
-  const line = (tone: BotRowTone, text: string, resting = false) => ({ tone, text, resting })
-  if (bot.state === 'paused') return line('idle', 'Paused')
-  if (bot.needsOwner || bot.state === 'needs_you' || bot.state === 'stuck') return line('needs', bot.stateText || 'Needs you')
-  const offline = Boolean(bot.chat?.offline) || bot.waiting === 'internet'
-  const presence = presenceOf(bot, { typing: Boolean(bot.chat) && !offline, offline })
-  if (presence.kind === 'offline') return line('idle', 'Waiting for internet')
-  if (presence.kind === 'typing') return line('working', 'Typing…')
-  if (presence.kind === 'busy') return line('working', presence.short ?? presence.text)
-  if (bot.state === 'working') return line('working', bot.stateText || 'Working…')
-  if (presence.text !== 'free') return line('idle', presence.text)
-  return line('idle', 'Idle', true)
+export function presenceRow(presence: BotPresence): { tone: BotRowTone; text: string; resting: boolean } {
+  const { state, line, more } = presence
+  if (state === 'needs_you' || state === 'stuck') return { tone: 'needs', text: line || 'Needs you', resting: false }
+  if (state === 'typing') return { tone: 'working', text: line || 'Typing…', resting: false }
+  if (state === 'working') return { tone: 'working', text: more ? `${line} ${moreText(more)}` : line, resting: false }
+  if (line) return { tone: 'idle', text: line, resting: false }
+  return { tone: 'idle', text: 'Idle', resting: true }
 }
 
 /** How a thread the bot started looks in its list: the tint of its row (`working` blue, `waiting` amber, `done` green, `failed` red), and its label. */
@@ -514,15 +400,15 @@ export function launchedGroups(threads: readonly BotLaunchedThread[], now: numbe
 export type BotStickerKind = 'typing' | 'browser' | 'web' | 'search' | 'command' | 'file' | 'schedule' | 'memory' | 'working' | 'paused'
 
 /**
- * The sticker for what the bot does now: a pen while it types, the lead work's live activity (its chip) while it
- * works, a pause when paused; none when it is free or waits for the internet. Work whose activity is unknown (no chip
- * yet, or a kind with no picture of its own) shows "working".
+ * The sticker for what the bot does now: a pen while it types, its lead job's live activity (its chip) while it works,
+ * a pause when paused; none when it is free, waits on the owner or waits for the internet. Work whose activity is
+ * unknown (no chip yet, a job without a bubble, or a kind with no picture of its own) shows "working".
  */
 export function stickerOf(presence: BotPresence, chip: BotChip | undefined): BotStickerKind | undefined {
-  if (presence.kind === 'typing') return 'typing'
-  if (presence.kind === 'paused') return 'paused'
-  if (presence.kind !== 'busy') return undefined
-  if (!chip || presence.lead?.status !== 'running') return 'working'
+  if (presence.state === 'typing') return 'typing'
+  if (presence.state === 'paused') return 'paused'
+  if (presence.state !== 'working') return undefined
+  if (!chip || presence.lead?.kind !== 'work' || presence.lead.waiting) return 'working'
   if (/browser/.test(chip.text)) return 'browser'
   if (/command/.test(chip.text)) return 'command'
   if (chip.icon === 'search') return 'search'

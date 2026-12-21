@@ -7,6 +7,7 @@ import { isThreadStarted } from '../../shared/threadTitle'
 import { useAppStore } from '../stores/appStore'
 import { useChatsStore } from '../stores/chatsStore'
 import { useBotsStore } from '../stores/botsStore'
+import { summaryPresence } from '../../shared/bots/personal/presence'
 
 function newestFirst(a: Thread, b: Thread): number {
   return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
@@ -91,7 +92,7 @@ export function needsMeThreads(
  */
 export function useSupervisedWaits(): ReadonlySet<string> {
   const key = useAppStore((state) => Object.keys(state.threadActivity).filter((threadId) => state.threadActivity[threadId] === 'awaiting_input').sort().join('\n'))
-  const botsKey = useBotsStore((state) => state.bots.map((bot) => `${bot.id}:${bot.state}`).join('\n'))
+  const botsKey = useBotsStore((state) => state.bots.map((bot) => `${bot.id}:${summaryPresence(bot).state}`).join('\n'))
   // What the last read found, and for which waiting threads.
   const [read, setRead] = useState<{ key: string; threads: ReadonlySet<string> }>(() => ({ key: '', threads: new Set() }))
   const [revision, setRevision] = useState(0)
@@ -207,9 +208,9 @@ export function useNeedsMeThreads(): Thread[] {
   )
 }
 
-/** Threads and bots waiting on an answer, one per bot regardless of its number of open cards. */
+/** Threads and bots waiting on an answer, one per bot regardless of its number of open cards or what else it does. */
 export function useNeedsMeCounts(): { threads: number; bots: number } {
   const threads = useNeedsMeThreads()
   const bots = useBotsStore((s) => s.bots)
-  return { threads: threads.length, bots: bots.filter((bot) => bot.state !== 'paused' && (bot.needsOwner || bot.state === 'needs_you')).length }
+  return { threads: threads.length, bots: bots.filter((bot) => summaryPresence(bot).needsYou).length }
 }

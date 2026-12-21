@@ -3,6 +3,7 @@ import { botActionRefusal } from '../../shared/bots/personal/actionRefusal'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { BotChatMessage, BotChatQuote, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
+import { presenceBusy, summaryPresence, type BotPresenceState } from '../../shared/bots/personal/presence'
 import type { BotTalkUsage } from '../../shared/bots/personal/talkUsage'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry } from '../../shared/bots/personal/memory'
@@ -699,9 +700,13 @@ function attachmentsRefusal(files: readonly AttachedFile[]): string | null {
   return large ? attachmentTooLargeText(large.file.name, MAX_BOT_CHAT_ATTACHMENT_BYTES) : null
 }
 
-/** The face a bot shows now: its state, or "done" for a moment after it finished well. */
+/** The face of each presence: busy ones work, free rests. */
+const PRESENCE_FACES: Record<BotPresenceState, BotFaceState> = { free: 'idle', typing: 'working', working: 'working', offline: 'working', needs_you: 'needs_you', paused: 'paused', stuck: 'stuck' }
+
+/** The face a bot shows now: its presence, or "done" for a moment after it finished well. */
 export function botFaceState(bot: BotSummary, happyUntil: number | undefined, now = Date.now()): BotFaceState {
-  return bot.state === 'idle' && happyUntil !== undefined && happyUntil > now ? 'happy' : bot.state
+  const face = PRESENCE_FACES[summaryPresence(bot).state]
+  return face === 'idle' && happyUntil !== undefined && happyUntil > now ? 'happy' : face
 }
 
 /** Bots whose detail a chat card shows (an automation's state): read again on each change, as About's is. */
@@ -863,13 +868,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
     }
     recheckTimer = setTimeout(() => { void tick() }, Math.min(newBotRecheck.everyMs, newBotRecheck.forMs))
   }
-  /** "Done": a bot that was working and is now idle after a good run plays happy for a moment. */
+  /** "Done": a bot that was busy and is now free after a good run plays happy for a moment. */
   const celebrate = (before: BotSummary[], after: BotSummary[]): Pick<BotsState, 'happy'> | Record<string, never> => {
     const happy = { ...get().happy }
     let changed = false
     for (const bot of after) {
       const previous = before.find((entry) => entry.id === bot.id)
-      if (previous?.state !== 'working' || bot.state !== 'idle' || bot.lastOutcome !== 'ok') continue
+      if (!previous || !presenceBusy(summaryPresence(previous)) || summaryPresence(bot).state !== 'free' || bot.lastOutcome !== 'ok') continue
       happy[bot.id] = Date.now() + BOT_HAPPY_MS
       changed = true
       clearTimeout(happyTimers.get(bot.id))
@@ -1071,7 +1076,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
                 notes: withoutKeys(state.notes, gone), replyingTo: withoutKeys(state.replyingTo, gone), marks: withoutKeys(state.marks, gone)
               } : {}
               // A live chip lasts while its bot works.
-              const working = Object.entries(state.live).filter(([id]) => list.some((bot) => bot.id === id && bot.state === 'working'))
+              const working = Object.entries(state.live).filter(([id]) => list.some((bot) => bot.id === id && presenceBusy(summaryPresence(bot))))
               const live = working.length === Object.keys(state.live).length ? state.live : Object.fromEntries(working)
               // A chip lasts while its activation (a chat turn or a piece of work) runs.
               const running = new Set(list.flatMap((bot) => [...(bot.chat ? [bot.chat.activationId] : []), ...(bot.work ?? []).map((item) => item.id)]))

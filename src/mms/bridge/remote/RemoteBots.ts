@@ -20,6 +20,7 @@ import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapab
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { presenceWithThreads } from '../../../shared/bots/personal/presence'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotSchedule } from '../../../shared/bots/personal/definition'
@@ -705,7 +706,7 @@ export function remoteBotSummary(bot: BotSummary): BotSummary {
 /**
  * A bot as a phone's lists carry it (`MmsListsSource`): only its threads on this computer. A thread on a further
  * computer is named by this computer's own id for that computer, which a phone can't turn into a computer it reaches;
- * "Managing …", which names threads, then names only the threads left.
+ * "Managing …", which names threads, then names only the threads left, and so does its presence.
  */
 export function phoneBotSummary(bot: BotSummary): BotSummary {
   const summary = remoteBotSummary(bot)
@@ -714,7 +715,7 @@ export function phoneBotSummary(bot: BotSummary): BotSummary {
   if (here.length === threads.length) return summary
   const managing = here.filter(launchedActive)
   const stateText = summary.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : summary.stateText
-  return { ...summary, threads: here, stateText }
+  return { ...summary, threads: here, stateText, ...(summary.presence ? { presence: presenceWithThreads(summary.presence, summary, here) } : {}) }
 }
 
 /**

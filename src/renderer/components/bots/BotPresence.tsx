@@ -1,6 +1,6 @@
 import { botDayLabel, botGroupTime } from './messageGroups'
 import { Fragment, memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { Activity, AppWindow, ArrowRight, Brain, ChevronDown, Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleX, Clock, Eye, EyeOff, FileText, Globe, Moon, Pencil, Search, TerminalSquare, X } from '../../lib/icons'
+import { Activity, AppWindow, ArrowRight, Brain, Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleX, Clock, Eye, EyeOff, FileText, Globe, Moon, Pencil, Search, TerminalSquare, X } from '../../lib/icons'
 import type { BotChip, BotLaunchedThread, BotSummary, BotWorkItem } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { formatAgo } from '../../lib/formatAgo'
@@ -13,7 +13,8 @@ import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
 import { launchedThreadBlock, useComputersStore, useSelfNode } from '../../lib/computers'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { ThreadModelIcon } from '../ThreadRowDetails'
-import { launchedGroups, launchedLook, orderedWork, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
+import { launchedGroups, launchedLook, orderedWork, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
+import type { BotPresence } from '../../../shared/bots/personal/presence'
 import { useThreadRefMenu } from '../ThreadRefMenu'
 import { FloatingPortal, usePinnedPopover } from '../../lib/floatingLayer'
 
@@ -185,12 +186,12 @@ const STICKER_ICONS: Record<BotStickerKind, { icon: typeof Pencil; label: string
 }
 
 /**
- * The small round sticker on the header's face: what the bot does now (a pen while it types, the lead work's live
- * activity, a pause when paused). None while it is free. It never moves.
+ * The small round sticker on the header's face: what the bot's presence says it does now (a pen while it types, its
+ * lead job's live activity, a pause when paused). None while it is free. It never moves.
  */
-export function BotActivitySticker({ bot, typing, offline }: { bot: BotSummary; typing: boolean; offline: boolean }) {
-  const presence = presenceOf(bot, { typing, offline })
-  const chip = useBotsStore((s) => (presence.lead ? s.activity[presence.lead.id] : undefined))
+export function BotActivitySticker({ presence }: { presence: BotPresence }) {
+  const lead = presence.lead?.kind === 'work' ? presence.lead.activationId : undefined
+  const chip = useBotsStore((s) => (lead ? s.activity[lead] : undefined))
   const kind = stickerOf(presence, chip)
   if (!kind) return null
   const { icon: Icon, label } = STICKER_ICONS[kind]
@@ -198,16 +199,15 @@ export function BotActivitySticker({ bot, typing, offline }: { bot: BotSummary; 
 }
 
 /**
- * Under the bot's name in the header: "typing…", "System check +1", "Managing 2 threads", "paused", "free". While it has
- * work, or has started threads, the line opens their list: work with Stop (running first, then held, queued last), then
+ * The header's jobs button, beside the checklist: how many jobs and threads keep the bot busy, with no live words of its
+ * own (the chat's live bubble says what it does). It opens their list: work with Stop (running first, then held, queued last), then
  * the threads it started that keep it busy (working, then waiting on your answer), under "On hold" those waiting for you
  * to continue them, under "Recent" those that finished in the last six hours, and "See all" at the bottom with every
  * thread it started that is not archived: the sidebar's Threads tab, filtered to this bot. While something keeps it busy,
  * Recent opens folded: Show more unfolds it and Show less folds it again, and each opening of the list starts folded. A
  * row opens its thread. Arrow keys move along the list; Escape or a click away closes it.
  */
-export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typing: boolean; offline: boolean }) {
-  const presence = presenceOf({ ...bot, watchers: undefined }, { typing, offline })
+export function BotJobsButton({ bot }: { bot: BotSummary }) {
   const work = bot.work ?? []
   const [now, setNow] = useState(() => Date.now())
   const { active, held, ended } = launchedGroups(bot.threads ?? [], now)
@@ -226,9 +226,9 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const list = useRef<HTMLDivElement>(null)
   // Opened from the keyboard, focus goes to the first row.
   const focusFirst = useRef(false)
-  // In the floating layer, pinned under the line: a pane or panel around the header never crops it. The header
+  // In the floating layer, pinned under the button, its right edge on the button's: a pane or panel around the header never crops it. The header
   // changes size when the sidebar or a panel opens beside it, which moves the line.
-  const placed = usePinnedPopover({ open, anchorRef: trigger, contentRef: list, side: 'below', maxHeight: 720, watch: '.chat-conversation-header' })
+  const placed = usePinnedPopover({ open, anchorRef: trigger, contentRef: list, side: 'below', align: 'end', maxHeight: 720, watch: '.chat-conversation-header' })
   // Settings covers the app and makes it inert; the list sits outside it, so it closes rather than stay over Settings.
   const covered = useAppStore((s) => s.settingsOpen)
   useEffect(() => { if (!listed || covered) setOpen(false) }, [listed, covered])
@@ -254,15 +254,18 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
     document.addEventListener('keydown', escape)
     return () => { window.clearInterval(timer); document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', escape) }
   }, [open])
-  if (!listed) return <span className="bot-presence" data-kind={presence.kind} role="status">{presence.text}</span>
+  if (!listed) return null
+  // What keeps it busy now: its work and the threads it started that still go.
+  const busy = work.length + active.length
+  const label = busy ? `Jobs, ${busy} running` : 'Jobs'
   // Running work first, then what waits, then what waits its turn, each in the order it came.
   const ordered = orderedWork(work)
   const close = () => setOpen(false)
   // Recent folds only while something keeps the bot busy (the line says so); otherwise it shows unfolded with no Show more.
   const folds = ordered.length + active.length > 0 && ended.length > 0
   const recentShown = !folds || more
-  return <div className="bot-presence-root" ref={root}>
-    <button type="button" ref={trigger} className="bot-presence is-button" data-kind={presence.kind} aria-expanded={open} aria-haspopup="dialog"
+  return <div className="bot-jobs-root" ref={root}>
+    <button type="button" ref={trigger} className={`bot-header-jobs${open ? ' is-open' : ''}`} aria-label={label} title={label} aria-expanded={open} aria-haspopup="dialog"
       onClick={(event) => { focusFirst.current = event.detail === 0; setMore(false); setOpen((was) => !was) }}
       onKeyDown={(event) => {
         if (event.key === 'ArrowDown' && !open) { event.preventDefault(); focusFirst.current = true; setMore(false); setOpen(true) }
@@ -271,7 +274,8 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
           if (first) { event.preventDefault(); first.focus() }
         }
       }}>
-      <span role="status">{presence.text}</span><ChevronDown size={12} aria-hidden />
+      <Activity size={15} aria-hidden />
+      {busy > 0 && <span className="bot-header-jobs-count">{busy}</span>}
     </button>
     {/* Its tooltips ("Open …", Stop, a model's details) show beside the list, never over the row above. */}
     {open && <FloatingPortal><div className="bot-work" ref={list} style={placed} role="dialog" aria-label={`What ${bot.name} is running`} data-tooltip-placement="outside" onKeyDown={(event) => { moveFocus(event); tabAround(event, trigger.current, root.current, close) }}>
