@@ -1260,8 +1260,6 @@ export class BotChatService {
     }
     // A bot that isn't there is refused before anything is written.
     this.engine.definitionOf(input.botId)
-    // The turn's internet check starts beside the work below, so it is ready when the turn is sent.
-    if (!tap) this.engine.prefetchChatChecks(input.botId)
     const text = input.text.trim()
     if (!text && !input.attachments?.length) throw new BotEngineError('invalid_params', 'The message is empty.')
     const existing = this.store.messageByRequest(input.clientRequestId)

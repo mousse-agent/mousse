@@ -64,6 +64,8 @@ export interface BrowserHostTransportOptions {
 export interface BrowserHostRequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
+  /** The calling thread when accessing a shared bot tab owned under the bot's home thread. */
+  callerThreadId?: string
 }
 
 export interface BrowserHostCaptureOptions extends BrowserHostRequestOptions {
@@ -473,6 +475,13 @@ export class BrowserHostTransport {
     return tabs
   }
 
+  /** Live tabs visible to `callerThreadId`: its own thread's, or all live non-private tabs of its live bot. */
+  async visibleTabs(callerThreadId: string, options: BrowserHostRequestOptions = {}): Promise<BrowserHostLiveTab[]> {
+    const caller = this.authorizeLocalThread(callerThreadId)
+    const tabs = await this.listTabs(options)
+    return tabs.filter((tab) => this.sameBrowser(caller, tab.threadId))
+  }
+
   private async readTabs(options: BrowserHostRequestOptions = {}): Promise<BrowserHostLiveTab[]> {
     const result = await this.dispatchRequest(
       this.requireActiveSession(),
@@ -496,12 +505,19 @@ export class BrowserHostTransport {
     }
     const thread = this.authorizeLocalThread(threadId)
     const session = browserSessionOf(thread)
-    const erasing = this.eraseWaiting(threadId, session)
+    const ownerThread = this.ownerThreadOf(thread)
+    if (ownerThread !== threadId) {
+      const home = this.authorizeLocalThread(ownerThread)
+      if (home.localOnly || home.ownerBot?.botId !== thread.ownerBot?.botId) {
+        throw new BrowserHostTransportError('unauthorized_thread', 'Thread cannot open tabs in another browser')
+      }
+    }
+    const erasing = this.eraseWaiting(ownerThread, session)
     if (erasing) await erasing
-    const downloadDir = this.downloadDirOf?.(threadId, session)
-    const params = { threadId, session, ...(url ? { url } : {}), ...(downloadDir ? { downloadDir } : {}) }
+    const downloadDir = this.downloadDirOf?.(ownerThread, session)
+    const params = { threadId: ownerThread, session, ...(url ? { url } : {}), ...(downloadDir ? { downloadDir } : {}) }
     const result = await this.dispatchRequest(this.requireActiveSession(), 'openTab', params, options, {
-      accept: (r) => 'tab' in r && r.tab.threadId === threadId
+      accept: (r) => 'tab' in r && r.tab.threadId === ownerThread
     })
     this.liveTabs = [...this.liveTabs.filter((tab) => tab.id !== result.tab.id), { ...result.tab }]
     return result.tab
@@ -519,7 +535,7 @@ export class BrowserHostTransport {
     if (!isValidBrowserTabId(tabId)) {
       throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
     }
-    this.authorizeLocalThread(threadId)
+    this.authorizeAccess(options.callerThreadId, threadId)
     const pendingSize = this.sizing.get(tabId)
     if (pendingSize) await pendingSize.catch(() => undefined)
     const result = await this.dispatchRequest(
@@ -533,11 +549,13 @@ export class BrowserHostTransport {
         busyMessage: 'A frame capture is already in flight for this tab'
       }
     )
+    this.authorizeAccess(options.callerThreadId, threadId)
     return result.frame
   }
 
   /**
-   * Authorizes `threadId` in this profile and reads bounded visible page text from `tabId` without capturing a picture.
+   * Authorizes `threadId` (and `callerThreadId` when accessing a shared bot tab) in this profile and reads bounded
+   * visible page text from `tabId` without capturing a picture.
    */
   async readPage(
     threadId: string,
@@ -547,7 +565,7 @@ export class BrowserHostTransport {
     if (!isValidBrowserTabId(tabId)) {
       throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
     }
-    this.authorizeLocalThread(threadId)
+    this.authorizeAccess(options.callerThreadId, threadId)
     const result = await this.dispatchRequest(
       this.requireActiveSession(),
       'readPage',
@@ -559,6 +577,7 @@ export class BrowserHostTransport {
         busyMessage: 'A page read is already in flight for this tab'
       }
     )
+    this.authorizeAccess(options.callerThreadId, threadId)
     return result.page
   }
 
@@ -590,7 +609,7 @@ export class BrowserHostTransport {
     if (signIn !== undefined && (parsedInput.kind !== 'text' || !isSignInOrigin(signIn))) {
       throw new BrowserHostTransportError('invalid_request', 'A sign-in password goes with text and its site only')
     }
-    this.authorizeLocalThread(threadId)
+    this.authorizeAccess(request.callerThreadId, threadId)
     const result = await this.dispatchRequest(
       this.requireActiveSession(),
       'sendInput',
@@ -768,6 +787,34 @@ export class BrowserHostTransport {
     const refusal = browserThreadRefusal(thread)
     if (refusal) throw new BrowserHostTransportError('unauthorized_thread', refusal)
     return thread
+  }
+
+  /**
+   * Re-checks access on every frame capture, page read, and input call (including delivery). When a caller thread
+   * differs from the tab's owning thread, both must be live, local, non-archived, non-private threads of the exact
+   * same live bot — never inferred from cookies.
+   */
+  private authorizeAccess(callerThreadId: string | undefined, tabThreadId: string): void {
+    this.authorizeLocalThread(tabThreadId)
+    if (callerThreadId === undefined || callerThreadId === tabThreadId) return
+    const caller = this.authorizeLocalThread(callerThreadId)
+    if (!this.sameBrowser(caller, tabThreadId)) {
+      throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this browser')
+    }
+  }
+
+  private sameBrowser(caller: BrowserThreadFacts, tabThreadId: string): boolean {
+    if (tabThreadId === caller.id) return true
+    if (!caller.ownerBot || caller.localOnly) return false
+    const tabThread = this.authorizeThread(tabThreadId)
+    if (!tabThread || tabThread.id !== tabThreadId || browserThreadRefusal(tabThread) || tabThread.localOnly) return false
+    return tabThread.ownerBot?.botId === caller.ownerBot.botId
+  }
+
+  private ownerThreadOf(thread: BrowserThreadFacts): string {
+    const home = thread.ownerBot?.homeThreadId
+    if (!home || home === thread.id || thread.localOnly) return thread.id
+    return home
   }
 
   /** Shuts down the transport for this profile, cancelling all pending work. */

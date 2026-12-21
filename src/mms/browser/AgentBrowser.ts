@@ -146,17 +146,26 @@ export class AgentBrowser {
 
   private personClosedTab(event: { threadId: string; tabId: string; runId: string | null }): void {
     const { threadId, tabId, runId } = event
-    const wasTarget = this.targets.get(threadId) === tabId
     this.downloadsTold.delete(tabId)
-    if (wasTarget) this.setTarget(threadId, null)
-    let heldByRun: string | null = runId
-    for (const [id, run] of this.runs) {
-      if (run.threadId !== threadId) continue
-      if (run.claimed.delete(tabId) || run.seen.delete(tabId)) heldByRun ??= id
+    const clearedTargets: string[] = []
+    for (const [targetThread, targetTab] of [...this.targets]) {
+      if (targetTab !== tabId) continue
+      clearedTargets.push(targetThread)
+      this.setTarget(targetThread, null)
     }
-    if (heldByRun !== null || wasTarget) {
+    // Notify the actual consuming run(s) even when a shared bot tab was owned by the bot's home thread.
+    const notified = new Map<string, string | null>()
+    for (const [id, run] of this.runs) {
+      const touched = run.claimed.delete(tabId) || run.seen.delete(tabId)
+      if (touched || id === runId) notified.set(run.threadId, id)
+    }
+    if (notified.size === 0) {
+      for (const targetThread of clearedTargets) notified.set(targetThread, null)
+      if (notified.size === 0 && runId !== null) notified.set(threadId, runId)
+    }
+    for (const [notifyThread, notifyRun] of notified) {
       try {
-        this.onPersonClosed?.({ threadId, tabId, runId: heldByRun })
+        this.onPersonClosed?.({ threadId: notifyThread, tabId, runId: notifyRun })
       } catch {
         // Never break host notification handling.
       }
@@ -244,7 +253,7 @@ export class AgentBrowser {
       let page: Awaited<ReturnType<BrowserHostTransport['readPage']>> | undefined
       let readNote: string | undefined
       try {
-        page = await this.host.readPage(tab.threadId, tab.id, { signal })
+        page = await this.host.readPage(tab.threadId, tab.id, { signal, callerThreadId: caller.threadId })
       } catch (error) {
         if (error instanceof BrowserHostTransportError && error.code === 'stale_document') {
           readNote = 'The page changed while it was read. Observe it again.'
@@ -265,11 +274,18 @@ export class AgentBrowser {
 
     let frame: Awaited<ReturnType<BrowserHostTransport['captureFrame']>>
     try {
-      frame = await this.host.captureFrame(tab.threadId, tab.id, { signal, observe: true })
+      frame = await this.host.captureFrame(tab.threadId, tab.id, { signal, observe: true, callerThreadId: caller.threadId })
     } catch (error) {
       const imageStatus = error instanceof BrowserHostTransportError ? captureStatusOf(error.code) : undefined
       if (!imageStatus) await hostCall(() => Promise.reject(error))
-      const page = await this.host.readPage(tab.threadId, tab.id, { signal }).catch(() => undefined)
+      let page: Awaited<ReturnType<BrowserHostTransport['readPage']>> | undefined
+      try {
+        page = await this.host.readPage(tab.threadId, tab.id, { signal, callerThreadId: caller.threadId })
+      } catch (readError) {
+        if (readError instanceof BrowserHostTransportError && readError.code === 'unauthorized_thread') {
+          await hostCall(() => Promise.reject(readError))
+        }
+      }
       this.live(caller, run, signal)
       return this.finishObservation(caller, tab, {
         ...(page ? { tabPatch: { url: page.url, title: page.title, loading: page.loading, pendingUrl: page.pendingUrl }, text: page.text, textTruncated: page.textTruncated, downloads: page.downloads } : {}),
@@ -370,7 +386,7 @@ export class AgentBrowser {
     let inputResult
     try {
       inputResult = await hostCall(() => this.host.sendInput(tab.threadId, tab.id, seen.documentVersion, input,
-        { signal: AbortSignal.any([signal, ownership]), ...(signIn ? { signIn: signIn.origin } : {}) }))
+        { signal: AbortSignal.any([signal, ownership]), callerThreadId: caller.threadId, ...(signIn ? { signIn: signIn.origin } : {}) }))
     } catch (error) {
       if (ownership.aborted) {
         run.seen.delete(id)
@@ -503,11 +519,9 @@ export class AgentBrowser {
   }
 
   private async visible(caller: AgentBrowserCaller, signal: AbortSignal): Promise<BrowserHostLiveTab[]> {
-    const all = await hostCall(() => this.host.listTabs({ signal }))
-    const mine = all.filter((tab) => tab.threadId === caller.threadId)
-    for (const id of this.downloadsTold.keys()) if (!all.some((tab) => tab.id === id)) this.downloadsTold.delete(id)
+    const mine = await hostCall(() => this.host.visibleTabs(caller.threadId, { signal }))
     const target = this.targets.get(caller.threadId)
-    if (target && !all.some((tab) => tab.id === target)) this.setTarget(caller.threadId, null)
+    if (target && !mine.some((tab) => tab.id === target)) this.setTarget(caller.threadId, null)
     return mine
   }
 

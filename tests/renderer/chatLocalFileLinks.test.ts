@@ -108,6 +108,9 @@ describe('a local file link in an agent reply', () => {
     ['`./src/app.d.ts:12`', { path: './src/app.d.ts', line: 12 }],
     ['`../lib/app.ts`', { path: '../lib/app.ts' }],
     ['`/home/me/repo/src/app.ts:1331`', { path: '/home/me/repo/src/app.ts', line: 1331 }],
+    ['`~/.mousse/profiles/p1/antigravity-acp/brain/c1/writeup.md`', { path: '~/.mousse/profiles/p1/antigravity-acp/brain/c1/writeup.md' }],
+    ['`~/Desktop/report.md:12`', { path: '~/Desktop/report.md', line: 12 }],
+    [`\`/home/me/${'a'.repeat(320)}/writeup.md\``, { path: `/home/me/${'a'.repeat(320)}/writeup.md` }],
     ['`C:\\repo\\src\\app.ts:42:7`', { path: 'C:\\repo\\src\\app.ts', line: 42, column: 7 }],
     ['`C:/repo/src/app.ts#L10-L20`', { path: 'C:/repo/src/app.ts', line: 10 }],
   ]
@@ -119,5 +122,10 @@ describe('a local file link in an agent reply', () => {
     expect(link?.querySelector('code')?.textContent).toBe(code.slice(1, -1))
     const detail = clickLink() as Record<string, unknown>
     expect({ path: detail.path, line: detail.line, column: detail.column }).toEqual({ line: undefined, column: undefined, ...opens })
+  })
+
+  it.each(['`~`', '`~other/report.md`', '`~/folder/`'])('inline code %s stays plain code', (code) => {
+    show(`Check ${code} first.`)
+    expect(host.querySelector('a')).toBeNull()
   })
 })

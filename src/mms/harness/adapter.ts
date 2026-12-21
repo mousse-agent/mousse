@@ -178,6 +178,8 @@ export interface TurnSink {
   text(event: StreamingLlmTextEvent): void
   thinking(event: StreamingLlmThinkingEvent): void
   tool(event: StreamingLlmToolEvent): void
+  /** A user-facing artifact written by the runtime (e.g. Antigravity `ArtifactMetadata.UserFacing`): attached at turn end if not handed explicitly. */
+  artifact?(artifact: { path: string; caption?: string }): void
   nativeMessages?(messages: Message[]): void
   compaction(phase: 'start' | 'complete' | 'unchanged'): void
   /**

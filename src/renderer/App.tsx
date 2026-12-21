@@ -194,11 +194,11 @@ export default function App() {
 
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   const threadPanelWidth = useAppStore((s) => s.mainAreaWidth)
-  const [botPanelWidth, setBotPanelWidth] = useBotPanelWidth(profileId)
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
   // A bot's chat on screen in Chats makes the bot the panel's target: the panel opens and closes with the bot's own
   // tabs, keeps the bot's width, and the thread's panel state stays as it was.
   const botTarget = useBotPanelTarget()
+  const [botPanelWidth, setBotPanelWidth] = useBotPanelWidth(botTarget?.botId ?? null)
   const botFullScreen = Boolean(botTarget?.open && botTarget.fullScreen)
   const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botTarget !== null
   const panelOpen = botTarget ? botTarget.open : mainAreaOpen && panelAvailable

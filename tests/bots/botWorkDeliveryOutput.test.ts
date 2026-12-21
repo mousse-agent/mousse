@@ -1,4 +1,8 @@
-/** Hand-authored provider events prove the orchestrator forwards model output, not merely a started request. */
+/**
+ * Hand-authored provider events prove the orchestrator forwards model output, not merely a started request: once to
+ * confirm delivery (`modelOutput`), and on every event the model sends to the internet monitor (`received`). A tool's
+ * result and progress are made on this computer: they are neither (`result`).
+ */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +16,7 @@ import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { piAdapter } from '../run/phase6Fixture'
 import { createOrchestrator } from '../run/testOrchestrator'
 
-it.each(['empty', 'text', 'thinking', 'tool', 'throw'] as const)('N2 confirms delivery on %s model output through the real turn sink', async kind => {
+it.each(['empty', 'text', 'thinking', 'tool', 'result', 'throw'] as const)('N2 confirms delivery on %s model output through the real turn sink', async kind => {
   const home = mkdtempSync(join(tmpdir(), 'mousse-bot-delivery-output-'))
   const previousHome = process.env.MOUSSE_HOME
   process.env.MOUSSE_HOME = home
@@ -26,6 +30,7 @@ it.each(['empty', 'text', 'thinking', 'tool', 'throw'] as const)('N2 confirms de
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     stop = () => { orch.detachRunEngine(); warning.mockRestore() }
     const modelOutput = vi.fn(() => { if (kind === 'throw') throw new Error('database closed') })
+    const received = vi.fn(() => { if (kind === 'throw') throw new Error('monitor closed') })
     let calls = 0
     const adapter = piAdapter(() => 'Completed normally.')
     const original = adapter.startTurn.bind(adapter)
@@ -36,17 +41,22 @@ it.each(['empty', 'text', 'thinking', 'tool', 'throw'] as const)('N2 confirms de
       if (kind === 'text') sink.text({ phase: 'delta', content: 'Received.', contentIndex: 0 })
       if (kind === 'thinking') sink.thinking({ phase: 'delta', content: 'Checking the request.' })
       if (kind === 'tool') sink.tool({ phase: 'start', callId: 'model-call', kind: 'mcp_tool_call', title: 'Read', summary: '', details: [] })
+      if (kind === 'result') {
+        sink.tool({ phase: 'update', callId: 'local-call', kind: 'build_tool_call', title: 'bash', summary: '', details: [] })
+        sink.tool({ phase: 'complete', callId: 'local-call', kind: 'build_tool_result', title: 'bash', summary: '', details: [] })
+        sink.tool({ phase: 'complete', callId: 'local-call', kind: 'mcp_tool_call', title: 'Read', summary: '', details: [] })
+      }
       if (kind === 'throw') {
         sink.text({ phase: 'delta', content: 'First.', contentIndex: 0 })
         sink.text({ phase: 'delta', content: 'Second.', contentIndex: 0 })
         return original(_input, sink, ctl, host)
       }
-      expect(modelOutput).toHaveBeenCalledTimes(kind === 'empty' ? 0 : 1)
+      expect(modelOutput).toHaveBeenCalledTimes(kind === 'empty' || kind === 'result' ? 0 : 1)
       throw new Error('network_error')
     }
     orch.setHarness(testHarness({ drivers: [adapterDriver(adapter, { botControl: 'exact' })], profileHome: home }))
     const bot = {
-      activationId: 'work', dispatchN: 2, prompt: 'Continue the work', modelOutput,
+      activationId: 'work', dispatchN: 2, prompt: 'Continue the work', modelOutput, received,
       selection: { instanceId: 'openai', model: 'gpt-replay' },
       policy: { approvals: 'grants', approve: 'host', tools: { allow: [] }, authority: { kind: 'bot', digest: 'd' } },
       authority: { time: { signal: new AbortController().signal }, appTools: new Set<string>(), check: () => ({ ok: true }) },
@@ -57,7 +67,10 @@ it.each(['empty', 'text', 'thinking', 'tool', 'throw'] as const)('N2 confirms de
     const result = await (orch as any).runTurnOnSession(orch.getOrCreateSession(thread.id), { content: 'Continue', mode: 'agent' }, false, true, { bot, runId: sent.runId, source: 'bot' })
     await new Promise(resolve => setImmediate(resolve))
     expect(calls, JSON.stringify(result)).toBe(1)
-    expect(modelOutput).toHaveBeenCalledTimes(kind === 'empty' ? 0 : 1)
+    expect(modelOutput).toHaveBeenCalledTimes(kind === 'empty' || kind === 'result' ? 0 : 1)
+    // Every event with content, not only the first; a monitor that throws never fails the turn.
+    if (kind === 'empty' || kind === 'result') expect(received).not.toHaveBeenCalled()
+    else expect(received.mock.calls.length).toBeGreaterThanOrEqual(kind === 'throw' ? 2 : 1)
     if (kind === 'throw') {
       expect(result.error).toBeUndefined()
       expect(result.message).toContain('Completed normally.')

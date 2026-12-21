@@ -2482,6 +2482,11 @@ export class BotStore {
     return row ? jobOf(row) : undefined
   }
 
+  /** Whether a bot's job that has not ended runs on `threadId`: its notice carries the thread's work on after a restart. */
+  hasOpenJobOn(threadId: string): boolean {
+    return Boolean(this.get('SELECT 1 AS found FROM bot_jobs WHERE thread_id = ? AND ended_at IS NULL LIMIT 1', threadId))
+  }
+
   /** Every job not ended, oldest first: what the startup pass checks. */
   openJobs(limit = 500): BotJob[] {
     return this.all('SELECT * FROM bot_jobs WHERE ended_at IS NULL ORDER BY created_at LIMIT ?', limit).map(jobOf)

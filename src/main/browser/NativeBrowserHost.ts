@@ -178,7 +178,7 @@ function isClearRequest(value: unknown): value is { clear: NativeBrowserMountKin
 export class NativeBrowserHost {
   private registry: NativeTabs | undefined
   private surface: Surface | undefined
-  private readonly targets = new Map<string, { profileId: string; threadId: string; tabId: string }>()
+  private readonly targets = new Map<string, { profileId: string; threadId: string; tabId: string; sourceThreadId?: string }>()
   /** Latest control epoch per live tab, cleared when its profile disconnects. */
   private readonly controls = new Map<string, BrowserHostTabControl & { profileId: string }>()
   private readonly pending = new Set<string>()
@@ -213,21 +213,21 @@ export class NativeBrowserHost {
       }
     },
     target: (profileId, threadId, tabId, homeThreadId) => {
-      const owner = tabId && this.registry?.ownerOf(tabId)
-      if (tabId && (!owner || !inScope(owner, { profileId, threadId }))) return
-      const views = [threadId]
-      if (homeThreadId && owner && owner.session.kind === 'bot') views.push(homeThreadId)
       if (!tabId) {
         for (const [key, target] of this.targets) {
-          if (target.profileId === profileId && target.threadId === threadId) {
+          if (target.profileId === profileId && target.sourceThreadId === threadId) {
             this.targets.delete(key)
             this.push({ profileId, threadId: key.slice(profileId.length + 1) })
           }
         }
         return
       }
+      const owner = this.registry?.ownerOf(tabId)
+      if (!owner || owner.profileId !== profileId || (owner.threadId !== threadId && !(homeThreadId && owner.session.kind === 'bot' && owner.threadId === homeThreadId))) return
+      const views = new Set([threadId, owner.threadId])
+      if (homeThreadId && owner.session.kind === 'bot') views.add(homeThreadId)
       for (const view of views) {
-        this.targets.set(profileId + '\n' + view, { profileId, threadId, tabId })
+        this.targets.set(profileId + '\n' + view, { profileId, threadId: owner.threadId, tabId, sourceThreadId: threadId })
         this.push({ profileId, threadId: view })
       }
     },
@@ -537,7 +537,8 @@ export class NativeBrowserHost {
   private snapshot(surface: Surface, threadId: string): NativeBrowserState {
     const selectedId = this.selectedTab(surface, threadId)
     const tabs = this.registry ? this.registry.list(this.scope(surface, threadId)) : []
-    const agentTarget = this.targets.get(surface.profileId + '\n' + threadId)
+    const rawTarget = this.targets.get(surface.profileId + '\n' + threadId)
+    const agentTarget = rawTarget ? { profileId: rawTarget.profileId, threadId: rawTarget.threadId, tabId: rawTarget.tabId } : undefined
     const controls: Record<string, NativeTabControl> = {}
     for (const tab of tabs) {
       const control = this.controlFor(tab.id)
@@ -607,18 +608,17 @@ export class NativeBrowserHost {
     const registry = this.registry
     if (!registry) return
     const agentTabs = registry.owners().filter(({ id, owner: other }) => this.agentOpened.has(id) && other.profileId === owner.profileId)
-    const scopes: Array<{ cap: number; of: (other: BrowserOwner) => boolean }> = [
-      { cap: AGENT_TABS_PER_THREAD, of: (other) => other.threadId === owner.threadId }
-    ]
     const bot = owner.session.kind === 'bot' ? owner.session.botId : undefined
-    if (bot) scopes.push({ cap: AGENT_TABS_PER_BOT, of: (other) => other.session.kind === 'bot' && other.session.botId === bot })
+    const scopes: Array<{ cap: number; of: (other: BrowserOwner) => boolean }> = bot
+      ? [{ cap: AGENT_TABS_PER_BOT, of: (other) => other.session.kind === 'bot' && other.session.botId === bot }]
+      : [{ cap: AGENT_TABS_PER_THREAD, of: (other) => other.session.kind === 'thread' && other.threadId === owner.threadId }]
     for (const { cap, of } of scopes) {
       const mine = agentTabs.filter(({ id, owner: other }) => of(other) && registry.ownerOf(id))
       let over = mine.length - cap + 1
       const closable = mine
         .filter(({ id }) => {
           const holder = this.controls.get(id)?.holder
-          return holder !== 'person' && holder !== 'paused' && registry.mountOf(id)?.kind === 'hidden'
+          return (!holder || holder === 'idle') && registry.mountOf(id)?.kind === 'hidden'
         })
         .sort((a, b) => (registry.usedAt(a.id) ?? 0) - (registry.usedAt(b.id) ?? 0))
       for (const { id } of closable) {
@@ -626,6 +626,7 @@ export class NativeBrowserHost {
         registry.close(id)
         over--
       }
+      if (over > 0) throw new BrowserHostTransportError('busy', 'Too many browser tabs are open')
     }
   }
 
@@ -640,17 +641,19 @@ export class NativeBrowserHost {
     const owner = registry?.ownerOf(openerId)
     if (!registry || !owner) return false
     const opened = registry.owners().filter((tab) => tab.openerId && tab.owner.profileId === owner.profileId)
-    if (opened.filter((tab) => tab.owner.threadId === owner.threadId).length >= AGENT_TABS_PER_THREAD) return false
     const bot = owner.session.kind === 'bot' ? owner.session.botId : undefined
-    return !bot || opened.filter((tab) => tab.owner.session.kind === 'bot' && tab.owner.session.botId === bot).length < AGENT_TABS_PER_BOT
+    if (bot) return opened.filter((tab) => tab.owner.session.kind === 'bot' && tab.owner.session.botId === bot).length < AGENT_TABS_PER_BOT
+    return opened.filter((tab) => tab.owner.session.kind === 'thread' && tab.owner.threadId === owner.threadId).length < AGENT_TABS_PER_THREAD
   }
 
   /** A closed child returns the panel to its opener; any other closed tab to the thread's first. */
   private closed(id: string, owner: BrowserOwner, openerId: string | undefined): void {
     this.agentOpened.delete(id)
     this.controls.delete(id)
-    if (this.targets.get(owner.profileId + '\n' + owner.threadId)?.tabId === id) {
-      this.background.target?.(owner.profileId, owner.threadId, null)
+    for (const [key, target] of [...this.targets]) {
+      if (target.profileId !== owner.profileId || target.tabId !== id) continue
+      this.targets.delete(key)
+      this.push({ profileId: owner.profileId, threadId: key.slice(owner.profileId.length + 1) })
     }
     const surface = this.surface
     if (surface?.profileId === owner.profileId) {

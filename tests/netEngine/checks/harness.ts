@@ -41,6 +41,7 @@ import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections
 import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
+import type { GrantWay } from '../../../src/shared/netEngine/local'
 import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
@@ -113,6 +114,16 @@ export function relayTestLinks(text: string | undefined): Array<{ link: string; 
     if (match) out.push({ link: word, destination: `relay://${match[1]!.toLowerCase()}:${Number(match[2])}` })
   }
   return out
+}
+
+/**
+ * The way an invitation of this run names: in a routes run, the one way each computer is reached by (`tcp` mapped to
+ * its class, `ws` a tunnel); otherwise, and to set up a relay run, the same network.
+ */
+export function inviteWay(): 'lan' | 'tailnet' | 'public' | 'tunnel' {
+  if (CHECK_ROUTE === 'tcp') return CHECK_CLASS
+  if (CHECK_ROUTE === 'ws') return 'tunnel'
+  return 'lan'
 }
 
 /** The route kind and class every connection of a routes run must report. */
@@ -472,6 +483,15 @@ export class Fabric {
       const { restarted } = await mms.netEngine.setReach({ lan: false, tunnels: [tunnel.route] })
       if (restarted) engine = await running(mms, before)
     }
+    // Over tcp of the public class with the real helper, the mapped address is an Internet way only once it is a port
+    // forward, as an owner sets one up in Reach first. Set with `routes.config` itself: Settings takes no loopback
+    // address.
+    if (REAL_HELPER && CHECK_ROUTE === 'tcp' && CHECK_CLASS === 'public' && !CROSS_ROLE) {
+      await engine.request('routes.config', { public: [`tcp://127.0.0.1:${computer.port}`], forward_to: '127.0.0.1' })
+      const before = engine
+      await mms.netEngine.restartHelper()
+      engine = await running(mms, before)
+    }
     // Over ssh with the real helper: this computer advertises no route, and answers SSH on its own test server.
     let ssh: SshHost | undefined
     if (REAL_HELPER && CHECK_ROUTE === 'ssh' && !CROSS_ROUTED) {
@@ -631,7 +651,8 @@ export class Fabric {
   async fixtureGrant(computer: Computer, endpoint: string, name: string): Promise<NodeId> {
     // The helper running now: an invitation may have restarted it (the `route-leak` control turns LAN on).
     computer.engine = computer.mms.netEngine.currentHelper() ?? computer.engine
-    const answer = await computer.engine.request('grant.add', { identity: endpoint, name })
+    // Over whichever route the cell runs.
+    const answer = await computer.engine.request('grant.add', { identity: endpoint, name, ways: ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] })
     const row = fixtureRow(computer, { endpoint, name, grant: String(answer.grant) })
     computer.engine.claim(endpoint)
     return row.localId
@@ -812,8 +833,9 @@ export class Fabric {
    * The grants the helper of `identity` holds, as the fake network lists them: a computer's default profile or a
    * profile an SSH add made there.
    */
-  async grantsAt(identity: string): Promise<Array<{ caller: string; grant: number | string }>> {
-    if (!REAL_HELPER) return this.network.grantsAt(identity)
+  async grantsAt(identity: string): Promise<Array<{ caller: string; grant: number | string; ways: string[] }>> {
+    if (!REAL_HELPER)
+      return this.network.grantsAt(identity).map((one) => ({ ...one, ways: this.network.waysOf(one.grant) }))
     for (const computer of this.all) {
       const host = computer.mms.getInstallationHost()
       const ids = host ? host.manager.list().map((record) => record.id) : [computer.mms.profileId]
@@ -821,10 +843,11 @@ export class Fabric {
         const helper = (await computer.mms.getProfileServices(id)).netEngine.currentHelper()
         if (String(helper?.info.identity ?? '') !== identity) continue
         const answer = await helper!.request('grants.list')
-        return (answer.grants as Array<{ identity: string; grant: number | string }>).map(
+        return (answer.grants as Array<{ identity: string; grant: number | string; ways: string[] }>).map(
           (one) => ({
             caller: one.identity,
-            grant: one.grant
+            grant: one.grant,
+            ways: one.ways
           })
         )
       }
@@ -848,13 +871,36 @@ export class Fabric {
   }
 
   /**
-   * The end of a check's setup. In a relay run (Phase 3), once every pairing knows the other's relay (the host lists
-   * the caller's key, the caller allowed the host's relay), each computer turns LAN and tailnet off and moves to a
+   * The end of a check's setup. In a relay run (Phase 3), each pairing's owner lets its device in over Relay too, and
+   * once every pairing knows the other's relay (the host lists the caller's key, the caller allowed the host's relay),
+   * each computer turns LAN and tailnet off and moves to a
    * new port, so no direct route is left; then every helper restarts at once and every pairing must come back,
    * both ways, through a relay. Every connection from here on is judged. Nothing in other runs.
    */
   async settle(): Promise<void> {
     if (this.settled) return
+    // An invitation lets its device in over its own way only: each pairing's owner turns Relay on for it in Routes.
+    if (REAL_HELPER)
+      for (const { owner, caller } of this.pairs)
+        for (const [host, peer] of [
+          [owner, caller],
+          [caller, owner]
+        ] as const) {
+          // The ways are read from the helper after the pairing: wait for them, and fail here if they never come.
+          let node: NodeId | undefined
+          let ways: GrantWay[] | undefined
+          await step('relay_not_ready', () =>
+            eventually(() => {
+              node = rowFor(host, peer)?.localId
+              ways = host.mms.netEngine.status().devices.find((device) => device.node === node)?.inbound?.ways
+              if (!node || !ways) throw new Error(`${host.name} has not read the ways it lets ${peer.name} in over`)
+            }, 30_000)
+          )
+          if (!ways!.includes('relay'))
+            await step('relay_not_ready', () =>
+              host.dispatch('netEngine.grant.setWays', { node, ways: [...ways!, 'relay'] }, true)
+            )
+        }
     if (REAL_HELPER)
       await step('relay_not_ready', () =>
         eventually(async () => {
@@ -879,7 +925,8 @@ export class Fabric {
         }, 60_000)
       )
     for (const computer of this.all) {
-      if (!computer.mms.netEngine.status().reach) continue
+      // A 1.0 fake keeps no routes config.
+      if (!REAL_HELPER && this.network.minor < 1) continue
       const before = computer.engine
       const port = await freePort()
       computer.port = port
@@ -917,7 +964,7 @@ export class Fabric {
     { back = true } = {}
   ): Promise<{ callerOnOwner: NodeId; ownerOnCaller: NodeId; grant: string }> {
     if (ONE_WAY) return this.sshPair(owner, caller)
-    const invite = await owner.dispatch('netEngine.invite', {}, true)
+    const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
     const stopApproving = approveAll(owner)
     let joined: { node: NodeId }
     try {
@@ -1223,7 +1270,7 @@ export function allowRelays(computer: Pick<Computer, 'mms' | 'dispatch'>): () =>
 
 /** A port nothing listens on now. */
 async function freePort(): Promise<number> {
-  const server = createServer()
+  const server = createNetServer()
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
   await new Promise<void>((resolve) => server.close(() => resolve()))
