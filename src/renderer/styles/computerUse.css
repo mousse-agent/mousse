@@ -62,6 +62,8 @@
 
 .cu-icon-btn { border: 0; background: transparent; }
 .cu-icon-btn:hover:not(:disabled) { background: var(--ui-hover); }
+/* The row's main action (Update, Retry): the accent on its icon only. */
+.cu-icon-accent { color: var(--accent); }
 
 /* The driver's path, its error and the install command: a panel that opens below the status row. */
 .cu-panel {

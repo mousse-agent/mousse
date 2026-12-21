@@ -1811,7 +1811,13 @@ const api = {
   /** Settings → Computer use. */
   computerUse: {
     /** The system's file picker for a Cua Driver file; null when the person cancels. */
-    chooseDriver: (): Promise<string | null> => invoke('computerUse:chooseDriver')
+    chooseDriver: (): Promise<string | null> => invoke('computerUse:chooseDriver'),
+    /** Cua Driver's install or update started, ended or failed; read it with `computerUse.status`. */
+    onDriverChanged: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('computerUse:driverChanged', handler)
+      return () => ipcRenderer.removeListener('computerUse:driverChanged', handler)
+    }
   },
   /** The profiler's memory monitor (Settings → Labs, and its notice). */
   diagnostics: {

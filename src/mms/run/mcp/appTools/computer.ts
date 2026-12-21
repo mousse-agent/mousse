@@ -27,8 +27,9 @@ export interface ComputerUseToolHost {
   known(): ComputerUseStatus | undefined
   /** Whether `threadId`'s agents may use the computer: false for a thread a bot started while the bot lacks it. */
   allowedFor(threadId: string): boolean
-  listTools(): Promise<{ tools: DriverTool[]; instructions?: string }>
-  call(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<DriverCallResult>
+  /** The driver's tools; `threadId`'s turn counts as using the driver until it ends. */
+  listTools(threadId?: string): Promise<{ tools: DriverTool[]; instructions?: string }>
+  call(name: string, args: Record<string, unknown>, signal: AbortSignal, threadId?: string): Promise<DriverCallResult>
   /** Opens the setup card of `threadId` unless computer use is ready or the person said Not now; returns the outcome. */
   requestSetup?(input: { threadId: string; reason: string; signal?: AbortSignal }): Promise<{ text: string; isError?: true }>
 }
@@ -91,7 +92,7 @@ const REQUEST_SCHEMA: JsonSchema = {
 const USE_SCHEMA: JsonSchema = {
   type: 'object',
   properties: {
-    tool: { type: 'string', description: 'The driver tool to run, as computer_tools names it (get_window_state, click, run_steps...).' },
+    tool: { type: 'string', description: 'The driver tool to run, as computer_tools names it (apps, computer, browser...).' },
     arguments: { type: 'object', description: "The tool's arguments, as its input schema says.", additionalProperties: true }
   },
   required: ['tool'],
@@ -193,10 +194,10 @@ export function computerTools(host: AppToolHost): MousseTool[] {
       listed: (listing) => listed(listing.threadId),
       available: (turn) => available(turn.threadId),
       describe: () => 'Computer: list tools',
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const cu = computer()
         if (!cu) return { text: 'Computer use is not available in this Mousse.', isError: true }
-        const { tools, instructions } = await cu.listTools()
+        const { tools, instructions } = await cu.listTools(ctx.turn?.threadId)
         const name = typeof args.tool === 'string' ? args.tool.trim() : ''
         if (name) {
           const tool = tools.find((entry) => entry.name === name)
@@ -227,7 +228,7 @@ export function computerTools(host: AppToolHost): MousseTool[] {
         const name = typeof args.tool === 'string' ? args.tool.trim() : ''
         if (!name) return { text: 'Name the driver tool to run (tool).', isError: true }
         const input = args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments) ? args.arguments as Record<string, unknown> : {}
-        return driverOutcome(await cu.call(name, input, ctx.signal))
+        return driverOutcome(await cu.call(name, input, ctx.signal, ctx.turn?.threadId))
       }
     }
   ]
