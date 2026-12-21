@@ -1970,6 +1970,25 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(host.textContent).not.toContain('route_not_allowed')
   })
 
+  it('says an SSH route the helper never stored needs adding again, not that it could not connect', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'lan',
+          ssh: 'me@studio.local',
+          sshRoute: 'ssh://mousse-r1',
+          routeChoice: { checks: [{ key: 'ssh', failed: true, missing: true }] }
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows()).toContainEqual(expect.stringMatching(/me@studio\.local.*Not set up here\. Add it over SSH again/))
+    expect(host.textContent).not.toContain('Couldn’t connect from here')
+  })
+
   it('shows the transport of a connection only the other computer made', async () => {
     daemon({
       devices: [

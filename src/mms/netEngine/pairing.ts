@@ -21,7 +21,7 @@ import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
-import { approvedHints, loopbackClass, offersRelay, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
+import { approvedHints, loopbackClass, offersRelay, ownerRoutes, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
 import {
   computerReservation,
@@ -2052,7 +2052,8 @@ export class EnginePairing {
     if (now.length) {
       const addresses = [...now, ...known]
       try {
-        await this.helper().request('peer.addresses.set', { identity: row.endpoint, routes: addresses })
+        // The whole list replaces the owner's routes there: the row's SSH route goes with it, or it is dropped.
+        await this.helper().request('peer.addresses.set', { identity: row.endpoint, routes: ownerRoutes(row, addresses) })
         peers.setAddresses(row.localId, addresses)
       } catch {
         // A helper that refuses them: they wait for Use like the others, and the pairback goes on.

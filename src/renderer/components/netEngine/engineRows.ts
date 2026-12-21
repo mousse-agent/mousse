@@ -781,11 +781,15 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
         ? 'Not found on this network yet'
         : check.refused
           ? `${device.name} doesn’t allow this way`
-          : check.failed
-            ? 'Couldn’t connect from here'
-            : check.ms === undefined
-              ? 'Checking…'
-              : undefined
+          : check.missing
+            ? row.cls === 'ssh'
+              ? 'Not set up here. Add it over SSH again'
+              : 'Not set up here. Add it again'
+            : check.failed
+              ? 'Couldn’t connect from here'
+              : check.ms === undefined
+                ? 'Checking…'
+                : undefined
     row.link = check.ms === undefined ? undefined : `${check.ms} ms`
     delete row.reason
   }

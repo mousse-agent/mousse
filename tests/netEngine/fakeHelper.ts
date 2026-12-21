@@ -1765,10 +1765,15 @@ export class FakeHelper {
             return reply({ error: 'no_peer' })
           }
           return reply({ preference: null })
-        case 'path.try':
+        case 'path.try': {
           if (this.refusedWays.has(String(message.way))) return reply({ error: 'route_not_allowed' })
+          // As the helper: an SSH route it never stored for that peer is not one of its routes.
+          const sshId = /^ssh:\/\/mousse-(.+)$/.exec(String(message.address ?? ''))?.[1]
+          if (sshId && !this.network.knownFor(this.identity, String(message.identity)).ssh.some((entry) => entry.route_id === sshId))
+            return reply({ error: 'bad_route', reason: 'route is not approved for this peer' })
           return message.activate ? reply({ error: 'timeout' }) :
             message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
+        }
         case 'conn.rtt': {
           if (!this.lists('direct-status') || typeof this.rttMs !== 'number')
             return reply({ error: 'unknown_op', reason: 'conn.rtt' })
@@ -2021,6 +2026,11 @@ export class FakeHelper {
                 identity,
                 name: '',
                 role: this.network.peerRole(this.identity, identity),
+                // The owner's routes it stores, an SSH one by the alias it dials it by.
+                addresses: [
+                  ...this.network.knownFor(this.identity, identity).owner,
+                  ...this.network.knownFor(this.identity, identity).ssh.map((entry) => `ssh://mousse-${String(entry.route_id)}`)
+                ],
                 // With relays (Phase 3): what this helper keeps about the peer's relays.
                 ...(this.relays ? { relay: this.relays.peers.get(identity) ?? null } : {}),
                 ...this.versionRefusal(identity)
@@ -2348,6 +2358,9 @@ export class FakeHelper {
                 return reply({ error: 'bad_route', reason: `${route} cannot be dialled` })
             }
             const identity = String(message.identity)
+            // As the helper: only a peer it keeps a record of takes the owner's routes.
+            if (!this.network.peersOf(this.identity).includes(identity))
+              return reply({ error: 'no_peer', reason: 'not paired with that identity' })
             const known = this.network.knownFor(this.identity, identity)
             for (const route of known.owner) if (!routes.includes(route)) known.approved.delete(route)
             known.owner = routes

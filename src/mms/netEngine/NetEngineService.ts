@@ -126,7 +126,7 @@ import {
 } from './relays'
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { automatic, loopbackClass, readJoinHints } from './routes'
+import { automatic, loopbackClass, ownerRoutes, readJoinHints } from './routes'
 import { DeviceRegistry, isServingState, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
@@ -1284,6 +1284,32 @@ export class NetEngineService implements EngineDirectoryPort {
     this.changed()
   }
 
+  /**
+   * Sends each serving row's SSH route back to the helper (`peer.addresses.set`, with the row's addresses) when the
+   * helper keeps a record of that computer without the route. A row with no record there is left as it is.
+   */
+  private async resendSshRoutes(helper: EngineHelper): Promise<void> {
+    const started = this.started
+    if (!started) return
+    const listed = await helper.request('peers.list')
+    const kept = new Map<string, string[]>()
+    for (const peer of Array.isArray(listed.peers) ? (listed.peers as Array<Record<string, unknown>>) : [])
+      if (typeof peer?.identity === 'string' && Array.isArray(peer.addresses))
+        kept.set(peer.identity.toLowerCase(), strings(peer.addresses))
+    for (const row of started.peers.all()) {
+      const ssh = row.ssh
+      // A row still waiting on its SSH add stores the route when that add answers.
+      if (!isServingState(row.state) || row.state === 'ssh_requested' || !ssh?.routeId || !ssh.selector || ssh.removed)
+        continue
+      const addresses = kept.get(row.endpoint.toLowerCase())
+      if (!addresses || addresses.includes(`ssh://mousse-${ssh.routeId}`)) continue
+      if (this.helper !== helper) return
+      await helper
+        .request('peer.addresses.set', { identity: row.endpoint, routes: ownerRoutes(row, row.addresses ?? []) })
+        .catch(() => undefined)
+    }
+  }
+
   /** Drops from each pairing's stored addresses and approved routes the ones the helper keeps a tombstone for. */
   private dropRemoved(answer: unknown): void {
     const started = this.started
@@ -1647,7 +1673,8 @@ export class NetEngineService implements EngineDirectoryPort {
       : undefined
     const known = profile?.identity ? started.peers.serving(profile.identity as NodeId) : undefined
     const paired = profile?.identity ? started.peers.byEndpoint(profile.identity) : known
-    if (paired && paired.state === 'connected' && paired.source !== 'ssh') {
+    // A computer that removed this one's access is not paired any more: the full add asks it to let this one in again.
+    if (paired && paired.state === 'connected' && paired.source !== 'ssh' && started.pairing.accepted(paired.localId)) {
       const ssh = {
         requestId: paired.receipt ?? '',
         routeId: choice.routeId,
@@ -1657,8 +1684,17 @@ export class NetEngineService implements EngineDirectoryPort {
         user: choice.user,
         shell: choice.shell ?? this.sshAdd().shellFor(choice.routeId)
       }
+      // The row shows the SSH route only once the helper stores it. A computer the helper keeps no record of (one the
+      // account lists, or one that only uses this one) is added over SSH in full: its prepare lets this computer in
+      // there and pins it here with that route.
+      try {
+        await this.setAddresses({ ...paired, ssh }, paired.addresses ?? [])
+      } catch (error) {
+        if (helperCode(error) !== 'no_peer') throw error
+        return this.sshAdd().connect(choice)
+      }
       started.peers.update(paired.localId, { ssh })
-      await this.setAddresses({ ...paired, ssh }, paired.addresses ?? [])
+      this.changed()
       return started.peers.get(paired.localId)!
     }
     return this.sshAdd().connect(choice)
@@ -3373,6 +3409,9 @@ export class NetEngineService implements EngineDirectoryPort {
         .request('approvals.list')
         .then((answer) => this.dropRemoved(answer))
         .catch(() => undefined)
+    // A row's SSH route the helper does not keep (an earlier build kept it on the row after the helper refused it, or
+    // sent the pairing's addresses without it) goes back to the helper, so the route a row shows is one it dials.
+    if (this.helper === helper) await this.resendSshRoutes(helper).catch(() => undefined)
     // Its relays, and what each pairing's relays need (Phase 3); a helper without them says so once.
     if (this.helper === helper) this.rereadRelays()
     // Which devices are cut off for their version, as this helper recorded them (kept across its restarts).
@@ -3499,6 +3538,8 @@ export class NetEngineService implements EngineDirectoryPort {
             check.failed = true
             // Its grant here leaves that way out (its Routes on that computer).
             if (code === 'route_not_allowed') check.refused = true
+            // The helper keeps no such route for that computer: it was never stored there.
+            if (code === 'bad_route') check.missing = true
           }
         }
         if (current()) this.changed()
@@ -4027,30 +4068,6 @@ export function engineOn(home: string): boolean {
   } catch {
     return false
   }
-}
-
-/** An SSH route entry as `peer.addresses.set` takes it (§3.4 step 5). */
-export interface SshRouteEntry {
-  route_id: string
-  selector: string
-  shell: string
-}
-
-/**
- * The owner's routes as `peer.addresses.set` takes them: the addresses as text, then the row's SSH route as
- * `{route_id, selector, shell}` when it was added over SSH.
- */
-export function ownerRoutes(
-  row: Pick<EnginePeerRow, 'ssh'>,
-  addresses: readonly string[]
-): Array<string | SshRouteEntry> {
-  const ssh = row.ssh
-  return [
-    ...addresses,
-    ...(ssh?.routeId && ssh.selector
-      ? [{ route_id: ssh.routeId, selector: ssh.selector, shell: ssh.shell ?? 'sh' }]
-      : [])
-  ]
 }
 
 /** A helper's refusal of the owner's addresses, as the row's dialog says it. */
