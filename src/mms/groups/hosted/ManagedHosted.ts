@@ -504,6 +504,11 @@ export class ManagedHosted {
       const body = map(reply)
       const items = body?.get(1)
       if (reply.status !== 200 || !body || !Array.isArray(items)) return failed(true)
+      // Plus sends top-level key `3: 1` (unsigned int) only when new-device enrollment (auto-bind) is enabled.
+      if (page === 0 && body.get(3) !== 1) {
+        complete = true
+        break
+      }
       for (const entry of items) {
         if (!(entry instanceof Map)) continue
         const spaceId = hex(entry.get(1), 16)

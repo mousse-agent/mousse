@@ -209,4 +209,29 @@ describe('Multi-device & read-sync validation', () => {
     expect(validHostedInput('groups.hosted.clear', {})).toBe(true)
     expect(validHostedInput('groups.hosted.clear', { extra: true })).toBe(false)
   })
+
+  it('accepts optional inactive: true on bots in groups.info and rejects any other value', () => {
+    const baseInfo = {
+      ...summary,
+      retentionDays: 7,
+      members: [{ memberId, name: 'Lee', role: 'member' }]
+    }
+    const baseBot = { botId: botA, name: 'Helper', ownerMemberId: memberId, online: false }
+    expect(validReply('groups.info', { groupId }, { ...baseInfo, bots: [baseBot] })).toBe(true)
+    expect(
+      validReply('groups.info', { groupId }, { ...baseInfo, bots: [{ ...baseBot, inactive: true }] })
+    ).toBe(true)
+    expect(
+      validReply(
+        'groups.info',
+        { groupId },
+        { ...baseInfo, bots: [{ ...baseBot, inactive: true, online: true }] }
+      )
+    ).toBe(false)
+    for (const bad of [false, 'true', 1, null, undefined, {}]) {
+      expect(
+        validReply('groups.info', { groupId }, { ...baseInfo, bots: [{ ...baseBot, inactive: bad }] })
+      ).toBe(false)
+    }
+  })
 })

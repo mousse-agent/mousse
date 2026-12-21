@@ -668,6 +668,16 @@ DELETE FROM bot_messages WHERE id IN (
 UPDATE bot_questions SET nudges = 0 WHERE nudges != 0;
 UPDATE bot_actions SET nudges = 0 WHERE nudges != 0;
 `
+  },
+  {
+    // A bot's message written while its owner types (docs/plans/bot-one-person.md, "The bot notices you";
+    // `BotChatProjection.post`): kept, but not in the chat until it posts, after the owner's message or once they stop.
+    // `held`: how it is told then (`tell`), `quiet` for not at all. NULL: not held.
+    version: 26,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN held TEXT CHECK(held IN ('now', 'soon', 'later', 'quiet'));
+CREATE INDEX bot_messages_held ON bot_messages(bot_id, seq) WHERE held IS NOT NULL;
+`
   }
 ]
 
@@ -832,6 +842,8 @@ export interface BotMessageRow {
   tell?: 'now' | 'soon' | 'later' | null
   tellAt?: string | null
   toldAt?: string | null
+  /** Held while the owner types (v26): not in the chat yet; how it is told once it posts, `quiet` for not at all. */
+  held?: 'now' | 'soon' | 'later' | 'quiet'
 }
 
 /** One of a bot's questions to its owner (`bot_questions`, v8). */
@@ -1005,6 +1017,7 @@ function messageOf(row: Row): BotMessageRow {
     tell: str(row.tell) as BotMessageRow['tell'],
     tellAt: str(row.tell_at),
     toldAt: str(row.told_at),
+    ...(str(row.held) ? { held: row.held as NonNullable<BotMessageRow['held']> } : {}),
     ...(str(row.owner_reaction) && str(row.owner_reaction_at) ? { ownerReaction: { emoji: row.owner_reaction as string, at: row.owner_reaction_at as string } } : {}),
     ...(str(row.question_id) ? { questionId: row.question_id as string } : {}),
     ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {})
@@ -1348,9 +1361,10 @@ type Param = string | number | null
 /**
  * The chat rows the owner sees: every one but an event's line (`outOfSightRow`): a thread's message to the bot, kept
  * for its guard, and the lines older versions posted for a wake-up or a thread's notice. Those events are the bot's to
- * act on, not the owner's to read; only what the bot says shows.
+ * act on, not the owner's to read; only what the bot says shows. A message held while the owner types (`held`) shows
+ * once it posts.
  */
-const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\')`
+const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL`
 
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {
@@ -2898,6 +2912,28 @@ export class BotStore {
   }
 
   /** All owner-visible messages of `botId`, oldest first. */
+  /** The messages held while the owner types (`held`), of one bot or of every bot, oldest first. */
+  heldMessages(botId?: string): BotMessageRow[] {
+    return (botId === undefined
+      ? this.all('SELECT * FROM bot_messages WHERE held IS NOT NULL ORDER BY seq')
+      : this.all('SELECT * FROM bot_messages INDEXED BY bot_messages_held WHERE bot_id = ? AND held IS NOT NULL ORDER BY seq', botId)).map(messageOf)
+  }
+
+  /**
+   * A held message posts (`BotChatProjection.releaseHeld`): it moves to the end of the chat, takes the time it posts,
+   * and is told as it was going to be, from now. Its new `seq` comes from the counter every new row's does
+   * (`sqlite_sequence`, never handed out twice, deleted rows included), which it moves on: a read mark or a told mark
+   * from before a clear never covers a row that comes after it.
+   */
+  postHeldMessage(id: string, at: string): void {
+    const seq = Number(this.get(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'bot_messages'), 0),
+      COALESCE((SELECT MAX(seq) FROM bot_messages), 0)) + 1 AS seq`)!.seq)
+    if (!this.run(`UPDATE bot_messages SET seq = ?, at = ?,
+      tell = CASE held WHEN 'quiet' THEN NULL ELSE held END, tell_at = CASE held WHEN 'quiet' THEN NULL ELSE ? END, held = NULL
+      WHERE id = ? AND held IS NOT NULL`, seq, at, at, id)) return
+    this.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bot_messages' AND seq < ?", seq, seq)
+  }
+
   allShownMessages(botId: string): BotMessageRow[] {
     return this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq ASC`, botId).map(messageOf)
   }

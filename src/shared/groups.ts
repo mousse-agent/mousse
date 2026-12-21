@@ -26,7 +26,7 @@ export type GroupSummary = {
 export type GroupInfo = GroupSummary & {
   retentionDays: number
   members: { memberId: string; name: string; role: GroupSummary['role'] }[]
-  bots: { botId: string; name: string; ownerMemberId: string; online: boolean; look?: string }[]
+  bots: { botId: string; name: string; ownerMemberId: string; online: boolean; look?: string; inactive?: true }[]
 }
 export type ChannelInfo = ChannelSummary & {
   groupId: string

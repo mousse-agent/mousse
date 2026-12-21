@@ -213,6 +213,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     stop: vi.fn((botId, activationId?: string) => record('stop', activationId ? [botId, activationId] : [botId], () => undefined)),
     stopWork: vi.fn((botId, workId) => record('stopWork', [botId, workId], () => undefined)),
     markRead: vi.fn((botId, at) => record('markRead', [botId, at], () => undefined)),
+    typing: vi.fn((botId) => record('typing', [botId], () => undefined)),
     react: vi.fn((botId, messageId, emoji) => record('react', [botId, messageId, emoji], () => {
       const rows = fake.chats[botId] ?? []
       const at = rows.findIndex((entry) => entry.id === messageId)

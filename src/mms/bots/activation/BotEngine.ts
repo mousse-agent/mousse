@@ -13,6 +13,7 @@ import { CHAT_REPLY_WAIT_MS, chatSideOf, fastNotice, hiddenChatActivity, noticeC
 import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow } from '../actions/BotActions'
 import { callForBot, type BotMcp } from '../mcp/BotMcp'
 import { BotTellings } from '../chat/BotTellings'
+import { BotTypingHolds } from '../chat/typingHolds'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
 import type { SettingsStore } from '../../settings/SettingsStore'
@@ -985,6 +986,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** The chat rows and the Bot UI's summaries (Bot Phase 1 §5.1.1). */
   readonly tellings: BotTellings
   readonly chat: BotChatProjection
+  /** Whether each bot's owner is typing to it now: its messages wait (`BotChatProjection.post`). */
+  private readonly typing: BotTypingHolds
   /** The Bot UI's methods (`bots.*` v2). */
   readonly actions: BotActions
   /**
@@ -1370,7 +1373,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       now: () => this.now(),
       ...(host.setTimer ? { setTimer: host.setTimer } : {})
     })
+    this.typing = new BotTypingHolds({
+      now: () => this.now(),
+      setTimer: host.setTimer ?? defaultTimer,
+      ended: (botId) => this.chat.releaseHeld(botId)
+    })
     this.chat = new BotChatProjection({
+      typing: this.typing,
+      released: (botIds) => { for (const botId of botIds) this.changed({ botId }) },
       asksFirst: () => botAsksFirst(this.host.settings?.get()),
       aloneItems: botId => this.alone.items(botId),
       defaultItems: botId => this.defaultItems(botId),
@@ -10393,6 +10403,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async reconcileOnStartup(): Promise<void> {
     this.syncItemMemoryListener()
+    // Nobody types to a bot that just started: what was held while its owner typed posts now.
+    try { this.chat.releaseHeld() } catch (error) { console.warn('messages held while the owner typed could not be posted', error) }
     try {
       try { new PageChecks(this.store).cleanupOrphanFiles() } catch (error) { console.warn('orphan page-change files could not be removed', error) }
       try { new PageChecks(this.store).recoverFlights() } catch (error) { console.warn('interrupted page checks could not be recovered', error) }
@@ -13325,6 +13337,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try { this.host.schedulesChanged?.() } catch { /* the next tick reads it */ }
     // A row that can't run is not a pause: it clears when its pick can run again, which is checked now too.
     await this.recheckStuck(botId).catch(() => {})
+  }
+
+  /**
+   * `bots.chat.typing`: the owner is typing to the bot. Its messages wait until theirs lands, or `BOT_TYPING_HOLD_MS`
+   * after the last of these (`BotTypingHolds`, `BotChatProjection.post`).
+   */
+  ownerTyping(botId: string): void {
+    this.entry(botId)
+    this.typing.signal(botId)
   }
 
   /** `bots.chat.markRead`: the unread count drops to what follows `seq`. */

@@ -179,6 +179,8 @@ export const BOT_METHODS = {
   // 2: `activationId`, the turn the chat shows: a notice's turn stops alone (`BOT_CHAT_STOP_TURN_VERSION`).
   'bots.chat.stop': { level: 'use', local: chat(['botId', 'activationId']), remote: chats(['botId'], ['activationId'], BOT_CHAT_STOP_TURN_VERSION), refs: BY_BOT },
   'bots.chat.markRead': { level: 'use', local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']), refs: BY_BOT },
+  // Holds the bot's messages for a few seconds, and keeps nothing: a retry only holds them again.
+  'bots.chat.typing': { level: 'use', local: chat(['botId']), remote: { capability: 'chat', mutating: false, required: ['botId'] }, refs: BY_BOT },
   // Allow on a permission ask is a grant, and Not now answers the same card.
   'bots.asks.answer': { level: 'full', local: chat(['botId', 'askId', 'answer']), remote: chats(['botId', 'askId', 'answer']), refs: BY_BOT },
   'bots.permissions.set': {

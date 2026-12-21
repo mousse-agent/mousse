@@ -417,44 +417,47 @@ export function GroupBots({
         )}
         {runs.map((entry) => {
           const bound = bindings.find((b) => b.botId === entry.botId)
-          const description = bound
-            ? `Answers as ${botName(bound.mousseBotId)} · ${mentionSummary(bound.allowed, group.members, group.myMemberId)}`
-            : loaded
-              ? 'Not answering on this computer'
-              : undefined
+          const description = entry.inactive
+            ? 'Inactive'
+            : bound
+              ? `Answers as ${botName(bound.mousseBotId)} · ${mentionSummary(bound.allowed, group.members, group.myMemberId)}`
+              : loaded
+                ? 'Not answering on this computer'
+                : undefined
           return (
             <SettingsRow
               key={entry.botId}
-              className="group-bot-row"
+              className={'group-bot-row' + (entry.inactive ? ' is-inactive' : '')}
               leading={<RosterAvatar name={entry.name} bot look={looks.get(entry.botId)} />}
               title={entry.name}
               description={description}
             >
               <div className="group-bot-actions">
-                {bound ? (
-                  <button
-                    type="button"
-                    className="settings-btn"
-                    aria-label={'Who can mention ' + entry.name}
-                    disabled={busy || !online}
-                    onClick={() => openPermissions(entry, bound)}
-                  >
-                    Who can mention
-                  </button>
-                ) : (
-                  loaded &&
-                  localBots.length > 0 && (
+                {!entry.inactive &&
+                  (bound ? (
                     <button
                       type="button"
                       className="settings-btn"
-                      aria-label={'Set up ' + entry.name}
-                      disabled={busy || !online || !!write}
-                      onClick={() => openSetup(entry)}
+                      aria-label={'Who can mention ' + entry.name}
+                      disabled={busy || !online}
+                      onClick={() => openPermissions(entry, bound)}
                     >
-                      Set up
+                      Who can mention
                     </button>
-                  )
-                )}
+                  ) : (
+                    loaded &&
+                    localBots.length > 0 && (
+                      <button
+                        type="button"
+                        className="settings-btn"
+                        aria-label={'Set up ' + entry.name}
+                        disabled={busy || !online || !!write}
+                        onClick={() => openSetup(entry)}
+                      >
+                        Set up
+                      </button>
+                    )
+                  ))}
                 <button
                   type="button"
                   className="settings-btn danger"

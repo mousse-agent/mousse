@@ -83,6 +83,7 @@ describe('the bot method table', () => {
       'bots.chat.stop': 'use',
       'bots.work.stop': 'use',
       'bots.chat.markRead': 'use',
+      'bots.chat.typing': 'use',
       'bots.questions.answer': 'use',
       'bots.questions.skip': 'use',
       'bots.reminders.snooze': 'use',
