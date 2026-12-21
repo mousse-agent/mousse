@@ -382,7 +382,16 @@ export interface NetEngineDevice {
   /** Keys match the selectable route rows. Absence means this pairing cannot initiate a route. */
   routeChoice?: {
     preferred?: string
-    checks: Array<{ key: string; ms?: number; failed?: boolean; busy?: boolean; standby?: boolean; notFound?: boolean }>
+    /** `refused`: it failed because the other computer doesn't let this one in over that way (`route_not_allowed`). */
+    checks: Array<{
+      key: string
+      ms?: number
+      failed?: boolean
+      busy?: boolean
+      standby?: boolean
+      notFound?: boolean
+      refused?: boolean
+    }>
   }
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
   offered?: string[]

@@ -389,6 +389,8 @@ const MISS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   quic_timeout: 'the QUIC connection timed out',
   no_path: 'no address to try',
   refused: 'it said no',
+  // Its grant on that computer leaves this way out.
+  route_not_allowed: 'it doesn’t allow this way',
   busy: 'it was busy'
 })
 
@@ -773,11 +775,13 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       ? 'Check delayed'
       : check.notFound
         ? 'Not found on this network yet'
-        : check.failed
-          ? 'Couldn’t connect from here'
-          : check.ms === undefined
-            ? 'Checking…'
-            : undefined
+        : check.refused
+          ? `${device.name} doesn’t allow this way`
+          : check.failed
+            ? 'Couldn’t connect from here'
+            : check.ms === undefined
+              ? 'Checking…'
+              : undefined
     row.link = check.ms === undefined ? undefined : `${check.ms} ms`
     delete row.reason
   }

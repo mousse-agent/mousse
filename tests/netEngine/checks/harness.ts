@@ -482,6 +482,15 @@ export class Fabric {
       const { restarted } = await mms.netEngine.setReach({ lan: false, tunnels: [tunnel.route] })
       if (restarted) engine = await running(mms, before)
     }
+    // Over tcp of the public class with the real helper, the mapped address is an Internet way only once it is a port
+    // forward, as an owner sets one up in Reach first. Set with `routes.config` itself: Settings takes no loopback
+    // address.
+    if (REAL_HELPER && CHECK_ROUTE === 'tcp' && CHECK_CLASS === 'public' && !CROSS_ROLE) {
+      await engine.request('routes.config', { public: [`tcp://127.0.0.1:${computer.port}`], forward_to: '127.0.0.1' })
+      const before = engine
+      await mms.netEngine.restartHelper()
+      engine = await running(mms, before)
+    }
     // Over ssh with the real helper: this computer advertises no route, and answers SSH on its own test server.
     let ssh: SshHost | undefined
     if (REAL_HELPER && CHECK_ROUTE === 'ssh' && !CROSS_ROUTED) {

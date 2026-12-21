@@ -841,6 +841,8 @@ export class FakeHelper {
   readonly requests: Array<Record<string, any>> = []
   /** Ops whose request this helper takes up only after this many ms (a slow answer). */
   readonly slow = new Map<string, number>()
+  /** Ways (`path.try {way}`) the other computer refuses this one, as its grant's ways leave them out. */
+  readonly refusedWays = new Set<string>()
   /** Requests held, by op, until a test lets them through (`hold`). */
   private readonly gates = new Map<string, Array<Record<string, any>>>()
   /**
@@ -1757,6 +1759,7 @@ export class FakeHelper {
           }
           return reply({ preference: null })
         case 'path.try':
+          if (this.refusedWays.has(String(message.way))) return reply({ error: 'route_not_allowed' })
           return message.activate ? reply({ error: 'timeout' }) :
             message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
         case 'dial': {

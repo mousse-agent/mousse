@@ -3571,7 +3571,11 @@ export class NetEngineService implements EngineDirectoryPort {
           if (code === 'busy') check.busy = true
           else if (code === 'no_candidates' || /no candidate answered as this host \(\)/i.test(reason ?? ''))
             check.notFound = true
-          else check.failed = true
+          else {
+            check.failed = true
+            // Its grant here leaves that way out (its Routes on that computer).
+            if (code === 'route_not_allowed') check.refused = true
+          }
         }
         if (current()) this.changed()
       }

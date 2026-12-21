@@ -1863,6 +1863,29 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(host.textContent).not.toContain('Couldn’t connect from here')
   })
 
+  it('says plainly when the other computer doesn’t allow a way, for a route check and for a direct path', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'relay',
+          via: 'relay.example.net:443',
+          viaDestination: DESTINATION,
+          transport: 'relay',
+          relay: { allowed: [DESTINATION] },
+          routeChoice: { checks: [{ key: 'local', failed: true, refused: true }] },
+          directMisses: [{ kind: 'direct', why: 'route_not_allowed', reason: 'the grant does not allow this way in', at: 1 }]
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network.*Studio doesn’t allow this way/))
+    expect(directNote()).toMatch(/^Direct\s*Couldn't reach directly: it doesn’t allow this way$/)
+    expect(host.textContent).not.toContain('route_not_allowed')
+  })
+
   it('shows the transport of a connection only the other computer made', async () => {
     daemon({
       devices: [
