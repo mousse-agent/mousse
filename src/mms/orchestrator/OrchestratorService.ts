@@ -13015,6 +13015,9 @@ export class OrchestratorService extends EventEmitter {
     const session = new ThreadSession(threadId)
     if (this.threadStore?.getThread(threadId)) {
       const data = snapshot?.data ?? this.threadStore.loadThreadData(threadId)
+      // Where the transcript was read: a reader's `changesSince` from here brings whatever the session does not hold.
+      const at = snapshot ? snapshot.revision.info : this.threadStore.threadDbCachedPosition(threadId)
+      session.transcriptDbPosition = at && { dbId: at.dbId, seq: at.seq, epoch: at.epoch }
       this.recoverApplets(threadId, data.messages)
       session.load(
         data.messages,
@@ -13540,6 +13543,20 @@ export class OrchestratorService extends EventEmitter {
       waits += `${item.waitsFor ?? ''},`
     }
     return `${TRANSCRIPT_MARK_PROCESS}:${this.secretsGeneration}:${session.transcriptRevision}:${waits}`
+  }
+
+  /**
+   * Where a reader of the loaded session's transcript continues with `thread.changesSince` (`thread.snapshot` `seq`
+   * and `epoch`), from memory alone. Never past a commit the session may not hold: another writer's rows stay ahead
+   * of it, so catching up brings them. Undefined when the session is not loaded or its transcript is not in `thread.db`.
+   */
+  transcriptPosition(threadId: string): { seq: number; epoch: number } | undefined {
+    const session = this.loadedSession(threadId)
+    const from = session?.transcriptDbPosition
+    if (!session || !from || !this.threadStore) return undefined
+    const at = this.threadStore.threadDbPositionAfterOwnSaves(threadId, from)
+    session.transcriptDbPosition = at
+    return { seq: at.seq, epoch: at.epoch }
   }
 
   /**

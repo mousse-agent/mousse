@@ -85,8 +85,11 @@ export const IDLE_WORKER_STOP_MS = 2 * 60_000
  */
 export const WORKER_STAT_OPEN = 0
 export const WORKER_STAT_HEAP_KB = 1
+/** 0 while the worker starts, 1 once it runs, `WORKER_ENDED` once it stopped. */
 export const WORKER_STAT_ALIVE = 2
 export const WORKER_STAT_COMPLETED_ID = 3
+/** `WORKER_STAT_ALIVE` of a worker that stopped: told apart from one still starting, which will answer. */
+export const WORKER_ENDED = -1
 
 export function newWorkerStats(): Int32Array {
   return new Int32Array(new SharedArrayBuffer(4 * 4))
@@ -94,7 +97,7 @@ export function newWorkerStats(): Int32Array {
 
 /** A worker's stats once it stopped: nothing open, not running. */
 function markEnded(stats: Int32Array): void {
-  Atomics.store(stats, WORKER_STAT_ALIVE, 0)
+  Atomics.store(stats, WORKER_STAT_ALIVE, WORKER_ENDED)
   Atomics.store(stats, WORKER_STAT_OPEN, 0)
 }
 
@@ -275,7 +278,7 @@ export class ThreadDbClient {
   private reader?: AsyncWorker
   private indexer?: AsyncWorker
   private maintenance?: AsyncWorker
-  private readonly pendingCheckpoints = new Map<string, { id: number; promise: Promise<void> }>()
+  private readonly pendingCheckpoints = new Map<string, { id: number; promise: Promise<boolean> }>()
   /** Directories fenced by `quiesce(dir)` until a later write targets them, dropping late idle notices. */
   private readonly quiescedDirs = new Set<string>()
   private script?: string
@@ -595,19 +598,20 @@ export class ThreadDbClient {
    * Queues an idle passive WAL checkpoint and incremental vacuum on the dedicated maintenance worker lane,
    * keeping heavy maintenance off the write worker and out of `Atomics.wait`.
    */
-  scheduleCheckpoint(dir: string): Promise<void> {
-    if (this.closed || this.inlineWrite || this.quiescedDirs.has(dir)) return Promise.resolve()
+  scheduleCheckpoint(dir: string): Promise<boolean> {
+    if (this.closed || this.inlineWrite || this.quiescedDirs.has(dir)) return Promise.resolve(false)
     const existing = this.pendingCheckpoints.get(dir)
     if (existing) return existing.promise
     if (!this.maintenance) {
       const run = this.backingOff('maintenance')
-      if (run) return Promise.resolve()
+      if (run) return Promise.resolve(false)
       this.maintenance = this.startIdleWorker('maintenance')
     }
     const { id, promise } = this.maintenance.callWithId('checkpoint', [dir])
+    // Whether the checkpoint ran: a folder moved or removed first makes it fail, which is not an error here.
     const tracked = promise.then(
-      () => undefined,
-      () => undefined
+      () => true,
+      () => false
     ).finally(() => {
       if (this.pendingCheckpoints.get(dir)?.id === id) this.pendingCheckpoints.delete(dir)
     })
@@ -661,7 +665,8 @@ export class ThreadDbClient {
       const deadline = Date.now() + this.syncTimeoutMs
       for (;;) {
         const done = Atomics.load(maint.stats, WORKER_STAT_COMPLETED_ID)
-        if (done >= pending.id || Atomics.load(maint.stats, WORKER_STAT_ALIVE) !== 1) break
+        // A worker still starting will run it, so it is waited for too; only one that stopped never answers.
+        if (done >= pending.id || Atomics.load(maint.stats, WORKER_STAT_ALIVE) === WORKER_ENDED) break
         const remaining = deadline - Date.now()
         if (remaining <= 0) break
         Atomics.wait(maint.stats, WORKER_STAT_COMPLETED_ID, done, Math.min(remaining, 100))

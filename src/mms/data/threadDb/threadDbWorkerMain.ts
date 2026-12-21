@@ -5,7 +5,7 @@
 import v8 from 'node:v8'
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine } from './threadDbEngine'
-import { runOp, toWireError, WORKER_STAT_ALIVE, WORKER_STAT_COMPLETED_ID, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
+import { runOp, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_COMPLETED_ID, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
 const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
 
@@ -23,7 +23,7 @@ if (stats) {
   noteHeap()
   Atomics.store(stats, WORKER_STAT_ALIVE, 1)
   process.on('exit', () => {
-    Atomics.store(stats, WORKER_STAT_ALIVE, 0)
+    Atomics.store(stats, WORKER_STAT_ALIVE, WORKER_ENDED)
     Atomics.store(stats, WORKER_STAT_OPEN, 0)
   })
 }

@@ -3471,11 +3471,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // A thread kept in thread.db is read off the event loop first, so loading its session below finds it in memory.
       await ctx.mms.threads.warmThread(threadId)
-      // Read the DB position before snapshotting messages and transcriptMark so neither can advance past `all`.
-      const position = await ctx.mms.threads.threadDbPositionAsync(threadId)
+      // From here on nothing waits: the transcript, its database position and its mark are read in one turn, from
+      // memory. The position is the session's own, never past a commit the session may not hold (another writer's).
       const session = ctx.mms.orchestrator.getOrCreateSession(threadId)
       const all = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
       const shown = newest ? newestPage(all, newest, ROUTED_SNAPSHOT_MESSAGE_BYTES) : { messages: all }
+      const position = ctx.mms.orchestrator.transcriptPosition(threadId)
       const mark = ctx.mms.orchestrator.transcriptMark(threadId)
       return {
         ...common,

@@ -81,6 +81,18 @@ interface Entry {
   bytes: number
   /** Each state value's size (its payload's length), kept as saves and other writers replace or remove them. */
   stateSizes: Map<string, number>
+  /**
+   * This store's latest run of saves, each made on top of the one before with no other writer between: from the
+   * position the first was made on to where the last left the thread (`ownPositionFrom`).
+   */
+  ownRun?: { from: ThreadDbPosition; to: ThreadDbPosition }
+}
+
+/** A point in a thread database's history: its identity, its change sequence and its numbering epoch. */
+export interface ThreadDbPosition { dbId: string; seq: number; epoch: number }
+
+function positionOf(info: DbInfo): ThreadDbPosition {
+  return { dbId: info.dbId, seq: info.seq, epoch: info.epoch }
 }
 
 function entryBytes(entry: Pick<Entry, 'collections' | 'stateSizes'>): number {
@@ -466,17 +478,22 @@ export class ThreadDbStore {
     return data
   }
 
-  /**
-   * The thread's last known in-process database info from memory, without hitting a worker or `Atomics.wait`.
-   * May lag commits from other connections; use `infoAsync(dir)` for catch-up cursors.
-   */
+  /** The thread's database info as memory last read or saved it, with no worker call; undefined when not in memory. */
   cachedInfo(dir: string): DbInfo | undefined {
     return this.entries.get(dir)?.info
   }
 
-  /** Reads the thread's live committed database info on the read worker (never `Atomics.wait`, never stale). */
-  async infoAsync(dir: string): Promise<DbInfo> {
-    return this.client.call('info', dir)
+  /**
+   * Where a reader that saw the thread at `from` stands after this process's own saves since, from memory alone: the
+   * end of the run of saves this store made one after another from that point. A commit by another writer (another
+   * process, or another store) ends a run, so a reader at or before it stays where it was and `changesSince` brings
+   * that writer's rows. Without the run in memory (the thread left the cache), the reader stays at `from`.
+   */
+  ownPositionFrom(dir: string, from: ThreadDbPosition): ThreadDbPosition {
+    const run = this.entries.get(dir)?.ownRun
+    if (!run || run.from.dbId !== from.dbId || run.to.dbId !== from.dbId) return from
+    if (from.seq < run.from.seq || from.seq > run.to.seq) return from
+    return { dbId: run.to.dbId, seq: run.to.seq, epoch: run.to.epoch }
   }
 
   info(dir: string): DbInfo {
@@ -991,6 +1008,10 @@ export class ThreadDbStore {
         entry.stateSizes.set(key, plan.stateSizes.get(key) ?? JSON.stringify(skel).length)
       }
     }
+    const before = entry.info
+    const run = entry.ownRun
+    const continues = run !== undefined && run.to.dbId === before.dbId && run.to.seq === before.seq && run.to.epoch === before.epoch
+    entry.ownRun = { from: continues ? run!.from : positionOf(before), to: positionOf(info) }
     entry.info = info
     this.registerObjects(entry, plan, rids)
     this.resize(dir, entry, entryBytes(entry))

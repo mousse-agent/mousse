@@ -6,6 +6,13 @@ import { build } from 'esbuild'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getThreadDbWorkerBuildOptions } from '../scripts/build-cli.mjs'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
+import { ProjectManager } from '../src/mms/data/ProjectManager'
+import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
+import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
+import { ThreadRuntimeManager } from '../src/mms/runtime/ThreadRuntimeManager'
+import { UnseenDoneStore } from '../src/mms/runtime/UnseenDoneStore'
+import { PtyManager } from '../src/mms/terminals/PtyManager'
+import { createOrchestrator } from './run/testOrchestrator'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import * as threadDbEngine from '../src/mms/data/threadDb/threadDbEngine'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
@@ -51,102 +58,58 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
     }
   })
 
-  it('infoAsync reads cold threads on the read worker without callSync / Atomics.wait', async () => {
-    const dir = join(out, 'cold-pos')
-    mkdirSync(dir, { recursive: true })
-    const client = new ThreadDbClient({ script: workerScript })
-    try {
-      client.callSync('create', dir)
-      const writer = new ThreadDbStore(client)
-      writer.save(dir, { messages: [{ id: 'm1', role: 'user', content: 'hello', timestamp: 't' } as ChatMessage] })
-      const cold = new ThreadDbStore(client)
-      const syncSpy = vi.spyOn(client, 'callSync')
-      const info = await cold.infoAsync(dir)
-      expect(info.seq).toBeGreaterThan(0)
-      expect(syncSpy).not.toHaveBeenCalled()
-      syncSpy.mockRestore()
-    } finally {
-      await client.close()
-    }
-  })
-
-  it('thread.snapshot never returns a position or mark ahead of the snapshotted messages', async () => {
-    const messages: ChatMessage[] = [{ id: 'm1', role: 'user', content: 'first', timestamp: 't1' }]
-    let seq = 1
-    let commitDuringPosition: (() => void) | undefined = () => {
-      messages.push({ id: 'm2', role: 'user', content: 'second', timestamp: 't2' })
-      seq = 2
-    }
+  // R9. The snapshot of a loaded session and `thread.changesSince` from its `seq` must together hold every committed
+  // message. Writers of the thread: this process's session (its own saves), and another writer of the same database
+  // (another process; here a second store with its own cache). Orders: an own save before the snapshot, and another
+  // writer's commit the loaded session never read.
+  it('thread.snapshot of a loaded session never hands out a cursor past a message it did not return', async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-snapshot-cursor-')))
+    const previousHome = process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    const store = new ThreadDataStore(new ProjectManager())
+    const orch = createOrchestrator(home, store)
+    const questions = new UserQuestionService()
+    const ptyManager = new PtyManager()
+    const runtimes = new ThreadRuntimeManager()
+    runtimes.attach({ threadStore: store, orchestrator: orch, ptyManager, questions, unseenDone: new UnseenDoneStore(home) })
     const ctx = {
-      globalSequence: () => seq,
-      mms: {
-        threads: {
-          getThread: (id: string) => ({ id, title: 'T', kind: 'thread', createdAt: 't1', updatedAt: 't1' }),
-          warmThread: async () => undefined,
-          readThreadRegistriesAsync: async () => ({ agents: [], tasks: [], seq, epoch: 1 }),
-          threadDbPositionAsync: async () => {
-            await Promise.resolve()
-            commitDuringPosition?.()
-            commitDuringPosition = undefined
-            return { seq, epoch: 1 }
-          }
-        },
-        threadRuntimes: {
-          get: () => ({ isHydrated: true, activity: 'idle', connectionFailed: false }),
-          getOrHydrate: () => ({
-            agents: { list: () => [] },
-            tasks: { list: () => [] },
-            activity: 'idle',
-            connectionFailed: false
-          })
-        },
-        orchestrator: {
-          hasSession: () => true,
-          isTurnActive: () => false,
-          isActiveTurnRunning: () => false,
-          getTurnState: () => undefined,
-          getTurnSnapshot: () => ({}),
-          getOrCreateSession: () => ({ queue: [], failedConnectionRequest: null }),
-          getMessages: () => messages.map((m) => ({ ...m })),
-          transcriptMark: () => `mark:${messages.length}`,
-          listQueue: () => []
-        },
-        runEngine: { getActiveRun: () => undefined, store: { getPausedRun: () => undefined } },
-        questions: { listShownForThread: () => [] },
-        ptyManager: { list: () => [] }
-      }
-    } as unknown as Parameters<typeof dispatchMethod>[0]
-
-    const result = await dispatchMethod(ctx, 'thread.snapshot', { threadId: 't-1' }) as {
-      messages: ChatMessage[]
-      seq?: number
-      messagesMark?: string
+      mms: { threads: store, threadRuntimes: runtimes, orchestrator: orch, questions, ptyManager, runEngine: (orch as unknown as { runEngine: unknown }).runEngine },
+      globalSequence: () => 1
+    } as never
+    type Snapshot = { messages: Array<{ id: string }>; seq?: number; epoch?: number }
+    type Changes = { messages: Array<{ id: string }>; reset: boolean }
+    const seen = async (threadId: string): Promise<{ snapshot: Snapshot; ids: string[] }> => {
+      const snapshot = await dispatchMethod(ctx, 'thread.snapshot', { threadId }) as Snapshot
+      expect(snapshot.seq).toBeTypeOf('number')
+      const changes = await dispatchMethod(ctx, 'thread.changesSince', { threadId, seq: snapshot.seq, epoch: snapshot.epoch }) as Changes
+      expect(changes.reset).toBe(false)
+      return { snapshot, ids: [...new Set([...snapshot.messages, ...changes.messages].map((m) => m.id))] }
     }
-    // If seq advanced to 2 (or messagesMark to mark:2), m2 MUST be included in messages.
-    if ((result.seq ?? 0) >= 2 || result.messagesMark === 'mark:2') {
-      expect(result.messages.map((m) => m.id)).toContain('m2')
-    }
-    expect(result.messagesMark).toBe(`mark:${result.messages.length}`)
-  })
-
-  it('infoAsync reads fresh position after another connection commits', async () => {
-    const dir = join(out, 'external-pos')
-    mkdirSync(dir, { recursive: true })
-    const client = new ThreadDbClient({ script: workerScript })
     try {
-      client.callSync('create', dir)
-      const warm = new ThreadDbStore(client)
-      const other = new ThreadDbStore(client)
-      warm.save(dir, { messages: [{ id: 'm1', role: 'user', content: 'first', timestamp: 't' } as ChatMessage] })
-      const seq1 = await warm.infoAsync(dir)
-      // An independent store commits seq 2 while `warm` stays cached at seq 1.
-      const loaded = other.load(dir)
-      loaded.messages.push({ id: 'm2', role: 'user', content: 'second', timestamp: 't' } as ChatMessage)
-      other.save(dir, { messages: loaded.messages })
-      const seq2 = await warm.infoAsync(dir)
-      expect(seq2.seq).toBeGreaterThan(seq1.seq)
+      const id = store.createThread('Cursor', undefined, undefined, { started: true }).id
+      const session = orch.getOrCreateSession(id)
+      // An own save: the session adds m1 and the profile saves it, as `persistOrchestratorThread` does.
+      session.messages = [...session.messages, { id: 'm1', role: 'user', content: 'first', timestamp: '2026-12-21T12:00:00.000Z' }]
+      store.mutateThreadData(id, () => ({ messages: orch.liveMessagesForSave(id) as ChatMessage[] }))
+      const own = await seen(id)
+      expect(own.ids).toEqual(['m1'])
+      // Own saves move the cursor: it stands where the database is.
+      expect(own.snapshot.seq).toBe(store.threadDbPosition(id).seq)
+
+      // Another writer commits m2; the loaded session never read it.
+      store.flushStandaloneIndex()
+      const other = new ThreadDataStore(new ProjectManager())
+      other.mutateThreadData(id, (current) => ({
+        messages: [...current.messages, { id: 'm2', role: 'user', content: 'second', timestamp: '2026-12-21T12:00:01.000Z' }]
+      }))
+      const after = await seen(id)
+      expect(after.snapshot.messages.map((m) => m.id)).toEqual(['m1'])
+      expect(after.ids).toEqual(['m1', 'm2'])
     } finally {
-      await client.close()
+      store.closeThreadStorage()
+      if (previousHome === undefined) delete process.env.MOUSSE_HOME
+      else process.env.MOUSSE_HOME = previousHome
+      rmSync(home, { recursive: true, force: true })
     }
   })
 
@@ -206,24 +169,52 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
     }
   })
 
-  it('checkpoints open write-worker handles on explicit closeAll(true)', async () => {
-    const dir = join(out, 'close-checkpoint')
+  // R11. Shutdown checkpoints the write worker's open thread databases. Without that, SQLite truncates the WAL only
+  // when the last connection closes, so another open connection (a reader, another process) leaves it behind.
+  const shutdowns: Array<[string, (client: ThreadDbClient) => Promise<void>]> = [
+    ['client close', (client) => client.close()],
+    ['profile shutdown (closeThreadStorage)', async (client) => {
+      const store = new ThreadDataStore(new ProjectManager())
+      ;(store as unknown as { threadDbStore: ThreadDbStore }).threadDbStore = new ThreadDbStore(client)
+      store.closeThreadStorage()
+    }]
+  ]
+  it.each(shutdowns)('%s checkpoints the WAL while another connection is open', async (_name, shutdown) => {
+    const dir = join(out, `shutdown-${shutdowns.findIndex(([name]) => name === _name)}`)
     mkdirSync(dir, { recursive: true })
-    const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
-    engine.create(dir)
-    const info = engine.info(dir)
-    engine.save(dir, {
-      epoch: info.epoch,
-      expectedSeq: info.seq,
-      inserts: [{ coll: 'm', ord: 1024, id: 'm1', payload: JSON.stringify({ id: 'm1', role: 'user', content: 'x'.repeat(2048), timestamp: 't' }), blobs: [] }],
-      updates: [],
-      deletes: [],
-      state: []
-    })
-    ;(engine.closeAll as (checkpoint?: boolean) => void)(true)
+    const client = new ThreadDbClient({ script: workerScript })
+    client.callSync('create', dir)
+    new ThreadDbStore(client).save(dir, { messages: [{ id: 'm1', role: 'user', content: 'x'.repeat(4096), timestamp: 't' } as ChatMessage] })
     const wal = join(dir, 'thread.db-wal')
-    const walBytes = existsSync(wal) ? statSync(wal).size : 0
-    expect(walBytes).toBe(0)
+    expect(statSync(wal).size).toBeGreaterThan(0)
+    const other = new DatabaseSync(join(dir, 'thread.db'), { readOnly: true })
+    try {
+      expect(other.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm'").get()?.n).toBe(1)
+      await shutdown(client)
+      expect(statSync(wal).size).toBe(0)
+    } finally {
+      other.close()
+      await client.close()
+    }
+  })
+
+  // R11. A checkpoint queued on a maintenance worker that is still starting finishes before `quiesce` returns, so the
+  // folder can move or be removed right after without the worker reaching for it.
+  it('quiesce waits for a checkpoint on a maintenance worker that is still starting', async () => {
+    const dir = join(out, 'quiesce-starting')
+    mkdirSync(dir, { recursive: true })
+    const client = new ThreadDbClient({ script: workerScript })
+    try {
+      client.callSync('create', dir)
+      new ThreadDbStore(client).save(dir, { messages: [{ id: 'm1', role: 'user', content: 'data', timestamp: 't' } as ChatMessage] })
+      expect(client.workerRoles()).not.toContain('maintenance')
+      const ran = client.scheduleCheckpoint(dir)
+      client.quiesce(dir)
+      rmSync(dir, { recursive: true, force: true })
+      expect(await ran).toBe(true)
+    } finally {
+      await client.close()
+    }
   })
 
   it('runs idle WAL checkpoint on the maintenance worker lane, not the write worker', async () => {

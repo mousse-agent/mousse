@@ -55,7 +55,7 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import { INDEX_FILE } from './threadDb/threadIndex'
-import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
+import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange, type ThreadDbPosition } from './threadDb/threadDbStore'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
 import { forEachYielding } from '../startup/startupTiming'
@@ -557,18 +557,28 @@ export class ThreadDataStore extends EventEmitter {
     return this.threadDb().saveCount(this.getThreadDir(id))
   }
 
-  /** The thread database's live change sequence and epoch (synchronous; hot paths use `threadDbPositionAsync`). */
+  /** The thread database's change sequence and epoch. */
   threadDbPosition(id: string): { seq: number; epoch: number } {
     const dir = this.getThreadDir(id)
     const info = this.threadDb().info(dir)
     return { seq: info.seq, epoch: info.epoch }
   }
 
-  /** The thread database's change sequence and epoch without blocking the main thread (read worker on cold miss). */
-  async threadDbPositionAsync(id: string): Promise<{ seq: number; epoch: number }> {
-    const dir = this.getThreadDir(id)
-    const info = await this.threadDb().infoAsync(dir)
-    return { seq: info.seq, epoch: info.epoch }
+  /**
+   * The database position the thread's copy in memory was last read or saved at, from memory alone (no worker call).
+   * Undefined for a thread not in `thread.db`, or not in memory.
+   */
+  threadDbCachedPosition(id: string): ThreadDbPosition | undefined {
+    const info = this.threadDbStore?.cachedInfo(this.getThreadDir(id))
+    return info && { dbId: info.dbId, seq: info.seq, epoch: info.epoch }
+  }
+
+  /**
+   * Where a reader that saw the thread at `from` stands once this process's own saves since are counted, from memory
+   * alone. Another writer's commit stops it there, so the reader's `changesSince` still brings what that writer added.
+   */
+  threadDbPositionAfterOwnSaves(id: string, from: ThreadDbPosition): ThreadDbPosition {
+    return this.threadDbStore?.ownPositionFrom(this.getThreadDir(id), from) ?? from
   }
 
   /** How many transcript messages a thread folder holds, without loading them. */
