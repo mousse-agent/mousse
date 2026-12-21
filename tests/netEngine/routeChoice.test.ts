@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { newId } from '../../src/shared/net'
 import { CHECK_ROUTE, eventually, Fabric, REAL_HELPER } from './checks/harness'
 
@@ -31,11 +31,58 @@ it.skipIf(!REAL_HELPER || !!CHECK_ROUTE)('measures and selects LAN through two d
   }
 }, 120_000)
 
+it.skipIf(REAL_HELPER)('does not re-probe an in-use LAN route after 60 s and keeps its RTT fresh from conn.rtt', async () => {
+  const realNow = Date.now
+  let offset = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+  const fabric = new Fabric()
+  const tunnel = 'wss://studio.example.com:443/mousse-net/1'
+  fabric.network.minor = 2
+  fabric.network.features = ['grant-roles', 'path-choice', 'direct-status']
+  try {
+    for (const [name, last] of [['desk', 1], ['book', 2]] as const) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.64.${last}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
+    const desk = await fabric.computer('desk')
+    const book = await fabric.computer('book')
+    desk.fake!.rttMs = 2
+    const { callerOnOwner: node } = await fabric.pair(desk, book)
+    await desk.dispatch('netEngine.address.add', { node, address: tunnel }, true)
+    const device = () => desk.mms.netEngine.status().devices.find(row => row.node === node)
+    const probes = () => desk.fake!.requests.filter(r => r.op === 'path.try' && !r.activate)
+
+    await eventually(() => {
+      expect(device()?.rttMs).toBe(2)
+      expect(device()?.routeChoice?.checks).toEqual(expect.arrayContaining([
+        { key: 'local', ms: 2 }, { key: tunnel, busy: true }
+      ]))
+      expect(probes().filter(r => r.address === tunnel)).toHaveLength(1)
+    })
+    expect(probes().filter(r => r.way === 'lan')).toHaveLength(0)
+
+    desk.fake!.rttMs = 9
+    offset = 61_000
+    await eventually(() => {
+      expect(device()?.rttMs).toBe(9)
+      expect(device()?.routeChoice?.checks).toEqual(expect.arrayContaining([
+        { key: 'local', ms: 9 }, { key: tunnel, busy: true }
+      ]))
+      expect(probes().filter(r => r.address === tunnel)).toHaveLength(2)
+    })
+    expect(probes().filter(r => r.way === 'lan')).toHaveLength(0)
+  } finally {
+    vi.restoreAllMocks()
+    await fabric.close()
+  }
+}, 120_000)
+
 it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects arbitrary activation keys', async () => {
   const fabric = new Fabric()
   const tunnel = 'wss://studio.example.com:443/mousse-net/1'
   fabric.network.minor = 2
-  fabric.network.features = ['grant-roles', 'path-choice']
+  fabric.network.features = ['grant-roles', 'path-choice', 'direct-status']
   try {
     for (const [name, last] of [['desk', 1], ['book', 2]] as const) {
       const identity = Buffer.from(`endpoint-${name}`).toString('hex')
@@ -48,6 +95,7 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
     fabric.network.relays.set(Buffer.from('endpoint-desk').toString('hex'), relays)
     const desk = await fabric.computer('desk')
     const book = await fabric.computer('book')
+    desk.fake!.rttMs = 2
     desk.fake!.delayNextPreferenceRead = true
     const { callerOnOwner: node } = await fabric.pair(desk, book)
     // Do not request status here. The daemon must retry without the panel polling.
@@ -55,7 +103,7 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
     await desk.dispatch('netEngine.address.add', { node, address: tunnel }, true)
     const view = () => desk.mms.netEngine.status().devices.find(row => row.node === node)?.routeChoice
     await eventually(() => expect(view()?.checks).toEqual(expect.arrayContaining([
-      { key: 'local', ms: 4 }, { key: tunnel, busy: true }
+      { key: 'local', ms: 2 }, { key: tunnel, busy: true }
     ])))
     relays.peers.set(book.endpoint, { routes: [
       { destination: relay, relay: '00'.repeat(32), from: 'manifest', approved: true, source: 'manifest' },
@@ -63,8 +111,9 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
     ], manifest: null, keys: true, caller: null })
     desk.fake!.emit({ ev: 'peer.relay.offered', identity: book.endpoint, destination: relay })
     await eventually(() => expect(view()?.checks).toEqual(expect.arrayContaining([
-      { key: relay, standby: true }, { key: mousseRelay, standby: true }, { key: 'local', ms: 4 }
+      { key: relay, standby: true }, { key: mousseRelay, standby: true }, { key: 'local', ms: 2 }
     ])))
+    expect(desk.fake!.requests.some(r => r.op === 'path.try' && !r.activate && r.way === 'lan')).toBe(false)
     expect(desk.fake!.requests.some(r => r.op === 'path.try' && r.way === 'relay')).toBe(false)
     const choose = (key: string) => desk.dispatch('netEngine.route.choose', { node, key }, true)
     const attempts = () => desk.fake!.requests.filter(r => r.op === 'path.try' && r.activate)
@@ -79,6 +128,53 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
       op: 'path.preference', identity: book.endpoint, preference: null
     }))
   } finally {
+    await fabric.close()
+  }
+}, 120_000)
+
+it.skipIf(REAL_HELPER)('does not re-probe an in-use LAN route after 60 s and keeps its RTT fresh from conn.rtt', async () => {
+  const realNow = Date.now
+  let offset = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+  const fabric = new Fabric()
+  const tunnel = 'wss://studio.example.com:443/mousse-net/1'
+  fabric.network.minor = 2
+  fabric.network.features = ['grant-roles', 'path-choice', 'direct-status']
+  try {
+    for (const [name, last] of [['desk', 1], ['book', 2]] as const) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.64.${last}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
+    const desk = await fabric.computer('desk')
+    const book = await fabric.computer('book')
+    desk.fake!.rttMs = 2
+    const { callerOnOwner: node } = await fabric.pair(desk, book)
+    await desk.dispatch('netEngine.address.add', { node, address: tunnel }, true)
+    const device = () => desk.mms.netEngine.status().devices.find(row => row.node === node)
+    const probes = () => desk.fake!.requests.filter(r => r.op === 'path.try' && !r.activate)
+
+    await eventually(() => {
+      expect(device()?.rttMs).toBe(2)
+      expect(device()?.routeChoice?.checks).toEqual(expect.arrayContaining([
+        { key: 'local', ms: 2 }, { key: tunnel, busy: true }
+      ]))
+      expect(probes().filter(r => r.address === tunnel)).toHaveLength(1)
+    })
+    expect(probes().filter(r => r.way === 'lan')).toHaveLength(0)
+
+    desk.fake!.rttMs = 9
+    offset = 61_000
+    await eventually(() => {
+      expect(device()?.rttMs).toBe(9)
+      expect(device()?.routeChoice?.checks).toEqual(expect.arrayContaining([
+        { key: 'local', ms: 9 }, { key: tunnel, busy: true }
+      ]))
+      expect(probes().filter(r => r.address === tunnel)).toHaveLength(2)
+    })
+    expect(probes().filter(r => r.way === 'lan')).toHaveLength(0)
+  } finally {
+    vi.restoreAllMocks()
     await fabric.close()
   }
 }, 120_000)
