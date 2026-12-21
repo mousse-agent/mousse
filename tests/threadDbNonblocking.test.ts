@@ -106,8 +106,49 @@ describe('thread.db maintenance lane and quiesce', () => {
       const store = new ThreadDataStore(new ProjectManager())
       ;(store as unknown as { threadDbStore: ThreadDbStore }).threadDbStore = new ThreadDbStore(client)
       store.closeThreadStorage()
+    }],
+    ['bulk quiesce before folders move or are purged (quiesceAllThreadStorage)', async (client) => {
+      const store = new ThreadDataStore(new ProjectManager())
+      ;(store as unknown as { threadDbStore: ThreadDbStore }).threadDbStore = new ThreadDbStore(client)
+      store.quiesceAllThreadStorage()
     }]
   ]
+  // SQLite checkpoints a database when its last connection closes. The write worker's idle close must not be that
+  // checkpoint: it would copy the WAL into the database on the write worker, behind every other thread's save. The
+  // maintenance worker checkpoints first, with the write worker's connection still open; then that connection closes.
+  it('the write worker keeps its idle connection open until the maintenance worker has checkpointed', async () => {
+    const dir = join(out, 'idle-close-order')
+    mkdirSync(dir, { recursive: true })
+    const client = new ThreadDbClient({ script: workerScript, writeIdleCloseMs: 20 })
+    const db = join(dir, 'thread.db')
+    const wal = join(dir, 'thread.db-wal')
+    const size = (path: string): number => (existsSync(path) ? statSync(path).size : 0)
+    try {
+      client.callSync('create', dir)
+      new ThreadDbStore(client).save(dir, { messages: Array.from({ length: 8 }, (_, i) => ({ id: `m${i}`, role: 'user', content: String(i).repeat(32_000), timestamp: 't' }) as ChatMessage) })
+      const before = { db: size(db), wal: size(wal) }
+      expect(before.wal).toBeGreaterThan(200_000)
+      // The write worker's idle notice: what is on disk when the maintenance checkpoint is asked for.
+      const schedule = client.scheduleCheckpoint.bind(client)
+      const noticed = new Promise<{ db: number; wal: number; outcome: ReturnType<ThreadDbClient['scheduleCheckpoint']> }>((resolve) => {
+        client.scheduleCheckpoint = (target: string) => {
+          const outcome = schedule(target)
+          if (target === dir) resolve({ db: size(db), wal: size(wal), outcome })
+          return outcome
+        }
+      })
+      const atNotice = await noticed
+      expect(atNotice).toMatchObject({ db: before.db, wal: before.wal })
+      expect(await atNotice.outcome).toBe('ran')
+      // Answered after the idle close sent behind the checkpoint: the connection is closed by now.
+      client.callSync('exists', dir)
+      expect(size(db)).toBeGreaterThan(before.db)
+      expect(size(wal)).toBe(0)
+    } finally {
+      await client.close()
+    }
+  })
+
   it.each(shutdowns)('%s checkpoints the WAL while another connection is open', async (_name, shutdown) => {
     const dir = join(out, `shutdown-${shutdowns.findIndex(([name]) => name === _name)}`)
     mkdirSync(dir, { recursive: true })

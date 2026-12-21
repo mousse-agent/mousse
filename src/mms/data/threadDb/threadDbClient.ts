@@ -87,6 +87,9 @@ export const WORKER_STAT_OPEN = 0
 export const WORKER_STAT_HEAP_KB = 1
 /** 0 while the worker starts, 1 once it runs, `WORKER_ENDED` once it stopped. */
 export const WORKER_STAT_ALIVE = 2
+/** Requests that only close connections: they do not reopen a folder `quiesce` fenced off. */
+const CLOSING_OPS: ReadonlySet<string> = new Set(['quiesce', 'closeAll', 'closeIdle'])
+
 /** `WORKER_STAT_ALIVE` of a worker that stopped. */
 export const WORKER_ENDED = -1
 
@@ -335,8 +338,9 @@ export class ThreadDbClient {
   private fallbackRead?: ThreadDbEngine
   readonly mode: 'worker' | 'inline'
 
-  constructor(options: { script?: string | null; syncTimeoutMs?: number; idleWorkerStopMs?: number; crashBackoff?: { firstMs: number; maxMs: number } } = {}) {
+  constructor(options: { script?: string | null; syncTimeoutMs?: number; idleWorkerStopMs?: number; crashBackoff?: { firstMs: number; maxMs: number }; writeIdleCloseMs?: number } = {}) {
     this.syncTimeoutMs = options.syncTimeoutMs ?? SYNC_TIMEOUT_MS
+    this.writeIdleCloseMs = options.writeIdleCloseMs
     this.idleWorkerStopMs = options.idleWorkerStopMs ?? IDLE_WORKER_STOP_MS
     this.crashBackoff = options.crashBackoff ?? WORKER_CRASH_BACKOFF
     const script = options.script === null ? undefined : options.script ?? threadDbWorkerScript()
@@ -354,6 +358,8 @@ export class ThreadDbClient {
   }
 
   private writerScript?: string
+  /** How long the write worker keeps an idle database open (`THREAD_DB_WRITE_IDLE_CLOSE_MS` unless a test sets it). */
+  private readonly writeIdleCloseMs?: number
   private readonly syncTimeoutMs: number
   private nextSyncId = 1
 
@@ -363,14 +369,18 @@ export class ThreadDbClient {
     const stats = newWorkerStats()
     const { port1, port2 } = new MessageChannel()
     this.writer = new Worker(this.writerScript!, {
-      workerData: { role: 'write', flag, port: port2, stats },
+      workerData: { role: 'write', flag, port: port2, stats, ...(this.writeIdleCloseMs !== undefined ? { idleCloseMs: this.writeIdleCloseMs } : {}) },
       transferList: [port2],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
     })
-    this.writer.on('message', (message: { maintenance?: string; dir?: string }) => {
-      if (message?.maintenance === 'checkpoint' && typeof message.dir === 'string') {
-        void this.scheduleCheckpoint(message.dir)
-      }
+    this.writer.on('message', (message: { maintenance?: string; dir?: string; uses?: number }) => {
+      if (message?.maintenance !== 'checkpoint' || typeof message.dir !== 'string' || typeof message.uses !== 'number') return
+      const { dir, uses } = message
+      // The checkpoint first, on the maintenance worker; then the write worker closes its idle handle, which SQLite
+      // would otherwise checkpoint on the spot as the last connection. Whatever the checkpoint's outcome, it closes.
+      void this.scheduleCheckpoint(dir).then(() => {
+        if (!this.closed) this.writeInBackground('closeIdle', dir, uses)
+      })
     })
     this.writer.once('exit', () => markEnded(stats))
     this.writerStats = stats
@@ -396,12 +406,12 @@ export class ThreadDbClient {
     const write: QueuedWrite = { id: this.nextSyncId++, op, args, resolve, reject }
     if (this.closed) this.answer(write, { ok: false, error: new Error('Thread database client is closed') })
     else if (this.inlineWrite) {
-      if (op !== 'quiesce' && op !== 'closeAll' && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
+      if (!CLOSING_OPS.has(op) && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
       this.backgroundWrites.push(write)
       // In-process mode runs it on a later turn of the loop, as a worker would answer it, unless something takes it first.
       setImmediate(() => this.runInlineWrites(write.id))
     } else {
-      if (op !== 'quiesce' && op !== 'closeAll' && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
+      if (!CLOSING_OPS.has(op) && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
       this.backgroundWrites.push(write)
       this.writer!.postMessage({ id: write.id, op, args })
       this.pump()
@@ -525,7 +535,7 @@ export class ThreadDbClient {
 
   private callSyncNow<K extends Op>(op: K, ...args: Args<K>): Result<K> {
     if (this.closed) throw new Error('Thread database client is closed')
-    if (op !== 'quiesce' && op !== 'closeAll' && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
+    if (!CLOSING_OPS.has(op) && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
     // The background writes sent before this are answered first, so nothing is read or written around them.
     this.takeBackgroundAnswers()
     if (this.inlineWrite) return runOp(this.inlineWrite, op, args) as Result<K>
@@ -687,6 +697,16 @@ export class ThreadDbClient {
   quiesce(dir: string): void {
     if (this.closed) return
     this.quiescedDirs.add(dir)
+    this.settleCheckpoint(dir)
+    this.callSync('quiesce', dir)
+    if (this.inlineRead) this.inlineRead.quiesce(dir)
+  }
+
+  /**
+   * Cancels the folder's queued maintenance checkpoint unless the worker took it already, and then waits until it is
+   * answered or its worker stopped (`quiesce`, `quiesceAll`).
+   */
+  private settleCheckpoint(dir: string): void {
     const pending = this.pendingCheckpoints.get(dir)
     if (pending) {
       this.pendingCheckpoints.delete(dir)
@@ -704,8 +724,18 @@ export class ThreadDbClient {
         }
       }
     }
-    this.callSync('quiesce', dir)
-    if (this.inlineRead) this.inlineRead.quiesce(dir)
+  }
+
+  /**
+   * `quiesce` for every thread database at once (before folders are moved or purged in bulk): cancels or waits for each
+   * queued maintenance checkpoint, then closes the write worker's connections with a checkpoint.
+   */
+  quiesceAll(): void {
+    if (this.closed) return
+    for (const dir of [...this.pendingCheckpoints.keys()]) this.settleCheckpoint(dir)
+    if (this.inlineWrite) this.inlineWrite.closeAll(true)
+    else this.callSync('closeAll', true)
+    this.inlineRead?.closeAll()
   }
 
   /**

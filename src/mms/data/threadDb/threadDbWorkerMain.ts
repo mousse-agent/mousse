@@ -7,7 +7,7 @@ import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine } from './threadDbEngine'
 import { finishRequest, runOp, takeRequest, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
-const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
+const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort; idleCloseMs?: number } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
 
 /**
  * This worker's own stats, where the daemon reads them without asking (the memory monitor): its open connections,
@@ -30,12 +30,13 @@ if (stats) {
 
 if (data.role === 'write') {
   const engine = new ThreadDbEngine({
-    idleCloseMs: THREAD_DB_WRITE_IDLE_CLOSE_MS,
+    idleCloseMs: data.idleCloseMs ?? THREAD_DB_WRITE_IDLE_CLOSE_MS,
     checkpointOnClose: false,
     onOpenCount,
-    // Hand idle WAL truncation and vacuum to the maintenance worker so the write worker never stalls behind them.
-    onIdleClose: (dir) => {
-      try { parentPort!.postMessage({ maintenance: 'checkpoint', dir }) } catch { /* closing */ }
+    // An idle database is checkpointed by the maintenance worker before this worker closes it (`closeIdle`), so the
+    // checkpoint SQLite runs at the last close never copies the WAL here, behind other threads' saves.
+    onIdle: (dir, uses) => {
+      try { parentPort!.postMessage({ maintenance: 'checkpoint', dir, uses }) } catch { /* closing */ }
     }
   })
   parentPort!.on('message', (request: { id: number; op: string; args: unknown[] }) => {

@@ -628,7 +628,7 @@ export class ThreadDataStore extends EventEmitter {
     const store = this.threadDbStore
     if (!store) return
     // What each thread holds in memory stays valid: every use checks the database's identity and sequence first.
-    store.client.callSync('closeAll')
+    store.client.quiesceAll()
   }
 
   /** Writes back and closes the thread databases at shutdown; the next use opens them again. */

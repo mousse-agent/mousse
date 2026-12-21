@@ -109,7 +109,14 @@ export class ThreadDbError extends Error {
   }
 }
 
-interface Connection { db: DatabaseSync; ino: number; statements: Map<string, StatementSync>; timer?: ReturnType<typeof setTimeout> }
+interface Connection {
+  db: DatabaseSync
+  ino: number
+  statements: Map<string, StatementSync>
+  timer?: ReturnType<typeof setTimeout>
+  /** Counts each use, so an idle close asked for after one use does not close a connection used since (`closeIdle`). */
+  uses: number
+}
 
 /** Flushes a file. Opened for writing: Windows flushes only a handle that may write. */
 function fsyncFile(path: string): void {
@@ -215,7 +222,12 @@ export class ThreadDbEngine {
     idleCloseMs: number
     checkpointOnClose?: boolean
     onOpenCount?: (count: number) => void
-    onIdleClose?: (dir: string) => void
+    /**
+     * Called instead of closing a connection that went idle: the caller has its WAL checkpointed elsewhere first, then
+     * closes it with `closeIdle(dir, uses)`. SQLite checkpoints when the last connection to a database closes, so a
+     * connection closed before that checkpoint would copy the whole WAL into the database on this thread.
+     */
+    onIdle?: (dir: string, uses: number) => void
   }) {}
 
   /** Open SQLite connections held by this engine (the memory monitor's count). */
@@ -252,15 +264,18 @@ export class ThreadDbEngine {
         db.close()
         throw error
       }
-      connection = { db, ino: stat.ino, statements: new Map() }
+      connection = { db, ino: stat.ino, statements: new Map(), uses: 0 }
       this.connections.set(dir, connection)
       this.options.onOpenCount?.(this.connections.size)
     }
+    connection.uses += 1
     if (connection.timer) clearTimeout(connection.timer)
     if (this.options.idleCloseMs > 0) {
+      const idle = connection
       const timer = setTimeout(() => {
-        this.close(dir, this.options.checkpointOnClose !== false)
-        this.options.onIdleClose?.(dir)
+        idle.timer = undefined
+        if (this.options.onIdle) this.options.onIdle(dir, idle.uses)
+        else this.close(dir)
       }, this.options.idleCloseMs)
       timer.unref?.()
       connection.timer = timer
@@ -293,6 +308,17 @@ export class ThreadDbEngine {
       // A checkpoint that cannot run now runs at the next open.
     }
     connection.db.close()
+  }
+
+  /**
+   * Closes a connection `onIdle` reported, unless it was used since (`uses` changed) or is already closed. No checkpoint
+   * is asked for: the maintenance worker ran one first, so the one SQLite runs at the last close has nothing to copy.
+   */
+  closeIdle(dir: string, uses: number): boolean {
+    const connection = this.connections.get(dir)
+    if (!connection || connection.uses !== uses) return false
+    this.close(dir, false)
+    return true
   }
 
   /**
