@@ -54,7 +54,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'threads.row': ROUTED_EVENT_REFS['threads.row'],
   'projects.updated': ROUTED_EVENT_REFS['projects.updated'],
   'threads.touched': { keys: 'routed', threads: ['touches[].id'] },
-  'threads.deleteReturned': KEYS,
   'thread.freshness': KEYS,
   'git.headsChanged': { keys: 'routed', threads: ['threadIds[]'] },
   // The status of every thread that is not idle, by thread id.

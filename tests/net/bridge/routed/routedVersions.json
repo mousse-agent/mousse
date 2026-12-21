@@ -1205,8 +1205,8 @@
     "security": "38223490f704a80a"
   },
   "threads.delete": {
-    "version": 2,
-    "digest": "3018ebf01571707f",
+    "version": 3,
+    "digest": "d536a70a70cc7c8c",
     "security": "ceacd93869361a7a"
   },
   "threads.dismissArchiveKept": {

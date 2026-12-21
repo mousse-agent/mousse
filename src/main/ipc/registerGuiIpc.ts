@@ -3346,13 +3346,13 @@ export function registerGuiIpc(
     void guiMms.request<{ threads: unknown[] }>('threads.list').then((res) => broadcast('threads:updated', threadListPayload(res)), () => undefined)
   }
 
-  // Deletes an archived thread for good; its worktrees, branches and Git refs stay. The window asked first, so scratch
-  // files only the thread had go with it. A window showing the thread leaves it when the list without it arrives
-  // (`watchDeletedShownThread`), as for a delete from anywhere else. Another computer's thread is deleted on that computer, the same way.
+  // Deletes an archived thread for good; its worktrees are saved and can be restored from Storage, and its branches and Git
+  // refs stay. A window showing the thread leaves it when the list without it arrives (`watchDeletedShownThread`), as for
+  // a delete from anywhere else. Another computer's thread is deleted on that computer, the same way.
   registerStorageHandler('threads:delete', async (_e, threadId: string) => {
     const res = await guiMms.request<{ threads: Pick<Thread, 'id' | 'archivedAt' | 'lineage'>[] }>(
       'threads.delete',
-      { threadId, discard: true }
+      { threadId }
     ).catch((error: unknown) => {
       // The request's time limit passed: the window says so in plain words instead of an unknown error.
       if (error instanceof Error && /^Request timeout:/.test(error.message)) throw knownAppError({ code: 'delete_timeout', message: DELETE_TOO_LONG }, { category: 'unavailable', retryable: true })
