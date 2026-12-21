@@ -25,7 +25,6 @@ import { projectIconFor, readIconFile, resolveStoredIconPath } from '../data/pro
 import { WALLPAPER_PIECE_MAX_BYTES, WallpaperRefused } from '../appearance/WallpaperStore'
 import { isWallpaperBucket, WALLPAPER_MAX_BYTES, WALLPAPER_UPLOAD_MAX_BASE64, WALLPAPER_UPLOAD_MAX_BYTES } from '../../shared/themes/wallpaperImage'
 import type { ProjectIconChoice } from '../../shared/projectIcon'
-import type { StorageCleanupPlanToken } from '../../shared/storage'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
@@ -54,6 +53,7 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
+import type { StorageWorktreeList } from '../../shared/storage'
 import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
@@ -79,7 +79,7 @@ import { pickProblemText, turnModelOf } from '../../shared/bots/personal/modelSl
 import { REPRESENTATIVE_BOT_POLICY } from '../bots/model/BotModelResolver'
 import { checkoutLinkWithinPermission, readCheckoutLink, repositoryNames } from '../../shared/projectCheckoutLink'
 import { isQuickActionId, readProjectQuickAction, type ProjectQuickActionChange } from '../../shared/quickActions'
-import { projectThreadChoices, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
+import { projectThreadChoices, trimFolderNames, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
 import { projectRememberingPick, rememberedChoiceFor } from '../data/newThreadChoice'
 import {
   ACCENT_COLORS,
@@ -1992,19 +1992,35 @@ function buildSendInput(
   return content
 }
 
-function badPlan(message: string): AppError {
-  return knownAppError({ code: 'storage_plan_invalid', message }, { category: 'invalid', retryable: false })
+/** The id of a row of the Storage page's worktree list, as a client returns it. */
+function asWorktreeRowId(value: unknown): string {
+  return asString(value, 'id', 4096)
 }
 
-/** The token a dry run issued, as a client returns it. Anything else is refused rather than guessed. */
-function asPlanToken(value: unknown): StorageCleanupPlanToken {
-  const raw = isObject(value) ? value : {}
-  const time = (input: unknown, name: string): number => {
-    if (typeof input !== 'number' || !Number.isFinite(input) || input < 0) throw badPlan(`Invalid plan ${name}`)
-    return input
+/** What a confirmed Forget or Remove acts on, as the list showed it (`StorageWorktreeRow.confirm`). */
+function asWorktreeConfirm(value: unknown): string {
+  return asString(value, 'confirm', 65_536)
+}
+
+/** A change from the Storage page's list: only the person, from Settings → Storage, makes one. */
+function assertStorageGui(ctx: HandlerContext): void {
+  if (ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only Settings → Storage can change worktrees')
+}
+
+/**
+ * A Storage page row's action, from the app only. Why it could not be done ("Thread is in use", "This folder is no
+ * longer listed") is the page's to show, so it reaches the app as it is; the reply is the list as it is after, with a
+ * note when the action found nothing to do ("Nothing to trim.").
+ */
+async function worktreeRowAction(ctx: HandlerContext, work: () => Promise<string | void>): Promise<{ list: StorageWorktreeList; notice?: string }> {
+  assertStorageGui(ctx)
+  let notice: string | void
+  try { notice = await work() }
+  catch (error) {
+    if (error instanceof DomainRpcError) throw error
+    throw new DomainRpcError('storage_action_refused', error instanceof Error ? error.message : String(error))
   }
-  if (!Array.isArray(raw.keys) || raw.keys.length > 20_000 || raw.keys.some((key) => typeof key !== 'string' || key.length === 0 || key.length > 512)) throw badPlan('Invalid plan keys')
-  return { issuedAt: time(raw.issuedAt, 'time'), expiresAt: time(raw.expiresAt, 'expiry'), policyDigest: asString(raw.policyDigest, 'policyDigest', 128), keys: raw.keys as string[] }
+  return { list: await ctx.mms.storageCleanup.worktreeRows(), ...(notice ? { notice } : {}) }
 }
 
 /**
@@ -2222,7 +2238,7 @@ const FOLDER_METHODS = new Set([
   'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
   'thread.fork', 'thread.mergeBack', 'threads.delete', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
-  'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
+  'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
 /**
  * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` reads a
@@ -2997,6 +3013,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const repositories = repositoryNames(p.repositories)
         if (!repositories) throw new DomainRpcError('invalid_params', 'Enter up to 32 GitHub repositories as owner/repository')
         change.repositories = repositories
+      }
+      if (p.trimFolders !== undefined) {
+        const trimFolders = trimFolderNames(p.trimFolders)
+        if (!trimFolders) throw new DomainRpcError('invalid_params', 'Enter up to 16 folder names, without slashes')
+        change.trimFolders = trimFolders
       }
       const project = ctx.mms.projects.setSettings(projectId, change)
       const projects = ctx.mms.projects.listProjects()
@@ -7062,21 +7083,42 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw error
       }
     }
-    // Any local client may run it: it only applies rules a person already configured.
-    // With a `token` from the dry run it removes only what that plan named, and only if it is still eligible.
+    // "Clean up now": any local client may run it; it only applies rules a person already configured. Answers the list.
     case 'storage.cleanup.run': {
-      const p = isObject(params) ? params : {}
       // After the start's lifecycle pass, which finishes and checks the same records.
       await ctx.mms.untilStartupLifecycleDone()
-      const plan = p.token === undefined ? undefined : asPlanToken(p.token)
-      return { report: await ctx.mms.storageCleanup.run('manual', plan ? { plan } : undefined) }
+      await ctx.mms.storageCleanup.run('manual')
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
     }
-    // Dry run: what a run would remove or keep now. Changes nothing, so it is open to any local client too.
-    // The token is what a confirmed run is bounded by.
-    case 'storage.cleanup.plan':
-      return await ctx.mms.storageCleanup.planWithToken()
-    case 'storage.cleanup.lastReport':
-      return { report: ctx.mms.storageCleanup.lastReport() }
+    // The Storage page's list of worktrees by state, and folders Mousse did not make. Reads only.
+    case 'storage.worktrees':
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+    // A row's actions. Each answers the list as it is after.
+    case 'storage.worktrees.restore': {
+      const p = isObject(params) ? params : {}
+      return worktreeRowAction(ctx, async () => {
+        await ctx.mms.untilStartupLifecycleDone()
+        await ctx.mms.storageCleanup.restoreWorktree(asWorktreeRowId(p.id), (threadId) => ensureWorkspaceMaterialized(ctx, threadId))
+      })
+    }
+    case 'storage.worktrees.trim': {
+      const p = isObject(params) ? params : {}
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.trimWorktree(asWorktreeRowId(p.id)))
+    }
+    case 'storage.worktrees.keepReady': {
+      const p = isObject(params) ? params : {}
+      if (typeof p.keepReady !== 'boolean') throw new DomainRpcError('bad_request', 'keepReady must be true or false')
+      const keepReady = p.keepReady
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.keepWorktreeReady(asWorktreeRowId(p.id), keepReady))
+    }
+    case 'storage.worktrees.forget': {
+      const p = isObject(params) ? params : {}
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.forgetWorktree(asWorktreeRowId(p.id), asWorktreeConfirm(p.confirm)))
+    }
+    case 'storage.worktrees.remove': {
+      const p = isObject(params) ? params : {}
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.removeWorktree(asWorktreeRowId(p.id), asWorktreeConfirm(p.confirm)))
+    }
     // The profile's browser sessions (`profileBrowserPartitions`), for this computer's window to clear their cache.
     case 'storage.browserPartitions': {
       if (!connectionIsLocal(ctx.connection) || ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only a window on this computer reads its browser sessions')

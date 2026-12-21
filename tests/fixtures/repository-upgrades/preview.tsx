@@ -97,8 +97,8 @@ Object.assign(window.mousse, {
     policy: async () => ({ policy: fixturePolicy }),
     configure: async (policy: unknown) => ({ policy }),
     usage: async () => ({ measuredAt: new Date().toISOString(), durationMs: 5, partial: false, entries: [{ kind: 'worktrees', projectId: 'p1', threadId: 'fixture-task', bytes: 1024 * 1024, files: 10 }], names: { projects: { p1: 'Fixture project' }, threads: { 'fixture-task': 'Fixture task' } } }),
-    cleanupLastReport: async () => ({ report: null }),
-    cleanupPlan: async () => ({ plan: [] }),
+    worktrees: async () => ({ list: { rows: [], totalBytes: 0, running: false } }),
+    worktreeAction: async () => { throw new Error('The fixture does not clean up') },
     cleanupRun: async () => { throw new Error('The fixture does not clean up') }
   },
   platformRequest: { request: async () => { throw new Error('The fixture has no network') } },

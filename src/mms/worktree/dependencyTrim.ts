@@ -6,7 +6,6 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readOnlyGitAsync } from '../git/readOnlyGit'
 import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
 import { assertLifecyclePathAsync } from '../lifecycle/ResourceLifecycleStore'
-import { measureTree, type Measurement } from '../lifecycle/diskMeasure'
 import { IGNORED_LISTING_ARGS, parseIgnoredListing } from './ignoredContent'
 
 /**
@@ -23,8 +22,8 @@ import { IGNORED_LISTING_ARGS, parseIgnoredListing } from './ignoredContent'
 const ALWAYS = new Set(['node_modules'])
 /** Trimmed only with this project file beside them, where the folder is a build's output. */
 const BESIDE: ReadonlyMap<string, string> = new Map([['out', 'package.json'], ['dist', 'package.json'], ['build', 'package.json'], ['target', 'Cargo.toml']])
-/** A folder renamed aside for deletion: `<name>.mousse-trim-<12 hex>`. */
-const ASIDE = /^(node_modules|out|dist|build|target)\.mousse-trim-[0-9a-f]{12}$/i
+/** A folder renamed aside for deletion: `<name>.mousse-trim-<12 hex>` (a drop-list name, or a project's own). */
+const ASIDE = /^[^/\\]+\.mousse-trim-[0-9a-f]{12}$/i
 const foldCase = process.platform === 'win32' || process.platform === 'darwin'
 
 /** One folder to trim, relative to the worktree with `/`; `link` when it is a link or junction, which loses only itself. */
@@ -59,8 +58,9 @@ async function holdsMount(root: string, mounts: readonly string[] | undefined): 
 
 /**
  * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a link, or a real folder Git
- * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A build output folder
- * (`out`, `dist`, `build`, `target`) with a `.git` directly in it is a checkout of its own (a gh-pages worktree, say).
+ * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A folder other than
+ * `node_modules` (build output, or a project's own name) with a `.git` directly in it is a checkout of its own (a
+ * gh-pages worktree, say).
  */
 async function problem(root: string, folder: string, whole: boolean, rootDevice: number): Promise<{ reason: string } | { link: boolean }> {
   const path = resolve(root, folder)
@@ -71,7 +71,7 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
   // Git lists a folder with a trailing `/` only when it ignores all of it; without one, it saw a link or a file there.
   if (!stat.isDirectory() || !whole) return { reason: `${folder} is not a folder Git ignores whole` }
   if (stat.dev !== rootDevice) return { reason: `${folder} is on another drive or mount` }
-  if (BESIDE.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && await lstat(join(path, '.git')).then(() => true, () => false)) return { reason: `${folder} is a Git checkout` }
+  if (!ALWAYS.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && await lstat(join(path, '.git')).then(() => true, () => false)) return { reason: `${folder} is a Git checkout` }
   return { link: false }
 }
 
@@ -79,14 +79,22 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
  * The folders of `worktree` a trim would delete now: the drop-list entries of Git's ignored listing (`--directory`, so a
  * folder is listed whole only when Git ignores all of it), with nothing in them tracked, each checked as `problem` says.
  * `node_modules` counts at any depth; `out`, `dist` and `build` with a `package.json` beside them; `target` with a
- * `Cargo.toml` beside it. A link Git lists by that name counts too, and only the link would go.
+ * `Cargo.toml` beside it. A link Git lists by that name counts too, and only the link would go. `extra`: the project's
+ * own folder names, which count at any depth when Git ignores the whole folder.
  */
-export async function checkTrimFolders(worktree: string, mounts: readonly string[] | undefined): Promise<TrimCheck> {
+export async function checkTrimFolders(worktree: string, mounts: readonly string[] | undefined, extra: readonly string[] = []): Promise<TrimCheck> {
   const listed = parseIgnoredListing(await readOnlyGitAsync(worktree, [...IGNORED_LISTING_ARGS], LISTING_MAX_BUFFER))
+  const extraNames = new Set(extra.map((name) => foldCase ? name.toLowerCase() : name))
   const candidates: Array<{ folder: string; whole: boolean }> = []
   for (const entry of listed) {
     const folder = entry.replace(/\/$/, '')
-    if (!folder || !dropListed(folder)) continue
+    if (!folder) continue
+    // A project's own names (Settings → Storage → Extra folders to trim) count at any depth, but only as whole folders.
+    if (extraNames.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && !dropListed(folder)) {
+      if (entry.endsWith('/')) candidates.push({ folder, whole: true })
+      continue
+    }
+    if (!dropListed(folder)) continue
     const name = foldCase ? basename(folder).toLowerCase() : basename(folder)
     const besideFile = BESIDE.get(name)
     if (besideFile && !existsSync(join(worktree, dirname(folder), besideFile))) continue
@@ -106,21 +114,6 @@ export async function checkTrimFolders(worktree: string, mounts: readonly string
     else result.folders.push({ folder, link: found.link })
   }
   return result
-}
-
-/** The space the folders hold, as removing them frees it (`measureTree` in reclaim mode), within one time budget. A link holds none. */
-export async function measureTrimFolders(root: string, folders: readonly TrimFolder[], budgetMs: number, measure: typeof measureTree = measureTree): Promise<Pick<Measurement, 'bytes' | 'files' | 'estimated' | 'partial'>> {
-  const total = { bytes: 0, files: 0, estimated: false, partial: false }
-  const deadline = Date.now() + budgetMs
-  for (const { folder, link } of folders) {
-    if (link) continue
-    const left = deadline - Date.now()
-    if (left <= 0) { total.partial = true; break }
-    const measured = await measure(resolve(root, folder), { mode: 'reclaim', budgetMs: left })
-    total.bytes += measured.bytes; total.files += measured.files
-    total.estimated ||= measured.estimated; total.partial ||= measured.partial
-  }
-  return total
 }
 
 /**
@@ -235,7 +228,9 @@ export function trimNoteText(note: TrimNote): string {
   const more = note.folders.length - names.length
   const list = more > 0 ? `${names.join(', ')} and ${more} more` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? ''
   const day = Number.isFinite(Date.parse(note.trimmedAt)) ? new Date(note.trimmedAt).toISOString().slice(0, 10) : 'an earlier day'
-  const why = note.lowDiskGb !== undefined ? `the drive had less than ${note.lowDiskGb} GB free` : `it was unused for ${note.days} ${note.days === 1 ? 'day' : 'days'}`
+  const why = note.lowDiskGb !== undefined ? `the drive had less than ${note.lowDiskGb} GB free`
+    // Days 0: the person trimmed it from Settings → Storage.
+    : note.days > 0 ? `it was unused for ${note.days} ${note.days === 1 ? 'day' : 'days'}` : 'it was trimmed from Settings → Storage'
   return `Storage cleanup removed ${list} from this worktree on ${day} because ${why}; reinstall dependencies before building.`
 }
 

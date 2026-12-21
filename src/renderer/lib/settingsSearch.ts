@@ -1,7 +1,7 @@
 import { MOUSSE_BUILTIN_TOOL_GROUPS, MOUSSE_BUILTIN_TOOLS } from '../../shared/integrations'
 import { COMMANDS_IN_DISPLAY_ORDER } from '../../shared/commands'
 import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
-import { STORAGE_RULE_COPY } from './storageCopy'
+import { EXTRA_TRIM_COPY, STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
 export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'projects', 'source-control', 'storage', 'activity', 'labs'] as const
@@ -161,7 +161,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Tailscale Serve', section: 'this-computer', anchor: 'devices-tailscale-serve' },
 
   { title: 'Disk usage', section: 'storage', anchor: 'storage-usage', keywords: ['space', 'size'] },
-  { title: 'Cleanup', section: 'storage', anchor: 'storage-cleanup', keywords: ['clean up', 'free space'] },
+  { title: 'Cleanup', section: 'storage', anchor: 'storage-cleanup', keywords: ['clean up', 'free space', 'worktrees', 'restore', 'saved', 'forget'] },
   { title: 'Worktree folder', section: 'storage', anchor: 'storage-worktree-folder', keywords: ['drive', 'location'] },
   { title: 'Worktree branch naming', section: 'storage', anchor: 'storage-branch-naming', keywords: ['branch', 'prefix', 'git', 'name'] },
   { title: 'Branch prefix', section: 'storage', anchor: 'storage-branch-prefix', keywords: ['branch', 'git', 'mousse/'] },
@@ -170,6 +170,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: STORAGE_RULE_COPY.subagents.title, section: 'storage', anchor: 'storage-subagents', keywords: ['cleanup', 'node_modules', 'agents'] },
   { title: STORAGE_RULE_COPY.remove.title, section: 'storage', anchor: 'storage-remove', keywords: ['cleanup', 'retention', 'inactive', 'merged'] },
   { title: 'Trim worktrees when a drive is low', section: 'storage', anchor: 'storage-low-disk', keywords: ['cleanup', 'disk', 'space', 'free', 'low'] },
+  { title: EXTRA_TRIM_COPY.title, section: 'storage', anchor: 'storage-extra-trim', keywords: ['cleanup', '.venv', 'gradle', 'dependencies', 'project'] },
 
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },

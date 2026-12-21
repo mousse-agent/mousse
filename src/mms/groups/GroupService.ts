@@ -184,7 +184,11 @@ class Session {
     private readonly child: GroupChild,
     private readonly invalidate: () => void,
     released: () => void,
-    private readonly events: { push(event: Record<string, unknown>): boolean; stopped(): void }
+    private readonly events: {
+      push(event: Record<string, unknown>): boolean
+      passNeeded(event: PassNeeded): void
+      stopped(): void
+    }
   ) {
     child.on('error', this.stop)
     child.stdin.on('error', this.stop)
@@ -327,15 +331,19 @@ class Session {
   }
 
   private receive(value: unknown) {
-    // Version 2 events. `groups.changed` comes from a watch, between any replies; `pass.needed` comes only just before
-    // the reply to the request that raised it, at most a few per request. Any other event is ignored by the watches.
+    // Version 2 events. `groups.changed` comes from a watch between replies; `pass.needed` joins the in-flight request
+    // when one is waiting, or is answered directly by the pass broker when idle (e.g. live-watch renewal).
     if (value && typeof value === 'object' && !Array.isArray(value) && 'ev' in value && !('re' in value)) {
       const raw = value as Record<string, unknown>
       const event = raw.ev === 'groups.changed' ? undefined : passNeeded(raw)
       if (event) {
         const request = this.queue[0]
-        if (!this.timer || !request || request.events.length >= 16) throw failure()
-        request.events.push(event)
+        if (this.timer && request) {
+          if (request.events.length >= 16) throw failure()
+          request.events.push(event)
+        } else {
+          this.events.passNeeded(event)
+        }
       } else if (!this.events.push(raw)) throw failure()
       return
     }
@@ -400,6 +408,7 @@ class Session {
 /** The client's watch of one Group, and the local windows (by connection) its changes go to. */
 type Watch = {
   session: Session
+  input: GroupWatchInput
   channels: GroupWatchReply['channels']
   ready: Promise<void>
   windows: Map<string, (event: GroupWatchEvent) => void>
@@ -410,10 +419,15 @@ type Watch = {
   watchId?: string
   // Set once the client accepted this watch with `mentions: true`; mentions on any other watch are dropped.
   mentions?: boolean
+  // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
+  renewing?: boolean
+  passRenewals?: number
   // Set while `groups.unwatch` ends it; a new watch of the Group waits for that.
   leaving?: Promise<void>
   left?: () => void
 }
+const PASS_END_CODES = new Set(['pass_required', 'pass_expired', 'pass_invalid'])
+const IDLE_PASS_QUEUE_LIMIT = 16
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
 /** Watches one client process may hold at once. */
@@ -422,6 +436,7 @@ const WATCHES = 8
 export class GroupService {
   private session?: Session
   private readonly watches = new Map<string, Watch>()
+  private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
   private ignoredEvents = false
   private disposed = false
   private active = 0
@@ -479,6 +494,7 @@ export class GroupService {
         },
         {
           push: (event) => this.pushed(session, event),
+          passNeeded: (event) => this.handlePassNeeded(session, event),
           stopped: () => this.ended(session)
         }
       )
@@ -544,39 +560,15 @@ export class GroupService {
     if (!watch) {
       if (this.watches.size >= WATCHES) throw failure('limit')
       const cancel = new AbortController()
-      const startWatch = async () => {
-        for (let attempt = 0; ; attempt++) {
-          try {
-            const ack = await session.watch(structuredClone(input), cancel.signal)
-            if (ack.events.length && this.broker) void this.broker(ack.events).catch(() => undefined)
-            return ack
-          } catch (error) {
-            if (
-              error instanceof Refused &&
-              error.code === 'pass_required' &&
-              attempt === 0 &&
-              error.events.length &&
-              this.broker
-            ) {
-              try {
-                await this.broker(error.events)
-              } catch {
-                throw failure('pass_required')
-              }
-              if (cancel.signal.aborted || this.disposed || this.session !== session) throw failure()
-              continue
-            }
-            throw error instanceof Refused ? failure(error.code) : error
-          }
-        }
-      }
+      const watchInput = structuredClone(input)
       const created: Watch = {
         session,
+        input: watchInput,
         cancel,
         waiting: 0,
-        channels: input.channelIds.map((channelId) => ({ channelId, head: '0' })),
+        channels: watchInput.channelIds.map((channelId) => ({ channelId, head: '0' })),
         windows: new Map(),
-        ready: startWatch().then(
+        ready: this.startWatch(session, watchInput, cancel.signal).then(
           (ack) => {
             created.channels = ack.channels
             created.watchId = ack.watchId
@@ -689,6 +681,17 @@ export class GroupService {
     }
     // The client sends nothing after `ended` for that watch, and its slot is free at once.
     if (event.reason === 'ended') {
+      if (
+        PASS_END_CODES.has(event.error) &&
+        this.broker &&
+        watch.windows.size &&
+        !watch.leaving &&
+        !watch.renewing &&
+        (watch.passRenewals ?? 0) < 1
+      ) {
+        this.renewWatch(session, watch, event)
+        return true
+      }
       this.watches.delete(event.groupId)
       watch.left?.()
     }
@@ -696,7 +699,120 @@ export class GroupService {
     return true
   }
 
+  private async startWatch(session: Session, input: GroupWatchInput, signal: AbortSignal) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const ack = await session.watch(structuredClone(input), signal)
+        if (ack.events.length && this.broker) void this.broker(ack.events).catch(() => undefined)
+        return ack
+      } catch (error) {
+        if (
+          error instanceof Refused &&
+          PASS_END_CODES.has(error.code) &&
+          attempt === 0 &&
+          error.events.length &&
+          this.broker
+        ) {
+          try {
+            await this.broker(error.events)
+          } catch {
+            throw failure(error.code)
+          }
+          if (signal.aborted || this.disposed || this.session !== session) throw failure()
+          continue
+        }
+        throw error instanceof Refused ? failure(error.code) : error
+      }
+    }
+  }
+
+  private handlePassNeeded(session: Session, event: PassNeeded) {
+    const broker = this.broker
+    if (!broker || this.disposed || this.session !== session) return
+    let entry = this.passQueues.get(session)
+    if (!entry) {
+      entry = { chain: Promise.resolve(), pending: 0 }
+      this.passQueues.set(session, entry)
+    }
+    if (entry.pending >= IDLE_PASS_QUEUE_LIMIT) return
+    entry.pending++
+    const run = async () => {
+      try {
+        if (!this.disposed && this.session === session && this.broker === broker) await broker([event])
+      } catch {
+        // Keep the client and other watches running; a failed renewal surfaces if the watch ends.
+      } finally {
+        entry!.pending--
+        if (entry!.pending === 0 && this.passQueues.get(session)?.chain === next) this.passQueues.delete(session)
+      }
+    }
+    const next = entry.chain.then(run)
+    entry.chain = next
+  }
+
+  private renewWatch(
+    session: Session,
+    watch: Watch,
+    event: Extract<GroupWatchEvent, { reason: 'ended' }>
+  ) {
+    watch.renewing = true
+    watch.passRenewals = (watch.passRenewals ?? 0) + 1
+    const previousHeads = new Map(watch.channels.map((c) => [c.channelId, c.head]))
+    watch.ready = (async () => {
+      try {
+        const queued = this.passQueues.get(session)?.chain
+        if (queued) await queued.catch(() => undefined)
+        if (
+          this.disposed ||
+          this.session !== session ||
+          this.watches.get(event.groupId) !== watch ||
+          !watch.windows.size ||
+          watch.leaving
+        ) {
+          watch.renewing = false
+          return
+        }
+        const ack = await this.startWatch(session, watch.input, watch.cancel.signal)
+        if (
+          this.disposed ||
+          this.session !== session ||
+          this.watches.get(event.groupId) !== watch
+        ) {
+          watch.renewing = false
+          return
+        }
+        watch.channels = ack.channels
+        watch.watchId = ack.watchId
+        watch.mentions = ack.mentions
+        watch.renewing = false
+        watch.passRenewals = 0
+        for (const channel of ack.channels) {
+          const prev = previousHeads.get(channel.channelId) ?? '0'
+          if (BigInt(channel.head) > BigInt(prev)) {
+            this.deliver(watch, {
+              groupId: event.groupId,
+              channelId: channel.channelId,
+              reason: 'message',
+              head: channel.head
+            })
+          }
+        }
+      } catch (error) {
+        watch.renewing = false
+        if (this.watches.get(event.groupId) !== watch) return
+        this.watches.delete(event.groupId)
+        watch.left?.()
+        if (watch.windows.size && !watch.leaving) {
+          const code =
+            error instanceof DomainRpcError && PASS_END_CODES.has(error.code) ? error.code : event.error
+          this.deliver(watch, { groupId: event.groupId, reason: 'ended', error: code })
+        }
+      }
+    })()
+  }
+
   private ended(session: Session) {
+    this.passQueues.delete(session)
     for (const [groupId, watch] of [...this.watches]) {
       if (watch.session !== session) continue
       this.watches.delete(groupId)

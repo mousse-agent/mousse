@@ -6,10 +6,11 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { formatBytes } from '../../src/shared/storage'
+import { CLEANUP_COPY, EXTRA_TRIM_COPY } from '../../src/renderer/lib/storageCopy'
 
 const MB = 1024 * 1024
 
-it('edits policies, shows usage across machines, and cleans up only after the plan is confirmed, in the real page', async () => {
+it('edits policies, shows usage across machines, and lists every worktree by state with its actions, in the real page', async () => {
   const temporaryRoot = realpathSync(tmpdir())
   const directory = realpathSync(mkdtempSync(join(temporaryRoot, 'mousse-storage-settings-')))
   let child: ChildProcess | undefined
@@ -71,32 +72,59 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     expect(policy.lowDisk20).toBe(20)
     expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { removeDays: 7, trimDays: 7, subagentDays: null, lowDiskFreeGb: 20 } })
 
-    // Preview cleanup: the plan first, nothing removed until it is confirmed, then the report.
+    // The worktree list: one group per state, in order, empty ones left out; largest first, saved ones by last use.
     const cleanup = report.cleanup
-    expect(cleanup.beforeRun).toContain('Cleanup has not run yet.')
+    expect(cleanup.groups).toEqual([
+      { id: 'storage-group-live', title: 'In use or recent · 2', rows: ['live-1', 'live-2'] },
+      { id: 'storage-group-trimmed', title: 'Trimmed · 1', rows: ['trimmed-1'] },
+      { id: 'storage-group-saved', title: 'Saved · 2', rows: ['saved-1', 'saved-2'] },
+      { id: 'storage-group-lost', title: 'Lost · 1', rows: ['lost-1'] },
+      { id: 'storage-group-cannot-save', title: "Can't save · 1", rows: ['cannot-1'] },
+      { id: 'storage-group-unclaimed', title: 'Not made by Mousse · 1', rows: ['folder:/w/threads/stray'] }
+    ])
+    expect(cleanup.summary).toContain(`${formatBytes(1400 * MB)} in 5 folders.`)
+    expect(cleanup.summary).toContain(`trimmed 2 (${formatBytes(310 * MB)}), removed 1 (${formatBytes(1200 * MB)}).`)
+    expect(cleanup.rows.live).toContain(`Used recently · ${formatBytes(400 * MB)} · used 1h ago`)
+    expect(cleanup.rows.saved).toContain('Saved work of deleted thread Gone thread · used 1mo ago')
+    expect(cleanup.rows.unclaimed).toContain(`A Git worktree Mousse did not make on old-branch · 2 changed files · ${formatBytes(30 * MB)} · changed 3d ago`)
+    expect(cleanup.rows.cannot).toContain('More than 1,000 ignored files')
+    // The common action is an icon button; the rest, and anything that asks first, are in the row's menu.
+    expect(cleanup.controls).toEqual({
+      'live-1': { primary: 'trim', menu: true }, 'trimmed-1': { primary: 'restore', menu: true }, 'saved-1': { primary: 'restore', menu: true },
+      'lost-1': { primary: 'restore', menu: false }, 'cannot-1': { primary: 'trim', menu: true }, 'folder:/w/threads/stray': { primary: 'trim', menu: true }
+    })
+    expect(cleanup.menu).toEqual({ 'live-1': ['Keep ready'], 'saved-1': ['Forget…'], 'cannot-1': ['Keep ready', 'Remove…'], 'folder:/w/threads/stray': ['Remove…'] })
+    // Restore acts at once and the row moves; the usage is measured again.
+    expect(cleanup.restore).toEqual({ calls: [['restore', 'saved-1', null]], dialog: false, group: 'live' })
+    expect(cleanup.keepReady.call).toEqual(['keepReady', 'live-1', { keepReady: true }])
+    expect(cleanup.keepReady.row).toContain('Kept ready: never trimmed or removed')
+    // Forget and Remove lose files for good: each asks first, says what goes, and sends nothing until confirmed.
+    expect(cleanup.forgetDialog.text).toContain(CLEANUP_COPY.forgetTitle)
+    expect(cleanup.forgetDialog.text).toContain('Gone thread')
+    expect(cleanup.forgetDialog.text).toContain(CLEANUP_COPY.forget)
+    expect(cleanup.forgetDialog).toMatchObject({ button: 'Forget', callsBefore: 2 })
+    // Forget sends back what the list showed it acting on.
+    expect(cleanup.forget.call).toEqual(['forget', 'saved-2', { confirm: 'c-saved-2' }])
+    expect(cleanup.forget.groups.map((group: any) => group.id)).not.toContain('storage-group-saved')
+    expect(cleanup.forget.groups[0]).toEqual({ id: 'storage-group-live', title: 'In use or recent · 3', rows: ['live-1', 'saved-1', 'live-2'] })
+    expect(cleanup.removeDialog.text).toContain(CLEANUP_COPY.removeTitle)
+    expect(cleanup.removeDialog.text).toContain('Its files are saved first and come back with Restore. Its branch stays.')
+    expect(cleanup.removeDialog.button).toBe('Remove')
+    expect(cleanup.removeCancelled).toEqual({ callsAdded: 0, row: true })
+    expect(cleanup.actionError).toEqual({ text: "Couldn't trim Small thread. Thread is in use.", group: 'live' })
+    // Clean up now runs the rules and shows the new last check; a failed run says so.
     expect(cleanup.enabled).toBe(true)
-    // What the run is bounded by is exactly what the plan returned.
-    expect(cleanup.plan).toMatchObject({ planCalls: 1, runCalls: 0, keptFolded: true, summary: 'Would remove 2 items, freeing about 250.0 MB. 1 will be kept.', confirm: 'Remove 2 items' })
-    expect(cleanup.plan.text).toContain('Inactive for 41 days')
-    expect(cleanup.plan.text).toContain('Has uncommitted changes (3 files)')
-    expect(cleanup.runToken).toMatchObject({ policyDigest: 'digest', keys: ['worktree:t2', 'worktree:old'] })
-    expect(cleanup.runToken.expiresAt - cleanup.runToken.issuedAt).toBe(600_000)
-    expect(cleanup.afterCancel.runCalls).toBe(0)
-    expect(cleanup.afterCancel.report).toContain('Cleanup has not run yet.')
-    expect(cleanup.report.runCalls).toBe(1)
-    expect(cleanup.report.sentence).toBe('Removed 2, kept 4, failed 1. About 250.0 MB recovered.')
-    expect(cleanup.report.omitted).toBe('3 more results')
-    expect(cleanup.report.items.map((item: any) => item.outcome)).toEqual(['failed', 'removed', 'removed', 'kept'])
-    expect(cleanup.report.items[0].text).toContain('Repository is busy')
-    expect(cleanup.report.items[1].text).toContain('Inactive for 41 days')
-    expect(cleanup.report.items[3].text).toContain('Has ignored files (node_modules/)')
-    expect(cleanup.usageReread).toBe(true)
-    expect(cleanup.failure).toContain('Cleanup did not finish.')
-    // A plan nobody confirmed in time has to be checked again, and the page says so before the daemon refuses it.
-    expect(cleanup.expired).toEqual({ message: 'This check is out of date. Check again to see what would be removed now.', confirm: false, recheck: true })
-    expect(cleanup.rechecked).toEqual({ planCallsAdded: 1 })
-    // A timeout is not a failure: the daemon keeps going and the page says where the result will appear.
-    expect(cleanup.timeout).toEqual({ notice: 'Cleanup is still running in the background. The result appears here when it finishes.', error: false, dialog: false })
+    expect(cleanup.run.error).toBe(false)
+    expect(cleanup.run.summary).toContain(`trimmed 1 (${formatBytes(20 * MB)}), removed 0.`)
+    expect(cleanup.failure).toBe('Cleanup did not finish. The cleanup service stopped.')
+
+    // Extra folders to trim: saved with the project, read back, and a name with a slash never sent.
+    expect(report.extraTrim).toEqual({
+      initial: '',
+      refused: { text: EXTRA_TRIM_COPY.invalid, calls: 0 },
+      saved: { call: { projectId: 'p1', trimFolders: ['.venv', '.gradle'] }, shown: '.venv, .gradle', problem: false },
+      otherProject: '.venv'
+    })
 
     // Group by changes the table; each view shows its total once, as the sum of its rows, and one donut arc per row
     // whose colour matches the row's swatch; there is no separate legend.
@@ -149,11 +177,8 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     expect(report.links.kind).toEqual({ scrolledTo: 'storage-worktrees', logsIsLabel: true })
     expect(report.links.remoteThread).toEqual({ select: 'nod_laptop:r1', dialog: false })
 
-    // With every rule off, Preview cleanup says why it is disabled and asks for nothing.
-    expect(report.noRule.disabled).toBe(true)
-    expect(report.noRule.text).toContain('Turn on a cleanup rule to use this.')
-    expect(report.noRule.policy).toEqual({ schemaVersion: 1, worktrees: { removeDays: null, trimDays: null, subagentDays: null, lowDiskFreeGb: null } })
-    expect(report.noRule.planCallsAdded).toBe(0)
+    // With every rule off, Clean up now says why it is disabled and asks for nothing.
+    expect(report.noRule).toEqual({ disabled: true, title: CLEANUP_COPY.noRule, policy: { schemaVersion: 1, worktrees: { removeDays: null, trimDays: null, subagentDays: null, lowDiskFreeGb: null } }, runCallsAdded: 0 })
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited?.catch(() => undefined) }
     if (dirname(directory) !== temporaryRoot || !basename(directory).startsWith('mousse-storage-settings-')) throw new Error('Refusing cleanup outside owned storage settings fixture directory')

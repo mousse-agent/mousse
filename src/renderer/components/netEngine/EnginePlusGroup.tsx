@@ -16,7 +16,7 @@ import {
   useOfflineSignIn
 } from './usePlusAccount'
 import { HiddenEmail } from '../ui/HiddenEmail'
-import { PlusAvatar } from '../profiles/PlusAvatar'
+import { PlusAvatar, retryPlusPictures } from '../profiles/PlusAvatar'
 import { linkResultText, mousseRelayLine, planLine, plusNotices, plusStateWord } from './plusRows'
 import { PlusPicturePicker } from './PlusPicturePicker'
 import './plus-sign-in.css'
@@ -338,7 +338,11 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
                 title="Refresh"
                 aria-label="Refresh"
                 disabled={busy}
-                onClick={() => void call('netEngine.plus.refresh')}
+                onClick={() => {
+                  // A picture that failed to load tries again too, here and in the footer.
+                  retryPlusPictures()
+                  void call('netEngine.plus.refresh')
+                }}
               >
                 <RefreshCw size={14} />
               </button>

@@ -254,6 +254,176 @@ describe('groups.watch', () => {
     expect(broker).toHaveBeenCalledTimes(2)
     await groups.close()
   })
+
+  it('answers pass.needed events received when no request is in flight without restarting the client', async () => {
+    const { child, groups } = await started()
+    const supplied: unknown[] = []
+    groups.setPassBroker(async (events) => {
+      supplied.push(...events)
+      await groups.managed('groups.pass.supply', { spaceId: groupId, purpose: 'open' })
+    })
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    const need = {
+      ev: 'pass.needed',
+      purpose: 'open',
+      groupId,
+      spaceId: groupId,
+      devicePublicKey: '04' + '22'.repeat(64)
+    }
+    // No request is in flight: the client asks for a pass renewal mid-watch.
+    child.receive(need)
+    await tick()
+    await tick()
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(supplied).toEqual([
+      { purpose: 'open', groupId, spaceId: groupId, devicePublicKey: '04' + '22'.repeat(64) }
+    ])
+    const supplyReq = child.requests.at(-1)!
+    expect(supplyReq.op).toBe('groups.pass.supply')
+    child.receive({ re: supplyReq.id, result: {} })
+    await tick()
+    // The existing watch continues uninterrupted.
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '5' })
+    expect(events).toEqual([{ groupId, reason: 'revision', revision: '5' }])
+    await groups.close()
+  })
+
+  it('swallows a broker failure on an idle pass.needed without killing the client', async () => {
+    const { child, groups } = await started()
+    const broker = vi.fn(async () => {
+      throw Object.assign(new Error('offline'), { code: 'unavailable' })
+    })
+    groups.setPassBroker(broker)
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    child.receive({
+      ev: 'pass.needed',
+      purpose: 'open',
+      groupId,
+      spaceId: groupId,
+      devicePublicKey: '04' + '22'.repeat(64)
+    })
+    await tick()
+    await tick()
+    expect(broker).toHaveBeenCalledTimes(1)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it.each(['pass_required', 'pass_expired', 'pass_invalid'] as const)(
+    'renews the pass and re-opens just that watch when ended with %s, without restarting the client',
+    async (code) => {
+      const { child, groups } = await started()
+      const broker = vi.fn(async () => {})
+      groups.setPassBroker(broker)
+      const events: GroupWatchEvent[] = []
+      const otherEvents: GroupWatchEvent[] = []
+      await watched(child, groups, events)
+      await watched(child, groups, otherEvents, 'w1', other)
+      const watchesBefore = child.requests.filter((r) => r.op === 'groups.watch').length
+
+      const need = {
+        ev: 'pass.needed',
+        purpose: 'open',
+        groupId,
+        spaceId: groupId,
+        devicePublicKey: '04' + '33'.repeat(64)
+      }
+      child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: code })
+      await tick()
+      expect(child.kill).not.toHaveBeenCalled()
+      // It re-opens only the ended Group's watch on the same client.
+      const reopen = child.requests.at(-1)!
+      expect(reopen).toMatchObject({ op: 'groups.watch', input: { groupId, channelIds: [channelId] } })
+      child.receive(need)
+      child.receive({ re: reopen.id, error: 'pass_required' })
+      await tick()
+      await tick()
+      expect(broker).toHaveBeenCalledTimes(1)
+      expect(broker).toHaveBeenCalledWith([
+        { purpose: 'open', groupId, spaceId: groupId, devicePublicKey: '04' + '33'.repeat(64) }
+      ])
+      const retry = child.requests.at(-1)!
+      expect(retry).toMatchObject({ op: 'groups.watch', input: { groupId, channelIds: [channelId] } })
+      child.receive({ re: retry.id, result: { groupId, channels: [{ channelId, head: '7' }] } })
+      await tick()
+      await tick()
+      expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(watchesBefore + 2)
+      // No `ended` reached the window, and the advanced head is reported so missed messages load.
+      expect(events).toEqual([{ groupId, channelId, reason: 'message', head: '7' }])
+      // Subsequent events keep flowing to the same window.
+      child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '9' })
+      expect(events).toEqual([
+        { groupId, channelId, reason: 'message', head: '7' },
+        { groupId, reason: 'revision', revision: '9' }
+      ])
+      // The other Group's watch was untouched.
+      expect(otherEvents).toEqual([])
+      await groups.close()
+    }
+  )
+
+  it('waits for an idle pass.needed broker call before re-opening a watch ended with pass_expired', async () => {
+    const { child, groups } = await started()
+    let finishBroker!: () => void
+    const broker = vi.fn(() => new Promise<void>((resolve) => { finishBroker = resolve }))
+    groups.setPassBroker(broker)
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    const watchesBefore = child.requests.filter((r) => r.op === 'groups.watch').length
+
+    child.receive({
+      ev: 'pass.needed',
+      purpose: 'open',
+      groupId,
+      spaceId: groupId,
+      devicePublicKey: '04' + '44'.repeat(64)
+    })
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'pass_expired' })
+    await tick()
+    expect(broker).toHaveBeenCalledTimes(1)
+    expect(child.kill).not.toHaveBeenCalled()
+    // Has not sent the re-open watch yet while the broker is still supplying the pass.
+    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(watchesBefore)
+
+    finishBroker()
+    await tick()
+    await tick()
+    const reopen = child.requests.at(-1)!
+    expect(reopen).toMatchObject({ op: 'groups.watch', input: { groupId, channelIds: [channelId] } })
+    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
+    await tick()
+    expect(events).toEqual([])
+    await groups.close()
+  })
+
+  it('delivers ended without killing the client when renewing a pass-ended watch fails', async () => {
+    const { child, groups } = await started()
+    const broker = vi.fn(async () => {
+      throw Object.assign(new Error('denied'), { code: 'pass_required' })
+    })
+    groups.setPassBroker(broker)
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'pass_required' })
+    await tick()
+    const reopen = child.requests.at(-1)!
+    expect(reopen.op).toBe('groups.watch')
+    child.receive({
+      ev: 'pass.needed',
+      purpose: 'open',
+      groupId,
+      spaceId: groupId,
+      devicePublicKey: '04' + '55'.repeat(64)
+    })
+    child.receive({ re: reopen.id, error: 'pass_required' })
+    await tick()
+    await tick()
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(events).toEqual([{ groupId, reason: 'ended', error: 'pass_required' }])
+    await groups.close()
+  })
 })
 
 describe('watch frames with a watchId (mousse-spaces #58)', () => {

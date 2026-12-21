@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { groupUsage, type StorageCleanupReport, type StorageUsageSnapshot } from '../src/shared/storage'
+import { groupUsage, type StorageUsageSnapshot, type StorageWorktreeList } from '../src/shared/storage'
 import {
   StorageReplyError,
-  parseCleanupPlan,
-  parseCleanupPlanReply,
-  parseCleanupReport,
   parseStoragePolicy,
   parseStoragePolicyReply,
-  parseUsageSnapshot
+  parseUsageSnapshot,
+  parseWorktreeList
 } from '../src/shared/storageReply'
 
 const usage = (): StorageUsageSnapshot => ({
@@ -21,18 +19,14 @@ const usage = (): StorageUsageSnapshot => ({
   names: { projects: { p1: 'Mousse' }, threads: { t1: 'Fix storage' } }
 })
 
-const report = (): StorageCleanupReport => ({
-  startedAt: '2026-10-27T10:00:00.000Z',
-  completedAt: '2026-10-27T10:00:05.000Z',
-  trigger: 'manual',
-  bytesRecovered: 4096,
-  bytesApproximate: false,
-  counts: { removed: 1, kept: 1, failed: 0 },
-  items: [
-    { rule: 'worktree-inactive', threadId: 't1', label: 'Fix storage', bytes: 4096, outcome: 'removed', reason: 'Inactive for 40 days' },
-    { rule: 'worktree-merged', label: 'Other', bytes: 0, outcome: 'kept', reason: 'Has 1 unpublished commit' }
+const worktrees = (): StorageWorktreeList => ({
+  rows: [
+    { id: 'record-1', group: 'saved', label: 'Fix storage', threadId: 't1', lastUsedAt: '2026-10-27T10:00:00.000Z', reason: 'Saved 2026-10-27; it comes back when the thread is used', keepReady: false, actions: ['restore', 'forget'] },
+    { id: 'folder:/w/stray', group: 'unclaimed', label: 'threads/stray', bytes: 4096, bytesApproximate: true, branch: 'main', gitStatus: 'Clean', reason: 'Git worktree', actions: ['trim', 'remove'], removeLoses: 'Its branch stays.' }
   ],
-  omittedCount: 0
+  totalBytes: 4096,
+  lastCheck: { at: '2026-10-27T10:00:05.000Z', trimmed: { count: 1, bytes: 10 }, removed: { count: 0, bytes: 0 } },
+  running: false
 })
 
 describe('usage reply validation', () => {
@@ -86,60 +80,30 @@ describe('usage reply validation', () => {
   })
 })
 
-describe('cleanup reply validation', () => {
-  it('accepts a report and a plan', () => {
-    expect(parseCleanupReport(report())).toEqual(report())
-    const plan = [{ rule: 'trash', label: '2 threads in the trash', action: 'remove', reason: 'Retention passed', bytes: 5, bytesApproximate: true }]
-    expect(parseCleanupPlan(plan)).toEqual(plan)
+describe('worktree list reply validation', () => {
+  it('accepts the list and returns a clean copy', () => {
+    const value = worktrees()
+    expect(parseWorktreeList({ list: { ...value, rows: [{ ...value.rows[0], path: '/secret' }, value.rows[1]] } })).toEqual(value)
   })
 
   it.each([
-    ['unknown trigger', { ...report(), trigger: 'webhook' }],
-    ['unknown rule', { ...report(), items: [{ ...report().items[0], rule: 'delete-everything' }] }],
-    ['unknown outcome', { ...report(), items: [{ ...report().items[0], outcome: 'vaporised' }] }],
-    ['counts as text', { ...report(), counts: { removed: '1', kept: 0, failed: 0 } }],
-    ['negative recovered bytes', { ...report(), bytesRecovered: -1 }],
-    ['no reason', { ...report(), items: [{ ...report().items[0], reason: undefined }] }],
-    ['items not a list', { ...report(), items: 'none' }]
-  ])('rejects a report with %s', (_label, value) => {
-    expect(() => parseCleanupReport(value)).toThrow(StorageReplyError)
-  })
-
-  it.each([
-    ['not a list', { plan: [] }],
-    ['unknown action', [{ rule: 'trash', label: 'x', action: 'purge', reason: 'r', bytes: 0 }]],
-    ['unknown rule', [{ rule: 'x', label: 'x', action: 'keep', reason: 'r', bytes: 0 }]],
-    ['bytes as text', [{ rule: 'trash', label: 'x', action: 'keep', reason: 'r', bytes: '0' }]]
-  ])('rejects a plan that is %s', (_label, value) => {
-    expect(() => parseCleanupPlan(value)).toThrow(StorageReplyError)
+    ['no list', {}],
+    ['an unknown state', { list: { ...worktrees(), rows: [{ ...worktrees().rows[0], group: 'vaporised' }] } }],
+    ['an unknown action', { list: { ...worktrees(), rows: [{ ...worktrees().rows[0], actions: ['delete-everything'] }] } }],
+    ['an empty id', { list: { ...worktrees(), rows: [{ ...worktrees().rows[0], id: '' }] } }],
+    ['negative bytes', { list: { ...worktrees(), rows: [{ ...worktrees().rows[1], bytes: -1 }] } }],
+    ['keepReady as text', { list: { ...worktrees(), rows: [{ ...worktrees().rows[0], keepReady: 'yes' }] } }],
+    ['no running flag', { list: { ...worktrees(), running: undefined } }],
+    ['an unreadable last check', { list: { ...worktrees(), lastCheck: { at: 'soon', trimmed: { count: 0, bytes: 0 }, removed: { count: 0, bytes: 0 } } } }]
+  ])('rejects a list with %s', (_label, value) => {
+    expect(() => parseWorktreeList(value)).toThrow(StorageReplyError)
   })
 })
 
 describe('what a damaged or newer reply cannot make the page show', () => {
-  const token = { issuedAt: 1_000, expiresAt: 601_000, policyDigest: 'abc', keys: ['worktree:t1'] }
-  const plan = [{ rule: 'worktree-inactive', key: 'worktree:t1', label: 'x', action: 'remove', reason: 'r', bytes: 1 }]
-
-  it('reads a plan reply with its token and refuses one without a usable token', () => {
-    expect(parseCleanupPlanReply({ plan, token })).toEqual({ plan, token })
-    for (const bad of [undefined, { ...token, keys: [''] }, { ...token, keys: 'all' }, { ...token, expiresAt: 500 }, { ...token, issuedAt: 'now' }, { ...token, policyDigest: '' }]) {
-      expect(() => parseCleanupPlanReply({ plan, token: bad })).toThrow(StorageReplyError)
-    }
-    expect(() => parseCleanupPlanReply({ plan: 'none', token })).toThrow(StorageReplyError)
-  })
-
-  it('refuses a report whose totals do not account for its items and the ones left out', () => {
-    const ok = report()
-    expect(() => parseCleanupReport({ ...ok, counts: { removed: 1, kept: 1, failed: 0 }, omittedCount: 5 })).toThrow(/do not match/)
-    expect(() => parseCleanupReport({ ...ok, counts: { removed: 0, kept: 1, failed: 0 } })).toThrow(/do not match/)
-    expect(parseCleanupReport({ ...ok, counts: { removed: 1, kept: 4, failed: 0 }, omittedCount: 3 }).omittedCount).toBe(3)
-    const kept = [ok.items[1], ok.items[1]]
-    expect(() => parseCleanupReport({ ...ok, items: kept, counts: { removed: 0, kept: 2, failed: 0 }, bytesRecovered: 4096 })).toThrow(/recovered space/)
-  })
-
   it('refuses empty thread and project ids, and shows an empty name as unnamed', () => {
     expect(() => parseUsageSnapshot({ ...usage(), entries: [{ kind: 'logs', bytes: 1, files: 1, threadId: '' }] })).toThrow(StorageReplyError)
     expect(() => parseUsageSnapshot({ ...usage(), entries: [{ kind: 'logs', bytes: 1, files: 1, projectId: '' }] })).toThrow(StorageReplyError)
-    expect(() => parseCleanupReport({ ...report(), items: [{ ...report().items[0], threadId: '' }, report().items[1]] })).toThrow(StorageReplyError)
     const parsed = parseUsageSnapshot({ ...usage(), names: { projects: { p1: '' }, threads: { t1: '' } } })
     const groups = groupUsage(parsed.entries.map((entry) => ({ ...entry, machine: { node: 'self', name: 'This computer' } })), 'project', { self: parsed.names })
     expect(groups.map((group) => group.label)).toContain('Unnamed project')

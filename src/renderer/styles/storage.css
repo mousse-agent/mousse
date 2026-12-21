@@ -220,60 +220,6 @@
 }
 
 /* Cleanup */
-.storage-last-run {
-  padding: var(--settings-row-y) var(--settings-surface-x);
-  font-size: var(--settings-fs-small);
-}
-
-.storage-last-run p,
-.storage-plan p {
-  margin: 0;
-}
-
-.storage-last-run p + p,
-.storage-plan p + p {
-  margin-top: var(--space-4);
-}
-
-.storage-last-run-list,
-.storage-plan-kept {
-  margin-top: var(--space-8);
-}
-
-.storage-last-run-list > summary,
-.storage-plan-kept > summary {
-  cursor: pointer;
-  color: var(--text-secondary);
-}
-
-.storage-result-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  margin: var(--space-8) 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.storage-result-list li {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  overflow-wrap: anywhere;
-}
-
-.storage-plan {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  font-size: var(--settings-fs-small);
-}
-
-.storage-plan-summary {
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
 .storage-notice {
   margin: 0;
   padding: var(--space-8) var(--settings-surface-x);
@@ -299,4 +245,37 @@
   padding: var(--space-8);
   resize: vertical;
   font: inherit;
+}
+
+/* Cleanup: the worktree list's states sit close under Cleanup, as its parts. */
+.storage-settings .settings-group.storage-state-group {
+  padding-top: var(--space-16);
+}
+
+.storage-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.storage-confirm p {
+  margin: 0;
+  font-size: var(--settings-fs-small);
+  overflow-wrap: anywhere;
+}
+
+.storage-confirm p + p {
+  margin-top: var(--space-4);
+}
+
+.storage-confirm-name {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Extra folders to trim: the project, then its folder names. */
+.storage-extra-trim {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
 }

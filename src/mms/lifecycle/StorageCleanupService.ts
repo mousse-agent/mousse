@@ -1,19 +1,21 @@
-import { knownAppError } from '../../shared/errors'
 import { disconnectedWorktreeFolder, worktreeContainers, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { worktreeLastUsed, type WorktreeList, type WorktreeRecord } from '../worktree/WorktreeList'
-import { finishSweepsAsync, LOCKED_REASON, saveProblemAsync, sweepWorktreeAsync, worktreeLockedAsync } from '../worktree/worktreeSave'
+import { bringBackSavedAsync, dropSave, finishSweepsAsync, LOCKED_REASON, saveProblemAsync, sweepWorktreeAsync, worktreeLockedAsync } from '../worktree/worktreeSave'
+import { deleteFolder, dropThreadRefs, folderFacts, forgetTarget, overLimitFolders, removeTarget, unclaimedFolders, type UnclaimedFolder } from '../worktree/storagePage'
+import { addWorktree, worktreeCheckoutPlan } from '../worktree/worktreeCheckout'
+import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
 import { access, readdir, stat, statfs } from 'node:fs/promises'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
-import { REPORT_ENTRY_LIMIT, storagePolicyRemoves, storagePolicySavesWorktrees, storagePolicyTrims, STORAGE_PLAN_TTL_MS, type StorageCleanupItem, type StorageCleanupPlanItem, type StorageCleanupPlanToken, type StorageCleanupReport, type StoragePolicy } from '../../shared/storage'
+import { REPORT_ENTRY_LIMIT, storagePolicyRemoves, storagePolicySavesWorktrees, storagePolicyTrims, type StorageCleanupItem, type StorageCleanupReport, type StorageLastCheck, type StoragePolicy, type StorageWorktreeAction, type StorageWorktreeList, type StorageWorktreeRow } from '../../shared/storage'
 import type { Thread } from '../../shared/types'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { acquireRepositoryLease } from '../git/RepositoryLease'
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
 import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, STORAGE_CLEANUP_LEASE_SOURCE, tryAcquireExecutionLease } from '../queue/ThreadExecutionLease'
-import { checkTrimFolders, deleteAside, deleteTrimLeftovers, measureTrimFolders, moveTrimFoldersAside, readMountPoints, TrimJournal, trimJournalPath, writeTrimNote, type TrimFolder } from '../worktree/dependencyTrim'
+import { checkTrimFolders, deleteAside, deleteTrimLeftovers, moveTrimFoldersAside, readMountPoints, TrimJournal, trimJournalPath, writeTrimNote, type TrimFolder } from '../worktree/dependencyTrim'
 import { measureTree, type Measurement } from './diskMeasure'
 import { canonicalPathAsync, pathsOverlap } from './canonicalPath'
 import type { ResourceLifecycleStore } from './ResourceLifecycleStore'
@@ -28,6 +30,12 @@ const RUN_INTERVAL_MS = 60 * 60_000
 const POLICY_CHANGE_DELAY_MS = 60_000
 const REPOSITORY_LEASE_WAIT_MS = 2_000
 const MEASURE_BUDGET_MS = 20_000
+/** How long the Storage page's list may spend measuring sizes in one call; the rest show none until the next. */
+const PAGE_MEASURE_BUDGET_MS = 8_000
+/** How long a size and last-used time measured for the page stand. */
+const PAGE_MEASURE_TTL_MS = 10 * 60_000
+/** A confirmed Remove or Forget whose target is not what the page showed. */
+const CHANGED_SINCE_LISTED = 'Changed since the list was shown; check again'
 /** How often free space is read for the low disk rule, besides every cleanup run. */
 const LOW_DISK_CHECK_MS = 10 * 60_000
 /** The low disk rule trims only worktrees unused at least this long, whatever their rule's days. */
@@ -63,6 +71,10 @@ export interface StorageCleanupDeps {
   freeSpace?: (path: string) => Promise<number | undefined>
   /** Test seam; defaults to `measureTree`. */
   measure?: typeof measureTree
+  /** The folder names the worktree's project adds to the ones trimmed (Settings → Storage → Extra folders to trim). */
+  extraTrimFolders?(record: WorktreeRecord): readonly string[]
+  /** Told when an action on the Storage page freed space, so disk usage is measured again. */
+  onSpaceChanged?(): void
 }
 
 
@@ -76,12 +88,6 @@ type UnusedVerdict = { skip: true } | { keep: string } | { remove: true; ageDays
 /** What a trim moved out of a worktree and deleted, and what it could not. */
 interface TrimmedFolders { gone: string[]; skipped: string[]; bytes: number; files: number; estimated: boolean; partial: boolean; failed?: string }
 
-/** One line of a dry run; the shape the Storage page reads. */
-export type PlannedCleanup = StorageCleanupPlanItem
-
-/** What a confirmed plan names a listed worktree's removal and its trim by: its record on the worktree list. */
-const worktreeKey = (recordId: string): string => `worktree:${recordId}`
-const trimKey = (recordId: string): string => `worktree-trim:${recordId}`
 /** How long after a delete answers its worktrees are saved and deleted (`sweepDeletedSoon`). */
 const DELETED_SWEEP_AFTER_MS = 500
 const approximate = (measurement: Pick<Measurement, 'estimated' | 'partial'>) => ({
@@ -98,6 +104,11 @@ const DISPATCH_REASON = 'Dispatch ended; its work is saved'
 
 function namedFolders(folders: readonly string[]): string {
   return `${folders.slice(0, 3).join(', ')}${folders.length > 3 ? ` and ${folders.length - 3} more` : ''}`
+}
+
+/** What the page says when a Trim found nothing to trim: no failure, and why when a folder was passed over. */
+function nothingToTrim(skipped: ReadonlyArray<{ reason: string }>): string {
+  return skipped.length ? `Nothing to trim: ${skipped[0]!.reason}.` : 'Nothing to trim.'
 }
 
 function trimReason(ageDays: number, folders: readonly string[]): string {
@@ -271,13 +282,11 @@ export class StorageCleanupService {
   }
 
   /**
-   * One run at a time: a request during a run gets that run's report. The exception is a manual run
-   * ("Preview cleanup", then confirmed) asked for during a scheduled one: the scheduled run looks at one batch of worktrees,
-   * so the manual request follows it and gets its own full run. Repeated manual
-   * requests share that one queued run.
+   * One run at a time: a request during a run gets that run's report. The exception is a manual run ("Clean up now")
+   * asked for during a scheduled one: the manual request follows it and gets its own run. Repeated manual requests share
+   * that one queued run.
    */
-  run(trigger: StorageCleanupReport['trigger'], options?: { plan?: StorageCleanupPlanToken }): Promise<StorageCleanupReport> {
-    if (options?.plan) return this.runPlanned(options.plan)
+  run(trigger: StorageCleanupReport['trigger']): Promise<StorageCleanupReport> {
     if (!this.current) return this.begin(trigger)
     if (trigger === 'manual' && this.currentTrigger === 'schedule') {
       this.queuedManual ??= this.current.catch(() => undefined).then(() => this.begin('manual')).finally(() => { this.queuedManual = undefined })
@@ -286,53 +295,11 @@ export class StorageCleanupService {
     return this.current
   }
 
-  /** A confirmed plan waits for any run in progress and then gets a run of its own: it is never merged with another request. */
-  private async runPlanned(plan: StorageCleanupPlanToken): Promise<StorageCleanupReport> {
-    while (this.current || this.queuedManual) await (this.queuedManual ?? this.current)!.catch(() => undefined)
-    return this.begin('manual', plan)
-  }
-
-  private begin(trigger: StorageCleanupReport['trigger'], plan?: StorageCleanupPlanToken): Promise<StorageCleanupReport> {
+  private begin(trigger: StorageCleanupReport['trigger']): Promise<StorageCleanupReport> {
     this.currentTrigger = trigger
-    const run: Promise<StorageCleanupReport> = this.execute(trigger, plan).finally(() => { if (this.current === run) { this.current = undefined; this.currentTrigger = undefined } })
+    const run: Promise<StorageCleanupReport> = this.execute(trigger).finally(() => { if (this.current === run) { this.current = undefined; this.currentTrigger = undefined } })
     this.current = run
     return run
-  }
-
-  /**
-   * Dry run: what a run would remove or keep now, with the reason and the space it would free. It covers
-   * everything a manual run touches (the worktrees of deleted threads, the inactive and merged rules,
-   * trimming and unclaimed directories) and applies the same keep reasons.
-   * It is read-only: no lease, no lifecycle-record, manifest or Git-ref write, no report and no memo. A removal it lists can still be kept by the checks a run
-   * repeats under the thread and repository leases, and by whether files are in use at that moment.
-   */
-  async plan(now = this.now()): Promise<PlannedCleanup[]> {
-    return this.buildPlan(this.deps.policy.snapshot(), now)
-  }
-
-  /**
-   * The dry run and what a confirmed run is bounded by: the time, the policy it used, and the keys of
-   * exactly the items it would remove. `run('manual', { plan })` removes only those, and only while
-   * they are still eligible, within ten minutes, under the same policy.
-   */
-  async planWithToken(now = this.now()): Promise<{ plan: PlannedCleanup[]; token: StorageCleanupPlanToken }> {
-    const snapshot = this.deps.policy.snapshot()
-    const plan = await this.buildPlan(snapshot, now)
-    return { plan, token: { issuedAt: now, expiresAt: now + STORAGE_PLAN_TTL_MS, policyDigest: snapshot.digest, keys: plan.flatMap((item) => item.action === 'remove' && item.key ? [item.key] : []) } }
-  }
-
-  private async buildPlan(snapshot: PolicySnapshot, now: number): Promise<PlannedCleanup[]> {
-    const planned: PlannedCleanup[] = []
-    try { planned.push(...await this.planDeleted()) }
-    catch (error) { planned.push({ rule: 'worktree-deleted', label: 'Worktrees of deleted threads', action: 'keep', reason: (error as Error).message, bytes: 0 }) }
-    try { planned.push(...await this.planUnused(snapshot.policy, now, true)) }
-    catch (error) { planned.push({ rule: 'worktree-unused', label: 'Unused worktrees', action: 'keep', reason: (error as Error).message, bytes: 0 }) }
-    try { planned.push(...await this.planTrim(snapshot.policy, now)) }
-    catch (error) { planned.push({ rule: 'worktree-trim', label: 'Dependency folders', action: 'keep', reason: (error as Error).message, bytes: 0 }) }
-    try {
-      for (const orphan of await this.orphanItems()) planned.push({ rule: orphan.rule, label: orphan.label, action: 'keep', reason: orphan.reason, bytes: orphan.bytes, ...(orphan.bytesApproximate ? { bytesApproximate: true as const } : {}), ...(orphan.bytesLowerBound ? { bytesLowerBound: true as const } : {}) })
-    } catch { /* Ownership could not be proven; a run reports nothing here either. */ }
-    return distinctRows(planned, (row) => row.action)
   }
 
   private get reportPath(): string { return join(this.deps.store.root, 'storage-cleanup-last-run.json') }
@@ -359,13 +326,13 @@ export class StorageCleanupService {
     return { label: taskId }
   }
 
-  private async execute(trigger: StorageCleanupReport['trigger'], plan?: StorageCleanupPlanToken): Promise<StorageCleanupReport> {
+  private async execute(trigger: StorageCleanupReport['trigger']): Promise<StorageCleanupReport> {
     // Disk measurement holds handles that make a worktree look in use to the rename probe; it waits for the run.
     const resume = await this.deps.quiesceDisk?.()
-    try { return await this.executeQuiet(trigger, plan) } finally { resume?.() }
+    try { return await this.executeQuiet(trigger) } finally { resume?.() }
   }
 
-  private async executeQuiet(trigger: StorageCleanupReport['trigger'], plan?: StorageCleanupPlanToken): Promise<StorageCleanupReport> {
+  private async executeQuiet(trigger: StorageCleanupReport['trigger']): Promise<StorageCleanupReport> {
     const startedMs = this.now()
     const items: StorageCleanupItem[] = []
     // One snapshot for the whole run: the rules, and the digest that is compared under the leases, come from the same read.
@@ -380,41 +347,32 @@ export class StorageCleanupService {
     } catch (error) {
       items.push({ rule: 'worktree-unused', label: 'Storage settings', bytes: 0, outcome: 'failed', reason: `Storage policy could not be read: ${(error as Error).message}` })
     }
-    // A confirmed plan authorizes only what it named, only for a short while, and only under the policy it was made with.
-    let allowed: ReadonlySet<string> | undefined
-    if (plan) {
-      // Known errors, so the person reads these two sentences instead of a generic failure.
-      if (this.now() > plan.expiresAt) throw knownAppError({ code: 'storage_plan_expired', message: 'This plan has expired. Check what would be removed again.' }, { category: 'invalid', retryable: false })
-      if (!snapshot || snapshot.digest !== plan.policyDigest) throw knownAppError({ code: 'storage_plan_stale', message: 'Settings changed since the plan was made. Check what would be removed again.' }, { category: 'invalid', retryable: false })
-      allowed = new Set(plan.keys)
-    }
     if (snapshot && (removes || trigger === 'manual')) {
-      try { items.push(...await this.worktreePhase(snapshot, true, startedMs, trigger, allowed)) }
+      try { items.push(...await this.worktreePhase(snapshot, true, startedMs, trigger)) }
       catch (error) { items.push({ rule: 'worktree-unused', label: 'Worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
     // A worktree delete a stop or a file in use cut short is finished whatever rules are on: its save already holds it.
-    if (!allowed && !this.stopping) {
+    if (!this.stopping) {
       try { items.push(...await this.finishCutShortSweeps()) }
       catch (error) { items.push({ rule: 'worktree-unused', label: 'Worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
-    // Deleted threads' and ended dispatch jobs' worktrees are saved and deleted whatever rules are on; a confirmed plan
-    // touches only what it named.
+    // Deleted threads' and ended dispatch jobs' worktrees are saved and deleted whatever rules are on.
     if (!this.stopping) {
-      try { items.push(...await this.deletedPhase(allowed)) }
+      try { items.push(...await this.deletedPhase()) }
       catch (error) { items.push({ rule: 'worktree-deleted', label: 'Worktrees of deleted threads', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
-    // Snapshot stores already in the trash are settled whatever rules are on now; a confirmed plan touches only what it named.
-    if (!allowed && !this.stopping) {
+    // Snapshot stores already in the trash are settled whatever rules are on now.
+    if (!this.stopping) {
       try { items.push(...await this.snapshotTrashItems(startedMs)) }
       catch (error) { items.push({ rule: 'trash', label: 'Snapshot stores in the trash', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
     // After the worktree rules, so a worktree they just saved and deleted is not trimmed first.
     if (snapshot && storagePolicyTrims(snapshot.policy) && !this.stopping) {
-      try { items.push(...await this.trimPhase(snapshot, startedMs, allowed)) }
+      try { items.push(...await this.trimPhase(snapshot, startedMs)) }
       catch (error) { items.push({ rule: 'worktree-trim', label: 'Dependency folders', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
     // Last, so the rules above have freed what they free before a low drive is trimmed early.
-    if (snapshot && !allowed && !this.stopping) {
+    if (snapshot && !this.stopping) {
       try { items.push(...await this.lowDiskPhase(snapshot)) }
       catch (error) { items.push({ rule: 'worktree-trim', label: 'Low disk space', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
@@ -453,8 +411,8 @@ export class StorageCleanupService {
 
   // ---- Worktrees ----
 
-  private async worktreePhase(snapshot: PolicySnapshot, timeRulesEnabled: boolean, now: number, _trigger: StorageCleanupReport['trigger'], allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
-    return this.unusedPhase(snapshot, now, timeRulesEnabled, allowed)
+  private async worktreePhase(snapshot: PolicySnapshot, timeRulesEnabled: boolean, now: number, _trigger: StorageCleanupReport['trigger']): Promise<StorageCleanupItem[]> {
+    return this.unusedPhase(snapshot, now, timeRulesEnabled)
   }
 
   /**
@@ -480,14 +438,14 @@ export class StorageCleanupService {
   /**
    * This profile's records on the installation's worktree list a time rule may act on: live or trimmed, not kept ready,
    * and a thread's, a subagent's or a workflow agent's (a dispatch job's worktree is its own, and a deleted thread's has
-   * its own rule: `deletedPhase`). Read in a fixed order; `allowed` (a confirmed plan) keeps only the keys it named.
+   * its own rule: `deletedPhase`). Read in a fixed order.
    */
-  private async listCandidates(key: (record: WorktreeRecord) => string, allowed?: ReadonlySet<string>): Promise<WorktreeRecord[]> {
+  private async listCandidates(): Promise<WorktreeRecord[]> {
     const list = this.deps.worktreeList
     if (!list) return []
     return (await list.list())
-      .filter((record) => record.owner.profileId === this.deps.store.profileId && record.owner.kind !== 'dispatch' && record.owner.kind !== 'deleted-thread' && !record.keepReady)
-      .filter((record) => (record.state.kind === 'live' || record.state.kind === 'trimmed') && (!allowed || allowed.has(key(record))))
+      .filter((record) => record.owner.profileId === this.deps.store.profileId && record.owner.kind !== 'dispatch' && record.owner.kind !== 'deleted-thread' && record.owner.kind !== 'folder' && !record.keepReady)
+      .filter((record) => record.state.kind === 'live' || record.state.kind === 'trimmed')
       .sort((a, b) => a.path.localeCompare(b.path))
   }
 
@@ -577,7 +535,7 @@ export class StorageCleanupService {
     if (days === null || !task) return { skip: true }
     const ageDays = await this.listedAge(record, task, now)
     if (ageDays === undefined || ageDays < days) return { skip: true }
-    const check = await checkTrimFolders(record.path, mounts)
+    const check = await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))
     if (!check.folders.length) return check.skipped.length ? { keep: check.skipped[0]!.reason } : { skip: true }
     if (await worktreeLockedAsync(record.path)) return { keep: LOCKED_REASON }
     const busy = this.listedInUse(record)
@@ -658,7 +616,7 @@ export class StorageCleanupService {
           const task = this.ownerTask(record)
           const ageDays = task ? await this.listedAge(record, task, now) : undefined
           if (!task || ageDays === undefined || ageDays * DAY_MS < LOW_DISK_MIN_UNUSED_MS) continue
-          const check = await checkTrimFolders(record.path, mounts)
+          const check = await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))
           if (!check.folders.length || this.listedInUse(record) || isExecutionLeaseHeld(task.location)) continue
           item = await this.trim(record, { trim: check.folders, ageDays, days: LOW_DISK_MIN_UNUSED_MS / DAY_MS, task }, mounts, journal, snapshot.digest, gb)
         } catch (error) {
@@ -677,35 +635,16 @@ export class StorageCleanupService {
     return items
   }
 
-  private async planTrim(policy: StoragePolicy, now: number): Promise<PlannedCleanup[]> {
-    if (!storagePolicyTrims(policy)) return []
-    const mounts = await readMountPoints()
-    const planned: PlannedCleanup[] = []
-    for (const record of await this.listCandidates((candidate) => trimKey(candidate.id))) {
-      if (this.stopping) break
-      const base = this.listedBase('worktree-trim', record)
-      let verdict: TrimVerdict
-      try { verdict = await this.evaluateTrim(record, policy, mounts, now) } catch (error) { verdict = { keep: (error as Error).message } }
-      if ('keep' in verdict) planned.push({ ...base, action: 'keep', reason: verdict.keep, bytes: 0 })
-      else if ('trim' in verdict) {
-        const measured = await measureTrimFolders(record.path, verdict.trim, MEASURE_BUDGET_MS, this.measure)
-        planned.push({ ...base, key: trimKey(record.id), action: 'remove', reason: trimReason(verdict.ageDays, verdict.trim.map(({ folder }) => folder)), bytes: measured.bytes, ...approximate(measured) })
-      }
-      await yieldToLoop()
-    }
-    return planned
-  }
-
   /**
    * Trims every listed worktree the trim rules make due: what a stopped run left renamed aside goes first, then each due
-   * worktree in turn (`trim`). A confirmed plan (`allowed`) trims only the worktrees it named.
+   * worktree in turn (`trim`).
    */
-  private async trimPhase(snapshot: PolicySnapshot, now: number, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
+  private async trimPhase(snapshot: PolicySnapshot, now: number): Promise<StorageCleanupItem[]> {
     const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
     await deleteTrimLeftovers(journal)
     const mounts = await readMountPoints()
     const items: StorageCleanupItem[] = []
-    for (const record of await this.listCandidates((candidate) => trimKey(candidate.id), allowed)) {
+    for (const record of await this.listCandidates()) {
       if (this.stopping) break
       let verdict: TrimVerdict
       try { verdict = await this.evaluateTrim(record, snapshot.policy, mounts, now) } catch (error) { verdict = { keep: (error as Error).message } }
@@ -798,26 +737,10 @@ export class StorageCleanupService {
     const busy = this.listedInUse(record)
     if (busy) return { keep: busy }
     if (isExecutionLeaseHeld(task.location)) return { keep: 'Thread is in use' }
-    const trim = await checkTrimFolders(record.path, mounts)
+    const trim = await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))
     const cannot = await saveProblemAsync(record.path, trim.folders.map(({ folder }) => folder))
     if (cannot) return { keep: cannot }
     return { remove: true, ageDays, days, task, measurement: await this.measure(record.path, { mode: 'reclaim', budgetMs: MEASURE_BUDGET_MS }) }
-  }
-
-  private async planUnused(policy: StoragePolicy, now: number, timeRulesEnabled: boolean): Promise<PlannedCleanup[]> {
-    if (!timeRulesEnabled || !storagePolicySavesWorktrees(policy)) return []
-    const mounts = await readMountPoints()
-    const planned: PlannedCleanup[] = []
-    for (const record of await this.listCandidates((candidate) => worktreeKey(candidate.id))) {
-      if (this.stopping) break
-      const base = this.listedBase('worktree-unused', record)
-      let verdict: UnusedVerdict
-      try { verdict = await this.evaluateUnused(record, policy, mounts, now) } catch (error) { verdict = { keep: (error as Error).message } }
-      if ('keep' in verdict) planned.push({ ...base, action: 'keep', reason: verdict.keep, bytes: 0 })
-      else if ('remove' in verdict) planned.push({ ...base, key: worktreeKey(record.id), action: 'remove', reason: unusedReason(verdict.ageDays), bytes: verdict.measurement.bytes, ...approximate(verdict.measurement) })
-      await yieldToLoop()
-    }
-    return planned
   }
 
   /**
@@ -843,13 +766,13 @@ export class StorageCleanupService {
     return items
   }
 
-  /** Saves and removes every listed worktree the rule makes due (`sweep`). A confirmed plan removes only what it named. */
-  private async unusedPhase(snapshot: PolicySnapshot, now: number, timeRulesEnabled: boolean, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
+  /** Saves and removes every listed worktree the rule makes due (`sweep`). */
+  private async unusedPhase(snapshot: PolicySnapshot, now: number, timeRulesEnabled: boolean): Promise<StorageCleanupItem[]> {
     const items: StorageCleanupItem[] = []
     if (!timeRulesEnabled || !storagePolicySavesWorktrees(snapshot.policy)) return items
     const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
     const mounts = await readMountPoints()
-    for (const record of await this.listCandidates((candidate) => worktreeKey(candidate.id), allowed)) {
+    for (const record of await this.listCandidates()) {
       if (this.stopping) break
       let verdict: UnusedVerdict
       try { verdict = await this.evaluateUnused(record, snapshot.policy, mounts, now) } catch (error) { verdict = { keep: (error as Error).message } }
@@ -892,7 +815,7 @@ export class StorageCleanupService {
         if (busy) return kept(busy)
         if (await worktreeLockedAsync(current.path)) return kept(LOCKED_REASON)
         // Dependency folders go first, so the delete frees space before the save writes anything.
-        const trim = await checkTrimFolders(current.path, mounts)
+        const trim = await checkTrimFolders(current.path, mounts, this.extraTrimFolders(current))
         if (trim.folders.length) {
           const trimmed = await this.trimFolders(current, trim.folders, verdict.days, mounts, journal, () => settingsChanged() ?? this.listedInUse(current!))
           if (trimmed.failed || trimmed.gone.length < trim.folders.length) return kept(trimmed.failed ? `A dependency folder could not be deleted (${trimmed.failed})` : trimmed.skipped[0] ?? 'A dependency folder could not be trimmed')
@@ -916,13 +839,16 @@ export class StorageCleanupService {
 
   // ---- Worktrees of deleted threads and ended dispatch jobs ----
 
-  /** This profile's worktrees due at once (`dueNow`) that are still there (live or trimmed), in a fixed order. */
-  private async deletedCandidates(allowed?: ReadonlySet<string>): Promise<WorktreeRecord[]> {
+  /**
+   * This profile's worktrees due at once (`dueNow`) that are still there (live or trimmed), in a fixed order. One the
+   * person brought back and keeps ready (`restoreWorktree`) stays.
+   */
+  private async deletedCandidates(): Promise<WorktreeRecord[]> {
     const list = this.deps.worktreeList
     if (!list) return []
     return (await list.list())
-      .filter((record) => this.dueNow(record))
-      .filter((record) => (record.state.kind === 'live' || record.state.kind === 'trimmed') && (!allowed || allowed.has(worktreeKey(record.id))))
+      .filter((record) => this.dueNow(record) && !record.keepReady)
+      .filter((record) => record.state.kind === 'live' || record.state.kind === 'trimmed')
       .sort((a, b) => a.path.localeCompare(b.path))
   }
 
@@ -939,36 +865,19 @@ export class StorageCleanupService {
     if (await worktreeLockedAsync(record.path)) return { keep: LOCKED_REASON }
     const busy = this.listedInUse(record)
     if (busy) return { keep: busy }
-    const trim = await checkTrimFolders(record.path, mounts)
+    const trim = await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))
     const cannot = await saveProblemAsync(record.path, trim.folders.map(({ folder }) => folder))
     if (cannot) return { keep: cannot }
     return { remove: true, ageDays: 0, days: 0, measurement: await this.measure(record.path, { mode: 'reclaim', budgetMs: MEASURE_BUDGET_MS }) }
   }
 
-  private async planDeleted(): Promise<PlannedCleanup[]> {
-    const mounts = await readMountPoints()
-    const planned: PlannedCleanup[] = []
-    for (const record of await this.deletedCandidates()) {
-      if (this.stopping) break
-      const due = this.dueAs(record)
-      const base = this.listedBase(due.rule, record)
-      let verdict: UnusedVerdict
-      try { verdict = await this.evaluateDeleted(record, mounts) } catch (error) { verdict = { keep: (error as Error).message } }
-      if ('keep' in verdict) planned.push({ ...base, action: 'keep', reason: verdict.keep, bytes: 0 })
-      else if ('remove' in verdict) planned.push({ ...base, key: worktreeKey(record.id), action: 'remove', reason: due.reason, bytes: verdict.measurement.bytes, ...approximate(verdict.measurement) })
-      await yieldToLoop()
-    }
-    return planned
-  }
-
   /**
    * Saves and deletes the worktrees deleted threads and ended dispatch jobs left (`sweep`), whatever the settings: their
-   * work stays saved until the person forgets it. One in use waits for the next run. A confirmed plan removes only what
-   * it named.
+   * work stays saved until the person forgets it. One in use waits for the next run.
    */
-  private async deletedPhase(allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
+  private async deletedPhase(): Promise<StorageCleanupItem[]> {
     const items: StorageCleanupItem[] = []
-    const candidates = await this.deletedCandidates(allowed)
+    const candidates = await this.deletedCandidates()
     if (!candidates.length) return items
     const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
     const mounts = await readMountPoints()
@@ -1034,5 +943,384 @@ export class StorageCleanupService {
       items.push({ rule: 'worktree-orphan', label: `${kind === 'folder' ? basename(folder) : kind}/${name}`, bytes: measurement.bytes, files: measurement.files, ...approximate(measurement), outcome: 'kept', reason: 'No thread uses this worktree' })
     }
     return items
+  }
+
+  // ---- The Storage page: every worktree by state, and what the person does with one ----
+
+  /** A project's own folder names to trim, for the record's thread (none when it cannot be told). */
+  private extraTrimFolders(record: WorktreeRecord): readonly string[] {
+    try { return this.deps.extraTrimFolders?.(record) ?? [] } catch { return [] }
+  }
+
+  /** What the page shows of a record's owner: the thread's name, a dispatch job, or the deleted thread's or folder's. */
+  private pageLabel(record: WorktreeRecord): { label: string; threadId?: string; projectId?: string } {
+    if (record.owner.kind === 'dispatch') return { label: `Dispatch ${record.owner.jobId}` }
+    if (record.owner.kind === 'deleted-thread' || record.owner.kind === 'folder') return { label: record.owner.name || basename(record.path) }
+    return { threadId: record.owner.threadId, ...this.labelFor(record.owner.threadId) }
+  }
+
+  /** Sizes and last-used times measured for the page, by path, kept a few minutes so the page opens fast again. */
+  private readonly pageMeasures = new Map<string, { at: number; bytes: number; approximate: boolean; lastUsed?: number; cannot?: string | null; overLimit?: string[]; trimmable?: number }>()
+
+  private async pageMeasure(path: string, deadline: number): Promise<{ bytes: number; approximate: boolean } | undefined> {
+    const cached = this.pageMeasures.get(path)
+    if (cached && this.now() - cached.at < PAGE_MEASURE_TTL_MS) return cached
+    const budgetMs = deadline - this.now()
+    if (budgetMs <= 0) return undefined
+    const measured = await this.measure(path, { mode: 'usage', budgetMs: Math.min(budgetMs, MEASURE_BUDGET_MS) })
+    const entry = { at: this.now(), bytes: measured.bytes, approximate: measured.estimated || measured.partial }
+    this.pageMeasures.set(path, entry)
+    return entry
+  }
+
+  /**
+   * Whether the page's Restore can bring the record back now: its thread's, or the save of a deleted thread's, an ended
+   * dispatch job's or a removed folder's worktree.
+   */
+  private restorable(record: WorktreeRecord): boolean {
+    if (record.owner.kind === 'thread' || record.owner.kind === 'subagent') return Boolean(this.ownerTask(record)) && record.state.kind !== 'live'
+    if (record.owner.kind === 'deleted-thread' || record.owner.kind === 'folder' || record.owner.kind === 'dispatch') return record.state.kind === 'saved' || record.state.kind === 'sweeping'
+    return false
+  }
+
+  private async pageRow(record: WorktreeRecord, policy: StoragePolicy | undefined, deadline: number): Promise<StorageWorktreeRow> {
+    const { label, threadId, projectId } = this.pageLabel(record)
+    const base = { id: record.id, label, ...(threadId ? { threadId } : {}), ...(projectId ? { projectId } : {}), keepReady: record.keepReady }
+    const restore: StorageWorktreeAction[] = this.restorable(record) ? ['restore'] : []
+    const day = (at: string): string => new Date(at).toISOString().slice(0, 10)
+    if (record.state.kind === 'saved' || record.state.kind === 'sweeping') {
+      const reason = record.owner.kind === 'deleted-thread' ? `Saved work of deleted thread ${record.owner.name || record.owner.threadId}`
+        : record.owner.kind === 'folder' ? `Saved ${day(record.state.at)} when it was removed from Storage`
+        : record.owner.kind === 'dispatch' ? `Saved ${day(record.state.at)} when its dispatch ended`
+        : record.state.kind === 'sweeping' ? 'Being removed; its files are saved'
+        : `Saved ${day(record.state.at)}; it comes back when the thread is used`
+      const forget = record.state.kind === 'saved' ? { actions: [...restore, 'forget' as const], confirm: forgetTarget(record.state.save.commit) } : { actions: restore }
+      return { ...base, group: 'saved', lastUsedAt: record.lastUsedAt, reason, ...forget }
+    }
+    if (record.state.kind === 'lost') {
+      const thread = record.owner.kind === 'thread' || record.owner.kind === 'subagent'
+      return { ...base, group: 'lost', lastUsedAt: record.lastUsedAt, reason: thread ? 'Its folder was deleted outside Mousse; it is rebuilt from the last turn when the thread is used' : 'Its folder was deleted outside Mousse', actions: restore }
+    }
+    const sized = await this.pageMeasure(record.path, deadline)
+    const cached = this.pageMeasures.get(record.path)
+    if (cached && cached.lastUsed === undefined) cached.lastUsed = await worktreeLastUsed(record).catch(() => Date.parse(record.lastUsedAt))
+    const lastUsed = cached?.lastUsed ?? Date.parse(record.lastUsedAt)
+    const ageDays = Math.max(0, (this.now() - lastUsed) / DAY_MS)
+    const size = sized ? { bytes: sized.bytes, ...(sized.approximate ? { bytesApproximate: true as const } : {}) } : {}
+    const used = { lastUsedAt: new Date(lastUsed).toISOString() }
+    const inUse = this.listedInUse(record)
+    const due = this.dueNow(record)
+    // A dispatch job's worktree is its own while the job runs: nothing on the page acts on it then.
+    const running = record.owner.kind === 'dispatch' && !due
+    if (running) return { ...base, ...size, ...used, group: 'live', reason: inUse ?? 'Used by a dispatch job', actions: [] }
+    const removeDays = due ? 0 : policy ? this.daysFor(record, policy, 'remove') : null
+    const trimDays = policy ? this.daysFor(record, policy, 'trim') : null
+    const trim: StorageWorktreeAction[] = record.state.kind === 'live' && !record.keepReady ? ['trim'] : []
+    // Whether a save can hold it is looked at only once it is due to be removed: that is when it would keep it.
+    if (!record.keepReady && removeDays !== null && ageDays >= removeDays) {
+      if (cached && cached.cannot === undefined) {
+        const trimmable = await checkTrimFolders(record.path, await readMountPoints(), this.extraTrimFolders(record)).then((check) => check.folders.map(({ folder }) => folder), () => [] as string[])
+        cached.trimmable = trimmable.length
+        cached.cannot = await saveProblemAsync(record.path, trimmable).catch((error: Error) => error.message) ?? null
+        if (cached.cannot) cached.overLimit = await overLimitFolders(record.path, trimmable).catch(() => undefined)
+      }
+      if (cached?.cannot) {
+        const overLimit = cached.overLimit ?? []
+        return {
+          ...base, ...size, ...used, group: 'cannot-save', reason: cached.cannot, actions: [...(cached.trimmable ? trim : []), 'keepReady', ...(overLimit.length ? ['remove' as const] : [])],
+          ...(overLimit.length ? { confirm: await removeTarget(record.path, overLimit), removeLoses: `${overLimit.slice(0, 3).join(', ')}${overLimit.length > 3 ? ` and ${overLimit.length - 3} more` : ''} (ignored) ${overLimit.length === 1 ? 'is' : 'are'} deleted for good; the rest is saved and comes back with the thread.` } : {})
+        }
+      }
+    }
+    const reason = record.keepReady ? 'Kept ready: never trimmed or removed'
+      : inUse ? inUse
+      : due ? (record.owner.kind === 'dispatch' ? 'Its dispatch ended; it is saved at the next cleanup' : 'Its thread was deleted; it is saved at the next cleanup')
+      : record.state.kind === 'trimmed' ? `Dependency folders trimmed ${day(record.state.at)}${removeDays !== null ? `; saved and removed after ${removeDays} ${removeDays === 1 ? 'day' : 'days'} unused` : ''}`
+      : removeDays !== null && ageDays >= removeDays ? 'Saved and removed at the next cleanup'
+      : trimDays !== null && ageDays >= trimDays ? 'Trimmed at the next cleanup'
+      : 'Used recently'
+    return { ...base, ...size, ...used, group: record.state.kind === 'trimmed' ? 'trimmed' : 'live', reason, actions: [...restore, ...trim, 'keepReady'] }
+  }
+
+  /** A folder Mousse did not make, as the page shows it, with what Remove deletes for good. */
+  private async unclaimedRow(folder: UnclaimedFolder, deadline: number): Promise<StorageWorktreeRow> {
+    const facts = await folderFacts(folder.path)
+    const sized = await this.pageMeasure(folder.path, deadline)
+    const git = Boolean(facts.worktree || facts.repository)
+    const overLimit = facts.worktree ? await overLimitFolders(folder.path).catch(() => undefined) : undefined
+    // Trim is offered only where there is something on the drop list to trim.
+    const trimmable = git && (await checkTrimFolders(folder.path, await readMountPoints()).catch(() => undefined))?.folders.length
+    const removeLoses = facts.worktree
+      ? `Its files are saved first and come back with Restore${overLimit?.length ? `, except ${overLimit.slice(0, 3).join(', ')} (ignored), deleted for good` : ''}. Its branch stays.`
+      : facts.repository ? 'The folder and its own Git repository are deleted for good, with any commit that is only there.'
+      : 'The folder and everything in it are deleted for good.'
+    return {
+      id: `folder:${folder.path}`, group: 'unclaimed', label: folder.label,
+      ...(sized ? { bytes: sized.bytes, ...(sized.approximate ? { bytesApproximate: true as const } : {}) } : {}),
+      ...(facts.lastChangeAt ? { lastUsedAt: new Date(facts.lastChangeAt).toISOString() } : {}),
+      ...(facts.branch !== undefined ? { branch: facts.branch } : {}), ...(facts.status ? { gitStatus: facts.status } : {}),
+      reason: facts.worktree ? 'A Git worktree Mousse did not make' : facts.repository ? 'A Git repository Mousse did not make' : 'A folder Mousse did not make',
+      actions: trimmable ? ['trim', 'remove'] : ['remove'], removeLoses, confirm: await removeTarget(folder.path, overLimit ?? [])
+    }
+  }
+
+  /** What the last run trimmed and removed, for the page's header. */
+  private lastCheck(): StorageLastCheck | undefined {
+    const report = this.lastReport()
+    if (!report) return undefined
+    const sum = (items: StorageCleanupItem[]) => ({ count: items.length, bytes: items.reduce((total, item) => total + item.bytes, 0) })
+    const removed = report.items.filter((item) => item.outcome === 'removed')
+    return {
+      at: report.completedAt,
+      trimmed: sum(removed.filter((item) => item.rule === 'worktree-trim')),
+      removed: sum(removed.filter((item) => item.rule === 'worktree-unused' || item.rule === 'worktree-deleted'))
+    }
+  }
+
+  /**
+   * The Storage page's list: this profile's worktrees on the worktree list, and the folders in Mousse's worktree folders
+   * it did not make. Sizes are measured within a budget and kept a few minutes; a row
+   * not measured yet has none. Reads only.
+   */
+  async worktreeRows(): Promise<StorageWorktreeList> {
+    const list = this.deps.worktreeList
+    const deadline = this.now() + PAGE_MEASURE_BUDGET_MS
+    let policy: StoragePolicy | undefined
+    try { policy = this.deps.policy.policy() } catch { policy = undefined }
+    const records = list ? await list.list() : []
+    const rows: StorageWorktreeRow[] = []
+    for (const listed of records.filter((entry) => entry.owner.profileId === this.deps.store.profileId).sort((a, b) => a.path.localeCompare(b.path))) {
+      // A folder deleted outside Mousse since the start-up check shows as lost, as that check would show it.
+      const record = (listed.state.kind === 'live' || listed.state.kind === 'trimmed') && list ? await list.observe(listed.id).catch(() => listed) ?? listed : listed
+      try { rows.push(await this.pageRow(record, policy, deadline)) }
+      catch (error) { rows.push({ id: record.id, group: 'live', ...this.pageLabel(record), reason: (error as Error).message, actions: [] }) }
+      await yieldToLoop()
+    }
+    for (const folder of await unclaimedFolders(this.deps.installationHome, this.claimedPaths(records))) {
+      rows.push(await this.unclaimedRow(folder, deadline))
+      await yieldToLoop()
+    }
+    this.listedIds = new Set(rows.map((row) => row.id))
+    const lastCheck = this.lastCheck()
+    return { rows, totalBytes: rows.reduce((total, row) => total + (row.bytes ?? 0), 0), ...(lastCheck ? { lastCheck } : {}), running: this.isRunning() }
+  }
+
+  /** The rows of the latest list: a folder Mousse did not make is acted on only while it is one of them. */
+  private listedIds = new Set<string>()
+
+  /** Why any profile uses a folder Mousse did not make (`WorktreeList.pathInUse`), or undefined. */
+  private folderInUse(path: string): string | undefined {
+    return this.deps.worktreeList ? this.deps.worktreeList.pathInUse(path) : this.deps.otherWork?.(path)
+  }
+
+  /** Refuses a confirmed action whose target is not what the page showed; the next list measures that folder again. */
+  private assertConfirmed(confirm: string, now: string, path: string): void {
+    if (confirm === now) return
+    this.pageMeasures.delete(path)
+    throw new Error(CHANGED_SINCE_LISTED)
+  }
+
+  /** A row's actions wait for a cleanup run in progress, so the two never act on one worktree at once. */
+  private async afterRun(): Promise<void> {
+    while (this.current || this.queuedManual) await (this.queuedManual ?? this.current)!.catch(() => undefined)
+  }
+
+  private async pageRecord(id: string): Promise<WorktreeRecord> {
+    const record = await this.deps.worktreeList?.get(id)
+    if (!record || record.owner.profileId !== this.deps.store.profileId) throw new Error('This worktree is no longer listed')
+    return record
+  }
+
+  /** The folders in the worktree folders Mousse made: every worktree on the list. Any other folder there is not Mousse's. */
+  private claimedPaths(records: readonly WorktreeRecord[]): string[] {
+    return records.map((record) => record.path)
+  }
+
+  /** A folder Mousse did not make that the latest list showed, found again: never a path the caller made up. */
+  private async pageFolder(id: string): Promise<string> {
+    if (!this.listedIds.has(id)) throw new Error('This folder is no longer listed')
+    const path = id.slice('folder:'.length)
+    const records = this.deps.worktreeList ? await this.deps.worktreeList.list() : []
+    const found = (await unclaimedFolders(this.deps.installationHome, this.claimedPaths(records))).find((folder) => samePath(folder.path, path))
+    if (!found) throw new Error('This folder is no longer listed')
+    return found.path
+  }
+
+  private spaceChanged(path?: string): void {
+    if (path) this.pageMeasures.delete(path)
+    else this.pageMeasures.clear()
+    try { this.deps.onSpaceChanged?.() } catch { /* Only a listener. */ }
+  }
+
+  /**
+   * Brings a worktree back now: a thread's through its own bring back (`restoreThread`: a saved or lost one is added
+   * again, a trimmed one is there already and is live again), or the save of a deleted thread's, an ended dispatch job's
+   * or a removed folder's worktree added again at its path and kept ready, so cleanup does not save it again.
+   */
+  async restoreWorktree(id: string, restoreThread: (threadId: string) => Promise<void>): Promise<void> {
+    await this.afterRun()
+    const list = this.deps.worktreeList!
+    const record = await this.pageRecord(id)
+    if (!this.restorable(record)) throw new Error('This worktree comes back when its owner uses it')
+    if (record.owner.kind === 'thread' || record.owner.kind === 'subagent') {
+      await restoreThread(record.owner.threadId)
+      const after = await list.get(id)
+      if (after?.state.kind === 'trimmed') await list.changeState(id, ['trimmed'], { kind: 'live' })
+      this.spaceChanged(record.path)
+      return
+    }
+    if (record.state.kind !== 'saved' && record.state.kind !== 'sweeping') throw new Error('This worktree has no save to bring back')
+    const commonDir = record.state.commonDir
+    const top = basename(commonDir) === '.git' ? dirname(commonDir) : commonDir
+    const repositoryLease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(top, { requireMutationCapability: true }), { signal: AbortSignal.timeout(REPOSITORY_LEASE_WAIT_MS) })
+    try {
+      const plan = await worktreeCheckoutPlan(top).catch(() => worktreeCheckoutPlan(top, undefined, { sparse: false }))
+      await bringBackSavedAsync({ list, record, add: (target) => addWorktree({ cwd: top, worktreePath: record.path, add: target, plan }) })
+      await list.setKeepReady(id, true)
+    } finally { repositoryLease.release() }
+    this.spaceChanged(record.path)
+  }
+
+  /**
+   * Trims a worktree's dependency folders now, whatever its age; or those of a Git folder Mousse did not make. Returns a
+   * note when there was nothing to trim, which is no failure.
+   */
+  async trimWorktree(id: string): Promise<string | undefined> {
+    await this.afterRun()
+    const mounts = await readMountPoints()
+    const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
+    if (id.startsWith('folder:')) {
+      const path = await this.pageFolder(id)
+      const busy = this.folderInUse(path)
+      if (busy) throw new Error(busy)
+      const check = await checkTrimFolders(path, mounts).catch(() => ({ folders: [], skipped: [] }))
+      if (!check.folders.length) return nothingToTrim(check.skipped)
+      const moved = await moveTrimFoldersAside(path, check.folders, journal, mounts, () => this.folderInUse(path))
+      for (const { aside } of moved.moved) await deleteAside(aside, journal)
+      if (!moved.moved.length && !moved.links.length) throw new Error(moved.skipped[0]?.reason ?? 'Nothing was trimmed')
+      this.spaceChanged(path)
+      return undefined
+    }
+    const record = await this.pageRecord(id)
+    if (record.state.kind !== 'live' && record.state.kind !== 'trimmed') throw new Error(`The worktree is ${record.state.kind}`)
+    if (record.keepReady) throw new Error('It is kept ready')
+    const check = await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))
+    if (!check.folders.length) return nothingToTrim(check.skipped)
+    const busy = this.listedInUse(record)
+    if (busy) throw new Error(busy)
+    const task = this.ownerTask(record)
+    if (task) {
+      const item = await this.trim(record, { trim: check.folders, ageDays: 0, days: 0, task }, mounts, journal, this.deps.policy.digest())
+      if (item.outcome !== 'removed') throw new Error(item.reason)
+    } else {
+      const trimmed = await this.trimFolders(record, check.folders, 0, mounts, journal, () => this.listedInUse(record))
+      if (!trimmed.gone.length) throw new Error(trimmed.skipped[0] ?? 'Nothing was trimmed')
+      if (trimmed.failed) throw new Error(`Moved out of the worktree but not deleted yet; the next run deletes it (${trimmed.failed})`)
+    }
+    this.spaceChanged(record.path)
+    return undefined
+  }
+
+  /** The person keeps the worktree ready (never trimmed or removed), or no longer does. */
+  async keepWorktreeReady(id: string, keepReady: boolean): Promise<void> {
+    await this.pageRecord(id)
+    await this.deps.worktreeList!.setKeepReady(id, keepReady)
+  }
+
+  /**
+   * Forgets a saved worktree, as the person confirmed: its record and its save go, so its files are gone for good. When it
+   * was the last saved worktree of a deleted thread, that thread's own refs in the repository go too (`dropThreadRefs`).
+   * `confirm`: the save the page showed (`forgetTarget`); a different one is refused.
+   */
+  async forgetWorktree(id: string, confirm: string): Promise<void> {
+    await this.afterRun()
+    const list = this.deps.worktreeList!
+    const record = await this.pageRecord(id)
+    if (record.state.kind !== 'saved') throw new Error('Only saved work can be forgotten')
+    const task = this.ownerTask(record)
+    // A turn that brings the worktree back holds the thread's lease: the save is never dropped under it.
+    const lease = task ? tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : undefined
+    if (task && !lease) throw new Error('Thread is in use')
+    try {
+      const current = await list.get(id)
+      if (current?.state.kind !== 'saved') throw new Error(CHANGED_SINCE_LISTED)
+      const { save, commonDir } = current.state
+      this.assertConfirmed(confirm, forgetTarget(save.commit), current.path)
+      await list.forget(id)
+      await dropSave(commonDir, save)
+      if (current.owner.kind === 'deleted-thread' && !(await list.ownedByDeletedThread(current.owner.profileId, current.owner.threadId)).length) {
+        const ids = [...new Set([current.owner.threadId, current.owner.previous.threadId])]
+        await dropThreadRefs(commonDir, current.owner.profileId, ids).catch((error: Error) => console.warn('[storage] a deleted thread\'s refs could not be dropped', { error: error.message }))
+      }
+    } finally { if (lease) releaseExecutionLeaseHandle(lease) }
+    this.spaceChanged()
+  }
+
+  /**
+   * Removes, as the person confirmed: a folder Mousse did not make (a Git worktree is taken on the list and saved before
+   * its folder goes, leaving out the ignored folders a save cannot hold; any other folder is deleted), or a worktree a
+   * save cannot hold for its ignored folders (they are deleted, then it is saved and removed). `confirm`: the folder and
+   * the ignored folders left out that the page showed (`removeTarget`); anything else is refused.
+   */
+  async removeWorktree(id: string, confirm: string): Promise<void> {
+    await this.afterRun()
+    const list = this.deps.worktreeList!
+    const mounts = await readMountPoints()
+    const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
+    if (id.startsWith('folder:')) {
+      const path = await this.pageFolder(id)
+      const busy = this.folderInUse(path)
+      if (busy) throw new Error(busy)
+      const facts = await folderFacts(path)
+      if (!facts.worktree) {
+        this.assertConfirmed(confirm, await removeTarget(path), path)
+        await deleteFolder(path, mounts)
+        this.spaceChanged(path)
+        return
+      }
+      const repositoryLease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(path, { requireMutationCapability: true }), { signal: AbortSignal.timeout(REPOSITORY_LEASE_WAIT_MS) })
+      let record: WorktreeRecord | undefined
+      try {
+        const leaveOut = await overLimitFolders(path) ?? []
+        this.assertConfirmed(confirm, await removeTarget(path, leaveOut), path)
+        await this.deleteIgnoredFolders(path, leaveOut, mounts, journal, () => this.folderInUse(path))
+        record = await list.register({ path, repositoryId: facts.worktree.repositoryId, branch: facts.branch ?? '', owner: { kind: 'folder', profileId: this.deps.store.profileId, threadId: `folder-${randomUUID()}`, name: basename(path) } }, this.now())
+        const trim = await checkTrimFolders(path, mounts)
+        if (trim.folders.length) await this.trimFolders(record, trim.folders, 0, mounts, journal, () => this.folderInUse(path))
+        const current = await list.get(record.id)
+        const swept = await sweepWorktreeAsync({ list, record: current ?? record, now: this.now, stillDue: () => this.folderInUse(path) })
+        if (!('saved' in swept)) throw new Error('cannot' in swept ? swept.cannot : 'kept' in swept ? swept.kept : 'The worktree changed since it was checked')
+      } catch (error) {
+        // Not saved: the folder stays as it was, and is listed again as one Mousse did not make.
+        if (record && (await list.get(record.id))?.state.kind !== 'saved' && (await list.get(record.id))?.state.kind !== 'sweeping') await list.forget(record.id)
+        throw error
+      } finally { repositoryLease.release() }
+      this.spaceChanged(path)
+      return
+    }
+    const record = await this.pageRecord(id)
+    if (record.state.kind !== 'live' && record.state.kind !== 'trimmed') throw new Error(`The worktree is ${record.state.kind}`)
+    const trimmable = (await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))).folders.map(({ folder }) => folder)
+    const overLimit = await overLimitFolders(record.path, trimmable)
+    if (!overLimit?.length) { this.pageMeasures.delete(record.path); throw new Error(CHANGED_SINCE_LISTED) }
+    this.assertConfirmed(confirm, await removeTarget(record.path, overLimit), record.path)
+    const busy = this.listedInUse(record)
+    if (busy) throw new Error(busy)
+    const task = this.ownerTask(record)
+    const lease = task ? tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : undefined
+    if (task && !lease) throw new Error('Thread is in use')
+    try { await this.deleteIgnoredFolders(record.path, overLimit, mounts, journal, () => this.listedInUse(record)) }
+    finally { if (lease) releaseExecutionLeaseHandle(lease) }
+    const item = await this.sweep(record, { remove: true, ageDays: 0, days: 0, task, measurement: await this.measure(record.path, { mode: 'reclaim', budgetMs: MEASURE_BUDGET_MS }) }, undefined, mounts, journal)
+    if (item.outcome !== 'removed') throw new Error(item.reason)
+    this.spaceChanged(record.path)
+  }
+
+  /** Deletes ignored folders (whole, as Git lists them) a save cannot hold, renamed aside first, as a trim does. */
+  private async deleteIgnoredFolders(path: string, folders: readonly string[], mounts: readonly string[] | undefined, journal: TrimJournal, stillDue: () => string | undefined): Promise<void> {
+    if (!folders.length) return
+    const moved = await moveTrimFoldersAside(path, folders.map((folder) => ({ folder, link: false })), journal, mounts, stillDue)
+    if (moved.skipped.length) throw new Error(moved.skipped[0]!.reason)
+    for (const { aside } of moved.moved) await deleteAside(aside, journal)
   }
 }

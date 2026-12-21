@@ -4,6 +4,7 @@ import { GitBranch } from '../../lib/icons'
 import { STORAGE_RULE_COPY, WORKTREE_GROUP_DESCRIPTION, WORKTREE_GROUP_TOOLTIP, ruleTooltip, type StorageRuleId } from '../../lib/storageCopy'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Select } from '../ui/Select'
+import { ExtraTrimFoldersRow } from './ExtraTrimFoldersRow'
 
 const PRESET_DAYS = [7, 30, 90]
 const TRIM_DAYS = [1, 3, 7]
@@ -144,6 +145,24 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
         />}
       />
       <SettingsRow
+        data-testid="storage-remove"
+        title={STORAGE_RULE_COPY.remove.title}
+        anchor="storage-remove"
+        htmlFor="storage-remove-select"
+        description={<RuleLine rule="remove" />}
+        control={<DaysSelect
+          id="storage-remove-select"
+          testId="storage-remove-select"
+          value={policy ? policy.worktrees.removeDays : undefined}
+          offLabel="Off"
+          offValue="off"
+          presets={REMOVE_DAYS}
+          label={STORAGE_RULE_COPY.remove.title}
+          disabled={busy}
+          onChange={(days) => setWorktrees({ removeDays: days })}
+        />}
+      />
+      <SettingsRow
         data-testid="storage-subagents"
         title={STORAGE_RULE_COPY.subagents.title}
         anchor="storage-subagents"
@@ -160,24 +179,6 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
           label={STORAGE_RULE_COPY.subagents.title}
           disabled={busy}
           onChange={(days) => setWorktrees({ subagentDays: days })}
-        />}
-      />
-      <SettingsRow
-        data-testid="storage-remove"
-        title={STORAGE_RULE_COPY.remove.title}
-        anchor="storage-remove"
-        htmlFor="storage-remove-select"
-        description={<RuleLine rule="remove" />}
-        control={<DaysSelect
-          id="storage-remove-select"
-          testId="storage-remove-select"
-          value={policy ? policy.worktrees.removeDays : undefined}
-          offLabel="Off"
-          offValue="off"
-          presets={REMOVE_DAYS}
-          label={STORAGE_RULE_COPY.remove.title}
-          disabled={busy}
-          onChange={(days) => setWorktrees({ removeDays: days })}
         />}
       />
       <SettingsRow
@@ -200,6 +201,7 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
           onChange={(gb) => setWorktrees({ lowDiskFreeGb: gb })}
         />}
       />
+      <ExtraTrimFoldersRow disabled={busy} />
     </SettingsGroup>
 
     {props.branches}
