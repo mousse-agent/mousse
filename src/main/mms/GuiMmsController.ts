@@ -22,6 +22,7 @@ import { fileURLToPath } from 'url'
 import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
 import { bindDaemonProfile } from '../../cli/profileBinding'
 import { endDaemonProcess } from '../../cli/daemonExitWatchdog'
+import { sendDaemonStop } from '../../cli/daemonShutdown'
 import { rotateStartupLogSync, STARTUP_LOG_CAP_ENV, STARTUP_LOG_FILE, STARTUP_LOG_MAX_BYTES } from '../../cli/startupLog'
 import { daemonCommand } from './daemonCommand'
 import { startLinuxSystemdService, systemdUnitRunsHome } from '../../mms/startup/linuxSystemd'
@@ -522,6 +523,23 @@ export class GuiMmsController extends EventEmitter {
     } finally {
       if (this.startPromise === operation) this.startPromise = null
     }
+  }
+
+  /**
+   * Restarts the background service from this app, with or without a window: the service that holds the home is asked
+   * to stop (`reason`, a requested stop, so its turns resume), and the next one starts here. Not yet connected, this
+   * starts now: the start waits for the old service to leave, then starts the next one, retrying with backoff when a
+   * start fails (`retryFailedFirstStart`). Connected, the connection drops when the old service leaves and its
+   * reconnect starts the next one. Resolves once connected, or once the first start failed and its retries are due.
+   */
+  async restartService(reason: string): Promise<void> {
+    this.assertMayConnect()
+    this.log('service.restart', { reason })
+    await sendDaemonStop(this.homeDir, { reason }).catch((error: unknown) => {
+      this.log('service.restart-stop-failed', { error: describeLinkError(error) })
+    })
+    if (this.lastHello) return
+    await this.start().catch(() => undefined)
   }
 
   /**

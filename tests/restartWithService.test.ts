@@ -6,10 +6,14 @@
  * - which restart: the notice's button (`lanAccess:restartService`) or the app's own restart (`app:restart`);
  * - the windows: all close, or one stays open with unsaved edits (its `beforeunload`);
  * - the new app: launches (and stops the old service), or never launches;
+ * - which launch gets the restart: the relaunched app itself, or another launch (the Dock) that started first and
+ *   receives the relaunch's arguments (`second-instance`), connected already or not;
+ * - the new app's window: loads, or never does (a failed load);
  * - the next service: starts, or its first start fails.
  *
  * The old app never stops the service: the relaunched app does. So a restart that a window holds back, or a new app
- * that never launches, leaves the service running, and a relaunched app whose first start fails keeps trying itself.
+ * that never launches, leaves the service running. The main process hands the service over without any window, and a
+ * first start that fails keeps trying by itself.
  */
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -37,7 +41,7 @@ vi.mock('electron', () => ({
 
 import { daemonStopCauseOf } from '../src/cli/daemonDiagnostics'
 import { publishOwnRuntimeRecord, readStopRequest } from '../src/cli/mmsRuntime'
-import { createAppRestart, stopServiceAfterRelaunch, type AppRestart } from '../src/main/appRestart'
+import { createAppRestart, createServiceHandover, type AppRestart } from '../src/main/appRestart'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { PresentationState } from '../src/main/mms/PresentationState'
@@ -74,9 +78,12 @@ async function startService(home: string) {
   mms.getOwnerLease()?.setEndpoint(endpoint)
   publishOwnRuntimeRecord(home, { ownerToken: token, version: 'test', ownerKind: 'daemon' })
   let stopped = false
+  // As `mousse-cli service run` does (`pollStop`): a stop request for this service ends it.
+  const watch = setInterval(() => { if (readStopRequest(home, token)) void stop() }, 20)
   const stop = async () => {
     if (stopped) return
     stopped = true
+    clearInterval(watch)
     await server.stop()
     await mms.stop()
   }
@@ -134,6 +141,33 @@ function ipcHandler(restartApp: AppRestart, channel: string): () => Promise<{ ok
   return () => handler!({ sender: { id: 1 } }) as Promise<{ ok: boolean }>
 }
 
+/**
+ * The app's connection as a real launch makes it (it starts the service itself), with the daemon spawn replaced by a
+ * service in this process. `failFirst` fails the first spawn.
+ */
+function launchedGui(home: string, opts: { failFirst?: boolean } = {}) {
+  const gui = new GuiMmsController({ homeDir: home, systemdService: null, reconnectBaseMs: 10 })
+  cleanup.push(() => gui.stop())
+  gui.on('error', () => undefined)
+  const spawned: Array<Awaited<ReturnType<typeof startService>>> = []
+  let spawns = 0
+  vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<ChildProcess> }, 'spawnDaemon').mockImplementation(async () => {
+    spawns += 1
+    if (opts.failFirst && spawns === 1) throw new Error('the first spawn failed')
+    const service = await startService(home)
+    service.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'test' } })
+    scriptTurns(service.mms, async () => 'reply-after-restart')
+    spawned.push(service)
+    return { exitCode: null, signalCode: null } as unknown as ChildProcess
+  })
+  const next = (state: string) => new Promise<void>((resolve) => gui.on('state', (s) => { if (s === state) resolve() }))
+  return { gui, spawned, attempts: () => spawns, next }
+}
+
+/** Resolves to `promise`'s value, or to 'still waiting' when it has not settled within ten seconds. */
+const within = <T>(promise: Promise<T>) =>
+  Promise.race([promise, new Promise((resolve) => setTimeout(resolve, 10_000, 'still waiting'))])
+
 async function connectedGui(home: string, service: { endpoint: string; token: string }): Promise<GuiMmsController> {
   const gui = new GuiMmsController({ homeDir: home, disableAutoStart: true, endpointOverride: service.endpoint, ownerTokenOverride: service.token })
   cleanup.push(() => gui.stop())
@@ -142,7 +176,7 @@ async function connectedGui(home: string, service: { endpoint: string; token: st
 }
 
 describe('Restart service on the Local Network notice', () => {
-  it('restarts the service through the relaunched app, which starts the next one even when its first start fails', async () => {
+  it('the relaunched app restarts the service with no window at all, even when its first start fails', async () => {
     const home = newHome('mousse-restart-service-')
     const first = await startService(home)
     const gui1 = await connectedGui(home, first)
@@ -150,44 +184,49 @@ describe('Restart service on the Local Network notice', () => {
 
     expect(await ipcHandler(restartApp, 'lanAccess:restartService')()).toEqual({ ok: true })
     expect(done.quit).toBe(true)
-    expect(done.relaunchArgs).not.toBeNull()
     // The old app quit without stopping the service: had the new app never launched, it would still be running.
     expect(readStopRequest(home, first.token)).toBeNull()
 
-    // The relaunched app, with the arguments the old one gave it.
-    expect(await stopServiceAfterRelaunch(home, ['/Applications/Mousse.app/Contents/MacOS/Mousse', ...done.relaunchArgs!])).toBe(true)
+    // The relaunched app, as main starts it: its arguments are read before the connection exists, and the handover
+    // runs once it does. Its window never loads (as when `loadFile` fails), and nothing here calls `start()`.
+    let connection: GuiMmsController | null = null
+    const handover = createServiceHandover(() => connection, () => undefined)
+    handover.fromArgv(['/Applications/Mousse.app/Contents/MacOS/Mousse', ...done.relaunchArgs!])
+    const launched = launchedGui(home, { failFirst: true })
+    const ready = launched.next('ready')
+    connection = launched.gui
+    handover.ready()
+
+    expect(await within(ready)).toBeUndefined()
+    expect(launched.attempts()).toBe(2)
     const stop = readStopRequest(home, first.token)
-    expect(stop?.reason).toBeDefined()
     expect(daemonStopCauseOf(stop!.reason!)).toBe('requested')
+    const second = launched.spawned[0]
+    expect(second.token).not.toBe(first.token)
 
-    const gui2 = new GuiMmsController({ homeDir: home, systemdService: null, reconnectBaseMs: 10 })
-    cleanup.push(() => gui2.stop())
-    let second: Awaited<ReturnType<typeof startService>> | undefined
-    let spawns = 0
-    vi.spyOn(gui2 as unknown as { spawnDaemon: () => Promise<ChildProcess> }, 'spawnDaemon').mockImplementation(async () => {
-      spawns += 1
-      if (spawns === 1) throw new Error('the first spawn failed')
-      second = await startService(home)
-      second.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'test' } })
-      scriptTurns(second.mms, async () => 'reply-after-restart')
-      return { exitCode: null, signalCode: null } as unknown as ChildProcess
-    })
-    const ready = new Promise<void>((resolve) => gui2.on('state', (state) => { if (state === 'ready') resolve() }))
-    gui2.on('error', () => undefined)
-
-    // The new app's start waits for the old service to leave, then its first spawn fails. Nothing here starts it again.
-    const firstStart = gui2.start()
-    await first.stop()
-    await expect(firstStart).rejects.toThrow('the first spawn failed')
-    const outcome = await Promise.race([ready.then(() => 'ready'), new Promise((resolve) => setTimeout(resolve, 10_000, 'still down'))])
-    expect(outcome).toBe('ready')
-    expect(second!.token).not.toBe(first.token)
-
-    const thread = second!.mms.threads.createThread('After restart')
-    await gui2.request('orchestrator.send', { threadId: thread.id, content: 'hello after restart' })
+    const thread = second.mms.threads.createThread('After restart')
+    await launched.gui.request('orchestrator.send', { threadId: thread.id, content: 'hello after restart' })
     await vi.waitFor(() => {
-      expect(second!.mms.orchestrator.getMessages(thread.id).some((m) => m.content === 'reply-after-restart')).toBe(true)
+      expect(second.mms.orchestrator.getMessages(thread.id).some((m) => m.content === 'reply-after-restart')).toBe(true)
     })
+  })
+
+  it('a launch that started first (the Dock) and is already connected restarts the service when the relaunch reaches it', async () => {
+    const home = newHome('mousse-restart-second-')
+    const first = await startService(home)
+    const launched = launchedGui(home)
+    await launched.gui.start()
+    expect(launched.attempts()).toBe(0)
+    const handover = createServiceHandover(() => launched.gui, () => undefined)
+
+    // The relaunch lost the single-instance race; its arguments arrive as a second instance's.
+    const reconnected = new Promise<void>((resolve) => launched.gui.on('resnapshot', () => resolve()))
+    handover.fromArgv(['/Applications/Mousse.app/Contents/MacOS/Mousse', '--restart-service'])
+    expect(await within(reconnected)).toBeUndefined()
+    expect(daemonStopCauseOf(readStopRequest(home, first.token)!.reason!)).toBe('requested')
+    expect(launched.spawned).toHaveLength(1)
+    expect(launched.spawned[0].token).not.toBe(first.token)
+    await expect(launched.gui.request('threads.list')).resolves.toBeDefined()
   })
 
   it('a window kept open by unsaved edits ends the restart, with the app still connected and nothing restarted', async () => {
@@ -210,7 +249,9 @@ describe('Restart service on the Local Network notice', () => {
     const { restartApp, done } = oldApp(gui, [window()])
 
     expect(await ipcHandler(restartApp, 'app:restart')()).toEqual({ ok: true })
-    expect(await stopServiceAfterRelaunch(home, ['/Applications/Mousse.app/Contents/MacOS/Mousse', ...done.relaunchArgs!])).toBe(false)
+    const relaunched = await connectedGui(home, first)
+    createServiceHandover(() => relaunched, () => undefined).fromArgv(['/Applications/Mousse.app/Contents/MacOS/Mousse', ...done.relaunchArgs!])
+    await expect(relaunched.request('threads.list')).resolves.toBeDefined()
     expect(readStopRequest(home, first.token)).toBeNull()
   })
 })

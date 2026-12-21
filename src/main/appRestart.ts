@@ -1,10 +1,8 @@
-import { sendDaemonStop } from '../cli/daemonShutdown'
-import { canonicalizeHome } from '../cli/mmsRuntime'
 import { closeWindowsForQuit, type QuitWindow } from './trayQuit'
 
 /**
  * Relaunch argument of a restart that also restarts the background service. The relaunched app reads it
- * (`stopServiceAfterRelaunch`): the old app never stops the service itself, so a restart that cannot finish (a window
+ * (`createServiceHandover`): the old app never stops the service itself, so a restart that cannot finish (a window
  * kept open by unsaved edits, or a new app that fails to launch) leaves the service running.
  */
 export const RESTART_SERVICE_ARG = '--restart-service'
@@ -65,12 +63,46 @@ export function createAppRestart(host: AppRestartHost): AppRestart {
   return Object.defineProperty(restart, 'closing', { get: () => closing }) as AppRestart
 }
 
+/** The connection to the service, as far as the service handover needs it (`GuiMmsController`). */
+export interface RestartableService {
+  restartService(reason: string): Promise<void>
+}
+
+export interface ServiceHandover {
+  /** A launch's arguments: this app's own, or a second launch's (`second-instance`). Restarts on `RESTART_SERVICE_ARG`. */
+  fromArgv(argv: readonly string[]): void
+  /** The connection now exists: a restart asked for before it runs now. */
+  ready(): void
+}
+
 /**
- * The app relaunched by a service restart asks the service it finds to stop, before it connects. The connection then
- * waits for that service to leave and starts the next one (`GuiMmsController.ensureDaemonReady`). Says whether it asked.
+ * The service handover of a service restart, run by the main process whatever happens to a window: the old service is
+ * asked to stop and the next one started, with retries (`GuiMmsController.restartService`). Asked for by this app's
+ * own launch or by a second launch that found this app already running (a launch from the Dock may win the race to
+ * start), before or after the connection exists.
  */
-export async function stopServiceAfterRelaunch(homeDir: string, argv: readonly string[]): Promise<boolean> {
-  if (!argv.includes(RESTART_SERVICE_ARG)) return false
-  const target = await sendDaemonStop(canonicalizeHome(homeDir), { reason: SERVICE_RESTART_REASON })
-  return target.kind === 'running'
+export function createServiceHandover(
+  service: () => RestartableService | null,
+  log: (message: string) => void = (message) => console.error(message)
+): ServiceHandover {
+  let pending = false
+  const run = (): void => {
+    const target = service()
+    if (!target) {
+      pending = true
+      return
+    }
+    pending = false
+    void target.restartService(SERVICE_RESTART_REASON).catch((error: unknown) => {
+      log(`The service could not be restarted: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+  return {
+    fromArgv: (argv) => {
+      if (argv.includes(RESTART_SERVICE_ARG)) run()
+    },
+    ready: () => {
+      if (pending) run()
+    }
+  }
 }

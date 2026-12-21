@@ -79,7 +79,7 @@ import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { EngineGrantWays } from './grantWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
-import { LanAccessMonitor, reachedPublicAddress, systemLookup, type HostLookup } from './lanAccess'
+import { anyReachedPublicAddress, LanAccessMonitor, systemLookup, type HostLookup } from './lanAccess'
 import {
   findNetHelper,
   helperEnv,
@@ -2531,8 +2531,8 @@ export class NetEngineService implements EngineDirectoryPort {
     } catch {
       // A window that missed it reads again on focus.
     }
-    // Off-LAN evidence may be new (Plus connected, a relay registered, a connection came up): blocked links that were
-    // not yet reported are checked again. The front does not report the same blocked links twice.
+    // Off-LAN evidence may have changed (Plus connected or went away, a relay registered, a connection came up or
+    // dropped): blocked links are checked again. The front does not report the same blocked links twice.
     this.lanAccess.recheck()
   }
 
@@ -3444,10 +3444,8 @@ export class NetEngineService implements EngineDirectoryPort {
       if (route.destination) reached.push(route.destination)
       if (route.address) reached.push(route.address)
     }
-    for (const endpoint of new Set(reached)) {
-      if (await reachedPublicAddress(endpoint, lookup)) return true
-    }
-    return false
+    // IP literals decide at once; names are resolved together.
+    return anyReachedPublicAddress(reached, lookup)
   }
 
   /**

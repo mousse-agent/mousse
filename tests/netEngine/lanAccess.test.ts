@@ -5,7 +5,7 @@
  * cooldown-limited; a changed link set, or new evidence for the same one, is re-evaluated after the cooldown.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { LAN_ACCESS_COOLDOWN_MS, LanAccessMonitor, reachedPublicAddress } from '../../src/mms/netEngine/lanAccess'
+import { anyReachedPublicAddress, LAN_ACCESS_COOLDOWN_MS, LanAccessMonitor, reachedPublicAddress } from '../../src/mms/netEngine/lanAccess'
 
 const flush = async () => {
   for (let i = 0; i < 4; i++) await Promise.resolve()
@@ -48,6 +48,35 @@ describe('whether a connection that succeeded reached a public address', () => {
     ['empty', '', false]
   ])('%s → %s', async (_label, input, expected) => {
     expect(await reachedPublicAddress(input, lookup)).toBe(expected)
+  })
+})
+
+describe('several connections at once', () => {
+  // A name whose lookup never answers, as a slow or stuck resolver.
+  const stuck = (looked: string[]) => (host: string): Promise<string[]> => {
+    looked.push(host)
+    return host === 'relay.example.net' ? Promise.resolve(['93.184.216.34']) : new Promise<string[]>(() => undefined)
+  }
+  const settled = <T>(promise: Promise<T>) =>
+    Promise.race([promise, new Promise((resolve) => setTimeout(resolve, 1_000, 'still waiting'))])
+
+  it('a public IP decides at once, before any name is looked up', async () => {
+    const looked: string[] = []
+    const endpoints = ['relay://slow-one.example:443', 'relay://slow-two.example:443', 'relay://93.184.216.34:8443']
+    expect(await settled(anyReachedPublicAddress(endpoints, stuck(looked)))).toBe(true)
+    expect(looked).toEqual([])
+  })
+
+  it('names are looked up together: a slow one does not hold back one that answers', async () => {
+    const looked: string[] = []
+    const endpoints = ['relay://slow-one.example:443', 'relay://relay.example.net:8443']
+    expect(await settled(anyReachedPublicAddress(endpoints, stuck(looked)))).toBe(true)
+    expect(looked.sort()).toEqual(['relay.example.net', 'slow-one.example'])
+  })
+
+  it('no evidence once every name has answered', async () => {
+    const lookup = async (host: string) => (host === 'relay.home.arpa' ? ['192.168.0.50'] : [])
+    expect(await anyReachedPublicAddress(['relay://relay.home.arpa:8443', 'relay://none.example:443', '10.0.0.5:8443'], lookup)).toBe(false)
   })
 })
 
@@ -226,5 +255,55 @@ describe('LanAccessMonitor', () => {
     monitor.recheck()
     await flush()
     expect(monitor.state()).toEqual({ state: 'ok' })
+  })
+
+  it('a shown denial clears when the evidence goes away (internet lost), with the same links still blocked', async () => {
+    let now = 5_000
+    let scheduled: (() => void) | undefined
+    let reachable = true
+    const monitor = new LanAccessMonitor({
+      platform: 'darwin',
+      offLanReachable: () => reachable,
+      now: () => now,
+      schedule: (fn) => {
+        scheduled = fn
+        return 1 as unknown as ReturnType<typeof setTimeout>
+      },
+      cancel: () => {
+        scheduled = undefined
+      },
+      changed: () => undefined
+    })
+    monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
+    await flush()
+    expect(monitor.state().state).toBe('blocked')
+
+    reachable = false
+    monitor.recheck()
+    now += LAN_ACCESS_COOLDOWN_MS
+    scheduled?.()
+    await flush()
+    expect(monitor.state()).toEqual({ state: 'ok' })
+  })
+
+  it("a replacement front reporting during the old front's check is checked on its own, and the old answer is dropped", async () => {
+    const answers: Array<(reachable: boolean) => void> = []
+    const probe = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve) }))
+    const monitor = new LanAccessMonitor({ platform: 'darwin', offLanReachable: probe, changed: () => undefined })
+    monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
+    expect(probe).toHaveBeenCalledTimes(1)
+
+    // The helper is replaced while the old check still waits on DNS; the new front reports at once.
+    monitor.reset()
+    monitor.update([{ link: 'en1', code: 'EHOSTUNREACH' }])
+    expect(probe).toHaveBeenCalledTimes(2)
+    answers[1](true)
+    await flush()
+    expect(monitor.state()).toMatchObject({ state: 'blocked', interfaces: ['en1'] })
+
+    // The old check answers last, about a front that is gone: nothing changes.
+    answers[0](false)
+    await flush()
+    expect(monitor.state()).toMatchObject({ state: 'blocked', interfaces: ['en1'] })
   })
 })

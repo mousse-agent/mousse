@@ -17,7 +17,7 @@ import { SettingsStore } from '../mms/settings/SettingsStore'
 import { GuiMmsController } from './mms/GuiMmsController'
 import { stopServiceForQuit } from './mms/stopServiceForQuit'
 import { createTrayQuit } from './trayQuit'
-import { createAppRestart, stopServiceAfterRelaunch } from './appRestart'
+import { createAppRestart, createServiceHandover } from './appRestart'
 import { GuiConnectionLog, logErrorReferences } from './mms/guiConnectionLog'
 import { registerRendererErrorIpc, RendererErrorLog } from './diagnostics/rendererErrorLog'
 import { PresentationState } from './mms/PresentationState'
@@ -201,8 +201,6 @@ function startGuiApp(): void {
   let warmStart: WarmStartCache | null = null
   /** Set by the tray's Quit: this quit also stops the background service. */
   let stopServiceOnQuit = false
-  /** A relaunch by a service restart (`RESTART_SERVICE_ARG`) asked the old service to stop. */
-  let serviceRestartHandled = false
 
   const presentation = new PresentationState()
   // The main window's browser: tabs of this computer's threads, each scoped to the profile main bound the window to.
@@ -276,6 +274,8 @@ function startGuiApp(): void {
   app.on('second-instance', (_event, argv) => {
     // Quitting: nothing comes back on screen.
     if (isQuitting || closingForQuit()) return
+    // The relaunch of a service restart, when another launch (the Dock, say) started first: it restarts the service here.
+    serviceHandover.fromArgv(argv)
     if (pairLinks.fromArgv(argv)) return
     const action = pillActionFromArgv(argv)
     if (action) {
@@ -323,6 +323,13 @@ function startGuiApp(): void {
     shutdown: () => coordinatedShutdown(),
     quit: () => app.quit()
   })
+
+  /**
+   * Restarting the background service (`RESTART_SERVICE_ARG`), whatever happens to the window. This launch's own
+   * arguments are read here; the connection runs it once it exists (`bootstrap`).
+   */
+  const serviceHandover = createServiceHandover(() => guiMms)
+  serviceHandover.fromArgv(process.argv)
 
   /** Windows are closing for the tray's Quit or for a restart: nothing opens again meanwhile. */
   function closingForQuit(): boolean {
@@ -652,14 +659,8 @@ function startGuiApp(): void {
         guiMms = controller
       }
       const browserMms = guiMms
-      // Relaunched by a service restart: the service found here is asked to stop first, and the start below waits for it
-      // to leave and starts the next one. Once per launch: a retried bootstrap connects to whatever runs by then.
-      if (!serviceRestartHandled) {
-        serviceRestartHandled = true
-        await stopServiceAfterRelaunch(homeDir, process.argv).catch((error: unknown) => {
-          console.error('The service could not be asked to restart:', error instanceof Error ? error.message : String(error))
-        })
-      }
+      // A service restart asked for by this launch or a second one runs now, before any window loads.
+      serviceHandover.ready()
 
       if (!warmStart) {
         warmStart = new WarmStartCache(join(app.getPath('userData'), 'warm-start.json'))
