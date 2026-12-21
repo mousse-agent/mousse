@@ -10,14 +10,14 @@ import { guardCliProcess } from '../cli/cliProcessGuard'
 import { isChatgptTokenArgv } from '../cli/fastpath/chatgptToken'
 import { isSshProxyArgv } from '../cli/fastpath/sshProxy'
 import { resolveMousseHome } from '../cli/paths'
-import { stopRunningDaemon } from '../cli/daemonShutdown'
+import { currentDaemonIdentity, stopRunningDaemon } from '../cli/daemonShutdown'
 import { canonicalizeHome, SERVICE_STOP_TIMEOUT_MS } from '../cli/mmsRuntime'
 import { MousseConfigStore } from '../mms/config/MousseConfigStore'
 import { SettingsStore } from '../mms/settings/SettingsStore'
 import { GuiMmsController } from './mms/GuiMmsController'
 import { stopServiceForQuit } from './mms/stopServiceForQuit'
 import { createTrayQuit } from './trayQuit'
-import { createAppRestart, createServiceHandover } from './appRestart'
+import { attachServiceHandover, createAppRestart } from './appRestart'
 import { GuiConnectionLog, logErrorReferences } from './mms/guiConnectionLog'
 import { registerRendererErrorIpc, RendererErrorLog } from './diagnostics/rendererErrorLog'
 import { PresentationState } from './mms/PresentationState'
@@ -274,8 +274,6 @@ function startGuiApp(): void {
   app.on('second-instance', (_event, argv) => {
     // Quitting: nothing comes back on screen.
     if (isQuitting || closingForQuit()) return
-    // The relaunch of a service restart, when another launch (the Dock, say) started first: it restarts the service here.
-    serviceHandover.fromArgv(argv)
     if (pairLinks.fromArgv(argv)) return
     const action = pillActionFromArgv(argv)
     if (action) {
@@ -319,17 +317,17 @@ function startGuiApp(): void {
   const appRestart = createAppRestart({
     windows: () => BrowserWindow.getAllWindows(),
     argv: () => process.argv.slice(1),
+    serviceIdentity: () => (mousseHome ? currentDaemonIdentity(canonicalizeHome(mousseHome)) : null),
     relaunch: (args) => app.relaunch({ args }),
     shutdown: () => coordinatedShutdown(),
     quit: () => app.quit()
   })
 
   /**
-   * Restarting the background service (`RESTART_SERVICE_ARG`), whatever happens to the window. This launch's own
-   * arguments are read here; the connection runs it once it exists (`bootstrap`).
+   * Restarting the background service (`RESTART_SERVICE_ARG`), whatever happens to the window: asked for by this
+   * launch's arguments or a second launch's; the connection runs it once it exists (`bootstrap`).
    */
-  const serviceHandover = createServiceHandover(() => guiMms)
-  serviceHandover.fromArgv(process.argv)
+  const serviceHandover = attachServiceHandover({ app, argv: process.argv, accepting: () => !isQuitting && !closingForQuit() })
 
   /** Windows are closing for the tray's Quit or for a restart: nothing opens again meanwhile. */
   function closingForQuit(): boolean {
@@ -660,7 +658,7 @@ function startGuiApp(): void {
       }
       const browserMms = guiMms
       // A service restart asked for by this launch or a second one runs now, before any window loads.
-      serviceHandover.ready()
+      serviceHandover.connect(browserMms)
 
       if (!warmStart) {
         warmStart = new WarmStartCache(join(app.getPath('userData'), 'warm-start.json'))

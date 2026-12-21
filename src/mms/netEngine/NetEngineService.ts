@@ -337,6 +337,7 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Structured macOS Local Network privacy denial state, owned here and pushed to windows via `status()`. */
   readonly lanAccess = new LanAccessMonitor({
     offLanReachable: () => this.hasOffLanReachability(),
+    evidence: () => JSON.stringify(this.offLanEvidence()),
     changed: () => this.changed()
   })
   /**
@@ -3427,26 +3428,37 @@ export class NetEngineService implements EngineDirectoryPort {
    * reserved address is no evidence, and no third-party probe is made.
    */
   private async hasOffLanReachability(lookup: HostLookup = systemLookup): Promise<boolean> {
-    if (this.helper && this.plus.view().plus?.state === 'connected') return true
-    const reached: string[] = []
+    const evidence = this.offLanEvidence()
+    // IP literals decide at once; names are resolved together.
+    return evidence.reached || anyReachedPublicAddress(evidence.endpoints, lookup)
+  }
+
+  /**
+   * The off-LAN evidence as it stands, read at once: already decided by connected Mousse Plus, a Mousse relay or a
+   * public Direct QUIC path, or else the endpoints of the connections that succeeded, whose addresses decide. Also the
+   * key a LAN check's answer is tied to (`LanAccessMonitor` `evidence`).
+   */
+  private offLanEvidence(): { reached: true } | { reached: false; endpoints: string[] } {
+    if (this.helper && this.plus.view().plus?.state === 'connected') return { reached: true }
+    const endpoints = new Set<string>()
     for (const relay of this.relayView?.relays.values() ?? []) {
-      if (relay.state === 'registered') reached.push(relay.endpoint)
+      if (relay.state === 'registered') endpoints.add(relay.endpoint)
     }
     const started = this.started
     for (const row of started?.peers.all() ?? []) {
       const route = started!.sessions.route(row.localId)
       if (!route) continue
       if (route.kind === 'quic') {
-        if (route.class === 'public') return true
+        if (route.class === 'public') return { reached: true }
         continue
       }
-      if (route.relayKind === 'mousse' || route.destination?.startsWith('mousse-relay:')) return true
-      if (route.destination) reached.push(route.destination)
-      if (route.address) reached.push(route.address)
+      if (route.relayKind === 'mousse' || route.destination?.startsWith('mousse-relay:')) return { reached: true }
+      if (route.destination) endpoints.add(route.destination)
+      if (route.address) endpoints.add(route.address)
     }
-    // IP literals decide at once; names are resolved together.
-    return anyReachedPublicAddress(reached, lookup)
+    return { reached: false, endpoints: [...endpoints].sort() }
   }
+
 
   /**
    * The LAN front of `helper` (`serve --front`): every socket its plan puts beyond loopback, and its mDNS, opened by

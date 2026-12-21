@@ -22,7 +22,7 @@ import { fileURLToPath } from 'url'
 import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
 import { bindDaemonProfile } from '../../cli/profileBinding'
 import { endDaemonProcess } from '../../cli/daemonExitWatchdog'
-import { sendDaemonStop } from '../../cli/daemonShutdown'
+import { sendDaemonStopTo } from '../../cli/daemonShutdown'
 import { rotateStartupLogSync, STARTUP_LOG_CAP_ENV, STARTUP_LOG_FILE, STARTUP_LOG_MAX_BYTES } from '../../cli/startupLog'
 import { daemonCommand } from './daemonCommand'
 import { startLinuxSystemdService, systemdUnitRunsHome } from '../../mms/startup/linuxSystemd'
@@ -526,20 +526,23 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /**
-   * Restarts the background service from this app, with or without a window: the service that holds the home is asked
-   * to stop (`reason`, a requested stop, so its turns resume), and the next one starts here. Not yet connected, this
-   * starts now: the start waits for the old service to leave, then starts the next one, retrying with backoff when a
-   * start fails (`retryFailedFirstStart`). Connected, the connection drops when the old service leaves and its
-   * reconnect starts the next one. Resolves once connected, or once the first start failed and its retries are due.
+   * Restarts the background service named `identity` (`daemonIdentity`) from this app, with or without a window. Only
+   * that daemon is asked to stop (`reason`, a requested stop, so its turns resume), and only while it holds the home:
+   * one that already left, or a replacement that holds the home since, is left alone, and nothing else happens. Asked,
+   * the next service starts here. Not yet connected, this starts now: the start waits for the old service to leave,
+   * then starts the next one, retrying with backoff when a start fails (`retryFailedFirstStart`). Connected, the
+   * connection drops when the old service leaves and its reconnect starts the next one. Says whether it asked.
    */
-  async restartService(reason: string): Promise<void> {
+  async restartService(reason: string, identity: string): Promise<boolean> {
     this.assertMayConnect()
-    this.log('service.restart', { reason })
-    await sendDaemonStop(this.homeDir, { reason }).catch((error: unknown) => {
+    const asked = await sendDaemonStopTo(this.homeDir, identity, { reason }).catch((error: unknown) => {
       this.log('service.restart-stop-failed', { error: describeLinkError(error) })
+      return false
     })
-    if (this.lastHello) return
-    await this.start().catch(() => undefined)
+    this.log('service.restart', { reason, asked })
+    if (!asked) return false
+    if (!this.lastHello) await this.start().catch(() => undefined)
+    return true
   }
 
   /**

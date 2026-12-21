@@ -8,6 +8,8 @@
  * - the new app: launches (and stops the old service), or never launches;
  * - which launch gets the restart: the relaunched app itself, or another launch (the Dock) that started first and
  *   receives the relaunch's arguments (`second-instance`), connected already or not;
+ * - when the flag arrives: before the old service left, again during the handover (a second flagged launch), or after
+ *   a launch found the old service gone and started a fresh one;
  * - the new app's window: loads, or never does (a failed load);
  * - the next service: starts, or its first start fails.
  *
@@ -41,7 +43,8 @@ vi.mock('electron', () => ({
 
 import { daemonStopCauseOf } from '../src/cli/daemonDiagnostics'
 import { publishOwnRuntimeRecord, readStopRequest } from '../src/cli/mmsRuntime'
-import { createAppRestart, createServiceHandover, type AppRestart } from '../src/main/appRestart'
+import { attachServiceHandover, createAppRestart, type AppRestart } from '../src/main/appRestart'
+import { currentDaemonIdentity } from '../src/cli/daemonShutdown'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { PresentationState } from '../src/main/mms/PresentationState'
@@ -119,11 +122,12 @@ function window(opts: { unsaved?: boolean } = {}): QuitWindow & { destroyed: boo
 }
 
 /** The old app: its restart, its connection to the service, and what it asked Electron to do. */
-function oldApp(gui: GuiMmsController, windows: QuitWindow[]) {
+function oldApp(gui: GuiMmsController, windows: QuitWindow[], home: string) {
   const done = { relaunchArgs: null as string[] | null, quit: false }
   const restartApp = createAppRestart({
     windows: () => windows,
     argv: () => ['/Applications/Mousse.app/Contents/MacOS/Mousse', '--pill=hidden'],
+    serviceIdentity: () => currentDaemonIdentity(home),
     relaunch: (args) => { done.relaunchArgs = args },
     shutdown: () => gui.stop(),
     quit: () => { done.quit = true }
@@ -164,6 +168,33 @@ function launchedGui(home: string, opts: { failFirst?: boolean } = {}) {
   return { gui, spawned, attempts: () => spawns, next }
 }
 
+/** Electron's `app`, as far as the handover listens to it: a second launch's arguments arrive as `second-instance`. */
+function electronApp() {
+  const events = new EventEmitter()
+  return {
+    on: (event: 'second-instance', listener: (event: unknown, argv: string[]) => void) => events.on(event, listener),
+    secondLaunch: (argv: string[]) => events.emit('second-instance', {}, argv)
+  }
+}
+
+/** What the connection logs about service restarts (`gui-connection.log`). */
+function restartsLogged(gui: GuiMmsController): Array<{ asked?: unknown }> & { next: () => Promise<{ asked?: unknown }> } {
+  const waiters: Array<(fields: { asked?: unknown }) => void> = []
+  const restarts = Object.assign([] as Array<{ asked?: unknown }>, {
+    next: () => new Promise<{ asked?: unknown }>((resolve) => { waiters.push(resolve) })
+  })
+  gui.setConnectionLog({
+    write: (event: string, fields?: Record<string, unknown>) => {
+      if (event !== 'service.restart') return
+      restarts.push(fields ?? {})
+      for (const resolve of waiters.splice(0)) resolve(fields ?? {})
+    }
+  } as never)
+  return restarts
+}
+
+const EXE = '/Applications/Mousse.app/Contents/MacOS/Mousse'
+
 /** Resolves to `promise`'s value, or to 'still waiting' when it has not settled within ten seconds. */
 const within = <T>(promise: Promise<T>) =>
   Promise.race([promise, new Promise((resolve) => setTimeout(resolve, 10_000, 'still waiting'))])
@@ -180,27 +211,23 @@ describe('Restart service on the Local Network notice', () => {
     const home = newHome('mousse-restart-service-')
     const first = await startService(home)
     const gui1 = await connectedGui(home, first)
-    const { restartApp, done } = oldApp(gui1, [window(), window()])
+    const { restartApp, done } = oldApp(gui1, [window(), window()], home)
 
     expect(await ipcHandler(restartApp, 'lanAccess:restartService')()).toEqual({ ok: true })
     expect(done.quit).toBe(true)
     // The old app quit without stopping the service: had the new app never launched, it would still be running.
     expect(readStopRequest(home, first.token)).toBeNull()
 
-    // The relaunched app, as main starts it: its arguments are read before the connection exists, and the handover
-    // runs once it does. Its window never loads (as when `loadFile` fails), and nothing here calls `start()`.
-    let connection: GuiMmsController | null = null
-    const handover = createServiceHandover(() => connection, () => undefined)
-    handover.fromArgv(['/Applications/Mousse.app/Contents/MacOS/Mousse', ...done.relaunchArgs!])
+    // The relaunched app, as main starts it: its arguments are read at once, and the handover runs once the connection
+    // exists. Its window never loads (as when `loadFile` fails), and nothing here calls `start()`.
+    const handover = attachServiceHandover({ app: electronApp(), argv: [EXE, ...done.relaunchArgs!], log: () => undefined })
     const launched = launchedGui(home, { failFirst: true })
     const ready = launched.next('ready')
-    connection = launched.gui
-    handover.ready()
+    handover.connect(launched.gui)
 
     expect(await within(ready)).toBeUndefined()
     expect(launched.attempts()).toBe(2)
-    const stop = readStopRequest(home, first.token)
-    expect(daemonStopCauseOf(stop!.reason!)).toBe('requested')
+    expect(daemonStopCauseOf(readStopRequest(home, first.token)!.reason!)).toBe('requested')
     const second = launched.spawned[0]
     expect(second.token).not.toBe(first.token)
 
@@ -214,14 +241,17 @@ describe('Restart service on the Local Network notice', () => {
   it('a launch that started first (the Dock) and is already connected restarts the service when the relaunch reaches it', async () => {
     const home = newHome('mousse-restart-second-')
     const first = await startService(home)
+    const identity = currentDaemonIdentity(home)!
+    const app = electronApp()
     const launched = launchedGui(home)
+    const handover = attachServiceHandover({ app, argv: [EXE], log: () => undefined })
     await launched.gui.start()
+    handover.connect(launched.gui)
     expect(launched.attempts()).toBe(0)
-    const handover = createServiceHandover(() => launched.gui, () => undefined)
 
     // The relaunch lost the single-instance race; its arguments arrive as a second instance's.
     const reconnected = new Promise<void>((resolve) => launched.gui.on('resnapshot', () => resolve()))
-    handover.fromArgv(['/Applications/Mousse.app/Contents/MacOS/Mousse', '--restart-service'])
+    app.secondLaunch([EXE, `--restart-service=${identity}`])
     expect(await within(reconnected)).toBeUndefined()
     expect(daemonStopCauseOf(readStopRequest(home, first.token)!.reason!)).toBe('requested')
     expect(launched.spawned).toHaveLength(1)
@@ -229,11 +259,57 @@ describe('Restart service on the Local Network notice', () => {
     await expect(launched.gui.request('threads.list')).resolves.toBeDefined()
   })
 
+  it('a second flagged launch during the handover replaces the old service once, and never stops its replacement', async () => {
+    const home = newHome('mousse-restart-twice-')
+    const first = await startService(home)
+    const args = [EXE, `--restart-service=${currentDaemonIdentity(home)!}`]
+    const app = electronApp()
+    const handover = attachServiceHandover({ app, argv: args, log: () => undefined })
+    const launched = launchedGui(home)
+    const restarts = restartsLogged(launched.gui)
+    const ready = launched.next('ready')
+    handover.connect(launched.gui)
+    app.secondLaunch(args)
+    expect(await within(ready)).toBeUndefined()
+    app.secondLaunch(args)
+
+    const second = launched.spawned[0]
+    expect(readStopRequest(home, first.token)).not.toBeNull()
+    expect(readStopRequest(home, second.token)).toBeNull()
+    expect(launched.spawned).toHaveLength(1)
+    expect(restarts).toHaveLength(1)
+    await expect(launched.gui.request('threads.list')).resolves.toBeDefined()
+  })
+
+  it('a flag that arrives after a launch found the old service gone and started a fresh one leaves the fresh one alone', async () => {
+    const home = newHome('mousse-restart-late-')
+    const first = await startService(home)
+    const oldIdentity = currentDaemonIdentity(home)!
+    await first.stop()
+
+    // An ordinary launch (the Dock) finds no service and starts one.
+    const app = electronApp()
+    const launched = launchedGui(home)
+    const handover = attachServiceHandover({ app, argv: [EXE], log: () => undefined })
+    await launched.gui.start()
+    handover.connect(launched.gui)
+    const fresh = launched.spawned[0]
+    const restarts = restartsLogged(launched.gui)
+
+    // The relaunch that named the old service arrives late.
+    const handled = restarts.next()
+    app.secondLaunch([EXE, `--restart-service=${oldIdentity}`])
+    expect(await within(handled)).toEqual({ reason: 'requested-local-network-restart', asked: false })
+    await expect(launched.gui.request('threads.list')).resolves.toBeDefined()
+    expect(readStopRequest(home, fresh.token)).toBeNull()
+    expect(launched.spawned).toHaveLength(1)
+  })
+
   it('a window kept open by unsaved edits ends the restart, with the app still connected and nothing restarted', async () => {
     const home = newHome('mousse-restart-kept-')
     const first = await startService(home)
     const gui = await connectedGui(home, first)
-    const { restartApp, done } = oldApp(gui, [window(), window({ unsaved: true })])
+    const { restartApp, done } = oldApp(gui, [window(), window({ unsaved: true })], home)
 
     expect(await ipcHandler(restartApp, 'lanAccess:restartService')()).toEqual({ ok: false })
     expect(done.relaunchArgs).toBeNull()
@@ -246,11 +322,11 @@ describe('Restart service on the Local Network notice', () => {
     const home = newHome('mousse-restart-app-')
     const first = await startService(home)
     const gui = await connectedGui(home, first)
-    const { restartApp, done } = oldApp(gui, [window()])
+    const { restartApp, done } = oldApp(gui, [window()], home)
 
     expect(await ipcHandler(restartApp, 'app:restart')()).toEqual({ ok: true })
     const relaunched = await connectedGui(home, first)
-    createServiceHandover(() => relaunched, () => undefined).fromArgv(['/Applications/Mousse.app/Contents/MacOS/Mousse', ...done.relaunchArgs!])
+    attachServiceHandover({ app: electronApp(), argv: [EXE, ...done.relaunchArgs!], log: () => undefined }).connect(relaunched)
     await expect(relaunched.request('threads.list')).resolves.toBeDefined()
     expect(readStopRequest(home, first.token)).toBeNull()
   })

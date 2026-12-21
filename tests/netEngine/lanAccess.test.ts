@@ -5,7 +5,7 @@
  * cooldown-limited; a changed link set, or new evidence for the same one, is re-evaluated after the cooldown.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { anyReachedPublicAddress, LAN_ACCESS_COOLDOWN_MS, LanAccessMonitor, reachedPublicAddress } from '../../src/mms/netEngine/lanAccess'
+import { anyReachedPublicAddress, createSystemLookup, LAN_ACCESS_COOLDOWN_MS, LanAccessMonitor, reachedPublicAddress } from '../../src/mms/netEngine/lanAccess'
 
 const flush = async () => {
   for (let i = 0; i < 4; i++) await Promise.resolve()
@@ -77,6 +77,36 @@ describe('several connections at once', () => {
   it('no evidence once every name has answered', async () => {
     const lookup = async (host: string) => (host === 'relay.home.arpa' ? ['192.168.0.50'] : [])
     expect(await anyReachedPublicAddress(['relay://relay.home.arpa:8443', 'relay://none.example:443', '10.0.0.5:8443'], lookup)).toBe(false)
+  })
+})
+
+describe('the system lookup, with a resolver that never answers', () => {
+  it('holds one lookup per name and no waiting check, and answers at once once it is overdue', async () => {
+    let now = 0
+    const resolve = vi.fn(() => new Promise<string[]>(() => undefined))
+    const lookup = createSystemLookup({ resolve, timeoutMs: 5, retryAfterMs: 1_000, now: () => now })
+    const first = lookup('stuck.example')
+    expect(lookup.waiting()).toBe(1)
+    expect(await first).toEqual([])
+    expect(lookup.waiting()).toBe(0)
+
+    // Overdue: every later check answers at once, and none waits on the lookup or starts another.
+    now = 10
+    const checks = Array.from({ length: 50 }, () => lookup('stuck.example'))
+    expect(lookup.waiting()).toBe(0)
+    const later = await Promise.all(checks)
+    expect(later.every((answer) => answer.length === 0)).toBe(true)
+    expect(later).toHaveLength(50)
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(lookup.running()).toBe(1)
+    expect(lookup.waiting()).toBe(0)
+
+    // Long overdue: the name is looked up again, still one lookup held for it.
+    now = 1_000
+    void lookup('stuck.example')
+    await flush()
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(lookup.running()).toBe(1)
   })
 })
 
@@ -221,6 +251,7 @@ describe('LanAccessMonitor', () => {
     const monitor = new LanAccessMonitor({
       platform: 'darwin',
       offLanReachable: probe,
+      evidence: () => String(reachable),
       now: () => now,
       schedule: (fn) => {
         scheduled = fn
@@ -264,6 +295,7 @@ describe('LanAccessMonitor', () => {
     const monitor = new LanAccessMonitor({
       platform: 'darwin',
       offLanReachable: () => reachable,
+      evidence: () => String(reachable),
       now: () => now,
       schedule: (fn) => {
         scheduled = fn
@@ -305,5 +337,52 @@ describe('LanAccessMonitor', () => {
     answers[0](false)
     await flush()
     expect(monitor.state()).toMatchObject({ state: 'blocked', interfaces: ['en1'] })
+  })
+
+  it('a check that started in an outage does not publish its answer once the evidence came back meanwhile', async () => {
+    let now = 5_000
+    let scheduled: (() => void) | undefined
+    let plus = true
+    const answers: Array<(reachable: boolean) => void> = []
+    const published: string[] = []
+    const monitor = new LanAccessMonitor({
+      platform: 'darwin',
+      // The check reads Plus at once; with Plus away it waits on DNS for the relay name.
+      offLanReachable: () => (plus ? true : new Promise<boolean>((resolve) => { answers.push(resolve) })),
+      evidence: () => (plus ? 'plus' : 'relay.example.net'),
+      now: () => now,
+      schedule: (fn) => {
+        scheduled = fn
+        return 1 as unknown as ReturnType<typeof setTimeout>
+      },
+      cancel: () => {
+        scheduled = undefined
+      },
+      changed: () => published.push(monitor.state().state)
+    })
+    monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
+    await flush()
+    expect(published).toEqual(['blocked'])
+
+    // Plus goes away; the check that follows waits on DNS.
+    plus = false
+    monitor.recheck()
+    now += LAN_ACCESS_COOLDOWN_MS
+    scheduled?.()
+    expect(answers).toHaveLength(1)
+
+    // Plus comes back while that lookup runs, then the lookup fails.
+    plus = true
+    monitor.recheck()
+    answers[0](false)
+    await flush()
+    expect(published).toEqual(['blocked'])
+
+    // The links are checked again from the evidence as it is now.
+    now += LAN_ACCESS_COOLDOWN_MS
+    scheduled?.()
+    await flush()
+    expect(published).toEqual(['blocked'])
+    expect(monitor.state().state).toBe('blocked')
   })
 })

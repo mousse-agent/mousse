@@ -34,34 +34,62 @@ function bareHost(value: string): string | undefined {
 export type HostLookup = (host: string) => Promise<string[]>
 
 const LOOKUP_TIMEOUT_MS = 2_000
-/** Lookups still running, by name. A lookup cannot be cancelled: a slow one is shared rather than started again. */
-const runningLookups = new Map<string, Promise<string[]>>()
 
 /**
- * The system resolver (the one the helper's connection used). A lookup that takes longer than `LOOKUP_TIMEOUT_MS`
- * counts as no answer; it goes on in the background, and a later check of the same name waits for it.
+ * A resolver whose answers count only within `timeoutMs`. A lookup cannot be cancelled, so one name has at most one
+ * lookup running, and it holds only the checks still waiting for it: a check that times out leaves it, and once the
+ * lookup is older than `timeoutMs` every check of that name answers "no addresses" at once, waiting on nothing. One
+ * still unsettled after `retryAfterMs` is given up and the name looked up again, at most that often. `resolve` is the
+ * system resolver; tests pass their own.
  */
-export const systemLookup: HostLookup = async (host) => {
-  let lookup = runningLookups.get(host)
-  if (!lookup) {
-    lookup = dns.lookup(host, { all: true, verbatim: true })
-      .then((found) => found.map((entry) => entry.address))
-      .finally(() => runningLookups.delete(host))
-    runningLookups.set(host, lookup)
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      lookup,
-      new Promise<string[]>((resolve) => {
-        timer = setTimeout(() => resolve([]), LOOKUP_TIMEOUT_MS)
-        timer.unref?.()
+export function createSystemLookup(opts: {
+  resolve?: (host: string) => Promise<string[]>
+  timeoutMs?: number
+  retryAfterMs?: number
+  now?: () => number
+} = {}): HostLookup & { running(): number; waiting(): number } {
+  const resolve = opts.resolve ?? (async (host: string) =>
+    (await dns.lookup(host, { all: true, verbatim: true })).map((entry) => entry.address))
+  const timeoutMs = opts.timeoutMs ?? LOOKUP_TIMEOUT_MS
+  const retryAfterMs = opts.retryAfterMs ?? 30 * timeoutMs
+  const now = opts.now ?? (() => Date.now())
+  const running = new Map<string, { startedAt: number; waiters: Set<(addresses: string[]) => void> }>()
+  const start = (host: string) => {
+    const entry = { startedAt: now(), waiters: new Set<(addresses: string[]) => void>() }
+    running.set(host, entry)
+    void Promise.resolve()
+      .then(() => resolve(host))
+      .catch(() => [] as string[])
+      .then((addresses) => {
+        if (running.get(host) === entry) running.delete(host)
+        for (const settle of [...entry.waiters]) settle(addresses)
       })
-    ])
-  } finally {
-    if (timer) clearTimeout(timer)
+    return entry
   }
+  const lookup = (host: string): Promise<string[]> => {
+    let entry = running.get(host)
+    if (!entry || now() - entry.startedAt >= retryAfterMs) entry = start(host)
+    else if (now() - entry.startedAt >= timeoutMs) return Promise.resolve([])
+    const current = entry
+    return new Promise<string[]>((settle) => {
+      const done = (addresses: string[]): void => {
+        clearTimeout(timer)
+        current.waiters.delete(done)
+        settle(addresses)
+      }
+      current.waiters.add(done)
+      const timer = setTimeout(() => done([]), Math.max(0, current.startedAt + timeoutMs - now()))
+      timer.unref?.()
+    })
+  }
+  return Object.assign(lookup, {
+    running: () => running.size,
+    waiting: () => [...running.values()].reduce((sum, entry) => sum + entry.waiters.size, 0)
+  })
 }
+
+/** The system resolver (the one the helper's connection used), bounded as `createSystemLookup` says. */
+export const systemLookup: HostLookup = createSystemLookup()
 
 /** Whether `host` (a bare name) resolves only to public addresses. Nothing, a mix, or an error is no. */
 async function resolvesOnlyPublic(host: string, lookup: HostLookup): Promise<boolean> {
@@ -140,8 +168,11 @@ export class LanAccessMonitor {
   private lastDenied: readonly BlockedLanLink[] | undefined
   private cooldownTimer: TimerHandle | undefined
   private lastCheckAt: number | undefined
+  /** The evidence the latest check started from (`evidence`). */
+  private checkedEvidence: string | undefined
   private readonly platform: NodeJS.Platform
   private readonly offLanReachable: () => boolean | Promise<boolean>
+  private readonly evidence: () => string
   private readonly changed: () => void
   private readonly now: () => number
   private readonly cooldownMs: number
@@ -151,6 +182,11 @@ export class LanAccessMonitor {
   constructor(options: {
     platform?: NodeJS.Platform
     offLanReachable?: () => boolean | Promise<boolean>
+    /**
+     * What `offLanReachable` reads, as a key that changes whenever it does (Plus, registered relays, live routes). A
+     * check's answer counts only while the evidence is still the one it started from.
+     */
+    evidence?: () => string
     changed: () => void
     now?: () => number
     cooldownMs?: number
@@ -159,6 +195,7 @@ export class LanAccessMonitor {
   }) {
     this.platform = options.platform ?? process.platform
     this.offLanReachable = options.offLanReachable ?? (() => false)
+    this.evidence = options.evidence ?? (() => '')
     this.changed = options.changed
     this.now = options.now ?? (() => Date.now())
     this.cooldownMs = options.cooldownMs ?? LAN_ACCESS_COOLDOWN_MS
@@ -182,6 +219,7 @@ export class LanAccessMonitor {
     this.running = undefined
     this.pending = undefined
     this.lastDenied = undefined
+    this.checkedEvidence = undefined
     this.clearCooldownTimer()
     this.lastCheckAt = undefined
     this.set({ state: 'ok' })
@@ -201,9 +239,12 @@ export class LanAccessMonitor {
   /**
    * Off-LAN evidence may have changed (Mousse Plus connected or went away, a relay registered, a connection came up or
    * dropped): links still blocked are checked again, shown or not, with the same single flight and cooldown as a report.
+   * Evidence the latest check already started from needs no new check.
    */
   recheck(): void {
-    if (this.lastDenied?.length) this.request(this.lastDenied)
+    if (!this.lastDenied?.length) return
+    if (this.running === undefined && !this.pending && this.evidence() === this.checkedEvidence) return
+    this.request(this.lastDenied)
   }
 
   private request(denied: readonly BlockedLanLink[]): void {
@@ -245,6 +286,8 @@ export class LanAccessMonitor {
     const run = ++this.seq
     this.running = run
     this.lastCheckAt = startedAt
+    const evidence = this.evidence()
+    this.checkedEvidence = evidence
     let outcome: Promise<boolean>
     try {
       outcome = Promise.resolve(this.offLanReachable())
@@ -257,9 +300,15 @@ export class LanAccessMonitor {
         if (this.running === run) this.running = undefined
         // A reset or a newer check since: this answer is about inputs that no longer stand.
         if (run === this.seq) {
-          this.set(reachable
-            ? { state: 'blocked', reason: 'local_network_denied', interfaces, errno: 'EHOSTUNREACH' }
-            : { state: 'ok' })
+          if (this.evidence() === evidence) {
+            this.set(reachable
+              ? { state: 'blocked', reason: 'local_network_denied', interfaces, errno: 'EHOSTUNREACH' }
+              : { state: 'ok' })
+          } else if (this.lastDenied?.length) {
+            // The evidence changed while this check ran (Plus came back during a lookup): its answer is dropped, and the
+            // links are checked again from the evidence as it is now.
+            this.pending ??= this.lastDenied
+          }
         }
         this.pump()
       })
