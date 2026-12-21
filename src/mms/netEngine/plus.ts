@@ -68,7 +68,8 @@ export const PLUS_WRONG_PAGE = "Mousse ID named a sign-in page that isn't on its
 /**
  * The setting naming the Plus website's origins when they differ from the Plus address: `https://host[:port]`
  * entries separated by commas. Unset (the default) means the Plus address and the default Plus website
- * (`https://dash.mousse.work`); an entry that is not a bare `https` origin is ignored.
+ * (`https://dash.mousse.work`); an entry that is not a bare `https` origin is ignored. The dashboard links open the
+ * first entry (`plusDashboardOrigin`).
  */
 export const PLUS_WEB_ORIGINS_VARIABLE = 'MOUSSE_NET_ENGINE_PLUS_WEB_ORIGINS'
 
@@ -99,6 +100,14 @@ export function plusWebOrigins(env: NodeJS.ProcessEnv = process.env): Set<string
     }
   }
   return origins
+}
+
+/**
+ * The Plus website the dashboard links open: the first listed Plus website (`PLUS_WEB_ORIGINS_VARIABLE`), the same
+ * list sign-in takes its page from; the default Plus website when none is listed.
+ */
+export function plusDashboardOrigin(env: NodeJS.ProcessEnv = process.env): string {
+  return plusWebOrigins(env).values().next().value ?? DEFAULT_PLUS_WEB_ORIGIN
 }
 
 /** The origin of an `http(s)` URL with no user name or password in it, or undefined. */
@@ -374,7 +383,9 @@ export class EnginePlus {
       return hostName ? { ...item, hostName } : item
     }
     return {
-      ...(this.plus && enginePlusOn() ? { plus: relayInUse ? { ...this.plus, relayInUse: true } : this.plus } : {}),
+      ...(this.plus && enginePlusOn()
+        ? { plus: { ...this.plus, dashboard: plusDashboardOrigin(), ...(relayInUse ? { relayInUse: true } : {}) } }
+        : {}),
       ...(this.removals.size ? { removals: [...this.removals.values()].map(named) } : {}),
       ...(this.asks.length ? { removalAsks: this.asks.map(named) } : {}),
       ...this.account.view()
