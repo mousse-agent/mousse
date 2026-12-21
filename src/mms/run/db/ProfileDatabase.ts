@@ -1,7 +1,9 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
-import { Worker } from 'node:worker_threads'
+import type { Worker, WorkerOptions } from 'node:worker_threads'
+import { WAL_SIZE_LIMIT_BYTES, WalCheckpointer, type WalCheckpointStatus } from '../../data/walCheckpointer'
+import { isDaemonEndCause } from '../types'
 import { RunStoreError, fail } from './RunStoreError'
 
 export type ProfileDatabaseFault = (point: string) => void
@@ -22,8 +24,10 @@ export interface ProfileDatabaseOptions {
    * while a live daemon owner is running. Defaults to `true`.
    */
   owner?: boolean
-  /** Interval for checking whether the WAL should be passively checkpointed in a worker (0 disables). */
+  /** How often the WAL is checked for a background checkpoint (0 disables the timer). */
   checkpointIntervalMs?: number
+  /** Starts the checkpoint worker; tests pass one that throws. */
+  createCheckpointWorker?: (source: string, options: WorkerOptions) => Worker
 }
 
 export interface Migration {
@@ -44,42 +48,9 @@ const SQLITE_FULL = 13
 const SQLITE_CONSTRAINT = 19
 const SQLITE_NOTADB = 26
 
-export const WAL_CHECKPOINT_THRESHOLD_BYTES = 4 * 1024 * 1024
-export const WAL_HARD_CAP_BYTES = 32 * 1024 * 1024
-const DEFAULT_CHECKPOINT_INTERVAL_MS = 15_000
-const CHECKPOINT_WARN_INTERVAL_MS = 60_000
-const CHECKPOINT_WORKER_FAILURE_FALLBACK = 3
 const END_CAUSE_FILE = 'daemon-end-cause'
-
-/** Plain JS run in a one-shot worker so WAL checkpointing never blocks the main thread. */
-const PASSIVE_CHECKPOINT_WORKER_SOURCE = String.raw`
-const { parentPort, workerData } = require('node:worker_threads')
-const { DatabaseSync } = require('node:sqlite')
-let db
-try {
-  db = new DatabaseSync(workerData.path)
-  const mode = workerData.mode === 'RESTART' || workerData.mode === 'TRUNCATE' ? workerData.mode : 'PASSIVE'
-  db.exec('PRAGMA busy_timeout=' + (mode === 'PASSIVE' ? 1000 : 2000))
-  const row = db.prepare('PRAGMA wal_checkpoint(' + mode + ')').get() || {}
-  let truncated = false
-  if (workerData.truncateWhenIdle && Number(row.busy) === 0 && Number(row.log) === Number(row.checkpointed)) {
-    const tr = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() || {}
-    truncated = Number(tr.busy) === 0
-  }
-  parentPort && parentPort.postMessage({
-    ok: true,
-    mode,
-    busy: Number(row.busy || 0),
-    log: Number(row.log || 0),
-    checkpointed: Number(row.checkpointed || 0),
-    truncated
-  })
-} catch (error) {
-  parentPort && parentPort.postMessage({ ok: false, error: String(error && error.message || error) })
-} finally {
-  try { db && db.close() } catch {}
-}
-`
+/** End causes of a daemon that shut down on purpose and drained; any other cause, or none, was a crash. */
+const CLEAN_END_CAUSES: ReadonlySet<string> = new Set(['requested', 'update', 'quit'])
 
 /**
  * One profile-scoped SQLite connection with a single synchronous transaction boundary.
@@ -96,11 +67,7 @@ export class ProfileDatabase {
   private readonly owner: boolean
   private readonly cleanMarkerPath: string
   private readonly needsCheckMarkerPath: string
-  private readonly walPath: string
-  private checkpointTimer?: ReturnType<typeof setInterval>
-  private checkpointWorker?: Worker
-  private consecutiveCheckpointFailures = 0
-  private lastWalWarnAt = 0
+  private readonly checkpointer: WalCheckpointer
   private sawStorageError = false
   private depth = 0
   private doomed: unknown
@@ -121,7 +88,6 @@ export class ProfileDatabase {
     if (realpathSync(this.directory) !== this.directory)
       fail('bad_request', 'Profile database directory escaped the profile.')
     this.path = join(this.directory, `${name}.db`)
-    this.walPath = `${this.path}-wal`
     this.owner = options.owner !== false
     this.cleanMarkerPath = join(this.directory, `${name}.clean-shutdown`)
     this.needsCheckMarkerPath = join(this.directory, `${name}.needs-quick-check`)
@@ -139,10 +105,10 @@ export class ProfileDatabase {
     }
     try {
       chmodSync(this.path, 0o600)
-      // Keep durability at FULL. Disable main-thread autocheckpoints so commits never stall mid-write;
-      // a background worker runs `PRAGMA wal_checkpoint(PASSIVE)` when the WAL grows past the threshold.
+      // Keep durability at FULL. No checkpoint inside a commit on the main thread: `WalCheckpointer` runs PASSIVE
+      // checkpoints in a worker. Once one has copied the whole WAL back, the next commit trims the file.
       this.database.exec(
-        'PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;'
+        `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=${WAL_SIZE_LIMIT_BYTES};`
       )
       if (shouldCheck) {
         this.verifyQuickCheck()
@@ -156,8 +122,17 @@ export class ProfileDatabase {
       this.closed = true
       throw this.translate(error)
     }
-    const intervalMs = options.checkpointIntervalMs ?? DEFAULT_CHECKPOINT_INTERVAL_MS
-    if (intervalMs > 0) this.startBackgroundCheckpoints(intervalMs)
+    this.checkpointer = new WalCheckpointer({
+      label: 'run-db',
+      databasePath: this.path,
+      now: this.clock,
+      intervalMs: options.checkpointIntervalMs,
+      createWorker: options.createCheckpointWorker,
+      foregroundPassive: () => this.foregroundPassiveCheckpoint(),
+      // An IO or corruption error here asks for `quick_check` on the next open, as any other statement's does.
+      onForegroundError: (error) => void this.translate(error)
+    })
+    this.checkpointer.start()
   }
 
   private shouldRunQuickCheck(name: string, existed: boolean, force: boolean): boolean {
@@ -165,17 +140,16 @@ export class ProfileDatabase {
     if (!existed) return false
     if (existsSync(this.needsCheckMarkerPath)) return true
     if (!existsSync(this.cleanMarkerPath)) return true
+    // The clean marker says the owner closed the database; the end cause says why the daemon went down. Only a
+    // deliberate end counts as clean: `live`, `crash`, `storage_full`, an unknown cause or a missing file is a crash.
     if (name === 'run') {
-      const endCausePath = join(this.directory, END_CAUSE_FILE)
-      if (existsSync(endCausePath)) {
-        try {
-          const text = readFileSync(endCausePath, 'utf8').trim()
-          const cause = text.split(/\s+/)[1]
-          if (!cause || cause === 'live' || cause === 'crash') return true
-        } catch {
-          return true
-        }
+      let cause: string | undefined
+      try {
+        cause = readFileSync(join(this.directory, END_CAUSE_FILE), 'utf8').trim().split(/\s+/)[1]
+      } catch {
+        return true
       }
+      if (!isDaemonEndCause(cause) || !CLEAN_END_CAUSES.has(cause)) return true
     }
     return false
   }
@@ -204,142 +178,26 @@ export class ProfileDatabase {
     } catch { /* best effort */ }
   }
 
-  private warnWal(message: string, details: Record<string, unknown>): void {
-    const now = this.clock()
-    if (now - this.lastWalWarnAt < CHECKPOINT_WARN_INTERVAL_MS && this.lastWalWarnAt > 0) return
-    this.lastWalWarnAt = now
-    console.warn(`[ProfileDatabase] ${message}`, details)
+  /** The WAL and its checkpoints, for diagnostics: size, worker failures, the last checkpoint. */
+  walCheckpointStatus(): WalCheckpointStatus {
+    return this.checkpointer.status()
   }
 
-  private startBackgroundCheckpoints(intervalMs: number): void {
-    this.checkpointTimer = setInterval(() => {
-      if (this.closed || this.checkpointWorker) return
-      let walBytes = 0
-      try {
-        if (existsSync(this.walPath)) walBytes = statSync(this.walPath).size
-      } catch {
-        return
-      }
-      if (walBytes < WAL_CHECKPOINT_THRESHOLD_BYTES) return
-      if (walBytes >= WAL_HARD_CAP_BYTES || this.consecutiveCheckpointFailures >= CHECKPOINT_WORKER_FAILURE_FALLBACK) {
-        this.escalateWalCheckpoint(walBytes)
-        return
-      }
-      void this.runBackgroundPassiveCheckpoint('PASSIVE', false)
-    }, intervalMs)
-    this.checkpointTimer.unref?.()
+  /** Runs one checkpoint tick now (the timer's work), resolving when it is done. */
+  checkpointWal(): Promise<void> {
+    return this.checkpointer.tick()
   }
 
-  /**
-   * Escalates WAL checkpointing when the WAL exceeds `WAL_HARD_CAP_BYTES` or checkpoint workers
-   * repeatedly fail: logs a rate-limited warning and runs a bounded non-blocking fallback `PASSIVE`
-   * checkpoint on the main thread if workers are failing, or escalates to `RESTART` (+ `TRUNCATE`
-   * when idle) in the background worker so the WAL cannot grow without bound.
-   */
-  escalateWalCheckpoint(walBytes: number): { escalated: boolean; mode: 'PASSIVE' | 'RESTART' } {
-    const useFallback = this.consecutiveCheckpointFailures >= CHECKPOINT_WORKER_FAILURE_FALLBACK
-    this.warnWal('WAL exceeded checkpoint cap; escalating checkpoint', {
-      path: this.path,
-      walBytes,
-      hardCapBytes: WAL_HARD_CAP_BYTES,
-      consecutiveFailures: this.consecutiveCheckpointFailures,
-      strategy: useFallback ? 'main-thread-passive-fallback' : 'worker-restart-truncate'
-    })
-    if (useFallback || this.depth > 0) {
-      this.runMainThreadPassiveFallback()
-      return { escalated: true, mode: 'PASSIVE' }
-    }
-    this.runMainThreadPassiveFallback()
-    void this.runBackgroundPassiveCheckpoint('RESTART', true)
-    return { escalated: true, mode: 'RESTART' }
-  }
-
-  private runMainThreadPassiveFallback(): void {
-    if (this.closed || this.depth > 0) return
+  /** PASSIVE on this connection without waiting for any lock; `undefined` inside a transaction or once closed. */
+  private foregroundPassiveCheckpoint(): { busy: number; log: number; checkpointed: number } | undefined {
+    if (this.closed || this.depth > 0) return undefined
+    this.database.exec('PRAGMA busy_timeout=0')
     try {
-      this.database.exec('PRAGMA busy_timeout=0')
-      this.database.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()
-    } catch (error) {
-      this.warnWal('Main-thread passive WAL checkpoint fallback failed', {
-        path: this.path,
-        error: error instanceof Error ? error.message : String(error)
-      })
+      const row = (this.database.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() ?? {}) as Record<string, unknown>
+      return { busy: Number(row.busy ?? 0), log: Number(row.log ?? 0), checkpointed: Number(row.checkpointed ?? 0) }
     } finally {
-      if (!this.closed) {
-        try { this.database.exec('PRAGMA busy_timeout=5000') } catch { /* closing */ }
-      }
+      this.database.exec('PRAGMA busy_timeout=5000')
     }
-  }
-
-  /** Spawns a one-shot worker to run a WAL checkpoint off the main thread. */
-  runBackgroundPassiveCheckpoint(mode: 'PASSIVE' | 'RESTART' | 'TRUNCATE' = 'PASSIVE', truncateWhenIdle = false): Promise<void> {
-    if (this.closed || this.checkpointWorker) return Promise.resolve()
-    return new Promise((resolveDone) => {
-      let settled = false
-      const done = (): void => {
-        if (settled) return
-        settled = true
-        resolveDone()
-      }
-      try {
-        const worker = new Worker(PASSIVE_CHECKPOINT_WORKER_SOURCE, {
-          eval: true,
-          workerData: { path: this.path, mode, truncateWhenIdle },
-          resourceLimits: { maxOldGenerationSizeMb: 32 }
-        })
-        this.checkpointWorker = worker
-        let reported = false
-        worker.on('message', (msg: { ok?: boolean; busy?: number; log?: number; checkpointed?: number; error?: string }) => {
-          reported = true
-          if (this.closed) return
-          if (msg?.ok) {
-            this.consecutiveCheckpointFailures = 0
-            if ((msg.busy ?? 0) > 0 || (msg.log ?? 0) > (msg.checkpointed ?? 0)) {
-              this.warnWal('WAL checkpoint could not advance past active reader', {
-                path: this.path,
-                mode,
-                busy: msg.busy,
-                log: msg.log,
-                checkpointed: msg.checkpointed
-              })
-            }
-          } else {
-            this.consecutiveCheckpointFailures += 1
-            this.warnWal('WAL checkpoint worker reported an error', {
-              path: this.path,
-              mode,
-              error: msg?.error,
-              consecutiveFailures: this.consecutiveCheckpointFailures
-            })
-          }
-        })
-        const finish = (err?: unknown): void => {
-          if (this.checkpointWorker === worker) this.checkpointWorker = undefined
-          if (!this.closed && (err || !reported)) {
-            this.consecutiveCheckpointFailures += 1
-            this.warnWal('WAL checkpoint worker failed', {
-              path: this.path,
-              mode,
-              error: err instanceof Error ? err.message : err ? String(err) : 'exited without reply',
-              consecutiveFailures: this.consecutiveCheckpointFailures
-            })
-          }
-          done()
-        }
-        worker.once('exit', () => finish())
-        worker.once('error', (err) => finish(err))
-        worker.unref()
-      } catch (err) {
-        this.consecutiveCheckpointFailures += 1
-        this.warnWal('WAL checkpoint worker failed to start', {
-          path: this.path,
-          mode,
-          error: err instanceof Error ? err.message : String(err),
-          consecutiveFailures: this.consecutiveCheckpointFailures
-        })
-        done()
-      }
-    })
   }
 
   get inTransaction(): boolean {
@@ -508,13 +366,7 @@ export class ProfileDatabase {
   close(): void {
     if (this.closed) return
     if (this.depth) fail('internal', 'Cannot close a database during a transaction.')
-    if (this.checkpointTimer) {
-      clearInterval(this.checkpointTimer)
-      this.checkpointTimer = undefined
-    }
-    const worker = this.checkpointWorker
-    this.checkpointWorker = undefined
-    if (worker) void worker.terminate().catch(() => undefined)
+    this.checkpointer.stop()
     this.statements.clear()
     this.database.close()
     this.closed = true

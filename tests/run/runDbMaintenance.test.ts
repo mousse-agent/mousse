@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WAL_WORKER_FAILURES_BEFORE_FOREGROUND } from '../../src/mms/data/walCheckpointer'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RUN_MIGRATIONS } from '../../src/mms/run/db/migrations'
 import { END_CAUSE_FILE } from '../../src/mms/run/DaemonEpoch'
@@ -12,6 +13,7 @@ describe('run.db startup quick_check gating and background WAL checkpoints', () 
   const dbs: ProfileDatabase[] = []
 
   afterEach(() => {
+    vi.restoreAllMocks()
     for (const db of dbs.splice(0)) {
       try { db.close() } catch { /* already closed */ }
     }
@@ -24,49 +26,63 @@ describe('run.db startup quick_check gating and background WAL checkpoints', () 
     return dir
   }
 
-  it('skips quick_check on clean reopen and runs it after unclean shutdown, handled crash, or corruption marker', () => {
+  const endCause = (home: string, text: string | null): void => {
+    const file = join(home, 'run', END_CAUSE_FILE)
+    if (text === null) rmSync(file, { force: true })
+    else writeFileSync(file, text.padEnd(64, ' '), 'utf8')
+  }
+
+  it('keeps FULL durability and no main-thread autocheckpoint', () => {
+    const db = new ProfileDatabase({ profileHome: makeHome(), checkpointIntervalMs: 0 })
+    dbs.push(db)
+    expect((db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous).toBe(2)
+    expect((db.database.prepare('PRAGMA wal_autocheckpoint').get() as { wal_autocheckpoint: number }).wal_autocheckpoint).toBe(0)
+  })
+
+  // After a clean close (the owner's clean marker is there), only a deliberate end cause skips quick_check.
+  it.each([
+    { cause: '1 requested', check: false },
+    { cause: '1 update', check: false },
+    { cause: '1 quit', check: false },
+    { cause: '1 live', check: true },
+    { cause: '1 crash', check: true },
+    { cause: '1 storage_full', check: true },
+    { cause: '1 something-new', check: true },
+    { cause: '1', check: true },
+    { cause: null, check: true }
+  ])('after a clean close with end cause $cause, quick_check runs: $check', ({ cause, check }) => {
     const home = makeHome()
-    const first = new ProfileDatabase({ profileHome: home })
-    dbs.push(first)
+    const first = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
     first.migrate(RUN_MIGRATIONS)
-    // Durability must remain FULL (2).
-    expect((first.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous).toBe(2)
-    // Main-thread autocheckpoints must be disabled (0).
-    expect((first.database.prepare('PRAGMA wal_autocheckpoint').get() as { wal_autocheckpoint: number }).wal_autocheckpoint).toBe(0)
     first.close()
+    expect(existsSync(join(home, 'run', 'run.clean-shutdown'))).toBe(true)
+    endCause(home, cause)
+    const reopened = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
+    dbs.push(reopened)
+    expect(reopened.ranQuickCheck).toBe(check)
+  })
 
-    const clean = new ProfileDatabase({ profileHome: home })
-    dbs.push(clean)
-    expect(clean.ranQuickCheck).toBe(false)
-    // Simulate crash: do NOT call clean.close() cleanly (marker was unlinked on open).
-    clean.database.close()
+  it('runs quick_check after the owner dies without closing, and after a recorded storage error', () => {
+    const home = makeHome()
+    const first = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
+    first.migrate(RUN_MIGRATIONS)
+    first.close()
+    endCause(home, '1 requested')
 
-    const afterCrash = new ProfileDatabase({ profileHome: home })
+    const died = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
+    expect(died.ranQuickCheck).toBe(false)
+    died.database.close() // no close(): the clean marker was taken on open
+
+    const afterCrash = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
     dbs.push(afterCrash)
     expect(afterCrash.ranQuickCheck).toBe(true)
     afterCrash.close()
 
-    // daemon-end-cause = live forces quick_check even if clean-shutdown marker exists.
-    writeFileSync(join(home, 'run', END_CAUSE_FILE), '1 live'.padEnd(64, ' '), 'utf8')
-    const afterLiveCause = new ProfileDatabase({ profileHome: home })
-    dbs.push(afterLiveCause)
-    expect(afterLiveCause.ranQuickCheck).toBe(true)
-    afterLiveCause.close()
-
-    // R5: A handled crash that recorded `crash` and drained cleanly must still run quick_check.
-    writeFileSync(join(home, 'run', END_CAUSE_FILE), '2 crash'.padEnd(64, ' '), 'utf8')
-    const afterHandledCrash = new ProfileDatabase({ profileHome: home })
-    dbs.push(afterHandledCrash)
-    expect(afterHandledCrash.ranQuickCheck).toBe(true)
-    afterHandledCrash.close()
-
-    // needs-quick-check marker forces quick_check and is cleared once it passes.
     writeFileSync(join(home, 'run', 'run.needs-quick-check'), '1\n', 'utf8')
-    const afterError = new ProfileDatabase({ profileHome: home })
+    const afterError = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
     dbs.push(afterError)
     expect(afterError.ranQuickCheck).toBe(true)
     expect(existsSync(join(home, 'run', 'run.needs-quick-check'))).toBe(false)
-    afterError.close()
   })
 
   it('does not let RunFsck stamp the owner clean-shutdown marker while the owner is live', () => {
@@ -115,30 +131,40 @@ describe('run.db startup quick_check gating and background WAL checkpoints', () 
     reopened.close()
   })
 
-  it('falls back and warns when background checkpoint workers repeatedly fail or WAL exceeds the hard cap', async () => {
+  it('asks for quick_check on the next open when the foreground WAL checkpoint hits an IO error', async () => {
     const home = makeHome()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const db = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
-    dbs.push(db)
-    try {
-      db.migrate(RUN_MIGRATIONS)
-      // Write enough bytes to create a real WAL file.
-      db.transaction(() => {
-        const ins = db.database.prepare(
-          `INSERT INTO runs(run_id, thread_id, ordinal, status, epoch, source, requested_at)
-           VALUES(?, 't1', ?, 'completed', 0, 'gui', '2026-12-21T00:00:00.000Z')`
-        )
-        for (let i = 0; i < 50; i++) ins.run(`r:${i}`, i + 1)
-      })
-      const policy = db as unknown as {
-        escalateWalCheckpoint?: (walBytes: number) => { escalated: boolean; mode?: string }
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const db = new ProfileDatabase({
+      profileHome: home,
+      checkpointIntervalMs: 0,
+      createCheckpointWorker: () => {
+        throw new Error('ERR_WORKER_INIT_FAILED')
       }
-      expect(typeof policy.escalateWalCheckpoint).toBe('function')
-      const res = policy.escalateWalCheckpoint!(40 * 1024 * 1024)
-      expect(res.escalated).toBe(true)
-      expect(warn).toHaveBeenCalled()
-    } finally {
-      warn.mockRestore()
-    }
+    })
+    dbs.push(db)
+    db.migrate(RUN_MIGRATIONS)
+    db.database.exec('CREATE TABLE filler(data BLOB)')
+    const insert = db.database.prepare('INSERT INTO filler VALUES(randomblob(?))')
+    for (let i = 0; i < 5; i++) insert.run(1024 * 1024)
+    // SQLite reports an IO error on the checkpoint the owner's connection runs once workers keep failing.
+    const prepare = db.database.prepare.bind(db.database)
+    db.database.prepare = ((sql: string) => {
+      const statement = prepare(sql)
+      if (sql === 'PRAGMA wal_checkpoint(PASSIVE)')
+        statement.get = (() => {
+          throw Object.assign(new Error('disk I/O error'), { errcode: 10 })
+        }) as typeof statement.get
+      return statement
+    }) as typeof db.database.prepare
+    for (let i = 0; i < WAL_WORKER_FAILURES_BEFORE_FOREGROUND; i++) await db.checkpointWal()
+    db.database.prepare = prepare
+    expect(db.walCheckpointStatus()).toMatchObject({ workerFailures: 3, foregroundFailures: 1 })
+    expect(existsSync(join(home, 'run', 'run.needs-quick-check'))).toBe(true)
+    endCause(home, '1 requested')
+    db.close()
+
+    const reopened = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
+    dbs.push(reopened)
+    expect(reopened.ranQuickCheck).toBe(true)
   })
 })
