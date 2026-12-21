@@ -403,6 +403,27 @@ describe('phase1b.ssh-add-app', () => {
     await eventually(() => expect(sshRow(a)!.state).toBe('connected'), 30_000)
   }, 120_000)
 
+  it('adds a computer that removed this one over SSH in full, so it lets this one in again', async () => {
+    const a = await make(`a${++made}`)
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(b, a)
+    // B removes A: A's row for B stays, and reads that B removed its access once a dial is refused.
+    await b.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    await eventually(() => {
+      void a.mms.netEngine.dial(ownerOnCaller).catch(() => undefined)
+      expect(a.mms.netEngine.status().devices.find((device) => device.node === ownerOnCaller)?.notAccepted).toBe(true)
+    }, 30_000)
+    const { resolved } = await begin(a)
+    expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
+    expect(await grantsAt(b.endpoint, a.endpoint)).toHaveLength(1)
+    // The new row proves that computer and retires the old one, whose removal closes that computer's connections: A
+    // dials again, as its helper does.
+    await eventually(() => {
+      void a.mms.netEngine.dial(sshRow(a)!.localId).catch(() => undefined)
+      expect(sshRow(a)!.state).toBe('connected')
+    }, 30_000)
+    expect(rowFor(a, b)?.localId).toBe(sshRow(a)!.localId)
+  }, 120_000)
+
   it('gives the helper back a row’s SSH route it lost, when networking starts', async () => {
     const a = await make(`a${++made}`)
     const { resolved } = await begin(a)

@@ -1673,7 +1673,8 @@ export class NetEngineService implements EngineDirectoryPort {
       : undefined
     const known = profile?.identity ? started.peers.serving(profile.identity as NodeId) : undefined
     const paired = profile?.identity ? started.peers.byEndpoint(profile.identity) : known
-    if (paired && paired.state === 'connected' && paired.source !== 'ssh') {
+    // A computer that removed this one's access is not paired any more: the full add asks it to let this one in again.
+    if (paired && paired.state === 'connected' && paired.source !== 'ssh' && started.pairing.accepted(paired.localId)) {
       const ssh = {
         requestId: paired.receipt ?? '',
         routeId: choice.routeId,
