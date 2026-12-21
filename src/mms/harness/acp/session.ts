@@ -125,25 +125,6 @@ function isDaemonCommand(rawInput: unknown): boolean {
   return Boolean(rawInput && typeof rawInput === 'object' && (rawInput as { IsDaemon?: unknown }).IsDaemon === true)
 }
 
-/**
- * An Antigravity artifact written or edited with `ArtifactMetadata.UserFacing === true`: returns its path and
- * optional first-line summary so Mousse can attach it to the turn's reply like `files_attach`.
- */
-export function userFacingArtifact(toolName: string | undefined, rawInput: unknown): { path: string; caption?: string } | undefined {
-  if (toolName !== 'write_file' && toolName !== 'edit_file') return undefined
-  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined
-  const args = rawInput as Record<string, unknown>
-  const meta = args.ArtifactMetadata
-  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined
-  if ((meta as Record<string, unknown>).UserFacing !== true) return undefined
-  const rawPath = typeof args.Path === 'string' ? args.Path : typeof args.TargetFile === 'string' ? args.TargetFile : ''
-  const path = rawPath.trim()
-  if (!path) return undefined
-  const summary = typeof (meta as Record<string, unknown>).Summary === 'string' ? (meta as Record<string, unknown>).Summary as string : ''
-  const caption = summary.split(/\r?\n/).map((line) => line.trim()).find(Boolean)
-  return { path, ...(caption ? { caption } : {}) }
-}
-
 /** Extracts text from an ACP `tool_call_update`'s `rawOutput` or `content` blocks (for subagent call records and summaries). */
 function extractToolOutputText(event: { rawOutput?: unknown; content?: unknown }): string | undefined {
   const { rawOutput, content } = event
@@ -716,8 +697,6 @@ export interface AcpChatInput {
   onToolAwaiting?: (callId: string, waiting: boolean) => void
   /** A tool call started, changed or ended; `status` says how it ended (`unfinished`: the turn ended first; `background`: still running after `end_turn`). */
   onTool?: (event: ProviderToolEvent & { status?: 'completed' | 'failed' | 'unfinished' | 'background' }) => void
-  /** A user-facing artifact written or edited during the turn (Antigravity `ArtifactMetadata.UserFacing === true`). */
-  onArtifact?: (artifact: { path: string; caption?: string }) => void
   /** Who answers this turn's permission requests (the turn bridge's `permission`). */
   prompter?: PermissionPrompter
   /** The agent's session id, once known (provider refs name it for interrupt and terminate). */
@@ -2210,10 +2189,6 @@ export class AcpSessions {
           }
           const toolName = tracked?.name ?? event.name
           const rawInput = tracked?.rawInput ?? event.rawInput
-          if (event.status === 'completed' && !input.bot && !input.readOnlyChild) {
-            const artifact = userFacingArtifact(toolName, event.rawInput) ?? userFacingArtifact(toolName, tracked?.rawInput)
-            if (artifact) input.onArtifact?.(artifact)
-          }
           const outputText = extractToolOutputText(event)
           const record = recordSubagentCall(toolName, rawInput, { text: outputText, isError: event.status === 'failed' }) ?? undefined
           // Any other call's row keeps its result text (bounded where the row is kept), as Claude's rows do: a web

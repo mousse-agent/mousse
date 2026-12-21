@@ -21,7 +21,7 @@ import { goalNote, type GoalTurnOutcome } from '../../shared/threadGoal'
 import { AppletStore } from '../applets/AppletStore'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
 import { checkHandedFiles } from '../handedFiles/attach'
-import { MAX_HANDED_FILES, type HandedFile } from '../../shared/handedFiles'
+import type { HandedFile } from '../../shared/handedFiles'
 import { AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
 import { appletRevisionFromEdits, readAppletSource } from '../applets/appletSource'
 import { logDebug, logWarn } from '../log/diag'
@@ -33,7 +33,7 @@ import { TaskWriterAuthority } from '../agents/TaskWriterAuthority'
 import { createAgentToolAccess } from '../agents/WorkspaceAccessPolicy'
 import type { AgentWorkspacePolicy } from '../../shared/agentEpisodes'
 import { AsyncLocalStorage } from 'async_hooks'
-import { isAbsolute, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { atomicWriteJsonSync as writeSetupRetry } from '../data/AtomicFs'
@@ -18103,30 +18103,6 @@ export class OrchestratorService extends EventEmitter {
     const stagedApplets: AppletSubmission[] = []
     /** Files the model handed the person this turn (`files_attach`): the turn's last reply keeps them, however it ends. */
     const stagedFiles: HandedFile[] = []
-    /** User-facing artifacts written during this turn (e.g. Antigravity `ArtifactMetadata.UserFacing`): attached at turn end if not already handed via `files_attach`. */
-    const stagedArtifacts = new Map<string, { path: string; caption?: string }>()
-    let attaching: Promise<unknown> = Promise.resolve()
-    const finishHandedFiles = async (preferred?: string): Promise<void> => {
-      await attaching
-      if (!opts?.bot && stagedArtifacts.size > 0) {
-        const missing = [...stagedArtifacts.values()].filter((item) => {
-          if (!isAbsolute(item.path) && !session.projectCwd) return false
-          const target = resolve(session.projectCwd ?? '', item.path)
-          return !stagedFiles.some((file) => file.path === target || file.realPath === target)
-        })
-        const remaining = MAX_HANDED_FILES - stagedFiles.length
-        if (missing.length > 0 && remaining > 0) {
-          const { files } = await checkHandedFiles(
-            { files: missing.slice(0, remaining) },
-            { ...(session.projectCwd ? { folder: session.projectCwd } : {}), held: stagedFiles }
-          ).catch(() => ({ files: [] as HandedFile[] }))
-          const knownReal = new Set(stagedFiles.map((file) => file.realPath).filter((p): p is string => Boolean(p)))
-          stagedFiles.push(...files.filter((file) => !file.realPath || !knownReal.has(file.realPath)))
-        }
-        stagedArtifacts.clear()
-      }
-      this.keepHandedFiles(rowsAtStart, stagedFiles, preferred)
-    }
     let assistantText: string
     let aborted = false
     /** The turn ended where the person cut it with Send now (`TurnResult.noReply`): no text means no reply row. */
@@ -18482,10 +18458,6 @@ export class OrchestratorService extends EventEmitter {
           // After the assembler: the call's row is open (or closed) when the delivery decides again.
           delivery.wake()
         },
-        artifact: (item) => {
-          if (opts?.bot || turnInput.child?.readOnly) return
-          stagedArtifacts.set(item.path, item)
-        },
         toolAwaiting: (callId, waiting) => {
           if (waiting) awaitingPerson.add(callId)
           else awaitingPerson.delete(callId)
@@ -18596,6 +18568,7 @@ export class OrchestratorService extends EventEmitter {
       // `files_attach`: a thread's turn only (a bot's chat does not show a reply's files yet). A relative path is read from
       // the thread's folder. Calls are checked one at a time, each against what the ones before it staged, so two at once
       // never go past the reply's limit or stage the same file twice.
+      let attaching: Promise<unknown> = Promise.resolve()
       const onAttachFiles = opts?.bot ? undefined : (args: Record<string, unknown>) => {
         const checked = attaching.then(async () => {
           const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), held: stagedFiles })
@@ -18867,7 +18840,7 @@ export class OrchestratorService extends EventEmitter {
       runTerminalMarked = true
       this.harness.runSettled?.(engineRunId)
       this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
-      await finishHandedFiles()
+      this.keepHandedFiles(rowsAtStart, stagedFiles)
       const message = pausedLine(usagePause)
       this.addSystemMessage(message)
       this.setTurnPhase(session.threadId, 'paused', {
@@ -18902,7 +18875,7 @@ export class OrchestratorService extends EventEmitter {
         ? stoppedReplyText(stripActionBlocks(this.transcript.openAssistantContent() ?? '').trim(), this.transcript.closedReplies().map((reply) => stripActionBlocks(reply.content)), true)
         : undefined
       this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
-      await finishHandedFiles()
+      this.keepHandedFiles(rowsAtStart, stagedFiles)
       const message = providerFailureText(providerError)
       const failure = retryRow ?? (this.addSystemMessage(message), this.messages.at(-1)!)
       if (failure === retryRow) {
@@ -18962,7 +18935,7 @@ export class OrchestratorService extends EventEmitter {
           this.emitMessageUpdated(updated)
         }
       }
-      await finishHandedFiles()
+      this.keepHandedFiles(rowsAtStart, stagedFiles)
       // SPEC §12.5: a profile shutdown is a restart, not a user's Stop; the next boot notes it.
       const restart = this.isShutdownAbort(turn.abort.signal.reason)
       // A bot's dispatch that ended at a wall waits for its owner; it was not stopped by a person.
@@ -19089,7 +19062,7 @@ export class OrchestratorService extends EventEmitter {
         }
       }
     }
-    await finishHandedFiles(finalMessageId)
+    this.keepHandedFiles(rowsAtStart, stagedFiles, finalMessageId)
 
     // A bot's home thread keeps its chat reply without the name question it marked, which the chat posts as a message of
     // its own (docs/plans/what-bots-call-you.md); the turn's reply below is read with it. A reply whose applets were
