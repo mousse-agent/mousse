@@ -9,7 +9,7 @@ import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { archived } from './support/archived'
 
 const DAY = 86_400_000
-const inactivePolicy: StoragePolicy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: null, subagentDays: null } }
+const inactivePolicy: StoragePolicy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: null, subagentDays: null, lowDiskFreeGb: null } }
 
 describe('a worktree retired by a storage rule comes back on demand', () => {
   let f: ReturnType<typeof gitFoundationFixture>

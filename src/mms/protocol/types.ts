@@ -554,6 +554,7 @@ export const PROTOCOL_METHODS = [
   'storage.cleanup.plan',
   'storage.cleanup.lastReport',
   'storage.usage',
+  'storage.browserPartitions',
   'files.list',
   'files.read',
   'files.write',

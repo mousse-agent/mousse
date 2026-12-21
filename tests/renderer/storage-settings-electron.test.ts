@@ -35,7 +35,7 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     expect(report.failures).toEqual([])
 
     // The saved values reach the controls, and every rule is a title and one short line.
-    expect(report.initial).toMatchObject({ remove: '14', trim: '3', subagents: '1', groups: [true, true, true], machineSelect: true, measuredAt: 'Measured 5m ago', order: ['storage-usage', 'storage-cleanup', 'storage-worktrees'] })
+    expect(report.initial).toMatchObject({ remove: '14', trim: '3', subagents: '1', lowDisk: '10', groups: [true, true, true], machineSelect: true, measuredAt: 'Measured 5m ago', order: ['storage-usage', 'storage-cleanup', 'storage-worktrees'] })
     for (const row of report.initial.ruleRows) {
       expect(row.text, row.id).not.toContain('Never deletes')
     }
@@ -68,7 +68,8 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     expect(policy.remove7).toBe(7)
     expect(policy.trim7).toBe(7)
     expect(policy.subagentsOff).toBeNull()
-    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { removeDays: 7, trimDays: 7, subagentDays: null } })
+    expect(policy.lowDisk20).toBe(20)
+    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { removeDays: 7, trimDays: 7, subagentDays: null, lowDiskFreeGb: 20 } })
 
     // Preview cleanup: the plan first, nothing removed until it is confirmed, then the report.
     const cleanup = report.cleanup
@@ -102,7 +103,8 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     const { project, thread, kind } = report.usage.byGroup
     expect(project.rows.map((row: any) => row.label)).toEqual(['Mousse', 'Website', 'Other'])
     expect(thread.rows.map((row: any) => [row.label, row.bytes])).toEqual([['Fix storage', 500 * MB], ['Add search', 200 * MB], ['Landing page', 50 * MB], ['Gone thread', 30 * MB], ['Other', 300 * MB]])
-    expect(kind.rows.map((row: any) => row.label)).toEqual(['Worktrees', 'Browser data', 'Logs', 'Threads'])
+    // Logs are one of Other's parts, listed under it.
+    expect(kind.rows.map((row: any) => row.label)).toEqual(['Worktrees', 'Browser data', 'Threads', 'Other'])
     expect([project.rows.length, thread.rows.length, kind.rows.length]).toEqual([3, 5, 4])
     for (const view of [project, thread, kind]) {
       const total = view.rows.reduce((sum: number, row: any) => sum + row.bytes, 0)
@@ -111,8 +113,8 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
       expect(view.legend).toBe(0)
       expect(view.swatchesMatch).toBe(true)
     }
-    expect(report.usage.sortedByName).toEqual(['Browser data', 'Logs', 'Threads', 'Worktrees'])
-    expect(report.usage.sortedByNameDesc).toEqual(['Worktrees', 'Threads', 'Logs', 'Browser data'])
+    expect(report.usage.sortedByName).toEqual(['Browser data', 'Threads', 'Worktrees', 'Other'])
+    expect(report.usage.sortedByNameDesc).toEqual(['Worktrees', 'Threads', 'Browser data', 'Other'])
 
     // Refresh measures again for this computer only; another machine is just read again.
     expect(report.usage.refreshLocal).toEqual({ options: { refresh: true }, measured: 'Measured just now' })
@@ -150,7 +152,7 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     // With every rule off, Preview cleanup says why it is disabled and asks for nothing.
     expect(report.noRule.disabled).toBe(true)
     expect(report.noRule.text).toContain('Turn on a cleanup rule to use this.')
-    expect(report.noRule.policy).toEqual({ schemaVersion: 1, worktrees: { removeDays: null, trimDays: null, subagentDays: null } })
+    expect(report.noRule.policy).toEqual({ schemaVersion: 1, worktrees: { removeDays: null, trimDays: null, subagentDays: null, lowDiskFreeGb: null } })
     expect(report.noRule.planCallsAdded).toBe(0)
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited?.catch(() => undefined) }

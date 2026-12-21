@@ -209,6 +209,8 @@ import { ThreadDeleter, type DeleteOptions, type DeletedThread } from './lifecyc
 import { removeThreadOwnData } from './lifecycle/threadOwnData'
 import { cancelPreparedReceiptRefReleases } from './actions/ReceiptRefReleaseService'
 import { deleteStep } from './lifecycle/deleteTiming'
+import { desktopAppData, resolveElectronUserData } from '../cli/electronContext'
+import { profileBrowserPartitions } from '../shared/browserPartition'
 import { StorageCleanupService } from './lifecycle/StorageCleanupService'
 import { worktreeListFor, type WorktreeList, type WorktreeRecord } from './worktree/WorktreeList'
 import { finishSweepsAsync } from './worktree/worktreeSave'
@@ -2240,6 +2242,11 @@ export class MmsProfileServices {
       threads: this.threads,
       projects: this.projects,
       installationHome: shared.installationHome,
+      worktreeList: this.worktreeList,
+      // The native browser's sessions are in the app's Electron folder: the one it names for its services
+      // (`configureElectronContext`), or, for a service started without it, the one the app uses for this home.
+      electronUserData: resolveElectronUserData(desktopAppData(), { ...process.env, MOUSSE_HOME: shared.installationHome }),
+      browserPartitions: () => this.browserPartitions(),
       busy: () => this.storageCleanup.isRunning()
     })
     this.wireServiceEvents()
@@ -3284,9 +3291,10 @@ export class MmsProfileServices {
     this.mcpManager.beginShutdown()
     this.chatNetwork?.beginShutdown()
     this.updateRolloutsInstance?.stop()
+    // The turn sees the profile shutdown before its device connection closes.
+    this.orchestrator.beginShutdown()
     this.net.beginShutdown()
     this.platform.beginShutdown()
-    this.orchestrator.beginShutdown()
     this.scheduled.beginShutdown()
     if (this.botSweepTimer) clearInterval(this.botSweepTimer)
     this.botSweepTimer = null
@@ -3318,6 +3326,15 @@ export class MmsProfileServices {
    */
   finishCutShortDeletes(skip?: ReadonlySet<string>): ReturnType<ThreadDeleter['finishPending']> {
     return this.threadDeletes.finishPending(skip)
+  }
+
+  /**
+   * The profile's browser sessions (`profileBrowserPartitions`): each of its threads' own and each of its bots', for
+   * disk usage to measure and a window to clear, never another profile's.
+   */
+  browserPartitions(): string[] {
+    const botIds = [this.botStore, this.personalBotStore].flatMap((store) => store?.listRegistry().map((bot) => bot.botId) ?? [])
+    return profileBrowserPartitions(this.profileId, { threadIds: this.threads.listAllThreads().map((thread) => thread.id), botIds })
   }
 
   /** Resolves once the background deletes started so far are done (tests and shutdown). */

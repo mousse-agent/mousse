@@ -192,9 +192,10 @@ export const RELAY_SESSION_INSTRUCTION = 'The user\'s MCP servers set up in Mous
 
 /**
  * The session sentence every thread agent gets, with or without Mousse's tools. A finished turn shows only its last
- * reply; the earlier ones fold behind its "Worked for" line, so an answer given before more work is easily missed.
+ * reply; the earlier ones fold behind its "Worked for" line, so an answer given before more work or a trailing tool
+ * call is easily missed.
  */
-export const LAST_REPLY_SESSION_INSTRUCTION = 'Your last reply of a turn is the only one the person sees. Put every answer they asked for in it, including ones you gave earlier in the turn.'
+export const LAST_REPLY_SESSION_INSTRUCTION = 'Your last reply of a turn is the only one the person sees; earlier replies fold away. Do not write your answer before a trailing tool call (such as thread_send, wake, or task_update) and then close with only a status note. Either run those tool calls first and write the full answer last, or repeat the full answer in your final reply.'
 
 /**
  * Stable session text for a thread agent's runtime with its own loop, delivered where the runtime applies session
