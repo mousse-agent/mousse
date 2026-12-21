@@ -9,10 +9,12 @@ import {
   realpathSync,
   renameSync,
   statfsSync,
+  statSync,
   writeSync
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Worker } from 'node:worker_threads'
 import { createHash, randomUUID } from 'node:crypto'
 import { NetError, STORE_TXN_MAX_BYTES, STORE_TXN_MAX_ROWS } from '../../../shared/net'
 import type { Clock } from '../contracts'
@@ -99,12 +101,33 @@ export function assertNetSchemaBeforeMove(profileDir: string): void {
 }
 
 /** One connection and one transaction boundary for every participating ledger. */
+const WAL_CHECKPOINT_THRESHOLD_BYTES = 4 * 1024 * 1024
+const WAL_CHECKPOINT_INTERVAL_MS = 15_000
+
+const PASSIVE_CHECKPOINT_WORKER_SOURCE = String.raw`
+const { workerData } = require('node:worker_threads')
+const { DatabaseSync } = require('node:sqlite')
+let db
+try {
+  db = new DatabaseSync(workerData.path)
+  db.exec('PRAGMA busy_timeout=1000')
+  db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()
+} catch {
+  // Retry on the next interval if the file is busy or closed.
+} finally {
+  try { db && db.close() } catch {}
+}
+`
+
 export class NetDatabase {
   readonly database: DatabaseSync
   readonly path: string
   readonly directory: string
   readonly clock: Clock
   readonly fault?: StoreFault
+  private readonly walPath: string
+  private checkpointTimer?: ReturnType<typeof setInterval>
+  private checkpointWorker?: Worker
   private depth = 0
   private rows = 0
   private bytes = 0
@@ -118,6 +141,7 @@ export class NetDatabase {
     this.fault = options.fault
     this.directory = netDirectory(options.profileDir)!
     this.path = join(this.directory, 'net.db')
+    this.walPath = `${this.path}-wal`
     if (existsSync(join(this.directory, 'storage-corrupt-fence')))
       fail(
         'storage_corrupt',
@@ -154,7 +178,9 @@ export class NetDatabase {
         throw error
       }
       chmodSync(this.path, 0o600)
-      this.database.exec('PRAGMA journal_mode=WAL')
+      // Disable main-thread autocheckpoints so commits never stall mid-write; a background worker
+      // runs `PRAGMA wal_checkpoint(PASSIVE)` when the WAL grows past the threshold.
+      this.database.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0')
       // A stage is never authority after a restart. Delete in bounded batches.
       for (;;) {
         const rows = this.database
@@ -181,6 +207,7 @@ export class NetDatabase {
         }
         syncDirectory(this.directory)
       }
+      this.startBackgroundCheckpoints()
     } catch (error) {
       this.database.close()
       this.closed = true
@@ -259,6 +286,47 @@ export class NetDatabase {
       }
     }
     return result
+  }
+  /**
+   * Runs a transaction for replaceable display-stream records with `PRAGMA synchronous=NORMAL` so
+   * commits never fsync on the main thread, then immediately restores `FULL` for all ledger tables
+   * (including `net_executions`). Joins an enclosing transaction without lowering its durability.
+   */
+  displayTransaction<T>(work: () => T): T {
+    if (this.closed) fail('internal', 'Net database is closed.')
+    if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
+    if (this.depth) return this.transaction(work)
+    this.database.exec('PRAGMA synchronous=NORMAL')
+    try {
+      return this.transaction(work)
+    } finally {
+      if (!this.closed) this.database.exec('PRAGMA synchronous=FULL')
+    }
+  }
+  private startBackgroundCheckpoints(): void {
+    this.checkpointTimer = setInterval(() => {
+      if (this.closed || this.checkpointWorker) return
+      let walBytes = 0
+      try {
+        if (existsSync(this.walPath)) walBytes = statSync(this.walPath).size
+      } catch {
+        return
+      }
+      if (walBytes < WAL_CHECKPOINT_THRESHOLD_BYTES) return
+      const worker = new Worker(PASSIVE_CHECKPOINT_WORKER_SOURCE, {
+        eval: true,
+        workerData: { path: this.path },
+        resourceLimits: { maxOldGenerationSizeMb: 32 }
+      })
+      this.checkpointWorker = worker
+      const finish = (): void => {
+        if (this.checkpointWorker === worker) this.checkpointWorker = undefined
+      }
+      worker.once('exit', finish)
+      worker.once('error', finish)
+      worker.unref()
+    }, WAL_CHECKPOINT_INTERVAL_MS)
+    this.checkpointTimer.unref?.()
   }
   charge(rows: number, bytes = 0): void {
     this.rows += rows
@@ -371,6 +439,13 @@ export class NetDatabase {
   close(): void {
     if (this.closed) return
     if (this.depth) fail('internal', 'Cannot close a database during a transaction.')
+    if (this.checkpointTimer) {
+      clearInterval(this.checkpointTimer)
+      this.checkpointTimer = undefined
+    }
+    const worker = this.checkpointWorker
+    this.checkpointWorker = undefined
+    if (worker) void worker.terminate().catch(() => undefined)
     this.database.close()
     this.closed = true
   }
