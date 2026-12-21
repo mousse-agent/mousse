@@ -1124,7 +1124,8 @@ describe('approval requests across a daemon restart', () => {
       const agent = { kind: 'agent', threadId: 'parent-thread', runId: 'run-x', permissionMode: 'full' } as const
       expect(second.questions.settle(requestIds[0]!, { permission: 'reject' }, agent)).toMatchObject({ ok: true })
       await settled(second, threadId, 2)
-      expect(adapter.turns.map((turn) => turn.prompt)).toEqual(['Never mind, do the docs'])
+      // The first turn after the restart tells the agent what it cut off, ahead of the message.
+      expect(adapter.turns.map((turn) => turn.prompt)).toEqual([expect.stringMatching(/^The Mousse daemon restarted during the previous turn\.[\s\S]*\n\nNever mind, do the docs$/)])
     })
 
     it('answers only an agent gave start no continue turn: the next message runs at once and takes them with it, atomically', async () => {

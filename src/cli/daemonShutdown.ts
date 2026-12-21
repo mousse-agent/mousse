@@ -109,7 +109,7 @@ export function requestDaemonShutdown(
   if (!ownerToken || !ownerToken.trim()) {
     throw new Error('owner token required for daemon shutdown')
   }
-  const stopRequest = writeStopRequest(homeDir, ownerToken)
+  const stopRequest = writeStopRequest(homeDir, ownerToken, reason)
   return { accepted: true, reason, stopRequest }
 }
 

@@ -1,5 +1,6 @@
 import { ROUTED_RUN_WAIT_MAX_MS } from '../../shared/bridge/routed'
 import { readRunResultText } from './delegation/hold'
+import { carriesOn, handOffOf } from './restartContinuation'
 import type { RunEngine } from './RunEngine'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus } from './types'
 
@@ -8,7 +9,8 @@ import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus } from './types'
  * at most `ROUTED_RUN_WAIT_MAX_MS` for a run of the thread to end, or to wait on a person (a question, an approval or an
  * MCP request: nothing an agent elsewhere may answer), and answers from this computer's run events.
  *
- * - With `runId`, that run; a usage-limit pause that hands it on to the run continuing it is followed, as on one computer.
+ * - With `runId`, that run; a usage-limit pause, or a restart, that hands it on to the run continuing it is followed, as
+ *   on one computer.
  * - Without, the run that is active or paused now, else the next one waiting to start. A thread with no run but a message
  *   in its queue is never answered `idle`: the wait goes on until a run starts (or it times out).
  */
@@ -78,13 +80,14 @@ export async function waitOnRun(
   let target = request.runId
   let continuedFrom: string | undefined
 
-  /** The run that answers for `run`: itself, or the run a pause handed it on to. */
+  /** The run that answers for `run`: itself, or the run a pause or a restart handed it on to. */
   const followed = (run: RunRecord): RunRecord => {
     let current = run
     for (let hops = 0; hops < 20 && TERMINAL_RUN_STATUSES.has(current.status); hops++) {
-      const endedBy = current.outcome?.pause?.endedBy
-      if (endedBy !== 'resume' && endedBy !== 'resume_now') break
-      const next = engine.listRuns(threadId, { limit: 20 }).find((entry) => entry.outcome?.continuationOf === current.runId)
+      const handOff = handOffOf(current)
+      if (!handOff) break
+      const from = current.runId
+      const next = engine.listRuns(threadId, { limit: 20 }).find((entry) => entry.outcome?.continuationOf === from && carriesOn(handOff, entry))
       if (!next) break
       continuedFrom ??= current.runId
       current = next
