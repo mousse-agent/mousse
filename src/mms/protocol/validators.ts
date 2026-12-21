@@ -1153,7 +1153,7 @@ function assertGuardrailsPatch(value: unknown): void {
 function assertRunsPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.runs')
   for (const key of Object.keys(patch)) {
-    if (key !== 'resumeAfterUsageLimit' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake') throw new Error(`partial.runs.${key} is not allowed`)
+    if (key !== 'resumeAfterUsageLimit' && key !== 'resumeAfterRestart' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake') throw new Error(`partial.runs.${key} is not allowed`)
   }
   if (patch.newThreadWorktree !== undefined && typeof patch.newThreadWorktree !== 'boolean')
     throw new Error('partial.runs.newThreadWorktree must be a boolean')
@@ -1163,6 +1163,8 @@ function assertRunsPatch(value: unknown): void {
     throw new Error('partial.runs.keepAwake must be a boolean')
   if (patch.resumeAfterUsageLimit !== undefined && typeof patch.resumeAfterUsageLimit !== 'boolean')
     throw new Error('partial.runs.resumeAfterUsageLimit must be a boolean')
+  if (patch.resumeAfterRestart !== undefined && typeof patch.resumeAfterRestart !== 'boolean')
+    throw new Error('partial.runs.resumeAfterRestart must be a boolean')
   if (patch.usageLimitPauseCap !== undefined && (!Number.isInteger(patch.usageLimitPauseCap) || (patch.usageLimitPauseCap as number) < 1 || (patch.usageLimitPauseCap as number) > MAX_USAGE_LIMIT_PAUSE_CAP))
     throw new Error(`partial.runs.usageLimitPauseCap must be a whole number from 1 to ${MAX_USAGE_LIMIT_PAUSE_CAP}`)
   if (patch.goalTurnLimit !== undefined && (!Number.isInteger(patch.goalTurnLimit) || (patch.goalTurnLimit as number) < 1 || (patch.goalTurnLimit as number) > MAX_GOAL_TURN_LIMIT))

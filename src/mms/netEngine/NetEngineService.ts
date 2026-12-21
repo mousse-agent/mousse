@@ -2347,18 +2347,34 @@ export class NetEngineService implements EngineDirectoryPort {
         const targets = this.routeTargets(device)
         const cached = this.routeChecks.get(node)
         const standby = isDirectClient(started.sessions.inUse(node))
-        const signature = JSON.stringify([standby, ...targets])
+        const activeKeys = activeRouteKeys(device, targets)
+        const signature = JSON.stringify([standby, [...activeKeys].sort(), ...targets])
         if (!cached || cached.identity !== row.endpoint || cached.helper !== this.helper ||
             cached.signature !== signature || cached.until <= Date.now()) {
-          const entry = {
-            identity: row.endpoint, helper: this.helper, signature,
+          const entry: RouteCheck = {
+            identity: row.endpoint, helper: this.helper, signature, activeKeys,
             failures: cached?.helper === this.helper && cached.identity === row.endpoint ? cached.failures : 0,
-            until: Infinity, view: { checks: [...targets].map(([key, target]) => standby && target.way === 'relay' ? { key, standby: true } : { key }) }
+            until: Infinity,
+            view: {
+              checks: [...targets].map(([key, target]) => {
+                if (standby && target.way === 'relay') return { key, standby: true }
+                if (activeKeys.has(key) && device.rttMs !== undefined) return { key, ms: Math.round(device.rttMs) }
+                return { key }
+              })
+            }
           }
           this.routeChecks.set(node, entry)
           void this.checkRoutes(node, entry, targets)
         }
-        device.routeChoice = this.routeChecks.get(node)?.view
+        const currentCheck = this.routeChecks.get(node)
+        if (currentCheck) {
+          for (const check of currentCheck.view.checks) {
+            if (!currentCheck.activeKeys.has(check.key) || check.standby) continue
+            if (device.rttMs !== undefined) check.ms = Math.round(device.rttMs)
+            else delete check.ms
+          }
+        }
+        device.routeChoice = currentCheck?.view
       }
     }
     for (const node of this.routeChecks.keys()) if (!eligible.has(node)) this.routeChecks.delete(node)
@@ -3457,7 +3473,7 @@ export class NetEngineService implements EngineDirectoryPort {
       }
       for (const check of view.checks) {
         if (!current()) return
-        if (check.standby) continue
+        if (check.standby || entry.activeKeys.has(check.key)) continue
         try {
           const { ms } = await helper.request('path.try', { identity, ...targets.get(check.key), activate: false })
           if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) check.ms = Math.round(ms)
@@ -4117,6 +4133,42 @@ interface RouteCheck {
   identity: string
   helper: EngineHelper
   signature: string
+  activeKeys: ReadonlySet<string>
   until: number
   view: NonNullable<NetEngineDevice['routeChoice']>
+}
+
+/** Targets already proven by the live connection, so route checks skip re-probing them. */
+function activeRouteKeys(
+  device: Pick<NetEngineDevice, 'route' | 'routeAddress' | 'viaDestination' | 'ssh' | 'sshRoute' | 'dialledThere'>,
+  targets: Map<string, RouteTarget>
+): Set<string> {
+  const keys = new Set<string>()
+  if (!device.route) return keys
+  if (device.route === 'lan' && targets.has('local')) keys.add('local')
+  if (device.dialledThere) return keys
+  if (device.route === 'relay') {
+    const dest = device.viaDestination ? relayDestination(device.viaDestination) : undefined
+    if (dest) {
+      for (const [key, target] of targets) {
+        if (target.way === 'relay' && target.destination && relayDestination(target.destination) === dest) keys.add(key)
+      }
+    }
+    return keys
+  }
+  const identity = (address: string) => parseRoute(address)?.canonical ?? address.trim()
+  if (device.routeAddress) {
+    const active = identity(device.routeAddress)
+    const sshMatch =
+      (device.sshRoute && identity(device.sshRoute) === active) ||
+      (device.ssh && identity(`ssh://${device.ssh}`) === active)
+    if (sshMatch && targets.has('ssh')) keys.add('ssh')
+    for (const [key, target] of targets) {
+      if (target.way !== 'relay' && key !== 'local' && key !== 'ssh' && target.address && identity(target.address) === active)
+        keys.add(key)
+    }
+    return keys
+  }
+  if (device.route === 'ssh' && targets.has('ssh')) keys.add('ssh')
+  return keys
 }

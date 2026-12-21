@@ -1,4 +1,5 @@
 import type { QueuedMessage } from '../../../shared/types'
+import { carriesOn, handOffOf } from '../restartContinuation'
 import { TERMINAL_RUN_STATUSES, type RunRecord } from '../types'
 
 /**
@@ -7,7 +8,7 @@ import { TERMINAL_RUN_STATUSES, type RunRecord } from '../types'
  */
 export interface WatchTarget {
   getRun(runId: string): RunRecord | null
-  /** The run that continues `runId` after a usage-limit pause (`outcome.continuationOf`). */
+  /** The run that continues `runId` (`outcome.continuationOf`): after a usage-limit pause, or a restart. */
   continuationOf(threadId: string, runId: string): RunRecord | undefined
   /** The newest run the queue made for item `itemId` (client request `queue:<itemId>`). */
   queueRun(threadId: string, itemId: string): RunRecord | undefined
@@ -29,7 +30,7 @@ const MAX_HOPS = 32
 
 /**
  * Follows a message from the run it was last seen in (SPEC §15.1, "keyed on the message"):
- * - a run a usage-limit pause handed over goes on in the run that continues it;
+ * - a run a usage-limit pause or a restart handed over goes on in the run that continues it;
  * - a queued message keeps its queue item through a person's edit (its run is cancelled and it gets a fresh one,
  *   `queue:<itemId>`, when it drains), a promotion to a steer (it joins the run it steers, or goes back to the queue and
  *   runs as its own turn when that run ends before reading it);
@@ -41,10 +42,10 @@ export function followMessage(target: WatchTarget, threadId: string, runId: stri
     const run = current ? target.getRun(current) : null
     if (run && !TERMINAL_RUN_STATUSES.has(run.status)) return { kind: 'live', runId: run.runId }
     if (run) {
-      const endedBy = run.outcome?.pause?.endedBy
-      if (endedBy === 'resume' || endedBy === 'resume_now') {
+      const handOff = handOffOf(run)
+      if (handOff) {
         const next = target.continuationOf(threadId, run.runId)
-        if (next) {
+        if (next && carriesOn(handOff, next)) {
           current = next.runId
           continue
         }

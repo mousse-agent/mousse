@@ -2,7 +2,7 @@ import { closeSync, openSync, readFileSync, writeFileSync, writeSync } from 'nod
 import { join } from 'node:path'
 import { str, type Row } from './db/rows'
 import type { RunStore } from './RunStore'
-import type { DaemonEndCause, DaemonEpochRecord, RestartCause } from './types'
+import { isDaemonEndCause, type DaemonEndCause, type DaemonEpochRecord, type RestartCause } from './types'
 
 /** The file beside the run database that keeps why each daemon went down when the database cannot (`DaemonEpoch`). */
 export const END_CAUSE_FILE = 'daemon-end-cause'
@@ -119,7 +119,7 @@ export class DaemonEpoch {
     try {
       const [filedEpoch, cause] = readFileSync(file, 'utf8').trim().split(/\s+/)
       if (Number(filedEpoch) !== epoch) return undefined
-      return cause === 'requested' || cause === 'crash' || cause === 'storage_full' ? cause : undefined
+      return isDaemonEndCause(cause) ? cause : undefined
     } catch {
       return undefined
     }
@@ -146,7 +146,7 @@ function toEpoch(row: Row): DaemonEpochRecord {
 }
 
 function endCauseOf(value: unknown): DaemonEpochRecord['endCause'] {
-  return value === 'live' || value === 'requested' || value === 'crash' || value === 'storage_full' ? value : null
+  return value === 'live' || isDaemonEndCause(value) ? value : null
 }
 
 /**
