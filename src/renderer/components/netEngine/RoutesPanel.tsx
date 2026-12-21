@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import type { GrantWay, NetEngineDevice } from '../../../shared/netEngine/local'
+import type { GrantWay, LanAccessState, NetEngineDevice } from '../../../shared/netEngine/local'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { parseRoute, routeText } from '../../../shared/netEngine/routes'
 import { Plus, X } from '../../lib/icons'
@@ -50,7 +50,8 @@ export function RoutesPanel({
   busy,
   action,
   onChanged,
-  here = {}
+  here = {},
+  lanAccess
 }: {
   device: NetEngineDevice
   busy: boolean
@@ -59,10 +60,12 @@ export function RoutesPanel({
   onChanged: () => void
   /** This computer's own side of each way in (`waysHere`). */
   here?: Partial<Record<GrantWay, WayHere>>
+  /** Structured local-network health from the daemon (macOS Local Network privacy denial). */
+  lanAccess?: LanAccessState
 }) {
   const [adding, setAdding] = useState<Adding>()
   const [text, setText] = useState('')
-  const routes = deviceRoutes(device)
+  const routes = deviceRoutes(device, lanAccess)
   const phone = device.deviceKind === 'phone'
   const choice = phone ? undefined : device.routeChoice
   const selected = (choice?.preferred === 'local' && !device.dialledThere

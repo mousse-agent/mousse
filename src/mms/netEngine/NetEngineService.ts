@@ -79,6 +79,7 @@ import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { EngineGrantWays } from './grantWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
+import { LanAccessMonitor, probeNonLanReachable } from './lanAccess'
 import {
   findNetHelper,
   helperEnv,
@@ -330,6 +331,14 @@ export class NetEngineService implements EngineDirectoryPort {
       if (!helper?.ready()) return undefined
       const reply = await helper.request('conn.rtt', { conn }, RTT_REQUEST_MS)
       return typeof reply.ms === 'number' && Number.isFinite(reply.ms) ? reply.ms : undefined
+    },
+    changed: () => this.changed()
+  })
+  /** Structured macOS Local Network privacy denial state, owned here and pushed to windows via `status()`. */
+  readonly lanAccess = new LanAccessMonitor({
+    nonLanReachable: async () => {
+      if (this.hasLiveNonLanConnection()) return true
+      return probeNonLanReachable()
     },
     changed: () => this.changed()
   })
@@ -737,6 +746,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(cloudflare ? { cloudflare } : {}),
       ...(this.relayView ? { relays: relaysStatus(this.relayView) } : {}),
       ...(this.keyNotice() ? { keyReplaced: this.keyNotice() } : {}),
+      ...(this.lanAccess.state().state === 'blocked' ? { lanAccess: this.lanAccess.state() } : {}),
       workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false,
       ...(this.helper ? this.plus.view((identity) => this.peerName(identity), mousseRelayInUse) : {}),
       plusAddress: this.plusAddress(),
@@ -3164,6 +3174,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.relayWanted.clear()
     this.dropRefusals()
     this.grantWays.reset()
+    this.lanAccess.reset()
     clearInterval(started.timer)
     this.options.net.setEngineAuthorizer(undefined)
     started.sessions.closeAll('stopped')
@@ -3412,11 +3423,25 @@ export class NetEngineService implements EngineDirectoryPort {
    * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
    * does not list `front` listens by itself, as before.
    */
+  private hasLiveNonLanConnection(): boolean {
+    const started = this.started
+    if (!started) return false
+    for (const row of started.peers.all()) {
+      const route = started.sessions.route(row.localId)
+      if (route && route.class !== 'lan') return true
+    }
+    return false
+  }
+
   private frontFor(helper: EngineHelper, pid?: number): WorkerLanFront {
     const front = new WorkerLanFront({
       script: this.frontWorkerScript,
       pid,
       log: (line) => console.warn(line),
+      onLanHealth: (blockedLinks) => {
+        if (this.helper !== helper) return
+        this.lanAccess.update(blockedLinks)
+      },
       onFailure: () => helper.channel.close(),
       onBound: (answer, listenPort) => {
         if (this.helper !== helper) return
@@ -3429,7 +3454,10 @@ export class NetEngineService implements EngineDirectoryPort {
       }
     })
     front.watch(helper)
-    helper.channel.onClose(() => { void front.close() })
+    helper.channel.onClose(() => {
+      if (this.helper === helper) this.lanAccess.reset()
+      void front.close()
+    })
     return front
   }
 

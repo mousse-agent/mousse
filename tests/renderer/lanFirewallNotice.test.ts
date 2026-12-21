@@ -2,8 +2,9 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LanFirewallNotice } from '../../src/renderer/components/netEngine/LanFirewallNotice'
+import { LanAccessNotice } from '../../src/renderer/components/netEngine/LanAccessNotice'
 import type { LanFirewallStatus } from '../../src/shared/netEngine/lanFirewall'
+import type { NetEngineStatus } from '../../src/shared/netEngine/local'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -12,12 +13,31 @@ let root: Root
 
 async function mountWith(status: LanFirewallStatus, openSettings = vi.fn().mockResolvedValue(true)) {
   ;(window as unknown as { mousse?: unknown }).mousse = {
+    platform: 'win32',
     lanFirewall: { status: vi.fn().mockResolvedValue(status), openSettings }
   }
   await act(async () => {
-    root.render(createElement(LanFirewallNotice))
+    root.render(createElement(LanAccessNotice, { status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], workOnThreads: true } }))
   })
   return { openSettings }
+}
+
+async function mountMac(
+  lanAccess: NetEngineStatus['lanAccess'],
+  openLocalNetworkSettings = vi.fn().mockResolvedValue(true),
+  restart = vi.fn().mockResolvedValue(undefined)
+) {
+  ;(window as unknown as { mousse?: unknown }).mousse = {
+    platform: 'darwin',
+    lanAccess: { openLocalNetworkSettings },
+    app: { restart }
+  }
+  await act(async () => {
+    root.render(createElement(LanAccessNotice, {
+      status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], workOnThreads: true, lanAccess }
+    }))
+  })
+  return { openLocalNetworkSettings, restart }
 }
 
 beforeEach(() => {
@@ -61,6 +81,36 @@ describe('LanFirewallNotice', () => {
     await mountWith('clear')
     expect(host.textContent).toBe('')
     await mountWith('unknown')
+    expect(host.textContent).toBe('')
+  })
+
+  it('warns on macOS when Local Network is blocked and offers settings and restart actions', async () => {
+    const { openLocalNetworkSettings, restart } = await mountMac({
+      state: 'blocked',
+      reason: 'local_network_denied',
+      interfaces: ['en1'],
+      errno: 'EHOSTUNREACH'
+    })
+    expect(host.textContent).toContain('Local Network access is blocked')
+    expect(host.textContent).toContain('System Settings')
+    expect(host.textContent).toContain('restart Mousse')
+    const buttons = [...host.querySelectorAll('button')]
+    const openBtn = buttons.find((b) => b.textContent?.includes('Open Local Network settings'))
+    const restartBtn = buttons.find((b) => b.textContent?.includes('Restart Mousse'))
+    expect(openBtn).toBeTruthy()
+    expect(restartBtn).toBeTruthy()
+    await act(async () => {
+      openBtn?.click()
+      restartBtn?.click()
+    })
+    expect(openLocalNetworkSettings).toHaveBeenCalledTimes(1)
+    expect(restart).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders nothing on macOS when Local Network is ok or absent', async () => {
+    await mountMac({ state: 'ok' })
+    expect(host.textContent).toBe('')
+    await mountMac(undefined)
     expect(host.textContent).toBe('')
   })
 })

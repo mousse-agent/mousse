@@ -3,7 +3,15 @@
  * read other hosts' records back to `ip:port`.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { gather, makeFrontMdns, records, resolved, SERVICE, type Link } from '../../src/mms/netEngine/helper/frontMdns'
+import {
+  eligibleLinks,
+  gather,
+  makeFrontMdns,
+  records,
+  resolved,
+  SERVICE,
+  type Link
+} from '../../src/mms/netEngine/helper/frontMdns'
 
 const ADDRESSES = { v4: ['192.168.1.9'], v6: ['2001:db8::9'] }
 const HOME: Link = { name: 'eth0', v4: '192.168.1.9', netmask: '255.255.255.0', addresses: ADDRESSES }
@@ -208,5 +216,55 @@ describe('sends the network refuses', () => {
     vi.advanceTimersByTime(60_000)
     expect(lines).toHaveLength(2)
     mdns.close()
+  })
+
+  it('reports send failures and recovery via onSendStatus', () => {
+    class SwitchableMdns extends FakeMdns {
+      code?: string
+      override respond(response: { answers: any[]; additionals?: any[] }, cb?: (error?: Error) => void): void {
+        super.respond(response)
+        cb?.(this.code ? Object.assign(new Error(`send ${this.code}`), { code: this.code }) : undefined)
+      }
+    }
+    const events: Array<{ link: string; ok: boolean; code?: string }> = []
+    const socket = new SwitchableMdns()
+    socket.code = 'EHOSTUNREACH'
+    const mdns = makeFrontMdns(() => undefined, () => socket, () => [HOME], (event) => events.push(event))
+    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
+    socket.code = undefined
+    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4001 })
+    expect(events).toEqual([
+      { link: 'eth0', ok: false, code: 'EHOSTUNREACH' },
+      { link: 'eth0', ok: true }
+    ])
+    mdns.close()
+  })
+})
+
+describe('eligibleLinks', () => {
+  const v4 = (address: string, netmask = '255.255.255.0', internal = false) => ({
+    address,
+    netmask,
+    family: 'IPv4' as const,
+    mac: '00:00:00:00:00:00',
+    internal,
+    cidr: `${address}/24`
+  })
+
+  it('keeps real LAN interfaces and skips tunnels and 100.64.0.0/10', () => {
+    const links = eligibleLinks({
+      lo0: [v4('127.0.0.1', '255.0.0.0', true)],
+      en1: [v4('192.168.0.59')],
+      utun2: [v4('100.89.27.27', '255.255.255.255')],
+      utun3: [v4('192.168.99.2')],
+      ppp0: [v4('10.8.0.2')],
+      tun0: [v4('10.9.0.2')],
+      tap0: [v4('10.10.0.2')],
+      cgnatLow: [v4('100.64.0.1', '255.192.0.0')],
+      cgnatHigh: [v4('100.127.255.254', '255.192.0.0')],
+      belowCgnat: [v4('100.63.255.254')],
+      aboveCgnat: [v4('100.128.0.1')]
+    })
+    expect(links.map((link) => link.name)).toEqual(['en1', 'belowCgnat', 'aboveCgnat'])
   })
 })

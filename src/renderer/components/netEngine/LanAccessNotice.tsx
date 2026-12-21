@@ -1,8 +1,75 @@
 import { useEffect, useState } from 'react'
 import type { LanFirewallStatus } from '../../../shared/netEngine/lanFirewall'
+import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { SettingsRow } from '../settings/SettingsRow'
 
-export function LanFirewallNotice() {
+/**
+ * Platform-aware notice under Same Wi-Fi or network:
+ * - Windows: queries Windows Firewall block rules for Mousse / mousse-helper.exe.
+ * - macOS: reads structured `status.lanAccess` from the daemon (EHOSTUNREACH on LAN while non-LAN works).
+ */
+export function LanAccessNotice({ status: engineStatus }: { status: NetEngineStatus }) {
+  if (window.mousse?.platform === 'darwin') {
+    return <MacLocalNetworkNotice lanAccess={engineStatus.lanAccess} />
+  }
+  if (window.mousse?.platform === 'win32') {
+    return <WindowsFirewallNotice />
+  }
+  return null
+}
+
+function MacLocalNetworkNotice({ lanAccess }: { lanAccess: NetEngineStatus['lanAccess'] }) {
+  const [openFailed, setOpenFailed] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const [restarting, setRestarting] = useState(false)
+
+  if (lanAccess?.state !== 'blocked' || lanAccess.reason !== 'local_network_denied') return null
+
+  const openSettings = async () => {
+    setOpening(true)
+    setOpenFailed(false)
+    try {
+      const ok = await window.mousse.lanAccess.openLocalNetworkSettings()
+      setOpenFailed(!ok)
+    } catch {
+      setOpenFailed(true)
+    } finally {
+      setOpening(false)
+    }
+  }
+
+  const restartApp = async () => {
+    setRestarting(true)
+    try {
+      await window.mousse.app.restart()
+    } catch {
+      setRestarting(false)
+    }
+  }
+
+  const guidance = openFailed
+    ? 'Open System Settings › Privacy & Security › Local Network, turn on Mousse (or turn it off and back on), then restart Mousse.'
+    : 'Turn on Mousse in System Settings › Privacy & Security › Local Network, then restart Mousse. If it is already on, turn it off and back on first.'
+
+  return (
+    <SettingsRow
+      title={<span role="status" className="settings-status-warn">Local Network access is blocked</span>}
+      description={guidance}
+      control={
+        <span style={{ display: 'inline-flex', gap: 8 }}>
+          <button type="button" className="settings-btn" disabled={opening} onClick={() => void openSettings()}>
+            Open Local Network settings
+          </button>
+          <button type="button" className="settings-btn" disabled={restarting} onClick={() => void restartApp()}>
+            Restart Mousse
+          </button>
+        </span>
+      }
+    />
+  )
+}
+
+function WindowsFirewallNotice() {
   const [status, setStatus] = useState<LanFirewallStatus>('unknown')
   const [opened, setOpened] = useState(false)
   const [opening, setOpening] = useState(false)

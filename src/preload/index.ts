@@ -353,6 +353,9 @@ const api = {
     status: (): Promise<import('../shared/netEngine/lanFirewall').LanFirewallStatus> => invoke('lanFirewall:status'),
     openSettings: (): Promise<boolean> => invoke('lanFirewall:openSettings')
   },
+  lanAccess: {
+    openLocalNetworkSettings: (): Promise<boolean> => invoke('lanAccess:openLocalNetworkSettings')
+  },
   startupAppearance: readStartupAppearanceArgument(process.argv),
   /** This computer's home folder, for showing paths as `~/…`. */
   homeFolder: readHomeFolderArgument(process.argv),

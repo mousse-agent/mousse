@@ -1,4 +1,15 @@
-import { GRANT_WAYS, type GrantWay, type NetEngineDevice, type NetEngineDirectMiss, type NetEngineRelayKind, type NetEngineStatus, type NetEngineTransport } from '../../../shared/netEngine/local'
+import {
+  GRANT_WAYS,
+  LOCAL_NETWORK_DENIED_DETAIL,
+  LOCAL_NETWORK_DENIED_SUMMARY,
+  type GrantWay,
+  type LanAccessState,
+  type NetEngineDevice,
+  type NetEngineDirectMiss,
+  type NetEngineRelayKind,
+  type NetEngineStatus,
+  type NetEngineTransport
+} from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
 import { classifyIp, parseRoute, relayDestination, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
@@ -85,7 +96,7 @@ export const relayTooltip = (destination: string, kind?: NetEngineRelayKind): st
  * over now, else the first address added for it, else the local network. `in`: it can't reach this computer; `out`:
  * this computer can't reach it.
  */
-export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): string {
+export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out', lanAccess?: LanAccessState): string {
   const name = device.name
   const added = device.addresses?.map((address) => parseRoute(address)).find(Boolean)
   const cls = device.route ?? (added ? routeClass(added) : device.source === 'ssh' || device.ssh ? 'ssh' : 'lan')
@@ -95,6 +106,8 @@ export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): s
     return way === 'in'
       ? 'Check the address this computer shares, then Retry.'
       : `Check the address ${name} shares, then Retry.`
+  if (lanAccess?.state === 'blocked' && lanAccess.reason === 'local_network_denied')
+    return `${LOCAL_NETWORK_DENIED_SUMMARY}. ${LOCAL_NETWORK_DENIED_DETAIL}`
   return way === 'in'
     ? `${name} can't reach this computer. Let Mousse through this computer's firewall, then Retry.`
     : `This computer can't reach ${name}. Let Mousse through the firewall on ${name}, then Retry.`
@@ -608,7 +621,7 @@ const shown = (text: string): { address: string; full?: string } =>
  * it takes over), then the ones it can fall back to, then the ones that failed. Failures come from the row's own
  * state (it can't be reached, its SSH sign-in was refused), with the row's reason.
  */
-export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
+export function deviceRoutes(device: NetEngineDevice, lanAccess?: LanAccessState): DeviceRoute[] {
   const routes: DeviceRoute[] = []
   // This computer looks for it on the same network whenever it dials it, one way or both, added over SSH or not.
   // A same-network address it has already is that route: one row, not a second "Looked for automatically".
@@ -788,6 +801,13 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
               : undefined
     row.link = check.ms === undefined ? undefined : `${check.ms} ms`
     delete row.reason
+  }
+  if (lanAccess?.state === 'blocked' && lanAccess.reason === 'local_network_denied') {
+    for (const row of routes) {
+      if (row.cls !== 'lan' || row.state === 'in use') continue
+      row.why = LOCAL_NETWORK_DENIED_SUMMARY
+      row.reason = LOCAL_NETWORK_DENIED_DETAIL
+    }
   }
   return routes.sort((a, b) => ROUTE_COST[a.cls] - ROUTE_COST[b.cls])
 }

@@ -208,13 +208,23 @@ export interface Link {
   addresses: { v4: string[]; v6: string[] }
 }
 
-/** The networks mDNS runs on: every interface off loopback with an IPv4 address. */
+const TUNNEL_INTERFACE = /^(?:utun|ppp|tun|tap)/iu
+
+/** True for a real LAN IPv4 interface: not a tunnel/VPN link and not CGNAT/Tailnet `100.64.0.0/10`. */
+function isLanMdnsLink(name: string, v4: string): boolean {
+  if (TUNNEL_INTERFACE.test(name)) return false
+  const num = v4Number(v4)
+  if (num === undefined) return false
+  return ((num & 0xffc00000) >>> 0) !== 0x64400000
+}
+
+/** The networks mDNS runs on: real LAN interfaces off loopback with a non-Tailnet IPv4 address. */
 export function eligibleLinks(
   interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()
 ): Link[] {
   const links: Link[] = []
   for (const [name, list] of Object.entries(interfaces)) {
-    const v4 = (list ?? []).filter((one) => !one.internal && one.family === 'IPv4')
+    const v4 = (list ?? []).filter((one) => !one.internal && one.family === 'IPv4' && isLanMdnsLink(name, one.address))
     if (v4.length === 0) continue
     const v6 = (list ?? [])
       .filter((one) => !one.internal && one.family === 'IPv6' && !/^fe80:/iu.test(one.address))
@@ -245,6 +255,12 @@ export function onLink(from: string | undefined, link: Pick<Link, 'v4' | 'netmas
   return ((ip & mask) >>> 0) === ((own & mask) >>> 0)
 }
 
+export interface MdnsSendStatus {
+  link: string
+  ok: boolean
+  code?: string
+}
+
 /**
  * mDNS over `multicast-dns`, one socket per network (`eligibleLinks`): each sends its queries and answers out of its
  * own interface, answers only queries from its own network, and lists that interface's addresses, as the helper's own
@@ -254,7 +270,8 @@ export function onLink(from: string | undefined, link: Pick<Link, 'v4' | 'netmas
 export function makeFrontMdns(
   log: (line: string) => void,
   make: (link: Link) => Mdns = defaultMdns,
-  links: () => Link[] = eligibleLinks
+  links: () => Link[] = eligibleLinks,
+  onSendStatus?: (status: MdnsSendStatus) => void
 ): FrontMdns {
   let record: { name: string; port: number } | undefined
   let closed = false
@@ -266,15 +283,22 @@ export function makeFrontMdns(
   /**
    * The callback of one send on `link`. A refused send (for example `EHOSTUNREACH` where macOS has not given this app
    * local network access) would otherwise leave no trace: other devices then never find this computer, and its log
-   * says nothing. Logged once per socket and code, with the network's name and the code only, no address. A late
-   * callback of a socket already closed (its network went, maybe to come back with a new socket) is dropped, so it
-   * never hides the new socket's first failure.
+   * says nothing. Reports structured status on every send outcome, and logs each code once per socket with the
+   * network's name and code only, no address. A late callback of a closed socket is dropped.
    */
   const sent =
     (held: Held) =>
     (error?: Error): void => {
-      if (!error || closed || open.get(key(held.link)) !== held) return
+      if (closed || open.get(key(held.link)) !== held) return
+      if (!error) {
+        if (held.failed.size > 0) {
+          held.failed.clear()
+          onSendStatus?.({ link: held.link.name, ok: true })
+        }
+        return
+      }
       const code = (error as NodeJS.ErrnoException).code ?? 'error'
+      onSendStatus?.({ link: held.link.name, ok: false, code })
       if (held.failed.has(code)) return
       held.failed.add(code)
       log(`LAN front: mDNS on ${held.link.name} could not send (${code}); other devices may not find this computer there`)
@@ -308,6 +332,7 @@ export function makeFrontMdns(
 
   const closeLink = (held: Held) => {
     open.delete(key(held.link))
+    if (held.failed.size > 0) onSendStatus?.({ link: held.link.name, ok: true })
     // The goodbye goes out before the socket closes.
     if (record) held.mdns.respond(records(record.name, record.port, 0, held.link.addresses), () => undefined)
     setTimeout(() => held.mdns.destroy(), 50).unref?.()

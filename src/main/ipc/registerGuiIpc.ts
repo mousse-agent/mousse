@@ -3996,6 +3996,15 @@ export function registerGuiIpc(
   const lanFirewall = createWindowsLanFirewall(process.execPath, helperExecutable)
   registerHandler('lanFirewall:status', () => app.isPackaged ? lanFirewall.status() : 'unknown')
   registerHandler('lanFirewall:openSettings', () => app.isPackaged && lanFirewall.openSettings())
+  registerHandler('lanAccess:openLocalNetworkSettings', async () => {
+    if (process.platform !== 'darwin') return false
+    try {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork')
+      return true
+    } catch {
+      return false
+    }
+  })
 
   // ── Settings/providers are daemon-owned (above). Electron-local: files/git/browser/window.
 
