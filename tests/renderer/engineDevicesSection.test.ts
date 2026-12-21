@@ -1804,6 +1804,44 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(d.called('netEngine.route.choose')).toEqual([{ node: 'n1', key: address }])
   })
 
+  it('keeps an in-use LAN route speed from rttMs instead of a probe and leaves an inbound LAN note alone', async () => {
+    const d = daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'lan',
+          transport: 'tcp',
+          rttMs: 9,
+          routeChoice: { checks: [{ key: 'local', ms: 4 }] }
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows().find((row) => row.includes('In use'))).toMatch(/^Same network\s*Looked for automatically · In use · TCP · 9 ms/)
+
+    await d.change({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connecting',
+          online: false,
+          route: 'lan',
+          transport: 'tcp',
+          rttMs: 3,
+          dialledThere: true,
+          routeChoice: { checks: [{ key: 'local' }] }
+        })
+      ]
+    })
+    expect(routeRows().find((row) => row.includes('In use'))).toMatch(/^Same network\s*In use · TCP · 3 ms · connected from Studio$/)
+    expect(document.querySelector('[data-route-key="local"]')?.textContent).toContain(
+      "Studio connected to this computer, so it isn't checked from here"
+    )
+    expect(document.querySelector('[data-route-key="local"]')?.textContent).not.toContain('Checking…')
+  })
+
   it('keeps an approved Mousse relay listed and selectable while a chosen LAN route is in use', async () => {
     const relay = `mousse-relay:${'22'.repeat(32)}`
     const d = daemon({ devices: [device({
