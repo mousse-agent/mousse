@@ -69,13 +69,25 @@ export function isStorageFullError(error: unknown): boolean {
   return false
 }
 
+/** Why the daemon went down, as its run engines record it (`DaemonEndCause`). */
+export type DaemonStopCause = 'requested' | 'update' | 'quit' | 'crash' | 'storage_full'
+
+/** Stop reasons that are a person quitting Mousse: the tray's Quit, and `mousse service stop`. */
+const QUIT_REASONS: ReadonlySet<string> = new Set(['gui-quit', 'service-stop'])
+/** Stop reasons that are an update installing. */
+const UPDATE_REASONS: ReadonlySet<string> = new Set(['update', 'self-update'])
+
 /**
  * Why the daemon is going down, from its shutdown reason: an uncaught failure is a crash (or a full disk, when it came
- * from one); every other reason (a stop request, a signal, the app quitting or updating) is a stop someone asked for.
+ * from one); a person quitting Mousse is a quit and an update is an update (the next boot carries on cut-off work after
+ * every cause but a quit, SPEC §12.9); every other reason (a signal, a restart, a stop request that names no reason) is
+ * a stop someone asked for.
  */
-export function daemonStopCauseOf(reason: string): 'requested' | 'crash' | 'storage_full' {
+export function daemonStopCauseOf(reason: string): DaemonStopCause {
   if (reason === STORAGE_FULL_SHUTDOWN_REASON) return 'storage_full'
   if (reason === CRASH_SHUTDOWN_REASON || reason === STARTUP_FAILED_SHUTDOWN_REASON) return 'crash'
+  if (QUIT_REASONS.has(reason)) return 'quit'
+  if (UPDATE_REASONS.has(reason)) return 'update'
   return 'requested'
 }
 
@@ -83,7 +95,7 @@ export function daemonStopCauseOf(reason: string): 'requested' | 'crash' | 'stor
  * Records why the daemon is going down on every open profile (`MousseMainService.noteStopCause`), from its shutdown
  * reason, before anything drains. Never throws: recording why is best effort, and the stop goes on.
  */
-export function noteDaemonStopCause(state: { mms: { noteStopCause(cause: 'requested' | 'crash' | 'storage_full'): void } | null }, reason: string): void {
+export function noteDaemonStopCause(state: { mms: { noteStopCause(cause: DaemonStopCause): void } | null }, reason: string): void {
   try {
     state.mms?.noteStopCause(daemonStopCauseOf(reason))
   } catch {

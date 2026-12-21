@@ -140,8 +140,8 @@ describe('Quit from the tray', () => {
       await expect(connecting).rejects.toThrow()
       expect(existsSync(getMmsRuntimePath(home))).toBe(false)
 
-      // The service reads the stop (fenced by its token) while still starting, ends there, and gives the home back.
-      await vi.waitFor(() => expect(logs.join('')).toContain('Shutting down MMS (stop-request)'), { timeout: 5_000 })
+      // The service reads the stop (fenced by its token) as a quit while still starting, ends there, and gives the home back.
+      await vi.waitFor(() => expect(logs.join('')).toContain('Shutting down MMS (gui-quit)'), { timeout: 5_000 })
       releaseCreation()
       await service
       expect(existsSync(getMmsStopRequestPath(home, token))).toBe(false)
@@ -205,7 +205,7 @@ describe('Quit from the tray', () => {
       const logs: string[] = []
       const state = await runDaemonForeground({ homeDir: home, ownerToken: spawnedToken, skipSignals: true, onLog: (msg) => logs.push(msg) })
       expect(state.shuttingDown).toBe(true)
-      expect(logs.join('')).toContain('Shutting down MMS (stop-request)')
+      expect(logs.join('')).toContain('Shutting down MMS (gui-quit)')
       expect(readOwnerRecord(home)?.token).toBe(other.owner.token)
       expect(readStopRequest(home, spawnedToken)).toBeNull()
     } finally {

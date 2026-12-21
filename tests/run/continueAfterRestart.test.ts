@@ -59,10 +59,11 @@ describe('continue after restart (SPEC §16.4)', () => {
       continuationOfRunId: sent.runId
     })
     const response = await send()
-    expect(response.message).toBe('continuing: Continue where you left off.')
+    // The agent is told what the restart cut off, ahead of the continue message (SPEC §12.5 step 5).
+    expect(response.message).toBe('continuing: The Mousse daemon restarted during the previous turn. Interrupted: 1 run(s). It restarted after a crash.\n\nContinue where you left off.')
     const continued = second.engine.getRun(response.runId!)!
     expect(continued).toMatchObject({ ordinal: 2, status: 'completed', clientRequestId: `continue:${sent.runId}`, outcome: { continuationOf: sent.runId } })
-    expect(second.orch.getMessages(thread.id).some((message) => message.role === 'system' && message.content === 'Continuing run 1 after a restart.')).toBe(true)
+    expect(second.orch.getMessages(thread.id).some((message) => message.role === 'system' && message.content === 'Continuing run 1 after a crash.')).toBe(true)
 
     const replay = await send()
     expect(replay).toMatchObject({ runId: continued.runId, replayed: true })
@@ -219,6 +220,8 @@ describe('continue after restart (SPEC §16.4)', () => {
     })
   })
 
+  // With `resumeAfterRestart` off (or after a quit), what a crash cut off waits for Continue; with it on, the same send is
+  // started again instead (resumeAfterRestart.test.ts, runEngineBoot.test.ts).
   describe('a turn a crash cut off (no clean shutdown) is recorded at boot', () => {
     const rows = (d: Phase6Daemon, threadId: string) =>
       d.store.loadThreadData(threadId).messages.map((message) => [message.role, message.content, ...(message.hidden ? ['hidden'] : []), ...(message.streaming ? ['streaming'] : []), ...(message.incomplete ? ['incomplete'] : [])])
@@ -246,7 +249,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       await first.crash()
 
       const pi = piAdapter((input) => `reply to ${input.prompt}`)
-      const second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true })
+      const second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(second)
       expect(second.boot.interrupted).toEqual([runId])
       expect(second.engine.getRun(runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
@@ -280,7 +283,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       })
       let second: Phase6Daemon
       try {
-        second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true })
+        second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       } finally {
         acknowledge.mockRestore()
       }
@@ -293,7 +296,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       expect(saved.messages.filter((message) => message.role === 'system').map((message) => message.turnId)).toEqual([runId])
       await second.crash()
 
-      const third = phase6Daemon(dir, [pi], { pid: 3, orchestratorBoot: true })
+      const third = phase6Daemon(dir, [pi], { pid: 3, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(third)
       expect(third.store.loadThreadData(thread.id)).toEqual(saved)
       expect(third.engine.pendingRestartTranscripts()).toEqual([])
@@ -314,7 +317,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       const lease = getExecutionLeasePath(threadDir)
       const stamp = new Date().toISOString()
       writeFileSync(lease, JSON.stringify({ pid: process.ppid, token: 'peer-token', processInstanceId: 'peer-instance', acquiredAt: stamp, heartbeatAt: stamp, source: 'cli' }))
-      const booted = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 2, orchestratorBoot: true })
+      const booted = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 2, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(booted)
       expect(booted.engine.pendingRestartTranscripts().map((run) => run.runId)).toEqual([runId])
       rmSync(lease, { force: true })
@@ -327,7 +330,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       }))
       await booted.crash()
 
-      const third = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 3, orchestratorBoot: true })
+      const third = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 3, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(third)
       // Out of order beats lost: the message is kept, says it never ran, and no interrupted line lands after the later turn.
       const recovered = third.store.loadThreadData(thread.id)
@@ -366,7 +369,8 @@ describe('continue after restart (SPEC §16.4)', () => {
       await expect(send(false)).rejects.toThrow()
       expect(pi.turns).toEqual([])
       await send(true)
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Continue where you left off.'])
+      // The agent is told which tools may have run, ahead of the continue message.
+      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['The Mousse daemon restarted during the previous turn. Interrupted: 1 run(s). It restarted after a crash. These tool calls may have run without a recorded result; verify before repeating: bash.\n\nContinue where you left off.'])
     })
   })
 })
