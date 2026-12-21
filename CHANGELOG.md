@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Signing in to Mousse Plus again on a computer that lost its networking keys now offers to replace its old entry, so it no longer shows up twice.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.
 - A newly paired phone now asks once whether it may use your bots, answered with Allow or Don't allow, instead of a switch with a separate Save.

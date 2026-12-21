@@ -81,6 +81,7 @@ export class MousseMainService extends MmsProfileServices {
       installationHome,
       personal: true,
       profileId,
+      defaultProfile: isDefault,
       inheritProcessEnvironment: isDefault,
       includeExternalCliConfigs: isDefault
     })

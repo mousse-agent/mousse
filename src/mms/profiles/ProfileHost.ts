@@ -531,6 +531,7 @@ export class ProfileHost {
       personal: true,
       profileId: record.id,
       listProfiles: () => this.manager.list().map((profile) => ({ id: profile.id, displayName: profile.displayName })),
+      defaultProfile: isDefault,
       inheritProcessEnvironment: isDefault,
       includeExternalCliConfigs: isDefault
     })

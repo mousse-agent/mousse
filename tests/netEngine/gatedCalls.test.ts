@@ -70,6 +70,7 @@ function computer(kind: ComputerStatusKind, options: { deadlines?: boolean; answ
   const engine = new NetEngineService({
     profileDir: 'unused',
     profileId: 'p1',
+    deviceScope: 'profile:unused:p1',
     net: { onSetAside: () => undefined } as never,
     bridge: () => ({ router: { client: routed } }) as never
   })

@@ -376,6 +376,8 @@ export class NetEngineService implements EngineDirectoryPort {
       profileDir: string
       installationHome?: string
       profileId: string
+      /** What the helper's device mark is scoped to (`helperDeviceScope`): Plus offers to replace this device's old entry. */
+      deviceScope: string
       net: NetService
       /** This computer's key and id, which prove it in each hello (`computerProof.ts`). Absent: plain hellos only. */
       computer?: ComputerIdentity
@@ -3099,7 +3101,7 @@ export class NetEngineService implements EngineDirectoryPort {
         env
       )
     }
-    return launchHelper(binary, this.endpointPath, insecure, options.port, env)
+    return launchHelper(binary, this.endpointPath, insecure, options.port, env, this.options.deviceScope)
   }
 
   private writeSettings(enabled: boolean): void {
