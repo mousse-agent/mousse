@@ -1,14 +1,44 @@
 /**
  * macOS Local Network privacy denial detection: only declare `local_network_denied` when
  * (1) a real non-tunnel LAN interface failed, (2) the error is EHOSTUNREACH, and (3) Mousse already reached a public
- * address (no third-party probe; a name counts only by the addresses it resolves to). Checks are single-flight and
- * cooldown-limited; a changed link set, or new evidence for the same one, is re-evaluated after the cooldown.
+ * address (no third-party probe; a name counts only by the addresses it resolves to). One check runs at a time with
+ * one queued after it, starts are 10 s apart, only the latest check's answer is published, and blocked links are
+ * checked again every minute.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { anyReachedPublicAddress, createSystemLookup, LAN_ACCESS_COOLDOWN_MS, LanAccessMonitor, reachedPublicAddress } from '../../src/mms/netEngine/lanAccess'
+import { anyReachedPublicAddress, createSystemLookup, LAN_ACCESS_COOLDOWN_MS, LAN_ACCESS_REFRESH_MS, LanAccessMonitor, reachedPublicAddress } from '../../src/mms/netEngine/lanAccess'
 
 const flush = async () => {
   for (let i = 0; i < 4; i++) await Promise.resolve()
+}
+
+/** Time for a monitor: `advance` moves the clock and runs the timers that fall due, in order. */
+function fakeClock(start = 5_000) {
+  let now = start
+  let next = 1
+  const timers = new Map<number, { at: number; fn: () => void }>()
+  return {
+    now: () => now,
+    schedule: (fn: () => void, ms: number) => {
+      const id = next++
+      timers.set(id, { at: now + ms, fn })
+      return id as unknown as ReturnType<typeof setTimeout>
+    },
+    cancel: (handle: ReturnType<typeof setTimeout>) => { timers.delete(handle as unknown as number) },
+    advance: async (ms: number) => {
+      const until = now + ms
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= until).sort(([, a], [, b]) => a.at - b.at)[0]
+        if (!due) break
+        timers.delete(due[0])
+        now = due[1].at
+        due[1].fn()
+        await flush()
+      }
+      now = until
+      await flush()
+    }
+  }
 }
 
 describe('whether a connection that succeeded reached a public address', () => {
@@ -81,32 +111,34 @@ describe('several connections at once', () => {
 })
 
 describe('the system lookup, with a resolver that never answers', () => {
-  it('holds one lookup per name and no waiting check, and answers at once once it is overdue', async () => {
+  it('never has more than one lookup out per name, and answers at once once it is overdue', async () => {
     let now = 0
     const resolve = vi.fn(() => new Promise<string[]>(() => undefined))
-    const lookup = createSystemLookup({ resolve, timeoutMs: 5, retryAfterMs: 1_000, now: () => now })
+    const lookup = createSystemLookup({ resolve, timeoutMs: 5, now: () => now })
     const first = lookup('stuck.example')
     expect(lookup.waiting()).toBe(1)
     expect(await first).toEqual([])
     expect(lookup.waiting()).toBe(0)
 
-    // Overdue: every later check answers at once, and none waits on the lookup or starts another.
-    now = 10
-    const checks = Array.from({ length: 50 }, () => lookup('stuck.example'))
-    expect(lookup.waiting()).toBe(0)
-    const later = await Promise.all(checks)
-    expect(later.every((answer) => answer.length === 0)).toBe(true)
-    expect(later).toHaveLength(50)
+    // However long it stays out, checks of that name answer at once, start nothing and wait on nothing.
+    for (const at of [10, 60_000, 3_600_000]) {
+      now = at
+      const checks = Array.from({ length: 20 }, () => lookup('stuck.example'))
+      expect(lookup.waiting()).toBe(0)
+      expect((await Promise.all(checks)).every((answer) => answer.length === 0)).toBe(true)
+    }
+    await flush()
     expect(resolve).toHaveBeenCalledTimes(1)
     expect(lookup.running()).toBe(1)
-    expect(lookup.waiting()).toBe(0)
+  })
 
-    // Long overdue: the name is looked up again, still one lookup held for it.
-    now = 1_000
-    void lookup('stuck.example')
+  it('holds lookups for a bounded number of names', async () => {
+    const resolve = vi.fn(() => new Promise<string[]>(() => undefined))
+    const lookup = createSystemLookup({ resolve, timeoutMs: 1, maxNames: 64 })
+    await Promise.all(Array.from({ length: 200 }, (_, i) => lookup(`name-${i}.example`)))
     await flush()
-    expect(resolve).toHaveBeenCalledTimes(2)
-    expect(lookup.running()).toBe(1)
+    expect(lookup.running()).toBe(64)
+    expect(resolve).toHaveBeenCalledTimes(64)
   })
 })
 
@@ -185,143 +217,126 @@ describe('LanAccessMonitor', () => {
     expect(probe).toHaveBeenCalledTimes(2)
   })
 
-  it('runs single-flight and re-evaluates a changed blocked link set once cooldown expires', async () => {
-    let now = 5_000
-    let scheduled: (() => void) | undefined
-    let resolveFirst!: (value: boolean) => void
-    let reachable = false
-    const probe = vi.fn()
-      .mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolveFirst = resolve }))
-      .mockImplementation(() => reachable)
-    const monitor = new LanAccessMonitor({
-      platform: 'darwin',
-      offLanReachable: probe,
-      now: () => now,
-      cooldownMs: LAN_ACCESS_COOLDOWN_MS,
-      schedule: (fn) => {
-        scheduled = fn
-        return 1 as unknown as ReturnType<typeof setTimeout>
-      },
-      cancel: () => {
-        scheduled = undefined
-      },
-      changed: () => undefined
-    })
-
-    for (let i = 0; i < 10; i++) {
-      monitor.update([{ link: 'en1', code: 'EHOSTUNREACH' }])
-    }
-    await flush()
+  it('runs one check at a time with one queued after it, and starts checks at least 10 s apart', async () => {
+    const clock = fakeClock()
+    const answers: Array<(reachable: boolean) => void> = []
+    const probe = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve) }))
+    const monitor = new LanAccessMonitor({ platform: 'darwin', offLanReachable: probe, changed: () => undefined, ...clock })
+    for (let i = 0; i < 10; i++) monitor.update([{ link: 'en1', code: 'EHOSTUNREACH' }])
+    monitor.recheck()
     expect(probe).toHaveBeenCalledTimes(1)
 
-    resolveFirst(false)
-    await flush()
-    expect(monitor.state()).toEqual({ state: 'ok' })
-
-    // Reachability returns and a changed set of blocked links arrives during cooldown.
-    reachable = true
-    now += LAN_ACCESS_COOLDOWN_MS - 500
-    monitor.update([
-      { link: 'en1', code: 'EHOSTUNREACH' },
-      { link: 'en2', code: 'EHOSTUNREACH' }
-    ])
-    await flush()
-    // Still inside cooldown: not checked yet, but deferred instead of discarded.
+    // A changed set arrives while the first check runs, which takes longer than the spacing: nothing starts beside it.
+    monitor.update([{ link: 'en1', code: 'EHOSTUNREACH' }, { link: 'en2', code: 'EHOSTUNREACH' }])
+    await clock.advance(LAN_ACCESS_COOLDOWN_MS * 2)
     expect(probe).toHaveBeenCalledTimes(1)
-    expect(scheduled).toBeDefined()
 
-    // Once cooldown expires, the deferred update runs and detects the block without requiring another report.
-    now += 500
-    scheduled?.()
+    // The first answers; the one queued (the changed set) starts then, and its answer is published.
+    answers[0](false)
     await flush()
     expect(probe).toHaveBeenCalledTimes(2)
-    expect(monitor.state()).toEqual({
-      state: 'blocked',
-      reason: 'local_network_denied',
-      interfaces: ['en1', 'en2'],
-      errno: 'EHOSTUNREACH'
-    })
+    answers[1](true)
+    await flush()
+    expect(monitor.state()).toEqual({ state: 'blocked', reason: 'local_network_denied', interfaces: ['en1', 'en2'], errno: 'EHOSTUNREACH' })
+
+    // The next start waits until 10 s after the last one.
+    monitor.recheck()
+    monitor.recheck()
+    await clock.advance(LAN_ACCESS_COOLDOWN_MS - 1)
+    expect(probe).toHaveBeenCalledTimes(2)
+    await clock.advance(1)
+    expect(probe).toHaveBeenCalledTimes(3)
+    answers[2](true)
+    // Two rechecks queued one check, not two.
+    await clock.advance(LAN_ACCESS_COOLDOWN_MS)
+    expect(probe).toHaveBeenCalledTimes(3)
   })
 
   it('checks the same blocked links again when evidence arrives later (the front reports them only once)', async () => {
-    let now = 5_000
-    let scheduled: (() => void) | undefined
+    const clock = fakeClock()
     let reachable = false
-    const probe = vi.fn(() => reachable)
-    const monitor = new LanAccessMonitor({
-      platform: 'darwin',
-      offLanReachable: probe,
-      evidence: () => String(reachable),
-      now: () => now,
-      schedule: (fn) => {
-        scheduled = fn
-        return 1 as unknown as ReturnType<typeof setTimeout>
-      },
-      cancel: () => {
-        scheduled = undefined
-      },
-      changed: () => undefined
-    })
+    const monitor = new LanAccessMonitor({ platform: 'darwin', offLanReachable: () => reachable, changed: () => undefined, ...clock })
     monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
     await flush()
     expect(monitor.state()).toEqual({ state: 'ok' })
 
     // Mousse Plus connects a moment later; the links stay blocked, so the front says nothing more.
     reachable = true
-    now += 1_000
+    await clock.advance(1_000)
     monitor.recheck()
-    now += LAN_ACCESS_COOLDOWN_MS
-    scheduled?.()
-    await flush()
-    expect(monitor.state()).toEqual({
-      state: 'blocked',
-      reason: 'local_network_denied',
-      interfaces: ['en0'],
-      errno: 'EHOSTUNREACH'
-    })
+    await clock.advance(LAN_ACCESS_COOLDOWN_MS)
+    expect(monitor.state().state).toBe('blocked')
 
     // Links that recovered leave nothing to check again.
     monitor.update([])
-    reachable = true
     monitor.recheck()
-    await flush()
+    await clock.advance(LAN_ACCESS_REFRESH_MS * 2)
     expect(monitor.state()).toEqual({ state: 'ok' })
   })
 
   it('a shown denial clears when the evidence goes away (internet lost), with the same links still blocked', async () => {
-    let now = 5_000
-    let scheduled: (() => void) | undefined
+    const clock = fakeClock()
     let reachable = true
-    const monitor = new LanAccessMonitor({
-      platform: 'darwin',
-      offLanReachable: () => reachable,
-      evidence: () => String(reachable),
-      now: () => now,
-      schedule: (fn) => {
-        scheduled = fn
-        return 1 as unknown as ReturnType<typeof setTimeout>
-      },
-      cancel: () => {
-        scheduled = undefined
-      },
-      changed: () => undefined
-    })
+    const monitor = new LanAccessMonitor({ platform: 'darwin', offLanReachable: () => reachable, changed: () => undefined, ...clock })
     monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
     await flush()
     expect(monitor.state().state).toBe('blocked')
 
     reachable = false
     monitor.recheck()
-    now += LAN_ACCESS_COOLDOWN_MS
-    scheduled?.()
-    await flush()
+    await clock.advance(LAN_ACCESS_COOLDOWN_MS)
     expect(monitor.state()).toEqual({ state: 'ok' })
+  })
+
+  it('sees DNS recover for the same relay name with no event at all', async () => {
+    const clock = fakeClock()
+    let answers: string[] = []
+    const lookup = async () => answers
+    const monitor = new LanAccessMonitor({
+      platform: 'darwin',
+      // The same registered relay throughout; only what its name resolves to changes.
+      offLanReachable: () => anyReachedPublicAddress(['relay.example.net:8443'], lookup),
+      changed: () => undefined,
+      ...clock
+    })
+    monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
+    await flush()
+    expect(monitor.state().state).toBe('ok')
+
+    answers = ['93.184.216.34']
+    await clock.advance(LAN_ACCESS_REFRESH_MS)
+    expect(monitor.state().state).toBe('blocked')
+  })
+
+  it('an unrelated relay coming and going beside a stable public one never hides its answer', async () => {
+    const clock = fakeClock()
+    const published: string[] = []
+    let flapping = true
+    // Each lookup takes a second, so the other relay comes and goes while checks run.
+    const lookup = (host: string) => new Promise<string[]>((resolve) => {
+      clock.schedule(() => resolve(host === 'stable.example.net' ? ['93.184.216.34'] : ['192.168.0.50']), 1_000)
+    })
+    const monitor = new LanAccessMonitor({
+      platform: 'darwin',
+      offLanReachable: () => anyReachedPublicAddress(
+        ['stable.example.net:8443', ...(flapping ? ['relay.home.arpa:8443'] : [])], lookup),
+      changed: () => published.push(monitor.state().state),
+      ...clock
+    })
+    monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
+    for (let i = 0; i < 80; i++) {
+      flapping = !flapping
+      monitor.recheck()
+      await clock.advance(500)
+    }
+    expect(published).toEqual(['blocked'])
+    expect(monitor.state().state).toBe('blocked')
   })
 
   it("a replacement front reporting during the old front's check is checked on its own, and the old answer is dropped", async () => {
     const answers: Array<(reachable: boolean) => void> = []
     const probe = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve) }))
-    const monitor = new LanAccessMonitor({ platform: 'darwin', offLanReachable: probe, changed: () => undefined })
+    const monitor = new LanAccessMonitor({ platform: 'darwin', offLanReachable: probe, changed: () => undefined, ...fakeClock() })
     monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
     expect(probe).toHaveBeenCalledTimes(1)
 
@@ -337,52 +352,5 @@ describe('LanAccessMonitor', () => {
     answers[0](false)
     await flush()
     expect(monitor.state()).toMatchObject({ state: 'blocked', interfaces: ['en1'] })
-  })
-
-  it('a check that started in an outage does not publish its answer once the evidence came back meanwhile', async () => {
-    let now = 5_000
-    let scheduled: (() => void) | undefined
-    let plus = true
-    const answers: Array<(reachable: boolean) => void> = []
-    const published: string[] = []
-    const monitor = new LanAccessMonitor({
-      platform: 'darwin',
-      // The check reads Plus at once; with Plus away it waits on DNS for the relay name.
-      offLanReachable: () => (plus ? true : new Promise<boolean>((resolve) => { answers.push(resolve) })),
-      evidence: () => (plus ? 'plus' : 'relay.example.net'),
-      now: () => now,
-      schedule: (fn) => {
-        scheduled = fn
-        return 1 as unknown as ReturnType<typeof setTimeout>
-      },
-      cancel: () => {
-        scheduled = undefined
-      },
-      changed: () => published.push(monitor.state().state)
-    })
-    monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
-    await flush()
-    expect(published).toEqual(['blocked'])
-
-    // Plus goes away; the check that follows waits on DNS.
-    plus = false
-    monitor.recheck()
-    now += LAN_ACCESS_COOLDOWN_MS
-    scheduled?.()
-    expect(answers).toHaveLength(1)
-
-    // Plus comes back while that lookup runs, then the lookup fails.
-    plus = true
-    monitor.recheck()
-    answers[0](false)
-    await flush()
-    expect(published).toEqual(['blocked'])
-
-    // The links are checked again from the evidence as it is now.
-    now += LAN_ACCESS_COOLDOWN_MS
-    scheduled?.()
-    await flush()
-    expect(published).toEqual(['blocked'])
-    expect(monitor.state().state).toBe('blocked')
   })
 })

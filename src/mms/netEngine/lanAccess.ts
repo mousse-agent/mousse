@@ -36,40 +36,44 @@ export type HostLookup = (host: string) => Promise<string[]>
 const LOOKUP_TIMEOUT_MS = 2_000
 
 /**
- * A resolver whose answers count only within `timeoutMs`. A lookup cannot be cancelled, so one name has at most one
- * lookup running, and it holds only the checks still waiting for it: a check that times out leaves it, and once the
- * lookup is older than `timeoutMs` every check of that name answers "no addresses" at once, waiting on nothing. One
- * still unsettled after `retryAfterMs` is given up and the name looked up again, at most that often. `resolve` is the
- * system resolver; tests pass their own.
+ * A resolver whose answers count only within `timeoutMs`. A lookup cannot be cancelled, so there is never more than one
+ * outstanding lookup per name: a check of a name whose lookup is still outstanding past `timeoutMs` answers "no
+ * addresses" at once, starts nothing and waits on nothing, until that lookup settles. At most `maxNames` names have a
+ * lookup outstanding; a check of another name answers "no addresses" until one settles. A lookup holds only the checks
+ * still waiting for it. `resolve` is the system resolver; tests pass their own.
  */
 export function createSystemLookup(opts: {
   resolve?: (host: string) => Promise<string[]>
   timeoutMs?: number
-  retryAfterMs?: number
+  maxNames?: number
   now?: () => number
 } = {}): HostLookup & { running(): number; waiting(): number } {
   const resolve = opts.resolve ?? (async (host: string) =>
     (await dns.lookup(host, { all: true, verbatim: true })).map((entry) => entry.address))
   const timeoutMs = opts.timeoutMs ?? LOOKUP_TIMEOUT_MS
-  const retryAfterMs = opts.retryAfterMs ?? 30 * timeoutMs
+  const maxNames = opts.maxNames ?? 64
   const now = opts.now ?? (() => Date.now())
-  const running = new Map<string, { startedAt: number; waiters: Set<(addresses: string[]) => void> }>()
+  const outstanding = new Map<string, { startedAt: number; waiters: Set<(addresses: string[]) => void> }>()
   const start = (host: string) => {
     const entry = { startedAt: now(), waiters: new Set<(addresses: string[]) => void>() }
-    running.set(host, entry)
+    outstanding.set(host, entry)
     void Promise.resolve()
       .then(() => resolve(host))
       .catch(() => [] as string[])
       .then((addresses) => {
-        if (running.get(host) === entry) running.delete(host)
+        outstanding.delete(host)
         for (const settle of [...entry.waiters]) settle(addresses)
       })
     return entry
   }
   const lookup = (host: string): Promise<string[]> => {
-    let entry = running.get(host)
-    if (!entry || now() - entry.startedAt >= retryAfterMs) entry = start(host)
-    else if (now() - entry.startedAt >= timeoutMs) return Promise.resolve([])
+    let entry = outstanding.get(host)
+    if (entry) {
+      if (now() - entry.startedAt >= timeoutMs) return Promise.resolve([])
+    } else {
+      if (outstanding.size >= maxNames) return Promise.resolve([])
+      entry = start(host)
+    }
     const current = entry
     return new Promise<string[]>((settle) => {
       const done = (addresses: string[]): void => {
@@ -83,8 +87,8 @@ export function createSystemLookup(opts: {
     })
   }
   return Object.assign(lookup, {
-    running: () => running.size,
-    waiting: () => [...running.values()].reduce((sum, entry) => sum + entry.waiters.size, 0)
+    running: () => outstanding.size,
+    waiting: () => [...outstanding.values()].reduce((sum, entry) => sum + entry.waiters.size, 0)
   })
 }
 
@@ -141,6 +145,9 @@ export async function anyReachedPublicAddress(endpoints: Iterable<string>, looku
 
 type TimerHandle = ReturnType<typeof setTimeout>
 
+/** While links stay blocked, how often they are checked again with no event at all (a name's DNS recovering). */
+export const LAN_ACCESS_REFRESH_MS = 60_000
+
 /**
  * Owns the daemon's structured macOS Local Network privacy state (`NetEngineStatus.lanAccess`).
  *
@@ -150,55 +157,53 @@ type TimerHandle = ReturnType<typeof setTimeout>
  * 3. Mousse already has real off-LAN reachability: a connection that succeeded to a public address, whatever named it
  *    (`reachedPublicAddress`), connected Mousse Plus, or a Mousse relay. No third-party probe is sent.
  *
- * The state is always derived from the latest inputs. Checks are single-flight and rate-limited by `cooldownMs`; the
- * latest report or recheck arriving during a check or the cooldown always runs once it may, and a check whose inputs
- * were replaced meanwhile (a reset, a replacement front) is dropped. New evidence, gained or lost, checks the same
- * blocked links again (`recheck`): the front reports a set of links only when it changes, so the last one is kept until
- * the links recover or the front closes.
+ * One rule decides when a check runs and whether its answer counts:
+ * - at most one check runs, with at most one queued after it (a report, a recheck or the refresh queues one);
+ * - checks start at least `cooldownMs` apart;
+ * - an answer is published only if no newer check has started, and the front was not reset, since it began;
+ * - while links stay blocked (the state is `blocked`, or not yet known to be), they are checked again every
+ *   `refreshMs`, so evidence that changes without an event (DNS recovering for the same name) is seen.
+ * The front reports a set of blocked links only when it changes, so the last set is kept until the links recover or
+ * the front closes.
  */
 export class LanAccessMonitor {
   private current: LanAccessState = { state: 'ok' }
-  /** Generation of the inputs: every reset and every check takes a new one, and only the latest check's answer counts. */
+  /** Every check start and every reset takes the next number; only the latest check's answer is published. */
   private seq = 0
-  /** The generation of the check in flight, if any. */
+  /** The number of the check in flight, if any. */
   private running: number | undefined
-  /** The latest blocked links waiting for a check; a newer report or recheck replaces it. */
-  private pending: readonly BlockedLanLink[] | undefined
-  /** The links last reported blocked, kept while they stay blocked: the front does not report the same set again. */
+  /** A check is queued after the running one (or after the cooldown). */
+  private queued = false
+  /** The links last reported blocked, kept while they stay blocked. */
   private lastDenied: readonly BlockedLanLink[] | undefined
+  private lastStartAt: number | undefined
   private cooldownTimer: TimerHandle | undefined
-  private lastCheckAt: number | undefined
-  /** The evidence the latest check started from (`evidence`). */
-  private checkedEvidence: string | undefined
+  private refreshTimer: TimerHandle | undefined
   private readonly platform: NodeJS.Platform
   private readonly offLanReachable: () => boolean | Promise<boolean>
-  private readonly evidence: () => string
   private readonly changed: () => void
   private readonly now: () => number
   private readonly cooldownMs: number
+  private readonly refreshMs: number
   private readonly schedule: (fn: () => void, ms: number) => TimerHandle
   private readonly cancel: (handle: TimerHandle) => void
 
   constructor(options: {
     platform?: NodeJS.Platform
     offLanReachable?: () => boolean | Promise<boolean>
-    /**
-     * What `offLanReachable` reads, as a key that changes whenever it does (Plus, registered relays, live routes). A
-     * check's answer counts only while the evidence is still the one it started from.
-     */
-    evidence?: () => string
     changed: () => void
     now?: () => number
     cooldownMs?: number
+    refreshMs?: number
     schedule?: (fn: () => void, ms: number) => TimerHandle
     cancel?: (handle: TimerHandle) => void
   }) {
     this.platform = options.platform ?? process.platform
     this.offLanReachable = options.offLanReachable ?? (() => false)
-    this.evidence = options.evidence ?? (() => '')
     this.changed = options.changed
     this.now = options.now ?? (() => Date.now())
     this.cooldownMs = options.cooldownMs ?? LAN_ACCESS_COOLDOWN_MS
+    this.refreshMs = options.refreshMs ?? LAN_ACCESS_REFRESH_MS
     this.schedule =
       options.schedule ??
       ((fn, ms) => {
@@ -213,15 +218,15 @@ export class LanAccessMonitor {
     return this.current
   }
 
-  /** The front closed or was replaced: nothing it reported stands, and a check still running is dropped. */
+  /** The front closed or was replaced: nothing it reported stands, and a check still running is not published. */
   reset(): void {
     this.seq += 1
     this.running = undefined
-    this.pending = undefined
+    this.queued = false
     this.lastDenied = undefined
-    this.checkedEvidence = undefined
-    this.clearCooldownTimer()
-    this.lastCheckAt = undefined
+    this.lastStartAt = undefined
+    this.cooldownTimer = this.clearTimer(this.cooldownTimer)
+    this.refreshTimer = this.clearTimer(this.refreshTimer)
     this.set({ state: 'ok' })
   }
 
@@ -233,61 +238,42 @@ export class LanAccessMonitor {
       return
     }
     this.lastDenied = denied
-    this.request(denied)
+    this.request()
   }
 
-  /**
-   * Off-LAN evidence may have changed (Mousse Plus connected or went away, a relay registered, a connection came up or
-   * dropped): links still blocked are checked again, shown or not, with the same single flight and cooldown as a report.
-   * Evidence the latest check already started from needs no new check.
-   */
+  /** Off-LAN evidence may have changed (an engine status change): blocked links are checked again. */
   recheck(): void {
-    if (!this.lastDenied?.length) return
-    if (this.running === undefined && !this.pending && this.evidence() === this.checkedEvidence) return
-    this.request(this.lastDenied)
+    this.request()
   }
 
-  private request(denied: readonly BlockedLanLink[]): void {
-    this.pending = denied
+  private request(): void {
+    if (!this.lastDenied?.length) return
+    this.queued = true
     this.pump()
   }
 
-  /** Runs the latest pending check once nothing is in flight and the cooldown has passed. */
+  /** Starts the queued check once none runs and the cooldown since the last start has passed. */
   private pump(): void {
-    if (this.running !== undefined || !this.pending) return
+    if (this.running !== undefined || !this.queued || !this.lastDenied?.length) return
     const now = this.now()
-    if (this.lastCheckAt !== undefined && now - this.lastCheckAt < this.cooldownMs) {
-      this.ensureCooldownTimer(this.cooldownMs - (now - this.lastCheckAt))
+    const wait = this.lastStartAt === undefined ? 0 : this.cooldownMs - (now - this.lastStartAt)
+    if (wait > 0) {
+      this.cooldownTimer ??= this.schedule(() => {
+        this.cooldownTimer = undefined
+        this.pump()
+      }, wait)
       return
     }
-    this.clearCooldownTimer()
-    const denied = this.pending
-    this.pending = undefined
-    this.runCheck(denied, now)
-  }
-
-  private clearCooldownTimer(): void {
-    if (this.cooldownTimer !== undefined) {
-      this.cancel(this.cooldownTimer)
-      this.cooldownTimer = undefined
-    }
-  }
-
-  private ensureCooldownTimer(delayMs: number): void {
-    if (this.cooldownTimer !== undefined) return
-    this.cooldownTimer = this.schedule(() => {
-      this.cooldownTimer = undefined
-      this.pump()
-    }, Math.max(0, delayMs))
+    this.cooldownTimer = this.clearTimer(this.cooldownTimer)
+    this.queued = false
+    this.runCheck(this.lastDenied, now)
   }
 
   private runCheck(denied: readonly BlockedLanLink[], startedAt: number): void {
     const interfaces = [...new Set(denied.map((entry) => entry.link))].sort()
     const run = ++this.seq
     this.running = run
-    this.lastCheckAt = startedAt
-    const evidence = this.evidence()
-    this.checkedEvidence = evidence
+    this.lastStartAt = startedAt
     let outcome: Promise<boolean>
     try {
       outcome = Promise.resolve(this.offLanReachable())
@@ -298,20 +284,24 @@ export class LanAccessMonitor {
       .catch(() => false)
       .then((reachable) => {
         if (this.running === run) this.running = undefined
-        // A reset or a newer check since: this answer is about inputs that no longer stand.
-        if (run === this.seq) {
-          if (this.evidence() === evidence) {
-            this.set(reachable
-              ? { state: 'blocked', reason: 'local_network_denied', interfaces, errno: 'EHOSTUNREACH' }
-              : { state: 'ok' })
-          } else if (this.lastDenied?.length) {
-            // The evidence changed while this check ran (Plus came back during a lookup): its answer is dropped, and the
-            // links are checked again from the evidence as it is now.
-            this.pending ??= this.lastDenied
-          }
+        if (run !== this.seq) return
+        this.set(reachable
+          ? { state: 'blocked', reason: 'local_network_denied', interfaces, errno: 'EHOSTUNREACH' }
+          : { state: 'ok' })
+        this.refreshTimer = this.clearTimer(this.refreshTimer)
+        if (this.lastDenied?.length) {
+          this.refreshTimer = this.schedule(() => {
+            this.refreshTimer = undefined
+            this.request()
+          }, this.refreshMs)
         }
         this.pump()
       })
+  }
+
+  private clearTimer(handle: TimerHandle | undefined): undefined {
+    if (handle !== undefined) this.cancel(handle)
+    return undefined
   }
 
   private set(next: LanAccessState): void {

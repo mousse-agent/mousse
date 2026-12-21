@@ -337,7 +337,6 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Structured macOS Local Network privacy denial state, owned here and pushed to windows via `status()`. */
   readonly lanAccess = new LanAccessMonitor({
     offLanReachable: () => this.hasOffLanReachability(),
-    evidence: () => JSON.stringify(this.offLanEvidence()),
     changed: () => this.changed()
   })
   /**
@@ -2533,7 +2532,7 @@ export class NetEngineService implements EngineDirectoryPort {
       // A window that missed it reads again on focus.
     }
     // Off-LAN evidence may have changed (Plus connected or went away, a relay registered, a connection came up or
-    // dropped): blocked links are checked again. The front does not report the same blocked links twice.
+    // dropped): blocked links are checked again, within the monitor's spacing. The front does not report them twice.
     this.lanAccess.recheck()
   }
 
@@ -3435,8 +3434,7 @@ export class NetEngineService implements EngineDirectoryPort {
 
   /**
    * The off-LAN evidence as it stands, read at once: already decided by connected Mousse Plus, a Mousse relay or a
-   * public Direct QUIC path, or else the endpoints of the connections that succeeded, whose addresses decide. Also the
-   * key a LAN check's answer is tied to (`LanAccessMonitor` `evidence`).
+   * public Direct QUIC path, or else the endpoints of the connections that succeeded, whose addresses decide.
    */
   private offLanEvidence(): { reached: true } | { reached: false; endpoints: string[] } {
     if (this.helper && this.plus.view().plus?.state === 'connected') return { reached: true }
