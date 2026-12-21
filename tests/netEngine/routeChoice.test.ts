@@ -164,6 +164,29 @@ it.skipIf(REAL_HELPER)('marks a route the other computer turned off later as ref
   }
 }, 120_000)
 
+it.skipIf(REAL_HELPER)('adds a tunnel by its https link, trying it at the address the helper dials', async () => {
+  const fabric = new Fabric()
+  fabric.network.minor = 2
+  try {
+    for (const [name, last] of [['link-desk', 1], ['link-book', 2]] as const) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.66.${last}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
+    const desk = await fabric.computer('link-desk')
+    const book = await fabric.computer('link-book')
+    const { callerOnOwner: node } = await fabric.pair(desk, book)
+    await desk.dispatch('netEngine.address.add', { node, address: 'https://studio.example.com' }, true)
+    const device = () => desk.mms.netEngine.status().devices.find(row => row.node === node)
+    expect(device()?.addresses).toContain('wss://studio.example.com/mousse-net/1')
+    const tries = desk.fake!.requests.filter(r => r.op === 'path.try' && !r.activate && r.way === 'direct')
+    expect(tries[0]).toMatchObject({ identity: book.endpoint, address: 'wss://studio.example.com:443/mousse-net/1' })
+    await eventually(() => expect(device()?.routeChoice?.checks).toContainEqual({ key: 'wss://studio.example.com/mousse-net/1', ms: 7 }))
+  } finally {
+    await fabric.close()
+  }
+}, 120_000)
+
 // A route the other computer won't take is never saved: Add address tries it first, and says why.
 it.skipIf(REAL_HELPER).each([
   ['the other computer doesn’t allow its way', (fake: import('./fakeHelper').FakeHelper, route: string) => fake.refusedWays.add('tunnel') && route,

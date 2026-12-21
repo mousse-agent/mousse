@@ -1774,6 +1774,9 @@ export class FakeHelper {
           return reply({ preference: null })
         case 'path.try': {
           const parsed = typeof message.address === 'string' ? parseRoute(message.address) : undefined
+          // As the helper: an address it dials is in its canonical form (an SSH route's needs no port).
+          if (parsed && parsed.kind !== 'ssh' && parsed.canonical !== message.address)
+            return reply({ error: 'bad_route', reason: 'use the canonical route address' })
           const arrives = parsed ? routeClass(parsed) : undefined
           if (this.refusedWays.has(String(message.way)) || (arrives && this.refusedWays.has(arrives)))
             return reply({ error: 'route_not_allowed' })

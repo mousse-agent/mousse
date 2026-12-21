@@ -4223,10 +4223,14 @@ function reachError(error: unknown): unknown {
 
 type RouteTarget = { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string }
 
-/** An address as `path.try` dials it: over the same network when it is a private one, else directly. */
+/**
+ * An address as `path.try` dials it: over the same network when it is a private one, else directly. The helper takes
+ * only an address's canonical form (`wss://host:443/mousse-net/1`, never the stored `wss://host/mousse-net/1` a tunnel's
+ * `https://` link becomes), so that is what it gets.
+ */
 function addressTarget(address: string): RouteTarget {
   const parsed = parseRoute(address)
-  return { way: parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct', address }
+  return { way: parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct', address: parsed?.canonical ?? address }
 }
 
 /** How many times a route just added is tried while the helper says it is busy measuring others. */
