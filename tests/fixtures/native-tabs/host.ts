@@ -285,20 +285,17 @@ app.whenReady().then(async () => {
   await new Promise(resolve => setImmediate(resolve))
   serviceDown = false
   for (const id of ['botHome', 'botRun', 'botOther', 'botStarted']) assert.equal(host.state(me, id).tabs.length, 1, id)
-  // Archiving or removing one bot thread never closes shared bot tabs; deleting the bot does.
+  // Archiving one bot thread closes its tabs alone; the bot's other thread keeps its page in the same session.
+  const runClosed = once(registry!.contents(botRun), 'destroyed')
   host.threadArchived('p1', 'botRun')
-  assert.equal(registry!.contents(botRun).isDestroyed(), false)
-  assert.equal(host.state(me, 'botRun').tabs.length, 1)
+  await runClosed
+  assert.deepEqual(host.state(me, 'botRun').tabs, [])
+  assert.equal(host.state(me, 'botHome').agentTarget, undefined)
   assert.equal(host.state(me, 'botHome').selectedId, botHome)
   assert.equal(registry!.contents(botHome).isDestroyed(), false)
+  // A thread the service no longer has closes once it says so.
   host.threadRemoved('p1', 'botOther')
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(host.state(me, 'botOther').tabs.length, 1)
-  await host.background.forgetSession(
-    { session: { kind: 'bot', botId: 'bot-b' }, erase: false },
-    { profileId: 'p1', requestId: 'forget-bot-b', signal: new AbortController().signal }
-  )
-  await until(() => host.state(me, 'botOther').tabs.length === 0, 'the deleted bot tab to close')
+  await until(() => host.state(me, 'botOther').tabs.length === 0, 'the removed bot thread to close')
   assert.equal(host.state(me, 'botHome').tabs.length, 1)
 
   // Closing a tab ends its document.

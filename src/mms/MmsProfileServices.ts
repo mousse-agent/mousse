@@ -521,7 +521,8 @@ export class MmsProfileServices {
         }
       })
       this.agentBrowserInstance.onTargetChanged((threadId, tabId) => {
-        const home = this.personalBots?.liveBotOfThread(threadId) ? this.personalBots.homeOf(threadId) : undefined
+        const localOnly = this.threads.getThread(threadId)?.localOnly === true
+        const home = !localOnly && this.personalBots?.liveBotOfThread(threadId) ? this.personalBots.homeOf(threadId) : undefined
         this.browserHost.publishTarget(threadId, tabId, home)
       })
     }

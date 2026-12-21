@@ -202,7 +202,7 @@ export class NativeBrowserHost {
     target: (profileId, threadId, tabId, homeThreadId) => {
       if (!tabId) {
         for (const [key, target] of this.targets) {
-          if (target.profileId === profileId && (target.sourceThreadId === threadId || target.threadId === threadId)) {
+          if (target.profileId === profileId && target.sourceThreadId === threadId) {
             this.targets.delete(key)
             this.push({ profileId, threadId: key.slice(profileId.length + 1) })
           }
@@ -517,7 +517,7 @@ export class NativeBrowserHost {
   private async forget(profileId: string, session: BrowserHostForgottenSession, erase: boolean): Promise<number> {
     const closed = this.registry?.closeWhere((owner) => owner.profileId === profileId && (session.kind === 'bot'
       ? owner.session.kind === 'bot' && owner.session.botId === session.botId
-      : owner.session.kind === 'thread' && owner.threadId === session.threadId)) ?? 0
+      : owner.threadId === session.threadId)) ?? 0
     if (!erase) return closed
     if (!this.deps.erasePartition) throw new BrowserHostTransportError('host_error', 'This browser cannot erase site data')
     const partition = session.kind === 'bot'
@@ -734,9 +734,9 @@ export class NativeBrowserHost {
     this.show(surface)
   }
 
-  /** A row of the service says the thread is archived: close its own tabs, never a bot's shared tabs. */
+  /** A row of the service says the thread is archived: its tabs close. Other threads' stay, in the same session too. */
   threadArchived(profileId: string, threadId: string): void {
-    this.registry?.closeWhere((owner) => owner.profileId === profileId && owner.session.kind === 'thread' && owner.threadId === threadId)
+    this.registry?.closeThread({ profileId, threadId })
   }
 
   /**
@@ -765,8 +765,7 @@ export class NativeBrowserHost {
    */
   private checkGone(profileId: string, threadId: string): void {
     const key = `${profileId}\n${threadId}`
-    const hasOwnTab = this.registry?.owners().some(({ owner }) => owner.profileId === profileId && owner.session.kind === 'thread' && owner.threadId === threadId)
-    if (!hasOwnTab) return
+    if (!this.registry?.list({ profileId, threadId }).length) return
     // A second removal can be a real deletion after a routine hidden-row update.
     if (this.checking.has(key)) {
       this.checking.set(key, 'refresh')

@@ -96,16 +96,25 @@ describe('a thread the service no longer lists', () => {
     host.dispose()
   })
 
-  it('never closes or erases shared bot tabs on thread archive or removal; bot forget still cleans them up', async () => {
+  it('keeps canonical home-owned bot tabs when a work thread archives or deletes, and closes direct work-owned tabs', async () => {
     const { host, tabs, erased } = setup(null)
-    host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context)
-    host.threadArchived(PROFILE, 'home-1')
-    host.threadRemoved(PROFILE, 'home-1')
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(tabs.size).toBe(1)
-    expect(erased).toEqual([])
-    await host.background.forgetSession({ session: { kind: 'thread', threadId: 'home-1' }, erase: true }, context)
-    expect(tabs.size).toBe(1)
+    const canonical = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
+    const directWork = host.background.openTab({ threadId: 'work-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
+    const localOnly = host.background.openTab({ threadId: 'work-private', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
+
+    // Archiving a work thread closes only tabs directly owned by that work thread; canonical home page survives.
+    host.threadArchived(PROFILE, 'work-1')
+    expect(tabs.has(canonical.id)).toBe(true)
+    expect(tabs.has(directWork.id)).toBe(false)
+    expect(tabs.has(localOnly.id)).toBe(true)
+
+    // Removing a private work thread closes its thread-owned tab without touching the canonical home page.
+    host.threadRemoved(PROFILE, 'work-private')
+    await vi.waitFor(() => expect(tabs.has(localOnly.id)).toBe(false))
+    expect(tabs.has(canonical.id)).toBe(true)
+    expect(erased).toEqual([browserPartition(PROFILE, { kind: 'thread' }, 'work-private')])
+
+    // Forgetting the bot still closes canonical bot tabs and erases the bot partition.
     await host.background.forgetSession({ session: { kind: 'bot', botId: 'bot-1' }, erase: true }, context)
     expect(tabs.size).toBe(0)
     expect(erased).toContain(browserPartition(PROFILE, { kind: 'bot', botId: 'bot-1' }, 'home-1'))
@@ -135,20 +144,28 @@ describe('agent tab bounds and targets', () => {
     host.dispose()
   })
 
-  it('tracks bot run target under the home thread and keeps a newer run target when an older run clears', () => {
+  it('tracks bot run target under the home thread and clears only by actual source thread', () => {
     const { host } = setup({ id: 'home-1', botOwned: true, ownerBot: { botId: 'bot-1' } })
+    const a = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
     const b = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
     const c = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
-    host.background.target!(PROFILE, 'run-1', b.id, 'home-1')
-    host.background.target!(PROFILE, 'run-2', c.id, 'home-1')
-    // Older run clearing does not wipe run-2's target on home.
-    host.background.target!(PROFILE, 'run-1', null, 'home-1')
     const mainFrame = {}
     const sender = { id: 1, mainFrame, on: () => undefined, once: () => undefined, send: () => undefined, isDestroyed: () => false }
     const window = { isDestroyed: () => false, webContents: sender, on: () => undefined, once: () => undefined }
     ;(host as unknown as { deps: { window: () => unknown } }).deps.window = () => window
-    const snap = host.state({ sender, senderFrame: mainFrame } as never, 'home-1')
-    expect(snap.agentTarget).toEqual({ profileId: PROFILE, threadId: 'home-1', tabId: c.id })
+    const targetOf = (threadId: string) => host.state({ sender, senderFrame: mainFrame } as never, threadId).agentTarget
+
+    host.background.target!(PROFILE, 'run-1', b.id, 'home-1')
+    host.background.target!(PROFILE, 'run-2', c.id, 'home-1')
+    // Older run clearing does not wipe run-2's target on home.
+    host.background.target!(PROFILE, 'run-1', null, 'home-1')
+    expect(targetOf('home-1')).toEqual({ profileId: PROFILE, threadId: 'home-1', tabId: c.id })
+
+    // Home -> work stale clear: earlier home target A cleared while work run B is newer must not erase B.
+    host.background.target!(PROFILE, 'home-1', a.id, 'home-1')
+    host.background.target!(PROFILE, 'run-1', b.id, 'home-1')
+    host.background.target!(PROFILE, 'home-1', null, 'home-1')
+    expect(targetOf('home-1')).toEqual({ profileId: PROFILE, threadId: 'home-1', tabId: b.id })
     host.dispose()
   })
 })
