@@ -43,6 +43,7 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
       fabric.network.ports.set(identity, 47100)
     }
     const relay = 'relay://relay.example.net:443'
+    const mousseRelay = `mousse-relay:${'22'.repeat(32)}`
     const relays: import('./fakeHelper').FakeRelays = { available: true, relays: [], peers: new Map(), grants: new Map() }
     fabric.network.relays.set(Buffer.from('endpoint-desk').toString('hex'), relays)
     const desk = await fabric.computer('desk')
@@ -56,11 +57,13 @@ it.skipIf(REAL_HELPER)('measures approved paths, distinguishes busy and rejects 
     await eventually(() => expect(view()?.checks).toEqual(expect.arrayContaining([
       { key: 'local', ms: 4 }, { key: tunnel, busy: true }
     ])))
-    relays.peers.set(book.endpoint, { routes: [{ destination: relay, relay: '00'.repeat(32), from: 'manifest',
-      approved: true, source: 'manifest' }], manifest: null, keys: true, caller: null })
+    relays.peers.set(book.endpoint, { routes: [
+      { destination: relay, relay: '00'.repeat(32), from: 'manifest', approved: true, source: 'manifest' },
+      { destination: mousseRelay, relay: '22'.repeat(32), relay_kind: 'mousse', from: 'manifest', approved: true, source: null }
+    ], manifest: null, keys: true, caller: null })
     desk.fake!.emit({ ev: 'peer.relay.offered', identity: book.endpoint, destination: relay })
     await eventually(() => expect(view()?.checks).toEqual(expect.arrayContaining([
-      { key: relay, standby: true }, { key: 'local', ms: 4 }
+      { key: relay, standby: true }, { key: mousseRelay, standby: true }, { key: 'local', ms: 4 }
     ])))
     expect(desk.fake!.requests.some(r => r.op === 'path.try' && r.way === 'relay')).toBe(false)
     const choose = (key: string) => desk.dispatch('netEngine.route.choose', { node, key }, true)
