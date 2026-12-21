@@ -5,7 +5,7 @@
 import v8 from 'node:v8'
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine, WRITE_WORKER_MAX_OPEN } from './threadDbEngine'
-import { finishRequest, runOp, takeRequest, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
+import { finishRequest, REQUEST_ABANDONED, runOp, takeRequest, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
 const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort; idleCloseMs?: number } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
 
@@ -54,7 +54,8 @@ if (data.role === 'write') {
 } else {
   // Reads and index work open a connection per thread request and close it after, so
   // these workers hold no thread database open between requests.
-  const engine = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false, onOpenCount })
+  // The maintenance worker only checkpoints databases that exist: it never creates one.
+  const engine = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false, onOpenCount, noCreate: data.role === 'maintenance' })
   process.on('exit', () => engine.closeEverything())
   parentPort!.on('message', (request: { id: number; op: string; args: unknown[]; state?: Int32Array }) => {
     // A cancellable request `quiesce` cancelled before this worker took it is skipped: its folder may be moving.
@@ -64,7 +65,10 @@ if (data.role === 'write') {
         parentPort!.postMessage({ id: request.id, ok: true, value: { skipped: true } })
         return
       }
-      const value = runOp(engine, request.op, request.args)
+      // A checkpoint also stops if `quiesce` gave up waiting for it before it reached the database.
+      const state = request.state
+      const args = request.op === 'checkpoint' && state ? [request.args[0], request.args[1], () => Atomics.load(state, 0) === REQUEST_ABANDONED] : request.args
+      const value = runOp(engine, request.op, args)
       parentPort!.postMessage({ id: request.id, ok: true, value })
     } catch (error) {
       parentPort!.postMessage({ id: request.id, ok: false, error: toWireError(error) })

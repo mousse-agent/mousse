@@ -628,7 +628,7 @@ export class ThreadDataStore extends EventEmitter {
     this.stopSearchIndexSweep()
     const store = this.threadDbStore
     if (!store) return
-    try { store.client.callSync('closeAll', true) } catch { /* the workers may be gone */ }
+    try { store.client.quiesceAll() } catch { /* the workers may be gone */ }
     store.forgetAll()
   }
 

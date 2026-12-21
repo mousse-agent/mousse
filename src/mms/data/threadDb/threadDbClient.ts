@@ -13,11 +13,11 @@
  *
  * When the built worker script is not beside this bundle (tests running from source), both run in-process.
  */
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads'
-import { ThreadDbEngine, ThreadDbError } from './threadDbEngine'
+import { THREAD_DB_FILE, ThreadDbEngine, ThreadDbError } from './threadDbEngine'
 import { finishAllBackgroundSaves } from '../backgroundSaves'
 
 export type ThreadDbOps = {
@@ -112,6 +112,8 @@ export const REQUEST_QUEUED = 0
 export const REQUEST_TAKEN = 1
 export const REQUEST_CANCELLED = 2
 export const REQUEST_DONE = 3
+/** A taken request `quiesce` stopped waiting for: the worker drops it if it has not reached the database yet. */
+export const REQUEST_ABANDONED = 4
 
 export function newRequestState(): Int32Array {
   return new Int32Array(new SharedArrayBuffer(4))
@@ -128,7 +130,14 @@ export function finishRequest(state: Int32Array): void {
   Atomics.notify(state, 0)
 }
 
-interface CheckpointJob { state: Int32Array; promise: Promise<CheckpointOutcome>; stats: Int32Array }
+/** A checkpoint asked for and not answered yet: waiting its turn, or sent to the maintenance worker (`state`, `stats`). */
+interface CheckpointJob {
+  dir: string
+  promise: Promise<CheckpointOutcome>
+  settle: (outcome: CheckpointOutcome) => void
+  state?: Int32Array
+  stats?: Int32Array
+}
 
 /** How a queued maintenance checkpoint ended. */
 export type CheckpointOutcome =
@@ -326,10 +335,12 @@ export class ThreadDbClient {
   private indexer?: AsyncWorker
   private maintenance?: AsyncWorker
   /**
-   * Every maintenance checkpoint of each folder not answered yet, queued or running, with the stats of the worker it
-   * went to, so `quiesce` can cancel or wait for each.
+   * Checkpoints waiting their turn, at most one per folder, in the order asked; and the one sent to the maintenance
+   * worker. Only one is ever on its way to the worker, so a worker that is slow to start or stalled never piles up
+   * requests: a folder saved again keeps its place.
    */
-  private readonly pendingCheckpoints = new Map<string, Set<CheckpointJob>>()
+  private readonly checkpointQueue = new Map<string, CheckpointJob>()
+  private checkpointSent?: CheckpointJob
   /** The checkpoint each folder gets soon after a save (`CHECKPOINT_AFTER_SAVE_MS`), not started yet. */
   private readonly checkpointTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly checkpointAfterSaveMs: number
@@ -663,32 +674,54 @@ export class ThreadDbClient {
 
   /**
    * Queues a passive WAL checkpoint and incremental vacuum of the folder's database on the maintenance worker, off the
-   * write worker and out of `Atomics.wait`. One queued and not started yet is shared.
+   * write worker and out of `Atomics.wait`. A folder already waiting its turn keeps it and shares its answer.
    */
   scheduleCheckpoint(dir: string): Promise<CheckpointOutcome> {
     if (this.closed || this.inlineWrite) return Promise.resolve('unavailable')
-    const jobs = this.pendingCheckpoints.get(dir)
-    for (const job of jobs ?? []) if (Atomics.load(job.state, 0) === REQUEST_QUEUED) return job.promise
+    const waiting = this.checkpointQueue.get(dir)
+    if (waiting) return waiting.promise
+    let settle!: (outcome: CheckpointOutcome) => void
+    const promise = new Promise<CheckpointOutcome>((resolve) => { settle = resolve })
+    this.checkpointQueue.set(dir, { dir, promise, settle })
+    this.sendNextCheckpoint()
+    return promise
+  }
+
+  /**
+   * Sends the next waiting checkpoint once the last one was answered. It names the database file as it is now (its
+   * inode): the worker skips a folder whose database was replaced meanwhile, and never creates one.
+   */
+  private sendNextCheckpoint(): void {
+    if (this.checkpointSent || this.closed) return
+    const next = this.checkpointQueue.values().next().value
+    if (!next) return
+    this.checkpointQueue.delete(next.dir)
+    let ino: number
+    try {
+      ino = statSync(join(next.dir, THREAD_DB_FILE)).ino
+    } catch {
+      next.settle('failed')
+      return this.sendNextCheckpoint()
+    }
     if (!this.maintenance) {
-      if (this.backingOff('maintenance')) return Promise.resolve('unavailable')
+      if (this.backingOff('maintenance')) {
+        next.settle('unavailable')
+        return this.sendNextCheckpoint()
+      }
       this.maintenance = this.startIdleWorker('maintenance')
     }
-    const worker = this.maintenance
-    const { state, promise } = worker.callCancellable('checkpoint', [dir])
-    const job: CheckpointJob = {
-      state,
-      stats: worker.stats,
-      promise: promise.then(
-        (value): CheckpointOutcome => ((value as { skipped?: boolean } | undefined)?.skipped ? 'cancelled' : 'ran'),
-        (): CheckpointOutcome => 'failed'
-      ).finally(() => {
-        const left = this.pendingCheckpoints.get(dir)
-        left?.delete(job)
-        if (left?.size === 0) this.pendingCheckpoints.delete(dir)
-      })
-    }
-    this.pendingCheckpoints.set(dir, (jobs ?? new Set()).add(job))
-    return job.promise
+    const { state, promise } = this.maintenance.callCancellable('checkpoint', [next.dir, ino])
+    next.state = state
+    next.stats = this.maintenance.stats
+    this.checkpointSent = next
+    void promise.then(
+      (value): CheckpointOutcome => ((value as { skipped?: boolean } | undefined)?.skipped ? 'cancelled' : 'ran'),
+      (): CheckpointOutcome => 'failed'
+    ).then((outcome) => {
+      next.settle(outcome)
+      if (this.checkpointSent === next) this.checkpointSent = undefined
+      this.sendNextCheckpoint()
+    })
   }
 
   /**
@@ -736,29 +769,35 @@ export class ThreadDbClient {
   }
 
   /**
-   * Drops the folder's checkpoint due soon after a save, cancels each of its maintenance checkpoints the worker has not
-   * taken yet, and waits for each it has until it is answered or its worker stopped (`quiesce`, `quiesceAll`).
+   * Drops the folder's checkpoint due soon after a save and the one waiting its turn, and cancels the one sent to the
+   * maintenance worker unless the worker took it, then waits for that until it is answered or its worker stopped
+   * (`quiesce`, `quiesceAll`).
    */
   private settleCheckpoint(dir: string): void {
     const timer = this.checkpointTimers.get(dir)
     if (timer) clearTimeout(timer)
     this.checkpointTimers.delete(dir)
-    const jobs = this.pendingCheckpoints.get(dir)
-    if (!jobs) return
-    this.pendingCheckpoints.delete(dir)
-    for (const job of jobs) {
-      // Cancel each unless the worker took it already: one compare-and-swap decides. A worker still starting, busy with
-      // another folder, or never started (it failed) has not taken it, and is not waited for.
-      if (Atomics.compareExchange(job.state, 0, REQUEST_QUEUED, REQUEST_CANCELLED) !== REQUEST_TAKEN) continue
-      // Running now: wait until it is answered, or its worker stopped.
-      const deadline = Date.now() + this.syncTimeoutMs
-      while (Atomics.load(job.state, 0) === REQUEST_TAKEN) {
-        if (Atomics.load(job.stats, WORKER_STAT_ALIVE) === WORKER_ENDED) break
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) break
-        Atomics.wait(job.state, 0, REQUEST_TAKEN, Math.min(remaining, 100))
-      }
+    const waiting = this.checkpointQueue.get(dir)
+    if (waiting) {
+      this.checkpointQueue.delete(dir)
+      waiting.settle('cancelled')
     }
+    const sent = this.checkpointSent
+    if (sent?.dir !== dir || !sent.state || !sent.stats) return
+    // Cancel it unless the worker took it already: one compare-and-swap decides. A worker still starting, or never
+    // started (it failed), has not taken it, and is not waited for.
+    if (Atomics.compareExchange(sent.state, 0, REQUEST_QUEUED, REQUEST_CANCELLED) !== REQUEST_TAKEN) return
+    // Running now: wait until it is answered, or its worker stopped.
+    const deadline = Date.now() + this.syncTimeoutMs
+    while (Atomics.load(sent.state, 0) === REQUEST_TAKEN) {
+      if (Atomics.load(sent.stats, WORKER_STAT_ALIVE) === WORKER_ENDED) return
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      Atomics.wait(sent.state, 0, REQUEST_TAKEN, Math.min(remaining, 100))
+    }
+    // Waited too long: the worker drops it if it has not reached the database yet. It never reaches a replacement:
+    // it checks the database is the one it was sent for.
+    Atomics.compareExchange(sent.state, 0, REQUEST_TAKEN, REQUEST_ABANDONED)
   }
 
   /**
@@ -767,7 +806,9 @@ export class ThreadDbClient {
    */
   quiesceAll(): void {
     if (this.closed) return
-    for (const dir of new Set([...this.pendingCheckpoints.keys(), ...this.checkpointTimers.keys()])) this.settleCheckpoint(dir)
+    const folders = new Set([...this.checkpointQueue.keys(), ...this.checkpointTimers.keys()])
+    if (this.checkpointSent) folders.add(this.checkpointSent.dir)
+    for (const dir of folders) this.settleCheckpoint(dir)
     // Through `callSync` in every mode: the writes already admitted are made first.
     this.callSync('closeAll', true)
     this.inlineRead?.closeAll()
@@ -835,6 +876,8 @@ export class ThreadDbClient {
     this.closed = true
     for (const timer of this.checkpointTimers.values()) clearTimeout(timer)
     this.checkpointTimers.clear()
+    for (const waiting of this.checkpointQueue.values()) waiting.settle('unavailable')
+    this.checkpointQueue.clear()
     const maint = this.maintenance
     this.maintenance = undefined
     this.inlineRead?.closeEverything()

@@ -8,6 +8,7 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { closeSync, existsSync, fsyncSync, linkSync, openSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { sqliteFilePath } from '../sqliteFilePath'
 import { compose, rowFields, type StoredThreadData } from './collections'
@@ -215,6 +216,13 @@ export const THREAD_DB_WRITE_IDLE_CLOSE_MS = 60_000
 export class ThreadDbEngine {
   /** Open connections, least recently used first: each use moves its connection to the end. */
   private readonly connections = new Map<string, Connection>()
+  /**
+   * Databases written through this engine whose WAL was left behind when their connection closed (another connection
+   * was open, so SQLite did not checkpoint it): `closeAll(true)` and `quiesce` checkpoint them too.
+   */
+  private readonly unflushed = new Set<string>()
+  /** Databases written through this engine since their connection opened (`save`, `appendConsumed`). */
+  private readonly written = new Set<string>()
 
   /** `onOpenCount` hears the number of open connections each time it changes (the memory monitor's shared counter). */
   constructor(private readonly options: {
@@ -223,6 +231,8 @@ export class ThreadDbEngine {
     onOpenCount?: (count: number) => void
     /** The most connections kept open; opening one more closes the least recently used (it checkpoints as it closes). */
     maxOpen?: number
+    /** Never create a database: one missing when the connection opens is an error, not a new empty file. */
+    noCreate?: boolean
   }) {}
 
   /** Open SQLite connections held by this engine (the memory monitor's count). */
@@ -249,7 +259,7 @@ export class ThreadDbEngine {
       connection = undefined
     }
     if (!connection) {
-      const db = new DatabaseSync(sqliteFilePath(path))
+      const db = new DatabaseSync(this.options.noCreate ? `${pathToFileURL(path).href}?mode=rw` : sqliteFilePath(path))
       try {
         db.exec('PRAGMA busy_timeout=5000')
         assertThreadDbFormat(db, path)
@@ -305,14 +315,28 @@ export class ThreadDbEngine {
       // A checkpoint that cannot run now runs at the next open.
     }
     connection.db.close()
+    if (!this.written.delete(dir) && !this.unflushed.has(dir)) return
+    let walBytes = 0
+    try { walBytes = statSync(`${this.path(dir)}-wal`).size } catch { /* gone: SQLite checkpointed it at the last close */ }
+    if (walBytes > 0) this.unflushed.add(dir)
+    else this.unflushed.delete(dir)
   }
 
   /**
    * Runs a passive WAL checkpoint and incremental vacuum on its own maintenance lane, so idle maintenance
    * never waits on readers or blocks concurrent writers. Full truncation runs on explicit `quiesce`/`closeAll(true)`.
    */
-  checkpoint(dir: string): { busy: number; log: number; checkpointed: number; vacuumed: boolean } {
+  checkpoint(dir: string, ino?: number, abandoned?: () => boolean): { busy: number; log: number; checkpointed: number; vacuumed: boolean } | { skipped: true } {
+    // Only the database it was asked for: a folder moved or replaced since has another file there, or none.
+    const sameFile = (found: number): boolean => ino === undefined || found === ino
+    let stat
+    try { stat = statSync(this.path(dir)) } catch { return { skipped: true } }
+    if (!sameFile(stat.ino) || abandoned?.()) return { skipped: true }
     const connection = this.open(dir)
+    if (!sameFile(connection.ino) || abandoned?.()) {
+      this.close(dir, false)
+      return { skipped: true }
+    }
     const row = connection.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() as
       | { busy: number; log: number; checkpointed: number }
       | undefined
@@ -332,6 +356,19 @@ export class ThreadDbEngine {
 
   closeAll(checkpoint = this.options.checkpointOnClose !== false): void {
     for (const dir of [...this.connections.keys()]) this.close(dir, checkpoint)
+    if (checkpoint) for (const dir of [...this.unflushed]) this.flushClosed(dir)
+  }
+
+  /** Checkpoints a database closed with its WAL left behind, opening it again for that. */
+  private flushClosed(dir: string): void {
+    if (this.connections.has(dir) || !this.unflushed.has(dir)) return
+    try {
+      this.open(dir)
+    } catch {
+      this.unflushed.delete(dir)
+      return
+    }
+    this.close(dir, true)
   }
 
   /** Closes the search index too (at shutdown; the read worker keeps it open between requests). */
@@ -425,6 +462,7 @@ export class ThreadDbEngine {
 
   save(dir: string, request: SaveRequest): SaveResult {
     const connection = this.open(dir)
+    this.written.add(dir)
     const { db } = connection
     // Blobs first: a row is never committed before what it refers to is on disk.
     for (const blob of request.blobs ?? []) writeBlob(dir, blob)
@@ -562,6 +600,7 @@ export class ThreadDbEngine {
    */
   appendConsumed(dir: string, request: { msgId: string; transcript: unknown[] }): { written: boolean; info: DbInfo } {
     const connection = this.open(dir)
+    this.written.add(dir)
     const { db } = connection
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -767,5 +806,6 @@ export class ThreadDbEngine {
   /** Checkpoints and closes the thread's database before its folder is moved or purged. */
   quiesce(dir: string): void {
     this.close(dir, true)
+    this.flushClosed(dir)
   }
 }
