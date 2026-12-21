@@ -4,7 +4,7 @@ import { filesEntryReference } from '../utils/fileReference'
 import { fileTabTarget, useFileWorkspaceStore } from '../stores/filesStore'
 import { closeFileTab, fileTabRoot, useFileTabStatus } from '../services/fileTabs'
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
-import { useEffect, type DragEvent } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { PanelTabStrip, type PanelStripTab } from './PanelTabStrip'
 import type { MainView } from '../../shared/types'
 import { ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
@@ -101,6 +101,16 @@ function ThreadViewTabs() {
     })))
   }).filter((item) => !subagentOnly || item.view === 'subagent')
   const visibleViews = items.map((item) => item.view).join(',')
+  const closingAll = useRef(false)
+  const [closedFor, setClosedFor] = useState<{ profileId: string; threadId: string | null } | null>(null)
+
+  useEffect(() => {
+    if (!closedFor) return
+    setClosedFor(null)
+    if (!visibleViews && closedFor.profileId === profileId && closedFor.threadId === activeThreadId) {
+      useAppStore.getState().setMainAreaOpen(false)
+    }
+  }, [activeThreadId, closedFor, profileId, visibleViews])
 
   useEffect(() => {
     if (!visibleViews || subagentOnly) return
@@ -140,17 +150,17 @@ function ThreadViewTabs() {
     }
   }
 
-  const close = (item: SurfaceTabItem) => {
+  const close = async (item: SurfaceTabItem, last = items.length === 1): Promise<boolean> => {
     const store = useAppStore.getState()
     // Closing the last tab closes the panel with it.
-    const last = items.length === 1
     const closePanelIfLast = () => {
       const current = useAppStore.getState()
       if (last && current.activeThreadId === activeThreadId && current.profileId === profileId) current.setMainAreaOpen(false)
     }
     if (item.view === 'files' && item.resourceId) {
-      void closeFileTab(scope, item.resourceId).then((closed) => { if (closed) closePanelIfLast() })
-      return
+      const closed = await closeFileTab(scope, item.resourceId)
+      if (closed) closePanelIfLast()
+      return closed
     }
     if (item.view === 'terminal' && item.resourceId) {
       const tab = store.projectTerminalTabs.find((entry) => entry.id === item.resourceId)
@@ -166,27 +176,47 @@ function ThreadViewTabs() {
       )
       if (remaining.length === 0) store.closeSurfaceKind('terminal')
       closePanelIfLast()
-      return
+      return true
     }
     if (item.view === 'documents' && item.resourceId) {
       store.closeDocumentTab(item.resourceId)
       closePanelIfLast()
-      return
+      return true
     }
     if (item.view === 'browser' && item.resourceId) {
-      if (browserThread) void closeNativeTab(browserThread, item.resourceId).then(closePanelIfLast, () => {})
-      return
+      if (!browserThread || !await closeNativeTab(browserThread, item.resourceId)) return false
+      closePanelIfLast()
+      return true
     }
     if (item.view === 'subagent') {
       if (activeThreadId) closeSubagentSideTab(activeThreadId)
-      return
+      return true
     }
     if (item.view === 'extensionPanel' && item.resourceId) {
-      void useExtensionsStore.getState().closePanel(item.resourceId).then(closePanelIfLast, () => {})
-      return
+      await useExtensionsStore.getState().closePanel(item.resourceId)
+      closePanelIfLast()
+      return true
     }
     store.closeSurfaceKind(item.view)
     closePanelIfLast()
+    return true
+  }
+
+  const closeAll = async () => {
+    if (closingAll.current) return
+    closingAll.current = true
+    try {
+      // Let the editor reject a close before the file browser is removed or terminals are stopped.
+      const isFile = (item: SurfaceTabItem) => item.view === 'files' && Boolean(item.resourceId)
+      const closable = items.filter((item) => item.closable)
+      for (const item of [...closable.filter(isFile), ...closable.filter((item) => !isFile(item))]) {
+        const current = useAppStore.getState()
+        if (current.profileId !== profileId || current.activeThreadId !== activeThreadId || !await close(item, false)) return
+      }
+      setClosedFor({ profileId, threadId: activeThreadId })
+    } finally {
+      closingAll.current = false
+    }
   }
 
   const active = (item: SurfaceTabItem) => {
@@ -254,7 +284,8 @@ function ThreadViewTabs() {
   })
 
   return (
-    <PanelTabStrip tabs={tabs} label="Main area view" onSelect={(tab) => void select(tab.item)} onClose={(tab) => close(tab.item)}
+    <PanelTabStrip tabs={tabs} label="Main area view" onSelect={(tab) => void select(tab.item)}
+      onClose={(tab) => { void close(tab.item).catch(() => {}) }} onCloseAll={() => { void closeAll().catch(() => {}) }}
       {...(subagentOnly ? {} : { menu: (closeMenu: () => void) => <>
         <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} browser={browserThread !== null || Boolean(threadNode)} onFocusOpen={focusOpen} onPick={closeMenu} />
         {panelChoices.length > 0 && <>
