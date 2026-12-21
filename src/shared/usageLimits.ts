@@ -15,10 +15,10 @@ export function remainingPercent(window: Pick<ProviderUsageWindow, 'remainingPer
   return Math.max(0, Math.min(100, Math.round(value)))
 }
 
-/** What is left of a window now: a window whose reset has passed has started over (100% left). */
+/** What is left of a window now: undefined once its reset time passed without a fresh reading (never guessed as 100%). */
 export function remainingNow(window: Pick<ProviderUsageWindow, 'remainingPercent' | 'resetsAt'>, now: number): number | undefined {
   const reset = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN
-  if (!Number.isNaN(reset) && reset <= now) return 100
+  if (!Number.isNaN(reset) && reset <= now) return undefined
   return remainingPercent(window)
 }
 

@@ -92,7 +92,10 @@ export class InstanceCounterStore {
   private readonly path: string
   private state?: StateFile
 
-  constructor(profileHome: string) {
+  constructor(
+    profileHome: string,
+    private readonly onChange?: (instanceId: string) => void
+  ) {
     this.path = join(profileHome, 'harness', 'state.json')
   }
 
@@ -155,6 +158,7 @@ export class InstanceCounterStore {
     if (!state.instances[instanceId]) return
     const { [instanceId]: _removed, ...rest } = state.instances
     this.write({ ...state, instances: rest })
+    try { this.onChange?.(instanceId) } catch { /* a listener must not break counter updates */ }
   }
 
   private read(): StateFile {
@@ -178,6 +182,7 @@ export class InstanceCounterStore {
     const next = change(this.get(instanceId))
     const state = this.read()
     this.write({ ...state, instances: { ...state.instances, [instanceId]: next } })
+    try { this.onChange?.(instanceId) } catch { /* a listener must not break counter updates */ }
     return next
   }
 

@@ -1,8 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import type { HarnessCaps } from '../../../../../shared/harness/types'
 import type { LocalModelFacts } from '../../../../../shared/localServers'
-import { hasContainmentEvidence, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../../containmentEvidence'
 import type { DriverContext, DriverRuntime, LiveProcessHost } from '../../../driver'
 import { PiRpcEngine, type PiEngineCatalog, type PiMousseTool, type PiRpcEngineOptions } from '../../../pi/engine'
 import type { PiRuntimePaths } from '../../../pi/launch'
@@ -13,11 +10,8 @@ import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from '../
 /**
  * Pi's agent runs in a separate process for each thread.
  *
- * - Containment and tool control are `weak`/`approval_only` (these caps) wherever the evidence suite
- *   has not passed for this platform and Pi version: Mousse sees and can refuse every call, but does
- *   not run the tools. Where it passed they are `strong`/`exact` (`piRpcCaps`), and the engine runs
- *   agent definitions. Where it passed without the contained shell (a no-shell record) they are
- *   `weak`/`exact`: the engine runs agent definitions, and a definition's shell asks a person first.
+ * - `toolControl: 'exact'` and `botControl: 'exact'`: Mousse decides every tool call at `/pi/gate`.
+ *   `containment` is `'strong'` on POSIX and `'weak'` on Windows (`piRpcCaps`).
  * - `budgets: 'hard'`: every model request is charged through the guarded request wrapper
  *   (`/pi/request`) and every tool call at the gate, and the next one is refused before it starts
  *   once a turn or tool-call limit is reached.
@@ -40,82 +34,31 @@ export const PI_RPC_CAPS: HarnessCaps = Object.freeze({
   rollback: 'none',
   fork: 'native',
   events: 'rich',
-  containment: 'weak',
+  containment: 'strong',
   mcp: true,
   childPolicy: 'enforced',
   contextUsage: 'reported',
-  toolControl: 'approval_only',
+  toolControl: 'exact',
+  botControl: 'exact',
   autoPermissionMode: false,
   budgets: 'hard',
   spendLimits: 'reserved'
 })
 
-/** What decides whether the evidence suite passed here: the platform, the pinned Pi and the records. */
-export interface PiRpcEvidenceInput {
-  platform: NodeJS.Platform
-  /** The pinned Pi's version; unknown never matches a record. */
-  piVersion: string | undefined
-  evidence?: readonly ContainmentEvidence[]
+const PI_RPC_WIN32_CAPS: HarnessCaps = Object.freeze({ ...PI_RPC_CAPS, containment: 'weak' })
+
+/** Caps when Pi's packaged runtime is absent (`options.rpc` not provided). */
+export const PI_NO_RUNTIME_CAPS: HarnessCaps = Object.freeze({
+  ...PI_RPC_CAPS,
+  containment: 'weak',
+  toolControl: 'approval_only',
+  botControl: 'none'
+})
+
+/** Pi RPC's caps for a platform: `containment: 'weak'` on Windows, `'strong'` on POSIX. */
+export function piRpcCaps(platform: NodeJS.Platform = process.platform): HarnessCaps {
+  return platform === 'win32' ? PI_RPC_WIN32_CAPS : PI_RPC_CAPS
 }
-
-/**
- * What the evidence suite proved on this platform for this exact Pi version (`containmentEvidence.ts`):
- * every item, the contained shell included (`shell`); every item but the contained shell
- * (`no_shell`, a no-shell record); or nothing (`none`).
- */
-export type PiRpcEvidenceLevel = 'shell' | 'no_shell' | 'none'
-
-export function piRpcEvidenceLevel(input: PiRpcEvidenceInput): PiRpcEvidenceLevel {
-  if (!input.piVersion) return 'none'
-  const query = { driver: 'pi', kind: 'tools', platform: input.platform, cliVersion: input.piVersion } as const
-  if (hasContainmentEvidence({ ...query, items: PI_RPC_EVIDENCE_ITEMS }, input.evidence)) return 'shell'
-  if (hasContainmentEvidence({ ...query, items: PI_RPC_NO_SHELL_ITEMS }, input.evidence)) return 'no_shell'
-  return 'none'
-}
-
-/**
- * Whether the engine runs agent definitions here: a record with or without the contained shell.
- * Without one the engine stays `weak`/`approval_only` and runs no definition.
- */
-export function piRpcHasEvidence(input: PiRpcEvidenceInput): boolean {
-  return piRpcEvidenceLevel(input) !== 'none'
-}
-
-/**
- * The engine's caps here (PR 2 §4, S7): `strong`/`exact` where every item passed, `weak`/`exact`
- * where every item but the contained shell did, else `weak`/`approval_only`.
- */
-export function piRpcCaps(input: PiRpcEvidenceInput): HarnessCaps {
-  const level = piRpcEvidenceLevel(input)
-  return level === 'shell' ? PI_RPC_EXACT_CAPS : level === 'no_shell' ? PI_RPC_NO_SHELL_CAPS : PI_RPC_CAPS
-}
-
-/** The engine's caps where its evidence suite passed. */
-export const PI_RPC_EXACT_CAPS: HarnessCaps = Object.freeze({ ...PI_RPC_CAPS, containment: 'strong', toolControl: 'exact' })
-
-/**
- * The engine's caps where its evidence suite passed without the contained shell: Mousse decides
- * every call (`exact`), but Pi's shell runs uncontained (`weak`). So a definition's shell command
- * asks a person first, bound to the exact command, and an unattended definition runs none
- * (`PiRpcEngine.gate`). Checkpoint restore still reviews the diff, as `weak` containment does.
- */
-export const PI_RPC_NO_SHELL_CAPS: HarnessCaps = Object.freeze({ ...PI_RPC_CAPS, toolControl: 'exact' })
-
-/** The pinned Pi's version, read from the packaged runtime once; undefined when it cannot be read. */
-export function piRuntimeVersion(root: string): string | undefined {
-  const known = runtimeVersions.get(root)
-  if (known !== undefined || runtimeVersions.has(root)) return known
-  let version: string | undefined
-  try {
-    const parsed = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown }
-    version = typeof parsed.version === 'string' ? parsed.version : undefined
-  } catch {
-    version = undefined
-  }
-  runtimeVersions.set(root, version)
-  return version
-}
-const runtimeVersions = new Map<string, string | undefined>()
 
 /** What the RPC engine needs from the profile. */
 export interface PiRpcDriverOptions {
@@ -152,26 +95,14 @@ export interface PiRpcDriverOptions {
    * (`BotProcessRegistry.attachThread`, Bot Phase 1 §5.9). Without it no bot turn runs on Pi.
    */
   onBotProcess?(pid: number, threadId: string): void
-  /** Test seams for the evidence check: the platform (default `process.platform`) and the records (default `CONTAINMENT_EVIDENCE`). */
+  /** Test seam: the platform used for `piRpcCaps` (default `process.platform`). */
   platform?: NodeJS.Platform
-  evidence?: readonly ContainmentEvidence[]
   /** Test seams passed through to the engine. */
   engine?: Partial<Pick<PiRpcEngineOptions, 'warmMs' | 'delegateWarmMs' | 'maxIdleSessions' | 'readyDeadlineMs' | 'commandDeadlineMs' | 'settings' | 'host' | 'adjustLaunch' | 'onCommand' | 'testEnv'>>
 }
 
-/** The evidence inputs of a profile's RPC options. */
-export function piRpcEvidenceOf(options: PiRpcDriverOptions): PiRpcEvidenceInput {
-  let piVersion: string | undefined
-  try {
-    piVersion = piRuntimeVersion(options.runtime().root)
-  } catch {
-    piVersion = undefined
-  }
-  return { platform: options.platform ?? process.platform, piVersion, ...(options.evidence ? { evidence: options.evidence } : {}) }
-}
-
 export function createRpcRuntime(context: DriverContext, providerId: string, label: string, credentials: () => PiCredentials | undefined, options: PiRpcDriverOptions, worker?: PiWorkerContext): DriverRuntime {
-  const capabilities = piRpcCaps(piRpcEvidenceOf(options))
+  const capabilities = piRpcCaps(options.platform)
   let liveHost: LiveProcessHost | null = null
   const engine = new PiRpcEngine({
     instanceId: context.instanceId,

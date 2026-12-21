@@ -110,6 +110,8 @@ import { PromptEditButton, PromptUndoButton, PromptVersionSwitcher } from "../..
 import { RepeatThisMenu } from "../../../components/automations/RepeatThis";
 import { TurnEditSummary } from "./turn-edit-summary";
 import { SpiralLoader } from "./spiral-loader";
+import { handedFilesOf } from "../../../../shared/handedFiles";
+import { hasSpeechAttachments, type SpeechAttachments } from "../../../readAloud/speechText";
 import { ReadAloudButton, useIsReadingAloud } from "../../../readAloud/ReadAloudButton";
 import { useVisiblePromptIds } from "./use-visible-prompt-ids";
 import { formatContinuedFor, formatDurationLong, formatSpanShort, formatWorkedFor, formatWorkingFor } from "../../../utils/responseTimeline";
@@ -738,13 +740,38 @@ export type ResponseMetadata = {
   tokensPerSecond?: number;
 };
 
+function collectTurnAttachments(assistantMsgs: UIMessage[]): SpeechAttachments | undefined {
+  const applets: string[] = [];
+  let images = 0;
+  let files = 0;
+  for (const message of assistantMsgs) {
+    for (const part of message.parts ?? []) {
+      if (isAppletPart(part)) {
+        applets.push(part.data.title);
+      } else if (isHandedFilesPart(part)) {
+        for (const file of handedFilesOf(part.data)) {
+          if (file.type === "image") images += 1;
+          else files += 1;
+        }
+      }
+    }
+  }
+  if (!applets.length && !images && !files) return undefined;
+  return {
+    ...(applets.length ? { applets } : {}),
+    ...(images ? { images } : {}),
+    ...(files ? { files } : {}),
+  };
+}
+
 /**
- * A finished turn shows its toolbar when it has text to copy or a reply's metadata. The list keeps
- * the reply gap under a last turn without one, so neither ending a reply nor opening the thread
+ * A finished turn shows its toolbar when it has text to copy, attachments to read aloud, or a reply's metadata.
+ * The list keeps the reply gap under a last turn without one, so neither ending a reply nor opening the thread
  * moves the text.
  */
 function finishedTurnHasToolbar(assistantMsgs: UIMessage[], showCopyToolbar: boolean): boolean {
   if (assistantMsgs.some((message) => getResponseMetadata(message) !== undefined)) return true;
+  if (collectTurnAttachments(assistantMsgs)) return true;
   return showCopyToolbar && Boolean(getTextFromParts(assistantMsgs.flatMap((message) => message.parts ?? []), "\n\n").trim());
 }
 
@@ -897,6 +924,7 @@ export function MessageToolbar({
   metadata,
   speechKey,
   speechText,
+  speechAttachments,
   repeatText,
   replyTarget,
   reviewTarget,
@@ -919,6 +947,8 @@ export function MessageToolbar({
   speechKey?: string;
   /** What read aloud reads, when not all of `text` (a turn's answer, without its notes). */
   speechText?: string;
+  /** Non-markdown items shown alongside the turn (applets, images, handed files). */
+  speechAttachments?: SpeechAttachments;
   /** A prompt the person wrote: its menu offers Repeat this… (an automation that sends it again). */
   repeatText?: string;
   /** The message Reply answers; without it, or where nothing can be sent, there is no Reply. */
@@ -952,8 +982,8 @@ export function MessageToolbar({
       {timestamp && <span>{timestamp}</span>}
       {undoMessageId && <PromptUndoButton messageId={undoMessageId} />}
       {onEdit && <PromptEditButton turnId={promptTurnId} onEdit={onEdit} />}
-      {text && speechKey && (speechText ?? text) && (
-        <ReadAloudButton speechKey={speechKey} markdown={speechText ?? text} />
+      {speechKey && ((speechText ?? text) || hasSpeechAttachments(speechAttachments)) && (
+        <ReadAloudButton speechKey={speechKey} markdown={speechText ?? text ?? ""} attachments={speechAttachments} />
       )}
       {text && <CopyButton text={text} onCopied={onCopied} />}
       {replyTarget && <ReplyToMessageButton target={replyTarget} />}
@@ -3396,6 +3426,7 @@ const TurnRow = memo(function TurnRow({
           // Read aloud reads the answer, not the notes the agent wrote while it worked; Reply quotes it, once written.
           const answer = turnAnswer(turn.assistantMsgs);
           const speechText = answer?.text ?? "";
+          const speechAttachments = collectTurnAttachments(turn.assistantMsgs);
           const replyTarget = answer && !isTurnStreaming ? { messageId: answer.id, text: answer.text } : undefined;
           // A finished turn of this thread can be forked from; a fork's copies of its source name no turn.
           const forkTurnId = isTurnStreaming ? undefined : (turn.userMsg as { turnId?: string } | undefined)?.turnId;
@@ -3618,6 +3649,7 @@ const TurnRow = memo(function TurnRow({
                     isLast={isLastMsg}
                     isStreaming={isLastMsg && isStreaming}
                     retryPromptId={isLastTurn && !isStreaming ? turn.userMsg?.id : undefined}
+                    readAloudKey={answer?.id === msg.id ? copyKey : undefined}
                     suppressQuestionTool={suppressQuestionTool}
                     ToolRendererComponent={CustomToolRenderer}
                     toolRenderers={toolRenderers}
@@ -3884,6 +3916,7 @@ const TurnRow = memo(function TurnRow({
                   timestamp={replyEndTime}
                   speechKey={copyKey}
                   speechText={speechText}
+                  speechAttachments={speechAttachments}
                   forkTurnId={forkTurnId}
                   replyTarget={replyTarget}
                   reviewTarget={replyTarget}
@@ -3900,6 +3933,7 @@ const TurnRow = memo(function TurnRow({
                   timestamp={replyEndTime}
                   speechKey={copyKey}
                   speechText={speechText}
+                  speechAttachments={speechAttachments}
                   forkTurnId={forkTurnId}
                   replyTarget={replyTarget}
                   reviewTarget={replyTarget}
@@ -4041,6 +4075,7 @@ const AssistantParts = memo(function AssistantParts({
   isLast,
   isStreaming,
   retryPromptId,
+  readAloudKey,
   suppressQuestionTool,
   ToolRendererComponent,
   toolRenderers,
@@ -4050,6 +4085,8 @@ const AssistantParts = memo(function AssistantParts({
   isStreaming: boolean;
   /** The last turn's prompt, offered for Retry beside an error. Absent on earlier turns. */
   retryPromptId?: string;
+  /** Primary Read Aloud key when this message is the turn's spoken answer. */
+  readAloudKey?: string;
   suppressQuestionTool: boolean;
   ToolRendererComponent: React.ComponentType<ToolRendererProps>;
   toolRenderers?: Record<string, React.ComponentType<CustomToolRendererProps>>;
@@ -4139,6 +4176,8 @@ const AssistantParts = memo(function AssistantParts({
               data-find-text
               data-message-id={msg.id}
               data-part-index={i}
+              data-read-aloud-key={readAloudKey}
+              data-read-aloud-alias={`message:${msg.id}`}
             >
               <ReplyImageMessage.Provider value={msg.id}>
                 <LiveMarkdown
@@ -4219,6 +4258,7 @@ const AssistantParts = memo(function AssistantParts({
     isLast,
     isStreaming,
     retryPromptId,
+    readAloudKey,
     retry,
     retryTitle,
     rollback,

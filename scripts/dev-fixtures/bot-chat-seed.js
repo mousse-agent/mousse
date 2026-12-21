@@ -20,6 +20,8 @@
  *   await botSeed.show('wakes')                     // an automation card on a reply, then a wake's line and reply
  *   await botSeed.show('wakesPaused')               // the same automation, paused
  *   await botSeed.show('watching')                  // a background command: its card, and the header's Background work
+ *   await botSeed.show('heldWork', { threadIds })   // the header's list: work held 30 h, work running, a thread waiting
+ *                                                   // on you and one under Recent; `threadIds`: two real threads to open
  *   botSeed.scrollTo('report')                      // brings a message to the top: see botSeed.ids
  *
  * The bot's memory (About's Memory row, the Memory dialog) answers from `memory` below; Forget and Edit change it until
@@ -189,12 +191,28 @@
       case 'paused': return { ...base, state: 'paused', stateText: 'Paused until 14:00' }
       case 'watching': return { ...base, watchers: [{ id: WATCHER.watcherId, title: WATCHER.title, command: WATCHER.command, startedAt: ago(13), until: new Date(Date.now() + 47 * 60_000).toISOString(), lastLine: 'build  in progress  Nightly  12m' }] }
       case 'limitPaused': return { ...base, state: 'paused', stateText: 'Paused until 03:28' }
+      // The header's list with work and threads: an automation's run held for 30 hours, work running now, a thread it
+      // started that waits on the owner and one that ended (under Recent). `threadIds` names two real threads to open.
+      case 'heldWork': {
+        const [waiting = 'seed-thread-waiting', ended = 'seed-thread-ended'] = options.threadIds ?? []
+        return {
+          ...base, state: 'working', stateText: 'Working on 2 things',
+          work: [
+            { id: 'seed-act-held', title: 'Disk cleanup on DESKTOP-01, every two hours. Goal: at least 150 GB free', status: 'paused', startedAt: ago(30 * 60 + 12), scheduled: true },
+            running('seed-act-work-1', "File GitHub issue: bot can't answer a thread's card", 0.3)
+          ],
+          threads: [
+            { threadId: waiting, title: 'Default profile pictures', project: 'mousse', status: 'needs_input', startedAt: ago(40), updatedAt: ago(26) },
+            { threadId: ended, title: 'Compare SSD prices', project: 'mousse', status: 'done', startedAt: ago(200), updatedAt: ago(90) }
+          ]
+        }
+      }
       default: return base
     }
   }
 
   /** What each piece of running work is doing, as its live chip. */
-  const ACTIVITY = { 'seed-act-work-1': { icon: 'web', text: 'using the browser', highlight: 'pcpartpicker.com', live: true } }
+  const activityOf = (scenario) => ({ 'seed-act-work-1': scenario === 'heldWork' ? { icon: 'command', text: 'running a command', live: true } : { icon: 'web', text: 'using the browser', highlight: 'pcpartpicker.com', live: true } })
 
   /** The bot's memory entries (`bots.memory.list`): the owner's wishes and its own notes. */
   const entry = (id, kind, text, daysAgo) => {
@@ -244,7 +262,7 @@
       return { ...next }
     },
     devices: async () => { throw Object.assign(new Error('not in the seed'), { code: 'method_not_found' }) },
-    model: async () => ({ model: null, models: [], computers: [] }),
+    model: async () => ({ model: null, models: [], computers: [], slots: {}, providers: [] }),
     get: async () => ({ summary: summary(scenario), permissions: [], runs: scenario.startsWith('wakes') ? [{ id: 'inbox', label: 'every hour', kind: 'schedule', jobId: AUTOMATION.jobId, ...(scenario === 'wakesPaused' ? { paused: true } : {}) }] : [], reminders: scenario === 'wakes' ? [{ id: 'rem_seed', dueAt: today(23, 0), text: 'Tell them the nightly is out.', wake: 'when acme/app#13 merges' }] : [] }),
     answer: async (botId, askId, answer) => conversation(scenario).find((row) => row.ask?.askId === askId) ?? null,
     stop: async () => undefined,
@@ -268,7 +286,8 @@
     await bots.useBotsStore.getState().refresh()
     await chats.useChatsStore.getState().openBot(BOT)
     const running = (summary(scenario).work ?? []).filter((item) => item.status === 'running').map((item) => item.id)
-    bots.useBotsStore.setState({ activity: Object.fromEntries(running.filter((id) => ACTIVITY[id]).map((id) => [id, ACTIVITY[id]])) })
+    const activity = activityOf(scenario)
+    bots.useBotsStore.setState({ activity: Object.fromEntries(running.filter((id) => activity[id]).map((id) => [id, activity[id]])) })
     return `showing ${scenario}`
   }
 

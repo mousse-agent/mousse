@@ -18,10 +18,13 @@ import * as snapshots from '../src/mms/actions/snapshots'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import type { ProviderAdapter, TurnInput, TurnResult, TurnSink } from '../src/mms/harness/adapter'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
-import { WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
+import { WORKTREE_TRASH_QUIET_MS, WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
+import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
+import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
+import { releaseExecutionLeaseHandle, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { PI_TEST_CAPABILITIES } from './support/piStub'
 
@@ -118,13 +121,19 @@ it.each([
       git(repo, 'worktree', 'remove', '--force', workspace.worktreePath)
       expect(manager.hasReconstructionManifest()).toBe(false)
     } else {
-      main.storageCleanup.setClockForTests(() => Date.now() + 40 * 86_400_000)
-      await request('storage.configure', { policy: {
-        schemaVersion: 1,
-        worktrees: { inactiveDays: 30, removeMerged: false },
-        browser: { captureDays: null }
-      } })
-      await request('storage.cleanup.run', {})
+      // Retired the way an older version's storage cleanup did; its manifest still brings it back.
+      const location = main.threads.getThreadDir(thread.id)
+      const taskLease = await waitAcquireExecutionLease(location)
+      const repositoryLease = await acquireRepositoryLease(resolveRepositoryIdentity(repo, { requireMutationCapability: true }))
+      try {
+        const retirement = new WorktreeRetirementService(main.threads.lifecycleStore, { taskLease, repositoryLease })
+        const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: workspace.worktreePath, encoding: 'utf8' }).trim()
+        await retirement.prepare({ taskId: thread.id, worktreePath: workspace.worktreePath, branch: workspace.branch, sourcePath: join(location, 'workspace.json'), repositoryId: workspace.repositoryId, baseSha: workspace.baseSha, resultSha: head }, { keepIgnored: true })
+        const manifest = retirement.pathFor(thread.id, workspace.worktreePath)
+        await retirement.retire(manifest)
+        // Deleted from the trash once it had waited there, so the restore rebuilds it from the manifest.
+        await retirement.expireTrash(manifest, { now: Date.now() + 2 * WORKTREE_TRASH_QUIET_MS })
+      } finally { repositoryLease.release(); releaseExecutionLeaseHandle(taskLease) }
       expect(manager.hasReconstructionManifest()).toBe(true)
     }
     expect(existsSync(workspace.worktreePath)).toBe(false)

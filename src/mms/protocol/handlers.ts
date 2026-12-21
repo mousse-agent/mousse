@@ -214,8 +214,7 @@ import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '.
 import type { DomainConnectionContext } from './domainRegistry'
 import { DomainRpcError } from './domainRegistry'
 import { refuseAboveDeviceLimit as refuseJobAboveDeviceLimit } from '../scheduled/deviceLimit'
-import { cachedUsage, CLAUDE_USAGE_ID, readClaudeAccount, readClaudeAccountsPreview, readProviderUsage, recordLimitReading, usageSlotList, usageSlots } from './usageReads'
-import { usageWatch } from './usageWatch'
+import { cachedUsage, CLAUDE_USAGE_ID, recordLimitReading, usageSlotList, usageStore } from '../usage/UsageStore'
 import { limitReadings } from '../usageHistory/limitReadings'
 import { LIMIT_TREND_RANGES, accountTrendProviders } from '../../shared/limitTrends'
 import { WORKFLOW_RUN_CAPABILITY } from '../../shared/workflowRunPlatform'
@@ -1284,7 +1283,9 @@ async function ensureWorkspaceMaterialized(ctx: HandlerContext, threadId: string
   const workspace = manager.load()
   // A folder without its `.git` file is what a retirement that failed partway leaves; `restore` sets it aside and rebuilds.
   // An unfinished rebuild is finished here too, whatever it left at the worktree's path.
-  if (!workspace || workspace.prepared || existsSync(join(workspace.worktreePath, '.git')) && !manager.rebuildUnfinished(workspace) || !manager.hasReconstructionManifest()) return
+  if (!workspace || workspace.prepared) return
+  // Saved, being saved or lost on the worktree list: it comes back now, as it does for a turn.
+  if (!await manager.comesBackOnUse(workspace) && (existsSync(join(workspace.worktreePath, '.git')) && !manager.rebuildUnfinished(workspace) || !manager.hasReconstructionManifest())) return
   // One restore per thread: calls that arrive together (a focus refresh asks for status, files and the pull request at once) share it.
   const key = ctx.mms.threads.getThreadDir(threadId)
   const running = restoresInFlight.get(key)
@@ -1483,7 +1484,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
     // Only making, claiming or rebuilding the worktree takes the thread's lease. A thread in its project's folder, or one
     // whose worktree is ready, is used as it is: a Git action does not wait for a terminal open in the thread, which
     // holds the lease for as long as it runs.
-    if (workspaceNeedsWriter(manager, manager.load(), placement)) {
+    if (await workspaceNeedsWriter(manager, manager.load(), placement)) {
       const lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace' })
       try {
         return await ensureOwnedTaskWorkspace(ctx, params, lease)
@@ -1503,7 +1504,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
   }
   const stored = manager.load()
   await assertWorktreeFolderConnected(stored?.worktreePath)
-  if (stored && worktreeNeedsRestore(manager, stored)) {
+  if (stored && await worktreeNeedsRestore(manager, stored)) {
     await manager.restore(project, undefined, heldThreadLease, (notice) => ctx.mms.orchestrator.noteThreadUpdate(threadId, notice.text, { messageId: notice.id, kind: 'warning' }))
     clearCleanupMarker(ctx.mms.threads.lifecycleStore, threadId)
   }
@@ -1544,16 +1545,19 @@ function terminalBeforeWork(ctx: HandlerContext, threadId: string, directory: st
   return !threadStartedWork(ctx, threadId, directory)
 }
 
-/** A worktree a retirement or rebuild left without its `.git`, or unfinished, that its reconstruction manifest can bring back. */
-function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata): boolean {
-  return (!existsSync(join(workspace.worktreePath, '.git')) || manager.rebuildUnfinished(workspace)) && manager.hasReconstructionManifest(workspace)
+/**
+ * A worktree a retirement or rebuild left without its `.git`, or unfinished, that its reconstruction manifest can bring
+ * back; or one saved, being saved or lost on the worktree list (`comesBackOnUse`).
+ */
+async function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata): Promise<boolean> {
+  return (!existsSync(join(workspace.worktreePath, '.git')) || manager.rebuildUnfinished(workspace)) && manager.hasReconstructionManifest(workspace) || await manager.comesBackOnUse(workspace)
 }
 
 /** Whether {@link ensureOwnedTaskWorkspace} has a worktree to claim, make or restore, which needs the thread's lease. */
-function workspaceNeedsWriter(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata | undefined, placement: ReturnType<typeof threadPlacement>): boolean {
+async function workspaceNeedsWriter(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata | undefined, placement: ReturnType<typeof threadPlacement>): Promise<boolean> {
   if (workspace?.prepared) return true
   if (placement === 'project-folder') return false
-  return !workspace || worktreeNeedsRestore(manager, workspace)
+  return !workspace || await worktreeNeedsRestore(manager, workspace)
 }
 
 /** Refusals that follow from a thread's worktree being the thread's own. Each has a fixed code the GUI can show copy for. */
@@ -5330,20 +5334,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       for (const provider of providers) recordLimitReading(ctx.mms, provider)
       return { ...usage, providers, fetchedAt: new Date().toISOString() }
     }
-    // The usage page's progressive reads (`usageReads.ts`): every provider it shows first, with its
+    // The usage page's progressive reads (`UsageStore`): every provider it shows first, with its
     // last reading; then one provider (or one proxy sign-in) at a time, each within its own deadline.
     // Both answer only a window or the CLI on this computer, like the proxy key methods below.
     case 'providers.usageSlots': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
-      return { slots: usageSlots(ctx.mms, usageSlotList(ctx.mms)) }
+      return { slots: usageStore(ctx.mms).slotsWithCache(usageSlotList(ctx.mms)) }
     }
     // A window shows a bot header's usage ring for this provider: it is read every 5 minutes while some window asks
-    // (`usageWatch.ts`), and each reading reaches every window as `providers.usage`. Answers with the last reading.
+    // (`UsageStore`), and each reading reaches every window as `providers.usage`. Answers with the last reading.
     case 'providers.watchUsage': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
-      const watched = usageWatch(ctx.mms).watch(providerId)
+      const watched = usageStore(ctx.mms).watch(providerId)
       const cached = watched ? cachedUsage(ctx.mms, providerId) : undefined
       return { watched, ...(cached ? { cached } : {}) }
     }
@@ -5391,13 +5395,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const preview = p.preview === true
       if (providerId === CLAUDE_USAGE_ID && (accountId !== undefined || preview)) {
         if (accountId !== undefined) {
-          const account = await readClaudeAccount(ctx.mms, accountId)
+          const account = await usageStore(ctx.mms).readClaudeAccount(accountId)
           return { ...(account ? { account } : {}) }
         }
-        const provider = await readClaudeAccountsPreview(ctx.mms)
+        const provider = await usageStore(ctx.mms).readClaudePreview()
         return { ...(provider ? { provider } : {}) }
       }
-      const provider = await readProviderUsage(ctx.mms, providerId)
+      const provider = await usageStore(ctx.mms).readProvider(providerId)
       return { ...(provider ? { provider } : {}) }
     }
     // Uses one of a provider's limit-reset credits (Codex), asked for by the usage page on this computer only.
@@ -5418,9 +5422,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
       const key = asString(p.key, 'key', 1024)
-      if (providerId === CLAUDE_USAGE_ID) return ctx.mms.claudeSubscription.setUsageProxyKey(key)
+      if (providerId === CLAUDE_USAGE_ID) {
+        const result = await ctx.mms.claudeSubscription.setUsageProxyKey(key)
+        if (result.ok) usageStore(ctx.mms).invalidate(providerId)
+        return result
+      }
       if (!ctx.mms.harness) throw new Error('Providers are not ready yet')
-      return ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
+      const result = await ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
+      if (result.ok) usageStore(ctx.mms).invalidate(providerId)
+      return result
     }
     case 'providers.clearUsageProxyKey': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'A usage proxy key is cleared on its own computer')
@@ -5428,6 +5438,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const providerId = asString(p.providerId, 'providerId', 128)
       if (providerId === CLAUDE_USAGE_ID) ctx.mms.claudeSubscription.clearUsageProxyKey()
       else ctx.mms.harness?.instances.clearUsageProxyKey({ kind: 'device' }, providerId)
+      usageStore(ctx.mms).invalidate(providerId)
       return { ok: true }
     }
     case 'providers.getSubscriptionUsage': {
@@ -5687,7 +5698,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const inFlight = liveCheckpointTest(lookup.threadDirectory)
       const metadata = stored && lookup.projectPath && !provisioning ? await manager.verify(stored, { inFlight }) : stored
       // Never restores: the hover card and the active-project lookup call this for passive reads.
-      const marker = stored && !provisioning && !await access(stored.worktreePath).then(() => true, () => false) ? readCleanupMarker(ctx.mms.threads.lifecycleStore, lookup.threadId) : undefined
+      const gone = stored && !provisioning && !await access(stored.worktreePath).then(() => true, () => false)
+      // Saved and removed by storage cleanup (the worktree list says when), or retired by an older version (its marker).
+      const saved = gone ? await ctx.mms.worktreeList.atPath(stored.worktreePath) : undefined
+      const marker = saved?.state.kind === 'saved' || saved?.state.kind === 'sweeping'
+        ? { retiredAt: saved.state.at, rule: 'worktree-unused' as const }
+        : gone ? readCleanupMarker(ctx.mms.threads.lifecycleStore, lookup.threadId) : undefined
       // What the thread waits on, for the banner and the CLI; absent while nothing does. A thread recording into a hidden
       // store (no Git of its own) is read through `loadOrSnapshotAsync`, so it shows the banner too.
       const recovery = provisioning ? undefined : await threadRecovery(lookup.threadDirectory, lookup.projectPath, { inFlight })

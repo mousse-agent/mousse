@@ -9,8 +9,8 @@ import {
 import { localModelBytes, type LocalModelManifest, type LocalModelState, type LocalModelStatus } from '../../shared/localModels'
 import {
   LOCAL_TTS_MODELS,
-  PROVIDER_TTS_MAX_CHARS,
   findLocalTtsModel,
+  providerTtsMaxChars,
   providerTtsVoices,
   ttsModelsFromProviders,
   type LocalTtsModelId,
@@ -34,7 +34,7 @@ import {
   type PhoneSpeechSelection,
   type SpeechJobInput
 } from '../../shared/speechRelay'
-import { markdownToSpeechText, splitSpeechChunks } from '../readAloud/speechText'
+import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
 import type { SpeechPreferences } from '../speech/speechPreferences'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import { base64ToBytes, bytesToBase64, encodeWav } from './audioEncoding'
@@ -395,7 +395,7 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   if (missing) return missing
   if (io.signal.aborted) return cancelled()
   const rawText = String(job.params.text ?? '')
-  const text = markdownToSpeechText(rawText)
+  const text = markdownToSpeechText(rawText, { capabilities: speechCapabilitiesFor(selection) })
   if (!text) return refuse('invalid', 'There is nothing to read aloud in this message.')
   const preferences = deps.preferences()
   const requestedSpeed = typeof job.params.speed === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(job.params.speed) ? job.params.speed : undefined
@@ -421,7 +421,7 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
         onClip: (samples, sampleRate) => send(encodeWav(samples, sampleRate), 'audio/wav', 1)
       })
     } else {
-      const chunks = splitSpeechChunks(text, PROVIDER_TTS_MAX_CHARS)
+      const chunks = splitSpeechChunks(text, providerTtsMaxChars(selection.providerId, selection.modelId))
       // The next chunk is requested while this one is sent; never more than one ahead.
       const request = (index: number): Promise<ProviderSpeechResult> | null => {
         if (index >= chunks.length || stop.signal.aborted) return null

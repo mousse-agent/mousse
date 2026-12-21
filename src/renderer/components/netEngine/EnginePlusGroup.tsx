@@ -16,6 +16,7 @@ import {
   useOfflineSignIn
 } from './usePlusAccount'
 import { HiddenEmail } from '../ui/HiddenEmail'
+import { PlusAvatar } from '../profiles/PlusAvatar'
 import { linkResultText, mousseRelayLine, planLine, plusNotices } from './plusRows'
 import './plus-sign-in.css'
 
@@ -278,11 +279,18 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     return (
       <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
         <SettingsRow
-          leading={<Cloud size={18} aria-hidden="true" />}
+          leading={<PlusAvatar plus={plus} />}
           title="Mousse ID"
           description={
             <>
-              {plus.linkedAccount && <span data-plus-account="">Linked to <HiddenEmail key={plus.linkedAccount} email={plus.linkedAccount} /> · </span>}
+              {(plus.profile?.username || plus.linkedAccount) && (
+                <span data-plus-account="">
+                  Linked to {plus.profile?.username && <strong>{plus.profile.username}</strong>}
+                  {plus.profile?.username && plus.linkedAccount && ' · '}
+                  {plus.linkedAccount && <HiddenEmail key={plus.linkedAccount} email={plus.linkedAccount} />}
+                  {' · '}
+                </span>
+              )}
               {planLine(plus)} ·{' '}
               <span className="settings-status-ok">Connected</span>
             </>

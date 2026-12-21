@@ -71,7 +71,7 @@ interface Ranked {
 
 /**
  * Every model Automatic naming may ask, best first. A model is left out when its instance is not ready (off, signed out,
- * not running) or is a locked bot entry, or admission does not admit the model (hidden, no route, refused, a local
+ * not running), or admission does not admit the model (hidden, no route, refused, a local
  * server's, facts not read yet). Usage limits
  * are not read here: they are filtered when the index is read (`TitleModelCache.candidates`), so a reset that passes
  * brings the model back without a rebuild.
@@ -80,7 +80,7 @@ export function rankTitleModels(input: RankTitleModelsInput): TitleModelCandidat
   const list = namingProviders(input.catalog)
   const ranked: Ranked[] = []
   for (const snapshot of input.snapshots) {
-    if (!instanceReady(snapshot) || snapshot.config?.profile === 'locked') continue
+    if (!instanceReady(snapshot)) continue
     let models: readonly InstanceModel[]
     try {
       models = input.models(snapshot.instanceId)
@@ -226,8 +226,8 @@ export class TitleModelCache {
   }
 
   /**
-   * Whether an entry that could name threads in `scope` has not been checked yet (no `checkedAt`): turned on, not a
-   * locked bot entry, and with a route for single requests. Its first check may still make it ready. A check that ended in
+   * Whether an entry that could name threads in `scope` has not been checked yet (no `checkedAt`): turned on
+   * and with a route for single requests. Its first check may still make it ready. A check that ended in
    * any way (not installed, timed out, a failed sign-in check) counts as checked.
    */
   hasPendingProbe(scope: ProviderScope = DEVICE): boolean {
@@ -236,7 +236,6 @@ export class TitleModelCache {
     return this.snapshots.some((snapshot) =>
       snapshot.enabled.effective &&
       snapshot.checkedAt === undefined &&
-      snapshot.config?.profile !== 'locked' &&
       this.enabledIn(snapshot.instanceId, scope) &&
       source.hasOneShotRoute!(snapshot.instanceId))
   }

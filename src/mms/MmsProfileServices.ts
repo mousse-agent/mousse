@@ -37,7 +37,7 @@ import { AppletStore } from './applets/AppletStore'
 import { MeetingStore } from './meetings/MeetingStore'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ClaudeIntegrationResolver } from './harness/vendors/claude/integrations'
-import { removeClaudeBotTemp } from './harness/claude/locked'
+import { removeClaudeBotTemp } from './harness/claude/botTurn'
 import { AntigravityProviderService } from './harness/acp/presets/antigravity/AntigravityProviderService'
 import { configInstanceStore, ProviderInstanceService } from './harness/instanceMap'
 import { createProviderAccess, type ProviderAccess } from './providers/providerAccess'
@@ -211,13 +211,15 @@ import { returnTrashedThreadsToArchive } from './lifecycle/trashToArchive'
 import { ThreadDeleter, type DeleteOptions } from './lifecycle/threadDelete'
 import { deleteStep, timedDelete } from './lifecycle/deleteTiming'
 import { clearCleanupMarker, StorageCleanupService } from './lifecycle/StorageCleanupService'
+import { worktreeListFor, type WorktreeList, type WorktreeRecord } from './worktree/WorktreeList'
+import { finishSweepsAsync } from './worktree/worktreeSave'
 import { StorageUsageService } from './lifecycle/StorageUsageService'
 import { StoragePolicyStore } from './lifecycle/StoragePolicyStore'
 import { StorageSweepClock } from './lifecycle/sweepClock'
 import { threadDescendants, threadHasPendingWork } from './lifecycle/threadIdle'
 import { listPendingQueue } from './queue/ThreadMessageQueue'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { settleThreadMutationOwnership } from './queue/ThreadExecutionLease'
+import { releaseExecutionLeaseHandle, settleThreadMutationOwnership, STORAGE_CLEANUP_LEASE_SOURCE, tryAcquireExecutionLease } from './queue/ThreadExecutionLease'
 import { currentLifecycleOperation, type TaskLifecycleRecord } from '../shared/resourceLifecycle'
 import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
@@ -237,7 +239,7 @@ import { SpeechRelay } from './speech/SpeechRelay'
 import { BrowserHostTransport } from './browser/BrowserHostTransport'
 import { AgentBrowser } from './browser/AgentBrowser'
 import { systemClock } from './net/clock'
-import { LimitPoller } from './usageHistory/limitPoller'
+import { CLAUDE_USAGE_ID, usageStore } from './usage/UsageStore'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
 import { onThreadBranchChanged } from './workspace/threadHeads'
@@ -602,6 +604,10 @@ export class MmsProfileServices {
   }
 
   readonly worktrees: WorktreeManager
+  /** The installation's one worktree list, the same for every profile (`WorktreeList`). */
+  readonly worktreeList: WorktreeList
+  /** Takes this profile's in-use check off the worktree list when the profile stops. */
+  private dropWorktreeUseCheck?: () => void
   readonly ptyManager: PtyManager
   readonly mcpRegistry: McpRegistry
   readonly mcpManager: McpManager
@@ -662,8 +668,8 @@ export class MmsProfileServices {
   private readonly botStore: BotStore | null
   /** The daily purge of deleted bots past their 30 days, also while the schedulers are off. */
   private botSweepTimer: ReturnType<typeof setInterval> | null = null
-  /** The background read of the usage limits, for their trends (`limitPoller.ts`). */
-  private readonly limitPoller = new LimitPoller(this)
+  private usageInvalidatedUnsubscribe?: () => void
+  private credentialsChangedUnsubscribe?: () => void
   /** Phase 5 (SPEC §15.1): durable bearer credentials of the Mousse MCP server. */
   readonly mcpCredentials: McpCredentials
   /** Phase 5: Mousse's tools for vendor runtimes over MCP Streamable HTTP on 127.0.0.1. */
@@ -836,6 +842,9 @@ export class MmsProfileServices {
 
     const repoRoot = opts?.repoRoot ?? process.env.MOUSSE_REPO_ROOT ?? process.cwd()
     this.worktrees = new WorktreeManager(repoRoot, shared.installationHome)
+    this.worktreeList = worktreeListFor(shared.installationHome)
+    // The list is the installation's: a worktree is in use when any live profile uses it.
+    this.dropWorktreeUseCheck = this.worktreeList.addUseCheck(this.profileId, (record) => this.worktreeInUse(record))
     this.agents = new AgentRegistry()
     this.tasks = new TaskQueue()
     this.ptyManager = new PtyManager()
@@ -937,8 +946,7 @@ export class MmsProfileServices {
             secrets: this.integrationContext.secrets,
             pluginRoot: join(homeDir, 'providers', 'claude-subscription', 'skill-plugins'),
             env
-          }),
-          onLockedProcess: superviseBotProcess
+          })
         }),
         codexDriver({ builtIn: () => this.codex, proxyKeys: () => this.usageProxyKeys }),
         antigravityDriver({ builtIn: () => this.antigravity }),
@@ -975,6 +983,11 @@ export class MmsProfileServices {
     this.harness = this.harnessImpl
     // A background catalogue refresh reaches the pickers as a snapshots event.
     this.catalogUnsubscribe = this.providerAuth.onCatalogChanged?.(() => this.harnessImpl?.catalogChanged())
+    // Account/credential changes immediately drop cached limits and fence stale in-flight writes.
+    this.usageInvalidatedUnsubscribe = this.harnessImpl.instances.onUsageInvalidated?.((instanceId) =>
+      usageStore(this).invalidate(instanceId === 'claude' ? CLAUDE_USAGE_ID : instanceId)
+    )
+    this.credentialsChangedUnsubscribe = this.providerAuth.onCredentialsChanged?.((providerId) => usageStore(this).invalidate(providerId))
     this.harnessImpl.startModelRefreshSchedule()
     this.orchestrator.setHarness(this.harnessImpl)
     // Personal bots (PR 6): their own database under `<profileHome>/bots/`, which older builds never open.
@@ -986,7 +999,6 @@ export class MmsProfileServices {
       snapshots: () => harness.instances.snapshots({ kind: 'device' }),
       models: (instanceId) => harness.catalog.models(instanceId, { kind: 'device' }),
       hold: { canHoldBot: (instanceId, policy, model) => harness.canHoldBot(instanceId, policy, model) },
-      refresh: (instanceId) => harness.refreshPolicyFacts(instanceId),
       // Settings → Models → Bots: blank is Automatic.
       defaultModel: () => {
         const chosen = this.settings.get().botModel
@@ -1197,9 +1209,6 @@ export class MmsProfileServices {
       // shown in the app's model picker from its own listing.
       modelOptions: () => botModels.pickable(),
       modelListing: () => harness.llmProviders({ kind: 'device' }),
-      unavailableModelReason: (instanceId) => this.providerInstances.get(instanceId)?.driver === 'acp'
-        ? 'This agent can run tools without asking Mousse.'
-        : undefined,
       images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
@@ -1589,8 +1598,13 @@ export class MmsProfileServices {
     this.ptyManager.on('exit', (p: { ptyId: string; threadId: string }) => {
       if (p.threadId && p.threadId !== '__unbound__') {
         this.threadRuntimes.unregisterPty(p.threadId, p.ptyId)
+        this.noteThreadWorktreeUsed(p.threadId)
       }
     })
+    // A turn that ends gives its thread's worktree back: its last-used stamp in the worktree list.
+    for (const event of ['turn-completed', 'turn-failed', 'turn-interrupted', 'turn-paused'] as const) {
+      this.orchestrator.on(event, (payload: { threadId?: string }) => { if (payload?.threadId) this.noteThreadWorktreeUsed(payload.threadId) })
+    }
 
     // A job whose Who is a saved agent runs it through the profile's agent library.
     this.orchestrator.setScheduledAgentRunner(this.platform.scheduledAgentRunner)
@@ -2280,6 +2294,7 @@ export class MmsProfileServices {
       clock: storageClock,
       idle: (threadId) => this.threadPendingWork(threadId),
       otherWork: (path, exceptThreadId) => this.otherWorkIn(path, exceptThreadId),
+      worktreeList: this.worktreeList,
       installationHome: shared.installationHome,
       codeHost: this.gitService.codeHost,
       // A run that freed space has made the cached numbers wrong.
@@ -3396,6 +3411,7 @@ export class MmsProfileServices {
     void this.pullRequestWatch.stop()
     this.stopProjectFolderWatch?.()
     void this.storageCleanup.stop()
+    this.dropWorktreeUseCheck?.()
     void this.storageUsage.stop()
     void this.lifecycle.cleanup.stop()
     this.requests.beginShutdown()
@@ -3412,7 +3428,9 @@ export class MmsProfileServices {
     this.scheduled.beginShutdown()
     if (this.botSweepTimer) clearInterval(this.botSweepTimer)
     this.botSweepTimer = null
-    this.limitPoller.stop()
+    this.usageInvalidatedUnsubscribe?.()
+    this.credentialsChangedUnsubscribe?.()
+    usageStore(this).stop()
     if (this.secretSweepTimer) clearInterval(this.secretSweepTimer)
     this.secretSweepTimer = null
     this.secretRequests?.dispose()
@@ -3555,6 +3573,46 @@ export class MmsProfileServices {
     } catch { /* An unreadable policy keeps the sweep off: it reads the same file and stops. */ }
   }
 
+  /** Stamps the worktrees a thread works in as its own as used now, in the background. */
+  private noteThreadWorktreeUsed(threadId: string): void {
+    void this.worktreeList.touchThread(this.profileId, threadId).catch((error: unknown) => {
+      console.warn('[worktrees] a worktree could not be stamped as used', { threadId, error: error instanceof Error ? error.message : String(error) })
+    })
+  }
+
+  /** The worktree list's start-up check (`WorktreeList.checkAtStart`), once for the installation; what it found is logged. */
+  private async checkWorktreeList(stopping: () => boolean): Promise<void> {
+    try {
+      const report = await this.worktreeList.checkAtStart({ stopping })
+      logInfo('startup', `worktree list: ${report.records} records, ${report.adopted} added, ${report.live} live, ${report.trimmed} trimmed, ${report.saved} saved, ${report.lost} lost, ${report.unchanged} left as they were, in ${report.ms} ms`)
+    } catch (error) {
+      console.warn('[worktrees] the worktree list could not be compared with the disk', { error: error instanceof Error ? error.message : String(error) })
+    }
+    if (stopping()) return
+    // Deletes a stop cut short are finished against their saves, for this profile's worktrees, each under its thread's lease.
+    try {
+      const outcomes = await finishSweepsAsync(this.worktreeList, (record) => record.owner.kind !== 'dispatch' && record.owner.profileId === this.profileId, async (record) => {
+        const location = record.owner.kind === 'dispatch' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)?.location
+        const lease = location ? tryAcquireExecutionLease(location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : undefined
+        return lease ? () => releaseExecutionLeaseHandle(lease) : undefined
+      })
+      const left = outcomes.filter(({ outcome }) => !('saved' in outcome) && !('restored' in outcome))
+      if (left.length) console.warn('[worktrees] some worktree deletes cut short could not be finished yet; they are tried again later', { reasons: left.map(({ outcome }) => 'kept' in outcome ? outcome.kept : 'cannot' in outcome ? outcome.cannot : '') })
+    } catch (error) {
+      console.warn('[worktrees] worktree deletes cut short could not be finished', { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /**
+   * Why this profile uses a worktree on the installation's list now: its own thread's (or subagent's, or the workflow's
+   * thread's) turns, queue, questions, terminals and commands, or another thread or terminal working in it, or a project
+   * folder inside it. Every live profile answers for the list (`WorktreeList.inUse`).
+   */
+  private worktreeInUse(record: WorktreeRecord): string | undefined {
+    const own = record.owner.kind !== 'dispatch' && record.owner.profileId === this.profileId ? record.owner.threadId : undefined
+    return (own && this.threads.getThread(own) ? this.threadPendingWork(own) : undefined) ?? this.otherWorkIn(record.path, own)
+  }
+
   /** Named agents' episodes a restart cut short end as interrupted (`AgentEpisodeStore.interruptOrphans`). */
   private interruptOrphanedEpisodes(threadId: string): void {
     const episodes = new AgentEpisodeStore(this.threads.getThreadDir(threadId))
@@ -3608,6 +3666,8 @@ export class MmsProfileServices {
     void startupBackgroundTimed('queueRecovery', () => this.orchestrator.recoverStartupQueues(), log)
     // The storage service is the only scheduler; it runs the trash sweep inside its own run.
     this.storageCleanup.start()
+    // The worktree list is compared with the disk once per start, for the whole installation, while requests are answered.
+    void startupBackgroundTimed('worktreeList', () => this.checkWorktreeList(stopping), log)
     // What ended single requests left (thread titles and the like, `oneShot/places.ts`), a minute after ready.
     // Antigravity's own leftovers (its settings folder and session files) are typed by its rules.
     this.cancelPlaceSweep = schedulePlaceSweep(this.homeDir, {
@@ -4047,7 +4107,7 @@ export class MmsProfileServices {
       this.botSweepTimer.unref?.()
     }
     // Reads the usage limits every 15 minutes, its first read a full interval after start.
-    this.limitPoller.start()
+    usageStore(this).startPolling()
     // A profile started after the daemon is ready (created, restored) runs its deferred passes now.
     if (this.daemonReady()) this.startAfterReadyWork()
   }
@@ -4129,6 +4189,7 @@ export class MmsProfileServices {
     // The storage service is the only scheduler; it runs the trash sweep inside its own run. The daemon starts it
     // once the lifecycle pass is done.
     startupPhase('start.storage', () => { if (!this.deferStartupWork) this.storageCleanup.start(); this.storageUsage.start() })
+    if (!this.deferStartupWork) void this.checkWorktreeList(() => this.startupWorkStopped)
 
     // Headless-safe: reclaim abandoned claims and drain pending normal work without the GUI.
     // Non-blocking; live peer ownership is never stolen.

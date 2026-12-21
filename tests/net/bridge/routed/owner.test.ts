@@ -12,7 +12,7 @@ import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
 import { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
-import { CommandRejection } from '../../../../src/mms/run/db/RunStoreError'
+import { CommandRejection, RunStoreError } from '../../../../src/mms/run/db/RunStoreError'
 import { ROUTED_AGENT_KEY, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { newId, type NodeCapability } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
@@ -178,6 +178,22 @@ describe('reads and refusals', () => {
     ])
   }, 60_000)
 
+  it("refuses a model id with the effort glued on, with the owner's words, and changes nothing", async () => {
+    const { call, thread, f } = await owner()
+    const t = thread()
+    const key = 'model-suffix-1'
+    const reply = await call('threads.setModel', { threadId: t.id, model: { instanceId: 'claude', model: 'claude-opus-4-8:high' } }, key)
+    expect(reply).toEqual({
+      ok: false,
+      error: expect.objectContaining({ code: 'bad_request', message: 'Use the listed model ID and pass its reasoning effort separately.' })
+    })
+    expect(f.mms.threads.getThread(t.id)!.modelOverride).toBeUndefined()
+    const stored = f.targetDb.database
+      .prepare("SELECT state FROM net_executions WHERE target='routed.threads.setModel' AND trigger=?")
+      .get(key) as { state: string }
+    expect(stored.state).toBe('completed')
+  }, 60_000)
+
   it('reports which errors are refusals', () => {
     expect(
       refusalOf(new DomainRpcError('thread_not_found', 'Thread not found', { threadId: 't' }))
@@ -185,6 +201,9 @@ describe('reads and refusals', () => {
     expect(refusalOf(new CommandRejection('thread_busy', 'busy'))).toMatchObject({
       code: 'thread_busy'
     })
+    // A failed write may have changed part of the thread: never a refusal.
+    for (const code of ['storage_full', 'storage_corrupt', 'stale_write', 'internal'] as const)
+      expect(refusalOf(new RunStoreError(code)), code).toBeUndefined()
     expect(refusalOf(new Error('plain'))).toBeUndefined()
     expect(refusalOf(new TypeError('bug'))).toBeUndefined()
     expect(refusalOf('text')).toBeUndefined()

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { LocalTtsModelId, LocalTtsModelStatus, ReadAloudSelection } from '../../shared/readAloud'
+import { providerTtsMaxChars, type LocalTtsModelId, type LocalTtsModelStatus, type ReadAloudSelection } from '../../shared/readAloud'
 import type { AudioLevels } from '../speech/audioLevels'
 import { speakOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
@@ -10,7 +10,16 @@ import { disposeLocalEngine, speakWithLocalModel } from './localEngine'
 import { PauseGate, transitionReadAloud, type ReadAloudEvent, type ReadAloudStatus, type SpeakOptions } from './playback'
 import { speakWithProvider } from './providerEngine'
 import { loadReadAloudSelection, saveReadAloudSelection } from './selection'
-import { markdownToSpeechText } from './speechText'
+import {
+  hasSpeechAttachments,
+  markdownToSpeechChunks,
+  markdownToSpeechText,
+  speechCapabilitiesFor,
+  unmentionedAttachmentReferences,
+  type SpeechAttachments,
+  type SpeechHighlightCue,
+  type SpeechSurface
+} from './speechText'
 
 export type { ReadAloudStatus } from './playback'
 
@@ -19,24 +28,31 @@ interface PendingRead {
   text: string
   threadId: string | null
   botId: string | null
+  surface?: SpeechSurface
+  attachments?: SpeechAttachments
 }
 
 export interface ReadAloudOptions {
   inThread?: boolean
   node?: string | null
   botId?: string
+  surface?: SpeechSurface
+  attachments?: SpeechAttachments
   /** Overrides this window's saved speed (e.g. previewing another computer's configured speed). */
   speed?: number
 }
 
 export interface StreamingReadOptions {
   botId?: string
+  highlightKey?: string
   onPlaying?: () => void
   onError?: (message: string) => void
 }
 
 interface ReadAloudState {
   activeKey: string | null
+  highlightKey: string | null
+  activeCue: SpeechHighlightCue | null
   threadId: string | null
   botId: string | null
   status: ReadAloudStatus
@@ -47,6 +63,7 @@ interface ReadAloudState {
   pickerOpen: boolean
   pending: PendingRead | null
   syncProfile: (profileId: string) => void
+  setHighlightKey: (key: string | null) => void
   toggle: (key: string, markdown: string, options?: ReadAloudOptions) => void
   startStreaming: (
     key: string,
@@ -64,6 +81,7 @@ interface ReadAloudState {
 }
 
 interface StreamingRead {
+  route: ReadAloudRoute
   signal: AbortSignal
   abort: () => void
   setPaused: (paused: boolean) => void
@@ -91,7 +109,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     const next = transitionReadAloud(get().status, event)
     if (next === 'idle') {
       session = null
-      set({ activeKey: null, threadId: null, botId: null, status: 'idle', levels: null })
+      set({ activeKey: null, highlightKey: null, activeCue: null, threadId: null, botId: null, status: 'idle', levels: null })
     } else if (next !== get().status) {
       set({ status: next })
     }
@@ -101,8 +119,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     const previous = session
     session = null
     previous?.controller.abort()
-    if (get().status !== 'idle' || get().activeKey !== null) {
-      set({ activeKey: null, threadId: null, botId: null, status: 'idle', levels: null })
+    if (get().status !== 'idle' || get().activeKey !== null || get().activeCue !== null || get().highlightKey !== null) {
+      set({ activeKey: null, highlightKey: null, activeCue: null, threadId: null, botId: null, status: 'idle', levels: null })
     }
   }
 
@@ -118,7 +136,15 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     endSession()
     const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
     session = mine
-    set({ activeKey: key, threadId, botId, status: transitionReadAloud('idle', 'start'), error: null })
+    set({
+      activeKey: key,
+      highlightKey: lifecycle?.highlightKey ?? key,
+      activeCue: null,
+      threadId,
+      botId,
+      status: transitionReadAloud('idle', 'start'),
+      error: null
+    })
     const options: SpeakOptions = {
       signal: mine.controller.signal,
       voice: route.source === 'remote' ? undefined : voiceFor(currentSpeechPreferences(), route),
@@ -131,6 +157,12 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       },
       onLevels: (levels) => {
         if (session === mine) set({ levels })
+      },
+      onActiveCue: (cue) => {
+        if (session !== mine) return
+        const prev = get().activeCue
+        if (prev?.id === cue?.id && prev?.text === cue?.text && prev?.targetKey === cue?.targetKey) return
+        set({ activeCue: cue })
       }
     }
     const done = Promise.resolve()
@@ -153,6 +185,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
 
   return {
     activeKey: null,
+    highlightKey: null,
+    activeCue: null,
     threadId: null,
     botId: null,
     status: 'idle',
@@ -169,6 +203,11 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       set({ selectionProfileId: profileId, selection: loadReadAloudSelection(profileId), pickerOpen: false, pending: null })
     },
 
+    setHighlightKey: (key) => {
+      if (get().highlightKey === key) return
+      set({ highlightKey: key })
+    },
+
     toggle: (key, markdown, options) => {
       const state = get()
       if (state.activeKey === key && state.status !== 'idle') {
@@ -176,33 +215,50 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         return
       }
       get().syncProfile(useAppStore.getState().profileId)
-      const text = markdownToSpeechText(markdown)
+      const surface = options?.surface
+      const attachments = options?.attachments
+      const botId = options?.botId ?? null
+      const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
+      const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
+      const { selection } = get()
+      const capabilities = speechCapabilitiesFor(targetNode ? { source: 'remote', node: targetNode } : selection)
+      const text = markdownToSpeechText(markdown, { surface, attachments, capabilities })
       if (!text) {
         endSession()
         showError(key, 'There is nothing to read aloud in this message')
         return
       }
-      const botId = options?.botId ?? null
-      const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
-      const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
       if (targetNode) {
         const route: ReadAloudRoute = { source: 'remote', node: targetNode }
-        beginSession(key, threadId, botId, route, (speakOpts) => speakOnRemoteComputer(targetNode, markdown, speakOpts), undefined, options?.speed)
+        let remoteMarkdown = markdown
+        if (surface === 'document') {
+          remoteMarkdown = markdownToSpeechText(markdown, { surface: 'document', attachments, capabilities })
+        } else if (hasSpeechAttachments(attachments)) {
+          const refText = unmentionedAttachmentReferences(markdown, attachments, 'chat')
+          if (refText) remoteMarkdown = markdown.trim() ? `${markdown}\n\n${refText}` : refText
+        }
+        beginSession(key, threadId, botId, route, (speakOpts) => speakOnRemoteComputer(targetNode, remoteMarkdown, speakOpts), undefined, options?.speed)
         return
       }
-      const { selection } = get()
       if (!selection) {
         endSession()
-        set({ pickerOpen: true, pending: { key, text: markdown, threadId, botId } })
+        set({ pickerOpen: true, pending: { key, text: markdown, threadId, botId, surface, attachments } })
         return
       }
-      beginSession(key, threadId, botId, selection, (speakOpts) =>
-        selection.source === 'local'
-          ? speakWithLocalModel(selection.modelId, markdown, speakOpts)
-          : speakWithProvider(selection.providerId, selection.modelId, text, speakOpts),
-        undefined,
-        options?.speed
-      )
+      beginSession(key, threadId, botId, selection, (speakOpts) => {
+        if (selection.source === 'local') {
+          return speakWithLocalModel(selection.modelId, markdown, speakOpts, { surface, attachments })
+        }
+        const chunks = markdownToSpeechChunks(markdown, {
+          surface,
+          attachments,
+          capabilities,
+          maxChars: providerTtsMaxChars(selection.providerId, selection.modelId),
+          fastStart: false,
+          packAcrossBlocks: true
+        })
+        return speakWithProvider(selection.providerId, selection.modelId, chunks, speakOpts)
+      }, undefined, options?.speed)
     },
 
     startStreaming: (key, threadId, speak, lifecycle) => {
@@ -215,6 +271,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       }
       const { mine, done } = beginSession(key, threadId, lifecycle?.botId ?? null, route, (opts) => speak(route, opts), lifecycle)
       return {
+        route,
         signal: mine.controller.signal,
         abort: () => {
           if (session === mine) endSession()
@@ -251,12 +308,21 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       get().setSelection(selection)
       set({ pickerOpen: false, pending: null })
       if (!pending) return
-      const text = markdownToSpeechText(pending.text)
-      beginSession(pending.key, pending.threadId, pending.botId, selection, (speakOpts) =>
-        selection.source === 'local'
-          ? speakWithLocalModel(selection.modelId, pending.text, speakOpts)
-          : speakWithProvider(selection.providerId, selection.modelId, text, speakOpts)
-      )
+      const capabilities = speechCapabilitiesFor(selection)
+      beginSession(pending.key, pending.threadId, pending.botId, selection, (speakOpts) => {
+        if (selection.source === 'local') {
+          return speakWithLocalModel(selection.modelId, pending.text, speakOpts, { surface: pending.surface, attachments: pending.attachments })
+        }
+        const chunks = markdownToSpeechChunks(pending.text, {
+          surface: pending.surface,
+          attachments: pending.attachments,
+          capabilities,
+          maxChars: providerTtsMaxChars(selection.providerId, selection.modelId),
+          fastStart: false,
+          packAcrossBlocks: true
+        })
+        return speakWithProvider(selection.providerId, selection.modelId, chunks, speakOpts)
+      })
     },
 
     setSelection: (selection) => {

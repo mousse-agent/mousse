@@ -166,8 +166,9 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Worktree branch naming', section: 'storage', anchor: 'storage-branch-naming', keywords: ['branch', 'prefix', 'git', 'name'] },
   { title: 'Branch prefix', section: 'storage', anchor: 'storage-branch-prefix', keywords: ['branch', 'git', 'mousse/'] },
   { title: 'Naming instructions', section: 'storage', anchor: 'storage-branch-instructions', keywords: ['branch', 'git', 'custom'] },
-  { title: STORAGE_RULE_COPY.inactive.title, section: 'storage', anchor: 'storage-inactive', keywords: ['cleanup', 'retention'] },
-  { title: STORAGE_RULE_COPY.merged.title, section: 'storage', anchor: 'storage-merged', keywords: ['cleanup'] },
+  { title: STORAGE_RULE_COPY.trim.title, section: 'storage', anchor: 'storage-trim', keywords: ['cleanup', 'node_modules', 'dependencies', 'free space'] },
+  { title: STORAGE_RULE_COPY.subagents.title, section: 'storage', anchor: 'storage-subagents', keywords: ['cleanup', 'node_modules', 'agents'] },
+  { title: STORAGE_RULE_COPY.remove.title, section: 'storage', anchor: 'storage-remove', keywords: ['cleanup', 'retention', 'inactive', 'merged'] },
   { title: STORAGE_RULE_COPY.captures.title, section: 'storage', anchor: 'storage-captures', keywords: ['browser data', 'screenshots'] },
 
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },

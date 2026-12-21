@@ -13,7 +13,7 @@ import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
 import { launchedThreadBlock, useComputersStore, useSelfNode } from '../../lib/computers'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { ThreadModelIcon } from '../ThreadRowDetails'
-import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
+import { launchedGroups, launchedLook, orderedWork, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
 import { useThreadRefMenu } from '../ThreadRefMenu'
 import { FloatingPortal, usePinnedPopover } from '../../lib/floatingLayer'
 
@@ -53,7 +53,10 @@ export function subagentsTitle(subagents: ReadonlyArray<{ title: string; model: 
   return subagents.map((subagent) => `${subagent.title} · ${subagent.model}${subagent.lacks?.length ? ` · can't ${subagent.lacks.join(' or ')} there` : ''}`).join('\n')
 }
 
-/** One piece of work in the header's list: its title, what it is doing, for how long, and Stop. The time moves twice a minute. */
+/**
+ * One piece of work in the header's list: its title, under it what it is doing and for how long, and Stop. The time
+ * moves twice a minute.
+ */
 const WorkLine = memo(function WorkLine({ botId, item }: { botId: string; item: BotWorkItem }) {
   const chip = useBotsStore((s) => s.activity[item.id])
   const [now, setNow] = useState(() => Date.now())
@@ -196,12 +199,12 @@ export function BotActivitySticker({ bot, typing, offline }: { bot: BotSummary; 
 
 /**
  * Under the bot's name in the header: "typing…", "System check +1", "Managing 2 threads", "paused", "free". While it has
- * work, or has started threads, the line opens their list: work with Stop (queued pieces last), then the threads it
- * started that keep it busy (working, then waiting on your answer), under "On hold" those waiting for you to continue
- * them, under "Recent" those that finished in the last six hours, and "See all" at the bottom with every thread it started
- * that is not archived: the sidebar's Threads tab, filtered to this bot. While something keeps it busy, Recent opens
- * folded: Show more unfolds it and Show less folds it again, and each opening of the list starts folded. A row opens
- * its thread. Arrow keys move along the list; Escape or a click away closes it.
+ * work, or has started threads, the line opens their list: work with Stop (running first, then held, queued last), then
+ * the threads it started that keep it busy (working, then waiting on your answer), under "On hold" those waiting for you
+ * to continue them, under "Recent" those that finished in the last six hours, and "See all" at the bottom with every
+ * thread it started that is not archived: the sidebar's Threads tab, filtered to this bot. While something keeps it busy,
+ * Recent opens folded: Show more unfolds it and Show less folds it again, and each opening of the list starts folded. A
+ * row opens its thread. Arrow keys move along the list; Escape or a click away closes it.
  */
 export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typing: boolean; offline: boolean }) {
   const presence = presenceOf({ ...bot, watchers: undefined }, { typing, offline })
@@ -252,8 +255,8 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
     return () => { window.clearInterval(timer); document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', escape) }
   }, [open])
   if (!listed) return <span className="bot-presence" data-kind={presence.kind} role="status">{presence.text}</span>
-  // Running work first, then what waits, each in the order it came.
-  const ordered = [...work.filter((item) => item.status !== 'queued'), ...work.filter((item) => item.status === 'queued')]
+  // Running work first, then what waits, then what waits its turn, each in the order it came.
+  const ordered = orderedWork(work)
   const close = () => setOpen(false)
   // Recent folds only while something keeps the bot busy (the line says so); otherwise it shows unfolded with no Show more.
   const folds = ordered.length + active.length > 0 && ended.length > 0
@@ -270,7 +273,8 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
       }}>
       <span role="status">{presence.text}</span><ChevronDown size={12} aria-hidden />
     </button>
-    {open && <FloatingPortal><div className="bot-work" ref={list} style={placed} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={(event) => { moveFocus(event); tabAround(event, trigger.current, root.current, close) }}>
+    {/* Its tooltips ("Open …", Stop, a model's details) show beside the list, never over the row above. */}
+    {open && <FloatingPortal><div className="bot-work" ref={list} style={placed} role="dialog" aria-label={`What ${bot.name} is running`} data-tooltip-placement="outside" onKeyDown={(event) => { moveFocus(event); tabAround(event, trigger.current, root.current, close) }}>
       {ordered.length > 0 && <ul className="bot-work-list" aria-label="Work">{ordered.map((item) => <WorkLine key={item.id} botId={bot.id} item={item} />)}</ul>}
       {active.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{active.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
       {held.length > 0 && <>

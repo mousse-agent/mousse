@@ -1,10 +1,9 @@
 /**
- * Bot Phase 1 §5.6: the candidates a bot's model is chosen from, and the daemon's resolver. Only
+ * Bot Phase 1 §5.6: the candidates a bot's model is chosen from. Only
  * ready instances whose runtime can hold the bot count: the owner's own entries (Claude Code, Codex,
- * Pi), never one added for bots. A usage limit is remembered until its reset.
+ * Pi), never one added for bots.
  */
 import { describe, expect, it } from 'vitest'
-import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
 import { botModelCandidates } from '../../src/mms/bots/model/candidates'
 import type { BotRuntimeHold } from '../../src/mms/bots/seams'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
@@ -69,27 +68,5 @@ describe('botModelCandidates', () => {
     expect(candidates.some((candidate) => candidate.instanceId === 'pi:refused')).toBe(false)
     const any = botModelCandidates({ snapshots: SNAPSHOTS, models: (id) => MODELS[id] ?? [], hold: { canHoldBot: () => ({ ok: true }) }, policy, catalog })
     expect(any.some((candidate) => candidate.instanceId === 'pi:refused')).toBe(true)
-  })
-})
-
-describe('BotModelResolver', () => {
-  let clock = new Date('2030-06-01T10:00:00.000Z')
-  const resolver = (snapshots = SNAPSHOTS) => createBotModelResolver({ snapshots: async () => snapshots, models: (id) => MODELS[id] ?? [], hold, catalog: () => catalog, now: () => clock })
-
-  it('reads the enabled instances\' policy facts again before the hold checks', async () => {
-    // A locked entry holds the bot only on a fresh reading, as `canHoldBot` does with a stale one.
-    const fresh = new Set<string>()
-    const freshHold: BotRuntimeHold = { canHoldBot: (instanceId) => (fresh.has(instanceId) ? { ok: true } : { ok: false, error: { code: 'policy_unenforceable', message: 'stale', missing: ['toolControl'] } }) }
-    const refreshed: string[] = []
-    const chooser = createBotModelResolver({
-      snapshots: async () => [snapshot('claude', { driver: 'claude', auth: { credential: 'subscription' } }), snapshot('pi:off', { enabled: false })],
-      models: (id) => MODELS[id] ?? [],
-      hold: freshHold,
-      refresh: async (instanceId) => { refreshed.push(instanceId); fresh.add(instanceId) },
-      catalog: () => catalog,
-      now: () => clock
-    })
-    expect(await chooser.resolve({ botId: 'b1', pick: null, depth: 'normal', policy })).toMatchObject({ selection: { instanceId: 'claude' } })
-    expect(refreshed).toEqual(['claude'])
   })
 })

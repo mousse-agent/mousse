@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { foldersOf, type BotManifest } from '../../src/shared/bots/personal/definition'
 import { withPermission } from '../../src/shared/bots/personal/escalation'
-import { claudeLockedSandbox } from '../../src/mms/harness/claude/locked'
+import { claudeBotSandbox } from '../../src/mms/harness/claude/botTurn'
 import { addedPermissions, BOT_DEFAULT_APP_TOOLS, botStarterManifest, canonicalManifest, describeManifest, intersectManifest, isAbsolutePath, manifestProblem, manifestSubset, narrowManifest } from '../../src/shared/bots/personal/manifest'
 import { grantedPermissions } from '../../src/mms/bots/chat/projection'
 
@@ -203,7 +203,7 @@ describe('a stored workspace (an older build\'s file access) grants nothing', ()
 
 describe('round 2: the locked Claude sandbox writes only to folders granted for writing', () => {
   it('a mixed workspace denies its read-only folders and allows its write folders', () => {
-    const sandbox = claudeLockedSandbox({ workspace: { roots: ['/a', '/b'], access: 'read', writeRoots: ['/b'], scratch: '/s' }, temps: ['/tmp'], home: '/home/me' }) as { filesystem: { allowWrite: string[]; denyWrite: string[] } }
+    const sandbox = claudeBotSandbox({ workspace: { roots: ['/a', '/b'], access: 'read', writeRoots: ['/b'], scratch: '/s' }, temps: ['/tmp'], home: '/home/me' }) as { filesystem: { allowWrite: string[]; denyWrite: string[] } }
     expect(sandbox.filesystem.allowWrite).toEqual(['/b', '/s'])
     expect(sandbox.filesystem.denyWrite).toEqual(['/a', '/tmp'])
   })

@@ -36,6 +36,8 @@ import {
   type WorkflowAgentPin
 } from '../../shared/workflows/agentExecutionBindings'
 import { AgentResolver } from '../agentDefinitions/AgentResolver'
+import { getMousseHomeDir } from '../data/paths'
+import { noteWorktreeUsed } from '../worktree/WorktreeList'
 import type { DefinitionHostBindings } from '../agentDefinitions/definitionRuntime'
 import { StaticAgentIntegrationLookup } from '../agentDefinitions/lookups'
 import {
@@ -614,6 +616,9 @@ export class MmsWorkflowAgents {
         threadDirectory: `${workspace.recordPath}.changes`, branch: workspace.branch, expectedHeadSha: workspace.baseSha
       }, signal) : undefined
     let checkpointed = false
+    // Handed to the agent, and given back in `finally`: last-used stamps in the worktree list (a scratch folder has none).
+    const stampWorktree = (): void => { if (workspace.kind !== 'scratch') noteWorktreeUsed(getMousseHomeDir(), workspace.worktreePath) }
+    stampWorktree()
     try {
       const result = await this.services.orchestrator.runAgentDefinition({
         profileId: context.profileId,
@@ -675,7 +680,7 @@ export class MmsWorkflowAgents {
         throw new DomainRpcError('cancelled', 'Workflow agent call cancelled')
       }
       throw error
-    } finally { writer?.release() }
+    } finally { writer?.release(); stampWorktree() }
   }
 
   private applyNode(snapshot: ResolvedAgentDefinition, request: Parameters<AgentExecutorAdapter['invoke']>[0]): ResolvedAgentDefinition {

@@ -66,7 +66,7 @@ import {
 } from './replayCache'
 import { EnvelopeAssembler, envelopeBudget, envelopeFrames } from './envelopeChunks'
 import { newestByCount, withImageBudget } from './transcriptPaging'
-import { cachedUsage, onUsageKept } from './usageReads'
+import { cachedUsage, onUsageKept } from '../usage/UsageStore'
 import { maxConnectionEventBytes, MMS_TRANSCRIPT_NEWEST_MESSAGES, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
 import { APPEND_TRACKED_MESSAGES, appendBetween, appendKey, keyInThread, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT, RecentMap, streamedText, type StreamedText } from './messageAppend'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../run/delegation/subagentEvents'

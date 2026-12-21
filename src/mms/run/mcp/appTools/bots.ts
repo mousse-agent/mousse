@@ -396,7 +396,7 @@ export const BOT_TOOLS: Tool[] = [
         default: Type.Optional(Type.String())
       }), { minItems: 1, maxItems: MAX_QUESTIONS_PER_CALL, description: `Up to ${MAX_QUESTIONS_PER_CALL} questions at once, instead of question; each takes the same fields.` })),
       wait: Type.Optional(Type.Boolean({ description: 'In work: true (default) ends your turn and waits for the answers; false keeps you working and the answers come later. No effect in the chat.' })),
-      threadRequest: Type.Optional(Type.String({ description: 'In the chat: the requestId of a question a thread you started waits on (thread_list). Mousse shows your owner that question in the thread\'s own words and options; give nothing else. When they answer, pass it on with request_answer ownerReply: this question\'s id.' }))
+      threadRequest: Type.Optional(Type.String({ description: 'In the chat: the requestId of a question a thread you started waits on (thread_list). Mousse shows your owner that question in the thread\'s own words and options (a card of up to 3 questions as one, answered with one Send); give nothing else. When they answer, pass it on with request_answer ownerReply: this question\'s id.' }))
     })
   },
   {

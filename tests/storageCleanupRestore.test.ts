@@ -10,7 +10,7 @@ import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { archived } from './support/archived'
 
 const DAY = 86_400_000
-const inactivePolicy: StoragePolicy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: false }, browser: { captureDays: null } }
+const inactivePolicy: StoragePolicy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: null, subagentDays: null }, browser: { captureDays: null } }
 
 describe('a worktree retired by a storage rule comes back on demand', () => {
   let f: ReturnType<typeof gitFoundationFixture>
@@ -58,7 +58,7 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     const { metadata } = await gui.request<{ metadata: { worktreePath: string; generation: number } }>('workspace.restore', { threadId })
     expect(existsSync(metadata.worktreePath)).toBe(true)
     const report = (await gui.request<{ report: StorageCleanupReport }>('storage.cleanup.run', {})).report
-    expect(report.items.find((entry) => entry.threadId === threadId)).toMatchObject({ rule: 'worktree-inactive', outcome: 'removed' })
+    expect(report.items.find((entry) => entry.threadId === threadId)).toMatchObject({ rule: 'worktree-unused', outcome: 'removed' })
     expect(existsSync(metadata.worktreePath)).toBe(false)
     if (!options.reuse) restored.push(metadata.worktreePath)
     return { threadId, worktreePath: metadata.worktreePath, generation: metadata.generation }

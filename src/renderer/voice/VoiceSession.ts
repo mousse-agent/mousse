@@ -4,6 +4,7 @@ import { useDictationStore } from '../dictation/dictationStore'
 import { openMicrophone, type Microphone } from '../dictation/microphone'
 import { holdLocalEngine } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
+import { hasSpeechAttachments, unmentionedAttachmentReferences, type SpeechAttachments } from '../readAloud/speechText'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimVoiceChatMicrophone, type VoiceChatMicrophone } from '../speech/microphoneClaim'
 import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
@@ -42,6 +43,11 @@ interface Reply {
   speaker?: StreamingSpeaker
   /** Speech stretches started this turn: a tool call ends one, and the text after it starts the next. */
   stretches: number
+  /** Last non-empty prose row text spoken this turn, for deduplicating end-of-turn attachments. */
+  lastProse: string
+  /** Row ID and highlight key currently attached to `speaker` (independent of `rows`, which may store empty strings). */
+  activeRowId?: string
+  activeHighlightKey?: string
 }
 
 /** Words that stop the reply on their own; said alone, they are not sent as a message. */
@@ -226,7 +232,7 @@ export class VoiceSession {
       this.input = input
       this.syncInput()
       this.unsubscribers.push(this.target.onReply((reply) => this.receiveReply(reply)))
-      this.unsubscribers.push(this.target.onTurnEnd((turnId, error) => this.finishReply(turnId, error)))
+      this.unsubscribers.push(this.target.onTurnEnd((turnId, error, attachments) => this.finishReply(turnId, error, attachments)))
       const unsubscribeEnd = window.mousse?.speech?.onVoiceEnd?.((conversation) => {
         if (this.matchesConversation(conversation)) this.requestEnd()
       })
@@ -585,7 +591,7 @@ export class VoiceSession {
   private receiveReply(update: VoiceReply): void {
     if (this.lifetime.signal.aborted) return
     if (this.reply && this.reply.turnId !== update.turnId) this.finishReply(this.reply.turnId)
-    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: this.heard, stretches: 0 }
+    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: this.heard, stretches: 0, lastProse: '' }
     if (reply.suppressed) return
     const previous = reply.rows.get(update.rowId)
     if (previous === update.text) return
@@ -605,65 +611,104 @@ export class VoiceSession {
     if (previous !== undefined && !update.text.startsWith(previous)) return
     const delta = update.text.slice(previous?.length ?? 0)
     if (!delta) return
+    if (update.text.trim()) reply.lastProse = update.text
+    const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.turnId}` : `message:${update.rowId}`
+    const rowChanged = reply.activeRowId !== undefined && reply.activeRowId !== update.rowId
     if (!reply.speaker) {
-      // The reply's words are ready: a cue stops before they start, and the voice is theirs.
-      this.stopCueWarm?.()
-      this.cues?.setWaiting(false)
-      const speaker = startStreamingSpeaker(reply.stretches++ ? `voice:${update.turnId}:${reply.stretches}` : `voice:${update.turnId}`, update.threadId ?? null, {
-        botId: update.botId,
-        onPlaying: () => {
-          if (this.lifetime.signal.aborted || !speaker || !this.draining.has(speaker)) return
-          this.audible = speaker
-          // Sound heard as the reply becomes audible pauses it until the sound's words decide.
-          if (this.heard) {
-            this.turnPausedReply = true
-            this.hold(speaker)
-          }
-          this.syncInput()
-          this.publish()
-        },
-        onError: (message) => {
-          this.error = message
-          this.publish()
-        }
-      })
-      if (!speaker) {
-        reply.suppressed = true
-        return
-      }
-      reply.speaker = speaker
-      this.draining.add(speaker)
-      if (this.endAfterReply) {
-        this.clearEndGrace()
-        this.spokeDuringEnd = true
-      }
-      void speaker.done.finally(() => {
-        this.draining.delete(speaker)
-        this.held.delete(speaker)
-        if (this.audible === speaker) this.audible = undefined
-        if (this.lifetime.signal.aborted) return
-        this.syncInput()
-        this.publish()
-        this.maybeFinishRequestedEnd()
-      })
-    } else if (previous === undefined) {
-      // A new message ends the preceding Markdown block, even without an intervening tool.
+      const speaker = this.openReplySpeaker(update.turnId, reply, update.threadId ?? null, update.botId, highlightKey)
+      if (!speaker) return
+    } else if (rowChanged || reply.activeHighlightKey !== highlightKey) {
+      // A new message ends the preceding Markdown block, even when it first arrived empty.
       reply.speaker.append('', 'tool')
+      reply.speaker.setHighlightKey?.(highlightKey)
     }
-    reply.speaker.append(delta)
+    reply.activeRowId = update.rowId
+    reply.activeHighlightKey = highlightKey
+    reply.speaker!.append(delta)
   }
 
-  private finishReply(turnId: string, error?: string): void {
+  private openReplySpeaker(
+    turnId: string,
+    reply: Reply | undefined,
+    threadId: string | null,
+    botId?: string,
+    highlightKey?: string
+  ): StreamingSpeaker | null {
+    // The reply's words are ready: a cue stops before they start, and the voice is theirs.
+    this.stopCueWarm?.()
+    this.cues?.setWaiting(false)
+    const stretchIndex = reply ? reply.stretches++ : 0
+    const speaker = startStreamingSpeaker(stretchIndex ? `voice:${turnId}:${stretchIndex + 1}` : `voice:${turnId}`, threadId, {
+      botId,
+      highlightKey,
+      onPlaying: () => {
+        if (this.lifetime.signal.aborted || !speaker || !this.draining.has(speaker)) return
+        this.audible = speaker
+        // Sound heard as the reply becomes audible pauses it until the sound's words decide.
+        if (this.heard) {
+          this.turnPausedReply = true
+          this.hold(speaker)
+        }
+        this.syncInput()
+        this.publish()
+      },
+      onError: (message) => {
+        this.error = message
+        this.publish()
+      }
+    })
+    if (!speaker) {
+      if (reply) reply.suppressed = true
+      return null
+    }
+    if (reply) reply.speaker = speaker
+    this.draining.add(speaker)
+    if (this.endAfterReply) {
+      this.clearEndGrace()
+      this.spokeDuringEnd = true
+    }
+    void speaker.done.finally(() => {
+      this.draining.delete(speaker)
+      this.held.delete(speaker)
+      if (this.audible === speaker) this.audible = undefined
+      if (this.lifetime.signal.aborted) return
+      this.syncInput()
+      this.publish()
+      this.maybeFinishRequestedEnd()
+    })
+    return speaker
+  }
+
+  private finishReply(turnId: string, error?: string, attachments?: SpeechAttachments): void {
     if (this.lifetime.signal.aborted) return
     // A late reply ends its turn again; a message sent since then is still waiting for its own reply.
     if (!this.endedTurns.has(turnId)) this.awaitingReply = false
     this.endedTurns.add(turnId)
     if (error) this.error = error
-    if (this.reply?.turnId === turnId) {
-      this.cues?.forgetTool()
-      this.reply.speaker?.finish()
-      this.reply = undefined
+    const reply = this.reply?.turnId === turnId ? this.reply : undefined
+    if (reply) this.cues?.forgetTool()
+    const refText = !reply?.suppressed && hasSpeechAttachments(attachments)
+      ? unmentionedAttachmentReferences(reply?.lastProse ?? '', attachments, 'chat')
+      : ''
+    if (refText) {
+      if (reply?.speaker) {
+        reply.speaker.append(refText, 'synthetic')
+        reply.speaker.finish()
+      } else {
+        const conversation = this.target.conversation()
+        const threadId = conversation && 'threadId' in conversation ? conversation.threadId : null
+        const botId = conversation && 'botId' in conversation ? conversation.botId : undefined
+        const highlightKey = botId ? `bot-voice:${botId}:${turnId}` : undefined
+        const speaker = this.openReplySpeaker(turnId, reply, threadId, botId, highlightKey)
+        if (speaker) {
+          speaker.append(refText, 'synthetic')
+          speaker.finish()
+        }
+      }
+    } else if (reply?.speaker) {
+      reply.speaker.finish()
     }
+    if (reply) this.reply = undefined
     this.publish()
     this.maybeFinishRequestedEnd()
   }

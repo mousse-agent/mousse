@@ -135,8 +135,6 @@ export interface InstanceConfigView {
   source?: { kind: 'registry'; agentId: string; version: string; distribution: 'binary' | 'npx' }
   /** Codex: Mousse's own download and sign-in, or the user's Codex CLI. */
   setup?: 'managed' | 'existing'
-  /** `locked`: the entry runs personal bots only (the locked Claude Code profile); no thread picker offers it. */
-  profile?: 'locked'
 }
 
 /**
@@ -238,18 +236,11 @@ export interface InstanceSnapshot {
     /** What the instance runs on once signed in; absent when the driver cannot tell without another check. */
     credential?: CredentialKind
   }
-  /**
-   * Always `{ state: 'tested' }`: sent only for apps from before Mousse stopped checking agent versions, whose status
-   * line reads it. Nothing in this app reads it.
-   */
-  compatibility?: { state: 'tested' }
   update?: UpdateAffordance
   /** The last version that worked on this executable, while the installed one differs; absent otherwise. */
   rollback?: RollbackOffer
   binary?: InstanceBinary
   caps: HarnessCaps
-  /** Why the entry controls fewer tools than its agent can, when it does (a launch not yet proven for its version). */
-  toolControlReason?: string
   /**
    * What limits the permission modes the instance can enforce right now (Claude: the user's
    * settings forbid bypassing permissions). Read on every snapshot; absent when nothing does.
