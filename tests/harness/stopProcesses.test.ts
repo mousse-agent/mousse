@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   commandScript,
   findCommandProcesses,
@@ -12,6 +12,17 @@ import {
 } from '../../src/mms/harness/stopProcesses'
 
 // Issue #417: what Stop does with a command an agent still runs after its interrupt.
+
+/** Every synchronous child the code under test runs: Stop runs on the daemon's main thread, which one would hold. */
+const syncChildren = vi.hoisted(() => [] as string[])
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>()
+  const noted = <T extends (...args: never[]) => unknown>(name: string, run: T): T => ((...args: Parameters<T>) => {
+    syncChildren.push(`${name} ${String(args[0])}`)
+    return run(...args)
+  }) as T
+  return { ...real, spawnSync: noted('spawnSync', real.spawnSync), execFileSync: noted('execFileSync', real.execFileSync), execSync: noted('execSync', real.execSync) }
+})
 
 const alive = (pid: number): boolean => {
   try {
@@ -138,18 +149,22 @@ describe.skipIf(process.platform === 'win32')('stopping real processes', () => {
     child.stdin!.end()
     child.kill('SIGTERM')
     const startedAt = Date.now()
+    syncChildren.length = 0
     expect(await reapProcessTree(child.pid!, { graceMs: 300 })).toBe('killed')
     expect(Date.now() - startedAt).toBeLessThan(3_000)
     await expect.poll(() => alive(child.pid!)).toBe(false)
     expect(alive(shell)).toBe(false)
+    // Noting the groups, confirming them after the grace and killing the tree read the process list without blocking.
+    expect(syncChildren).toEqual([])
   })
 
   it('kills the command group an agent left behind when it exited by itself', async () => {
     const { child, shell } = await agent('sleep 300')
-    const reaped = reapProcessTree(child.pid!, { graceMs: 300 })
-    // The agent exits at once; the shell it put in its own group is still running.
-    child.kill('SIGKILL')
+    syncChildren.length = 0
+    // The agent exits as soon as it is closed; the shell it put in its own group is still running.
+    const reaped = reapProcessTree(child.pid!, { graceMs: 300, close: () => child.kill('SIGKILL') })
     expect(await reaped).toBe('killed')
     expect(alive(shell)).toBe(false)
+    expect(syncChildren).toEqual([])
   })
 })

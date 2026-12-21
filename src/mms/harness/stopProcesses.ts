@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import type { WindowsProviderTree } from './windowsProviderProcess'
-import { descendantsOf, killProcessTree, readProcessTable, readStartTime } from './processTree.mjs'
+import { descendantsOf, killProcessTree } from './processTree.mjs'
 import { anchoredTree, readProcessEntries, startDisproved, type ProcessEntry } from '../git/stoppedGitTree'
 
 /**
@@ -193,13 +193,13 @@ export interface TreeKillPorts {
   settleMs?: number
 }
 
-/** Kills `pid` and everything it started. Never throws: what survives is read afterwards. */
-async function killTree(pid: number, platform: NodeJS.Platform = process.platform): Promise<void> {
+/** Kills `pid` and everything it started, reading the process list with `table` when given. Never throws: what survives is read afterwards. */
+async function killTree(pid: number, platform: NodeJS.Platform = process.platform, table?: () => Promise<ProcessEntry[] | undefined>): Promise<void> {
   try {
     if (platform === 'win32') {
       const { file, args } = windowsTreeKillCommand(pid)
       await run(file, args)
-    } else killProcessTree(pid, { platform })
+    } else await killProcessTree(pid, { platform, ...(table ? { table } : {}) })
   } catch {
     /* already gone, or not ours to end: the caller checks what is left */
   }
@@ -251,6 +251,10 @@ function killPid(pid: number): Promise<void> {
  * is gone by then). Resolves `ended` when nothing had to be killed, `killed` when everything was, and
  * `survived` when something is still running after the kill.
  *
+ * Every look at the process list goes through `table` and is awaited, never read synchronously: Stop
+ * runs this on the daemon's main thread, and a `ps` that takes seconds on a busy computer held every
+ * thread that long.
+ *
  * With `root` (what Mousse knows of the process it started), the pid is never taken on trust after the grace:
  * - a process its handle shows exited is not killed, whatever now has its pid;
  * - right before the kill the process list is read, and a pid whose creation time is not the anchored one is left alone;
@@ -280,35 +284,40 @@ export async function reapProcessTree(
   /** Whether the root is gone: by Mousse's handle when it can tell, else by its pid. */
   const rootGone = (): boolean => root?.exited?.() ?? !isAlive(pid)
   if (root) return reapAnchored(pid, root, rootGone, options, platform, isAlive)
-  const groups = platform !== 'win32' && isAlive(pid) ? noteGroups(pid) : new Map<number, string | undefined>()
+  const tableOf = options.table ?? readProcessEntries
+  const groups = platform !== 'win32' && isAlive(pid) ? noteGroups(pid, await tableOf()) : new Map<number, string | undefined>()
   options.close?.()
   // Cheap checks while waiting; the start times are read once, after the grace.
   await until(() => rootGone() && [...groups.keys()].every((pgid) => !groupAlive(pgid)), options.graceMs ?? STOP_GRACE_MS)
   const rootLeft = !rootGone()
-  const groupsLeft = platform === 'win32' ? [] : groupsStillTheirs(groups, isAlive)
+  const groupsLeft = platform === 'win32' ? [] : await groupsStillTheirs(groups, isAlive, tableOf)
   if (!rootLeft && groupsLeft.length === 0) return 'ended'
-  if (rootLeft) await (options.killTree ?? ((target: number) => killTree(target, platform)))(pid)
+  if (rootLeft) await (options.killTree ?? ((target: number) => killTree(target, platform, tableOf)))(pid)
   killGroups(groupsLeft)
   const gone = await until(() => rootGone() && (platform === 'win32' || groupsLeft.every((pgid) => !groupAlive(pgid))), options.settleMs ?? STOP_SETTLE_MS)
   return gone ? 'killed' : 'survived'
 }
 
-/** POSIX: the groups below `pid` now (its own, when it leads one), with their leader's start time when the leader is one of them. */
-function noteGroups(pid: number): Map<number, string | undefined> {
+/** POSIX: the groups below `pid` in `table` (its own, when it leads one), with their leader's start time when the leader is one of them. */
+function noteGroups(pid: number, table: ProcessEntry[] | undefined): Map<number, string | undefined> {
   const groups = new Map<number, string | undefined>()
-  const table = readProcessTable()
   const own = table?.find((entry) => entry.pid === process.pid)?.pgid
   const root = table?.find((entry) => entry.pid === pid)
   for (const entry of table ? [...(root ? [root] : []), ...descendantsOf(table, pid)] : []) {
-    if (entry.pgid <= 1 || entry.pgid === own || groups.has(entry.pgid)) continue
-    groups.set(entry.pgid, entry.pgid === entry.pid ? readStartTime(entry.pid) : undefined)
+    if (entry.pgid === undefined || entry.pgid <= 1 || entry.pgid === own || groups.has(entry.pgid)) continue
+    groups.set(entry.pgid, entry.pgid === entry.pid ? entry.started : undefined)
   }
   return groups
 }
 
-/** The noted groups still running as theirs: a group whose leader runs with another start time is someone else's now. */
-function groupsStillTheirs(groups: Map<number, string | undefined>, isAlive: (pid: number) => boolean): number[] {
-  return [...groups].filter(([pgid, started]) => groupAlive(pgid) && (started === undefined || !isAlive(pgid) || readStartTime(pgid) === started)).map(([pgid]) => pgid)
+/**
+ * The noted groups still running as theirs: a group whose leader runs with another start time is someone else's now. The
+ * list is read once, and only when a noted leader still runs.
+ */
+async function groupsStillTheirs(groups: Map<number, string | undefined>, isAlive: (pid: number) => boolean, tableOf: () => Promise<ProcessEntry[] | undefined>): Promise<number[]> {
+  const running = [...groups].filter(([pgid]) => groupAlive(pgid))
+  const now = running.some(([pgid, started]) => started !== undefined && isAlive(pgid)) ? await tableOf() : undefined
+  return running.filter(([pgid, started]) => started === undefined || !isAlive(pgid) || now?.find((entry) => entry.pid === pgid)?.started === started).map(([pgid]) => pgid)
 }
 
 function killGroups(groups: readonly number[]): void {
@@ -330,8 +339,8 @@ async function reapAnchored(
   platform: NodeJS.Platform,
   isAlive: (pid: number) => boolean
 ): Promise<'ended' | 'killed' | 'survived'> {
-  const groups = platform !== 'win32' && !rootGone() ? noteGroups(pid) : new Map<number, string | undefined>()
   const tableOf = options.table ?? readProcessEntries
+  const groups = platform !== 'win32' && !rootGone() ? noteGroups(pid, await tableOf()) : new Map<number, string | undefined>()
   let spawnedAt = root.spawnedAt
   const descendants = new Map<number, string>()
   const noteDescendants = (table: ProcessEntry[]): void => {
@@ -349,7 +358,7 @@ async function reapAnchored(
   options.close?.()
   const treeGone = await until(() => rootGone() && [...groups.keys()].every((pgid) => !groupAlive(pgid)) && [...descendants.keys()].every((target) => !isAlive(target)), options.graceMs ?? STOP_GRACE_MS)
   if (treeGone) return 'ended'
-  const groupsLeft = platform === 'win32' ? [] : groupsStillTheirs(groups, isAlive)
+  const groupsLeft = platform === 'win32' ? [] : await groupsStillTheirs(groups, isAlive, tableOf)
   /** What was killed by pid, the root included when it was. */
   const killed: number[] = []
   if (platform === 'win32' && spawnedAt !== undefined) {
@@ -379,7 +388,7 @@ async function reapAnchored(
     const listed = (await tableOf())?.find((entry) => entry.pid === pid)
     // A live handle still refers to the process Mousse started. Check the anchor too when available.
     if (!rootGone() && (spawnedAt === undefined || !listed || !startDisproved(listed, spawnedAt))) {
-      await (options.killTree ?? ((target: number) => killTree(target, platform)))(pid)
+      await (options.killTree ?? ((target: number) => killTree(target, platform, tableOf)))(pid)
       killed.push(pid)
     }
   }

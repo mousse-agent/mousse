@@ -75,20 +75,19 @@ export function spawnHarness(
 
 /**
  * Kills `child` and everything it started, including helpers it put in other process groups
- * (`processTree.mjs`). A process that is already gone is not an error.
+ * (`processTree.mjs`). A process that is already gone is not an error. Returns at once: the tree is
+ * found by reading the process list without blocking, and the kill lands once that answers.
  */
 export function killTree(child: ChildProcess): void {
   const pid = child.pid
   if (!pid) return
-  try {
-    killProcessTree(pid)
-  } catch {
+  void killProcessTree(pid).catch(() => {
     try {
       child.kill('SIGKILL')
     } catch {
       /* already gone */
     }
-  }
+  })
 }
 
 export interface HarnessRunResult {

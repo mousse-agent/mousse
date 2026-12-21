@@ -1,30 +1,44 @@
 // Kills a process and everything it started, across process groups. Plain JavaScript so the
 // runtime check script (scripts/check-pi-runtime-install.mjs) uses the same code as the app.
+// The process list is read by a child process the kill awaits, never synchronously: Stop kills on
+// the daemon's main thread, and a `ps` that takes seconds on a busy computer held every thread.
 import { readFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
+
+/** `ps` in the C locale, so `lstart` always prints in the one form. */
+const PS_ENV = { ...process.env, LC_ALL: 'C', LANG: 'C' }
 
 /**
- * Every process as `{ pid, ppid, pgid }` (POSIX `ps`, Linux and macOS), or undefined when `ps`
- * cannot run.
+ * Every process as `{ pid, ppid, pgid, started }` (POSIX `ps`, Linux and macOS), read without
+ * blocking, or undefined when `ps` cannot run. `started` is when it started, opaque and to the
+ * second: a pid that is reused gets another value.
  */
-export function readProcessTable(run = spawnSync) {
-  try {
-    const result = run('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: 5_000, windowsHide: true })
-    if (result.status !== 0 || typeof result.stdout !== 'string') return undefined
-    const table = []
-    for (const line of result.stdout.split('\n')) {
-      const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number)
-      if (Number.isInteger(pid) && Number.isInteger(ppid) && Number.isInteger(pgid)) table.push({ pid, ppid, pgid })
+export function readProcessTable(run = execFile) {
+  return new Promise((resolve) => {
+    try {
+      // `lstart` last: it holds spaces.
+      run('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, env: PS_ENV }, (error, stdout) => {
+        if (error || typeof stdout !== 'string') return resolve(undefined)
+        const table = []
+        for (const line of stdout.split('\n')) {
+          const fields = line.trim().split(/\s+/)
+          const [pid, ppid, pgid] = fields.slice(0, 3).map(Number)
+          const started = fields.slice(3).join(' ')
+          if (Number.isInteger(pid) && Number.isInteger(ppid) && Number.isInteger(pgid)) table.push({ pid, ppid, pgid, ...(started ? { started } : {}) })
+        }
+        resolve(table.length ? table : undefined)
+      })
+    } catch {
+      resolve(undefined)
     }
-    return table.length ? table : undefined
-  } catch {
-    return undefined
-  }
+  })
 }
 
 /**
  * When `pid` started, as an opaque string, or undefined when it is not running: field 22 of
  * `/proc/<pid>/stat` on Linux, `ps -o lstart=` elsewhere. A pid that is reused gets another value.
+ * Synchronous (a bot process's record needs it at once); the tree kill below reads `started` from
+ * its table instead.
  */
 export function readStartTime(pid, run = spawnSync) {
   try {
@@ -90,18 +104,26 @@ function signal(kill, target, name) {
  *
  * Mousse's own group is never signalled, neither as a descendant's group nor as the child's.
  * Windows: `taskkill /T` follows parent links regardless of groups.
+ *
+ * Every read of the table is awaited (`options.table`, default {@link readProcessTable}); the
+ * start times come from the same reads. Resolves once the signals are sent.
  */
-export function killProcessTree(pid, options = {}) {
+export async function killProcessTree(pid, options = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return
   const platform = options.platform ?? process.platform
-  const run = options.run ?? spawnSync
+  const run = options.run ?? execFile
   if (platform === 'win32') {
-    run('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 })
+    await new Promise((resolve) => {
+      try {
+        run('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, () => resolve())
+      } catch {
+        resolve()
+      }
+    })
     return
   }
   const kill = options.kill ?? ((target, name) => process.kill(target, name))
   const table = options.table ?? (() => readProcessTable(run))
-  const startTime = options.startTime ?? ((target) => readStartTime(target, run))
   const self = options.self ?? process.pid
   if (pid === self) return
 
@@ -109,7 +131,7 @@ export function killProcessTree(pid, options = {}) {
   if (!signal(kill, pid, 0) && !signal(kill, -pid, 0)) return
 
   // The first snapshot only decides which groups are safe to signal.
-  const before = table()
+  const before = await table()
   const ownGroup = before?.find((entry) => entry.pid === self)?.pgid
   // Without a table, assume the usual case: the child leads its own group (spawned detached).
   const childGroup = before?.find((entry) => entry.pid === pid)?.pgid ?? pid
@@ -118,7 +140,7 @@ export function killProcessTree(pid, options = {}) {
   else signal(kill, pid, 'SIGSTOP')
   // Descendants come from a snapshot taken after the freeze: one the child started between the
   // first read and the stop (a detached shell) is in it.
-  let current = before && table()
+  let current = before && await table()
 
   const groups = new Set()
   /** Descendants no group signal covers, with their start time when found. */
@@ -138,21 +160,22 @@ export function killProcessTree(pid, options = {}) {
         }
         continue
       }
-      const started = startTime(entry.pid)
-      if (started === undefined) continue
-      single.set(entry.pid, { started, pgid: entry.pgid })
+      if (entry.started === undefined) continue
+      single.set(entry.pid, { started: entry.started, pgid: entry.pgid })
       signal(kill, entry.pid, 'SIGSTOP')
     }
     if (!added) break
-    current = table()
+    current = await table()
   }
 
   const killedGroups = new Set()
   for (const group of groups) if (signal(kill, -group, 'SIGKILL')) killedGroups.add(group)
   const childGroupKilled = leadsGroup && signal(kill, -pid, 'SIGKILL')
   if (!childGroupKilled) signal(kill, pid, 'SIGKILL')
-  for (const [descendant, { started, pgid }] of single) {
-    if (killedGroups.has(pgid)) continue
-    if (startTime(descendant) === started) signal(kill, descendant, 'SIGKILL')
+  const left = [...single].filter(([, { pgid }]) => !killedGroups.has(pgid))
+  if (left.length === 0) return
+  const now = await table()
+  for (const [descendant, { started }] of left) {
+    if (now?.find((entry) => entry.pid === descendant)?.started === started) signal(kill, descendant, 'SIGKILL')
   }
 }
