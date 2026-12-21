@@ -420,8 +420,8 @@ export class ManagedHosted {
       const items = body?.get(1)
       if (reply.status !== 200 || !body || !Array.isArray(items))
         return { synced: false, active: 0, pruned: 0 }
-      // Plus sends top-level key `3: true` only when new-device enrollment (auto-bind) is enabled.
-      if (page === 0 && body.get(3) !== true) {
+      // Plus sends top-level key `3: 1` (unsigned int) only when new-device enrollment (auto-bind) is enabled.
+      if (page === 0 && body.get(3) !== 1) {
         const result = await this.call('groups.hosted.sync', {
           spaces: [],
           complete: true

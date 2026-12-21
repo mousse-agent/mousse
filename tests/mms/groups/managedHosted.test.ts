@@ -1129,7 +1129,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
               new Map<number, CborValue>([
                 [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
                 [2, Buffer.from(spaceA, 'hex')],
-                [3, true]
+                [3, 1]
               ])
             )
           }
@@ -1147,7 +1147,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
                   ]
                 ],
                 [2, Buffer.from(spaceA, 'hex')],
-                [3, true]
+                [3, 1]
               ])
             )
           }
@@ -1225,7 +1225,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     managed.dispose()
   })
 
-  it('gates hosted discovery on top-level CBOR key 3 === true and prunes discovered-only rows otherwise', async () => {
+  it('gates hosted discovery on top-level CBOR key 3 === 1 and prunes discovered-only rows otherwise', async () => {
     const spaceA = 'a'.repeat(32)
     const spaceB = 'b'.repeat(32)
     const syncedInputs: Record<string, unknown>[] = []
@@ -1296,8 +1296,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       issuers: [ISSUER]
     }))
     try {
-      // Seed discovered rows with enrollment enabled (key 3 === true).
-      enrollment = true
+      // Seed discovered rows with enrollment enabled (key 3 === 1).
+      enrollment = 1
       expect(await managed.sync()).toEqual({ synced: true, active: 2, pruned: 0 })
       expect(pageCalls).toBe(2)
       expect(syncedInputs[0]).toEqual({
@@ -1308,8 +1308,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
         ]
       })
 
-      // Key 3 absent, false, 1, or "true": do not store discovered Spaces, do not paginate, prune old rows.
-      for (const value of [undefined, false, 1, 'true'] as const) {
+      // Key 3 absent, 0, 2, or "1": do not store discovered Spaces, do not paginate, prune old rows.
+      for (const value of [undefined, 0, 2, '1'] as const) {
         const callsBefore = pageCalls
         enrollment = value
         const res = await managed.sync()
