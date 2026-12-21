@@ -184,7 +184,8 @@ export class SqliteStreamStore implements StreamStore {
 
   appendAsAuthority(stream: StreamId, input: AppendInput): AppendOutcome {
     if (!isId('event', input.id)) fail('bad_request', 'Invalid event identity.')
-    return this.db.transaction(() => {
+    // Stream tables only, so it may join a display transaction (`NetDatabase.displayTransaction`).
+    return this.db.streamTransaction(() => {
       const r = this.row(stream)
       const rec: StoredRecord = {
         epoch: r.epoch,
@@ -777,6 +778,7 @@ export class SqliteStreamStore implements StreamStore {
         .run(epoch, stream)
     })
   }
+  /** Its transactions touch stream tables only (records, event ids, blob refs), so they may join a display transaction. */
   truncate(stream: StreamId, throughSeq: number, options?: { forgetIds?: boolean }): void {
     integer(throughSeq)
     const initial = this.row(stream)
@@ -796,7 +798,7 @@ export class SqliteStreamStore implements StreamStore {
       if (!records.length) break
       const lastBatch = records.length < 200
       const nextRetained = lastBatch ? throughSeq : Number(records.at(-1)!.seq)
-      this.db.transaction(() => {
+      this.db.streamTransaction(() => {
         for (const record of records) {
           this.db.charge(options?.forgetIds ? 1 : 2)
           if (!options?.forgetIds)
@@ -827,7 +829,7 @@ export class SqliteStreamStore implements StreamStore {
       if (lastBatch) break
     }
     if (retained < throughSeq) {
-      this.db.transaction(() => {
+      this.db.streamTransaction(() => {
         this.db.charge(1)
         this.db.database
           .prepare('UPDATE net_streams SET retained=max(retained,?) WHERE id=?')
@@ -843,7 +845,7 @@ export class SqliteStreamStore implements StreamStore {
           .prepare('SELECT 1 FROM net_event_ids WHERE stream=? AND (epoch<? OR seq<=?) LIMIT 1')
           .get(stream, epoch, throughSeq) !== undefined
       while (hasEventIds()) {
-        const deleted = this.db.transaction(() => {
+        const deleted = this.db.streamTransaction(() => {
           const rows = this.db.database
             .prepare(
               'SELECT rowid FROM net_event_ids WHERE stream=? AND (epoch<? OR seq<=?) LIMIT 200'
@@ -865,7 +867,7 @@ export class SqliteStreamStore implements StreamStore {
           .prepare('SELECT 1 FROM net_blob_refs WHERE stream=? LIMIT 1')
           .get(stream) !== undefined
       if (hasBlobRefs) {
-        while (this.db.transaction(() => this.removeDeadBlobRefs(stream, STORE_TXN_MAX_ROWS)) > 0) {
+        while (this.db.streamTransaction(() => this.removeDeadBlobRefs(stream, STORE_TXN_MAX_ROWS)) > 0) {
           /* bounded progress */
         }
       }

@@ -1118,8 +1118,9 @@ export class ThreadStreamAdapter {
       }
       afterStoreInTxn?.()
     }
-    if (sealed.length === 1 && !afterStoreInTxn) store()
-    else this.options.db.transaction(store)
+    // Display-stream records are replaceable snapshots/events: commit with NORMAL durability so
+    // `storeSealed` never fsyncs the main thread, while `net_executions` and ledger tables stay FULL.
+    this.options.db.displayTransaction(store)
     for (const record of records) {
       thread.ring.push(record)
       thread.bytes += record.envelope.byteLength + record.sig.byteLength
