@@ -46,6 +46,8 @@ execution records. No additional table or feature flag is needed.
 
 ## Delete
 
+* Antigravity userFacingArtifact, onArtifact, the adapter artifact callback and
+  stagedArtifacts. Explicit files_attach owns file delivery.
 * Mandatory task bookkeeping, paired terminal checks, sequential catch-up reads,
   the ban on user-created subagents and unconditional wait-again hints.
 * Literal runtime server routing, length-based deletion of field rules and
