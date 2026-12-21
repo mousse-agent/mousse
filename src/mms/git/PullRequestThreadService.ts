@@ -341,13 +341,17 @@ export class PullRequestThreadService {
           lease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(topLevel, { requireMutationCapability: true }))
           const commonDir = resolve(primary, await git(primary, ['rev-parse', '--git-common-dir']))
           const untouched = async (): Promise<string | undefined> => await withDrivers(workspace.untrusted !== true, workspace.worktreePath, () => this.startOnly(primary, workspace, made)).catch(() => false) ? undefined : 'The worktree holds more than the start wrote.'
-          const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: workspace.worktreePath, commonDir, untouched })
+          const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: workspace.worktreePath, commonDir, filters: workspace.untrusted !== true, untouched })
           if (!('released' in released)) {
             removed = false
             console.warn('a failed pull request thread start kept its worktree', { path: workspace.worktreePath, reason: 'kept' in released ? released.kept : 'its save holds what was written there' })
           } else {
-            // This start made the branch (`worktree add -b` on a name it found free), whatever prefix the person chose.
-            await withOwnedBranches([workspace.branch], () => attempt(['branch', '-D', workspace.branch]))
+            // This start made the branch (`worktree add -b` on a name it found free), whatever prefix the person chose. It
+            // goes only while it is still at the head the start fetched, and no other worktree has it checked out.
+            const listed = (await gitListing(primary, ['worktree', 'list', '--porcelain', '-z'])).split('\0')
+            if (!listed.includes(`branch refs/heads/${workspace.branch}`)) {
+              await withOwnedBranches([workspace.branch], () => attempt(['update-ref', '--no-deref', '-d', `refs/heads/${workspace.branch}`, made.headSha]))
+            }
             await attempt(['update-ref', '--no-deref', '-d', workspace.retainedRef])
             try {
               // The folder provisioning made for the worktree; only removed when it is empty.

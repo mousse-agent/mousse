@@ -12,7 +12,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
-import { finishSweepAsync, bringBackSavedAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
+import { finishSweepAsync, bringBackSavedAsync, releaseUnusedWorktreeAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
 import { resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import { WorktreeList, worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { takeSnapshotAsync } from '../src/mms/actions/snapshots'
@@ -150,6 +150,28 @@ async function threadWorktree(f: Awaited<ReturnType<typeof fixture>>, id: string
   const made = await new ThreadWorkspaceManager(thread).provision(id, 'main', f.repo)
   return { thread, made }
 }
+
+test('a worktree nobody claimed is released with its empty save, but one with an edit Git was told to ignore keeps its save', async () => {
+  const untouched = (path: string) => async () => git(path, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching']) === '' ? undefined : 'written to'
+  // Untouched: saved, deleted, and the empty save and the record go.
+  const clean = await fixture()
+  const released = await releaseUnusedWorktreeAsync({ list: clean.list, path: clean.path, commonDir: join(clean.repo, '.git'), filters: true, untouched: untouched(clean.path) })
+  expect(released).toEqual({ released: true })
+  expect(existsSync(clean.path)).toBe(false)
+  expect(await clean.list.get(clean.record.id)).toBeUndefined()
+  expect(git(clean.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+  // An edit in a file marked assume-unchanged, which Git's status does not show: the save holds it and stays.
+  const f = await fixture()
+  git(f.path, ['update-index', '--assume-unchanged', 'a.txt'])
+  writeFileSync(join(f.path, 'a.txt'), 'edited, status says nothing\n')
+  expect(await untouched(f.path)()).toBeUndefined()
+  const kept = await releaseUnusedWorktreeAsync({ list: f.list, path: f.path, commonDir: join(f.repo, '.git'), filters: true, untouched: untouched(f.path) })
+  expect(kept).toHaveProperty('saved')
+  const record = (await f.list.get(f.record.id))!
+  expect(record.state.kind).toBe('saved')
+  const commit = record.state.kind === 'saved' ? record.state.save.commit : ''
+  expect(git(f.repo, ['cat-file', 'blob', `${commit}:a.txt`])).toBe('edited, status says nothing')
+})
 
 describe('with the fixture as the Mousse home', () => {
   const previous = process.env.MOUSSE_HOME

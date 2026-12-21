@@ -176,6 +176,19 @@ describe('unused worktrees are saved, removed, and come back', () => {
     expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toContain('<<<<<<<')
     expect((await f.list.get('record-task'))!.state.kind).toBe('trimmed')
   }, 60_000)
+
+  it('never trims, saves or removes one Git has locked', async () => {
+    const f = fixture(); setPolicy(f, { worktrees: { removeDays: 14, trimDays: 3 } })
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
+    mkdirSync(join(f.worktree, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'), 'x')
+    git(f.repo, ['worktree', 'lock', '--reason', 'on a removable drive', f.worktree])
+    f.clockState.offset = 40 * DAY
+    const report = await f.service.run('manual')
+    expect(item(report, 'worktree-unused')).toMatchObject({ outcome: 'kept', reason: 'Locked in Git' })
+    expect(item(report, 'worktree-trim')).toMatchObject({ outcome: 'kept', reason: 'Locked in Git' })
+    expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'))).toBe(true)
+    expect((await f.list.get('record-task'))!.state.kind).toBe('live')
+  }, 60_000)
 })
 
 describe('deleted threads and orphans', () => {

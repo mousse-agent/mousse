@@ -1,7 +1,7 @@
 import { knownAppError } from '../../shared/errors'
 import { disconnectedWorktreeFolder, worktreeContainers, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { worktreeLastUsed, type WorktreeList, type WorktreeRecord } from '../worktree/WorktreeList'
-import { finishSweepsAsync, saveProblemAsync, sweepWorktreeAsync } from '../worktree/worktreeSave'
+import { finishSweepsAsync, LOCKED_REASON, saveProblemAsync, sweepWorktreeAsync, worktreeLockedAsync } from '../worktree/worktreeSave'
 import { existsSync, lstatSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
 import { access, readdir } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
@@ -551,6 +551,7 @@ export class StorageCleanupService {
     if (ageDays === undefined || ageDays < days) return { skip: true }
     const check = await checkTrimFolders(record.path, mounts)
     if (!check.folders.length) return check.skipped.length ? { keep: check.skipped[0]!.reason } : { skip: true }
+    if (await worktreeLockedAsync(record.path)) return { keep: LOCKED_REASON }
     const busy = this.listedInUse(record)
     if (busy) return { keep: busy }
     if (isExecutionLeaseHeld(task.location)) return { keep: 'Thread is in use' }
@@ -614,6 +615,7 @@ export class StorageCleanupService {
       if ((this.now() - await worktreeLastUsed(current)) / DAY_MS < verdict.days) return kept('Thread was used since check')
       const busy = this.listedInUse(current)
       if (busy) return kept(busy)
+      if (await worktreeLockedAsync(current.path)) return kept(LOCKED_REASON)
       // Right before each rename: a policy saved during the run (the rule turned off, say) stops the renames still to come.
       trimmed = await this.trimFolders(current, verdict.trim, verdict.days, mounts, journal, () => this.deps.policy.digest() !== policyDigest ? 'Settings changed since check' : this.listedInUse(current))
     } catch (error) {
@@ -663,6 +665,7 @@ export class StorageCleanupService {
     if (days === null || !task) return { skip: true }
     const ageDays = await this.listedAge(record, task, now)
     if (ageDays === undefined || ageDays < days) return { skip: true }
+    if (await worktreeLockedAsync(record.path)) return { keep: LOCKED_REASON }
     const busy = this.listedInUse(record)
     if (busy) return { keep: busy }
     if (isExecutionLeaseHeld(task.location)) return { keep: 'Thread is in use' }
@@ -758,6 +761,7 @@ export class StorageCleanupService {
         if (!due && (this.now() - await worktreeLastUsed(current)) / DAY_MS < verdict.days) return kept('Thread was used since check')
         const busy = this.listedInUse(current)
         if (busy) return kept(busy)
+        if (await worktreeLockedAsync(current.path)) return kept(LOCKED_REASON)
         // Dependency folders go first, so the delete frees space before the save writes anything.
         const trim = await checkTrimFolders(current.path, mounts)
         if (trim.folders.length) {
@@ -803,6 +807,7 @@ export class StorageCleanupService {
     if (!await present(join(record.path, '.git'))) return { skip: true }
     const registration = await worktreeRegistrationOf(record.path)
     if ('problem' in registration || registration.repositoryId !== record.repositoryId) return { skip: true }
+    if (await worktreeLockedAsync(record.path)) return { keep: LOCKED_REASON }
     const busy = this.listedInUse(record)
     if (busy) return { keep: busy }
     const trim = await checkTrimFolders(record.path, mounts)
