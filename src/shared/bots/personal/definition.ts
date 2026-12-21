@@ -408,7 +408,7 @@ export type BotActivationTrigger =
    * read again each time the turn is read), the turn runs as its owner's own message. `relayNews`: news from a bot this
    * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**

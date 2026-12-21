@@ -91,15 +91,17 @@ describe('bots.chat.send', () => {
     }
   })
 
-  // The owner writes again while the bot answers; the bot reads it once its first reply is written (row `t-table`).
-  // Inputs: what the turn writes after it (an answer in a new row; nothing, its last words being that reply), and
+  // The owner writes again while the bot answers; the bot reads it once its first reply is written (row `t-table`). That
+  // reply is never posted as it stands: the turn posts one message (issue #3620, rule 2), and the draft is kept until it
+  // does. Inputs: what the turn writes after it (an answer in a new row; nothing, its last words being that reply), and
   // whether the runtime says its read cut the turn with no words after it.
   it.each([
-    ['an answer after it', { text: 'Then leave Hetzner out.', messageId: 't-answer' }, ['Hourly VPS table', 'Then leave Hetzner out.']],
+    ['an answer after it', { text: 'Hourly VPS table, without Hetzner.', messageId: 't-answer' }, ['Hourly VPS table, without Hetzner.']],
     ['nothing after it', { text: 'Hourly VPS table', messageId: 't-table' }, ['Hourly VPS table']],
-    ['only an applet added to its row', { text: 'Hourly VPS table\n\n[Prices applet]', messageId: 't-table' }, ['Hourly VPS table', '[Prices applet]']],
-    ['nothing after it, and the runtime says the read cut it', { text: 'Hourly VPS table', messageId: 't-table', unanswered: true }, ['Hourly VPS table']]
-  ] as const)('a reply written before the owner\'s next message reaches them as it stands, once (%s)', async (_label, end, replies) => {
+    ['only an applet added to its row', { text: 'Hourly VPS table\n\n[Prices applet]', messageId: 't-table' }, ['Hourly VPS table\n\n[Prices applet]']],
+    ['an empty last row', { text: '', messageId: 't-empty' }, ['Hourly VPS table']],
+    ['nothing after it, and the runtime says the read cut it', { text: 'Hourly VPS table', messageId: 't-table', unanswered: true }, []]
+  ] as const)('a reply written before the owner\'s next message waits for the one reply that answers both (%s)', async (_label, end, replies) => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: `vps-${_label}` })
     await flush()
     const activationId = message.activationId!
@@ -108,21 +110,34 @@ describe('bots.chat.send', () => {
     steer.attached()
     const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
     const read = steer.take()!
+    // The turn is told nothing it wrote was sent, so its next reply answers both messages.
+    expect(read.text).toContain('Nothing you wrote has been sent yet')
     steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
-    // Shown at once, under the message it answers, and journaled as the thread row it is, so memory holds it once.
-    const table = chatOf(f, botId).find((row) => row.author === 'bot' && row.text === 'Hourly VPS table')
-    expect(table?.replyTo?.id).toBe(message.id)
-    expect(f.journal.find((row) => row.text === 'Hourly VPS table')?.standsFor).toBe(`${f.store.dispatch(activationId, 1)!.threadId}:t-table`)
+    const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
+    expect(posted()).toEqual([])
     await finish(f, running.payload, 'completed', end)
-    const posted = chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
-    expect(posted).toEqual(replies)
-    expect(chatOf(f, botId).findIndex((row) => row.id === table!.id)).toBeGreaterThan(chatOf(f, botId).findIndex((row) => row.id === second.message.id))
-    // Cut with no words after the owner's message: the turn goes on to answer it, told the reply already went out and
-    // never handed it back as an unsent draft to write again.
+    expect(posted()).toEqual(replies)
+    const reply = chatOf(f, botId).find((row) => row.activationId === activationId && row.author === 'bot')
+    if (reply) expect(chatOf(f, botId).findIndex((row) => row.id === reply.id)).toBeGreaterThan(chatOf(f, botId).findIndex((row) => row.id === second.message.id))
+    // Cut with no words after the owner's message: the turn goes on to answer it, handed its draft as not sent.
     if ('unanswered' in end) {
-      expect(f.store.dispatch(activationId, 2)?.prompt.text).toContain('already reached them')
-      expect(f.store.dispatch(activationId, 2)?.prompt.text).not.toContain('Hourly VPS table')
-    }
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).toContain('Not sent yet: «Hourly VPS table»')
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).not.toContain('already reached them')
+    } else expect(f.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `draft:${activationId}`)).toBeUndefined()
+  })
+
+  it('a reply the owner\'s next message reached is posted when the turn then fails', async () => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: 'vps-fails' })
+    await flush()
+    const activationId = message.activationId!
+    const running = await start(f, activationId)
+    const steer = running.prepared.steer!
+    steer.attached()
+    await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: 'hetzner-fails' })
+    const read = steer.take()!
+    steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
+    await finish(f, running.payload, 'failed', { outcome: { error: 'boom' } })
+    expect(chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot' && row.kind === 'text').map((row) => row.text)).toEqual(['Hourly VPS table'])
   })
 
   it('a message saved just before Mousse stops is still answered: its activation is queued with it', async () => {

@@ -118,7 +118,8 @@ async function answerTurn(messageId: string) {
 describe('a card of a thread\'s questions in the bot chat', () => {
   it('is one bubble: the thread\'s questions numbered, each one\'s buttons or listed options, answered only all at once', async () => {
     const { questionId, bubble } = await shown('show-card', THREAD_CARD.requestId)
-    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('1. Which model should it use?\n\n2. How should it roll out?')
+    // The turn's reply and the card are one message: its words, then the card's questions.
+    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('The login thread asks you this.\n\n1. Which model should it use?\n\n2. How should it roll out?')
     expect(bubble.question?.thread).toMatchObject({ threadId: 'job-1', title: 'Fix login', card: [{ choices: ['Opus 4.6', 'Something cheaper'] }, { choices: [], options: ['Behind a flag for a week, then to everyone', 'To everyone at once'] }] })
     expect(bubble.question?.choices).toEqual([])
     // A single tap, answers that leave one out or pick what the card doesn't offer: refused, and nothing is written.

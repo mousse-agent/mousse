@@ -240,7 +240,7 @@ export function chatInput(text: string, attachments: readonly SavedBotAttachment
 export function messageInput(
   row: { id?: string; botId: string; text: string; attachments: readonly SavedBotAttachment[] | null; replyTo: string | null; questionId?: string },
   quoted: (id: string) => ({ botId: string; questionId?: string } & QuotedMessage) | undefined,
-  question?: (id: string) => Pick<BotQuestionRow, 'status' | 'spec' | 'answer' | 'answerMessage' | 'follow'> | undefined
+  question?: (id: string) => Pick<BotQuestionRow, 'status' | 'spec' | 'answer' | 'answerMessage' | 'follow' | 'messageId'> | undefined
 ): string {
   const imageHint = row.attachments?.some((file) => isImageFile(file.name))
     ? `\n\n${BOT_CHAT_IMAGE_HINT}`
@@ -248,10 +248,10 @@ export function messageInput(
   const body = chatInput(row.text, row.attachments ?? undefined) + imageHint
   const reply = row.replyTo ? quoted(row.replyTo) : undefined
   if (!reply || reply.botId !== row.botId) return body
-  if (!row.questionId || reply.author !== 'bot' || reply.questionId !== row.questionId) return `${replyLine(reply)}\n\n${body}`
-  // It answers the question that message carries (its bubble, or a nudge of it): the question's own words, and, after
-  // the bot went ahead with its default, that it did.
-  const asked = question?.(row.questionId)
+  // It answers a question that message carries (its bubble, or a nudge of it; one of several a reply asked): the
+  // question's own words, and, after the bot went ahead with its default, that it did.
+  const asked = row.questionId ? question?.(row.questionId) : undefined
+  if (!row.questionId || reply.author !== 'bot' || (reply.questionId !== row.questionId && asked?.messageId !== row.replyTo)) return `${replyLine(reply)}\n\n${body}`
   if (asked?.status === 'defaulted' && row.id && asked.answerMessage === row.id) return `${lateLineOf(asked)}\n\n${body}`
   // A thread's question the bot showed them: it passes their answer on by the question's id (docs/plans/owner-answer-relay.md).
   if (asked?.spec.relay?.parts) return `${relayCardAnsweringLine(asked.spec.question, asked.spec.relay.title, row.questionId)}\n\n${body}`
@@ -1239,6 +1239,16 @@ export class BotChatService {
     return question
   }
 
+  /**
+   * The question a reply on bot message `row` answers in words: the one it carries (its bubble, or a nudge of it). A
+   * reply that asked several (`PostInput.questionIds`) is answered in order: its first one a tap has not answered yet.
+   */
+  private repliedQuestion(row: BotMessageRow): BotQuestionRow | undefined {
+    const first = row.questionId ? this.store.question(row.questionId) : undefined
+    if (!first || first.messageId !== row.id || first.status === 'open' || first.status === 'moved_on') return first
+    return this.store.activationQuestions(first.activationId).find((other) => other.messageId === row.id && (other.status === 'open' || other.status === 'moved_on')) ?? first
+  }
+
   /** The question's bubble as it is now. */
   private bubbleOf(questionId: string): { question?: BotChatMessage } {
     const id = this.store.question(questionId)?.messageId
@@ -1273,7 +1283,7 @@ export class BotChatService {
     // in their words; after the work went on with its default, their late answer to it while it still runs. Once that
     // question is no longer open (answered elsewhere), or its work ended, the reply is an ordinary message to the chat.
     const onWork = !tap && input.replyTo ? this.store.message(input.replyTo) : undefined
-    const workQuestion = onWork?.botId === input.botId && onWork.author === 'bot' && onWork.questionId ? this.store.question(onWork.questionId) : undefined
+    const workQuestion = onWork?.botId === input.botId && onWork.author === 'bot' ? this.repliedQuestion(onWork) : undefined
     const workMode = workQuestion ? this.workAnswerMode(workQuestion) : undefined
     // The files are copied into the bot's files folder first: the bot reads its copies, so its grant needs nothing more.
     const copyFiles = async (): Promise<SavedBotAttachment[]> =>
@@ -1322,7 +1332,7 @@ export class BotChatService {
         const activationId = joined ?? ownTurn
         // The question this message answers: the one tapped, or the one its reply names (its bubble, or a nudge of it),
         // when a tap could still answer it. Read in the transaction, so a tap on another device is never answered twice.
-        const asked = tap ? this.store.question(tap.questionId) : replyTo?.questionId && replyTo.author === 'bot' ? this.store.question(replyTo.questionId) : undefined
+        const asked = tap ? this.store.question(tap.questionId) : replyTo?.author === 'bot' ? this.repliedQuestion(replyTo) : undefined
         // A card of a thread's questions is answered only by its answers sent together, never by a reply in words or a
         // single tap; nor are those answers anything else's.
         const card = tap && 'card' in tap ? tap.card : undefined

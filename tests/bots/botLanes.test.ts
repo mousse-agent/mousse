@@ -99,7 +99,7 @@ describe('messages sent one after another', () => {
     const taken = prepared.steer!.take()!
     // The owner's own words, in one block that asks for an answer, then what to do with them.
     expect(taken.text.startsWith('<mousse_message from="owner" reply="required">\nmousse\n</mousse_message>\n\n')).toBe(true)
-    expect(taken.text).toContain("What you wrote since your last tool call reaches them as it stands: don't repeat it.")
+    expect(taken.text).toContain('Nothing you wrote has been sent yet: your next reply is the only one they get.')
     prepared.steer!.accepted(taken.token)
     await finish(f, payload, 'completed', { text: 'You were right: I told the acrylic thread in mousse to retake the screenshots.' })
     expect(f.store.activation(turn!.id)).toMatchObject({ status: 'done' })
@@ -172,7 +172,8 @@ describe('messages sent one after another', () => {
   })
 
   // Inputs: no calls / reads / mutations; success / Stop / failure / restart; third message.
-  it.each(['none', 'read', 'memory_list', 'work_start', 'memory_save', 'set_profile'])('unread follow-up after %s keeps the right replies and quotes', async (tool) => {
+  // Whatever the turn did, its reply waits for the one that answers both messages (issue #3620, rule 2).
+  it.each(['none', 'read', 'memory_list', 'work_start', 'memory_save', 'set_profile'])('unread follow-up after %s holds the reply for one answer', async (tool) => {
     const first = await f.bots.service.chatSend({ botId, text: 'hi', clientRequestId: 'm1' })
     const turn = first.message.activationId!
     const { payload, prepared: firstPrepared } = await start(f, turn)
@@ -183,22 +184,20 @@ describe('messages sent one after another', () => {
     const second = await f.bots.service.chatSend({ botId, text: 'check the flat', clientRequestId: 'm2' })
     f.bots.service.markRead(botId, second.message.seq)
     await finish(f, payload, 'completed', { text: 'Hi! What can I do?' })
-    const held = ['none', 'read', 'memory_list'].includes(tool)
     const replies = () => chatOf(f, botId).filter((m) => m.activationId === turn && m.author === 'bot' && m.kind === 'text')
-    expect(replies()).toHaveLength(held ? 0 : 1)
-    expect(f.bots.service.get(botId).summary.unread).toBe(held ? 0 : 1)
+    expect(replies()).toHaveLength(0)
+    expect(f.bots.service.get(botId).summary.unread).toBe(0)
     expect(f.store.activation(turn)?.status).toBe('running')
     const { payload: next, prepared } = await start(f, turn, 2)
     expect(prepared.history).toBe('thread')
-    expect(prepared.prompt).toContain(held ? 'Your draft, not sent: «Hi! What can I do?»' : 'your reply so far was already sent')
+    expect(prepared.prompt).toContain('Your draft, not sent: «Hi! What can I do?»')
     expect(prepared.prompt).toContain('check the flat')
     await finish(f, next, 'completed', { text: 'Hi — checking the flat.' })
-    expect(replies()).toHaveLength(held ? 1 : 2)
+    expect(replies()).toHaveLength(1)
     if (tool === 'read') expect(replies().at(-1)?.chips).toContainEqual({ icon: 'read', text: 'read your threads' })
     expect(replies().at(-1)).toMatchObject({ text: 'Hi — checking the flat.', replyTo: { id: second.message.id } })
-    if (!held) expect(replies()[0]).toMatchObject({ replyTo: { id: first.message.id } })
     expect(replies().at(-1)!.seq).toBeGreaterThan(second.message.seq)
-    expect(f.bots.service.get(botId).summary.unread).toBe(held ? 1 : 2)
+    expect(f.bots.service.get(botId).summary.unread).toBe(1)
   })
 
   it.each(['stop', 'fail', 'restart-cancelled', 'restart-failed', 'restart-running', 'restart-done', 'third'] as const)('a held reply survives %s, once', async (end) => {
@@ -230,11 +229,12 @@ describe('messages sent one after another', () => {
       if (end === 'third') {
         const third = await f.bots.service.chatSend({ botId, text: 'and the roof', clientRequestId: 'm3' })
         await finish(f, next, 'completed', { text: 'Checking the flat.' })
-        expect(replies()).toHaveLength(1)
-        expect(replies()[0]).toMatchObject({ replyTo: { text: 'check the flat' } })
+        // Held again: the newest draft, which the continuation wrote with the first in hand, replaces it.
+        expect(replies()).toHaveLength(0)
         const last = await start(f, turn, 3)
-        expect(last.prepared.prompt).toContain('already sent')
-        await finish(f, last.payload, 'completed', { text: 'The roof too.' })
+        expect(last.prepared.prompt).toContain('Your draft, not sent: «Checking the flat.»')
+        await finish(f, last.payload, 'completed', { text: 'Checking the flat and the roof.' })
+        expect(replies().map((m) => m.text)).toEqual(['Checking the flat and the roof.'])
         expect(replies().at(-1)).toMatchObject({ replyTo: { id: third.message.id } })
       } else {
         if (end === 'stop') await f.bots.service.chatStop(botId)

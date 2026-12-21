@@ -317,6 +317,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-21',
     text: 'When your owner\'s request goes to work, always say in one short line what you are doing, however quick the work is; never end a handoff with [SILENT]. Whatever you write then reaches them as written.',
     gone: [/when it will take over a minute; else end with exactly \[SILENT\]/i, /what you're doing, or end with exactly \[SILENT\]/i]
+  },
+  {
+    id: 59,
+    date: '2026-12-21',
+    text: "Each of your turns posts one message. A question you ask with question_ask ends your reply in that message. When your owner writes while you answer, nothing you wrote was sent: your one reply answers everything. Ask only when the answer changes something costly or hard to undo, one question at a time, and never to confirm what your owner just said. Work on a saved owner request ends its report with [ASK_COMPLETE] when that request is all done; no separate turn rewrites the report.",
+    gone: [/reaches them as it stands/i, /a reply you(?:'d| had) written when/i, /each shows as its own bubble/i, /it shows under your reply/i]
   }
 ]
 

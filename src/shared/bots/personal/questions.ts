@@ -334,8 +334,8 @@ export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choic
   return JSON.stringify(spec.relay ? [...asked, spec.relay.threadId, spec.relay.requestId, spec.relay.questionId] : asked)
 }
 
-/** `question_ask`'s answer once the question is kept: it shows under the reply. */
-export const QUESTION_ASKED_TEXT = "The owner sees it under your reply, with its buttons. Don't repeat it in your reply; end your turn."
+/** `question_ask`'s answer once the question is kept: it ends the reply, in the same message. */
+export const QUESTION_ASKED_TEXT = "The owner sees it at the end of your reply, in the same message, with its buttons. Don't repeat it in your reply; end your turn."
 
 /** `question_ask`'s answer in work: the question is in the chat now, and the work waits for the answer. */
 export const QUESTION_WORK_ASKED_TEXT = 'Asked: your owner sees it in the chat, with its buttons. Stop here and end your turn now; you carry on in this thread with their answer.'

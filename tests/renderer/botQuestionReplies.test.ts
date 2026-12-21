@@ -2,7 +2,8 @@
 /**
  * A bot's question in its chat (#1123), in the chat the owner uses: the question's bubble with its answers as quick
  * replies under it and "Other…", a tap that answers it and leaves a quiet line, "Other…" that replies to it from the
- * composer, and buttons that stay available after a failed answer. A card of a thread's questions
+ * composer, and buttons that stay available after a failed answer. A reply that asks several questions answers each
+ * under its number. A card of a thread's questions
  * (docs/plans/owner-answer-relay.md) sends nothing until each question has an answer, then all of them together, each
  * to its own question.
  */
@@ -121,6 +122,21 @@ describe('a question in the bot chat', () => {
     // Answered: the card is gone, and the owner's message lists the answers under the bubble's questions.
     expect(host.querySelector('.bot-card-replies')).toBeNull()
     expect(transcript().textContent).toContain('Keep them')
+  })
+
+  // A turn posts one message (#3620): a reply that asks two questions shows both in its one bubble, each one's answers
+  // under its number. A tap must answer the question it sits under, never the first one.
+  it('a reply that asks two questions sends each tap to the question it sits under', async () => {
+    const words = 'I found two.\n\n1. Which flat?\n2. Which day?'
+    const flat = { questionId: 'q_1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const }
+    const day = { questionId: 'q_2', choices: [{ label: 'Saturday' }, { label: 'Sunday' }], other: true, status: 'open' as const }
+    await open([message(2, { id: 'rb', text: `${words}\n\n1. Flat A · Flat B\n\n2. Saturday · Sunday`, plainFrom: words.length, question: flat, questions: [flat, day] })])
+    expect(transcript().textContent).toContain('Which day?')
+    expect(transcript().textContent).not.toContain('Saturday · Sunday')
+    await click(button('Sunday', host.querySelector<HTMLElement>('[aria-label="Question 2"]')!))
+    await settle()
+    expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
+    expect(fake.client.answerQuestion).toHaveBeenCalledWith('flats', 'q_2', 'Sunday', expect.any(String))
   })
 
   it('keeps a question answerable when a request fails', async () => {
