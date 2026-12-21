@@ -261,6 +261,9 @@ it('watches the open Group and reads again what changed', async () => {
   await click('Open #design')
   await settle()
   expect(watchCalls(request, 'groups.watch')).toEqual([{ groupId: 'atlas', channelIds: ['design', 'general'] }])
+  // While the live watch is connected and healthy, the manual refresh button and bar stay hidden.
+  expect(host.querySelector('.group-history-actions')).toBeNull()
+  expect(host.textContent).not.toContain('Refresh messages')
   // A new message in the open channel is read after the shown head; one elsewhere or in another Group is not.
   const reads = open.mock.calls.length
   await push({ groupId: 'atlas', channelId: 'general', reason: 'message', head: '4' })
@@ -274,12 +277,14 @@ it('watches the open Group and reads again what changed', async () => {
   expect(watchCalls(request, 'groups.info').length).toBe(infos + 1)
   expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
   expect(host.textContent).toContain('Notes for design')
-  // Ended on purpose (`groups.unwatch`): nothing to say.
+  // Ended on purpose (`groups.unwatch`): no Reconnecting…, and manual Refresh messages returns.
   await push({ groupId: 'atlas', reason: 'ended', error: 'unwatched' })
   expect(host.textContent).not.toContain('Reconnecting…')
-  // The watch stopped: the view says so quietly and stays open.
+  expect(host.textContent).toContain('Refresh messages')
+  // The watch stopped: the view says Reconnecting… with a Retry button and stays open.
   await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
   expect(host.textContent).toContain('Reconnecting…')
+  expect(host.querySelector('.group-history-actions button')?.textContent).toBe('Retry')
   expect(host.textContent).toContain('Notes for design')
 })
 
@@ -476,6 +481,39 @@ it('says when the client watches too many Groups for this one to update live', a
   await click('Open #design')
   expect(host.textContent).toContain('Notes for design')
   expect(host.textContent).toContain('Too many Groups open for live updates.')
+  expect(host.querySelector('.group-history-actions button')?.textContent).toBe('Refresh messages')
+})
+
+it('retries the live watch immediately when clicking Retry while reconnecting', async () => {
+  vi.useFakeTimers()
+  try {
+    const { request, open, push } = profileClient(undefined, [], { watch: true })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    expect(host.textContent).toContain('Reconnecting…')
+    const opensBefore = open.mock.calls.length
+    const watchesBefore = watchCalls(request, 'groups.watch').length
+
+    // Click Retry before the 2s backoff timer fires.
+    await click('Retry')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(open.mock.calls.length).toBeGreaterThan(opensBefore)
+    expect(watchCalls(request, 'groups.watch').length).toBe(watchesBefore + 1)
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    expect(host.querySelector('.group-history-actions')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('polls the open channel and re-subscribes with backoff after a watch drops', async () => {
