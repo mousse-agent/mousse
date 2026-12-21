@@ -28,7 +28,9 @@ export interface LineEditStatsStoreOptions {
 
 export const DEFAULT_RAW_TURN_RETENTION_DAYS = 90
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000
-const SCHEMA_VERSION = 2
+// First shipped schema. Earlier drafts never shipped, so there is nothing to migrate from;
+// the only upgrade path is the one-time import from line-edits.json.
+const SCHEMA_VERSION = 1
 const BUSY_TIMEOUT_MS = 5000
 const OPEN_RETRY_DEADLINE_MS = 5000
 const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4))
@@ -166,36 +168,6 @@ export class LineEditStatsStore extends EventEmitter {
     db.exec('BEGIN IMMEDIATE')
     try {
       db.exec(SCHEMA)
-      const cols = db.prepare('PRAGMA table_info(usage_daily_rollups)').all() as Array<{ name: string }>
-      const hasProvider = cols.some((col) => col.name === 'provider')
-      if (!hasProvider) {
-        db.exec('DROP TABLE usage_daily_rollups')
-        db.exec(`
-          CREATE TABLE usage_daily_rollups (
-            day TEXT NOT NULL,
-            provider TEXT NOT NULL,
-            model TEXT NOT NULL,
-            input INTEGER NOT NULL DEFAULT 0,
-            output INTEGER NOT NULL DEFAULT 0,
-            cache_read INTEGER NOT NULL DEFAULT 0,
-            cache_write INTEGER NOT NULL DEFAULT 0,
-            tokens INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (day, provider, model)
-          ) STRICT;
-          INSERT INTO usage_daily_rollups (day, provider, model, input, output, cache_read, cache_write, tokens)
-          SELECT
-            substr(timestamp, 1, 10),
-            provider,
-            model,
-            SUM(input),
-            SUM(output),
-            SUM(cache_read),
-            SUM(cache_write),
-            SUM(input + output + cache_read + cache_write)
-          FROM usage_turns
-          GROUP BY substr(timestamp, 1, 10), provider, model;
-        `)
-      }
       db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
       db.exec('COMMIT')
     } catch (error) {

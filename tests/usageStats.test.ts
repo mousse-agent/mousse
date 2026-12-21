@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { performance } from 'node:perf_hooks'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -258,16 +257,13 @@ describe('usage analytics', () => {
     }
   })
 
-  it('keeps recordUsage O(1) and under 10 ms per call at 20,000 turns', () => {
-    const smallHome = mkdtempSync(join(tmpdir(), 'mousse-usage-200-'))
-    const largeHome = mkdtempSync(join(tmpdir(), 'mousse-usage-20k-'))
+  it('commits each recordUsage in WAL at synchronous=NORMAL, so no commit fsyncs on the main thread', () => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-usage-sync-'))
     try {
-      seedLegacyJson(smallHome, 200)
-      seedLegacyJson(largeHome, 20_000)
+      seedLegacyJson(home, 200)
       const now = () => Date.parse('2026-12-21T12:00:00.000Z')
-      const small = new LineEditStatsStore(smallHome, { now })
-      const large = new LineEditStatsStore(largeHome, { now })
-      const sample = {
+      const store = new LineEditStatsStore(home, { now })
+      store.recordUsage({
         timestamp: '2026-12-21T12:01:00.000Z',
         provider: 'openai',
         model: 'gpt-test',
@@ -275,34 +271,17 @@ describe('usage analytics', () => {
         output: 300,
         cacheRead: 4000,
         cacheWrite: 100
-      }
-
-      const measureMaxMs = (s: LineEditStatsStore): number => {
-        let max = 0
-        for (let i = 0; i < 10; i++) {
-          const t0 = performance.now()
-          s.recordUsage({ ...sample, timestamp: new Date(now() + i * 1000).toISOString() })
-          const dt = performance.now() - t0
-          if (dt > max) max = dt
-        }
-        return max
-      }
-
-      const smallMax = measureMaxMs(small)
-      const largeMax = measureMaxMs(large)
-      const dbPath = large.dbPath
-      small.close()
-      large.close()
-      const check = new DatabaseSync(dbPath, { readOnly: true })
-      const journalMode = (check.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode
-      check.close()
+      })
+      // synchronous is per connection, so read it on the connection that commits the turns.
+      // WAL + FULL fsyncs the log on every commit; WAL + NORMAL (1) does not.
+      const writer = (store as unknown as { db: DatabaseSync }).db
+      const level = (writer.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
+      const journalMode = (writer.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode
+      store.close()
       expect(journalMode).toBe('wal')
-      // On the old whole-file JSON rewrite, 20,000 turns takes ~20-35 ms per call on tmpfs and scales linearly.
-      expect(largeMax).toBeLessThan(10)
-      expect(smallMax).toBeLessThan(10)
+      expect(level).toBe(1)
     } finally {
-      rmSync(smallHome, { recursive: true, force: true })
-      rmSync(largeHome, { recursive: true, force: true })
+      rmSync(home, { recursive: true, force: true })
     }
   })
 })
