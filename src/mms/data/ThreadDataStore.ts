@@ -43,7 +43,7 @@ import { holdThreadDataMutationLock, withThreadDataMutationLock } from '../queue
 import { backgroundSaveAt, finishAllBackgroundSaves, finishBackgroundSaveAt, registerBackgroundSave, unregisterBackgroundSave } from './backgroundSaves'
 import type { ProjectManager } from './ProjectManager'
 import { getMousseHomeDir } from './paths'
-import { atomicWriteJsonSync } from './AtomicFs'
+import { atomicWriteJsonAsync, atomicWriteJsonSync } from './AtomicFs'
 import { ThreadStorageLayout } from './ThreadStorageLayout'
 import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
@@ -2720,6 +2720,10 @@ export class ThreadDataStore extends EventEmitter {
   private standaloneIndexStamp: string | undefined
   private readonly standaloneIndexPending = new Set<string>()
   private standaloneIndexTimer?: ReturnType<typeof setTimeout>
+  private standaloneIndexWriteInFlight: Promise<void> | null = null
+  private standaloneIndexDirty = false
+  private standaloneIndexGen = 0
+  private standaloneIndexReconcileSnapshot: Thread[] | null = null
 
   /** The index entries, every thread's, visible or not; never to be changed by the caller. `now`: compare with the file now. */
   private standaloneIndexEntries(now = false): Thread[] {
@@ -2768,17 +2772,23 @@ export class ThreadDataStore extends EventEmitter {
     this.standaloneIndexTimer = undefined
     const next = change(this.standaloneIndexEntries(true))
     mkdirSync(this.homeDir, { recursive: true })
+    this.standaloneIndexGen += 1
     this.writeJsonAtomic(this.standaloneIndexPath(), next)
     this.standaloneIndex = next
     this.standaloneIndexPending.clear()
     this.standaloneIndexStamp = this.stamp(this.standaloneIndexPath())
+    // If an older async flush was still renaming in the threadpool, keep this snapshot so the follow-up flush restores it.
+    if (this.standaloneIndexWriteInFlight) {
+      this.standaloneIndexDirty = true
+      this.standaloneIndexReconcileSnapshot = next.map((entry) => ({ ...entry }))
+    }
   }
 
   private addToStandaloneIndex(meta: ThreadMeta): void {
     this.writeStandaloneIndexNow((entries) => [...entries, { ...meta }])
   }
 
-  /** Changes a thread's entry in memory; the file follows within STANDALONE_INDEX_WRITE_MS (`flushStandaloneIndex`). */
+  /** Changes a thread's entry in memory; the file follows off the main thread within STANDALONE_INDEX_WRITE_MS. */
   private updateStandaloneIndexEntry(thread: Thread): void {
     const entries = this.standaloneIndexEntries()
     const idx = entries.findIndex((t) => t.id === thread.id)
@@ -2788,12 +2798,94 @@ export class ThreadDataStore extends EventEmitter {
     if (this.standaloneIndexTimer) return
     this.standaloneIndexTimer = setTimeout(() => {
       this.standaloneIndexTimer = undefined
-      this.flushStandaloneIndex()
+      void this.flushStandaloneIndexAsync()
     }, STANDALONE_INDEX_WRITE_MS)
     this.standaloneIndexTimer.unref?.()
   }
 
-  /** Writes the entry changes still held in memory: when they are STANDALONE_INDEX_WRITE_MS old, and at shutdown. */
+  /**
+   * Flushes pending standalone index updates off the main thread using `atomicWriteJsonAsync`.
+   * Writes are serialized; if a synchronous write or newer edit arrives mid-flight, a follow-up flush
+   * writes the latest snapshot once the current one finishes.
+   */
+  flushStandaloneIndexAsync(): Promise<void> {
+    if (this.standaloneIndexTimer) clearTimeout(this.standaloneIndexTimer)
+    this.standaloneIndexTimer = undefined
+    if (this.standaloneIndexWriteInFlight) {
+      this.standaloneIndexDirty = true
+      return this.standaloneIndexWriteInFlight
+    }
+    if (!this.standaloneIndexPending.size && !this.standaloneIndexDirty) {
+      return Promise.resolve()
+    }
+    let snapshot: Thread[]
+    try {
+      if (this.standaloneIndexReconcileSnapshot) {
+        const base = this.standaloneIndexReconcileSnapshot
+        if (this.standaloneIndex && this.standaloneIndexPending.size) {
+          const mine = new Map(this.standaloneIndex.filter((entry) => this.standaloneIndexPending.has(entry.id)).map((entry) => [entry.id, entry]))
+          snapshot = base.map((entry) => ({ ...(mine.get(entry.id) ?? entry) }))
+        } else {
+          snapshot = base
+        }
+        this.standaloneIndexReconcileSnapshot = null
+      } else {
+        snapshot = this.standaloneIndexEntries(true).map((entry) => ({ ...entry }))
+      }
+    } catch (error) {
+      console.warn('thread list index snapshot failed; trying again', { error: error instanceof Error ? error.message : String(error) })
+      this.scheduleStandaloneIndexFlush()
+      return Promise.resolve()
+    }
+    this.standaloneIndexDirty = false
+    this.standaloneIndexPending.clear()
+    this.standaloneIndexGen += 1
+    const gen = this.standaloneIndexGen
+    const indexPath = this.standaloneIndexPath()
+    const recorded = this.groupSignatures.get('')
+    const inSync = recorded !== undefined && recorded === this.groupSignature()
+    let failed = false
+    const run = atomicWriteJsonAsync(indexPath, snapshot).then(
+      () => {
+        if (gen !== this.standaloneIndexGen) return
+        this.standaloneIndex = snapshot
+        this.standaloneIndexStamp = this.stamp(indexPath)
+        this.noteListWrite()
+        if (inSync) {
+          const signature = this.groupSignature()
+          if (signature !== undefined) this.groupSignatures.set('', signature)
+          else this.groupSignatures.delete('')
+        }
+      },
+      (error) => {
+        failed = true
+        console.warn('thread list index write failed; trying again', { error: error instanceof Error ? error.message : String(error) })
+        if (gen === this.standaloneIndexGen) {
+          this.standaloneIndexDirty = true
+          this.standaloneIndexReconcileSnapshot = snapshot
+          this.scheduleStandaloneIndexFlush()
+        }
+      }
+    ).finally(() => {
+      if (this.standaloneIndexWriteInFlight === run) this.standaloneIndexWriteInFlight = null
+      if (!failed && (this.standaloneIndexDirty || this.standaloneIndexPending.size)) {
+        void this.flushStandaloneIndexAsync()
+      }
+    })
+    this.standaloneIndexWriteInFlight = run
+    return run
+  }
+
+  private scheduleStandaloneIndexFlush(): void {
+    if (this.standaloneIndexTimer) return
+    this.standaloneIndexTimer = setTimeout(() => {
+      this.standaloneIndexTimer = undefined
+      void this.flushStandaloneIndexAsync()
+    }, STANDALONE_INDEX_WRITE_MS)
+    this.standaloneIndexTimer.unref?.()
+  }
+
+  /** Writes the entry changes still held in memory synchronously (used at shutdown and by explicit callers). */
   flushStandaloneIndex(): void {
     if (this.standaloneIndexTimer) clearTimeout(this.standaloneIndexTimer)
     this.standaloneIndexTimer = undefined
@@ -2803,10 +2895,7 @@ export class ThreadDataStore extends EventEmitter {
     } catch (error) {
       // Kept in memory and tried again shortly; every thread's own meta.json already has the change.
       console.warn('thread list index write failed; trying again', { error: error instanceof Error ? error.message : String(error) })
-      if (!this.standaloneIndexTimer) {
-        this.standaloneIndexTimer = setTimeout(() => this.flushStandaloneIndex(), STANDALONE_INDEX_WRITE_MS)
-        this.standaloneIndexTimer.unref?.()
-      }
+      this.scheduleStandaloneIndexFlush()
     }
   }
 

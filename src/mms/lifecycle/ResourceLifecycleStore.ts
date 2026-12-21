@@ -4,7 +4,7 @@ import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openS
 import { lstat, open, readFile, readdir } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { atomicWriteJsonNoFsyncSync, atomicWriteJsonSync } from '../data/AtomicFs'
 import { cacheSignature, sameFileIdentity, type FileIdentityStats } from '../data/FileSignature'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { canonicalizeAbsolutePath } from '../profiles/pathSafety'
@@ -854,7 +854,8 @@ export class ResourceLifecycleStore {
       if (existsSync(path)) {
         const previous = this.readJson(path)
         if (JSON.stringify(previous) !== JSON.stringify(value)) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path index has conflicting ownership')
-      } else atomicWriteJsonSync(path, value)
+      // Routing index only: the authoritative task record is written with full fsync durability right after.
+      } else atomicWriteJsonNoFsyncSync(path, value)
     }
   }
   private readJson(path: string): unknown {
