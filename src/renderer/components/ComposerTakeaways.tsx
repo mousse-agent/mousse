@@ -34,10 +34,7 @@ export function ComposerTakeaways({ threadId, subagents }: { threadId: string; s
                 setRemoving(takeaway.transferId)
                 setError(null)
                 void removeTakeaway({ threadId, transferId: takeaway.transferId }, subagent.childThreadId, (request) => window.mousse.subagents.cancelTakeaway(request))
-                  .then(
-                    (result) => { if (!result.cancelled && result.code === 'delivering') setError({ transferId: takeaway.transferId, message: result.message }) },
-                    (caught: unknown) => setError({ transferId: takeaway.transferId, message: caught instanceof Error && caught.message ? caught.message : "Couldn't remove the takeaway." })
-                  )
+                  .catch((caught: unknown) => setError({ transferId: takeaway.transferId, message: caught instanceof Error && caught.message ? caught.message : "Couldn't remove the takeaway." }))
                   .finally(() => setRemoving((current) => (current === takeaway.transferId ? null : current)))
               }}
             >

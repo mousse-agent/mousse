@@ -63,15 +63,13 @@ export async function removeTakeaway(
   cancel: (request: SubagentTakeawayCancelRequest) => Promise<SubagentTakeawayCancelResult>
 ): Promise<SubagentTakeawayCancelResult> {
   const result = await cancel(request)
-  // Gone either way: removed now, already delivered, or never there. Only that takeaway: a newer one attached meanwhile
-  // stays.
-  if (result.cancelled || result.code !== 'delivering') {
-    patchSubagent(request.threadId, childThreadId, (entry) => {
-      if (entry.pendingTakeaway?.transferId !== request.transferId) return entry
-      const { pendingTakeaway: _removed, ...rest } = entry
-      return rest
-    })
-  }
+  // Gone either way: removed now, going out with the message that is starting, already delivered, or never there. Only
+  // that takeaway: a newer one attached meanwhile stays.
+  patchSubagent(request.threadId, childThreadId, (entry) => {
+    if (entry.pendingTakeaway?.transferId !== request.transferId) return entry
+    const { pendingTakeaway: _removed, ...rest } = entry
+    return rest
+  })
   return result
 }
 
