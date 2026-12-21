@@ -2635,8 +2635,7 @@ export function registerGuiIpc(
         ...(attachments && typeof attachments === 'object' && Object.keys(attachments).length ? { attachments: attachments as UserQuestionAttachments } : {})
       }, threadId)),
     describe: (error) => {
-      // This app's link to the service is down for now (it reconnects): nothing was sent.
-      if (error instanceof Error && error.message === 'Not connected') return { code: 'service_connection_lost', message: error.message }
+      // This app's link to the service is down for now (it reconnects): nothing was sent (`service_reconnecting`).
       const known = guiChatRequestError(error)
       return { code: known.code, message: known.message }
     },

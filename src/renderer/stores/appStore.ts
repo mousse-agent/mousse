@@ -652,6 +652,13 @@ export interface AppState {
   setWorkspacePending: (profileId: string, threadId: string | null, pending: boolean) => void
   /** Text drafts keyed by their hidden or started thread id. */
   composerDrafts: Record<string, string>
+  /**
+   * Messages sent while the window was reconnecting, by request id, that wait to be sent again: shown in the transcript,
+   * not in the composer, but saved with their thread's draft so a reload or a restart meanwhile puts them back there.
+   */
+  sendsAwaitingReconnect: Record<string, { profileId: string; threadId: string | null; text: string }>
+  holdSendAwaitingReconnect: (id: string, profileId: string, threadId: string | null, text: string) => void
+  releaseSendAwaitingReconnect: (id: string) => void
   /** Durable rich references staged in each composer. */
   composerReferences: Record<string, ChatReference[]>
   /** Open edits of queued messages, by thread; saved with the workspace without images or a save in flight. */
@@ -1101,6 +1108,18 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
   if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
 }
 
+/** The drafts as saved: each thread's own, then the messages of it still waiting to be sent again after a reconnect. */
+function draftsWithSendsAwaitingReconnect(profileId: string, drafts: Record<string, string>, waiting: AppState['sendsAwaitingReconnect']): Record<string, string> {
+  const entries = Object.values(waiting).filter((entry) => entry.profileId === profileId)
+  if (!entries.length) return drafts
+  const saved = { ...drafts }
+  for (const { threadId, text } of entries) {
+    const key = threadId ?? '__blank__'
+    saved[key] = [saved[key], text].filter(Boolean).join('\n\n')
+  }
+  return saved
+}
+
 function savePersonalWorkspace(state: AppState): void {
   if (draftSaveTimer !== null) {
     clearTimeout(draftSaveTimer)
@@ -1116,7 +1135,9 @@ function savePersonalWorkspace(state: AppState): void {
         ? queueEditDraftsForStorage(state.queueEditDrafts)
         : key === 'botPanelById'
           ? serializeBotPanels(state.botPanelById)
-          : state[key]
+          : key === 'composerDrafts'
+            ? draftsWithSendsAwaitingReconnect(state.profileId, state.composerDrafts, state.sendsAwaitingReconnect)
+            : state[key]
     ]))
     // The panel fields at the top level belong to the thread on screen at the time of the write.
     const active = state.activeThreadId
@@ -1506,6 +1527,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     return { workspacePending }
   }),
   composerDrafts: {},
+  sendsAwaitingReconnect: {},
+  holdSendAwaitingReconnect: (id, profileId, threadId, text) =>
+    set((s) => ({ sendsAwaitingReconnect: { ...s.sendsAwaitingReconnect, [id]: { profileId, threadId, text } } })),
+  releaseSendAwaitingReconnect: (id) =>
+    set((s) => {
+      if (!(id in s.sendsAwaitingReconnect)) return s
+      const sendsAwaitingReconnect = { ...s.sendsAwaitingReconnect }
+      delete sendsAwaitingReconnect[id]
+      return { sendsAwaitingReconnect }
+    }),
   composerReferences: {},
   queueEditDrafts: {},
   queueDraftNotices: {},
@@ -2140,7 +2171,7 @@ useAppStore.subscribe((state, previous) => {
       break
     }
   }
-  if (otherChanged) {
+  if (otherChanged || state.sendsAwaitingReconnect !== previous.sendsAwaitingReconnect) {
     savePersonalWorkspace(state)
     return
   }
