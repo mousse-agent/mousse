@@ -80,11 +80,6 @@ export function clockTime(iso: string): string {
 }
 
 /** The Recent line of a bot whose chat is free while its work runs: "Working on Vacuum comparison", "Working on 2 things". */
-/** The work a result turn's key names (`job:work-reply:<work>:<dispatch>…`, `BotEngine.workReplyKey`), else undefined. */
-export function workReplyOf(key: string | undefined): string | undefined {
-  return key ? /^job:work-reply:(act_[^:]+):/.exec(key)?.[1] : undefined
-}
-
 function workingOn(work: readonly BotWorkItem[]): string {
   const running = work.filter((item) => item.status !== 'queued')
   if (running.length === 1 && work.length === 1) return `Working on ${running[0]!.title}`
@@ -135,12 +130,15 @@ export interface PostInput {
    * message too; the chat row stands for it, so the journal holds the reply once, and a Forget of it holds.
    */
   transcriptMessageId?: string
-  /** Media the work produced, shown with the bot's answer instead of in a separate work report. */
-  workMedia?: { activationId: string; threadId: string; result: string }
   /** The message this one answers. */
   replyTo?: string
-  /** A bot's message: the question it carries (its bubble). The owner's: the question it answered. */
+  /** A bot's message: the question it carries (its bubble, or a nudge of it). The owner's: the question it answered. */
   questionId?: string
+  /**
+   * A bot's message that asks (a chat turn's reply): every question it carries, in the order asked. The message is each
+   * one's bubble; the first is its `questionId`.
+   */
+  questionIds?: readonly string[]
   /**
    * A bot's message: cards to show with it, checked already (`cardOf`, a gallery's pictures in its files folder). A
    * message of a dispatch also takes the cards its turn made (`show_card`), and a question's bubble its question's card.
@@ -322,36 +320,28 @@ export class BotChatProjection {
     }
   }
 
-  private shown(input: PostInput, question?: BotQuestionRow): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
+  private shown(input: PostInput, questions: readonly BotQuestionRow[] = []): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
     const files = input.attachments ?? []
     if (input.author !== 'bot' || input.kind === 'error' || input.hidden) return { text: input.text, journal: input.text, attachments: [...files], cards: [] }
     const parts = this.replyParts
     const made = input.threadId && parts ? replyApplets(input.text, input.threadId, () => parts.published(input.threadId!)) : undefined
     // A message of a dispatch (its thread is named) shows what that activation's tools handed it: pictures, and cards. One
     // that asks its owner while the work waits takes its pictures too, so they show before the owner answers.
-    const work = input.workMedia
     const own = input.threadId || input.toolImages ? takeToolFiles(input.activationId) : []
-    // A reply that relays work and hands files itself (`files_attach`) chose what its owner gets: the files the work
-    // handed are left out, as the reply read the work's report and named the ones that still matter. The work's pictures
-    // still show. A reply that hands none shows the work's files.
-    const relayChose = own.some((file) => file.kind === 'file')
-    const fromWork = work ? takeToolFiles(work.activationId).filter((file) => !relayChose || file.kind === 'picture') : []
-    const images = [...own, ...fromWork].map(({ name, path }) => ({ name, path }))
-    const workApplets = work && parts ? replyApplets(work.result, work.threadId, () => parts.published(work.threadId))?.applets : undefined
+    const images = own.map(({ name, path }) => ({ name, path }))
     const cards = [
       ...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []),
-      ...(work ? takeReplyCards(work.activationId) : []), ...(question?.spec.card ? [question.spec.card] : [])
+      ...questions.flatMap((question) => (question.spec.card ? [question.spec.card] : []))
     ]
     // Each file shows once, however many `files_attach` calls named it.
     const kept = onePerPath([...files, ...images])
     // The journal names delivered applets and cards so the chat pack, search and Forget see them.
     const words = made?.journal ?? input.text
-    const workAppletNames = (workApplets ?? []).map(({ reference }) => `[Applet: ${reference.title}]`).join('\n')
-    const journal = [words, workAppletNames, plainCards(cards)].filter(Boolean).join('\n\n')
+    const journal = [words, plainCards(cards)].filter(Boolean).join('\n\n')
     return {
       text: made?.text ?? input.text,
       journal,
-      attachments: [...kept, ...galleryFiles(cards, kept), ...[...(made?.applets ?? []), ...(workApplets ?? [])].map((applet) => ({ name: applet.reference.title, path: '', applet }))],
+      attachments: [...kept, ...galleryFiles(cards, kept), ...(made?.applets ?? []).map((applet) => ({ name: applet.reference.title, path: '', applet }))],
       cards
     }
   }
@@ -372,10 +362,11 @@ export class BotChatProjection {
       const at = this.store.now()
       // A question's bubble is journaled with its card and its answers as text, so the chat pack, search and Forget see
       // them. A nudge of it (a later row carrying it) is journaled as its own fixed line: a copy would outlive a forget.
-      const carried = input.questionId && input.author === 'bot' ? this.store.question(input.questionId) : undefined
-      const asked = carried && carried.messageId === null ? carried : undefined
+      // A reply that asks carries each of its questions the same way (`questionIds`), their answers numbered as its words.
+      const carriedIds = input.author === 'bot' ? input.questionIds ?? (input.questionId ? [input.questionId] : []) : []
+      const asked = carriedIds.map((questionId) => this.store.question(questionId)).filter((question): question is BotQuestionRow => question?.messageId === null)
       const shown = this.shown(input, asked)
-      if (asked) shown.journal = `${shown.journal}\n\n${plainChoices(asked.spec)}`
+      if (asked.length) shown.journal = [shown.journal, ...asked.map((question, index) => `${asked.length > 1 ? `${index + 1}. ` : ''}${plainChoices(question.spec)}`)].join('\n\n')
       this.store.insertMessage({
         id,
         botId: input.botId,
@@ -390,12 +381,12 @@ export class BotChatProjection {
         attachments: shown.attachments.length ? shown.attachments : null,
         clientRequestId: input.clientRequestId ?? null,
         replyTo: input.replyTo ?? null,
-        ...(input.questionId ? { questionId: input.questionId } : {}),
+        ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {}),
         ...(shown.cards.length ? { cards: shown.cards } : {})
       })
       if (input.askId) this.store.setEscalationMessage(input.askId, id)
       // Its follow-up counts from when the owner sees it.
-      if (asked) this.store.setQuestionMessage(asked.id, id, this.options.followUpAt?.(asked, at) ?? null)
+      for (const question of asked) this.store.setQuestionMessage(question.id, id, this.options.followUpAt?.(question, at) ?? null)
       // The journal row joins this transaction: a chat row is never kept without it (bot-context.md §4).
       this.options.journal?.appendInTx(this.store.db, {
         botId: input.botId,
@@ -416,7 +407,7 @@ export class BotChatProjection {
           ...(filesOf(shown).length ? { attachments: filesOf(shown) } : {}),
           ...(input.error ? { error: input.error } : {}),
           ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-          ...(input.questionId ? { questionId: input.questionId } : {})
+          ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {})
         }
       })
       // A row the chat never shows (an event's line, `outOfSightRow`) is kept for the bot's memory and its guards only:
@@ -480,12 +471,19 @@ export class BotChatProjection {
       : work ?? (job ? { threadId: job.threadId, title: job.title } : undefined)
     // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
     const cards = row.author === 'bot' ? chatCards(row.cards, (id) => this.watcherResult(row, id)) : []
+    // A reply that asked several questions is the bubble of each (`PostInput.questionIds`): all of them, in the order
+    // asked, numbered as its words number them.
+    const together = asks && asks.messageId === row.id ? this.store.activationQuestions(asks.activationId).filter((other) => other.messageId === row.id) : []
+    const carried = together.length > 1 ? together : asks ? [asks] : []
     // A thread question whose options are not buttons: its options, one per line, as the thread wrote them. A card of
     // several: each question's answers by its number.
-    const listed = asks ? threadOptionsOf(asks.spec) : undefined
-    const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : '', asks ? plainCard(asks.spec) : ''].filter(Boolean).join('\n\n')
-    // A reply a work's result turn wrote (`job:work-reply:<work>:<n>`) answers that work.
-    const forWork = row.author === 'bot' && row.activationId && !activation ? workReplyOf(this.store.activation(row.activationId)?.idempotencyKey) : undefined
+    const plainAnswers = carried.map((one, index) => {
+      const listed = threadOptionsOf(one.spec)
+      const answers = [one.spec.choices.length ? plainChoices(one.spec) : '', listed ? listed.join('\n') : '', plainCard(one.spec)].filter(Boolean).join('\n\n')
+      return answers && carried.length > 1 ? `${index + 1}. ${answers}` : answers
+    })
+    const plain = [plainCards(cards), ...plainAnswers].filter(Boolean).join('\n\n')
+    const viewOf = (one: BotQuestionRow) => questionView(one, one.lane === 'run' && one.status === 'open' && this.store.activation(one.activationId)?.endReason === 'question', row.id)
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
     const said = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
     const browserAsk = this.options.browserAsk?.(row.id)
@@ -510,7 +508,8 @@ export class BotChatProjection {
       text: plain ? (said ? `${said}\n\n${plain}` : plain) : said,
       ...(plain ? { plainFrom: said.length } : {}),
       ...(cards.length ? { cards } : {}),
-      ...(asks ? { question: questionView(asks, asks.lane === 'run' && asks.status === 'open' && this.store.activation(asks.activationId)?.endReason === 'question', row.id) } : {}),
+      ...(asks ? { question: viewOf(asks) } : {}),
+      ...(carried.length > 1 ? { questions: carried.map(viewOf) } : {}),
       ...(browserAsk ? { browserAsk } : {}),
       ...(question && row.author === 'owner' && question.answerMessage === row.id && question.status === 'answered'
         ? { answers: { questionId: question.id, tapped: question.answer?.choice !== undefined } } : {}),
@@ -521,7 +520,6 @@ export class BotChatProjection {
       ...(escalation ? { ask: this.card(escalation) } : {}),
       ...(row.error ? { error: row.error } : {}),
       ...(row.activationId ? { activationId: row.activationId } : {}),
-      ...(forWork ? { forWork } : {}),
       ...(filesOf(row).length ? { attachments: filesOf(row) } : {}),
       ...(appletsOf(row).length ? { applets: appletsOf(row) } : {}),
       ...(row.replyTo ? { replyTo: this.quoteOf(row.replyTo) } : {}),
@@ -727,7 +725,6 @@ export class BotChatProjection {
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
-      .concat(this.store.workAwaitingReply(definition.id))
       .sort((a, b) => (a.status === 'queued' ? 1 : 0) - (b.status === 'queued' ? 1 : 0) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     const work: BotWorkItem[] = workRows
       .map((row) => ({

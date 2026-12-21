@@ -467,7 +467,7 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
  * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubbles`). `follow`: keeps the chat's end
  * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
  */
-interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage, questionId?: string): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 /** Who wrote a message, for its groups: the owner, the bot, or another of the owner's bots that sent it a message. */
 function senderOf(message: BotChatMessage): string {
@@ -527,14 +527,15 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const away = Boolean(bot.lives?.offline)
   // A memory export's folder on the bot's computer, being picked.
   const [pickingFolder, setPickingFolder] = useState(false)
-  const question = away ? undefined : row.question
+  // A reply that asks several questions answers each under its number (`questions`).
+  const questions = useMemo(() => (away ? undefined : row.questions ?? (row.question ? [row.question] : undefined)), [away, row.questions, row.question])
   // Its cards are drawn under its words, so those stop at their plain copy too; the pictures a gallery shows are its
   // files as well (for other devices), which the gallery shows instead of the picture strip above the words.
   // An automation or watcher a bot of another computer set up lives there, and its row's buttons act on it there.
   const cards = row.cards?.length ? row.cards : undefined
   // Its applets, drawn under its words; a bot of another computer's name each one in its words too, after `plainFrom`.
   const applets = useMemo(() => shownApplets(row.applets), [row.applets])
-  const message = useMemo(() => shownRow(row, Boolean(question)), [question, row])
+  const message = useMemo(() => shownRow(row, Boolean(questions)), [questions, row])
   const computer = bot.lives?.name
   const appletsRemote = useMemo(() => (computer !== undefined ? { computer, offline: away } : undefined), [computer, away])
   const quoted = quote && message.replyTo
@@ -670,10 +671,11 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       onClose={() => setPickingFolder(false)} />}
     {!away && message.reminder && <BotReminderReplies reminder={message.reminder}
       onSnooze={(choice) => store().snoozeReminder(bot.id, message.id, choice)} />}
-    {question && <BotQuestionReplies question={question}
+    {questions?.map((question, index) => <BotQuestionReplies key={question.questionId} question={question}
+      {...(questions.length > 1 ? { number: index + 1 } : {})}
       onAnswer={(choice) => store().answerQuestion(bot.id, question.questionId, choice)}
       onSendCard={(answers) => store().answerQuestion(bot.id, question.questionId, answers)}
-      onOther={() => onReply(row)} />}
+      onOther={() => onReply(row, questions.length > 1 ? question.questionId : undefined)} />)}
     {message.browserAsk && (message.browserAsk.status === 'open' && !away
       ? <div className="bot-question-replies" role="group" aria-label="Browser request">
           <button type="button" className="bot-ask-btn" onClick={() => showBotOwnBrowser(bot.id, message.browserAsk!.threadId, message.browserAsk!.tabId)}>Open tab</button>
@@ -978,8 +980,7 @@ interface WorkBubble { item: BotWorkItem; key: string }
 
 /**
  * The live bubbles of work the owner asked for (`items`, `workBubbleShown`), at the chat's end where its report will
- * land, and the keys of the messages that took one over (`keys`). Like `useReplyKeys`: a message of that work (or one
- * its result turn wrote for it, `forWork`) that
+ * land, and the keys of the messages that took one over (`keys`). Like `useReplyKeys`: a message of that work that
  * arrives after the chat first drew its rows, newer than every bot message before it, takes its bubble's key, so the
  * report is drawn in the bubble that stood for it. A work still listed after it posted (it asked a question and waits)
  * shows a bubble under a new key `WORK_AFTER_POST_MS` later. A work that left the list keeps its bubble up to
@@ -1004,8 +1005,8 @@ function useWorkBubbles(rows: readonly BotChatRow[], items: readonly BotWorkItem
   for (const row of rows) {
     if (row.kind !== 'message' || botSeq(row) <= s.seq) continue
     s.seq = row.message.seq
-    // A work's own message, or the reply its result turn wrote for it (`forWork`).
-    const of = row.message.forWork ?? row.message.activationId
+    // A work's own message: its report, or a question it waits on.
+    const of = row.message.activationId
     const entry = of ? s.work.get(of) : undefined
     if (!entry || s.keys.has(row.message.id)) continue
     s.keys.set(row.message.id, entry.key)
@@ -1579,9 +1580,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     else void store().resume(bot.id)
   }, [bot.id, home, store])
   const retry = useCallback(() => { if (retryOn) void store().retry(bot.id, retryOn) }, [bot.id, retryOn, store])
-  // Reply on a message: its quote goes above the composer, which takes the focus.
-  const reply = useCallback((message: BotChatMessage) => {
-    store().setReplyingTo(bot.id, quoteOf(message))
+  // Reply on a message: its quote goes above the composer, which takes the focus. "Other…" under one of the questions a
+  // message asked together names that question, which the words answer.
+  const reply = useCallback((message: BotChatMessage, questionId?: string) => {
+    store().setReplyingTo(bot.id, { ...quoteOf(message), ...(questionId ? { questionId } : {}) })
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')?.focus())
   }, [bot.id, store])
   // Up in an empty composer brings back the owner's last message, as in a thread.

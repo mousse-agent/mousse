@@ -391,10 +391,19 @@ export interface DaemonEpochRecord {
 }
 
 /**
- * Why a daemon (or a profile's run engine) went down: a stop someone asked for (the app quitting or updating, a stop
- * request, a signal), a crash (an uncaught failure, or dying with no shutdown at all), or the disk being full.
+ * Why a daemon (or a profile's run engine) went down: an update (`update`), a person quitting Mousse (`quit`: the
+ * tray's Quit, `mousse service stop`), another stop (`requested`: a restart, a signal, a stop request), a crash (an
+ * uncaught failure, or dying with no shutdown at all), or the disk being full. Every cause but `quit` lets the next boot
+ * carry on the work it cut off (SPEC §12.9).
  */
-export type DaemonEndCause = 'requested' | 'crash' | 'storage_full'
+export type DaemonEndCause = 'requested' | 'update' | 'quit' | 'crash' | 'storage_full'
+
+/** Every `DaemonEndCause`, for reading one back from storage. */
+export const DAEMON_END_CAUSES: readonly DaemonEndCause[] = ['requested', 'update', 'quit', 'crash', 'storage_full']
+
+export function isDaemonEndCause(value: unknown): value is DaemonEndCause {
+  return typeof value === 'string' && (DAEMON_END_CAUSES as readonly string[]).includes(value)
+}
 
 /**
  * Why a restart cut a run off (`RunOutcome.restartCause`, with `interruptedBy: 'daemon_restart'`): the daemon's

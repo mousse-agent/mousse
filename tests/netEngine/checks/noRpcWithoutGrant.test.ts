@@ -37,7 +37,7 @@ import {
 import type { EnginePeerStore } from '../../../src/mms/netEngine/store'
 import { KEY_B } from '../../net/ssh/bed'
 import { fakeLink } from '../fakeLink'
-import { CHECK_ROUTE, Fabric, REAL_HELPER, eventually, rowFor, step, type Computer } from './harness'
+import { CHECK_ROUTE, Fabric, REAL_HELPER, eventually, inviteWay, rowFor, step, type Computer } from './harness'
 
 /** `mousse-check probe` from the kit's checkout (run.mjs builds it), with the real helper. */
 const PROBE = process.env.MOUSSE_CHECK_PROBE_BIN?.trim()
@@ -260,7 +260,7 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
       }
       // A granted device whose editor is off: a row the owner holds, with its grant.
       const editorOff = await key('editor-off.key')
-      const granted = await owner.engine.request('grant.add', { identity: editorOff, name: 'probe' })
+      const granted = await owner.engine.request('grant.add', { identity: editorOff, name: 'probe', ways: ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] })
       ;(owner.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers.add({
         endpoint: editorOff,
         fingerprint: `sha256:${editorOff}`,
@@ -271,10 +271,10 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
       })
       // A device whose grant was removed.
       const removed = await key('removed.key')
-      const gone = await owner.engine.request('grant.add', { identity: removed, name: 'removed' })
+      const gone = await owner.engine.request('grant.add', { identity: removed, name: 'removed', ways: ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] })
       await owner.engine.request('grant.remove', { grant: gone.grant })
       // A Send link's invitation: every join-only case takes one, the garbage-code case only that kind.
-      const invite = await owner.dispatch('netEngine.invite', { kind: 'link' }, true)
+      const invite = await owner.dispatch('netEngine.invite', { kind: 'link', way: inviteWay() }, true)
       const address = observer.address() as { port: number }
       const result = await probe([
         ...fabric.probeRoute(owner),

@@ -85,7 +85,9 @@ export class BotTellings {
     const actionId = actionNudgeId(live.id)
     if (actionId && this.store.get('SELECT status FROM bot_actions WHERE id = ?', actionId)?.status !== 'open') return false
     const message = this.chat.toMessage(live)
-    return (!message.action || message.action.status === 'open') && (!message.ask || message.ask.status === 'open') && (!message.question || message.question.status === 'open')
+    // A reply that asks several questions still needs the owner while any of them is open.
+    const questions = message.questions ?? (message.question ? [message.question] : [])
+    return (!message.action || message.action.status === 'open') && (!message.ask || message.ask.status === 'open') && (!questions.length || questions.some((question) => question.status === 'open'))
   }
   release(now: number): void {
     // Later rows expire after a day, even when no window is attached.

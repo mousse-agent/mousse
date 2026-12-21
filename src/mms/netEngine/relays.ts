@@ -33,7 +33,7 @@ export interface RelayView {
   relays: Map<string, NetEngineRelay>
   /** Each pairing's relays, by its identity. */
   peers: Map<string, PeerRelayView>
-  /** Each caller's relay entry at this host (`listed`, `limit`, `no_key`), by identity. */
+  /** Each caller's relay entry at this host (`listed`, `limit`, `way_off`, `no_key`), by identity. */
   grants: Map<string, string>
 }
 
@@ -181,10 +181,11 @@ export function deviceRelay(
       )
       .map((route) => route.destination) ?? []
   ).slice(0, offersShown)
-  // Approved through a source of this pairing's own; one approved as this computer's own relay has none.
+  // Approved through a source of this pairing's own, or automatically by the helper as an account peer's Mousse
+  // relay (which writes no approval row); one approved as this computer's own relay has neither.
   const allowed =
     peer?.routes
-      .filter((route) => route.approved && route.source && SOURCES.has(route.source))
+      .filter((route) => route.approved && ((route.source && SOURCES.has(route.source)) || (route.kind === 'mousse' && !route.source)))
       .map((route) => route.destination) ?? []
   const stale = !!peer?.manifest && (peer.manifest.stale || peer.manifest.expiresAt * 1000 <= now)
   const limit = view.grants.get(key) === 'limit'

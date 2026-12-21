@@ -979,7 +979,8 @@ export class PiRpcEngine implements ProviderAdapter {
     if (!thread.exit) {
       if (!thread.dead && !thread.killed) {
         thread.killed = true
-        killTree(thread.process.child)
+        // `closed` below settles once the process has gone, the kill's own wait included.
+        void killTree(thread.process.child)
       }
       this.closing.add(thread)
       void thread.closed.finally(() => this.closing.delete(thread))
@@ -2290,7 +2291,7 @@ export class PiRpcEngine implements ProviderAdapter {
     // and the recorded shell groups go too).
     if (child && !thread.killed) {
       try {
-        killTree(child)
+        void killTree(child)
       } catch {
         // Best effort: the orphan sweep follows.
       }

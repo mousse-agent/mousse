@@ -32,10 +32,11 @@ import { commonDirFromFiles } from '../git/gitDirFiles'
  * marks its volume not answering: the call settles in the background, no new call starts there until it
  * does, and requests fail at once ({@link FolderNotAnsweringError}) while turns wait for the answer.
  *
- * The system volume (every path not on another volume or in a protected folder) is never checked and its
- * calls never wait their turn: macOS asks nothing there, and the daemon's own data is on it, so if it hangs
- * the daemon hangs anyway. Queuing it only made each local folder wait behind all the others. A symlink on
- * the system volume into another volume still waits on that volume.
+ * The system volume (every path not on another volume or in a protected folder) is never checked, its calls
+ * never wait their turn, and nothing read there counts as not answering, however long it takes: macOS asks
+ * nothing there, and the daemon's own data is on it, so if it hangs the daemon hangs anyway. Queuing it only
+ * made each local folder wait behind all the others, and timing it only mistook a busy computer for a hung
+ * drive. A symlink on the system volume into another volume still waits on that volume.
  *
  * This does not help a network drive that hangs on every call: it can answer the check and hang later.
  */
@@ -268,9 +269,11 @@ export class FolderAccessGate {
   private async findTarget(path: string, ctx: Context): Promise<Target> {
     const real = await this.resolvePath(path, ctx)
     // Git reads the folder, so it runs only once the folder's volume answered; as a child process it holds no
-    // background thread while it waits on another volume.
+    // background thread while it waits on another volume. A request gives up on a lookup that runs too long, except
+    // on the system volume, where nothing counts as not answering.
     await this.volume(real, ctx)
-    const common = await this.until(this.deps.commonDir(real), ctx, ctx.fail ? { volume: real, afterMs: this.deps.stuckAfterMs } : undefined)
+    const timed = ctx.fail && !onSystemVolume(this.deps.keyOf(real), this.deps.platform)
+    const common = await this.until(this.deps.commonDir(real), ctx, timed ? { volume: real, afterMs: this.deps.stuckAfterMs } : undefined)
     return { at: this.deps.now(), real, common: common ? await this.resolvePath(common, ctx) : null }
   }
 

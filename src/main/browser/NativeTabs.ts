@@ -1,7 +1,9 @@
 import {
   BROWSER_DOWNLOAD_MAX_BYTES,
   BROWSER_DOWNLOAD_MAX_RECORDS,
+  BROWSER_HOST_MAX_PAGE_TEXT_CHARS,
   BROWSER_HOST_MAX_TABS,
+  BROWSER_HOST_MAX_TITLE_LENGTH,
   BrowserHostTransportError,
   parseBrowserHostFocus,
   type BrowserHostDownloadRecord,
@@ -61,6 +63,8 @@ type Tab = {
   /** Phone viewport emulation while a phone holds control (`setPageSize`), absent for the desktop layout. */
   pageSize?: BrowserHostPageSize
   readyForEmulation: boolean
+  /** Requested http(s) URL while a main-frame navigation is pending. */
+  pendingUrl?: string
 }
 
 /** What the registry tells its host. Each callback names a tab that is still listed, except `closed`. */
@@ -117,6 +121,119 @@ const DEVTOOLS_KEYS: Readonly<Record<BrowserHostInputKey, { key: string; code: s
 const FOCUS_WORLD = 1307
 /** How long a focus read may take (a page stuck in a dialog never answers). */
 const FOCUS_READ_MS = 1000
+/** Bounded wait for a still-loading page to finish or show visible text during observation. */
+const CONTENT_WAIT_MS = 1000
+/**
+ * Reads bounded visible page text in Mousse's isolated world without raw debugger access.
+ * Excludes form inputs, textareas, selects, contenteditable fields, scripts, styles, hidden
+ * elements, and cross-origin frames so passwords and entered values never leave the page.
+ */
+const pageTextScript = (maxChars: number): string => `(() => {
+  const MAX_CHARS = ${maxChars};
+  const MAX_DEPTH = 32;
+  const MAX_NODES = 4000;
+  const SKIP_TAGS = new Set([
+    'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'TITLE',
+    'SVG', 'MATH', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'CANVAS', 'AUDIO', 'VIDEO',
+    'INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP', 'DATALIST'
+  ]);
+  const BLOCK_TAGS = new Set([
+    'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'DD', 'DETAILS', 'DIALOG',
+    'DIV', 'DL', 'DT', 'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HR', 'LI', 'MAIN', 'NAV',
+    'OL', 'P', 'PRE', 'SECTION', 'SUMMARY', 'TABLE', 'TD', 'TH', 'TR', 'UL'
+  ]);
+  const out = [];
+  let len = 0;
+  let nodes = 0;
+  let truncated = false;
+  let pendingSpace = false;
+  let pendingBreak = false;
+  const pushText = (raw) => {
+    if (truncated) return;
+    const clean = String(raw || '').replace(/\\s+/g, ' ');
+    if (!clean) return;
+    const trimmedStart = clean.startsWith(' ');
+    const trimmedEnd = clean.endsWith(' ');
+    const body = clean.trim();
+    if (!body) {
+      if (len > 0) pendingSpace = true;
+      return;
+    }
+    let prefix = '';
+    if (len > 0) {
+      if (pendingBreak) prefix = '\\n';
+      else if (pendingSpace || trimmedStart) prefix = ' ';
+    }
+    const piece = prefix + body;
+    if (len + piece.length > MAX_CHARS) {
+      const room = MAX_CHARS - len;
+      if (room > 0) out.push(piece.slice(0, room));
+      len = MAX_CHARS;
+      truncated = true;
+      return;
+    }
+    out.push(piece);
+    len += piece.length;
+    pendingBreak = false;
+    pendingSpace = trimmedEnd;
+  };
+  const hidden = (el) => {
+    if (el.hidden) return true;
+    const ariaHidden = el.getAttribute && el.getAttribute('aria-hidden');
+    if (ariaHidden === 'true') return true;
+    try {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return true;
+    } catch (error) {
+      return false;
+    }
+    return false;
+  };
+  const walk = (node, depth) => {
+    if (!node || truncated || depth > MAX_DEPTH || ++nodes > MAX_NODES) {
+      if (nodes > MAX_NODES) truncated = true;
+      return;
+    }
+    if (node.nodeType === 3) {
+      pushText(node.nodeValue);
+      return;
+    }
+    if (node.nodeType !== 1 && node.nodeType !== 11) return;
+    if (node.nodeType === 1) {
+      const tag = node.tagName;
+      if (SKIP_TAGS.has(tag)) return;
+      if (node.isContentEditable) return;
+      const ce = node.getAttribute && node.getAttribute('contenteditable');
+      if (ce !== null && ce !== undefined && String(ce).toLowerCase() !== 'false') return;
+      if (hidden(node)) return;
+      const block = BLOCK_TAGS.has(tag);
+      if (block && len > 0) pendingBreak = true;
+      if (tag === 'BR' || tag === 'HR') return;
+      if (tag === 'DETAILS' && !node.open) {
+        for (let child = node.firstChild; child; child = child.nextSibling) {
+          if (child.nodeType === 1 && child.tagName === 'SUMMARY') { walk(child, depth + 1); break; }
+        }
+        if (block && len > 0) pendingBreak = true;
+        return;
+      }
+      if (node.shadowRoot) walk(node.shadowRoot, depth + 1);
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        walk(child, depth + 1);
+        if (truncated) break;
+      }
+      if (block && len > 0) pendingBreak = true;
+      return;
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      walk(child, depth + 1);
+      if (truncated) break;
+    }
+  };
+  if (document.body) walk(document.body, 0);
+  return { text: out.join('').trimEnd(), truncated };
+})()`
+const PAGE_TEXT_SCRIPT = pageTextScript(BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
 /**
  * After a sign-in typing failed, how long until the page it went to is swept once more: typing still in that page's
  * process (its main thread was busy) lands in that time.
@@ -464,7 +581,11 @@ export class NativeTabs {
       if (tab) tab.documentVersion += 1
     }
     page.on('did-start-loading', changed)
-    page.on('did-stop-loading', changed)
+    page.on('did-stop-loading', () => {
+      const tab = this.tabs.get(id)
+      if (tab && !page.isLoading()) tab.pendingUrl = undefined
+      changed()
+    })
     page.on('dom-ready', () => {
       const tab = this.tabs.get(id)
       if (!tab) return
@@ -476,14 +597,29 @@ export class NativeTabs {
       if (tab && page.isCrashed()) tab.readyForEmulation = false
     })
     page.on('did-start-navigation', (details) => {
-      if (details.isMainFrame) bumpDocument()
+      if (!details.isMainFrame) return
+      const tab = this.tabs.get(id)
+      if (tab && !details.isSameDocument) {
+        tab.pendingUrl = isWebUrl(details.url) ? details.url : undefined
+      }
+      bumpDocument()
     })
     page.on('did-navigate', () => {
+      const tab = this.tabs.get(id)
+      if (tab) tab.pendingUrl = undefined
       bumpDocument()
+      changed()
+    })
+    page.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
+      if (!isMainFrame) return
+      const tab = this.tabs.get(id)
+      if (tab) tab.pendingUrl = undefined
       changed()
     })
     page.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
       if (!isMainFrame) return
+      const tab = this.tabs.get(id)
+      if (tab) tab.pendingUrl = undefined
       bumpDocument()
       changed()
     })
@@ -624,6 +760,68 @@ export class NativeTabs {
         ? { x: 0, y: 0, width: next.width, height: next.height }
         : { ...this.host.getContentBounds(), x: 0, y: 0 })
     }
+  }
+
+  /**
+   * Bounded visible page text read in Mousse's isolated world, excluding form inputs, passwords,
+   * contenteditable values, hidden nodes, scripts and styles. Undefined when unreadable or the
+   * document changed mid-read.
+   */
+  async readText(id: string, signal?: AbortSignal): Promise<{ text: string; truncated: boolean } | undefined> {
+    if (signal?.aborted) return undefined
+    const tab = this.tab(id)
+    const version = tab.documentVersion
+    const page = tab.view.webContents
+    if (page.isDestroyed()) return undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, FOCUS_READ_MS, undefined) })
+    const aborted = signal
+      ? new Promise<undefined>((resolve) => { signal.addEventListener('abort', () => resolve(undefined), { once: true }) })
+      : undefined
+    try {
+      const result = await Promise.race([
+        page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: PAGE_TEXT_SCRIPT }]),
+        timeout,
+        ...(aborted ? [aborted] : [])
+      ]) as { text?: unknown; truncated?: unknown } | undefined
+      if (!result || this.tabs.get(id) !== tab || tab.documentVersion !== version || typeof result.text !== 'string') return undefined
+      const text = result.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS
+        ? result.text.slice(0, BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
+        : result.text
+      const truncated = result.truncated === true || result.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS
+      return { text, truncated }
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Bounded wait while a tab is still loading so observations capture usable content when a page
+   * finishes quickly, without blocking indefinitely on slow or stalled navigations.
+   */
+  async waitForContent(id: string, signal?: AbortSignal, timeoutMs = CONTENT_WAIT_MS): Promise<void> {
+    const deadline = Date.now() + Math.max(0, timeoutMs)
+    while (!signal?.aborted && Date.now() < deadline) {
+      const tab = this.tabs.get(id)
+      if (!tab) return
+      const page = tab.view.webContents
+      if (page.isDestroyed() || !page.isLoading()) return
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      await delay(Math.min(80, remaining), undefined, signal ? { signal } : undefined).catch(() => undefined)
+    }
+  }
+
+  /** Requested http(s) URL while a main-frame navigation is pending and differs from the committed URL. */
+  pendingUrl(id: string): string | undefined {
+    const tab = this.tabs.get(id)
+    if (!tab?.pendingUrl) return undefined
+    const page = tab.view.webContents
+    if (page.isDestroyed()) return undefined
+    const current = page.getURL()
+    return tab.pendingUrl !== current ? tab.pendingUrl : undefined
   }
 
   /**
@@ -840,7 +1038,7 @@ export class NativeTabs {
     return {
       id,
       url: url === 'about:blank' ? '' : url,
-      title: page.getTitle(),
+      title: page.getTitle().slice(0, BROWSER_HOST_MAX_TITLE_LENGTH),
       loading: page.isLoading(),
       canGoBack: page.navigationHistory.canGoBack(),
       canGoForward: page.navigationHistory.canGoForward(),
@@ -854,7 +1052,10 @@ export class NativeTabs {
     // A failed or replaced load shows on the page and in `changed`; it is not the caller's error.
     const tab = this.tab(id)
     tab.usedAt = Date.now()
-    tab.view.webContents.loadURL(url).catch(() => {})
+    tab.pendingUrl = url
+    tab.view.webContents.loadURL(url).catch(() => {
+      if (this.tabs.get(id) === tab && tab.pendingUrl === url) tab.pendingUrl = undefined
+    })
   }
 
   go(id: string, action: NativeBrowserHistoryAction): void {
@@ -1188,14 +1389,26 @@ export class NativeTabs {
     // Give a hidden capture its own compositor without moving any other tab.
     const surface = mount.kind === 'hidden' ? new BaseWindow({ show: false, width, height, useContentSize: true }) : undefined
     const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
-    const cancel = () => controller.abort()
-    const navigating = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) cancel() }
-    const timeout = setTimeout(cancel, 3000)
-    page.once('destroyed', cancel)
+    let abortReason: 'cancelled' | 'changed' | 'timeout' | 'closed' = 'cancelled'
+    const cancel = (reason: 'cancelled' | 'changed' | 'timeout' | 'closed') => {
+      if (!controller.signal.aborted) abortReason = reason
+      controller.abort()
+    }
+    const onDestroyed = () => cancel('closed')
+    const navigating = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) cancel('changed') }
+    const timeout = setTimeout(() => cancel('timeout'), 3000)
+    const abortError = (): BrowserHostTransportError => {
+      if (caller?.aborted) return new BrowserHostTransportError('cancelled', 'Capture cancelled')
+      if (abortReason === 'timeout') return new BrowserHostTransportError('timeout', 'Timed out waiting for a picture of the page')
+      if (abortReason === 'changed') return new BrowserHostTransportError('stale_document', 'The page changed while it was captured')
+      if (abortReason === 'closed') return new BrowserHostTransportError('host_error', 'Tab closed while it was captured')
+      return new BrowserHostTransportError('host_error', 'Frame no longer available')
+    }
+    page.once('destroyed', onDestroyed)
     page.on('did-start-navigation', navigating)
     try {
       const cancelled = new Promise<never>((_, reject) => {
-        signal.addEventListener('abort', () => reject(new Error('Frame no longer available')), { once: true })
+        signal.addEventListener('abort', () => reject(abortError()), { once: true })
       })
       if (surface) {
         surface.contentView.addChildView(view)
@@ -1206,18 +1419,18 @@ export class NativeTabs {
         try {
           const frame = await Promise.race([page.capturePage(undefined, { stayHidden: true, stayAwake: true }), cancelled])
           if (!frame.isEmpty()) {
-            if (tab.documentVersion !== startVersion) throw new Error('Frame no longer available')
+            if (tab.documentVersion !== startVersion) throw new BrowserHostTransportError('stale_document', 'The page changed while it was captured')
             return frame
           }
         } catch (error) {
           if (!(error instanceof Error) || !/display surface|UnknownVizError/.test(error.message)) throw error
         }
-        await delay(20, undefined, { signal })
+        await delay(20, undefined, { signal }).catch(() => { throw abortError() })
       }
     } finally {
       clearTimeout(timeout)
       if (surface && !page.isDestroyed()) page.setBackgroundThrottling(true)
-      page.off('destroyed', cancel)
+      page.off('destroyed', onDestroyed)
       page.off('did-start-navigation', navigating)
       if (surface && !surface.isDestroyed()) {
         // A tab closed meanwhile stays gone: only one still listed goes back on the host.

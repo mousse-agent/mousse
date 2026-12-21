@@ -1,30 +1,42 @@
 // Kills a process and everything it started, across process groups. Plain JavaScript so the
 // runtime check script (scripts/check-pi-runtime-install.mjs) uses the same code as the app.
+// The process list is read by a child process the kill awaits, never synchronously: Stop kills on
+// the daemon's main thread, and a `ps` that takes seconds on a busy computer held every thread.
 import { readFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { execFile, spawnSync } from 'node:child_process'
 
 /**
- * Every process as `{ pid, ppid, pgid }` (POSIX `ps`, Linux and macOS), or undefined when `ps`
- * cannot run.
+ * Every process as `{ pid, ppid, pgid, started }` (POSIX `ps`, Linux and macOS), read without
+ * blocking, or undefined when `ps` cannot run. `started` is when it started, opaque and to the
+ * second: a pid that is reused gets another value.
  */
-export function readProcessTable(run = spawnSync) {
-  try {
-    const result = run('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: 5_000, windowsHide: true })
-    if (result.status !== 0 || typeof result.stdout !== 'string') return undefined
-    const table = []
-    for (const line of result.stdout.split('\n')) {
-      const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number)
-      if (Number.isInteger(pid) && Number.isInteger(ppid) && Number.isInteger(pgid)) table.push({ pid, ppid, pgid })
+export function readProcessTable(run = execFile) {
+  return new Promise((resolve) => {
+    try {
+      // `lstart` last: it holds spaces; the C locale prints it in the one form.
+      run('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, env: { ...process.env, LC_ALL: 'C', LANG: 'C' } }, (error, stdout) => {
+        if (error || typeof stdout !== 'string') return resolve(undefined)
+        const table = []
+        for (const line of stdout.split('\n')) {
+          const fields = line.trim().split(/\s+/)
+          const [pid, ppid, pgid] = fields.slice(0, 3).map(Number)
+          const started = fields.slice(3).join(' ')
+          if (Number.isInteger(pid) && Number.isInteger(ppid) && Number.isInteger(pgid)) table.push({ pid, ppid, pgid, ...(started ? { started } : {}) })
+        }
+        resolve(table.length ? table : undefined)
+      })
+    } catch {
+      resolve(undefined)
     }
-    return table.length ? table : undefined
-  } catch {
-    return undefined
-  }
+  })
 }
 
 /**
  * When `pid` started, as an opaque string, or undefined when it is not running: field 22 of
  * `/proc/<pid>/stat` on Linux, `ps -o lstart=` elsewhere. A pid that is reused gets another value.
+ * Synchronous (a bot process's record needs it at once); the tree kill below reads `started` from
+ * its table instead.
  */
 export function readStartTime(pid, run = spawnSync) {
   try {
@@ -77,82 +89,177 @@ function signal(kill, target, name) {
 }
 
 /**
+ * When each of `pids` started, as opaque values that differ for a reused pid, read without
+ * blocking. On Linux the start ticks in `/proc/<pid>/stat`: counted from boot, so a change of the
+ * clock never moves them, unlike the time `ps` prints. Elsewhere the `started` that `list` shows,
+ * the start time the system recorded. A pid that is not running has none.
+ */
+export async function readStartTimes(pids, list, platform = process.platform) {
+  if (platform !== 'linux') return new Map(pids.map((pid) => [pid, list?.find((entry) => entry.pid === pid)?.started]))
+  return new Map(await Promise.all(pids.map(async (pid) => {
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8')
+      // The command name (field 2) may hold spaces and parentheses; the fields after it do not.
+      return [pid, `proc:${stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]}`]
+    } catch {
+      return [pid, undefined]
+    }
+  })))
+}
+
+/**
  * POSIX: a child may start helpers in their own process group (Pi's shell runs `detached`), so
  * killing the child's group alone would leave them running, and once the child is gone their
  * parent links are lost. So:
  *
- * 1. A child that is gone with no group left returns at once (no `ps`).
- * 2. The child's group (or the child alone, when it leads none) is frozen, then the group of every
- *    descendant found, reading the table again until no new descendant appears.
- * 3. Every descendant group is killed, then the child's group.
- * 4. A descendant no killed group covered (one in Mousse's own group) is killed by pid, only if it
- *    still has the start time it had when it was found, so a reused pid is never hit.
+ * 1. Before any wait, in the same step as the check of the child's handle, the child's group is
+ *    frozen (the child alone when it leads none). A frozen tree cannot exit by itself, start
+ *    helpers or change groups, so the reads below see it as it stays.
+ * 2. The table is read, and every descendant not in that group is frozen with its own group (alone
+ *    when in no group of its own), reading again until no new descendant appears.
+ * 3. Every descendant group is killed, then the child's group (or the child), then the descendants
+ *    frozen alone.
  *
- * Mousse's own group is never signalled, neither as a descendant's group nor as the child's.
- * Windows: `taskkill /T` follows parent links regardless of groups.
+ * Nothing is signalled on what an earlier answer showed: each batch of signals is sent in the same
+ * synchronous step as the check that allows it.
+ * - The child goes by its handle (`options.exited`, true once Node has reaped it, after which its
+ *   pid may be another program's). Without a handle (undefined), the caller vouches for the pid at
+ *   the call, and later checks go by the child's start time read once it is frozen.
+ * - A child the handle shows exited is never signalled. Its group is frozen and killed only while
+ *   the latest table shows no process at its pid and a member of the group: a group's id is not
+ *   reused while it has members.
+ * - Any other group goes by the latest table showing a member of it; a process signalled alone by
+ *   its start time, read once it is frozen and again right before the kill
+ *   (`options.starts`, default {@link readStartTimes}).
+ * Whatever this kill froze is killed in the end unless it provably went meanwhile (its start time
+ * changed, or its handle shows it exited with nothing left in its group); a group nothing can tell
+ * about any more is resumed. Nothing is left stopped.
+ * The last step goes by the latest table that could be read, and no table is read after the kills.
+ *
+ * A group with the child's pid as its id is never Mousse's own: a pid is not handed out while it is
+ * a live group's id, and Mousse's group lives while Mousse runs. Descendants in Mousse's group are
+ * signalled alone, never by group. Windows: `taskkill /T` follows parent links regardless of
+ * groups; it is not started once the handle shows the child exited.
+ *
+ * Every read is awaited (`options.table`, default {@link readProcessTable}). Resolves once the
+ * signals are sent.
  */
-export function killProcessTree(pid, options = {}) {
+export async function killProcessTree(pid, options = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return
   const platform = options.platform ?? process.platform
-  const run = options.run ?? spawnSync
+  const run = options.run ?? execFile
+  const exited = options.exited ?? (() => undefined)
   if (platform === 'win32') {
-    run('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 })
+    if (exited() === true) return
+    await new Promise((resolve) => {
+      try {
+        run('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, () => resolve())
+      } catch {
+        resolve()
+      }
+    })
     return
   }
   const kill = options.kill ?? ((target, name) => process.kill(target, name))
-  const table = options.table ?? (() => readProcessTable(run))
-  const startTime = options.startTime ?? ((target) => readStartTime(target, run))
+  const readTable = options.table ?? (() => readProcessTable(run))
+  const readStarts = options.starts ?? ((pids, list) => readStartTimes(pids, list, platform))
+  // A read that fails is no answer: it never stops the kill halfway, with something left frozen.
+  const table = async () => { try { return (await readTable()) ?? undefined } catch { return undefined } }
+  const starts = async (pids, list) => { try { return await readStarts(pids, list) } catch { return new Map() } }
   const self = options.self ?? process.pid
   if (pid === self) return
 
-  // A reaped child with no group left: nothing to walk.
-  if (!signal(kill, pid, 0) && !signal(kill, -pid, 0)) return
+  // 1. The handle, then the first freeze, in one step.
+  const reaped = exited() === true
+  /** What step 1 froze: the child's group, the child alone, or nothing (the child was reaped already). */
+  let frozen = 'nothing'
+  if (!reaped) {
+    if (signal(kill, -pid, 'SIGSTOP')) frozen = 'group'
+    else if (signal(kill, pid, 'SIGSTOP')) frozen = 'alone'
+    else return
+  } else if (!signal(kill, -pid, 0)) return
 
-  // The first snapshot only decides which groups are safe to signal.
-  const before = table()
-  const ownGroup = before?.find((entry) => entry.pid === self)?.pgid
-  // Without a table, assume the usual case: the child leads its own group (spawned detached).
-  const childGroup = before?.find((entry) => entry.pid === pid)?.pgid ?? pid
-  const leadsGroup = childGroup === pid && pid !== ownGroup
-  if (leadsGroup) signal(kill, -pid, 'SIGSTOP')
-  else signal(kill, pid, 'SIGSTOP')
-  // Descendants come from a snapshot taken after the freeze: one the child started between the
-  // first read and the stop (a detached shell) is in it.
-  let current = before && table()
+  /** The latest table that could be read: every check after step 1 goes by it. */
+  let latest
+  const anchors = new Map()
+  const now = new Map()
+  /** Whether `target` is still the process frozen as it: the same start time, or, with none to compare, still listed (no table at all: nothing tells otherwise). */
+  const same = (target) => {
+    const anchor = anchors.get(target)
+    if (anchor !== undefined) return now.get(target) === anchor
+    return latest ? latest.some((entry) => entry.pid === target) : true
+  }
+  /** Whether the child is still the process this kill froze. */
+  const childStill = () => {
+    const gone = exited()
+    if (gone !== undefined) return !gone
+    return same(pid)
+  }
+  /** Whether a reaped child's group is still there as its own: no process at its pid, and a member of it. */
+  const orphanedGroup = () => latest !== undefined && !latest.some((entry) => entry.pid === pid) && latest.some((entry) => entry.pgid === pid)
 
+  latest = await table()
+  const ownGroup = latest?.find((entry) => entry.pid === self)?.pgid
+  if (reaped) {
+    if (pid === ownGroup || !orphanedGroup()) return
+    if (signal(kill, -pid, 'SIGSTOP')) frozen = 'group'
+    else return
+  }
+  const inGroup = frozen === 'group'
+
+  // 2. Freeze the rest of the tree batch by batch, each batch by the table just read.
   const groups = new Set()
-  /** Descendants no group signal covers, with their start time when found. */
+  /** Descendants frozen alone, by the group they are in. */
   const single = new Map()
-  const seen = new Set()
-  for (let round = 0; round < 5 && current; round += 1) {
+  const seen = new Set([pid])
+  for (let round = 0; round < 6; round += 1) {
+    const current = round === 0 ? latest : await table()
+    if (!current) break
+    latest = current
+    // The walk starts at the child and at every member of its group: a child that is gone leaves its group's members.
+    const roots = [pid, ...(inGroup ? current.filter((entry) => entry.pgid === pid && entry.pid !== pid).map((entry) => entry.pid) : [])]
+    const fresh = []
     let added = false
-    for (const entry of descendantsOf(current, pid)) {
-      if (entry.pid === self || seen.has(entry.pid)) continue
-      seen.add(entry.pid)
-      added = true
-      if (entry.pgid === pid && leadsGroup) continue
-      if (entry.pgid > 1 && entry.pgid !== ownGroup && entry.pgid !== pid) {
-        if (!groups.has(entry.pgid)) {
-          groups.add(entry.pgid)
-          signal(kill, -entry.pgid, 'SIGSTOP')
+    for (const from of roots) {
+      for (const entry of descendantsOf(current, from)) {
+        if (entry.pid === self || seen.has(entry.pid)) continue
+        seen.add(entry.pid)
+        added = true
+        if (entry.pgid === pid && inGroup) continue
+        if (entry.pgid > 1 && entry.pgid !== ownGroup && entry.pgid !== pid) {
+          if (!groups.has(entry.pgid)) {
+            groups.add(entry.pgid)
+            signal(kill, -entry.pgid, 'SIGSTOP')
+          }
+          continue
         }
-        continue
+        if (signal(kill, entry.pid, 'SIGSTOP')) {
+          single.set(entry.pid, entry.pgid)
+          fresh.push(entry.pid)
+        }
       }
-      const started = startTime(entry.pid)
-      if (started === undefined) continue
-      single.set(entry.pid, { started, pgid: entry.pgid })
-      signal(kill, entry.pid, 'SIGSTOP')
     }
+    // Start times of what was just frozen alone (and of the child, the first time, when no handle tells about it).
+    const anchorNow = [...(round === 0 && !reaped && exited() === undefined ? [pid] : []), ...fresh]
+    if (anchorNow.length) for (const [target, started] of await starts(anchorNow, current)) anchors.set(target, started)
     if (!added) break
-    current = table()
   }
 
+  // 3. The kills, after a last look at what was frozen alone.
+  if (anchors.size) for (const [target, started] of await starts([...anchors.keys()], latest)) now.set(target, started)
+  // The child went while this kill ran (someone else killed it): whether its group still has members is read afresh.
+  if (inGroup && !childStill() && latest?.some((entry) => entry.pid === pid)) latest = (await table()) ?? latest
   const killedGroups = new Set()
-  for (const group of groups) if (signal(kill, -group, 'SIGKILL')) killedGroups.add(group)
-  const childGroupKilled = leadsGroup && signal(kill, -pid, 'SIGKILL')
-  if (!childGroupKilled) signal(kill, pid, 'SIGKILL')
-  for (const [descendant, { started, pgid }] of single) {
-    if (killedGroups.has(pgid)) continue
-    if (startTime(descendant) === started) signal(kill, descendant, 'SIGKILL')
+  for (const group of groups) {
+    if (latest?.some((entry) => entry.pgid === group) && signal(kill, -group, 'SIGKILL')) killedGroups.add(group)
+  }
+  if (inGroup) {
+    if ((!reaped && childStill()) || orphanedGroup()) signal(kill, -pid, 'SIGKILL')
+    // The child went and no list could ever tell whether its group still has members: what this kill froze there is let
+    // go rather than left stopped.
+    else if (!latest) signal(kill, -pid, 'SIGCONT')
+  } else if (frozen === 'alone' && childStill()) signal(kill, pid, 'SIGKILL')
+  for (const [descendant, group] of single) {
+    if (!killedGroups.has(group) && same(descendant)) signal(kill, descendant, 'SIGKILL')
   }
 }

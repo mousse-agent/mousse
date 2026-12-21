@@ -6,11 +6,22 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A bot's request for help in a browser tab now leaves an Open tab and Resume card in chat that stays open past provider timeouts, and asks the bot to look at the page again after you resume.
+- Bots now reply in one message: a question sits inside the reply, a job's report is no longer followed by a second reply, and bots ask fewer questions.
+- Hosted Group chats stay connected while idle instead of dropping and reconnecting behind proxies.
+- Bots no longer say "Waiting for internet" when your computer is only busy, and when the internet is really gone they show it once and carry on by themselves when it is back.
+- Antigravity artifacts and files agents hand over now show as openable chips under the reply on any device, and home-relative file paths (`~/...`) open from chat on this computer.
+- Stopping a thread no longer freezes Mousse for a few seconds when the computer is busy.
+- Threads, subagents and background work cut off by an update, a restart or a crash now carry on by themselves, with a note that Mousse restarted. After you quit Mousse they wait for Continue. You can turn this off in Settings.
+- Devices already connected over your local network are no longer probed every minute in the background.
+- A computer on your Mousse ID account now keeps its Mousse relay route listed under Devices routes when connected over another route, so you can see and pick it.
+- Answering an approval for Claude's background work after its reply no longer blocks your next message to that thread.
 - Phones and computers on the newest network engine reach computers on older Mousse builds through Mousse relays again.
 - The takeaway note above the message box now goes away once it is sent.
+- On macOS and Linux, threads no longer show a false "Drive not connected" warning for folders on your main drive when the computer is busy.
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
+- Bots and threads remember how you left the side panel, including its width and whether it was open. Threads also remember when you hide the info card.
+- Browser observations now include bounded visible page text (leaving out passwords and form values), distinguish pending navigations and failed captures, refuse blind clicks when the model cannot see images, and deliver browser pictures to Gemini Helium on Antigravity.
 - Group channels hide the Refresh messages button while live updates are connected, showing it with Retry only when reconnecting or unavailable.
 - A message from your phone waits for an approval card restored after a restart, then runs after you answer it.
 - Clicking the reply count on a finished turn's Worked for line now opens only the hidden replies, keeping tool calls and thoughts collapsed, and agents are guided not to bury answers before trailing tool calls.
@@ -19,6 +30,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A finished dispatch's worktree is now saved and removed right away, and a thread whose worktree folder is missing comes back from its latest turn.
 - Settings → Storage no longer shows the browser captures rule, the paused cleanup notice or the recommended rules notice, which no longer did anything.
 - Picking Browser in a bot's side panel now shows one new tab instead of two.
+- A bot's request for help in a browser tab now leaves an Open tab and Resume card in chat that stays open past provider timeouts, and asks the bot to look at the page again after you resume.
 - Deleting a thread is faster, and its worktrees are now saved instead of kept on disk, so they no longer fill it up.
 - Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
 - Bug reports still go through when one Mousse Plus server is down.
@@ -48,6 +60,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Group channel messages now use the same rounded chat bubbles, grouped sender layout, hover actions (read aloud, copy, reply), and expandable bot run details as personal bot chats.
 - Same-network discovery now keeps recent announcements so dropped queries do not lose nearby computers, and stops retrying blocked outbound dials when an inbound direct connection already works.
 - Forking from any finished turn now works even when that turn has no code checkpoint, and applets in forked threads and side chats render, save state, and can be edited.
+- Tabs a bot opens appear beside yours without switching away from your page. The bot can keep using them on later runs.
 - Settings now detects Windows Firewall block rules for mousse-helper.exe and active Public networks, and shows plain steps to allow Mousse.
 - Opening a busy Group channel now keeps the last messages on screen, spaces out retries with jitter, pauses retries while the window is hidden, avoids duplicate opens and reconnect refreshes, and stops pass supply from getting stuck behind a full queue.
 - Ask to close voice chat out loud and it asks you to confirm before ending once its reply finishes speaking.
@@ -286,6 +299,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
 - The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
 - A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
+- Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

@@ -28,7 +28,7 @@ it('renders unavailable expired Undo, archive, unarchive and permanent deletion 
     await retention.configure(fixture.workspace, { windowMs: 1000, migrationGraceMs: 1000, maxForwardStepMs: 100000 }, true)
     now += 10000; await retention.sweep(fixture.workspace)
     await source.stop()
-    // The checkout's branch and Mousse's refs for the thread, which the delete keeps along with the checkout.
+    // The checkout's branch and Mousse's refs for the thread, which the delete keeps; it adds only the checkout's save.
     const refs = (): string => git(fixture.repo, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/mousse/', 'refs/heads/')
     const refsBefore = refs()
     expect(git(fixture.workspace, 'branch', '--show-current')).not.toBe('')
@@ -45,9 +45,15 @@ it('renders unavailable expired Undo, archive, unarchive and permanent deletion 
     })
     expect(result.code, result.output).toBe(0)
     expect(existsSync(evidence), 'The full-shell driver exited without producing evidence.\n' + result.output).toBe(true)
-    expect(JSON.parse(readFileSync(evidence, 'utf8'))).toMatchObject({ expiredUndoUnavailable: true, noDeleteBeforeArchive: true, archivedFromSidebar: true, unarchived: true, purged: true, checkoutKept: true, primaryPreserved: true })
+    const proof = JSON.parse(readFileSync(evidence, 'utf8'))
+    expect(proof).toMatchObject({ expiredUndoUnavailable: true, noDeleteBeforeArchive: true, archivedFromSidebar: true, unarchived: true, purged: true, checkoutSaved: { id: expect.any(String), ref: expect.any(String), commit: expect.any(String) }, primaryPreserved: true })
     expect(git(fixture.repo, 'rev-parse', 'HEAD')).toBe(fixture.baseSha)
-    expect(refs()).toBe(refsBefore)
+    // The deleted thread's checkout is saved under its worktree record's id, and the save holds the thread's change,
+    // not committed to its branch. It stays until the person forgets it on the Storage page; nothing else is added or dropped.
+    const save = proof.checkoutSaved as { id: string; ref: string; commit: string }
+    expect(save.ref).toBe(`refs/mousse/saved/${save.id}`)
+    expect(refs().split('\n').sort()).toEqual([...refsBefore.split('\n'), `${save.ref} ${save.commit}`].sort())
+    expect(git(fixture.repo, 'show', `${save.commit}:value.txt`)).toBe('full application bytes')
   } finally {
     await source.stop(); vi.restoreAllMocks(); await terminateChild(child)
     await promisify(execFile)(process.execPath, [resolve('out/cli/index.js'), 'service', 'stop', '--home', fixture.home], { windowsHide: true, timeout: 15000 }).catch((error: { stderr?: string }) => { if (!error.stderr?.includes('MMS is not running')) throw error })

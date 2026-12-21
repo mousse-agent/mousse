@@ -32,11 +32,10 @@ export function chatSideOf(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'
  * wake-up, a thread's notice or message: `acting`), or another bot's message (`botmsg`), whose handoff binds its own ask. A batch
  * never holds both, so it never gains a power one of its notices lacked. Undefined: not a notice.
  */
-export type NoticeClass = 'acting' | 'botmsg' | 'work-reply'
+export type NoticeClass = 'acting' | 'botmsg'
 
 export function noticeClass(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): NoticeClass | undefined {
   if (!unattendedChatTurn(row)) return undefined
-  if (row.idempotencyKey.startsWith('job:work-reply:')) return 'work-reply'
   return row.idempotencyKey.startsWith('botmsg:') ? 'botmsg' : 'acting'
 }
 

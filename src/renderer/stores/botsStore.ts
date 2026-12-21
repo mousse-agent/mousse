@@ -1333,7 +1333,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       let attempt: (() => Promise<BotChatMessage>) | undefined
       try {
         const files = await Promise.all(attachments.map(attachmentOf))
-        attempt = () => bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(options?.spoken ? [options] as const : []))
+        // "Other…" under one of the questions a message asked together says which one the words answer.
+        const sendOptions = { ...(options?.spoken ? { spoken: true as const } : {}), ...(replyTo?.questionId ? { questionId: replyTo.questionId } : {}) }
+        attempt = () => bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(Object.keys(sendOptions).length ? [sendOptions] as const : []))
         // Sent again with the same request id while no answer comes, and ended in a bounded time (`botSendRetry.ts`).
         // A message with files is sent again only after an attempt failed, never beside one still going up.
         const message = settleSent(owner, botId, shown, previews, await sendUntilSettled(admission.clientRequestId, attempt, { overlap: files.length === 0 }))

@@ -11,8 +11,8 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
   const button = (event.target as HTMLElement).closest('button')
   const branch = button?.closest('section')
   if (!button || !branch) return
-  const toggle = branch.querySelector<HTMLButtonElement>('button[aria-expanded]')!
-  const open = toggle.getAttribute('aria-expanded') === 'true'
+  const toggle = branch.querySelector<HTMLButtonElement>('button[aria-expanded]')
+  const open = toggle?.getAttribute('aria-expanded') === 'true'
   const buttons = [
     ...event.currentTarget.querySelectorAll('button:not(:disabled)')
   ] as HTMLButtonElement[]
@@ -25,10 +25,12 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
       buttons[index - 1]?.focus()
       break
     case 'ArrowLeft':
+      if (!toggle) return
       if (button === toggle && open) toggle.click()
       else toggle.focus()
       break
     case 'ArrowRight':
+      if (!toggle) return
       if (!open) toggle.click()
       else branch.querySelector<HTMLButtonElement>('[data-channel]')?.focus()
       break
@@ -81,28 +83,30 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
       <GroupDeparture />
       {filteredGroups.map(({ group, channels }) => {
-        const { groupId, name } = group
-        const unfolded = filtering || expanded.has(groupId)
+        const { groupId, name, discovered } = group
+        const unfolded = !discovered && (filtering || expanded.has(groupId))
         const Toggle = unfolded ? ChevronDown : ChevronRight
-        const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
-        const waiting = canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
+        const unread = discovered ? 0 : group.channels.reduce((sum, c) => sum + c.unread, 0)
+        const waiting = !discovered && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
           <section key={groupId} aria-label={name}>
             <div className="group-line">
               <button
                 className="group-link"
                 aria-label={
-                  'Group info for ' +
-                  name +
-                  (waiting > 0 ? ', ' + waiting + (waiting === 1 ? ' join request' : ' join requests') : '')
+                  discovered
+                    ? 'Open ' + name
+                    : 'Group info for ' +
+                      name +
+                      (waiting > 0 ? ', ' + waiting + (waiting === 1 ? ' join request' : ' join requests') : '')
                 }
-                onClick={() => void open(groupId, undefined, 'group')}
+                onClick={() => void open(groupId, undefined, discovered ? undefined : 'group')}
               >
                 <span className="group-symbol">
                   <Hash size={16} />
                 </span>
                 <span className="chat-list-name">{name}</span>
-                {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
+                {!discovered && !unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
                 {waiting > 0 && (
                   <small
                     className="group-requests-count"
@@ -114,15 +118,17 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                   </small>
                 )}
               </button>
-              <button
-                className="settings-icon-btn"
-                title={unfolded ? 'Collapse' : 'Expand'}
-                aria-label={(unfolded ? 'Collapse ' : 'Expand ') + name}
-                aria-expanded={unfolded}
-                onClick={() => toggle(groupId)}
-              >
-                <Toggle size={15} />
-              </button>
+              {!discovered && (
+                <button
+                  className="settings-icon-btn"
+                  title={unfolded ? 'Collapse' : 'Expand'}
+                  aria-label={(unfolded ? 'Collapse ' : 'Expand ') + name}
+                  aria-expanded={unfolded}
+                  onClick={() => toggle(groupId)}
+                >
+                  <Toggle size={15} />
+                </button>
+              )}
             </div>
             {unfolded && (
               <div className="group-branches">

@@ -55,7 +55,7 @@ export const WINDOWS_TABLE_SCRIPT = [
   "Get-CimInstance -ClassName Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }) }"
 ].join('; ')
 
-function readTable(): Promise<ProcessEntry[] | undefined> {
+function readTable(timeoutMs: number): Promise<ProcessEntry[] | undefined> {
   if (gitStopProbe.table) return gitStopProbe.table()
   const windows = process.platform === 'win32'
   const [file, args] = windows
@@ -63,7 +63,7 @@ function readTable(): Promise<ProcessEntry[] | undefined> {
     // `lstart` last: it holds spaces. Creation times to the second, as `ps` reports them on Linux and macOS.
     : ['ps', ['-A', '-o', 'pid=,ppid=,pgid=,stat=,lstart=']]
   return new Promise((done) => {
-    execFile(file, args as string[], { windowsHide: true, timeout: PROCESS_LIST_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...(windows ? {} : { env: PS_ENV }) }, (error, stdout) => {
+    execFile(file, args as string[], { windowsHide: true, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...(windows ? {} : { env: PS_ENV }) }, (error, stdout) => {
       if (error) { done(undefined); return }
       const entries: ProcessEntry[] = []
       for (const line of stdout.split(/\r?\n/)) {
@@ -83,11 +83,11 @@ function readTable(): Promise<ProcessEntry[] | undefined> {
   })
 }
 
-/** Every process, or undefined when the list cannot be read within {@link PROCESS_LIST_TIMEOUT_MS}. */
-export function readProcessEntries(): Promise<ProcessEntry[] | undefined> {
+/** Every process, or undefined when the list cannot be read within `timeoutMs` (the Git stop's {@link PROCESS_LIST_TIMEOUT_MS} by default). */
+export function readProcessEntries(timeoutMs = PROCESS_LIST_TIMEOUT_MS): Promise<ProcessEntry[] | undefined> {
   return Promise.race([
-    readTable().catch(() => undefined),
-    new Promise<undefined>((done) => { setTimeout(() => done(undefined), PROCESS_LIST_TIMEOUT_MS).unref() })
+    readTable(timeoutMs).catch(() => undefined),
+    new Promise<undefined>((done) => { setTimeout(() => done(undefined), timeoutMs).unref() })
   ])
 }
 

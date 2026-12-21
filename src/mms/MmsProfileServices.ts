@@ -82,7 +82,7 @@ import { answeredAsJournalRow, answeredAsPreamble } from './bots/answeredAs'
 import { wakeEventLabel } from '../shared/bots/personal/wakes'
 import { botThreadReach } from './run/mcp/appTools/thread'
 import { openPersonalBots } from './bots/activation/open'
-import { botApiHost, createBotConnectivity } from './bots/activation/connectivity'
+import { botApiHost, createBotInternet, type BotInternet } from './bots/activation/connectivity'
 import { createBotActivitySink } from './bots/activity/BotActivitySink'
 import { isStepMessage } from './bots/activity/statusLine'
 import { publishedApplets } from './bots/chat/replyApplets'
@@ -461,6 +461,7 @@ export class MmsProfileServices {
   readonly groupBotBindings: BotBindings
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
+  private managedHosted?: ManagedHosted
   private bridgeService?: BridgeProfileService
   private speechRelayInstance?: SpeechRelay
   private browserHostInstance?: BrowserHostTransport
@@ -484,8 +485,10 @@ export class MmsProfileServices {
         const thread = this.threads.getThread(threadId)
         if (!thread) return null
         const botId = this.personalBots?.liveBotOfThread(threadId)
+        const homeThreadId = botId ? this.personalBots?.homeOf(threadId) : undefined
         return { id: thread.id, archivedAt: thread.archivedAt, node: thread.node, runsOn: thread.runsOn,
-          botOwned: thread.botOwned, ownerBot: botId ? { botId } : undefined }
+          botOwned: thread.botOwned, ...(thread.localOnly ? { localOnly: true as const } : {}),
+          ownerBot: botId ? { botId, ...(homeThreadId ? { homeThreadId } : {}) } : undefined }
       },
       downloadDir: (threadId, session) =>
         session.kind === 'bot'
@@ -495,7 +498,7 @@ export class MmsProfileServices {
     return this.browserHostInstance
   }
 
-  /** Bot sign-ins are shared. Agent tab access stays scoped to the opening thread. */
+  /** Shared native browser for a live bot's own threads; independent threads stay isolated. */
   get agentBrowser(): AgentBrowser {
     if (!this.agentBrowserInstance) {
       this.agentBrowserInstance = new AgentBrowser({
@@ -521,7 +524,8 @@ export class MmsProfileServices {
         onParkedAskEnded: ({ tabId, askId, outcome }) => this.personalBots?.browserAskEnded(tabId, askId, outcome)
       })
       this.agentBrowserInstance.onTargetChanged((threadId, tabId) => {
-        const home = this.personalBots?.liveBotOfThread(threadId) ? this.personalBots.homeOf(threadId) : undefined
+        const localOnly = this.threads.getThread(threadId)?.localOnly === true
+        const home = !localOnly && this.personalBots?.liveBotOfThread(threadId) ? this.personalBots.homeOf(threadId) : undefined
         this.browserHost.publishTarget(threadId, tabId, home)
       })
     }
@@ -667,6 +671,8 @@ export class MmsProfileServices {
     try { return this.botStore?.isHomeThread(threadId) ?? false } catch { return false }
   }
   private readonly botStore: BotStore | null
+  /** The bot service's one internet monitor (`createBotInternet`): every bot turn's, chat and work alike. */
+  private botInternet: BotInternet | null = null
   /** The daily purge of deleted bots past their 30 days, also while the schedulers are off. */
   private botSweepTimer: ReturnType<typeof setInterval> | null = null
   private usageInvalidatedUnsubscribe?: () => void
@@ -1196,8 +1202,9 @@ export class MmsProfileServices {
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       instructions: (bot) => botInstructions({ ...bot, homeFolder: homedir() }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
-      // No internet: a bot waits instead of failing (a DNS lookup and a connection, never a model call).
-      connectivity: createBotConnectivity({
+      // No internet: a bot waits instead of failing. One monitor decides for every bot turn, from what their providers
+      // send and, only when nothing got through, a DNS lookup and a connection (never a model call).
+      internet: this.botInternet = createBotInternet({
         apiHost: (instanceId) => {
           const driver = this.providerInstances.get(instanceId)?.driver
           const provider = driver === 'pi' ? instanceId.split(':')[1] : undefined
@@ -1984,14 +1991,21 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     this.groupBotBindings = new BotBindings(join(this.homeDir, 'groups', 'bot-bindings.json'))
     this.startGroupBotBridge()
-    const managedHosted = new ManagedHosted(
+    this.managedHosted = new ManagedHosted(
       join(this.homeDir, 'groups', 'managed.json'),
       spacesTransport,
       this.groups,
       this.homeDir,
       () => readIssuers(spacesTransport)
     )
-    this.platform.onDispose(() => managedHosted.dispose())
+    const managedHosted = this.managedHosted
+    const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
+      void managedHosted.onLinkChanged(gen, linked, account)
+    })
+    this.platform.onDispose(() => {
+      offLinkChange()
+      managedHosted.dispose()
+    })
     // Hosted Groups are created only through the chat Group client (D3d).
     this.hostedGroups = new HostedGroups(
       this.profileId,
@@ -3997,7 +4011,10 @@ export class MmsProfileServices {
     // Runs the previous daemon left active cannot resume (SPEC §5); settle them before any turn,
     // and before anything that can send one (H4): scheduled jobs and the network both
     // start below, so none of their sends can create a run that boot recovery then interrupts.
-    startupPhase('start.runEngineRecovery', () => this.orchestrator.recoverRunEngineOnBoot())
+    // The bots carry their own threads and their jobs' threads on after a restart (SPEC §12.9).
+    startupPhase('start.runEngineRecovery', () => this.orchestrator.recoverRunEngineOnBoot({
+      carriedOnElsewhere: (threadId) => this.personalBots?.carriesOnAfterRestart(threadId) ?? false
+    }))
     // Personal bots settle what the crash left before any worker can change a bot run (PR 6 §5a).
     if (this.personalBots) {
       try {
@@ -4435,6 +4452,7 @@ export class MmsProfileServices {
         this.orchestrator.setBotAppTools(null)
       }],
       ['personal bots close', () => this.personalBots?.close()],
+      ['bot internet monitor close', () => this.botInternet?.close()],
       ['bots database close', () => this.botStore?.close()],
       ['automations database close', () => this.automationRuns?.close()],
       ['run engine database close', () => this.runEngine.store.db.close()],

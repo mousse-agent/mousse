@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, scriptedInternet, start, type BotFixture } from './botFixture'
 
 const openFixtures: BotFixture[] = []
 afterEach(() => {
@@ -198,8 +198,9 @@ describe('bot browser human handoff waiting', () => {
   })
 
   it('prioritizes open browser ask over offlineEnd on [provider_timeout] and respects offline after early Resume', async () => {
-    let isOnline = true
+    const net = scriptedInternet()
     const f = botFixture({
+      internet: net,
       browser: {
         closeBot: async () => undefined,
         forgetBot: async () => undefined,
@@ -207,7 +208,6 @@ describe('bot browser human handoff waiting', () => {
         cancelAsk: () => undefined
       }
     })
-    f.host.connectivity = { online: async () => isOnline }
     openFixtures.push(f)
 
     const { botId, firstActivation } = await createBot(f)
@@ -216,7 +216,7 @@ describe('bot browser human handoff waiting', () => {
     const wEarly = await makeWork(f, botId, firstActivation, 'Outage after early resume')
     const wNormal = await makeWork(f, botId, firstActivation, 'Outage without ask')
     await finish(f, chatTurn.payload, 'completed', { text: 'Started.' })
-    isOnline = false
+    net.gone = true
 
     // 1. Open ask + stale offline flag + [provider_timeout] during outage:
     //    must park on browser_human (clearing offline), never auto-dispatch on reconnect before explicit Resume.
@@ -232,9 +232,10 @@ describe('bot browser human handoff waiting', () => {
     f.store.setOffline(wOpen.workId, true)
     await finish(f, wOpen.turn.payload, 'failed', { outcome: { error: '[provider_timeout] Timed out after 180s' } })
     expect(f.store.activation(wOpen.workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human', offline: false })
+    expect(net.checks).toBe(0)
 
     // Internet comes back and any scheduled timers fire: still NO dispatch 2 before explicit Resume.
-    isOnline = true
+    await net.back()
     for (const timer of f.timers.splice(0)) timer.fn()
     await flush()
     expect(f.store.dispatches(wOpen.workId)).toHaveLength(1)
@@ -250,7 +251,7 @@ describe('bot browser human handoff waiting', () => {
     expect(chatOf(f, botId).filter((m) => m.text.includes('MFA work finished.'))).toHaveLength(1)
 
     // 2. Early Resume happened first while offline: respect offline handling, then resume once online.
-    isOnline = false
+    net.gone = true
     expect(f.bots.parkBrowserAsk({
       threadId: wEarly.turn.payload.threadId,
       runId: wEarly.turn.payload.runId,
@@ -265,7 +266,7 @@ describe('bot browser human handoff waiting', () => {
     expect(f.store.activation(wEarly.workId)).toMatchObject({ status: 'running', offline: true })
     expect(f.store.dispatches(wEarly.workId)).toHaveLength(1)
 
-    isOnline = true
+    await net.back()
     for (const timer of f.timers.splice(0)) timer.fn()
     await flush()
     expect(f.store.activation(wEarly.workId)).toMatchObject({ status: 'running', offline: false })
@@ -275,10 +276,10 @@ describe('bot browser human handoff waiting', () => {
     expect(f.store.activation(wEarly.workId)).toMatchObject({ status: 'done', endReason: null, offline: false })
 
     // 3. Normal no-ask [provider_timeout] during outage still waits for internet and recovers.
-    isOnline = false
+    net.gone = true
     await finish(f, wNormal.turn.payload, 'failed', { outcome: { error: '[provider_timeout] Network down' } })
     expect(f.store.activation(wNormal.workId)).toMatchObject({ status: 'running', offline: true })
-    isOnline = true
+    await net.back()
     for (const timer of f.timers.splice(0)) timer.fn()
     await flush()
     expect(f.store.activation(wNormal.workId)).toMatchObject({ status: 'running', offline: false })

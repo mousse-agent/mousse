@@ -2,7 +2,12 @@ import { createHash, createPublicKey, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
-import type { CancelCreation, CreationResult, GroupCreateRequest } from '../../../shared/groups'
+import type {
+  CancelCreation,
+  CreationResult,
+  GroupCreateRequest,
+  HostedSyncResult
+} from '../../../shared/groups'
 import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
 import { groupProfileHasIssuers, provisionHostedProfile } from '../pipe'
@@ -13,9 +18,6 @@ import {
   type SpacesReply,
   type SpacesTransport
 } from './HostedGroups'
-
-/** Helper features both needed before hosted Groups go through the chat Group client (issue #3287 D3). */
-export const MANAGED_FEATURES = ['plus-spaces-resolve', 'plus-spaces-issuers'] as const
 
 /** Plus's current pass issuer keys: `{1: generation, 2: [{1: keyId, 2: SEC1 key}], 3: expiresMs?}` (mousse-plus P6). */
 export type PlusIssuers = { generation: number; issuers: string[]; expires?: number }
@@ -151,6 +153,8 @@ const PLUS_CREATE_CODES: Record<string, string> = {
   unlinked: 'unauthorized',
   conflict: 'id_conflict'
 }
+const DISCOVERY_PAGE_LIMIT = 64
+const DISCOVERY_MAX_PAGES = 32
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -165,6 +169,7 @@ const logCode = (value: unknown) =>
 export class ManagedHosted {
   private journal?: Journal
   private readonly inflight = new Map<string, Promise<CreationResult>>()
+  private lastAccount?: string
 
   constructor(
     private readonly path: string,
@@ -178,7 +183,7 @@ export class ManagedHosted {
     child.setPassBroker((events) => this.supplyAll(events))
   }
 
-  /** On only when the helper can resolve passes and serve issuer keys, and the child has the managed operations. */
+  /** On only when the helper serves `plus.spaces`, and the child has the managed operations. */
   async on(): Promise<boolean> {
     return (await this.availability()) === 'ready'
   }
@@ -188,9 +193,6 @@ export class ManagedHosted {
    * `hosted_not_ready`: the client has not acknowledged Plus's current issuer keys yet.
    */
   async availability(): Promise<HostedAvailability> {
-    const features = this.transport.features?.() ?? []
-    if (!MANAGED_FEATURES.every((feature) => features.includes(feature)))
-      return 'hosted_unsupported'
     if (!(await this.transport.available().catch(() => false))) return 'hosted_unsupported'
     let current: PlusIssuers | undefined
     if (this.issuers) {
@@ -349,6 +351,131 @@ export class ManagedHosted {
     return this.child.managed(op, input)
   }
 
+  private currentGen(): number {
+    return this.transport.linkGeneration?.() ?? 0
+  }
+
+  private assertLinkGen(gen: number): void {
+    if (this.disposed || this.currentGen() !== gen)
+      throw new SpacesTransportError('stale_generation')
+  }
+
+  /** Called by `EnginePlus.onLinkChange`: clears on unlink/account switch and syncs discovery when linked. */
+  async onLinkChanged(gen: number, linked: boolean, account?: string): Promise<void> {
+    if (this.disposed || this.currentGen() !== gen) return
+    const prevAccount = this.lastAccount
+    this.lastAccount = linked ? account : undefined
+    if (!linked) {
+      await this.clear().catch(() => undefined)
+      return
+    }
+    if (prevAccount && account && prevAccount !== account) {
+      await this.clear().catch(() => undefined)
+      if (this.disposed || this.currentGen() !== gen) return
+    }
+    await this.sync().catch(() => undefined)
+  }
+
+  /**
+   * Read-only discovery from paged `POST /v1/spaces/list` (bounded page limit + cursor cycle guard + `linkGeneration`
+   * fence). Syncs only `state === 'active'` entries to `groups.hosted.sync` without generating keys or logging in.
+   */
+  async sync(): Promise<HostedSyncResult> {
+    if (this.disposed) return { synced: false, active: 0, pruned: 0, stale: true }
+    if (!this.transport.linked()) return { synced: false, active: 0, pruned: 0 }
+    const gen = this.currentGen()
+    const available = await this.availability().catch((): HostedAvailability => 'hosted_unsupported')
+    if (this.disposed || this.currentGen() !== gen)
+      return { synced: false, active: 0, pruned: 0, stale: true }
+    if (available !== 'ready') return { synced: false, active: 0, pruned: 0 }
+    const capabilities = await this.child.listed()
+    if (this.disposed || this.currentGen() !== gen)
+      return { synced: false, active: 0, pruned: 0, stale: true }
+    if (!capabilities.includes('groups.hosted.sync'))
+      return { synced: false, active: 0, pruned: 0 }
+
+    type DiscoveredSpace = {
+      spaceId: string
+      state: 'active'
+      epoch: number
+      owned: boolean
+      name?: string
+    }
+    const active = new Map<string, DiscoveredSpace>()
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    let complete = false
+
+    for (let page = 0; page < DISCOVERY_MAX_PAGES; page++) {
+      const request = new Map<number, CborValue>()
+      if (cursor) {
+        seenCursors.add(cursor)
+        request.set(1, bytes(cursor))
+      }
+      request.set(2, DISCOVERY_PAGE_LIMIT)
+      const reply = await this.transport.post('list', encodeCbor(request))
+      if (this.disposed || this.currentGen() !== gen)
+        return { synced: false, active: 0, pruned: 0, stale: true }
+      const body = map(reply)
+      const items = body?.get(1)
+      if (reply.status !== 200 || !body || !Array.isArray(items))
+        return { synced: false, active: 0, pruned: 0 }
+      for (const entry of items) {
+        if (!(entry instanceof Map)) continue
+        const spaceId = hex(entry.get(1), 16)
+        const state = entry.get(2)
+        if (!spaceId || state !== 'active') continue
+        const role = entry.get(3)
+        const rawEpoch = entry.get(4)
+        const rawName = entry.get(5)
+        const epoch =
+          typeof rawEpoch === 'number' && Number.isSafeInteger(rawEpoch) && rawEpoch >= 0
+            ? rawEpoch
+            : typeof rawEpoch === 'bigint' && rawEpoch >= 0n && rawEpoch <= BigInt(Number.MAX_SAFE_INTEGER)
+              ? Number(rawEpoch)
+              : 0
+        active.set(spaceId, {
+          spaceId,
+          state: 'active',
+          epoch,
+          owned: role === 'owner',
+          ...(typeof rawName === 'string' && rawName.trim() ? { name: rawName.trim().slice(0, 120) } : {})
+        })
+      }
+      const nextRaw = body.get(2)
+      if (nextRaw === undefined) {
+        complete = true
+        break
+      }
+      const nextCursor = hex(nextRaw, 16)
+      if (!nextCursor || seenCursors.has(nextCursor)) {
+        complete = false
+        break
+      }
+      cursor = nextCursor
+    }
+
+    if (this.disposed || this.currentGen() !== gen)
+      return { synced: false, active: 0, pruned: 0, stale: true }
+    const result = await this.call('groups.hosted.sync', {
+      spaces: [...active.values()],
+      complete
+    })
+    return {
+      synced: true,
+      active: typeof result.active === 'number' ? result.active : active.size,
+      pruned: typeof result.pruned === 'number' ? result.pruned : 0
+    }
+  }
+
+  /** Clears hosted bindings, discovered Spaces, and hosted-scoped local rows on unlink / sign-out / account switch. */
+  async clear(): Promise<{ cleared: number }> {
+    const capabilities = await this.child.listed()
+    if (!capabilities.includes('groups.hosted.clear')) return { cleared: 0 }
+    const result = await this.call('groups.hosted.clear', {})
+    return { cleared: typeof result.cleared === 'number' ? result.cleared : 0 }
+  }
+
   // ---- passes ----
 
   /** Answers each event in order. A failure leaves the child's request to fail with `pass_required`. */
@@ -374,12 +501,14 @@ export class ManagedHosted {
   }
 
   private async supply(event: PassNeeded): Promise<void> {
+    const gen = this.currentGen()
     if (event.purpose === 'bot') {
       const { spaceId, botKeyHash, botPublicKey } = event
       if (!spaceId || !botKeyHash || !botPublicKey) throw new SpacesTransportError('invalid')
       const actualHash = createHash('sha256').update(bytes(botPublicKey)).digest('hex')
       if (actualHash !== botKeyHash) throw new SpacesTransportError('invalid')
       const pass = await this.resolve(spaceId, botPublicKey, 'bot')
+      this.assertLinkGen(gen)
       const supply = () =>
         this.call('groups.pass.supply', {
           spaceId,
@@ -398,16 +527,18 @@ export class ManagedHosted {
           !(await this.refreshIssuers())
         )
           throw error
+        this.assertLinkGen(gen)
         await supply()
       }
       return
     }
-    if (event.devicePublicKey) return this.supplyMember(event)
+    if (event.devicePublicKey) return this.supplyMember(event, gen)
     if (event.purpose === 'join') throw new SpacesTransportError('invalid')
     const { spaceId, devicePublicKey, opId } = this.deviceFor(event)
     let purpose = event.purpose
     if (event.creationOpId && opId && purpose === 'open') {
       const answer = await this.lookup(opId)
+      this.assertLinkGen(gen)
       const body = map(answer)
       if (answer.status !== 200 || hex(body?.get(1), 16) !== spaceId)
         throw new SpacesTransportError('unavailable')
@@ -421,6 +552,7 @@ export class ManagedHosted {
       purpose,
       purpose === 'initialize' ? opId : undefined
     )
+    this.assertLinkGen(gen)
     const supply = () =>
       this.call('groups.pass.supply', {
         spaceId,
@@ -437,6 +569,7 @@ export class ManagedHosted {
       // The child may pin older issuer keys: refresh them once, then supply again.
       if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers()))
         throw error
+      this.assertLinkGen(gen)
       await supply()
     }
   }
@@ -446,7 +579,7 @@ export class ManagedHosted {
    * binds the invitation; an open pass for a joining operation proves an approval whose reply was lost. Plus and the
    * node decide whether that key may join or open; the child checks the pass against its journaled operation.
    */
-  private async supplyMember(event: PassNeeded): Promise<void> {
+  private async supplyMember(event: PassNeeded, gen: number): Promise<void> {
     const { spaceId, devicePublicKey, joinOpId, inviteId } = event
     let purpose = event.purpose
     if (!spaceId || !devicePublicKey || (purpose !== 'open' && purpose !== 'join'))
@@ -462,6 +595,7 @@ export class ManagedHosted {
       purpose = 'open'
       pass = await this.resolve(spaceId, devicePublicKey, 'open')
     }
+    this.assertLinkGen(gen)
     const supply = () =>
       this.call('groups.pass.supply', {
         spaceId,
@@ -476,6 +610,7 @@ export class ManagedHosted {
       await supply()
     } catch (error) {
       if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers())) throw error
+      this.assertLinkGen(gen)
       await supply()
     }
   }

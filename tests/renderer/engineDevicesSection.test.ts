@@ -109,16 +109,6 @@ describe('a direction of a pairing', () => {
     expect(engineSideRow(old, 'in')).toMatchObject({ line: 'Pair again', warn: true, actions: ['remove'] })
   })
 
-  it('says a pasted link’s pairing waits for networking that takes its id, or a scan, with only Remove', () => {
-    const held = device({ node: 'n1', waitsForConfirmedLink: true, state: 'connecting', online: false })
-    expect(engineRow(held)).toEqual({
-      line: "Pairing didn't finish",
-      detail: 'Update networking here to finish pairing from its link. Or remove this, then scan its QR code.',
-      warn: true,
-      actions: ['remove']
-    })
-  })
-
   it('says on Can use when a level change is not applied yet, keeping Access and Remove', () => {
     const pending = device({ node: 'n1', accessPending: true })
     expect(engineSideRow(pending, 'in')).toMatchObject({
@@ -156,6 +146,8 @@ function daemon(
         return state.status
       case 'netEngine.invite':
         return { invitation: 'inv1', uri: 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA', expiresAt: Math.floor(Date.now() / 1000) + 300 }
+      case 'netEngine.routes.available':
+        return { ways: [{ way: 'lan', state: 'ready', routes: ['tcp://192.168.1.20:47100'] }] }
       case 'bridge.nodes':
         return {
           nodes: [
@@ -180,7 +172,7 @@ function daemon(
         return {
           kind: 1,
           device: DEVICE,
-          ...(state.status.features?.includes(CONFIRMS) ? { hostDevice: DEVICE } : {}),
+          hostDevice: DEVICE,
           ...(params?.arrival === 'link' && !params?.confirmed ? { needsConfirm: true } : {}),
           hints: [{ route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }]
         }
@@ -402,7 +394,7 @@ describe('Settings → Devices, new networking', () => {
     expect(rowText('n3')).toContain('Finishing pairing… · I use it')
     expect(rowText('n3')).not.toMatch(/04a223d6|· ·|·\s*$/)
     expect(rowOf('n3')!.querySelector('[title*="Keep Tailscale on and online on both computers, then Retry."]')).toBeTruthy()
-    expect(await menuItems('Laptop')).toEqual(['Retry', 'Remove…'])
+    expect(await menuItems('Laptop')).toEqual(['Retry', 'Stop using Laptop…', 'Stop Laptop using this computer…'])
   })
 
   it('lists a verified computer once and shows both route states and their common access', async () => {
@@ -463,7 +455,7 @@ describe('Settings → Devices, new networking', () => {
     expect(pressed('n2')).toBe('false')
     expect(host.querySelector('[aria-label="Routes to Studio"]')).toBeTruthy()
     expect(detailText()).toContain('Access from this device')
-    expect(await menuItems('Studio')).toEqual(['Remove…'])
+    expect(await menuItems('Studio')).toEqual(['Stop using Studio…', 'Stop Studio using this computer…'])
 
     await choose('Server')
     expect(pressed('n1')).toBe('false')
@@ -504,7 +496,6 @@ describe('Settings → Devices, new networking', () => {
       devices: [
         device({ node: 'n1' }),
         device({ node: 'n2', name: 'Server', offered: ['wss://x.example/mousse-net/1'] }),
-        device({ node: 'n3', name: 'Mini', direction: 'out', olderApp: true }),
         device({ node: 'n4', name: 'Desk', direction: 'in', other: { offer: 'ask', asked: 'declined' } }),
         device({ node: 'n5', name: 'Box', direction: 'in', other: { offer: 'ask', asked: 'waiting' } })
       ]
@@ -515,7 +506,6 @@ describe('Settings → Devices, new networking', () => {
     expect(need('n1')).toBeNull()
     expect(need('n2')!.textContent).toBe('New route')
     expect(need('n2')!.title).toBe('Server offered new ways to reach it')
-    expect(need('n3')!.textContent).toBe('Older Mousse')
     expect(need('n4')!.textContent).toBe('Said Not now')
     expect(need('n4')!.title).toBe('Desk said Not now')
     // Waiting on the other computer's owner is not this owner's to do.
@@ -556,16 +546,6 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.remove').at(-1)).toEqual({ node: 'n1', direction: 'out' })
   })
 
-  it('says Remove ends both directions where networking can’t end one, and removes the pairing', async () => {
-    const d = daemon({ devices: [device({ node: 'n1' })] })
-    await mount()
-    expect(await menuItems('Studio')).toEqual(['Remove…'])
-    await click(button('Remove…'))
-    expect(document.body.textContent).toContain('this removes both')
-    await click(button('Remove'))
-    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1' }])
-  })
-
   it('removes a one-way pairing whole, and keeps the tip to remove it on the other computer too', async () => {
     const d = daemon({ features: ['grant-revoke-local'], devices: [device({ node: 'n1', direction: 'in' })] })
     await mount()
@@ -575,21 +555,6 @@ describe('Settings → Devices, new networking', () => {
     expect(document.querySelector('[title="Remove it on the other computer too, or it keeps trying to connect."]')).toBeTruthy()
     await click(button('Remove'))
     expect(d.called('netEngine.remove')).toEqual([{ node: 'n1' }])
-  })
-
-  it('says when a computer used one way runs an older Mousse', async () => {
-    daemon({ devices: [device({ node: 'n1', direction: 'out', olderApp: true })] })
-    await mount()
-    expect(detailText()).toContain('Studio runs an older Mousse')
-    expect(detailText()).toContain('Update it, or connect again with “Also let” ticked.')
-  })
-
-  it('says that an older Mousse let in is used from here only once added from here', async () => {
-    daemon({ devices: [device({ node: 'n1', direction: 'in', olderApp: true })] })
-    await mount()
-    expect(detailText()).toContain('Studio runs an older Mousse')
-    expect(detailText()).toContain('To use it from here, add it from this computer.')
-    expect(rowText('n1')).toContain('Uses this computer')
   })
 
   it('disables a device cut off for its version: Needs update, where to update it, Check again and Remove only', async () => {
@@ -612,7 +577,7 @@ describe('Settings → Devices, new networking', () => {
     expect(host.querySelector('[aria-label="Routes to Studio"]')).toBeNull()
     expect(detailText()).not.toContain('Access from this device')
     expect(detailText()).not.toContain('offered new ways')
-    expect(await menuItems('Studio')).toEqual(['Check again', 'Remove…'])
+    expect(await menuItems('Studio')).toEqual(['Check again', 'Stop using Studio…', 'Stop Studio using this computer…'])
     await click(button('Check again whether Studio was updated'))
     expect(d.called('netEngine.retry')).toEqual([{ node: 'n1' }])
   })
@@ -792,6 +757,70 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.relay.remove')).toEqual([])
   })
 
+  it('lets the owner pick each way a phone or a computer only let in may reach this computer, never leaving none', async () => {
+    // Inputs: a phone (no SSH) and a computer only let in (with SSH); a way on, off and in use; Direct QUIC with Relay
+    // off and on; Relay turned off with Direct QUIC on; the last way.
+    const phone = device({
+      node: 'n1',
+      name: 'Phone',
+      deviceKind: 'phone',
+      direction: 'in',
+      route: 'lan',
+      dialledThere: true,
+      inbound: { ways: ['lan', 'tunnel'], route: 'lan' }
+    })
+    const desk = device({ node: 'n2', name: 'Desk', direction: 'in', inbound: { ways: ['quic', 'relay'] } })
+    const d = daemon({
+      devices: [phone, desk],
+      reach: { lan: true, tailnet: false, public: [], tunnels: ['wss://pc-tunnel.example/mousse-net/1'] },
+      cloudflare: { state: 'connected', hostname: 'mousse-pc.example.com' }
+    })
+    await mount()
+    const ways = (name: string) => host.querySelector<HTMLElement>(`[aria-label="Ways ${name} may reach this computer"]`)
+    const switchOf = (name: string, kind: string) =>
+      host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name} may reach this computer over ${kind}"]`) ?? undefined
+    const on = (name: string) =>
+      [...(ways(name)?.querySelectorAll<HTMLElement>('[role="switch"]') ?? [])].map((item) => [
+        item.getAttribute('aria-label')!.replace(`${name} may reach this computer over `, ''),
+        item.getAttribute('aria-checked') === 'true'
+      ])
+
+    await choose('Phone')
+    expect(on('Phone')).toEqual([
+      ['Same network', true],
+      ['Tailscale', false],
+      ['Internet', false],
+      ['Direct QUIC', false],
+      ['Tunnel', true],
+      ['Relay', false]
+    ])
+    expect(ways('Phone')?.querySelector('[data-way="lan"]')?.textContent).toContain('In use')
+    // Direct QUIC starts through a relay connection: not while Relay is off.
+    expect(switchOf('Phone', 'Direct QUIC')?.disabled).toBe(true)
+    expect(ways('Phone')?.querySelector('[data-way="quic"]')?.textContent).toContain('Needs Relay')
+    // Turning the tunnel off for this phone only: this computer's tunnel stays as it is.
+    await click(switchOf('Phone', 'Tunnel'))
+    expect(d.called('netEngine.grant.setWays')).toEqual([{ node: 'n1', ways: ['lan'] }])
+    expect(d.called('netEngine.cloudflare.stop')).toEqual([])
+    expect(d.called('netEngine.routes.removeTunnel')).toEqual([])
+    await d.change({ devices: [{ ...phone, inbound: { ways: ['lan'], route: 'lan' } }, desk] })
+    // Its last way stays on.
+    expect(switchOf('Phone', 'Same network')?.disabled).toBe(true)
+    await click(switchOf('Phone', 'Relay'))
+    expect(d.called('netEngine.grant.setWays').at(-1)).toEqual({ node: 'n1', ways: ['lan', 'relay'] })
+
+    // A computer only let in has its ways too, SSH among them.
+    await choose('Desk')
+    expect(on('Desk').map(([kind]) => kind)).toContain('SSH')
+    // Relay off would take Direct QUIC with it and leave none.
+    expect(switchOf('Desk', 'Relay')?.disabled).toBe(true)
+    await click(switchOf('Desk', 'Same network'))
+    expect(d.called('netEngine.grant.setWays').at(-1)).toEqual({ node: 'n2', ways: ['lan', 'quic', 'relay'] })
+    await d.change({ devices: [phone, { ...desk, inbound: { ways: ['lan', 'quic', 'relay'] } }] })
+    await click(switchOf('Desk', 'Relay'))
+    expect(d.called('netEngine.grant.setWays').at(-1)).toEqual({ node: 'n2', ways: ['lan'] })
+  })
+
   it('lists the same network on a computer used one way, and the ticket hints approved at Connect as fallbacks', async () => {
     daemon({
       devices: [
@@ -861,7 +890,6 @@ describe('Settings → Devices, new networking', () => {
 /** The short device id of the computer a link names, as the daemon reads it from the ticket. */
 const DEVICE = '0a1b2c3d4e5f6071'
 /** Networking that pairs from a pasted in-person link once its host's id is confirmed. */
-const CONFIRMS = 'confirmed-link'
 /** Use another computer, on its Link tab. */
 const useDialog = async (status: NetEngineStatus, camera: () => Promise<MediaStream | undefined> = async () => undefined) => {
   const onClose = vi.fn()
@@ -886,6 +914,12 @@ const ALSO_LET = (name: string) =>
 /** Let a device in's way row: "Connects over <way>" and Pick another way, which opens the list of ways. */
 const wayRow = () => document.querySelector<HTMLElement>('.engine-pair-row')
 const pickAnotherWay = () => click(button('Pick another way'))
+/** Let a device in, with a Same Wi-Fi link made: every link names its way. */
+const openSameWifiLink = async () => {
+  await click(button(/Let a device in/))
+  await click(radio('Same Wi-Fi'))
+  await click(button('Make link'))
+}
 /** Use another computer: More options, then one of the ways it opens (Scan QR code, SSH). */
 const openMore = async (name: string) => {
   await click(button('More options'))
@@ -906,7 +940,7 @@ describe('Let a device in', () => {
     const restart = { ways: [{ way: 'lan', state: 'ready', routes: ['tcp://192.168.1.20:47100'] }, { way: 'tailnet', state: 'unavailable', reason: 'restart_required', routes: [] }] }
     for (const tailnet of [false, true]) {
       const d = daemon(
-        { features: ['route-readiness', 'invite-way'], reach: { lan: true, tailnet, public: [], tunnels: [] } as unknown as NetEngineStatus['reach'] },
+        { features: ['route-readiness'], reach: { lan: true, tailnet, public: [], tunnels: [] } as unknown as NetEngineStatus['reach'] },
         { 'netEngine.routes.available': () => restart, 'netEngine.routes.config': () => ({}) }
       )
       await mount()
@@ -926,12 +960,11 @@ describe('Let a device in', () => {
   })
 
   it('makes a Same Wi-Fi link after it is chosen, with Pick another way and nothing else around it', async () => {
-    const d = daemon({ features: ['route-readiness', 'invite-way'], sendLink: true }, { 'netEngine.routes.available': () => ways })
+    const d = daemon({ features: ['route-readiness'], sendLink: true }, { 'netEngine.routes.available': () => ways })
     await mount()
     await click(button(/Let a device in/))
     expect(document.querySelector('[role="dialog"] h3')?.textContent).toBe('Let a device in')
-    // One way to share without Pair with IP: no tabs.
-    expect(tabs()).toEqual([])
+    expect(tabs()).toEqual(['Link', 'Pair with IP'])
     await click(radio('Same Wi-Fi'))
     await click(button('Make link'))
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
@@ -950,7 +983,7 @@ describe('Let a device in', () => {
   it('lists every way with readiness in plain words, turns one on, and goes back to the code', async () => {
     let tailnet = ways.ways[1]
     const d = daemon(
-      { features: ['route-readiness', 'invite-way'] },
+      { features: ['route-readiness'] },
       {
         'netEngine.routes.available': () => ({ ways: [ways.ways[0], tailnet, ways.ways[2]] }),
         'netEngine.routes.config': () => {
@@ -997,7 +1030,7 @@ describe('Let a device in', () => {
 
   it('opens on the list of ways when none is ready, making no code', async () => {
     const none = { ways: ways.ways.filter((item) => item.state !== 'ready') }
-    const d = daemon({ features: ['route-readiness', 'invite-way'] }, { 'netEngine.routes.available': () => none })
+    const d = daemon({ features: ['route-readiness'] }, { 'netEngine.routes.available': () => none })
     await mount()
     await click(button(/Let a device in/))
     expect(document.body.textContent).toContain('How will it connect?')
@@ -1008,7 +1041,7 @@ describe('Let a device in', () => {
 
   it('makes a Tailscale link from the first selection, with no Same Wi-Fi invitation', async () => {
     const both = { ways: [ways.ways[2], { way: 'tailnet', state: 'ready', routes: ['tcp://100.84.12.7:47100'] }] }
-    const d = daemon({ features: ['route-readiness', 'invite-way'] }, { 'netEngine.routes.available': () => both })
+    const d = daemon({ features: ['route-readiness'] }, { 'netEngine.routes.available': () => both })
     await mount()
     await click(button(/Let a device in/))
     expect(d.called('netEngine.invite')).toEqual([])
@@ -1021,24 +1054,13 @@ describe('Let a device in', () => {
     expect(wayRow()?.textContent).toContain('Connects over Tailscale')
   })
 
-  it('makes a code at once, and says so, where networking can’t pick the way', async () => {
-    const d = daemon()
-    await mount()
-    await click(button(/Let a device in/))
-    expect(d.called('netEngine.routes.available')).toEqual([])
-    expect(d.called('netEngine.invite')).toEqual([{}])
-    expect(document.querySelector('[role="timer"]')?.textContent).toMatch(/^Used once · expires in [45]:\d\d$/)
-    expect(document.body.textContent).toContain('Update networking to pick how it connects.')
-    expect(button('Pick another way')).toBeUndefined()
-  })
-
   it('waits for networking to start, then asks how the device will connect', async () => {
     // A starting helper has not said what it offers yet.
     const d = daemon({ helper: { state: 'starting' } }, { 'netEngine.routes.available': () => ways })
     await mount()
     await click(button(/Let a device in/))
     expect(d.called('netEngine.invite')).toEqual([])
-    await d.change({ helper: { state: 'running' }, features: ['route-readiness', 'invite-way'] })
+    await d.change({ helper: { state: 'running' }, features: ['route-readiness'] })
     expect(radio('Same Wi-Fi')).toBeTruthy()
     expect(button('Make link')?.disabled).toBe(true)
     expect(d.called('netEngine.invite')).toEqual([])
@@ -1047,8 +1069,8 @@ describe('Let a device in', () => {
   it('asks Allow with Work on threads picked, sends the level with Allow, and says it can use this computer', async () => {
     const d = daemon({ sendLink: true })
     await mount()
-    await click(button(/Let a device in/))
-    expect(button('Pick another way') ?? document.querySelector('input[aria-label="Link"]')).toBeTruthy()
+    await openSameWifiLink()
+    expect(button('Pick another way')).toBeTruthy()
     await d.change({ approvals: [{ request: 'r1', invitation: 'inv1', name: 'Laptop (Work)', device: 'ffee0011' }] })
     expect(document.body.textContent).toContain('Let Laptop (Work) use this computer?')
     // Only the question: no tabs to share it another way, and no id nothing else shows.
@@ -1070,7 +1092,7 @@ describe('Let a device in', () => {
   it('opens the single switches under Customize, and Not now refuses with no level', async () => {
     const d = daemon()
     await mount()
-    await click(button(/Let a device in/))
+    await openSameWifiLink()
     await d.change({ approvals: [{ request: 'r1', invitation: 'inv1', name: 'Laptop', device: 'ffee0011' }] })
     await click(button('Customize'))
     await click(document.querySelector<HTMLElement>('[role="switch"][aria-label="Terminals"]') ?? undefined)
@@ -1082,7 +1104,7 @@ describe('Let a device in', () => {
   it('sets the bot level under Customize: down from Full control to Use, and back to Full control by hand', async () => {
     const d = daemon()
     await mount()
-    await click(button(/Let a device in/))
+    await openSameWifiLink()
     await d.change({ approvals: [{ request: 'r1', invitation: 'inv1', name: 'Laptop', device: 'ffee0011' }] })
     const picked = () => document.querySelector('[role="radiogroup"][aria-label="Access"] [aria-checked="true"] .engine-choice-label')?.textContent
     const bots = (label: string) =>
@@ -1103,7 +1125,7 @@ describe('Let a device in', () => {
   it('matches Full control from Work on threads by turning every switch on and the bot level to Full', async () => {
     const d = daemon()
     await mount()
-    await click(button(/Let a device in/))
+    await openSameWifiLink()
     await d.change({ approvals: [{ request: 'r1', invitation: 'inv1', name: 'Laptop', device: 'ffee0011' }] })
     await click(button('Customize'))
     for (const name of ['Terminals', 'Editor connections', 'Full access mode', 'Agents change all threads'])
@@ -1117,7 +1139,7 @@ describe('Let a device in', () => {
   it('keeps the invitation open when the dialog closes before anyone joined', async () => {
     const d = daemon()
     await mount()
-    await click(button(/Let a device in/))
+    await openSameWifiLink()
     await click(button('Close'))
     expect(d.called('netEngine.invite.cancel')).toEqual([])
   })
@@ -1131,13 +1153,13 @@ describe('Use another computer', () => {
     'netEngine.join.probe': () => probe
   })
 
-  it('opens on the link, with Scan QR code and SSH under More options, and joins one way unless "Also let" is on', async () => {
-    const d = daemon({ features: ['route-readiness', CONFIRMS], reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
+  it('opens on the link, with Scan QR code and Pair with SSH under More options, and joins one way unless "Also let" is on', async () => {
+    const d = daemon({ features: ['route-readiness'], reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
     const onClose = vi.fn()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose }))
-    expect(tabs()).toEqual([])
+    expect(tabs()).toEqual(['Link', 'Pair with IP'])
     await click(button('More options'))
-    expect([...document.querySelectorAll('.engine-more .settings-btn')].map((item) => item.textContent)).toEqual(['Scan QR code', 'SSH'])
+    expect([...document.querySelectorAll('.engine-more .settings-btn')].map((item) => item.textContent)).toEqual(['Scan QR code', 'Pair with SSH'])
     // The link field under its label, and Continue at the bottom with what to do on the other computer.
     expect(document.querySelector('.engine-field-label')?.textContent).toBe('Link')
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Pairing link"]')?.placeholder).toBe('Paste its link')
@@ -1237,7 +1259,7 @@ describe('Use another computer', () => {
 
   it('joins a QR code read by the mounted scanner as a scan, checked as a scan', async () => {
     const d = daemon(
-      { features: ['route-readiness', 'join-probe', 'confirmed-link'], scanIntervalMs: 10 },
+      { features: ['route-readiness', 'join-probe'], scanIntervalMs: 10 },
       checked({ reachable: true, route: 'tcp://192.168.1.20:47100' })
     )
     const link = 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA'
@@ -1284,7 +1306,7 @@ describe('routes (1b §1.3, §1.5)', () => {
 
   it('lists the ticket destinations, says how it reaches this computer once "Also let" is ticked, and offers other ways unticked', async () => {
     const publicRoute = { route: 'tcp://203.0.113.7:7443', label: '203.0.113.7:7443', cls: 'public' as const }
-    const d = daemon({ features: ['route-readiness', CONFIRMS] }, {
+    const d = daemon({ features: ['route-readiness'] }, {
       'netEngine.join.preview': () => ({
         kind: 1,
         device: DEVICE,
@@ -1313,7 +1335,7 @@ describe('routes (1b §1.3, §1.5)', () => {
   })
 
   it('sends a ticked route in the join', async () => {
-    const d = daemon({ features: ['route-readiness', CONFIRMS] }, {
+    const d = daemon({ features: ['route-readiness'] }, {
       'netEngine.join.preview': () => ({ kind: 1, device: DEVICE, destinations: [], shareable: [tailnet('100.101.7.9')] }),
       'netEngine.join': () => {
         throw new Error('stop here')
@@ -1348,7 +1370,7 @@ describe('routes (1b §1.3, §1.5)', () => {
     let tunnel: Record<string, unknown> = { way: 'tunnel', state: 'unavailable', reason: 'not_configured', routes: [] }
     const d = daemon(
       {
-        features: ['route-readiness', 'invite-way', 'managed-tunnel'],
+        features: ['route-readiness'],
         reach: { lan: true, tailnet: false, public: [], tunnels: [], wsPort: 47101 },
         sendLink: true,
         cloudflare: { state: 'off' }
@@ -1393,7 +1415,7 @@ describe('routes (1b §1.3, §1.5)', () => {
   it('makes no code for a running tunnel the helper does not report ready, and says why', async () => {
     const d = daemon(
       {
-        features: ['route-readiness', 'invite-way', 'managed-tunnel'],
+        features: ['route-readiness'],
         reach: { lan: true, tailnet: false, public: [], tunnels: [], wsPort: 47101 },
         cloudflare: { state: 'connected', hostname: 'mousse.example.net' }
       },
@@ -1414,7 +1436,7 @@ describe('routes (1b §1.3, §1.5)', () => {
   it('sends a person with their own tunnel to Reach this computer for its address', async () => {
     const d = daemon(
       {
-        features: ['route-readiness', 'invite-way', 'managed-tunnel'],
+        features: ['route-readiness'],
         reach: { lan: true, tailnet: false, public: [], tunnels: [], wsPort: 47101 },
         cloudflare: { state: 'off' }
       },
@@ -1448,7 +1470,7 @@ describe('routes (1b §1.3, §1.5)', () => {
 
   it('copies the local tunnel origin before saving a URL and sends a pairing link over it after setup', async () => {
     const reach = { lan: false, tailnet: false, public: [], tunnels: [], wsPort: 47101 }
-    const d = daemon({ reach, sendLink: true, features: ['invite-way'] })
+    const d = daemon({ reach, sendLink: true, features: ['route-readiness'] })
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     try {
@@ -1804,6 +1826,63 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(d.called('netEngine.route.choose')).toEqual([{ node: 'n1', key: address }])
   })
 
+  it('keeps an in-use LAN route speed from rttMs instead of a probe and leaves an inbound LAN note alone', async () => {
+    const d = daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'lan',
+          transport: 'tcp',
+          rttMs: 9,
+          routeChoice: { checks: [{ key: 'local', ms: 4 }] }
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows().find((row) => row.includes('In use'))).toMatch(/^Same network\s*Looked for automatically · In use · TCP · 9 ms/)
+
+    await d.change({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connecting',
+          online: false,
+          route: 'lan',
+          transport: 'tcp',
+          rttMs: 3,
+          dialledThere: true,
+          routeChoice: { checks: [{ key: 'local' }] }
+        })
+      ]
+    })
+    expect(routeRows().find((row) => row.includes('In use'))).toMatch(/^Same network\s*In use · TCP · 3 ms · connected from Studio$/)
+    expect(document.querySelector('[data-route-key="local"]')?.textContent).toContain(
+      "Studio connected to this computer, so it isn't checked from here"
+    )
+    expect(document.querySelector('[data-route-key="local"]')?.textContent).not.toContain('Checking…')
+  })
+
+  it('keeps an approved Mousse relay listed and selectable while a chosen LAN route is in use', async () => {
+    const relay = `mousse-relay:${'22'.repeat(32)}`
+    const d = daemon({ devices: [device({
+      node: 'n1', state: 'connected', online: true, route: 'lan', routeAddress: 'tcp://192.168.1.2:50443',
+      transport: 'tcp', rttMs: 2,
+      relay: { allowed: [relay], kinds: { [relay]: 'mousse' } },
+      routeChoice: { preferred: 'local', checks: [{ key: 'local', ms: 2 }, { key: relay, standby: true }] }
+    })] })
+    await mount()
+    expect(document.body.textContent).toContain('Using the route you chose')
+    const relayRow = document.querySelector(`[data-route-key="${relay}"]`)
+    expect(relayRow?.getAttribute('data-route-state')).toBe('available')
+    expect(relayRow?.textContent).toContain('Mousse relay')
+    const useRelay = [...(relayRow?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Use')
+    expect(useRelay).toBeTruthy()
+    await click(useRelay!)
+    expect(d.called('netEngine.route.choose')).toEqual([{ node: 'n1', key: relay }])
+  })
+
   it('measures LAN beside an inbound relay and lets the owner choose and clear it after fallback', async () => {
     const peer = device({ node: 'n1', state: 'connected', online: true, route: 'relay',
       dialledThere: true, transport: 'tcp', rttMs: 565,
@@ -1839,6 +1918,29 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed · Not found on this network yetUse$/)
     )
     expect(host.textContent).not.toContain('Couldn’t connect from here')
+  })
+
+  it('says plainly when the other computer doesn’t allow a way, for a route check and for a direct path', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'relay',
+          via: 'relay.example.net:443',
+          viaDestination: DESTINATION,
+          transport: 'relay',
+          relay: { allowed: [DESTINATION] },
+          routeChoice: { checks: [{ key: 'local', failed: true, refused: true }] },
+          directMisses: [{ kind: 'direct', why: 'route_not_allowed', reason: 'the grant does not allow this way in', at: 1 }]
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network.*Studio doesn’t allow this way/))
+    expect(directNote()).toMatch(/^Direct\s*Couldn't reach directly: it doesn’t allow this way$/)
+    expect(host.textContent).not.toContain('route_not_allowed')
   })
 
   it('shows the transport of a connection only the other computer made', async () => {
@@ -2229,7 +2331,7 @@ describe('SSH (1b §3.4)', () => {
     )
     const onClose = vi.fn()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose }))
-    await openMore('SSH')
+    await openMore('Pair with SSH')
     expect(document.body.textContent).toContain('Uses your SSH keys or agent, never a password.')
     expect(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')?.placeholder).toBe('Host or SSH config alias')
     await type(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')!, 'me@box.example')
@@ -2274,7 +2376,7 @@ describe('SSH (1b §3.4)', () => {
       }
     )
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose: () => undefined }))
-    await openMore('SSH')
+    await openMore('Pair with SSH')
     await type(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')!, 'me@box.example')
     await click(button('Continue'))
     await click(button('Connect'))
@@ -2283,7 +2385,7 @@ describe('SSH (1b §3.4)', () => {
     expect(d.called('netEngine.ssh.profiles')).toHaveLength(1)
   })
 
-  it('offers SSH only when the helper speaks protocol 1.1', async () => {
+  it('offers SSH only once the helper has said its routes', async () => {
     const d = daemon()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose: () => undefined }))
     await click(button('More options'))

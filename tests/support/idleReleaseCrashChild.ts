@@ -29,7 +29,8 @@ const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): 
 
 const daemon = (pid: number) => {
   const adapter = claudeAdapter((input) => {
-    appendFileSync(join(home, 'prompts.log'), `${mode}:${input.prompt}\n`)
+    // The message itself: the first turn after the restart carries the restart note ahead of it.
+    appendFileSync(join(home, 'prompts.log'), `${mode}:${input.prompt.split('\n\n').at(-1)}\n`)
     // A held turn never ends by itself: the process dies with it running.
     if (input.prompt.startsWith('hold')) return new Promise<string>(() => undefined)
     return `reply to ${input.prompt}`

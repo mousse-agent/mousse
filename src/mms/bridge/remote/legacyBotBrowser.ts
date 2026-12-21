@@ -1272,7 +1272,10 @@ export class LegacyBrowsers {
           } catch (error) {
             if (signal.aborted) return
             // Another capture or an input of the tab is on its way, or the page moved on: the next turn takes one.
-            if (!(error instanceof BrowserHostTransportError) || (error.code !== 'busy' && error.code !== 'host_error')) throw error
+            if (
+              !(error instanceof BrowserHostTransportError) ||
+              (error.code !== 'busy' && error.code !== 'host_error' && error.code !== 'stale_document' && error.code !== 'empty_frame')
+            ) throw error
             pause = 100
           }
           if (view.ended) return

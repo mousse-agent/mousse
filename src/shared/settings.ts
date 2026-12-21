@@ -287,6 +287,12 @@ export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> 
 export interface RunSettings {
   resumeAfterUsageLimit: boolean
   usageLimitPauseCap: number
+  /**
+   * After an update, a restart or a crash, work the restart cut off carries on by itself (a thread's turn, a subagent's,
+   * the provider's background work); after a person quits Mousse it waits for Continue (SPEC §12.9). Read at boot.
+   * Absent counts as on.
+   */
+  resumeAfterRestart: boolean
   newThreadWorktree: boolean
   /** When a new private thread archives itself (`Thread.expiresAt`); `never`: it does not. Each new chat can change it. */
   privateThreadExpiry: ExpiryPreset | 'never'
@@ -306,6 +312,7 @@ export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSett
   const cap = raw?.usageLimitPauseCap
   return {
     resumeAfterUsageLimit: raw?.resumeAfterUsageLimit === true,
+    resumeAfterRestart: raw?.resumeAfterRestart !== false,
     usageLimitPauseCap:
       typeof cap === 'number' && Number.isInteger(cap) && cap >= 1 && cap <= MAX_USAGE_LIMIT_PAUSE_CAP
         ? cap

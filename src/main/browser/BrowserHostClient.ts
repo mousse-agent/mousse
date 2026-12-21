@@ -14,6 +14,8 @@ import {
   type BrowserHostCloseTabParams,
   type BrowserHostNavigateParams,
   type BrowserHostPageSize,
+  type BrowserHostPageSnapshot,
+  type BrowserHostReadPageParams,
   type BrowserHostForgetSessionParams,
   type BrowserHostControlParams,
   type BrowserHostControlResult,
@@ -59,6 +61,10 @@ export interface BrowserHostHandler {
     params: BrowserHostCaptureFrameParams,
     context: BrowserHostRequestContext
   ): Promise<BrowserHostFrame> | BrowserHostFrame
+  readPage?(
+    params: BrowserHostReadPageParams,
+    context: BrowserHostRequestContext
+  ): Promise<BrowserHostPageSnapshot> | BrowserHostPageSnapshot
   sendInput(
     params: BrowserHostSendInputParams,
     context: BrowserHostRequestContext
@@ -390,6 +396,12 @@ export class BrowserHostClient {
         }
         case 'captureFrame':
           result = { frame: await this.opts.handler.captureFrame(message.params, context) }
+          break
+        case 'readPage':
+          if (!this.opts.handler.readPage) {
+            throw new BrowserHostTransportError('host_error', 'Page text reading is not supported by this host')
+          }
+          result = { page: await this.opts.handler.readPage(message.params, context) }
           break
         case 'sendInput':
           result = { input: await this.opts.handler.sendInput(message.params, context) }

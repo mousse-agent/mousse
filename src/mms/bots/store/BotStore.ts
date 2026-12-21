@@ -1968,12 +1968,6 @@ export class BotStore {
     return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND status IN (${marks}) ORDER BY created_at, id`, botId, ...statuses).map((row) => this.activationOf(row))
   }
 
-  /** Managed jobs stay in activity until the bot publishes its reply, so the owner can still stop delivery. */
-  workAwaitingReply(botId: string): BotActivationRow[] {
-    return this.all(`SELECT a.* FROM bot_memory_state s JOIN bot_activations a ON a.id = substr(s.key, 14) AND a.bot_id = s.bot_id
-      WHERE s.bot_id = ? AND s.key GLOB 'managed-work:*' AND a.status = 'done'`, botId).map((row) => this.activationOf(row))
-  }
-
   /** Activations of a bot's lane in `statuses`, oldest first (two made in the same millisecond in the order they were made). */
   laneActivations(botId: string, lane: BotLane, statuses: readonly BotActivationStatus[]): BotActivationRow[] {
     const marks = statuses.map(() => '?').join(', ')
@@ -2480,6 +2474,11 @@ export class BotStore {
   latestJobOn(botId: string, threadId: string): BotJob | undefined {
     const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', botId, threadId)
     return row ? jobOf(row) : undefined
+  }
+
+  /** Whether a bot's job that has not ended runs on `threadId`: its notice carries the thread's work on after a restart. */
+  hasOpenJobOn(threadId: string): boolean {
+    return Boolean(this.get('SELECT 1 AS found FROM bot_jobs WHERE thread_id = ? AND ended_at IS NULL LIMIT 1', threadId))
   }
 
   /** Every job not ended, oldest first: what the startup pass checks. */
@@ -3081,8 +3080,12 @@ export class BotStore {
   }
 
   /** Every message about a question: its bubble, and the owner's message that answered it. */
+  /**
+   * The bot rows that show a question: its bubble (`bot_questions.message_id`, which a reply that asked several shares, its
+   * `question_id` naming only the first), its nudges, and the owner's answer.
+   */
   messagesForQuestion(questionId: string): BotMessageRow[] {
-    return this.all('SELECT * FROM bot_messages WHERE question_id = ? ORDER BY seq', questionId).map(messageOf)
+    return this.all('SELECT * FROM bot_messages WHERE question_id = ? OR id = (SELECT message_id FROM bot_questions WHERE id = ?) ORDER BY seq', questionId, questionId).map(messageOf)
   }
 
   /**

@@ -185,12 +185,6 @@ export interface BotChatMessage {
   applets?: BotChatApplet[]
   /** The message this one answers, as a short quote: a bot's reply to the owner's message, or the owner's reply to the bot's. */
   replyTo?: BotChatQuote
-  /**
-   * The work a bot message answers when a turn other than that work posted it: work started from a saved ask hands its
-   * result to a chat turn of its own, which writes the reply. The chat's live bubble for that work becomes this message.
-   * Absent otherwise, and from older services.
-   */
-  forWork?: string
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
   /** A bot's message: the owner's reaction on it, an emoji (`bots.chat.react`). */
@@ -200,6 +194,11 @@ export interface BotChatMessage {
    * one, its id alone. Absent from older services.
    */
   question?: BotChatQuestion
+  /**
+   * A reply that asks several questions at once: each of them, in the order asked (the first is `question`), their words
+   * numbered in `text`. Absent for one question, and from older services, which posted each as its own message.
+   */
+  questions?: BotChatQuestion[]
   /** A bot's explicit browser human-handoff request (`browser_request_human`). Absent from older services. */
   browserAsk?: BotBrowserAskCard
   /** The owner's message answered a question (by a tap or in their own words): which one. */
@@ -244,6 +243,11 @@ export interface BotChatQuote {
   author: 'owner' | 'bot'
   text: string
   gone?: boolean
+  /**
+   * The composer's reply to one of the questions a message asked together (`BotChatMessage.questions`, its "Other…"): which
+   * one it answers. A window's own; never on a message's `replyTo`.
+   */
+  questionId?: string
 }
 
 /** One bot as the Bots section and Recent list it. */

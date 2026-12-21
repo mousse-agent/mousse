@@ -87,7 +87,7 @@ describe('an offered message over a one-way pairing', () => {
     mac = await computer('offer-mac')
     pc = await computer('offer-pc')
     // The PC uses the Mac; "Also let" is unticked, so the Mac gets no grant at the PC and no pairback is sent.
-    const invite = await mac.dispatch('netEngine.invite', {}, true)
+    const invite = await mac.dispatch('netEngine.invite', { way: 'lan' }, true)
     const stop = approveAll(mac)
     try {
       macOnPc = ((await pc.dispatch('netEngine.join', { ticket: invite.uri, back: false }, true)) as { node: NodeId }).node

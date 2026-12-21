@@ -235,15 +235,6 @@ async function dispatch(activationId: string, work: (turn: { prepared: PreparedB
 const chat = (botId: string) => w.engine.service.chatList(botId, { limit: 100 }).messages
 const chatActivation = (botId: string) => w.store.listActivations(botId).filter((row) => row.lane === 'chat' && row.status === 'running').at(-1)!
 
-/** Completed local work is answered by a separate chat turn on the notices thread. */
-function deliverWorkReply(botId: string, workId: string, text: string): Promise<PreparedBotTurn> {
-  const reply = w.store.laneActivations(botId, 'chat', ['running']).find(
-    (row) => row.trigger.kind === 'manual' && row.trigger.workReply?.workId === workId
-  )
-  if (!reply) throw new Error('No chat reply for work ' + workId)
-  return dispatch(reply.id, () => {}, `${text}\n[ASK_COMPLETE]`)
-}
-
 describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
   /**
    * A bot with something of everything: an owner entry and a run note, a chat with history, a schedule, a reminder, a
@@ -266,8 +257,7 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
       const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a risotto recipe.'] })).text).asks
       first = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
     }, 'On it.')
-    await dispatch(first, async ({ call }) => { await call('memory_save', { text: 'The recipe site needs a login.' }) }, 'Mushroom risotto, 40 minutes.')
-    await deliverWorkReply(botId, first, 'Mushroom risotto, 40 minutes.')
+    await dispatch(first, async ({ call }) => { await call('memory_save', { text: 'The recipe site needs a login.' }) }, 'Mushroom risotto, 40 minutes.\n[ASK_COMPLETE]')
     w.clock.now += 60_000
     await w.engine.service.chatSend({ botId, text: 'And a soup?', clientRequestId: 'fresh-3' })
     let work = ''
@@ -305,7 +295,7 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
 describe('a chat turn that only hands the owner\'s request to work', () => {
   // L13 (18 Dec): a handoff reply of more than one line, or over 200 characters, was cut to nothing, so the owner saw an
   // empty bubble, and the work's answer was handed that text back as an unsent draft.
-  it('posts what it wrote in full, and the work\'s answer is not handed it again as a draft', async () => {
+  it('posts what it wrote in full, and the work\'s own report is the one answer after it', async () => {
     const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners.', clientRequestId: 'create-handoff' })
     const botId = bot.id
     await dispatch(chatActivation(botId).id, () => {}, 'Hello, I plan dinners.')
@@ -318,8 +308,9 @@ describe('a chat turn that only hands the owner\'s request to work', () => {
       work = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
     }, said)
     expect(chat(botId).filter((row) => row.author === 'bot').at(-1)?.text).toBe(said)
-    await dispatch(work, () => {}, 'Mushroom risotto, 40 minutes.')
-    const answer = await deliverWorkReply(botId, work, 'Mushroom risotto, 40 minutes.')
-    expect(answer.prompt).not.toContain('Arborio rice keeps best')
+    await dispatch(work, () => {}, 'Mushroom risotto, 40 minutes.\n[ASK_COMPLETE]')
+    // No turn of its own rewrites the report: it posts once, as written, without the marker.
+    expect(chat(botId).filter((row) => row.author === 'bot').slice(-2).map((row) => row.text)).toEqual([said, 'Mushroom risotto, 40 minutes.'])
+    expect(w.store.laneActivations(botId, 'chat', ['queued', 'running']).filter((row) => row.idempotencyKey.startsWith('job:'))).toEqual([])
   })
 })

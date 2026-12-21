@@ -156,6 +156,8 @@ describe('phase1b.ssh-add-app', () => {
       }, 30_000)
     )
     await step('two_way', async () => expect(await grantsAt(a.endpoint, b.endpoint)).toEqual([]))
+    // B lets A in over its SSH route only.
+    expect((await grantsAt(b.endpoint, a.endpoint)).map((grant) => grant.ways)).toEqual([['ssh']])
     await step('ssh_row_pairback', async () => {
       await new Promise((resolve) => setTimeout(resolve, 1_000))
       expect(fabric.crossed.slice(from).filter((row) => row.header.t === 'pairback')).toEqual([])
@@ -353,7 +355,7 @@ describe('phase1b.ssh-add-app', () => {
     expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
     await eventually(() => expect(sshRow(a)!.state).toBe('connected'), 30_000)
     // A sends B a link; B opens it and types the code A shows.
-    const link = await a.dispatch('netEngine.invite', { kind: 'link' }, true)
+    const link = await a.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
     const joined = b
       .dispatch('netEngine.join', { ticket: link.uri, arrival: 'link' }, true)
       .then(

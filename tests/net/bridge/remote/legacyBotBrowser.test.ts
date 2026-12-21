@@ -740,4 +740,24 @@ describe('a hold and its input', () => {
     await vi.waitFor(() => expect(c.views.viewCount).toBe(1))
     expect(heldA2.hold.id).toBeTruthy()
   })
+
+  it('retries after stale_document and empty_frame without reporting the browser unresponsive', async () => {
+    const c = computer()
+    const origCapture = c.host.source.capture
+    const errors = [
+      new BrowserHostTransportError('stale_document', 'The page changed while it was captured'),
+      new BrowserHostTransportError('empty_frame', 'Captured frame is empty')
+    ]
+    c.host.source.capture = async (threadId, tabId, signal) => {
+      const next = errors.shift()
+      if (next) throw next
+      return origCapture(threadId, tabId, signal)
+    }
+    const view = phoneView(c.device().link)
+    open.push(view)
+    view.watch()
+    await vi.waitFor(() => expect(view.pictures()).toHaveLength(1), { timeout: 3000 })
+    expect(errors).toEqual([])
+    expect(view.updates().some((event) => typeof event.stalled === 'string')).toBe(false)
+  })
 })
