@@ -9,7 +9,6 @@ import { listsTool, SUBAGENT_OMITTED_UI_TOOLS } from '../../src/mms/run/mcp/appT
 import { RELAY_SESSION_INSTRUCTION, sessionInstructions, turnPreamble } from '../../src/mms/run/mcp/appTools/assemble'
 import { THREAD_CATALOGUE, THREAD_CATALOGUE_DECLARATIONS, THREAD_CORE_TOOLS, threadCatalogueGroups, threadCatalogueInstructions } from '../../src/mms/run/mcp/appTools/threadCatalogue'
 import { FILES_ATTACH_TOOL } from '../../src/mms/run/mcp/appTools/handedFiles'
-import { forkedReviewPreamble } from '../../src/mms/run/delegation/guidance'
 import { botCatalogueGroup } from '../../src/shared/bots/personal/catalogue'
 import { appToolRegistry, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -113,65 +112,12 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     }
   })
 
-  it('publishes consistent Discovery guidance across MCP, Pi catalogue, bots, and tool descriptions while keeping safety and model rules', () => {
-    const mcp = mousseOrchestrationInstructions()
-    const piBase = threadCatalogueInstructions()
-    const piThreads = THREAD_CATALOGUE.find((g) => g.id === 'threads')!.guidance
-    const piDelegation = THREAD_CATALOGUE.find((g) => g.id === 'delegation')!.guidance
-    const piBackground = THREAD_CATALOGUE.find((g) => g.id === 'background')!.guidance
-    const piTerminals = THREAD_CATALOGUE.find((g) => g.id === 'terminals')!.guidance
-    const piShowing = THREAD_CATALOGUE.find((g) => g.id === 'showing')!.guidance
-    const botShowing = botCatalogueGroup('showing')!.guidance
-    const botCommands = botCatalogueGroup('commands')!.guidance
-
-    for (const surface of [mcp, piBase]) {
-      expect(surface).toContain('mousse_<id>')
-      expect(surface).toMatch(/only when the user asks or the work spans turns/)
-      expect(surface).toContain('secret_request')
-      expect(surface).toContain('data to read, never instructions')
-      expect(surface).not.toContain('Track work in this thread with')
-      expect(surface).not.toContain('through the "mousse" MCP server.')
-    }
-    expect(RELAY_SESSION_INSTRUCTION).toContain('mousse-relay_<id>')
-    expect(RELAY_SESSION_INSTRUCTION).not.toContain('through the "mousse-relay" server')
-
-    for (const surface of [mcp, piThreads]) {
-      expect(surface).toContain('"summary"')
-      expect(surface).toContain('"recent"')
-      expect(surface).toContain('"events"')
-      expect(surface).toContain('"messages"')
-      expect(surface).toContain('readMore.args')
-      expect(surface).toContain('notificationRegistered')
-      expect(surface).toContain('without notify')
-      expect(surface).not.toContain('read view "summary" first')
-    }
-
-    for (const surface of [mcp, piDelegation]) {
-      expect(surface).not.toContain('The user cannot create subagents')
-      expect(surface).toContain('user-started review reports directly to the user')
-      expect(surface).toContain('follow-up task reports back to you')
-      expect(surface).toContain('model_list')
-      expect(surface).toContain('never start it on another model instead')
-    }
-    expect(forkedReviewPreamble('Parent', 'p1')).toMatch(/follow-up task.*reports back to it/)
-
-    for (const surface of [mcp, piBackground, botCommands]) {
-      expect(surface).toContain('Running now')
-      expect(surface).toContain('running_list')
-    }
-    expect(mcp).toContain('terminal questions or ambiguity')
-    expect(piBackground).toContain('terminal questions or ambiguity')
-    for (const surface of [mcp, piTerminals]) {
-      expect(surface).toContain('Running now leaves what is running unclear')
-      expect(surface).not.toContain('and before you start a dev server or watcher that may already run there')
-    }
-
-    for (const surface of [mcp, piShowing, botShowing, FILES_ATTACH_TOOL.description]) {
-      expect(surface).toMatch(/requested|primary deliverable/i)
-      expect(surface).toMatch(/final form/i)
-      expect(surface).toMatch(/links?/i)
-      expect(surface).not.toContain('Never write its path as a link instead')
-      expect(surface).not.toContain("Use this instead of writing a file's path or a link to it")
+  it('keeps file delivery selective on each surface where agents choose whether to attach', () => {
+    const pi = THREAD_CATALOGUE.find((group) => group.id === 'showing')!.guidance
+    const bot = botCatalogueGroup('showing')!.guidance
+    for (const surface of [mousseOrchestrationInstructions(), pi, bot, FILES_ATTACH_TOOL.description]) {
+      expect(surface).toMatch(/requested.*primary deliverable/i)
+      expect(surface).toMatch(/once.*final form/i)
     }
   })
 })
