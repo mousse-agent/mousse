@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { NetEnginePlusPicture, NetEnginePlusProfile } from '../../../shared/netEngine/local'
+import {
+  PICTURE_NOT_OFFERED,
+  type NetEnginePlusPicture,
+  type NetEnginePlusProfile
+} from '../../../shared/netEngine/local'
 import { errorText } from '../devices/useDaemonCall'
 
 /** How many places the picker keeps while the defaults are read (Plus offers 12). */
@@ -64,12 +68,26 @@ export function PlusPicturePicker({
     focused.current = true
     grid.current?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus()
   }, [pictures])
+  const save = (id: string) => window.mousse.platformRequest.request('netEngine.plus.setPicture', { id })
   const choose = async (id: string) => {
     if (choosing || id === current) return
     setChoosing(id)
     setError('')
     try {
-      await window.mousse.platformRequest.request('netEngine.plus.setPicture', { id })
+      try {
+        await save(id)
+      } catch (cause) {
+        // A daemon or helper that restarted since the list was read offers nothing yet: read the list again, once, and
+        // save again when it still offers this picture. The grid keeps its pictures and mark meanwhile.
+        if (errorText(cause) !== PICTURE_NOT_OFFERED) throw cause
+        const reply = await window.mousse.platformRequest.request<{ pictures: NetEnginePlusPicture[] }>(
+          'netEngine.plus.pictures',
+          {}
+        )
+        setPictures(reply.pictures)
+        if (!reply.pictures.some((picture) => picture.id === id)) throw cause
+        await save(id)
+      }
     } catch (cause) {
       setError(errorText(cause))
     } finally {
@@ -83,14 +101,22 @@ export function PlusPicturePicker({
       onClose()
       return
     }
-    // Enter or Space chooses the focused picture (a button does too; the second call finds one being saved).
+    const pick = event.key === 'Enter' || event.key === ' '
+    const move = MOVES[event.key]
+    if (!pick && !move) return
+    // While a picture is saved the others are disabled: neither a move nor another pick happens until it is done.
+    if (choosing) {
+      event.preventDefault()
+      return
+    }
+    // Enter or Space chooses the focused picture here; preventDefault stops the button's own click, so it is chosen once.
     const focusedPicture = (event.target as HTMLElement).dataset?.picture
-    if ((event.key === 'Enter' || event.key === ' ') && focusedPicture) {
+    if (pick) {
+      if (!focusedPicture) return
       event.preventDefault()
       void choose(focusedPicture)
       return
     }
-    const move = MOVES[event.key]
     if (!move || !pictures?.length) return
     event.preventDefault()
     const at = Math.max(0, pictures.findIndex((picture) => picture.id === tabStop))

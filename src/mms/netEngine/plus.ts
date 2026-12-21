@@ -16,10 +16,11 @@ import { EngineAccount } from './account'
 import { engineLimits } from './limits'
 import { DEFAULT_PLUS_URL, DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
 import { PLUS_CODE_REJECTED } from '../../shared/netEngine/plusLink'
+import { PICTURE_NOT_OFFERED } from '../../shared/netEngine/local'
 
 type Json = Record<string, unknown>
 
-export { PLUS_CODE_REJECTED }
+export { PICTURE_NOT_OFFERED, PLUS_CODE_REJECTED }
 
 /** What the helper's Plus failures read as (design A.2). A code with none here reads as `PLUS_FAILED`. */
 const PLUS_TEXT: Record<string, string> = {
@@ -35,9 +36,6 @@ const PLUS_TEXT: Record<string, string> = {
   no_link: 'No sign-in is waiting for a code. Sign in again.',
   code_rejected: PLUS_CODE_REJECTED
 }
-
-/** What choosing a picture that Plus does not offer (any more) reads as. */
-export const PICTURE_NOT_OFFERED = "That picture isn't offered any more. Pick another."
 
 /** What the picker reads as when Plus offers no picture this computer may load. */
 export const NO_PICTURES = "Mousse ID didn't offer any pictures. Try again later."
@@ -610,12 +608,14 @@ export class EnginePlus {
 
   /**
    * The default pictures Plus offers, for the picker: only those this computer may load, which `setPicture` then
-   * takes. None to offer is an error.
+   * takes. None to offer is an error, and so is a list that came from a helper that restarted meanwhile.
    */
   async pictures(): Promise<NetEnginePlusPicture[]> {
     const helper = this.helper
     const pictures = picturesOf((await this.call('plus.profile.defaults')).defaults, this.pictureOrigins())
-    if (this.helper === helper) this.offered = new Set(pictures.map((picture) => picture.id))
+    // A list read from a helper that has since restarted is not kept, so it is not answered either.
+    if (this.helper !== helper) throw new NetError('internal', PLUS_FAILED)
+    this.offered = new Set(pictures.map((picture) => picture.id))
     // None at all (Plus sent none, or none it sent may be loaded) reads as one plain line, not an empty grid.
     if (!pictures.length) throw new NetError('internal', NO_PICTURES)
     return pictures

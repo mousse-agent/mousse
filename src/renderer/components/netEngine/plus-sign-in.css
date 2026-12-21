@@ -182,7 +182,7 @@ html[data-theme='light'] .plus-signin-hero .plus-signin-btn.primary {
 }
 
 .plus-picture-place {
-  border: 6px solid transparent;
+  border: 4px solid transparent;
   background: var(--ui-hover);
   background-clip: padding-box;
 }

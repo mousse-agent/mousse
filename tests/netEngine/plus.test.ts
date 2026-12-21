@@ -454,6 +454,22 @@ describe('choosing the Mousse ID picture', () => {
     expect(h.sent('plus.profile.set')).toHaveLength(0)
   })
 
+  it('neither keeps nor answers a list read from a helper that restarted meanwhile', async () => {
+    let answer!: (reply: Json) => void
+    const { plus, call } = await picker({}, (op) =>
+      op === 'plus.profile.defaults' ? new Promise<Json>((resolve) => { answer = resolve }) : undefined
+    )
+    const reading = call('netEngine.plus.pictures', {})
+    await settle()
+    const restarted = helper({ 'plus.status': { ...LINKED, linked_account: 'ada@example.com', profile: PROFILE } })
+    plus.attach(restarted.stub)
+    await settle()
+    answer(DEFAULTS)
+    await expect(reading).rejects.toThrow("The Mousse ID request didn't go through.")
+    await expect(call('netEngine.plus.setPicture', { id: 'ember' })).rejects.toThrow(PICTURE_NOT_OFFERED)
+    expect(restarted.sent('plus.profile.set')).toHaveLength(0)
+  })
+
   it('offers only defaults with an id and an address from the signed-in Plus, in Plus order', async () => {
     const defaults = [
       { id: 'lilac', url: 'https://plus.test/v1/avatars/lilac.webp' },

@@ -744,6 +744,12 @@ export interface NetEnginePlusProfile {
   revision: number
 }
 
+/**
+ * What choosing a picture that is not offered (any more) reads as: Plus no longer has it, or the daemon read no list
+ * since it or its helper started. The picker reads the list again once when it sees this.
+ */
+export const PICTURE_NOT_OFFERED = "That picture isn't offered any more. Pick another."
+
 /** One of the default pictures Plus offers (`plus.profile.defaults`): its id and where Plus serves it. */
 export interface NetEnginePlusPicture {
   id: string

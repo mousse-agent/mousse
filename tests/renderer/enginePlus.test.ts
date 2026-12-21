@@ -36,8 +36,18 @@ const LINKED: NetEnginePlus = {
 
 function daemon(
   initial: Partial<NetEngineStatus> = {},
-  /** What `netEngine.plus.signIn` answers, and methods that fail with an error (its message is what shows). */
-  options: { signIn?: Record<string, unknown>; fails?: Record<string, Error> } = {}
+  /**
+   * What `netEngine.plus.signIn` answers, and methods that fail with an error (its message is what shows). For the
+   * picture picker: `setFailsOnce` fails the first `netEngine.plus.setPicture`, `setWaits` holds each one until it
+   * settles, and `offered` is what `netEngine.plus.pictures` answers after its first read.
+   */
+  options: {
+    signIn?: Record<string, unknown>
+    fails?: Record<string, Error>
+    setFailsOnce?: Error
+    setWaits?: Promise<unknown>
+    offered?: typeof PICTURES
+  } = {}
 ) {
   const state: { status: NetEngineStatus } = {
     status: {
@@ -64,9 +74,13 @@ function daemon(
       case 'netEngine.plus.signIn':
         return options.signIn ?? { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
       case 'netEngine.plus.pictures':
-        return { pictures: PICTURES }
+        return { pictures: calls.filter(([name]) => name === method).length > 1 ? (options.offered ?? PICTURES) : PICTURES }
       // The daemon saves the picture and answers the status with the new profile.
       case 'netEngine.plus.setPicture': {
+        const failOnce = options.setFailsOnce
+        options.setFailsOnce = undefined
+        if (failOnce) throw failOnce
+        await options.setWaits
         const plus = state.status.plus!
         const url = PICTURES.find((picture) => picture.id === params.id)!.url
         state.status = { ...state.status, plus: { ...plus, profile: { ...plus.profile!, avatarUrl: url, revision: plus.profile!.revision + 1 } } }
@@ -528,6 +542,63 @@ describe('Choosing the Mousse ID picture', () => {
     expect(marked()).toEqual(['Pistachio'])
     const row = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
     expect(row.querySelector('.settings-item-lead .plus-avatar img')?.getAttribute('src')).toBe(PICTURES[3]!.url)
+  })
+
+  it('picks with Space, and goes to the ends with Home and End', async () => {
+    const d = daemon({ plus: PROFILED })
+    await mount()
+    await click(button('Change picture'))
+    await press('End')
+    expect(focused()).toBe('Pistachio')
+    await press('Home')
+    expect(focused()).toBe('Lilac')
+    expect(d.called('netEngine.plus.setPicture')).toHaveLength(0)
+    await press(' ')
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'lilac' }])
+    expect(marked()).toEqual(['Lilac'])
+  })
+
+  it('keeps focus on the picture being saved: the arrow keys do not move until it is saved', async () => {
+    let saved!: () => void
+    const d = daemon({ plus: PROFILED }, { setWaits: new Promise<void>((resolve) => { saved = resolve }) })
+    await mount()
+    await click(button('Change picture'))
+    await press('ArrowRight')
+    await press('Enter')
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'pistachio' }])
+    await press('ArrowRight')
+    await press('Home')
+    expect(focused()).toBe('Pistachio')
+    expect(tabStops()).toEqual(['Pistachio'])
+    await act(async () => saved())
+    await flush()
+    expect(marked()).toEqual(['Pistachio'])
+    expect(focused()).toBe('Pistachio')
+  })
+
+  it('reads the list again once when a pick finds it no longer offered (a restart), then saves', async () => {
+    const restarted = new Error("That picture isn't offered any more. Pick another.")
+    const d = daemon({ plus: PROFILED }, { setFailsOnce: restarted })
+    await mount()
+    await click(button('Change picture'))
+    await press('ArrowRight')
+    await press('Enter')
+    expect(d.called('netEngine.plus.pictures')).toHaveLength(2)
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'pistachio' }, { id: 'pistachio' }])
+    expect(marked()).toEqual(['Pistachio'])
+    expect(host.querySelector('.plus-picture-picker [role="alert"]')).toBeNull()
+
+    // Plus really no longer offers it: the line shows, and it is not tried again.
+    act(() => root.unmount())
+    root = createRoot(host)
+    const gone = daemon({ plus: PROFILED }, { setFailsOnce: restarted, offered: PICTURES.slice(0, 3) })
+    await mount()
+    await click(button('Change picture'))
+    await press('ArrowRight')
+    await press('Enter')
+    expect(gone.called('netEngine.plus.setPicture')).toHaveLength(1)
+    expect(host.querySelector('.plus-picture-picker [role="alert"]')?.textContent).toBe(restarted.message)
+    expect(marked()).toEqual(['Lagoon'])
   })
 
   it('closes when the profile goes away, and stays closed when it comes back', async () => {
