@@ -450,7 +450,7 @@ it('reads bounded visible page text in an isolated world without inputs or passw
   const { createServer } = await import('node:http')
   const { once } = await import('node:events')
   const { randomUUID } = await import('node:crypto')
-  const { BROWSER_HOST_MAX_PAGE_TEXT_CHARS } = await import('../src/shared/browserHostTransport')
+  const { BROWSER_HOST_MAX_PAGE_TEXT_CHARS, BROWSER_HOST_MAX_TITLE_LENGTH } = await import('../src/shared/browserHostTransport')
   const root = mkdtempSync(join(tmpdir(), 'native-observe-'))
   const homeDir = join(root, 'home')
   const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true, requireOwnership: false })
@@ -464,7 +464,7 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       return
     }
     if (req.url === '/long') {
-      res.end(`<title>Long</title><p>${'A'.repeat(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + 1200)}</p>`)
+      res.end(`<title>${'T'.repeat(BROWSER_HOST_MAX_TITLE_LENGTH + 200)}</title><p>${'A'.repeat(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + 1200)}</p>`)
       return
     }
     if (req.url === '/details') {
@@ -581,6 +581,9 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       const longPage = await mms.browserHost.readPage(thread.id, longTab.id)
       expect(longPage.text.length).toBe(BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
       expect(longPage.textTruncated).toBe(true)
+      expect(longPage.title.length).toBe(BROWSER_HOST_MAX_TITLE_LENGTH)
+      const longFrame = await mms.browserHost.captureFrame(thread.id, longTab.id, { observe: true })
+      expect(longFrame.title?.length).toBe(BROWSER_HOST_MAX_TITLE_LENGTH)
 
       // Slow navigation reports pendingUrl separately from committed url within the bounded wait.
       await mms.browserHost.navigate(thread.id, tab.id, page.documentVersion, { url: `${base}/slow` })

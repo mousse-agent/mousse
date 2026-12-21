@@ -3,6 +3,7 @@ import {
   BROWSER_DOWNLOAD_MAX_RECORDS,
   BROWSER_HOST_MAX_PAGE_TEXT_CHARS,
   BROWSER_HOST_MAX_TABS,
+  BROWSER_HOST_MAX_TITLE_LENGTH,
   BrowserHostTransportError,
   parseBrowserHostFocus,
   type BrowserHostDownloadRecord,
@@ -1037,7 +1038,7 @@ export class NativeTabs {
     return {
       id,
       url: url === 'about:blank' ? '' : url,
-      title: page.getTitle(),
+      title: page.getTitle().slice(0, BROWSER_HOST_MAX_TITLE_LENGTH),
       loading: page.isLoading(),
       canGoBack: page.navigationHistory.canGoBack(),
       canGoForward: page.navigationHistory.canGoForward(),
