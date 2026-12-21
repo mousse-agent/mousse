@@ -4,6 +4,7 @@
  * them, to say which need the owner's approval, and to refuse a typo before asking the helper. Pure, so a window
  * can use it too.
  */
+import type { NetEngineRelayKind } from './local'
 
 /** A route kind (§1.1). `ws` is plain WebSocket to a tunnel client on this computer; `ssh` never crosses the wire. */
 export type RouteKind = 'tcp' | 'wss' | 'ws' | 'ssh'
@@ -433,25 +434,32 @@ export function relayText(destination: string): string {
   return parseRelayDestination(destination)?.text ?? destination.replace(/^relay:\/\//, '')
 }
 
+/** A Mousse relay as the helper names it (§7): `mousse-relay:<relay id hex>`. Its address never leaves the helper. */
+const MOUSSE_RELAY_KEY = /^mousse-relay:[0-9a-f]{64}$/
+
+/** Whether `text` is exactly a Mousse relay's opaque key (lower-case hex id). */
+export const isMousseRelayKey = (text: string): boolean => MOUSSE_RELAY_KEY.test(text)
+
 /**
- * Whether a relay destination is one of Mousse's hosted relays by its name: a `mousse.work` host
- * (`relay://relay-eu1.mousse.work:443`), as the phone names them too.
+ * A relay destination as the helper names one, or undefined: `relay://host:port` (own and other relays), or a Mousse
+ * relay's opaque key. Relay ops (allow, dismiss, remove) send it back as it is.
  */
-export function mousseRelayHost(destination: string): boolean {
-  const host = parseRelayDestination(destination)?.host
-  return !!host && (host === 'mousse.work' || host.endsWith('.mousse.work'))
+export function relayDestination(text: string): string | undefined {
+  const value = text.trim().toLowerCase()
+  if (MOUSSE_RELAY_KEY.test(value)) return value
+  return parseRelayDestination(text)?.destination
 }
 
 /**
- * A relay as a sentence names it, by whose it is: "your relay", "the Mousse relay", or "a relay" for one known as
- * neither. Its address (`relayText`) is for details and tooltips only.
+ * A relay as a sentence names it, by whose it is: "your relay", "the Mousse relay", or "a relay" for any other.
+ * Its address (`relayText`) is for details and tooltips only.
  */
-export function relayName(kind: 'own' | 'mousse' | undefined): string {
+export function relayName(kind: NetEngineRelayKind | undefined): string {
   return kind === 'own' ? 'your relay' : kind === 'mousse' ? 'the Mousse relay' : 'a relay'
 }
 
 /** A relay as a label names it: "Your relay", "Mousse relay", or "Other relay". */
-export function relayLabel(kind: 'own' | 'mousse' | undefined): string {
+export function relayLabel(kind: NetEngineRelayKind | undefined): string {
   return kind === 'own' ? 'Your relay' : kind === 'mousse' ? 'Mousse relay' : 'Other relay'
 }
 
@@ -475,8 +483,6 @@ export interface TicketDestination {
   automatic: boolean
   /** A relay hint's destination, `relay://host:port`: what Connect approves for it. */
   destination?: string
-  /** A relay hint's relay: whose it is, where this computer knows. */
-  kind?: 'own' | 'mousse'
 }
 
 /** A destination as the Connect dialog says it: "Through relay host:port", or "host:port (Class)". */

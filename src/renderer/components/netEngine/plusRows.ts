@@ -49,6 +49,8 @@ export function linkResultText(result: string | undefined): string | undefined {
       return 'The code expired. Sign in again.'
     case 'gone':
       return 'Sign-in ended. Sign in again.'
+    case 'revoked':
+      return 'Mousse ID removed this computer. Sign in to link it again.'
     default:
       return undefined
   }
@@ -78,6 +80,32 @@ export function planLine(plus: NetEnginePlus): string {
   const parts = [paid]
   if (plus.periodEndsAt && plus.plan === 'active') parts.push(`renews ${shortDate(plus.periodEndsAt)}`)
   return parts.join(' · ')
+}
+
+/**
+ * The signed-in card's state word, by Plus's state: green "Connected" only when Plus answers and the hosted relay is
+ * live; "Limited" when Plus answers but no hosted relay registration is live; "Offline since …" when Plus has not
+ * answered. Undefined while not signed in.
+ */
+export function plusStateWord(plus: NetEnginePlus): { text: string; ok: boolean; detail?: string } | undefined {
+  switch (plus.state) {
+    case 'connected':
+      return { text: 'Connected', ok: true }
+    case 'degraded':
+      return {
+        text: 'Limited',
+        ok: false,
+        detail: "Mousse ID answers, but this computer isn't registered on a Mousse relay right now. It keeps trying."
+      }
+    case 'offline':
+      return {
+        text: `Offline since ${new Date(plus.since * 1000).toLocaleString()}`,
+        ok: false,
+        detail: "Mousse ID can't be reached. Showing what was last known."
+      }
+    default:
+      return undefined
+  }
 }
 
 /** At this share of an allowance used, its line turns amber. */
@@ -112,8 +140,8 @@ export function mousseRelayLine(plus: NetEnginePlus): { line: string; warn: bool
 }
 
 /**
- * The status lines under Plus: an allowance used up, the paused-copies line, and the outage line. Lines only;
- * nothing here asks the user anything (design I.3).
+ * The status lines under Plus: an allowance used up and the paused-copies line. Lines only; nothing here asks the
+ * user anything (design I.3).
  */
 export function plusNotices(plus: NetEnginePlus): Array<{ line: string; detail?: string }> {
   const out: Array<{ line: string; detail?: string }> = []
@@ -137,11 +165,6 @@ export function plusNotices(plus: NetEnginePlus): Array<{ line: string; detail?:
       line: 'Copies over the Mousse relay are paused.',
       detail:
         'They resume on their own when more data is available, or finish over the local network.'
-    })
-  if (plus.unreachableSince)
-    out.push({
-      line: "Mousse ID can't be reached. Showing what was last known.",
-      detail: `Since ${new Date(plus.unreachableSince * 1000).toLocaleString()}`
     })
   return out
 }

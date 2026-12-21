@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { NetEnginePlus } from '../../../shared/netEngine/local'
+import { plusLinked, type NetEnginePlus } from '../../../shared/netEngine/local'
 import defaultPicture from '../../assets/avatars/lilac.svg'
 import { UserCircle } from '../../lib/icons'
 
@@ -10,7 +10,7 @@ import { UserCircle } from '../../lib/icons'
 export function PlusAvatar({ plus, large = false }: { plus?: NetEnginePlus; large?: boolean }) {
   const [failed, setFailed] = useState<string>()
   const className = `profile-avatar plus-avatar${large ? ' profile-avatar-large' : ''}`
-  if (!plus?.linked) {
+  if (!plus || !plusLinked(plus)) {
     return <span className={`${className} plus-avatar-empty`} aria-hidden="true"><UserCircle size={large ? 22 : 16} strokeWidth={1.8} /></span>
   }
   // A picture that does not load (offline before it was ever cached, say) shows the default swirl instead.
