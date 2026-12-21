@@ -2,7 +2,7 @@ import type { BotReachView, BotTagDelivery } from '../../../shared/bots/personal
 import { createHash, randomUUID } from 'node:crypto'
 import { open, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import { BOT_CHAT_STOP_TURN_VERSION, BOT_METHODS, BOT_PERSON_KEY, BOT_SPOKEN_SEND_VERSION, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
+import { BOT_CHAT_STOP_TURN_VERSION, BOT_METHODS, BOT_PERSON_KEY, BOT_QUESTION_SEND_VERSION, BOT_SPOKEN_SEND_VERSION, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
 import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
@@ -705,6 +705,8 @@ export class BotRouter implements BotRouterPort {
     }
     // A voice chat's message to a bot's computer from before `spoken`: sent as typed, as to an older daemon here.
     if (sending && ref && owner.spoken !== undefined && (await this.sendVersion(node, 'bots.chat.send')) < BOT_SPOKEN_SEND_VERSION) delete owner.spoken
+    // Which question a reply answers, to a bot's computer from before `questionId`: it answers the message's first question.
+    if (sending && ref && owner.questionId !== undefined && (await this.sendVersion(node, 'bots.chat.send')) < BOT_QUESTION_SEND_VERSION) delete owner.questionId
     // A Stop of the turn shown to a bot's computer from before `activationId`: it stops the owner's reply, as it always did there.
     if (method === 'bots.chat.stop' && owner.activationId !== undefined && (await this.sendVersion(node, method)) < BOT_CHAT_STOP_TURN_VERSION) delete owner.activationId
     // Make private from this window (`offers: false`): the bot takes no offered messages on its computer either, when

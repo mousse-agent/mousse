@@ -5,6 +5,7 @@
  * chat row is journaled in its own transaction, capture runs after every dispatch, and a journal
  * that cannot be written makes the bot stuck rather than run unrecorded (bot-context.md §4).
  */
+import { randomUUID } from 'node:crypto'
 import { readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -91,15 +92,20 @@ describe('bots.chat.send', () => {
     }
   })
 
-  // The owner writes again while the bot answers; the bot reads it once its first reply is written (row `t-table`).
-  // Inputs: what the turn writes after it (an answer in a new row; nothing, its last words being that reply), and
-  // whether the runtime says its read cut the turn with no words after it.
+  // The owner writes again while the bot answers; the bot reads it once its first reply is written (row `t-table`). That
+  // reply is never posted as it stands: it and what the turn writes after it are one message (issue #3620, rule 2), and
+  // the draft is kept until it posts. Inputs: what the turn writes after it (an answer in a new row; more in the same row,
+  // as a runtime that appends does; the draft again; nothing, its last words being that reply; an empty row), and whether
+  // the runtime says its read cut the turn with no words after it.
   it.each([
-    ['an answer after it', { text: 'Then leave Hetzner out.', messageId: 't-answer' }, ['Hourly VPS table', 'Then leave Hetzner out.']],
+    ['an answer after it', { text: 'Then leave Hetzner out.', messageId: 't-answer' }, ['Hourly VPS table\n\nThen leave Hetzner out.']],
+    ['more in the same row', { text: 'Hourly VPS table Then leave Hetzner out.', messageId: 't-table' }, ['Hourly VPS table Then leave Hetzner out.']],
+    ['the draft again', { text: 'Hourly VPS table\n\nWithout Hetzner: 3 hosts.', messageId: 't-answer' }, ['Hourly VPS table\n\nWithout Hetzner: 3 hosts.']],
     ['nothing after it', { text: 'Hourly VPS table', messageId: 't-table' }, ['Hourly VPS table']],
-    ['only an applet added to its row', { text: 'Hourly VPS table\n\n[Prices applet]', messageId: 't-table' }, ['Hourly VPS table', '[Prices applet]']],
-    ['nothing after it, and the runtime says the read cut it', { text: 'Hourly VPS table', messageId: 't-table', unanswered: true }, ['Hourly VPS table']]
-  ] as const)('a reply written before the owner\'s next message reaches them as it stands, once (%s)', async (_label, end, replies) => {
+    ['only an applet added to its row', { text: 'Hourly VPS table\n\n[Prices applet]', messageId: 't-table' }, ['Hourly VPS table\n\n[Prices applet]']],
+    ['an empty last row', { text: '', messageId: 't-empty' }, ['Hourly VPS table']],
+    ['nothing after it, and the runtime says the read cut it', { text: 'Hourly VPS table', messageId: 't-table', unanswered: true }, []]
+  ] as const)('a reply written before the owner\'s next message waits for the one reply that answers both (%s)', async (_label, end, replies) => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: `vps-${_label}` })
     await flush()
     const activationId = message.activationId!
@@ -108,21 +114,58 @@ describe('bots.chat.send', () => {
     steer.attached()
     const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
     const read = steer.take()!
+    // The turn is told its reply so far was not sent and goes out with what it writes next.
+    expect(read.text).toContain('has not been sent yet: it reaches them together with what you write next, as one reply')
     steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
-    // Shown at once, under the message it answers, and journaled as the thread row it is, so memory holds it once.
-    const table = chatOf(f, botId).find((row) => row.author === 'bot' && row.text === 'Hourly VPS table')
-    expect(table?.replyTo?.id).toBe(message.id)
-    expect(f.journal.find((row) => row.text === 'Hourly VPS table')?.standsFor).toBe(`${f.store.dispatch(activationId, 1)!.threadId}:t-table`)
+    const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
+    expect(posted()).toEqual([])
     await finish(f, running.payload, 'completed', end)
-    const posted = chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
-    expect(posted).toEqual(replies)
-    expect(chatOf(f, botId).findIndex((row) => row.id === table!.id)).toBeGreaterThan(chatOf(f, botId).findIndex((row) => row.id === second.message.id))
-    // Cut with no words after the owner's message: the turn goes on to answer it, told the reply already went out and
-    // never handed it back as an unsent draft to write again.
+    expect(posted()).toEqual(replies)
+    const reply = chatOf(f, botId).find((row) => row.activationId === activationId && row.author === 'bot')
+    if (reply) expect(chatOf(f, botId).findIndex((row) => row.id === reply.id)).toBeGreaterThan(chatOf(f, botId).findIndex((row) => row.id === second.message.id))
+    // Cut with no words after the owner's message: the turn goes on to answer it, handed its draft as not sent.
     if ('unanswered' in end) {
-      expect(f.store.dispatch(activationId, 2)?.prompt.text).toContain('already reached them')
-      expect(f.store.dispatch(activationId, 2)?.prompt.text).not.toContain('Hourly VPS table')
-    }
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).toContain('Not sent yet: «Hourly VPS table»')
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).not.toContain('already reached them')
+    } else expect(f.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `draft:${activationId}`)).toBeUndefined()
+  })
+
+  // Two owner messages reach the same turn: each read takes the reply written by then into the draft, and the turn's last
+  // row may be the second snapshot itself, go on from it, or be new. Each part shows once (review R2).
+  it.each([
+    ['the second snapshot is the last row', { text: 'Two have parking.', messageId: 't-2' }, 'Found three flats.\n\nTwo have parking.'],
+    ['the last row goes on from the second snapshot', { text: 'Two have parking. One is by the park.', messageId: 't-2' }, 'Found three flats.\n\nTwo have parking. One is by the park.'],
+    ['a new last row', { text: 'One is by the park.', messageId: 't-3' }, 'Found three flats.\n\nTwo have parking.\n\nOne is by the park.'],
+    ['nothing after the second', { text: '', messageId: 't-3' }, 'Found three flats.\n\nTwo have parking.']
+  ] as const)('two messages that reach one turn: each part of its reply shows once (%s)', async (_label, end, reply) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Search flats near the park', clientRequestId: `flats-${_label}` })
+    await flush()
+    const activationId = message.activationId!
+    const running = await start(f, activationId)
+    const steer = running.prepared.steer!
+    steer.attached()
+    await f.bots.service.chatAccept({ botId, text: 'with parking', clientRequestId: `parking-${_label}` })
+    const first = steer.take()!
+    steer.accepted(first.token, { messageId: 't-1', text: 'Found three flats.' })
+    await f.bots.service.chatAccept({ botId, text: 'and near a park', clientRequestId: `park-${_label}` })
+    const second = steer.take()!
+    steer.accepted(second.token, { messageId: 't-2', text: 'Two have parking.' })
+    await finish(f, running.payload, 'completed', end)
+    expect(chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)).toEqual([reply])
+  })
+
+  it('a reply the owner\'s next message reached is posted when the turn then fails', async () => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: 'vps-fails' })
+    await flush()
+    const activationId = message.activationId!
+    const running = await start(f, activationId)
+    const steer = running.prepared.steer!
+    steer.attached()
+    await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: 'hetzner-fails' })
+    const read = steer.take()!
+    steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
+    await finish(f, running.payload, 'failed', { outcome: { error: 'boom' } })
+    expect(chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot' && row.kind === 'text').map((row) => row.text)).toEqual(['Hourly VPS table'])
   })
 
   it('a message saved just before Mousse stops is still answered: its activation is queued with it', async () => {
@@ -158,6 +201,36 @@ describe('bots.chat.send', () => {
     }
     expect(chatOf(f, botId).filter((message) => message.activationId === chat.id || message.activationId === run.id).map((message) => [message.kind, message.text]))
       .toEqual([['text', 'What came in today?'], ['text', 'Two invoices.'], ['run_report', 'Nothing new.']])
+  })
+
+  // An older build never showed the report of work on a saved request: a chat turn of its own (`job:work-reply:…`)
+  // rewrote it, and the `managed-work:` mark stayed until that reply posted. After the update, startup posts the report
+  // only for work no rewrite answered for (review R3). Inputs: the rewrite posted its reply; it waited to start; there was
+  // none (work of this build whose report Mousse stopped before writing).
+  it.each(['posted', 'queued', 'none'] as const)('after an update, a managed job\'s report is posted at startup only when no older rewrite answered for it (%s)', async (rewrite) => {
+    const engine = f.bots as unknown as { postReply: (...args: unknown[]) => void }
+    const postReply = engine.postReply
+    engine.postReply = () => {}
+    const run = await f.bots.activate({ botId, input: 'Find a soup recipe', clientRequestId: `soup-${rewrite}` })
+    await runDispatch(f, run.id, 1, { text: 'Tomato soup, 30 minutes.' })
+    engine.postReply = postReply
+    f.store.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.kind', 'work', '$.title', 'Soup', '$.from', id, '$.managedAsk', 'ask_older') WHERE id = ?", run.id)
+    const rewriteId = `act_${randomUUID()}`
+    if (rewrite !== 'none') f.store.db.transaction(() => f.bots.queueChatInTx(botId, `job:work-reply:${run.id}:1`, 'The work for your owner ended. Its findings follow.', rewriteId))
+    if (rewrite === 'posted') {
+      f.store.moveActivation(rewriteId, ['queued'], 'done')
+      f.bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Here is what I found: tomato soup.', activationId: rewriteId, lane: 'chat' })
+    } else if (rewrite === 'queued') f.store.run("INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, 'ask_older')", botId, `managed-work:${run.id}`)
+    for (let restart = 0; restart < 2; restart++) {
+      f.bots.close()
+      f.bots = new BotEngine(f.host)
+      await f.bots.reconcileOnStartup()
+      await flush()
+    }
+    const answers = chatOf(f, botId).filter((message) => message.author === 'bot' && (message.activationId === run.id || message.activationId === rewriteId)).map((message) => message.text)
+    expect(answers).toEqual(rewrite === 'posted' ? ['Here is what I found: tomato soup.'] : ['Tomato soup, 30 minutes.'])
+    if (rewrite === 'queued') expect(f.store.activation(rewriteId)?.status).toBe('cancelled')
+    expect(f.store.get("SELECT 1 FROM bot_memory_state WHERE key GLOB 'managed-work:*'")).toBeUndefined()
   })
 
   it('each chat row and its journal row share one transaction; the owner\'s row is journaled before any dispatch starts', async () => {
