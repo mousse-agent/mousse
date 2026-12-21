@@ -148,9 +148,10 @@ describe('messages sent one after another', () => {
       expect(prepared.prompt).toContain('what changed in the release?')
       expect(prepared.prompt).toContain('and is it merged?')
       if (draft) expect(prepared.prompt).toContain(`«${draft}»`)
-      await finish(f, next, 'completed', { text: 'Two fixes landed, and yes, it merged.' })
+      // What was held back goes out with the answer, once, as one message.
+      await finish(f, next, 'completed', { text: 'And yes, it merged.' })
       expect(chatOf(f, botId).filter((message) => message.activationId === turn && message.author === 'bot')).toMatchObject([
-        { kind: 'text', text: 'Two fixes landed, and yes, it merged.', replyTo: { id: follow } }
+        { kind: 'text', text: draft ? `${draft}\n\nAnd yes, it merged.` : 'And yes, it merged.', replyTo: { id: follow } }
       ])
       expect(f.store.activation(turn)?.status).toBe('done')
     })
@@ -192,10 +193,11 @@ describe('messages sent one after another', () => {
     expect(prepared.history).toBe('thread')
     expect(prepared.prompt).toContain('Your draft, not sent: «Hi! What can I do?»')
     expect(prepared.prompt).toContain('check the flat')
-    await finish(f, next, 'completed', { text: 'Hi — checking the flat.' })
+    // The held draft and the next dispatch's reply post once, as one message: the draft is never dropped (review R1).
+    await finish(f, next, 'completed', { text: 'Checking the flat now.' })
     expect(replies()).toHaveLength(1)
     if (tool === 'read') expect(replies().at(-1)?.chips).toContainEqual({ icon: 'read', text: 'read your threads' })
-    expect(replies().at(-1)).toMatchObject({ text: 'Hi — checking the flat.', replyTo: { id: second.message.id } })
+    expect(replies().at(-1)).toMatchObject({ text: 'Hi! What can I do?\n\nChecking the flat now.', replyTo: { id: second.message.id } })
     expect(replies().at(-1)!.seq).toBeGreaterThan(second.message.seq)
     expect(f.bots.service.get(botId).summary.unread).toBe(1)
   })
@@ -223,18 +225,18 @@ describe('messages sent one after another', () => {
       }
       await f.bots.reconcileOnStartup()
       expect(replies()).toHaveLength(1)
-      if (end === 'restart-done') expect(replies()[0]?.text).toBe('Hi — checking the flat.')
+      if (end === 'restart-done') expect(replies()[0]?.text).toBe('Hi! What can I do?\n\nHi — checking the flat.')
     } else {
       const { payload: next } = await start(f, turn, 2)
       if (end === 'third') {
         const third = await f.bots.service.chatSend({ botId, text: 'and the roof', clientRequestId: 'm3' })
         await finish(f, next, 'completed', { text: 'Checking the flat.' })
-        // Held again: the newest draft, which the continuation wrote with the first in hand, replaces it.
+        // Held again: what the continuation wrote joins the draft, which goes out once with the last reply.
         expect(replies()).toHaveLength(0)
         const last = await start(f, turn, 3)
-        expect(last.prepared.prompt).toContain('Your draft, not sent: «Checking the flat.»')
-        await finish(f, last.payload, 'completed', { text: 'Checking the flat and the roof.' })
-        expect(replies().map((m) => m.text)).toEqual(['Checking the flat and the roof.'])
+        expect(last.prepared.prompt).toContain('Your draft, not sent: «Hi! What can I do?\n\nChecking the flat.»')
+        await finish(f, last.payload, 'completed', { text: 'The roof too.' })
+        expect(replies().map((m) => m.text)).toEqual(['Hi! What can I do?\n\nChecking the flat.\n\nThe roof too.'])
         expect(replies().at(-1)).toMatchObject({ replyTo: { id: third.message.id } })
       } else {
         if (end === 'stop') await f.bots.service.chatStop(botId)
@@ -266,7 +268,7 @@ describe('messages sent one after another', () => {
     if (arrives) f.bots.settle(two.payload, { text: 'Hi — checking the flat.' })
     else f.timers.filter((timer) => timer.ms === 5000).at(-1)!.fn()
     await flush()
-    expect(replies().map((m) => m.text)).toEqual([arrives ? 'Hi — checking the flat.' : 'Hi! What can I do?'])
+    expect(replies().map((m) => m.text)).toEqual([arrives ? 'Hi! What can I do?\n\nHi — checking the flat.' : 'Hi! What can I do?'])
   })
 
   it('a follow-up the turn never read before it failed gets a turn of its own that holds it', async () => {

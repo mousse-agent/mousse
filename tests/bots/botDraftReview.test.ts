@@ -28,8 +28,8 @@ it.each(['paused', 'waiting_grant'] as const)('restart preserves an unsent draft
   expect(texts(one.id)).toHaveLength(0)
   // The interrupted continuation is released with the same saved request.
   f.store.moveActivation(one.id, [f.store.activation(one.id)!.status], 'running', { endReason: null })
-  await finish(f, (await start(f, one.id, f.store.lastMainDispatch(one.id)!.n)).payload, 'completed', { text: 'Hi — the flat is free.' })
-  expect(texts(one.id).map(m => m.text)).toEqual(['Hi — the flat is free.'])
+  await finish(f, (await start(f, one.id, f.store.lastMainDispatch(one.id)!.n)).payload, 'completed', { text: 'The flat is free.' })
+  expect(texts(one.id).map(m => m.text)).toEqual(['Hi! What can I do?\n\nThe flat is free.'])
 })
 // What the turn did never decides it: the owner wrote again, so its one reply answers both (issue #3620, rule 2).
 it.each(['read', 'edit'] as const)('Codex authority %s without a tool ledger holds the reply', async tool => {
@@ -57,8 +57,8 @@ it.each(['applet', 'card', 'picture', 'markdown-picture', 'picture-path'] as con
   expect(texts(one.id)).toHaveLength(posted ? 1 : 0)
   expect(f.store.dispatch(one.id, 2)?.prompt.text).toContain(posted ? 'already sent' : 'Your draft, not sent: «Here is the result.»')
   if (posted) return
-  await finish(f, (await start(f, one.id, 2)).payload, 'completed', { text: 'Here is the result, and the flat is free.' })
-  expect(texts(one.id).map(m => m.text.slice(0, m.plainFrom).trim())).toEqual(['Here is the result, and the flat is free.'])
+  await finish(f, (await start(f, one.id, 2)).payload, 'completed', { text: 'The flat is free.' })
+  expect(texts(one.id).map(m => m.text.slice(0, m.plainFrom).trim())).toEqual(['Here is the result.\n\nThe flat is free.'])
   if (part === 'card') expect(texts(one.id)[0]?.cards).toMatchObject([{ type: 'facts' }])
   if (part === 'picture') expect(texts(one.id)[0]?.attachments).toHaveLength(1)
 })
@@ -105,7 +105,7 @@ it.each([
   if (end === 'stop') {
     await f.bots.service.chatStop(botId)
     await finish(f, continuation.payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
-  } else await finish(f, continuation.payload, 'completed', { text: 'Hi — the flat is free.' })
-  expect(texts(one.id).map(m => m.text)).toEqual([end === 'stop' ? 'Hi! What can I do?' : 'Hi — the flat is free.'])
+  } else await finish(f, continuation.payload, 'completed', { text: 'The flat is free.' })
+  expect(texts(one.id).map(m => m.text)).toEqual([end === 'stop' ? 'Hi! What can I do?' : 'Hi! What can I do?\n\nThe flat is free.'])
   expect(draft()).toBeUndefined()
 })

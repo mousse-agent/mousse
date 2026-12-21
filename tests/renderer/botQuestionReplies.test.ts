@@ -139,6 +139,19 @@ describe('a question in the bot chat', () => {
     expect(fake.client.answerQuestion).toHaveBeenCalledWith('flats', 'q_2', 'Sunday', expect.any(String))
   })
 
+  // "Other…" under the second question: the owner's words answer that question, not the first (review R6).
+  it('"Other…" under the second of two questions sends the reply as an answer to that question', async () => {
+    const words = 'I found two.\n\n1. Which flat?\n2. Which day?'
+    const flat = { questionId: 'q_1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const }
+    const day = { questionId: 'q_2', choices: [{ label: 'Saturday' }, { label: 'Sunday' }], other: true, status: 'open' as const }
+    await open([message(2, { id: 'rb', text: `${words}\n\n1. Flat A · Flat B\n\n2. Saturday · Sunday`, plainFrom: words.length, question: flat, questions: [flat, day] })])
+    await click(button('Other…', host.querySelector<HTMLElement>('[aria-label="Question 2"]')!))
+    await act(async () => { useBotsStore.getState().setDraft('flats', 'Sunday afternoon') })
+    await act(async () => { await useBotsStore.getState().send('flats') })
+    await settle()
+    expect(fake.client.send).toHaveBeenCalledWith('flats', 'Sunday afternoon', expect.any(String), [], 'rb', { questionId: 'q_2' })
+  })
+
   it('keeps a question answerable when a request fails', async () => {
     await open([bubble()])
     vi.mocked(fake.client.answerQuestion).mockRejectedValueOnce(Object.assign(new Error('Method not found'), { code: 'method_not_found' }))

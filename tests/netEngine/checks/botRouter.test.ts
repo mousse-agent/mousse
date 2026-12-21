@@ -26,7 +26,7 @@ import { NetError, newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { BOT_SHOWN_FILE_VERSION, botFileRef, shownFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
-import { BOT_CHAT_STOP_TURN_VERSION, BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
+import { BOT_CHAT_STOP_TURN_VERSION, BOT_QUESTION_SEND_VERSION, BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
 import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
 import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
@@ -397,6 +397,30 @@ describe('a window’s calls about a bot of another computer', () => {
       }
       expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Spoken there' }))
       expect(send.mock.lastCall![0]).not.toHaveProperty('spoken')
+    } finally {
+      send.mockRestore()
+    }
+  }, 60_000)
+
+  it("hands which question a reply answers to the bot's computer, and sends one from before that word the reply alone", async () => {
+    const send = vi.spyOn(owner.mms.personalBots!.service, 'chatAccept')
+    const client = viewer.mms.bridge.router.client
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    const questionId = 'q_00000000-0000-4000-8000-000000000000'
+    try {
+      await viewer.dispatch('bots.chat.send', { botId: q, text: 'Sunday', clientRequestId: 'router-question-1', replyTo: 'bm_asked', questionId })
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Sunday', replyTo: 'bm_asked', questionId }))
+      const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+        const versions = await offered.apply(client, args)
+        return versions && { ...versions, 'bots.chat.send': BOT_QUESTION_SEND_VERSION - 1 }
+      })
+      try {
+        await viewer.dispatch('bots.chat.send', { botId: q, text: 'Saturday', clientRequestId: 'router-question-2', replyTo: 'bm_asked', questionId })
+      } finally {
+        older.mockRestore()
+      }
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Saturday', replyTo: 'bm_asked' }))
+      expect(send.mock.lastCall![0]).not.toHaveProperty('questionId')
     } finally {
       send.mockRestore()
     }

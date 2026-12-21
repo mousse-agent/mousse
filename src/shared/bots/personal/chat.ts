@@ -229,6 +229,11 @@ export interface BotChatQuote {
   author: 'owner' | 'bot'
   text: string
   gone?: boolean
+  /**
+   * The composer's reply to one of the questions a message asked together (`BotChatMessage.questions`, its "Other…"): which
+   * one it answers. A window's own; never on a message's `replyTo`.
+   */
+  questionId?: string
 }
 
 /** One bot as the Bots section and Recent list it. */

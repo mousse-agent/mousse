@@ -132,6 +132,27 @@ describe('a question in the chat', () => {
   })
 })
 
+describe('a reply that asks several questions', () => {
+  // Review R6 and R7: "Other…" under one of them names it, and every answer refreshes the one bubble in every window.
+  it('"Other…" under the second question answers that one, and each answer refreshes the bubble they share', async () => {
+    const turn = await chatTurn('Find me a flat to view this week.', 'pair')
+    const asks = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: [FLATS, { question: 'Which day suits you?', choices: ['Saturday', 'Sunday'] }] })).text) as { questionIds: string[] }
+    await finish(f, turn.payload, 'completed', { text: 'I found two.' })
+    const bubble = chatOf(f, botId).find((message) => message.author === 'bot' && message.activationId === turn.activation.id)!
+    const shown: BotChatMessage[] = []
+    f.bots.events.on('message', ({ message }: { message: BotChatMessage }) => { if (message.id === bubble.id) shown.push(message) })
+    // The words answer the second question, though the first is still open: the reply says which one.
+    const typed = await f.bots.service.chatSend({ botId, text: 'Sunday afternoon', clientRequestId: 'pair-typed', replyTo: bubble.id, questionId: asks.questionIds[1]! })
+    expect(f.store.question(asks.questionIds[1]!)).toMatchObject({ status: 'answered', answerMessage: typed.message.id })
+    expect(f.store.question(asks.questionIds[0]!)?.status).toBe('open')
+    expect(shown.at(-1)?.questions?.map((question) => question.status)).toEqual(['open', 'answered'])
+    // An id this message doesn't show names nothing: the words answer its first question still open.
+    await f.bots.service.chatSend({ botId, text: 'Flat B', clientRequestId: 'pair-unknown', replyTo: bubble.id, questionId: 'q_00000000-0000-4000-8000-000000000000' })
+    expect(f.store.question(asks.questionIds[0]!)?.status).toBe('answered')
+    expect(shown.at(-1)?.questions?.map((question) => question.status)).toEqual(['answered', 'answered'])
+  })
+})
+
 describe('what a question never does', () => {
   it('question_ask after escalate in the same turn is refused: a tap at the wall would only wait behind it', async () => {
     const turn = await chatTurn('Book the viewing for me', 'w1')

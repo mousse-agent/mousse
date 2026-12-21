@@ -3080,8 +3080,12 @@ export class BotStore {
   }
 
   /** Every message about a question: its bubble, and the owner's message that answered it. */
+  /**
+   * The bot rows that show a question: its bubble (`bot_questions.message_id`, which a reply that asked several shares, its
+   * `question_id` naming only the first), its nudges, and the owner's answer.
+   */
   messagesForQuestion(questionId: string): BotMessageRow[] {
-    return this.all('SELECT * FROM bot_messages WHERE question_id = ? ORDER BY seq', questionId).map(messageOf)
+    return this.all('SELECT * FROM bot_messages WHERE question_id = ? OR id = (SELECT message_id FROM bot_questions WHERE id = ?) ORDER BY seq', questionId, questionId).map(messageOf)
   }
 
   /**

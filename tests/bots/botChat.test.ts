@@ -5,6 +5,7 @@
  * chat row is journaled in its own transaction, capture runs after every dispatch, and a journal
  * that cannot be written makes the bot stuck rather than run unrecorded (bot-context.md §4).
  */
+import { randomUUID } from 'node:crypto'
 import { readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -129,6 +130,30 @@ describe('bots.chat.send', () => {
     } else expect(f.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `draft:${activationId}`)).toBeUndefined()
   })
 
+  // Two owner messages reach the same turn: each read takes the reply written by then into the draft, and the turn's last
+  // row may be the second snapshot itself, go on from it, or be new. Each part shows once (review R2).
+  it.each([
+    ['the second snapshot is the last row', { text: 'Two have parking.', messageId: 't-2' }, 'Found three flats.\n\nTwo have parking.'],
+    ['the last row goes on from the second snapshot', { text: 'Two have parking. One is by the park.', messageId: 't-2' }, 'Found three flats.\n\nTwo have parking. One is by the park.'],
+    ['a new last row', { text: 'One is by the park.', messageId: 't-3' }, 'Found three flats.\n\nTwo have parking.\n\nOne is by the park.'],
+    ['nothing after the second', { text: '', messageId: 't-3' }, 'Found three flats.\n\nTwo have parking.']
+  ] as const)('two messages that reach one turn: each part of its reply shows once (%s)', async (_label, end, reply) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Search flats near the park', clientRequestId: `flats-${_label}` })
+    await flush()
+    const activationId = message.activationId!
+    const running = await start(f, activationId)
+    const steer = running.prepared.steer!
+    steer.attached()
+    await f.bots.service.chatAccept({ botId, text: 'with parking', clientRequestId: `parking-${_label}` })
+    const first = steer.take()!
+    steer.accepted(first.token, { messageId: 't-1', text: 'Found three flats.' })
+    await f.bots.service.chatAccept({ botId, text: 'and near a park', clientRequestId: `park-${_label}` })
+    const second = steer.take()!
+    steer.accepted(second.token, { messageId: 't-2', text: 'Two have parking.' })
+    await finish(f, running.payload, 'completed', end)
+    expect(chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)).toEqual([reply])
+  })
+
   it('a reply the owner\'s next message reached is posted when the turn then fails', async () => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: 'vps-fails' })
     await flush()
@@ -176,6 +201,36 @@ describe('bots.chat.send', () => {
     }
     expect(chatOf(f, botId).filter((message) => message.activationId === chat.id || message.activationId === run.id).map((message) => [message.kind, message.text]))
       .toEqual([['text', 'What came in today?'], ['text', 'Two invoices.'], ['run_report', 'Nothing new.']])
+  })
+
+  // An older build never showed the report of work on a saved request: a chat turn of its own (`job:work-reply:…`)
+  // rewrote it, and the `managed-work:` mark stayed until that reply posted. After the update, startup posts the report
+  // only for work no rewrite answered for (review R3). Inputs: the rewrite posted its reply; it waited to start; there was
+  // none (work of this build whose report Mousse stopped before writing).
+  it.each(['posted', 'queued', 'none'] as const)('after an update, a managed job\'s report is posted at startup only when no older rewrite answered for it (%s)', async (rewrite) => {
+    const engine = f.bots as unknown as { postReply: (...args: unknown[]) => void }
+    const postReply = engine.postReply
+    engine.postReply = () => {}
+    const run = await f.bots.activate({ botId, input: 'Find a soup recipe', clientRequestId: `soup-${rewrite}` })
+    await runDispatch(f, run.id, 1, { text: 'Tomato soup, 30 minutes.' })
+    engine.postReply = postReply
+    f.store.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.kind', 'work', '$.title', 'Soup', '$.from', id, '$.managedAsk', 'ask_older') WHERE id = ?", run.id)
+    const rewriteId = `act_${randomUUID()}`
+    if (rewrite !== 'none') f.store.db.transaction(() => f.bots.queueChatInTx(botId, `job:work-reply:${run.id}:1`, 'The work for your owner ended. Its findings follow.', rewriteId))
+    if (rewrite === 'posted') {
+      f.store.moveActivation(rewriteId, ['queued'], 'done')
+      f.bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Here is what I found: tomato soup.', activationId: rewriteId, lane: 'chat' })
+    } else if (rewrite === 'queued') f.store.run("INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, 'ask_older')", botId, `managed-work:${run.id}`)
+    for (let restart = 0; restart < 2; restart++) {
+      f.bots.close()
+      f.bots = new BotEngine(f.host)
+      await f.bots.reconcileOnStartup()
+      await flush()
+    }
+    const answers = chatOf(f, botId).filter((message) => message.author === 'bot' && (message.activationId === run.id || message.activationId === rewriteId)).map((message) => message.text)
+    expect(answers).toEqual(rewrite === 'posted' ? ['Here is what I found: tomato soup.'] : ['Tomato soup, 30 minutes.'])
+    if (rewrite === 'queued') expect(f.store.activation(rewriteId)?.status).toBe('cancelled')
+    expect(f.store.get("SELECT 1 FROM bot_memory_state WHERE key GLOB 'managed-work:*'")).toBeUndefined()
   })
 
   it('each chat row and its journal row share one transaction; the owner\'s row is journaled before any dispatch starts', async () => {

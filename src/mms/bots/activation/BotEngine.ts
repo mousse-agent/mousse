@@ -3757,14 +3757,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Keeps `text`, dispatch `n`'s reply, as the turn's one draft. A draft of an earlier dispatch, which this one was given
-   * to answer everything with (`continuationPrompt`), is replaced; one of the same dispatch (the owner's message reached
-   * it, `chatSteerText`) goes on in `text` (`withDraft`). Either keeps its chips and the message it answers. `chips`: the
-   * dispatch's, once it ended. Inside the caller's transaction.
+   * Keeps `text`, dispatch `n`'s reply, as part of the turn's one draft: what is held already goes on in it
+   * (`withDraft`), whichever dispatch held it, as the turn is told (`chatSteerText`, `continuationPrompt`), so nothing it
+   * held is lost and nothing shows twice. It keeps its chips and the message it answers. `chips`: the dispatch's, once
+   * it ended. Inside the caller's transaction.
    */
   private holdChatDraft(row: BotActivationRow, n: number, text: string | undefined, chips: readonly BotChip[] = []): boolean {
     const held = this.chatDraft(row)
-    const words = held?.n === n ? withDraft(held.text, text) : text
+    const words = held ? withDraft(held.text, text) : text
     if (!words?.trim()) return false
     const replyTo = held?.replyTo ?? this.answeredOwnerMessageOf(row.id)
     const draft: HeldChatDraft = { n, text: words, ...(replyTo ? { replyTo } : {}), chips: [...(held?.chips ?? []), ...chips] }
@@ -7938,10 +7938,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.pendingReplies.get(key)?.timer.clear()
     this.pendingReplies.delete(key)
     this.lateTexts.delete(key)
-    // The reply the owner's message reached (`holdReplyBeforeSteer`) and what the turn wrote after it are one reply: the
-    // draft, then the rest, once (`withDraft`), or the draft alone when it wrote nothing more. Never lost, never twice.
+    // A held reply (the owner's message reached it, `holdReplyBeforeSteer`, or the turn ended before reading it,
+    // `holdChatDraft`) and what the turn wrote after it, in this dispatch or the next, are one reply: the draft, then the
+    // rest, each once (`withDraft`), or the draft alone when it wrote nothing more. Never lost, never twice.
     const steered = row.lane === 'chat' ? this.chatDraft(row) : undefined
-    if (steered?.n === dispatch.n && steered.text.trim()) {
+    if (steered?.text.trim()) {
       if (!text?.trim()) draftReplyTo ??= steered.replyTo
       text = withDraft(steered.text, text)
     }
@@ -8496,7 +8497,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const draft = this.chatDraft(row)
       const sent = this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' LIMIT 1", row.id) ? ' What you wrote before it already reached them.' : ''
       const said = draft?.text.trim() ? ` Not sent yet: «${draft.text.trim()}».` : ''
-      return `[Mousse] Your owner wrote again while you were answering, and nothing you wrote after their new message answered them.${sent}${said} Their messages:\n\n${this.ownerWords(row.botId, row.id)}\n\nAnswer them now, in one reply. Never write "${RUNTIME_PLACEHOLDER_REPLY}" yourself.`
+      return `[Mousse] Your owner wrote again while you were answering, and nothing you wrote after their new message answered them.${sent}${said} Their messages:\n\n${this.ownerWords(row.botId, row.id)}\n\nAnswer them now, in one reply${said ? ': what was not sent goes out with it, so don\'t repeat it' : ''}. Never write "${RUNTIME_PLACEHOLDER_REPLY}" yourself.`
     }
     const answerLine = (answer: BotEscalationRow): string => {
       const title = this.chat.card(answer).title
@@ -8565,7 +8566,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Its reply was held back as a draft (`canHoldChatDraft`) and given back here, so the one reply answers everything;
     // only a reply that had to go out as it was (an applet, a picture, a reply before a wall) is said to be sent.
     const draft = row.lane === 'chat' && (input.afterReport || allowed?.length) ? this.chatDraft(row) : undefined
-    const held = draft ? `Your draft, not sent: «${draft.text}». Answer everything in one reply, keeping what the draft found.` : ''
+    const held = draft ? `Your draft, not sent: «${draft.text}». It reaches them together with what you write now, as one reply: go on from it, without repeating it.` : ''
     if (row.lane === 'chat' && updates) {
       const before = draft ? `The owner wrote again before your reply went out. ${held}` : input.afterReport ? 'The owner wrote again while you were answering; your reply so far was already sent to them.' : lead
       const allowedLine = allowed?.length ? ` The owner also allowed you to ${allowed.join(' and ')}; you have it now.` : ''
@@ -10531,6 +10532,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * activations from before the chat (no selection) never had one.
    */
   private postMissingReplies(): void {
+    this.retireWorkReplies()
     // Each bot's latest finished chat and run are found once: a subquery per activation made this
     // activations × activations a bot, about half a second at startup with 1,700 activations.
     const rows = this.store.all(`WITH chat AS (SELECT bot_id, MAX(ended_at) AS last FROM bot_activations WHERE lane = 'chat' AND status = 'done' GROUP BY bot_id),
@@ -10547,6 +10549,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         // Its end path already owns the bounded wait for the executor's final words.
         if (this.pendingReplies.has(`${row.id}:${main.n}`)) continue
         if (!ENDED_ACTIVATION_STATUSES.has(row.status) && this.chatDraft(row)) continue
+        // An older build's turn already answered for this work, or still does: its report was never meant to show.
+        if (row.trigger.kind === 'work' && row.trigger.managedAsk && this.olderRewrite(row.id)) continue
         this.postReply(row, main, row.result ?? '', false)
       } catch (error) {
         console.warn('a bot message could not be written at startup', { activationId: id, error: error instanceof Error ? error.message : String(error) })
@@ -10556,27 +10560,34 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const row = this.store.activation(String(entry.id))
       if (row) this.postChatDraft(row)
     }
-    this.retireWorkReplies()
   }
 
   /**
-   * An older build had a turn of its own rewrite the report of work on a saved owner request. What it left goes: the
-   * report of such work that ended is posted as it is, which closes the request as `postReply` reads it, and its
-   * rewrite turns that wait never start.
+   * An older build had a turn of its own rewrite the report of work on a saved owner request (`job:work-reply:…`), and
+   * never showed the report itself. What it left goes, before the missing replies are posted: its rewrite turns that
+   * wait never start, and the report of such work that ended and that no rewrite answered for is posted as it is, which
+   * closes the request as `postReply` reads it.
    */
   private retireWorkReplies(): void {
+    for (const row of this.store.activationsWith(['queued']))
+      if (row.lane === 'chat' && row.idempotencyKey.startsWith('job:work-reply:')) this.store.moveActivation(row.id, ['queued'], 'cancelled', { endReason: 'superseded' })
     for (const entry of this.store.all("SELECT bot_id, key FROM bot_memory_state WHERE key GLOB 'managed-work:*'")) {
       try {
         const work = this.store.activation(String(entry.key).slice('managed-work:'.length))
         const main = work?.status === 'done' ? this.store.lastMainDispatch(work.id) : undefined
-        if (work && main?.endedAt && !this.store.message(`bm_${work.id}_d${main.n}`)) this.postReply(work, main, work.result ?? '', false)
+        if (work && main?.endedAt && !this.store.message(`bm_${work.id}_d${main.n}`) && !this.olderRewrite(work.id)) this.postReply(work, main, work.result ?? '', false)
         this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', String(entry.bot_id), String(entry.key))
       } catch (error) {
         console.warn('a report kept for an older build could not be posted', { key: entry.key, error: error instanceof Error ? error.message : String(error) })
       }
     }
-    for (const row of this.store.activationsWith(['queued']))
-      if (row.lane === 'chat' && row.idempotencyKey.startsWith('job:work-reply:')) this.store.moveActivation(row.id, ['queued'], 'cancelled', { endReason: 'superseded' })
+  }
+
+  /** An older build's turn that rewrote work `workId`'s report: `posted` once one wrote to the chat, `running` while one goes. */
+  private olderRewrite(workId: string): 'posted' | 'running' | undefined {
+    const turns = this.store.all('SELECT id, status FROM bot_activations WHERE idempotency_key GLOB ?', `job:work-reply:${workId}:*`)
+    if (turns.some((turn) => this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' LIMIT 1", String(turn.id)))) return 'posted'
+    return turns.some((turn) => turn.status === 'running' || turn.status === 'waiting_grant') ? 'running' : undefined
   }
 
   private reconcilePhaseOne(runs: RunEngine): void {
@@ -17282,15 +17293,27 @@ export function withoutRuntimePlaceholder(text: string): { text: string; cut: bo
 const RUNTIME_PLACEHOLDER_PATTERN = /^no response requested\.?$/i
 
 /**
- * A reply the owner's message reached (`draft`) with what the turn wrote after it (`rest`), as one reply: the draft
- * alone when it wrote nothing more; `rest` alone when it holds the draft already (its runtime went on in the same
- * message, or it wrote the draft again); else the draft, then the rest.
+ * A held reply (`draft`) with what the turn wrote after it (`rest`), as one reply in which each part shows once: the
+ * draft alone when it wrote nothing more, or when `rest` is paragraphs the draft already holds (a second owner message
+ * read after the reply's last row); `rest` alone when it holds the whole draft (its runtime went on in the same message,
+ * or it wrote the draft again); the draft and the rest after the draft's last paragraphs when `rest` goes on from them;
+ * else the draft, then the rest. Merging the same text again changes nothing.
  */
-function withDraft(draft: string, rest: string | undefined): string {
+export function withDraft(draft: string, rest: string | undefined): string {
   const said = draft.trim()
-  if (!rest?.trim()) return draft
-  return !said || rest.includes(said) ? rest : `${said}\n\n${rest.trim()}`
+  const more = rest?.trim()
+  if (!more) return draft
+  if (!said || more.includes(said)) return more
+  const held = paragraphsOf(said)
+  const added = paragraphsOf(more)
+  for (let at = 0; at + added.length <= held.length; at += 1)
+    if (added.every((part, index) => held[at + index] === part)) return said
+  for (let at = 1; at < held.length; at += 1)
+    if (more.startsWith(held.slice(at).join('\n\n'))) return [...held.slice(0, at), more].join('\n\n')
+  return `${said}\n\n${more}`
 }
+
+const paragraphsOf = (text: string): string[] => text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
 
 /**
  * A chat turn's reply with the questions it asked (`question_ask`) at its end, so the turn posts one message: one

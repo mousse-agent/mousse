@@ -467,7 +467,7 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
  * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubbles`). `follow`: keeps the chat's end
  * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
  */
-interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage, questionId?: string): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 /** Who wrote a message, for its groups: the owner, the bot, or another of the owner's bots that sent it a message. */
 function senderOf(message: BotChatMessage): string {
@@ -675,7 +675,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       {...(questions.length > 1 ? { number: index + 1 } : {})}
       onAnswer={(choice) => store().answerQuestion(bot.id, question.questionId, choice)}
       onSendCard={(answers) => store().answerQuestion(bot.id, question.questionId, answers)}
-      onOther={() => onReply(row)} />)}
+      onOther={() => onReply(row, questions.length > 1 ? question.questionId : undefined)} />)}
   </article>
 }, sameBotMessage)
 
@@ -1572,9 +1572,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     else void store().resume(bot.id)
   }, [bot.id, home, store])
   const retry = useCallback(() => { if (retryOn) void store().retry(bot.id, retryOn) }, [bot.id, retryOn, store])
-  // Reply on a message: its quote goes above the composer, which takes the focus.
-  const reply = useCallback((message: BotChatMessage) => {
-    store().setReplyingTo(bot.id, quoteOf(message))
+  // Reply on a message: its quote goes above the composer, which takes the focus. "Other…" under one of the questions a
+  // message asked together names that question, which the words answer.
+  const reply = useCallback((message: BotChatMessage, questionId?: string) => {
+    store().setReplyingTo(bot.id, { ...quoteOf(message), ...(questionId ? { questionId } : {}) })
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')?.focus())
   }, [bot.id, store])
   // Up in an empty composer brings back the owner's last message, as in a thread.
