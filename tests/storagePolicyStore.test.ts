@@ -6,7 +6,6 @@ import { STORAGE_POLICY_DEFAULTS, STORAGE_POLICY_EXISTING_INSTALL, type StorageP
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
 import { StorageSweepClock, STORAGE_CLOCK_BACKWARD_TOLERANCE_MS } from '../src/mms/lifecycle/sweepClock'
-import { ResourcePurgeService } from '../src/mms/lifecycle/ResourcePurgeService'
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -89,7 +88,7 @@ describe('StoragePolicyStore', () => {
     f.policy.configure(valid({ removeDays: 31 }), true); expect(f.policy.digest()).not.toBe(saved)
   })
 
-  it('saving resets the storage clock and leaves the trash clock suspended', () => {
+  it('saving resets the storage clock and leaves the trash clock as it was', () => {
     const f = fixture()
     f.clockState.now -= STORAGE_CLOCK_BACKWARD_TOLERANCE_MS + 1; expect(f.clock.check().suspended).toBe(true)
     expect(existsSync(join(f.store.root, 'storage-clock.json'))).toBe(true)
@@ -98,18 +97,6 @@ describe('StoragePolicyStore', () => {
     expect(existsSync(join(f.store.root, 'storage-clock.json'))).toBe(false)
     expect(JSON.parse(readFileSync(join(f.store.root, 'trash-clock.json'), 'utf8'))).toEqual({ highWater: 1, suspended: true })
     expect(f.clock.check()).toMatchObject({ suspended: false })
-    const purge = new ResourcePurgeService(f.store, { assertIdle() {}, projectPurged() {} })
-    expect(purge.sweepStatus().suspended).toBe(true)
-  })
-
-  it('the trash row\'s own save resets the trash clock and does not touch the storage clock', () => {
-    const f = fixture(); mkdirSync(f.store.root, { recursive: true })
-    f.clockState.now -= HOUR_MS; expect(f.clock.check().suspended).toBe(true)
-    writeFileSync(join(f.store.root, 'trash-clock.json'), JSON.stringify({ highWater: 1, suspended: true }))
-    const purge = new ResourcePurgeService(f.store, { assertIdle() {}, projectPurged() {} })
-    purge.configure({ schemaVersion: 1, graceDays: 30, automaticPurge: true }, true)
-    expect(purge.sweepStatus().suspended).toBe(false)
-    expect(existsSync(join(f.store.root, 'storage-clock.json'))).toBe(true)
   })
 })
 

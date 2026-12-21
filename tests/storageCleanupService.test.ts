@@ -5,16 +5,13 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { type StorageCleanupItem, type StorageCleanupReport, type StoragePolicy } from '../src/shared/storage'
 import { measureTree } from '../src/mms/lifecycle/diskMeasure'
-import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
-import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { IGNORED_COPY_LIMITS } from '../src/mms/worktree/ignoredContent'
-import { cleanupMarkerPath, findNestedRepository, readCleanupMarker, StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
+import { cleanupMarkerPath, readCleanupMarker, StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
 import { StorageSweepClock } from '../src/mms/lifecycle/sweepClock'
-import { WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
 import { takeTrimNote, trimJournalPath } from '../src/mms/worktree/dependencyTrim'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
@@ -23,7 +20,6 @@ import { acquireExecutionLease, getExecutionLeasePath, isExecutionLeaseHeld, lea
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { committedGitTemplate } from './support/gitBase'
-import { unverifiableThread } from './support/unverifiableThread'
 
 const DAY = 86_400_000
 const HOUR = 3_600_000
@@ -78,14 +74,14 @@ function fixture(options: FixtureOptions = {}) {
   mkdirSync(join(location, 'journal'))
   writeFileSync(join(location, 'journal', '0000000000000001.json'), JSON.stringify({ schemaVersion: 1, sequence: 1, operationId: 'provision', operationType: 'workspace-provision', state: 'planned', expectedPreState: { branch, worktreePath: worktree } }))
   writeFileSync(join(location, 'journal', '0000000000000002.json'), JSON.stringify({ schemaVersion: 1, sequence: 2, operationId: 'provision', operationType: 'workspace-provision', state: 'completed' }))
-  const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} })
+  const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {} })
   const clockState = { offset: 0 }
   const now = () => Date.now() + clockState.offset
   const clock = new StorageSweepClock(store.root, now); clock.start()
   const policy = new StoragePolicyStore(store, clock)
   const thread = { id: 'task', name: 'Task one', projectId: 'project-1', createdAt: OLD.toISOString(), ...options.thread }
   const service = new StorageCleanupService({
-    store, threads: { getThread: (id) => id === 'task' && options.listed !== false ? thread as never : undefined }, purge: coordinator.cleanup, policy, clock,
+    store, threads: { getThread: (id) => id === 'task' && options.listed !== false ? thread as never : undefined }, policy, clock,
     idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure, probeRemoval: options.probeRemoval
   })
   const f = { root, home, location, repo, repositoryId, worktree, branch, sha, store, coordinator, clock, clockState, policy, service, thread, now, list, admin }
@@ -131,22 +127,7 @@ function addRemote(f: Fixture) {
   git(f.repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${name}`])
 }
 const item = (report: StorageCleanupReport, rule?: StorageCleanupItem['rule']) => report.items.find((entry) => entry.threadId === 'task' && (!rule || entry.rule === rule))
-const manifestPath = (f: Fixture) => new WorktreeRetirementService(f.store).pathFor('task', f.worktree)
 const unused = (days = 30) => ({ worktrees: { removeDays: days } })
-
-/** A trashed thread with plain task data, trashed long enough ago to be past a 30 day retention. */
-async function trashed(f: Fixture, id: string, extra?: (location: string) => void) {
-  const location = join(f.home, 'thread-data', id); mkdirSync(location, { recursive: true })
-  writeFileSync(join(location, 'meta.json'), JSON.stringify({ id })); writeFileSync(join(location, 'messages.json'), '[]'); extra?.(location)
-  f.store.registerTask({ taskId: id, location })
-  await f.coordinator.trash({ taskId: id, operationId: `trash-${id}` })
-  f.store.update(id, (record) => { record.trashedAt = new Date(Date.now() - 40 * DAY).toISOString() })
-}
-const enableTrash = (f: Fixture) => f.coordinator.cleanup.configure({ schemaVersion: 1, graceDays: 30, automaticPurge: true }, true)
-const soleCopy = (id: string) => (location: string) => {
-  mkdirSync(join(location, 'terminal-workspace')); writeFileSync(join(location, 'terminal-workspace', 'x.txt'), 'only copy')
-  writeFileSync(join(location, 'terminal-workspace.json'), JSON.stringify({ schemaVersion: 1, kind: 'task-terminal-scratch', threadId: id, workspaceRelativePath: 'terminal-workspace' }))
-}
 
 describe('unused worktrees are saved, removed, and come back', () => {
   // The inputs: unused past the setting or not (the clock 40 days ahead makes files written now 40 days old); in use in
@@ -209,50 +190,50 @@ describe('deleted threads and orphans', () => {
     expect(existsSync(f.worktree)).toBe(true)
   }, 60_000)
 
-  it('lists an unused folder in a broken thread’s repository as possibly its own, naming the thread, and leaves both in place', async () => {
+  it('lists a folder no record on the worktree list names, and leaves it in place', async () => {
     const f = fixture(); setPolicy(f, unused())
-    const broken = unverifiableThread(f.store, { id: 'broken', name: 'Fix prices', repo: join(f.root, 'other-repo'), how: 'recreated' })
-    const mine = join(f.home, 'repositories', f.repositoryId, 'worktrees', 'threads', 'ghost', 'main'); mkdirSync(mine, { recursive: true }); writeFileSync(join(mine, 'file.txt'), 'who owns this')
-    const theirs = join(f.home, 'repositories', broken.repositoryId, 'worktrees', 'threads', 'ghost', 'main'); mkdirSync(theirs, { recursive: true }); writeFileSync(join(theirs, 'file.txt'), 'maybe theirs')
+    const ghost = join(f.home, 'repositories', f.repositoryId, 'worktrees', 'threads', 'ghost', 'main'); mkdirSync(ghost, { recursive: true }); writeFileSync(join(ghost, 'file.txt'), 'who owns this')
     const report = await f.service.run('manual')
-    const orphans = report.items.filter((entry) => entry.rule === 'worktree-orphan')
-    expect(orphans).toHaveLength(2)
-    expect(orphans).toContainEqual(expect.objectContaining({ outcome: 'kept', reason: 'No thread uses this worktree', label: 'threads/ghost', bytes: expect.any(Number) }))
-    expect(orphans).toContainEqual(expect.objectContaining({ outcome: 'kept', reason: `Thread “Fix prices” has a worktree Mousse can’t check: ${broken.worktree}. It may still use this worktree.` }))
-    expect(readFileSync(join(mine, 'file.txt'), 'utf8')).toBe('who owns this'); expect(readFileSync(join(theirs, 'file.txt'), 'utf8')).toBe('maybe theirs')
-    expect(readFileSync(join(broken.worktree, 'a.txt'), 'utf8')).toBe('first\n')
+    expect(report.items.filter((entry) => entry.rule === 'worktree-orphan')).toEqual([expect.objectContaining({ outcome: 'kept', reason: 'No thread uses this worktree', label: 'threads/ghost', bytes: expect.any(Number) })])
+    expect(readFileSync(join(ghost, 'file.txt'), 'utf8')).toBe('who owns this')
   }, 60_000)
 
-  it('skips the installation-wide ownership scan in orphanItems when every worktree folder is already claimed or empty, and still falls through for agent worktrees and malformed workspaces', async () => {
+  it('finds the folders it lists from the worktree list, reading no thread\'s records, whatever state the record is in', async () => {
     const f = fixture(); setPolicy(f, unused())
     const orphanScan = () => (f.service as unknown as { orphanItems(): Promise<StorageCleanupItem[]> }).orphanItems()
-    // 1. All worktree directories claimed by workspace.json -> 1 store.list() call only (no full ownership scan).
     const listSpy = vi.spyOn(f.store, 'list')
+    const getSpy = vi.spyOn(f.store, 'get')
+    // The thread's worktree is on the list; an empty leftover folder holds nothing.
+    mkdirSync(join(f.home, 'repositories', f.repositoryId, 'worktrees', 'threads', 'empty-leftover', 'main'), { recursive: true })
     expect(await orphanScan()).toEqual([])
-    expect(listSpy).toHaveBeenCalledTimes(1)
-    // 2. An empty leftover directory also skips the full ownership scan.
-    listSpy.mockClear()
-    const emptyLeftover = join(f.home, 'repositories', f.repositoryId, 'worktrees', 'threads', 'empty-leftover', 'main')
-    mkdirSync(emptyLeftover, { recursive: true })
+    // Its record says lost or saved: still Mousse's own.
+    await f.list.changeState('record-task', ['live'], { kind: 'lost', at: new Date().toISOString() })
     expect(await orphanScan()).toEqual([])
-    expect(listSpy).toHaveBeenCalledTimes(1)
-    // 3. A directory claimed only via agents.json falls through to the full ownership scan and stays recognized as claimed.
-    const agentTree = join(f.home, 'repositories', f.repositoryId, 'worktrees', 'agents', 'agent-1')
-    git(f.repo, ['worktree', 'add', '-b', 'mousse/agent/agent-1', agentTree])
-    writeFileSync(join(f.location, 'agents.json'), JSON.stringify([{ id: 'agent-1', worktreePath: agentTree, branch: 'mousse/agent/agent-1', status: 'completed' }]))
-    listSpy.mockClear()
-    expect(await orphanScan()).toEqual([])
-    expect(listSpy.mock.calls.length).toBeGreaterThan(1)
-    // 4. A symlinked workspace.json is not fast-path trusted; orphanItems falls through and fails closed (throws).
-    rmSync(join(f.location, 'agents.json'))
-    rmSync(agentTree, { recursive: true, force: true })
-    git(f.repo, ['worktree', 'prune'])
-    const outside = join(f.root, 'outside-workspace.json')
-    renameSync(join(f.location, 'workspace.json'), outside)
-    symlinkSync(outside, join(f.location, 'workspace.json'), process.platform === 'win32' ? 'junction' : 'file')
-    await expect(orphanScan()).rejects.toThrow(/Shared ownership cannot be proven/)
+    expect(listSpy).not.toHaveBeenCalled()
+    expect(getSpy).not.toHaveBeenCalled()
+  }, 60_000)
+
+  it('saves and removes a deleted thread\'s worktree whatever the settings, and waits while another thread works in it', async () => {
+    let busy: string | undefined = 'Another thread is working in this worktree'
+    const f = fixture({ otherWork: () => busy })
+    setPolicy(f)
+    writeFileSync(join(f.worktree, 'notes.txt'), 'only here\n')
+    await f.list.handToDeletedThread('test', 'task', { threadId: 'task', name: 'Deleted task' })
+    const kept = await f.service.run('manual')
+    expect(deletedRows(kept)).toEqual([expect.objectContaining({ outcome: 'kept', reason: busy, label: 'Deleted task' })])
+    expect(existsSync(f.worktree)).toBe(true)
+    busy = undefined
+    const removed = await f.service.run('manual')
+    expect(deletedRows(removed)).toEqual([expect.objectContaining({ outcome: 'removed', label: 'Deleted task' })])
+    expect(existsSync(f.worktree)).toBe(false)
+    expect((await f.list.get('record-task'))!.state.kind).toBe('saved')
+    // Saved work stays until the person forgets it: no run takes it.
+    expect(deletedRows(await f.service.run('manual'))).toEqual([])
+    expect((await f.list.get('record-task'))!.state.kind).toBe('saved')
   }, 60_000)
 })
+
+const deletedRows = (run: StorageCleanupReport) => run.items.filter((entry) => entry.rule === 'worktree-deleted')
 
 describe('scheduling', () => {
   it('coalesces concurrent runs into one', async () => {
@@ -262,17 +243,6 @@ describe('scheduling', () => {
     const report = await first
     expect(report.trigger).toBe('manual'); expect(item(report)).toMatchObject({ outcome: 'removed' })
     const next = f.service.run('manual'); expect(next).not.toBe(first); await next
-  }, 60_000)
-})
-
-describe('trash through the storage run', () => {
-  it('stops a manual drain when the trash clock is suspended', async () => {
-    const f = fixture(); rmSync(join(f.location, 'workspace.json')); enableTrash(f); setPolicy(f)
-    await trashed(f, 'late-1')
-    writeFileSync(join(f.store.root, 'trash-clock.json'), JSON.stringify({ highWater: Date.now(), suspended: true }))
-    const report = await f.service.run('manual')
-    expect(report.items.find((entry) => entry.rule === 'trash')).toMatchObject({ outcome: 'kept', reason: expect.stringContaining('paused') })
-    expect(f.store.require('late-1').state).toBe('trashed')
   }, 60_000)
 })
 
@@ -289,28 +259,8 @@ describe('plan', () => {
     expect(plan[0]!.bytes).toBeGreaterThan(0)
     expect(existsSync(f.worktree)).toBe(true); expect(existsSync(cleanupMarkerPath(f.store, 'task'))).toBe(false); expect(isExecutionLeaseHeld(f.location)).toBe(false); noRecord(f)
   }, 60_000)
-
-  it('lists overdue trash it would empty and the record it would keep, and empties nothing', async () => {
-    const f = fixture(); rmSync(join(f.location, 'workspace.json')); enableTrash(f); setPolicy(f)
-    await trashed(f, 'ok-1'); await trashed(f, 'sole', soleCopy('sole'))
-    const plan = (await f.service.plan()).filter((entry) => entry.rule === 'trash')
-    expect(plan.find((entry) => entry.threadId === 'ok-1')).toMatchObject({ action: 'remove', reason: 'Retention passed' })
-    expect(plan.find((entry) => entry.threadId === 'sole')).toMatchObject({ action: 'keep', bytes: 0 })
-    expect(f.store.require('ok-1').state).toBe('trashed'); expect(f.store.require('sole').state).toBe('trashed'); noRecord(f)
-  }, 120_000)
 })
 
-/** Every file under `dir` with its content, so a test can prove that nothing was written. */
-function treeContents(dir: string, out: Record<string, string> = {}, base = dir): Record<string, string> {
-  if (!existsSync(dir)) return out
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name)
-    if (entry.isDirectory()) treeContents(path, out, base)
-    else out[path.slice(base.length)] = readFileSync(path, 'utf8')
-  }
-  return out
-}
-const holdRepositoryLease = (f: Fixture) => acquireRepositoryLease(resolveRepositoryIdentity(f.repo, { requireMutationCapability: true }))
 const junctionType = process.platform === 'win32' ? 'junction' : 'dir'
 
 describe('plan writes nothing', () => {
@@ -369,7 +319,6 @@ function captureFixture(options: CaptureOptions = {}) {
   const home = join(base, 'profile'); mkdirSync(home, { recursive: true }); owned.push(ownedHome(home))
   const store = new ResourceLifecycleStore({ profileId: 'test', profileHome: home })
   registerThreadLifecycleGate(home, store)
-  const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} })
   const clockState = { offset: 0 }
   const now = () => Date.now() + clockState.offset
   const clock = new StorageSweepClock(store.root, now); clock.start()
@@ -377,7 +326,7 @@ function captureFixture(options: CaptureOptions = {}) {
   const workerRoot = join(home, 'browser', 'worker-artifacts'), profileDir = join(workerRoot, 'test')
   const sessions = options.sessions ?? (() => new Map(((options.open ?? []).map((id) => [id, { open: true }] as const))) as SessionStates)
   const service = new StorageCleanupService({
-    store, threads: { getThread: (id) => options.thread && id === options.thread.id ? options.thread as never : undefined }, purge: coordinator.cleanup, policy, clock, idle: () => undefined, installationHome: home, now,
+    store, threads: { getThread: (id) => options.thread && id === options.thread.id ? options.thread as never : undefined }, policy, clock, idle: () => undefined, installationHome: home, now,
     measure: options.measure, removeFile: options.removeFile,
     ...(options.configured === false ? {} : { browserCaptures: { workerArtifactRoot: workerRoot, sessions } })
   })
@@ -557,7 +506,7 @@ describe('browser capture rule with a link above the profile home', () => {
     if (short.toLowerCase() === f.root.toLowerCase()) return // This volume has no short names, so there is no such path to test.
     const old = capture(f, 'session-a', `art_${uuid(1)}.png`, 90)
     const shortRoot = join(short, 'profile', 'browser', 'worker-artifacts')
-    const service = new StorageCleanupService({ store: f.store, threads: { getThread: () => undefined }, purge: new ResourceLifecycleCoordinator(f.store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} }).cleanup, policy: f.policy, clock: f.clock, idle: () => undefined, installationHome: f.home, now: f.now, browserCaptures: { workerArtifactRoot: shortRoot, sessions: () => new Map() } })
+    const service = new StorageCleanupService({ store: f.store, threads: { getThread: () => undefined }, policy: f.policy, clock: f.clock, idle: () => undefined, installationHome: f.home, now: f.now, browserCaptures: { workerArtifactRoot: shortRoot, sessions: () => new Map() } })
     const report = await service.run('manual')
     expect(existsSync(old)).toBe(false); expect(captureItems(report)).toEqual([expect.objectContaining({ outcome: 'removed' })])
   })
@@ -674,20 +623,6 @@ describe('a confirmed plan bounds the run', () => {
     expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' }); expect(existsSync(f.worktree)).toBe(false)
   }, 90_000)
 
-  it('empties only the trash the plan listed', async () => {
-    const f = fixture(); enableTrash(f); setPolicy(f)
-    await trashed(f, 'listed')
-    const { token } = await f.service.planWithToken()
-    expect(keysOf(token)).toEqual(['trash:listed'])
-    // Past its retention only after the plan was made.
-    await trashed(f, 'later')
-    const report = await f.service.run('manual', { plan: token })
-    expect(report.items.filter((entry) => entry.rule === 'trash').map((entry) => [entry.threadId, entry.outcome])).toEqual([['listed', 'removed']])
-    expect(f.store.get('listed')?.state).toBe('purged'); expect(f.store.get('later')?.state).toBe('trashed')
-    // An unbounded run does empty it.
-    await f.service.run('manual'); expect(f.store.get('later')?.state).toBe('purged')
-  }, 120_000)
-
   it('refuses a plan that has expired, and one made under other settings', async () => {
     const f = fixture(); setPolicy(f, unused())
     const { token } = await f.service.planWithToken()
@@ -722,28 +657,6 @@ describe('a confirmed plan bounds the run', () => {
     const report = await f.service.run('manual', { plan: token })
     expect(existsSync(listed)).toBe(false); expect(existsSync(later)).toBe(true)
     expect(captureItems(report).map((entry) => entry.label)).toEqual(['Browser session session-a'])
-  }, 60_000)
-})
-
-describe('the hourly run does not hold up the daemon', () => {
-  /** Counts turns of the event loop: a request can only be answered when one comes round. */
-  function watchLoop() {
-    let turns = 0; let running = true
-    const spin = () => { if (!running) return; turns++; setImmediate(spin) }
-    setImmediate(spin)
-    return { turns: () => turns, stop: () => { running = false; return turns } }
-  }
-
-  it('walks a big folder for another repository in slices, and still finds one', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'mousse-walk-')); roots.push(root)
-    for (let directory = 0; directory < 40; directory++) {
-      mkdirSync(join(root, `d${directory}`)); for (let file = 0; file < 40; file++) writeFileSync(join(root, `d${directory}`, `f${file}.txt`), '')
-    }
-    const watch = watchLoop()
-    expect(await findNestedRepository(root)).toEqual({ truncated: false })
-    expect(watch.stop()).toBeGreaterThanOrEqual(2)
-    mkdirSync(join(root, 'd7', 'inner', '.git'), { recursive: true })
-    expect(await findNestedRepository(root)).toEqual({ nested: 'd7/inner', truncated: false })
   }, 60_000)
 })
 

@@ -8,9 +8,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { cacheSignature, sameFileIdentity, type FileIdentityStats } from '../data/FileSignature'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { canonicalizeAbsolutePath } from '../profiles/pathSafety'
-import { currentLifecycleOperation, RESOURCE_LIFECYCLE_VERSION, RETENTION_CLAIM_KINDS, type LifecycleAdmission, type ResourceInventorySnapshot, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
-import { isAcceptableThreadBranchName, isMousseOwnedRef } from '../../shared/mousseBranches'
-import { withCopiedUndoClaims } from './threadUndoClaims'
+import { currentLifecycleOperation, RESOURCE_LIFECYCLE_VERSION, type LifecycleAdmission, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 
 export class ResourceLifecycleError extends AppError {
   constructor(code: 'busy' | 'stale' | 'unavailable' | 'ambiguous' | 'unsupported', message: string, cause?: unknown) {
@@ -24,7 +22,7 @@ export interface ResourceLifecycleStoreOptions {
 }
 
 const gateDepth = new Map<string, number>()
-const drainScope = new AsyncLocalStorage<{ root: string; taskId: string; operationId: string; settlement?: boolean; projection?: boolean; cleanup?: boolean }>()
+const drainScope = new AsyncLocalStorage<{ root: string; taskId: string; operationId: string; settlement?: boolean; projection?: boolean }>()
 /** Whether `value` can name a lifecycle record. Another computer's qualified thread id, for one, cannot. */
 export const isLifecycleIdentity = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(value) && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(value)
@@ -260,24 +258,32 @@ export async function assertLifecyclePathAsync(root: string, path: string): Prom
   }
 }
 
-/** Inventory is a projection of source records, never deletion authority. Unknown schemas fail closed. */
-export function validateResourceInventory(value: ResourceInventorySnapshot): void {
-  if (value?.schemaVersion !== 1 || !Array.isArray(value.sources) || !Array.isArray(value.resources) || !Array.isArray(value.blockers)) throw new ResourceLifecycleError('unsupported', 'Unsupported resource inventory schema')
-  const sources = new Map(value.sources.map((source) => [source.id, source]))
-  if (sources.size !== value.sources.length) throw new ResourceLifecycleError('ambiguous', 'Duplicate resource source identities')
-  for (const source of value.sources) {
-    if (!source.id || !source.path || !source.digest || !['verified', 'unknown'].includes(source.status)) throw new ResourceLifecycleError('ambiguous', 'Invalid resource source')
+const LIFECYCLE_STATES: readonly string[] = ['active', 'draining', 'trash-moving', 'trashed', 'restore-moving', 'purged']
+/** A state only an older version's delete wrote: its purge had started (`asCurrentRecord`). */
+const LEGACY_DELETE_STATES: readonly string[] = ['purge-started']
+
+/**
+ * A record as this version keeps it. An older version's delete kept a purge ledger, a fence for a delete of the
+ * conversation alone, and the inventory each move read; none of these is read any more. A delete it left unfinished
+ * (its purge started, or only the conversation went and the folder with the thread's work records stayed) reads as
+ * `trashed`: a delete the start finishes (`ThreadDeleter.finishPending`). The file takes this shape at its next write.
+ */
+function asCurrentRecord(value: unknown): TaskLifecycleRecord {
+  const record = value as Omit<TaskLifecycleRecord, 'state'> & { state: string; purge?: unknown; chatDelete?: unknown; chatDeleteHistory?: unknown; conversationDeleted?: unknown; cleanupOwner?: unknown; formerParentTaskId?: unknown }
+  if (record.state === 'purge-started' || (record.state === 'purged' && record.conversationDeleted === true)) record.state = 'trashed'
+  delete record.purge
+  delete record.chatDelete
+  delete record.chatDeleteHistory
+  delete record.conversationDeleted
+  delete record.cleanupOwner
+  delete record.formerParentTaskId
+  for (const operation of record.operations ?? []) {
+    const old = operation as typeof operation & { inventory?: unknown; keepWork?: unknown; chatOnly?: unknown }
+    delete old.inventory
+    delete old.keepWork
+    delete old.chatOnly
   }
-  const resources = new Set<string>()
-  for (const resource of value.resources) {
-    if (!resource.id || resources.has(resource.id) || !resource.identity || !resource.ownerTaskId || !Array.isArray(resource.sourceIds) || !Array.isArray(resource.claims)) throw new ResourceLifecycleError('ambiguous', 'Invalid resource identity')
-    resources.add(resource.id)
-    for (const source of resource.sourceIds) if (!sources.has(source)) throw new ResourceLifecycleError('ambiguous', 'Resource source is missing')
-    for (const claim of resource.claims) {
-      if (claim.schemaVersion !== 1 || !(RETENTION_CLAIM_KINDS as readonly string[]).includes(claim.kind)) throw new ResourceLifecycleError('unsupported', 'Unknown retention claim version or kind')
-      if (!sources.has(claim.sourceId) || !claim.ownerTaskId || !claim.condition) throw new ResourceLifecycleError('ambiguous', 'Retention claim lacks source authority')
-    }
-  }
+  return record as TaskLifecycleRecord
 }
 
 /** Stable profile/task authority. No execution, data or queue lock lives in this directory. */
@@ -388,7 +394,7 @@ export class ResourceLifecycleStore {
     this.assertCompatibleCached()
     const text = this.readChecked(this.recordPath(taskId), (value) => this.validateRecord(value as TaskLifecycleRecord, taskId))
     // Parsed again for each caller, which may change its copy.
-    return text === undefined ? undefined : JSON.parse(text) as TaskLifecycleRecord
+    return text === undefined ? undefined : asCurrentRecord(JSON.parse(text))
   }
   /** Reads a task without blocking the service while its storage volume answers. */
   async getAsync(taskId: string): Promise<TaskLifecycleRecord | undefined> {
@@ -412,7 +418,7 @@ export class ResourceLifecycleStore {
     const path = this.recordPath(taskId)
     const signature = await signatureAt(path)
     const checked = this.checkedFiles.get(path)
-    if (signature && checked?.signature === signature) return JSON.parse(checked.text) as TaskLifecycleRecord
+    if (signature && checked?.signature === signature) return asCurrentRecord(JSON.parse(checked.text))
     await assertLifecyclePathAsync(this.root, path)
     const file = await open(path, 'r').catch(missing)
     if (!file) return undefined
@@ -424,7 +430,7 @@ export class ResourceLifecycleStore {
       this.validateRecord(value, taskId, (root, path) => { paths.push([root, path]) })
       for (const [root, path] of paths) await assertLifecyclePathAsync(root, path)
       if (actual) this.checkedFiles.set(path, { signature: actual, text })
-      return value
+      return asCurrentRecord(value)
     } finally {
       await file.close()
     }
@@ -435,7 +441,7 @@ export class ResourceLifecycleStore {
     const reading = this.listReadingScope.getStore()
     // A pass that keeps a read log lists the folder itself: a reading taken before the pass could hide a record another
     // process added before the folder was noted.
-    if (reading?.open && reading.texts && !activePassScope?.reads) return [...reading.texts.values()].map((text) => JSON.parse(text) as TaskLifecycleRecord)
+    if (reading?.open && reading.texts && !activePassScope?.reads) return [...reading.texts.values()].map((text) => asCurrentRecord(JSON.parse(text)))
     const path = join(this.root, 'tasks')
     // Noted first in a pass that keeps a read log (`LifecycleReadLog`): a record added, replaced or removed changes the folder.
     noteLifecycleRead(path)
@@ -535,7 +541,7 @@ export class ResourceLifecycleStore {
         return record
       })
     })
-    return input.creating || this.get(input.taskId) ? register() : withCopiedUndoClaims(location, register)
+    return register()
   }
 
   /**
@@ -642,14 +648,6 @@ export class ResourceLifecycleStore {
     const operation = currentLifecycleOperation(record)
     if (operation?.id !== operationId || !['moved', 'indexed'].includes(operation.phase)) throw new ResourceLifecycleError('stale', 'Projection operation is no longer current')
     return drainScope.run({ root: this.root, taskId, operationId, projection: true }, fn)
-  }
-
-  /** Daemon-only settlement while an existing trash/purge fence rejects ordinary admission. */
-  withCleanupSettlement<T>(taskId: string, fn: () => T): T {
-    const record = this.require(taskId)
-    if (!['trashed', 'purge-started'].includes(record.state) && !(record.state === 'purged' && record.conversationDeleted && record.cleanupOwner))
-      throw new ResourceLifecycleError('unavailable', 'Cleanup requires an existing durable trash fence')
-    return drainScope.run({ root: this.root, taskId, operationId: record.purge?.operationId ?? '', cleanup: true }, fn)
   }
 
   /** Coordinator-only durable compare/update under the same gate as all admissions. */
@@ -815,7 +813,6 @@ export class ResourceLifecycleStore {
       return
     }
     const scope = drainScope.getStore()
-    if (scope?.cleanup && scope.root === this.root && scope.taskId === record.taskId && (['trashed', 'purge-started'].includes(record.state) || record.state === 'purged' && record.conversationDeleted && record.cleanupOwner)) return
     if (kind === 'write' && scope?.projection && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && ['moved', 'indexed'].includes(currentLifecycleOperation(record)!.phase)) return
     if (scope?.settlement && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && ['fenced', 'drained', 'move-prepared'].includes(currentLifecycleOperation(record)!.phase)) return
     if (kind === 'write' && record.state === 'draining' && scope?.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && currentLifecycleOperation(record)?.phase === 'fenced') return
@@ -824,62 +821,22 @@ export class ResourceLifecycleStore {
   private validateRecord(record: TaskLifecycleRecord, taskId: string, checkPath = assertLifecyclePath): void {
     const checkTaskPath = (path: string) => checkPath(this.taskLocationRoot(path), path)
     if (record?.schemaVersion !== 1 || record.minimumWriterVersion !== 1) throw new ResourceLifecycleError('unsupported', 'Unknown task lifecycle schema or writer version')
-    if (record.profileId !== this.profileId || record.taskId !== taskId || !Number.isSafeInteger(record.generation) || record.generation < 1 || !Array.isArray(record.locations) || !Array.isArray(record.operations) || !['active', 'draining', 'trash-moving', 'trashed', 'restore-moving', 'blocked', 'purge-started', 'purged'].includes(record.state)) throw new ResourceLifecycleError('ambiguous', 'Invalid task lifecycle owner')
+    if (record.profileId !== this.profileId || record.taskId !== taskId || !Number.isSafeInteger(record.generation) || record.generation < 1 || !Array.isArray(record.locations) || !Array.isArray(record.operations) || ![...LIFECYCLE_STATES, ...LEGACY_DELETE_STATES].includes(record.state)) throw new ResourceLifecycleError('ambiguous', 'Invalid task lifecycle owner')
     if (!record.locations.some((path) => pathsEqual(path, record.location))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle location is not registered')
     for (const location of new Set([record.originalLocation, ...record.locations])) checkTaskPath(location)
-    if (record.conversationDeleted !== undefined && (record.conversationDeleted !== true || record.state !== 'purged'))
-      throw new ResourceLifecycleError('ambiguous', 'Invalid deleted conversation record')
     if (record.pendingFork !== undefined && (record.pendingFork !== true || record.state !== 'active' || record.generation !== 1 || record.operations.length || record.locations.length !== 1)) throw new ResourceLifecycleError('ambiguous', 'Invalid pending fork ownership')
     if (record.parentTaskId === taskId) throw new ResourceLifecycleError('ambiguous', 'Task cannot own itself')
-    if (record.cleanupOwner && (!Number.isSafeInteger(record.cleanupOwner.pid) || record.cleanupOwner.pid <= 0 || typeof record.cleanupOwner.processInstanceId !== 'string' || !/^[a-f0-9-]{36}$/i.test(record.cleanupOwner.token))) throw new ResourceLifecycleError('ambiguous', 'Invalid cleanup ownership reservation')
-    if (record.state === 'purge-started' && !record.purge) throw new ResourceLifecycleError('ambiguous', 'Irreversible purge is missing its recovery ledger')
-    if (record.purge) {
-      const purge = record.purge
-      if (purge.schemaVersion !== 1 || purge.taskId !== taskId || !['purge-started', 'purged'].includes(record.state) || purge.generation + 1 !== record.generation || !purge.operationId || /[\x00-\x1f]/.test(purge.operationId) || !Number.isFinite(Date.parse(purge.startedAt)) || !Array.isArray(purge.items) || !Array.isArray(purge.ownedTaskIds) || !purge.ownedTaskIds.includes(taskId) || !Array.isArray(purge.blockers) || purge.blockers.length || !Array.isArray(purge.retained) || typeof purge.discardAuthorized !== 'boolean') throw new ResourceLifecycleError('ambiguous', 'Invalid irreversible purge ledger')
-      const ids = new Set<string>()
-      for (const item of purge.items) {
-        if (!item.id || ids.has(item.id) || !purge.ownedTaskIds.includes(item.ownerTaskId) || !['worktree', 'ref', 'path', 'scheduled-row'].includes(item.kind) || !['pending', 'removed', 'retained'].includes(item.status) || item.discardRequired && !purge.discardAuthorized) throw new ResourceLifecycleError('ambiguous', 'Invalid purge resource progress')
-        ids.add(item.id)
-        const branch = item.kind === 'ref' && item.identity.startsWith('refs/heads/')
-        const proof = item.branchProvenance
-        if (proof !== undefined && (!branch || !proof || typeof proof.worktreePath !== 'string' || !isAbsolute(proof.worktreePath) || !/^[a-f0-9]{64}$/.test(proof.reflogVersion))) throw new ResourceLifecycleError('ambiguous', 'Invalid purge branch provenance')
-        if (item.retainedReason !== undefined && (item.status !== 'retained' || typeof item.retainedReason !== 'string')) throw new ResourceLifecycleError('ambiguous', 'Invalid purge retention progress')
-        const recordedBranch = (proof !== undefined || item.recordedBranch === true) && branch && isAcceptableThreadBranchName(item.identity.slice('refs/heads/'.length))
-        if (item.kind === 'ref' && (!(isMousseOwnedRef(item.identity) || recordedBranch) || !/^[a-f0-9]{40,64}$/.test(item.expectedValue ?? '') || !isAbsolute(item.commonDir ?? ''))) throw new ResourceLifecycleError('ambiguous', 'Invalid purge reference intent')
-        if (item.kind === 'path') {
-          checkPath(this.profileHome, item.identity)
-          if (!item.content || !item.rootIdentity) throw new ResourceLifecycleError('ambiguous', 'Purge path lacks its frozen content proof')
-        }
-        if (item.content) for (const entry of item.content) if (!['file', 'directory', 'link'].includes(entry.kind) || isAbsolute(entry.path) || entry.path.includes('\0') || entry.path.split(/[\\/]/).includes('..') || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0) throw new ResourceLifecycleError('ambiguous', 'Purge content intent is invalid')
-        if (item.kind === 'worktree' && (!isAbsolute(item.identity) || !isAbsolute(item.commonDir ?? '') || !item.manifestPath && !(item.content && item.discardRequired && item.branch && item.indexDigest))) throw new ResourceLifecycleError('ambiguous', 'Purge checkout lacks exact reconstruction or discard proof')
-        if (item.manifestPath) checkPath(this.root, item.manifestPath)
-        if (item.kind === 'scheduled-row' && ![join(this.profileHome, 'mousse.conf'), join(this.profileHome, 'scheduled', 'jobs-runtime.json')].includes(item.sourcePath ?? '')) throw new ResourceLifecycleError('ambiguous', 'Purge configuration intent is invalid')
-      }
-      if (purge.receiptReleasesSettled !== undefined && purge.receiptReleasesSettled !== true) throw new ResourceLifecycleError('ambiguous', 'Invalid purge reservation progress')
-      if (purge.worktreeMoves !== undefined && (!Array.isArray(purge.worktreeMoves) || purge.worktreeMoves.some((id) => !purge.items.some((item) => item.id === id && item.kind === 'worktree' && item.manifestPath)))) throw new ResourceLifecycleError('ambiguous', 'Invalid purge worktree relocation')
-      if (purge.chatOnly !== undefined && (purge.chatOnly !== true || !purge.keepWork || purge.expired || purge.items.some((item) => item.kind !== 'path')))
-        throw new ResourceLifecycleError('ambiguous', 'Invalid conversation purge plan')
-      const original = { schemaVersion: purge.schemaVersion, taskId: purge.taskId, generation: purge.generation, digest: '', items: purge.items.map(({ retainedReason: _retainedReason, ...item }) => ({ ...item, status: 'pending', ...(item.discardState ? { discardState: 'pending' } : {}) })), ownedTaskIds: purge.ownedTaskIds, blockers: purge.blockers, retained: purge.retained, exclusiveBytes: purge.exclusiveBytes, ...(purge.keepWork ? { keepWork: true } : {}), ...(purge.chatOnly ? { chatOnly: true } : {}) }
-      if (createHash('sha256').update(JSON.stringify(original)).digest('hex') !== purge.digest) throw new ResourceLifecycleError('ambiguous', 'Purge intent digest does not match its immutable resource plan')
-    }
     const ids = new Set<string>()
-    if (record.chatDelete && record.chatDelete.chatOnly !== true) throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion fence')
-    if (record.chatDeleteHistory !== undefined && (!Array.isArray(record.chatDeleteHistory)
-      || record.chatDeleteHistory.some((operation) => operation?.chatOnly !== true || !['completed', 'rejected'].includes(operation.phase))))
-      throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion history')
-    for (const operation of [...record.operations, ...(record.chatDeleteHistory ?? []), ...(record.chatDelete ? [record.chatDelete] : [])]) {
+    for (const operation of record.operations) {
       if (!operation.id || ids.has(operation.id) || !['trash', 'restore'].includes(operation.kind) || !['fenced', 'drained', 'move-prepared', 'moved', 'indexed', 'completed', 'rejected'].includes(operation.phase) || !Number.isSafeInteger(operation.expectedGeneration)) throw new ResourceLifecycleError('unsupported', 'Unknown lifecycle operation')
       ids.add(operation.id)
-      if (operation.chatOnly !== undefined && (operation.chatOnly !== true || !operation.keepWork || !pathsEqual(operation.from, operation.to)))
-        throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion fence')
       checkTaskPath(operation.from); checkTaskPath(operation.to)
-      if (!record.locations.some((path) => pathsEqual(path, operation.from)) || !record.locations.some((path) => pathsEqual(path, operation.to)) || operation.expectedGeneration < 1 || operation.expectedGeneration > record.generation || (!operation.chatOnly && pathsEqual(operation.from, operation.to))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation location or generation is not owned')
+      if (!record.locations.some((path) => pathsEqual(path, operation.from)) || !record.locations.some((path) => pathsEqual(path, operation.to)) || operation.expectedGeneration < 1 || operation.expectedGeneration > record.generation || pathsEqual(operation.from, operation.to)) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation location or generation is not owned')
       if ((operation.kind === 'trash' && !pathsEqual(operation.from, record.originalLocation)) || (operation.kind === 'restore' && !pathsEqual(operation.to, record.originalLocation))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation direction is invalid')
       if (operation.phase === 'completed') {
         const result = operation.result
         if (!result || result.operationId !== operation.id || result.kind !== operation.kind || result.generation !== operation.expectedGeneration + 1 || !pathsEqual(result.location, operation.to) || result.state !== (operation.kind === 'trash' ? 'trashed' : 'active') || result.completedAt !== operation.completedAt || !Number.isFinite(Date.parse(result.completedAt))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation result receipt is invalid')
       } else if (operation.result) throw new ResourceLifecycleError('ambiguous', 'Uncompleted lifecycle operation has a result receipt')
-      if (operation.inventory) validateResourceInventory(operation.inventory)
     }
   }
   private locationIndexPath(location: string): string {

@@ -6,7 +6,6 @@ import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleSt
 import { ResourceLifecycleCoordinator, type ResourceLifecycleHooks } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
-import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
 
 const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
@@ -24,7 +23,7 @@ function fixture(hooks: Partial<ResourceLifecycleHooks> = {}) {
 }
 
 describe('reversible lifecycle moves and recovery', () => {
-  it('preserves data, makes exact requests idempotent, rejects stale requests and blocks purge', async () => {
+  it('preserves data, makes exact requests idempotent and rejects stale requests', async () => {
     const { location, store, coordinator } = fixture()
     const bytes = readFileSync(join(location, 'messages.json'))
     const admission = store.captureAdmission('task')
@@ -34,7 +33,6 @@ describe('reversible lifecycle moves and recovery', () => {
     expect((await coordinator.trash({ taskId: 'task', operationId: 'delete', expectedGeneration: 1 })).generation).toBe(2)
     await expect(coordinator.restore({ taskId: 'task', operationId: 'delete' })).rejects.toThrow('different input')
     await expect(coordinator.restore({ taskId: 'task', operationId: 'restore', expectedGeneration: 1 })).rejects.toThrow('generation')
-    expect(() => coordinator.purge('task')).toThrow('unavailable')
     const restored = await coordinator.restore({ taskId: 'task', operationId: 'restore', expectedGeneration: 2 })
     expect(restored.location).toBe(location); expect(restored.state).toBe('active'); expect(restored.generation).toBe(3)
     expect(readFileSync(join(location, 'messages.json'))).toEqual(bytes)
@@ -54,30 +52,6 @@ describe('reversible lifecycle moves and recovery', () => {
     store.withAdmission(admission, 'write', () => atomicWriteJsonSync(join(location, 'completion.json'), { persisted: true }))
     expect(store.require('task').generation).toBe(1)
     expect(store.require('task').operations).toEqual([])
-  })
-
-  it('keeps a completed in-place trash receipt after restore and does not fence the restored task on replay', async () => {
-    const { coordinator, store } = fixture()
-    const request = { taskId: 'task', operationId: 'trash-chat', expectedGeneration: 1, chatOnly: true }
-    await coordinator.trash(request)
-    const receipt = coordinator.getOperationResult('task', request.operationId)
-    await coordinator.restore({ taskId: 'task', operationId: 'restore-chat', expectedGeneration: 2 })
-    expect(coordinator.getOperationResult('task', request.operationId)).toEqual(receipt)
-    expect(receipt).toMatchObject({ state: 'trashed', generation: 2 })
-    await coordinator.trash(request)
-    expect(store.require('task')).toMatchObject({ state: 'active', generation: 3 })
-  })
-
-  it('installs an in-place fence after a rejected move even when the clock went backward', async () => {
-    let first = true
-    const { coordinator, store, location } = fixture({ drain: async () => {
-      if (first) { first = false; throw new Error('rejected move') }
-    } })
-    await expect(coordinator.trash({ taskId: 'task', operationId: 'older-request' })).rejects.toThrow('rejected move')
-    store.update('task', (record) => { record.operations[0]!.startedAt = '2099-01-01T00:00:00.000Z' })
-    const trashed = await coordinator.trash({ taskId: 'task', operationId: 'newer-request', chatOnly: true, expectedGeneration: 1 })
-    expect(trashed).toMatchObject({ state: 'trashed', generation: 2, location })
-    expect(coordinator.getOperationResult('task', 'newer-request')).toMatchObject({ state: 'trashed', generation: 2 })
   })
 
   it('does not carry unsettled lock files or clear thread data on a failed move', async () => {
@@ -131,17 +105,5 @@ describe('reversible lifecycle moves and recovery', () => {
     await expect(other.trash({ taskId: 'task', operationId: 'first' })).rejects.toThrow('running')
     await expect(other.restore({ taskId: 'task', operationId: 'second' })).rejects.toThrow('Cannot restore')
     release(); expect((await pending).state).toBe('trashed')
-  })
-
-  it('blocks ambiguous source ownership and inventory cache never overrides repaired sources', async () => {
-    const { location, store, coordinator } = fixture()
-    writeFileSync(join(location, 'workspace.json'), '{broken')
-    const inventory = (await buildResourceInventory(store, store.require('task')))
-    expect(inventory.blockers.length).toBeGreaterThan(0)
-    await expect(coordinator.trash({ taskId: 'task', operationId: 'bad' })).rejects.toThrow('ownership')
-    expect(store.require('task').state).toBe('active')
-    rmSync(join(location, 'workspace.json'))
-    expect((await coordinator.trash({ taskId: 'task', operationId: 'fixed' })).state).toBe('trashed')
-    expect(store.require('task').operations[0]?.phase).toBe('rejected')
   })
 })

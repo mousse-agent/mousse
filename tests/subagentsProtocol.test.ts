@@ -58,8 +58,8 @@ it('a subagent whose thread was deleted is listed apart with its task outcome; i
     expect.objectContaining({ delegationId: child.delegationId, outcome: 'done', summary: 'Found two bugs: the retry loop and the cache key.' })
   ])
 
-  await f!.services.deleteThreadForGood(child.childThreadId, { human: true, discard: true })
-  await f!.services.storageCleanup.deletesSettled()
+  await f!.services.deleteThreadForGood(child.childThreadId)
+  await f!.services.deletesSettled()
   expect(f!.services.threads.lifecycleStore.require(child.childThreadId).state).toBe('purged')
 
   // Deleted for good: still listed apart with its outcome, but none of its text is left (#3212).

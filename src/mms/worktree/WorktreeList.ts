@@ -17,7 +17,9 @@ import { chosenFolderHolding, folderConnectedReadOnly, worktreeRegistrationOf } 
  * (`check`): worktrees an older version made whose folder is there are added from their thread's `workspace.json` and the
  * workflow agents' records, and a record whose folder has gone since becomes lost, unless the folder's drive is not there.
  *
- * Nothing decides anything from the list yet: later steps move trimming, removal, bringing back and delete onto it.
+ * Trimming, save then delete, bringing back and a thread's delete act on the list. A deleted thread's worktrees are handed
+ * to it as the deleted thread's (`handToDeletedThread`); cleanup then saves and deletes them, and the saved work stays
+ * until the person forgets it.
  *
  * One process owns an installation (the service), so the records are read once and kept in memory. A change is kept at
  * once and written to its file in the background (a temporary file, synced, then renamed; one write at a time per
@@ -28,12 +30,21 @@ import { chosenFolderHolding, folderConnectedReadOnly, worktreeRegistrationOf } 
 /** The folder of the list inside the installation home. */
 export const WORKTREE_LIST_FOLDER = 'worktree-list'
 
-/** Who a worktree belongs to. A deleted thread's worktrees get an owner of their own in a later step. */
-export type WorktreeOwner =
+/** Who a worktree belongs to while its thread, subagent, dispatch job or workflow agent is there. */
+export type LiveWorktreeOwner =
   | { kind: 'thread'; profileId: string; threadId: string }
   | { kind: 'subagent'; profileId: string; threadId: string; parentThreadId: string }
   | { kind: 'dispatch'; profileId: string; jobId: string }
   | { kind: 'workflow'; profileId: string; threadId: string; agentId: string }
+
+/**
+ * A worktree of a thread the person deleted: `threadId` and `name` are the deleted thread's (the one the person chose to
+ * delete, also for its subagents' and workflow agents' worktrees), and `previous` is who it belonged to before.
+ */
+export interface DeletedThreadOwner { kind: 'deleted-thread'; profileId: string; threadId: string; name: string; previous: Exclude<LiveWorktreeOwner, { kind: 'dispatch' }> }
+
+/** Who a worktree belongs to. */
+export type WorktreeOwner = LiveWorktreeOwner | DeletedThreadOwner
 
 /**
  * A worktree's save (`worktreeSave.ts`): one commit under `refs/mousse/saved/<record id>` holding its files, on top of the
@@ -133,9 +144,11 @@ function pacer(): () => Promise<void> {
 const isoTime = (value: unknown): string | undefined =>
   typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(Date.parse(value)).toISOString() : undefined
 
-/** The key a record is found by its owner with: the thread it works for, or the dispatch job. */
+/** The key a record is found by its owner with: the thread it works for, the dispatch job, or the deleted thread. */
 function ownerKey(owner: WorktreeOwner): string {
-  return owner.kind === 'dispatch' ? `dispatch:${owner.profileId}:${owner.jobId}` : `thread:${owner.profileId}:${owner.threadId}`
+  if (owner.kind === 'dispatch') return `dispatch:${owner.profileId}:${owner.jobId}`
+  if (owner.kind === 'deleted-thread') return `deleted:${owner.profileId}:${owner.threadId}`
+  return `thread:${owner.profileId}:${owner.threadId}`
 }
 
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0
@@ -148,6 +161,7 @@ function validOwner(value: unknown): value is WorktreeOwner {
     case 'subagent': return text(owner.threadId) && text(owner.parentThreadId)
     case 'dispatch': return text(owner.jobId)
     case 'workflow': return text(owner.threadId) && text(owner.agentId)
+    case 'deleted-thread': return text(owner.threadId) && typeof owner.name === 'string' && validOwner(owner.previous) && (owner.previous as WorktreeOwner).kind !== 'dispatch' && (owner.previous as WorktreeOwner).kind !== 'deleted-thread'
     default: return false
   }
 }
@@ -219,6 +233,12 @@ export class WorktreeList {
     return [...this.byOwner.get(`thread:${profileId}:${threadId}`) ?? []].map((id) => this.byId.get(id)!).filter(Boolean)
   }
 
+  /** The records of worktrees a deleted thread left (`handToDeletedThread`). */
+  async ownedByDeletedThread(profileId: string, threadId: string): Promise<WorktreeRecord[]> {
+    await this.ready()
+    return [...this.byOwner.get(`deleted:${profileId}:${threadId}`) ?? []].map((id) => this.byId.get(id)!).filter(Boolean)
+  }
+
   async ownedByDispatch(profileId: string, jobId: string): Promise<WorktreeRecord[]> {
     await this.ready()
     return [...this.byOwner.get(`dispatch:${profileId}:${jobId}`) ?? []].map((id) => this.byId.get(id)!).filter(Boolean)
@@ -270,6 +290,24 @@ export class WorktreeList {
     let written: WorktreeRecord | undefined
     await this.update(id, (current) => from.includes(current.state.kind) ? (written = { ...current, state }) : undefined)
     return written
+  }
+
+  /**
+   * Hands the worktrees of thread `threadId` (its own, a subagent's under the subagent's id, and its workflow agents') to
+   * the deleted thread `deleted`, one write per record, whatever state each is in. A record already handed over stays as
+   * it is. Returns the records handed over now.
+   */
+  async handToDeletedThread(profileId: string, threadId: string, deleted: { threadId: string; name: string }): Promise<WorktreeRecord[]> {
+    const handed: WorktreeRecord[] = []
+    for (const record of await this.ownedByThread(profileId, threadId)) {
+      await this.update(record.id, (current) => {
+        if (current.owner.kind === 'dispatch' || current.owner.kind === 'deleted-thread' || current.owner.profileId !== profileId || current.owner.threadId !== threadId) return undefined
+        const next: WorktreeRecord = { ...current, owner: { kind: 'deleted-thread', profileId, threadId: deleted.threadId, name: deleted.name, previous: current.owner } }
+        handed.push(next)
+        return next
+      })
+    }
+    return handed
   }
 
   /**

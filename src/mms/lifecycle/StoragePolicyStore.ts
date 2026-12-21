@@ -12,7 +12,7 @@ const policyDigest = (policy: StoragePolicy): string => createHash('sha256').upd
 
 /**
  * Storage cleanup rules, stored beside the trash policy in `<profile>/lifecycle/storage-policy.json`.
- * Only a human-controlled settings action writes it, like `ResourcePurgeService.configure`.
+ * Only a human-controlled settings action writes it.
  */
 export class StoragePolicyStore {
   constructor(

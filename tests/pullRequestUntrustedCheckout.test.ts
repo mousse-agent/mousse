@@ -19,7 +19,6 @@ import { installGitRemoveGuard as installShellGitRemoveGuard, type GitRemoveGuar
 import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
 import { listCleanupRecords } from '../src/mms/worktree/verifiedCleanup'
 import { projectKeptFilesOwner } from '../src/mms/actions/keptCopies'
-import { randomUUID } from 'node:crypto'
 
 /** On Windows Node spawns Git executables directly. Observe the same remove boundary before real Git runs. */
 function installGitRemoveGuard(): Pick<GitRemoveGuard, 'removes' | 'assertNoRemoveOfExisting' | 'restore'> {
@@ -311,7 +310,7 @@ describe('a pull request that tries to run code', () => {
   const restoredBytes = (path: string) => { const restored = join(f.root, `restored-${Date.now()}-${basename(path)}`); writeFileSync(restored, readFileSync(path)); return readFileSync(restored) }
   /**
    * A thread a failed start sent to the trash, with what it kept: it is trashed, and its worktree comes back with it
-   * (`kept` byte-compares what must be there); then it is trashed again and deleted permanently, and the same pull request
+   * (`kept` byte-compares what must be there); then it is deleted for good, and the same pull request
    * starts again.
    */
   async function trashedKeeping(threadId: string, kept: (worktreePath: string) => void): Promise<void> {
@@ -321,9 +320,9 @@ describe('a pull request that tries to run code', () => {
     const ready = (await manager.verify()).lifecycle === 'ready' ? manager.load()! : await manager.restore(f.repo)
     expect(ready.lifecycle).toBe('ready')
     kept(ready.worktreePath)
-    expect((await mms.trashThread(threadId)).state).toBe('trashed')
-    const preview = await mms.lifecycle.cleanup.preview(threadId)
-    expect((await mms.lifecycle.purge({ taskId: threadId, operationId: randomUUID(), expectedGeneration: preview.generation, previewDigest: preview.digest, discard: true, human: true })).state).toBe('purged')
+    await mms.deleteThreadForGood(threadId, { internal: true })
+    await mms.deletesSettled()
+    expect(stateOf(threadId)).toBe('purged')
     expect(marked()).toEqual([])
     await expect(service.startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).resolves.toMatchObject({ sent: false })
   }

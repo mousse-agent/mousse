@@ -210,12 +210,7 @@ describe('thread fork (SPEC §16.2)', () => {
     expect(d.orch.getMessages(forked.threadId).find((message) => message.kind === 'context_handoff')?.contextHandoff).toMatchObject({ transfer: 'fork', strategy: 'full_summary' })
   }, 150_000)
 
-  it.each([
-    { availability: 'online', keepWork: true },
-    { availability: 'offline', keepWork: true },
-    { availability: 'online', keepWork: false },
-    { availability: 'offline', keepWork: false }
-  ] as const)('deletes a fork with keepWork=$keepWork when its checkpoint repository is $availability', async ({ availability, keepWork }) => {
+  it.each(['online', 'offline'] as const)('deletes a fork and keeps its checkpoint ref when its repository is %s', async (availability) => {
     const f = (foundation = gitFoundationFixture())
     const pi = piAdapter((input) => {
       writeFileSync(join(input.cwd!, 'value.txt'), 'fork checkpoint\n')
@@ -235,34 +230,17 @@ describe('thread fork (SPEC §16.2)', () => {
       const { threadId } = await service.runEngine.forkThread({ sourceThreadId: source.id, clientRequestId: 'delete-fork' })
       const ref = 'refs/mousse/threads/' + threadId + '/fork-checkpoint'
       const sha = git(f.repo, 'rev-parse', ref)
-      const trashed = await service.trashThread(threadId, 'trash-fork', undefined, keepWork)
-      const cleanup = service.lifecycle.cleanup
-      const online = await cleanup.preview(threadId, { keepWork })
-      expect(online.blockers).toEqual([])
-      const request = { taskId: threadId, operationId: 'purge-fork', expectedGeneration: online.generation, previewDigest: online.digest, keepWork }
       const parked = join(f.root, 'offline-repository')
+      // A delete never needs the repository: the fork's work stays there, whether or not it can be reached.
       if (availability === 'offline') renameSync(f.repo, parked)
       try {
-        if (availability === 'offline' && !keepWork) {
-          const offline = await cleanup.preview(threadId, { keepWork })
-          expect(offline.blockers).toContainEqual(expect.stringMatching(/fork checkpoint.*repository/i))
-          await expect(service.lifecycle.purge(request)).rejects.toThrow()
-          expect(service.threads.lifecycleStore.require(threadId)).toMatchObject({ state: 'trashed', location: trashed.location })
-        } else {
-          const preview = await cleanup.preview(threadId, { keepWork })
-          expect(preview.blockers).toEqual([])
-          const purged = await service.lifecycle.purge({ ...request, previewDigest: preview.digest })
-          expect(purged.state).toBe('purged')
-          if (keepWork) expect(purged.purge?.keptWork).toBe(true)
-        }
+        await service.deleteThreadForGood(threadId, { internal: true })
+        await service.deletesSettled()
+        expect(service.threads.lifecycleStore.require(threadId).state).toBe('purged')
       } finally {
         if (availability === 'offline') renameSync(parked, f.repo)
       }
-      if (availability === 'offline' && !keepWork) {
-        await expect(service.restoreThread(threadId, 'restore-fork')).resolves.toMatchObject({ state: 'active' })
-      }
-      if (keepWork || availability === 'offline') expect(git(f.repo, 'rev-parse', ref)).toBe(sha)
-      else expect(git(f.repo, 'for-each-ref', '--format=%(refname)', ref)).toBe('')
+      expect(git(f.repo, 'rev-parse', ref)).toBe(sha)
     } finally {
       await service.stop()
       await service.threads.flushSearchIndex()
