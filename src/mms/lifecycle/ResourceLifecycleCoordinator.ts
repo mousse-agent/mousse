@@ -83,7 +83,9 @@ export class ResourceLifecycleCoordinator {
         if (old.runner && (running.has(old.runner.token) || isOwnerLive(old.runner))) throw new ResourceLifecycleError('busy', 'Lifecycle operation is already running')
       } else {
         if (request.expectedGeneration !== undefined && request.expectedGeneration !== record.generation) throw new ResourceLifecycleError('stale', 'Task lifecycle generation changed')
-        if (record.state !== (kind === 'trash' ? 'active' : 'trashed')) throw new ResourceLifecycleError('unavailable', `Cannot ${kind} a ${record.state} task`)
+        // A thread a delete was decided for (`deleting`) keeps that state through its move: a stop anywhere leaves it a delete.
+        const from = kind === 'trash' ? ['active', 'deleting'] : ['trashed']
+        if (!from.includes(record.state)) throw new ResourceLifecycleError('unavailable', `Cannot ${kind} a ${record.state} task`)
         if (kind === 'trash') this.hooks.assertCanTrash?.(record)
         const to = kind === 'restore'
           ? record.originalLocation
@@ -91,7 +93,7 @@ export class ResourceLifecycleCoordinator {
         const operation: LifecycleOperation = { id: request.operationId, kind, expectedGeneration: record.generation, phase: 'fenced', from: record.location, to, startedAt: new Date().toISOString() }
         record.operations.push(operation)
         if (!record.locations.some((path) => pathsEqual(path, to))) record.locations.push(to)
-        record.state = kind === 'trash' ? 'draining' : 'restore-moving'
+        if (record.state !== 'deleting') record.state = kind === 'trash' ? 'draining' : 'restore-moving'
       }
       const operation = currentLifecycleOperation(record)!
       operation.runner = { pid: process.pid, processInstanceId: PROCESS_INSTANCE_ID, token }
@@ -116,7 +118,7 @@ export class ResourceLifecycleCoordinator {
             this.assertRunner(current, token)
             const active = currentLifecycleOperation(current)!
             active.phase = 'rejected'; active.error = (error as Error).message; active.completedAt = new Date().toISOString()
-            current.state = kind === 'trash' ? 'active' : 'trashed'
+            if (current.state !== 'deleting') current.state = kind === 'trash' ? 'active' : 'trashed'
           })
           throw error
         }
@@ -133,7 +135,7 @@ export class ResourceLifecycleCoordinator {
             this.assertNoMovableLocks(active.from)
             this.store.withMutationSettlement(request.taskId, request.operationId, () => atomicWriteJsonSync(join(active.from, LOCATION_MARKER), this.marker(current, active)))
             active.phase = 'move-prepared'
-            current.state = kind === 'trash' ? 'trash-moving' : 'restore-moving'
+            if (current.state !== 'deleting') current.state = kind === 'trash' ? 'trash-moving' : 'restore-moving'
           })
           await this.hooks.onPhase?.(record, 'move-prepared')
         }
@@ -190,7 +192,7 @@ export class ResourceLifecycleCoordinator {
       }
       if (operation.phase === 'indexed') {
         record = this.advance(request.taskId, token, 'completed', (current) => {
-          current.state = kind === 'trash' ? 'trashed' : 'active'
+          if (current.state !== 'deleting') current.state = kind === 'trash' ? 'trashed' : 'active'
           currentLifecycleOperation(current)!.completedAt = new Date().toISOString()
           if (kind === 'trash') current.trashedAt = currentLifecycleOperation(current)!.completedAt
           const operation = currentLifecycleOperation(current)!

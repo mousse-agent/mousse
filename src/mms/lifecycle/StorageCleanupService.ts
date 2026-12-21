@@ -492,6 +492,11 @@ export class StorageCleanupService {
       try { items.push(...await this.dispatchWorktreeItems(allowed)) }
       catch (error) { items.push({ rule: 'dispatch-worktree', label: 'Dispatch worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
+    // A worktree delete a stop or a file in use cut short is finished whatever rules are on: its save already holds it.
+    if (!allowed && !this.stopping) {
+      try { items.push(...await this.finishCutShortSweeps()) }
+      catch (error) { items.push({ rule: 'worktree-unused', label: 'Worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
+    }
     // Deleted threads' worktrees are saved and deleted whatever rules are on; a confirmed plan touches only what it named.
     if (!this.stopping) {
       try { items.push(...await this.deletedPhase(allowed)) }
@@ -675,6 +680,18 @@ export class StorageCleanupService {
     if (record.owner.kind === 'deleted-thread') return undefined
     const task = this.deps.store.get(this.ownerThread(record))
     return task?.state === 'active' ? task : undefined
+  }
+
+  /**
+   * Whether this profile's worktree belongs to a thread that is deleted: a deleted thread's (`deleted-thread`), or a
+   * thread's, subagent's or workflow agent's whose thread is deleted or being deleted, as when a stop came between the
+   * delete and its hand-over. Its work is saved at once, as a deleted thread's (`deletedPhase`).
+   */
+  private ownerGone(record: WorktreeRecord): boolean {
+    if (record.owner.profileId !== this.deps.store.profileId || record.owner.kind === 'dispatch') return false
+    if (record.owner.kind === 'deleted-thread') return true
+    const state = this.deps.store.get(record.owner.threadId)?.state
+    return state === 'deleting' || state === 'purged'
   }
 
   /** The days a rule waits for this worktree: a subagent's go by the subagent setting, for trimming and removing alike. */
@@ -866,24 +883,30 @@ export class StorageCleanupService {
     return planned
   }
 
+  /**
+   * Finishes the worktree deletes a stop or a file in use cut short, at every run whatever the rules say: each save
+   * already holds its worktree. Only a thread that is there has a lease to take; a deleted one runs nothing.
+   */
+  private async finishCutShortSweeps(): Promise<StorageCleanupItem[]> {
+    const items: StorageCleanupItem[] = []
+    if (!this.deps.worktreeList) return items
+    const finished = await finishSweepsAsync(this.deps.worktreeList, (record) => record.owner.kind !== 'dispatch' && record.owner.profileId === this.deps.store.profileId, async (record) => {
+      const task = this.ownerTask(record)
+      if (!task) return () => undefined
+      const lease = tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE })
+      return lease ? () => releaseExecutionLeaseHandle(lease) : undefined
+    })
+    for (const { record, outcome } of finished) {
+      const base = this.listedBase(this.ownerGone(record) ? 'worktree-deleted' : 'worktree-unused', record)
+      if ('saved' in outcome) items.push({ ...base, bytes: 0, outcome: 'removed', reason: this.ownerGone(record) ? DELETED_REASON : 'A delete that was cut short is finished; it comes back when the thread is used' })
+      else if ('kept' in outcome) items.push({ ...base, bytes: 0, outcome: 'kept', reason: outcome.kept })
+    }
+    return items
+  }
+
   /** Saves and removes every listed worktree the rule makes due (`sweep`). A confirmed plan removes only what it named. */
   private async unusedPhase(snapshot: PolicySnapshot, now: number, timeRulesEnabled: boolean, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
     const items: StorageCleanupItem[] = []
-    // A delete a stop or a file in use cut short is finished first, whatever the rules say: its save already holds it.
-    if (!allowed && this.deps.worktreeList) {
-      const finished = await finishSweepsAsync(this.deps.worktreeList, (record) => record.owner.kind !== 'dispatch' && record.owner.profileId === this.deps.store.profileId, async (record) => {
-        // A deleted thread has no lease to take: nothing of it runs.
-        if (record.owner.kind === 'deleted-thread') return () => undefined
-        const task = this.ownerTask(record)
-        const lease = task ? tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : null
-        return lease ? () => releaseExecutionLeaseHandle(lease) : undefined
-      })
-      for (const { record, outcome } of finished) {
-        const base = this.listedBase('worktree-unused', record)
-        if ('saved' in outcome) items.push({ ...base, bytes: 0, outcome: 'removed', reason: 'A delete that was cut short is finished; it comes back when the thread is used' })
-        else if ('kept' in outcome) items.push({ ...base, bytes: 0, outcome: 'kept', reason: outcome.kept })
-      }
-    }
     if (!timeRulesEnabled || !storagePolicySavesWorktrees(snapshot.policy)) return items
     const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
     const mounts = await readMountPoints()
@@ -906,7 +929,7 @@ export class StorageCleanupService {
    */
   private async sweep(record: WorktreeRecord, verdict: Extract<UnusedVerdict, { remove: unknown }>, policyDigest: string | undefined, mounts: readonly string[] | undefined, journal: TrimJournal): Promise<StorageCleanupItem> {
     const list = this.deps.worktreeList!
-    const base = this.listedBase(record.owner.kind === 'deleted-thread' ? 'worktree-deleted' : 'worktree-unused', record)
+    const base = this.listedBase(this.ownerGone(record) ? 'worktree-deleted' : 'worktree-unused', record)
     const kept = (reason: string): StorageCleanupItem => ({ ...base, bytes: 0, outcome: 'kept', reason })
     // A deleted thread's worktree has no thread lease to take: nothing of the thread runs any more.
     const lease = verdict.task ? tryAcquireExecutionLease(verdict.task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : undefined
@@ -939,7 +962,7 @@ export class StorageCleanupService {
           // Right before the folder is renamed aside, with nothing awaited after it. The rename itself tells files in use.
           stillDue: () => settingsChanged() ?? this.listedInUse(current!)
         })
-        if ('saved' in swept) return { ...base, bytes: verdict.measurement.bytes, files: verdict.measurement.files, ...approximate(verdict.measurement), outcome: 'removed', reason: record.owner.kind === 'deleted-thread' ? DELETED_REASON : unusedReason(verdict.ageDays) }
+        if ('saved' in swept) return { ...base, bytes: verdict.measurement.bytes, files: verdict.measurement.files, ...approximate(verdict.measurement), outcome: 'removed', reason: this.ownerGone(record) ? DELETED_REASON : unusedReason(verdict.ageDays) }
         if ('cannot' in swept) return kept(swept.cannot)
         if ('restored' in swept) return kept('Worktree changed since check')
         return kept(swept.kept)
@@ -951,12 +974,12 @@ export class StorageCleanupService {
 
   // ---- Worktrees of deleted threads ----
 
-  /** This profile's worktrees a deleted thread left that are still there (live or trimmed), in a fixed order. */
+  /** This profile's worktrees a deleted thread left (`ownerGone`) that are still there (live or trimmed), in a fixed order. */
   private async deletedCandidates(allowed?: ReadonlySet<string>): Promise<WorktreeRecord[]> {
     const list = this.deps.worktreeList
     if (!list) return []
     return (await list.list())
-      .filter((record) => record.owner.kind === 'deleted-thread' && record.owner.profileId === this.deps.store.profileId)
+      .filter((record) => this.ownerGone(record))
       .filter((record) => (record.state.kind === 'live' || record.state.kind === 'trimmed') && (!allowed || allowed.has(worktreeKey(record.id))))
       .sort((a, b) => a.path.localeCompare(b.path))
   }

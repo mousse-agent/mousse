@@ -2016,7 +2016,8 @@ export class MmsProfileServices {
       // The delete's own request, and the other lifecycle calls, are not waited for; nor are requests of threads the
       // delete does not touch (`deleteGuard`).
       settle: (threadId, budgetMs) => this.waitForDeleteRequests(threadId, budgetMs).catch(() => undefined),
-      moveAside: (threadId, operationId, expectedGeneration) => this.trashThread(threadId, operationId, expectedGeneration),
+      moveAside: (threadId, operationId) => this.moveDeletedThreadAside(threadId, operationId),
+      restore: (threadId) => this.restoreThread(threadId),
       handWorktrees: (threadIds, owner, options) => this.handWorktreesToDeleted(threadIds, owner, options),
       worktreesHanded: () => this.storageCleanup.sweepDeletedSoon(),
       removeOwnData: (taskId, location) => this.removeDeletedThreadData(taskId, location),
@@ -2271,6 +2272,8 @@ export class MmsProfileServices {
       return why ? [{ label: entry.label, why }] : []
     })
     if (activeRequests.length) throw new ResourceLifecycleError('busy', requestsBusy('Cannot trash thread', activeRequests))
+    // A thread whose delete is recorded is fenced already: the move proves its writers let go under its own operation.
+    if (this.threads.lifecycleStore.get(taskId)?.state === 'deleting') return
     for (const task of owned) {
       // A bot turn on a thread this trash would stop holds that thread's execution lease. The drain
       // stops it and then proves ownership, so admission does not refuse the trash for it.
@@ -2564,7 +2567,7 @@ export class MmsProfileServices {
       let child = record
       while (child.taskId !== taskId) {
         // Independently trashed children retain their own fence and restore choice; one deleted for good holds nothing.
-        if (child.state === 'trashed' || child.state === 'purged') return false
+        if (child.state === 'trashed' || child.state === 'purged' || child.state === 'deleting') return false
         if (child.state !== 'active')
           throw new Error(
             'Owned child lifecycle operation requires recovery before moving its parent'
@@ -2609,11 +2612,22 @@ export class MmsProfileServices {
    */
   private async deleteExpiredThread(taskId: string): Promise<void> {
     const record = await this.deleteThreadForGood(taskId, { expiry: true })
-    if (record.state !== 'trashed' && record.state !== 'purged') throw new Error(record.blockedReason ?? `The delete stopped with the thread ${record.state}`)
+    if (record.state !== 'deleting' && record.state !== 'purged') throw new Error(record.blockedReason ?? `The delete stopped with the thread ${record.state}`)
     this.events.emit({ channel: 'threads:updated', data: this.threads.listAllThreads() })
   }
 
-  /** A delete's move of the thread's folder into the trash (`ThreadDeleteDeps.moveAside`). */
+  /**
+   * The move of a thread whose delete is recorded (`deleting`) into the trash (`ThreadDeleteDeps.moveAside`): a move a
+   * stop cut short is finished, one already done is left as it is, and otherwise the folder moves now.
+   */
+  private async moveDeletedThreadAside(taskId: string, operationId?: string): Promise<TaskLifecycleRecord> {
+    const last = this.threads.lifecycleStore.require(taskId).operations.at(-1)
+    if (last && !['completed', 'rejected'].includes(last.phase)) await this.lifecycle.recover(taskId)
+    else if (!(last?.kind === 'trash' && last.phase === 'completed')) await this.trashThread(taskId, operationId)
+    return this.threads.lifecycleStore.require(taskId)
+  }
+
+  /** A move of the thread's folder into the trash (an older version's Trash, and the step of a delete). */
   async trashThread(taskId: string, operationId?: string, expectedGeneration?: number): Promise<TaskLifecycleRecord> {
     if (!this.threads.lifecycleStore.get(taskId)) this.threads.getThreadDir(taskId)
     // A trashed thread is not listed and cannot be written to, so its watch ends now, while its folder still resolves.
@@ -2680,7 +2694,7 @@ export class MmsProfileServices {
    */
   private incognitoRootState(rootId: string): IncognitoRootState {
     const record = this.threads.lifecycleStore.get(rootId)
-    if (record?.state === 'purged' || record?.state === 'trashed') return 'gone'
+    if (record?.state === 'purged' || record?.state === 'deleting') return 'gone'
     if (this.threadDeletes.committed(rootId)) return 'committed'
     const listed = this.threads.getThread(rootId)
     if (listed) return listed.incognito === true && !listed.lineage ? 'listed' : 'gone'
@@ -2744,7 +2758,14 @@ export class MmsProfileServices {
       const record = listed ? undefined : this.threads.lifecycleStore.get(threadId)
       if (!listed && !record) return false
       const rootId = listed ? this.orchestrator.incognitoRootOf(threadId) : (threadFolderRoot(record!.location) ?? threadId)
-      return rootId !== undefined && this.threadDeletes.committed(rootId)
+      if (rootId !== undefined && this.threadDeletes.committed(rootId)) return true
+      // One its owner's recorded delete took off the list (a workflow agent: no lineage of its own) goes with that owner.
+      const seen = new Set([threadId])
+      for (let owner = record?.parentTaskId; owner && !seen.has(owner); owner = this.threads.lifecycleStore.get(owner)?.parentTaskId) {
+        if (this.threadDeletes.committed(owner)) return true
+        seen.add(owner)
+      }
+      return false
     } catch {
       return false
     }
@@ -3308,10 +3329,10 @@ export class MmsProfileServices {
   }
 
   /**
-   * Finishes in the background every delete a stop cut short (`ThreadDeleter.finishPending`); run at start, after the
-   * move above is done. Returns the threads it finishes.
+   * Finishes in the background every delete a stop cut short, and puts what an older version left in its trash back in
+   * Archived (`ThreadDeleter.finishPending`); run at start, after the move above is done.
    */
-  finishCutShortDeletes(skip?: ReadonlySet<string>): string[] {
+  finishCutShortDeletes(skip?: ReadonlySet<string>): ReturnType<ThreadDeleter['finishPending']> {
     return this.threadDeletes.finishPending(skip)
   }
 
@@ -3407,8 +3428,9 @@ export class MmsProfileServices {
       const returned = await startupPhase('init.trashToArchive', () => this.returnTrashToArchive())
       if (returned.failed.length) console.warn('some threads in the trash could not be moved to Archived; trying again at the next start', { failed: returned.failed })
       // While the move is still bringing threads back, those are left to it; everything else is finished now.
-      const finishing = startupPhase('init.finishCutShortDeletes', () => this.finishCutShortDeletes(new Set(returned.waiting)))
+      const { finishing, returned: back } = await startupPhase('init.finishCutShortDeletes', () => this.finishCutShortDeletes(new Set(returned.waiting)))
       if (finishing.length) console.warn('deletes a stop cut short are finished now', { threads: finishing.length })
+      if (back.length) console.warn('threads an older version left in its trash are back in Archived', { threads: back.length })
     } catch (error) {
       console.warn('threads in the trash could not be moved to Archived or finished', { error: error instanceof Error ? error.message : String(error) })
     }
@@ -3433,8 +3455,10 @@ export class MmsProfileServices {
     // Deletes a stop cut short are finished against their saves, for this profile's worktrees, each under its thread's lease.
     try {
       const outcomes = await finishSweepsAsync(this.worktreeList, (record) => record.owner.kind !== 'dispatch' && record.owner.profileId === this.profileId, async (record) => {
-        const location = record.owner.kind === 'dispatch' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)?.location
-        const lease = location ? tryAcquireExecutionLease(location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : undefined
+        // Only a thread that is there has a lease to take; a deleted one runs nothing, and only the repository's is needed.
+        const task = record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)
+        if (task?.state !== 'active') return () => undefined
+        const lease = tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE })
         return lease ? () => releaseExecutionLeaseHandle(lease) : undefined
       })
       const left = outcomes.filter(({ outcome }) => !('saved' in outcome) && !('restored' in outcome))

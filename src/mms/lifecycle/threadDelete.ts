@@ -9,17 +9,18 @@ import { deleteStep } from './deleteTiming'
 /**
  * Deleting a thread for good, with its subagent threads. A thread is archived first. The delete:
  *
- * 1. refuses while anything runs in the thread or its subagent threads (`ThreadDeleteDeps.assertIdle`), with nothing
- *    changed;
- * 2. moves each thread's folder aside into the trash (`moveAside`, subagent threads first, the thread last), behind a
- *    fence no writer passes;
+ * 1. checks the whole request before anything changes: the thread is archived, its generation is the one asked for,
+ *    and nothing runs in it or its subagent threads (`ThreadDeleteDeps.assertIdle`); a refusal changes nothing;
+ * 2. records the delete for the whole family at once: each thread's lifecycle record says `deleting`, a fence no writer
+ *    passes, which every later step and the next start read;
  * 3. hands the threads' worktrees to the worktree list as the deleted thread's (`handWorktrees`): storage cleanup saves
  *    and deletes them soon, and the saved work stays until the person forgets it;
- * 4. answers, and deletes the threads' data in the background (`finishPending`).
+ * 4. moves each thread's folder aside into the trash (`moveAside`), answers, and deletes the threads' data in the
+ *    background (`finishPending`).
  *
  * Nothing of a thread is deleted until its worktrees are the deleted thread's. A delete a stop cut short is finished at
- * the next start from the folders it left in the trash (`finishPending`): the lifecycle records say which they are, so
- * no other record of the delete is kept.
+ * the next start for every thread whose record says `deleting`, so no other record of the delete is kept. A thread in
+ * the trash an older version kept (`trashed`) is never deleted here: the start puts it back in Archived.
  */
 
 export const ARCHIVE_BEFORE_DELETE = 'Archive the thread before deleting it.'
@@ -68,8 +69,13 @@ export interface ThreadDeleteDeps {
    * move refuses while one is in flight, and a window still shows the thread for a moment, so its reads keep arriving.
    */
   settle?(threadId: string, budgetMs: number): Promise<void>
-  /** Moves the thread's folder into the trash behind its fence (`ResourceLifecycleCoordinator.trash`). */
-  moveAside(threadId: string, operationId?: string, expectedGeneration?: number): Promise<TaskLifecycleRecord>
+  /**
+   * Moves the folder of a thread whose record says `deleting` into the trash (`ResourceLifecycleCoordinator.trash`), or
+   * finishes a move a stop cut short; it stays `deleting`.
+   */
+  moveAside(threadId: string, operationId?: string): Promise<TaskLifecycleRecord>
+  /** Puts a thread an older version left in its trash back where it was (`ResourceLifecycleCoordinator.restore`). */
+  restore(threadId: string): Promise<unknown>
   /**
    * Hands every worktree of these threads (and their workflow agents) on the worktree list to `owner`. `complete`: the
    * list's start check (which adds worktrees an older version made) has run first, as before any data of them goes.
@@ -120,11 +126,11 @@ export class ThreadDeleter {
     for (const id of this.subagentsOf(threadId)) this.committedRoots.add(id)
   }
 
-  /** Whether an incognito chat's delete started (`commit`), or the thread is already in the trash or gone. */
+  /** Whether an incognito chat's delete started (`commit`), or the thread's delete is recorded or done. */
   committed(taskId: string): boolean {
     if (this.committedRoots.has(taskId)) return true
     const state = this.deps.store.get(taskId)?.state
-    return state === 'trashed' || state === 'purged'
+    return state === 'deleting' || state === 'purged'
   }
 
   private isArchived(thread: Pick<Thread, 'id' | 'archivedAt' | 'lineage'>): boolean {
@@ -205,14 +211,14 @@ export class ThreadDeleter {
   }
 
   /**
-   * Deletes `threadId` and its subagent threads for good (see the top of this file). A thread already in the trash (a
-   * delete a stop cut short) is finished, so pressing Delete again works.
+   * Deletes `threadId` and its subagent threads for good (see the top of this file). A thread whose delete is already
+   * recorded (a delete a stop cut short) is finished, so pressing Delete again works.
    */
   async delete(threadId: string, options: DeleteOptions = {}): Promise<TaskLifecycleRecord> {
     const listed = this.deps.getThread(threadId)
     if (!listed) {
       const record = this.deps.store.get(threadId)
-      if (record?.state === 'trashed') {
+      if (record?.state === 'deleting') {
         this.finishLater([threadId])
         return record
       }
@@ -220,33 +226,35 @@ export class ThreadDeleter {
       throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     }
     if (options.internal && !options.expiry && !listed.archivedAt) this.deps.archive(threadId)
-    if (!options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? listed)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
-    const subagents = this.subagentsOf(threadId)
-    const members = [threadId, ...subagents]
-    // Everything that would refuse the delete is checked before anything moves.
-    await deleteStep('idle', () => this.whenSettled(threadId, async () => this.deps.assertIdle(members)))
+    const members = [threadId, ...this.subagentsOf(threadId)]
+    // Everything that would refuse the delete is checked before anything changes; the records are then marked with
+    // nothing awaited in between, so the whole family is recorded, or none of it.
+    await deleteStep('idle', () => this.whenSettled(threadId, async () => {
+      if (!options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? listed)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
+      const record = this.deps.store.get(threadId)
+      if (options.expectedGeneration !== undefined && record && record.generation !== options.expectedGeneration)
+        throw new DomainRpcError('stale', 'The thread changed since this delete was asked for.', { threadId })
+      for (const id of members) {
+        const state = this.deps.store.get(id)?.state ?? 'active'
+        if (state !== 'active' && state !== 'deleting') throw new DomainRpcError('thread_delete_pending', 'This thread is being moved; try again in a moment.', { threadId: id })
+      }
+      this.deps.assertIdle(members)
+      this.record(members)
+    }))
     const owner: DeletedThread = { threadId, name: listed.name || threadId }
-    const moved: string[] = []
-    try {
-      // Subagent threads first, deepest first; the thread itself last, so a refusal leaves it listed, to delete again.
-      for (const id of [...subagents, threadId]) {
-        if (this.deps.store.get(id) && this.deps.store.get(id)!.state !== 'active') continue
-        await this.whenSettled(id, (attempt) => {
-          // Unarchived while the delete waited: the thread is in use again, and stays.
-          if (id === threadId && !options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? { id: threadId }))
-            throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
-          return deleteStep('trash', () => this.deps.moveAside(id, id === threadId && attempt === 0 ? options.operationId : undefined, id === threadId ? options.expectedGeneration : undefined))
-        })
-        moved.push(id)
-      }
-    } finally {
-      // What moved is deleted whatever happened to the rest; its worktrees go to the list before anything of it goes.
-      if (moved.length) {
-        await this.hand(moved, owner)
-        this.finishLater(moved)
-      }
+    await this.hand(members, owner)
+    for (const id of [...members.slice(1), threadId]) {
+      // A move that fails (a file held open) leaves the thread `deleting`: the background delete finishes it.
+      try { await deleteStep('trash', () => this.deps.moveAside(id, id === threadId ? options.operationId : undefined)) }
+      catch (error) { this.deps.log?.('a deleted thread\'s folder could not be moved aside yet; its delete goes on', { threadId: id, error: messageOf(error) }) }
     }
+    this.finishLater(members)
     return this.deps.store.require(threadId)
+  }
+
+  /** Records the delete of these threads: each record that is not yet says `deleting`, and no writer passes it. */
+  private record(threadIds: readonly string[]): void {
+    for (const id of threadIds) this.deps.store.update(id, (current) => { if (current.state === 'active') current.state = 'deleting' })
   }
 
   /**
@@ -316,17 +324,29 @@ export class ThreadDeleter {
   }
 
   /**
-   * At start: every thread a delete moved into the trash (or an older version's delete left: `asCurrentRecord`) is
-   * finished in the background. `skip` names threads the old trash's move back to Archived still waits for.
+   * At start: every thread whose delete is recorded (`deleting`, also one an older version's delete left:
+   * `asCurrentRecord`) is finished in the background. A thread in the trash an older version kept (`trashed`) goes back
+   * to Archived instead, owners first, unless `skip` names it (the old trash's one-time move still waits for it).
    */
-  finishPending(skip: ReadonlySet<string> = new Set()): string[] {
-    const pending = this.deps.store.list()
-      .filter((record) => record.state === 'trashed' && !skip.has(record.taskId))
-      // An owned thread goes with its owner when its owner is in the trash too.
-      .filter((record, _index, all) => !record.parentTaskId || !all.some((other) => other.taskId === record.parentTaskId))
-      .map((record) => record.taskId)
-    if (pending.length) this.finishLater(pending)
-    return pending
+  async finishPending(skip: ReadonlySet<string> = new Set()): Promise<{ finishing: string[]; returned: string[] }> {
+    const records = this.deps.store.list()
+    const byId = new Map(records.map((record) => [record.taskId, record]))
+    // An owned thread goes, or comes back, with its owner when its owner is in the same state.
+    const top = (state: string) => records.filter((record) => record.state === state && !skip.has(record.taskId) && byId.get(record.parentTaskId ?? '')?.state !== state)
+    const finishing = top('deleting').map((record) => record.taskId)
+    if (finishing.length) this.finishLater(finishing)
+    const returned: string[] = []
+    for (const record of top('trashed')) {
+      try {
+        await this.deps.restore(record.taskId)
+        if (this.deps.store.get(record.taskId)?.state !== 'active') continue
+        try { this.deps.archive(record.taskId) } catch { /* It is listed again either way. */ }
+        returned.push(record.taskId)
+      } catch (error) {
+        this.deps.log?.('a thread in the trash an older version kept could not go back to Archived; the next start tries again', { threadId: record.taskId, error: messageOf(error) })
+      }
+    }
+    return { finishing, returned }
   }
 
   /**
@@ -335,9 +355,11 @@ export class ThreadDeleter {
    * last, each recorded as purged as soon as its data is gone.
    */
   private async finishOne(taskId: string): Promise<void> {
-    const record = this.deps.store.get(taskId)
-    if (record?.state !== 'trashed') return
+    let record = this.deps.store.get(taskId)
+    if (record?.state !== 'deleting') return
     if (!await this.hand([taskId], await this.deletedOwnerOf(record), true)) return
+    // Its folder goes aside first, also when a stop cut the move short, so no move is left half done in its record.
+    record = await this.deps.moveAside(taskId)
     for (const task of [...this.ownedBy(taskId), record]) {
       const current = this.deps.store.get(task.taskId)
       if (!current || current.state === 'purged') continue

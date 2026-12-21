@@ -258,19 +258,22 @@ export async function assertLifecyclePathAsync(root: string, path: string): Prom
   }
 }
 
-const LIFECYCLE_STATES: readonly string[] = ['active', 'draining', 'trash-moving', 'trashed', 'restore-moving', 'purged']
+const LIFECYCLE_STATES: readonly string[] = ['active', 'deleting', 'draining', 'trash-moving', 'trashed', 'restore-moving', 'purged']
 /** A state only an older version's delete wrote: its purge had started (`asCurrentRecord`). */
 const LEGACY_DELETE_STATES: readonly string[] = ['purge-started']
 
 /**
  * A record as this version keeps it. An older version's delete kept a purge ledger, a fence for a delete of the
- * conversation alone, and the inventory each move read; none of these is read any more. A delete it left unfinished
- * (its purge started, or only the conversation went and the folder with the thread's work records stayed) reads as
- * `trashed`: a delete the start finishes (`ThreadDeleter.finishPending`). The file takes this shape at its next write.
+ * conversation alone, and the inventory each move read; none of these is read any more. A delete of it that removed
+ * something (its purge started, or only the conversation went and the folder with the thread's work records stayed)
+ * reads as `deleting`: the start finishes it (`ThreadDeleter.finishPending`). A delete of the conversation alone that
+ * removed nothing yet (its folder was only fenced where it is) reads as `active` again, as a refused delete left it.
+ * The file takes this shape at its next write.
  */
 function asCurrentRecord(value: unknown): TaskLifecycleRecord {
   const record = value as Omit<TaskLifecycleRecord, 'state'> & { state: string; purge?: unknown; chatDelete?: unknown; chatDeleteHistory?: unknown; conversationDeleted?: unknown; cleanupOwner?: unknown; formerParentTaskId?: unknown }
-  if (record.state === 'purge-started' || (record.state === 'purged' && record.conversationDeleted === true)) record.state = 'trashed'
+  if (record.state === 'purge-started' || (record.state === 'purged' && record.conversationDeleted === true)) record.state = 'deleting'
+  else if (record.state === 'trashed' && record.chatDelete && record.location === record.originalLocation) record.state = 'active'
   delete record.purge
   delete record.chatDelete
   delete record.chatDeleteHistory
@@ -630,7 +633,7 @@ export class ResourceLifecycleStore {
   withDrainWrites<T>(taskId: string, operationId: string, fn: () => T): T {
     const record = this.require(taskId)
     const operation = currentLifecycleOperation(record)
-    if (record.state !== 'draining' || operation?.id !== operationId || operation.phase !== 'fenced') throw new ResourceLifecycleError('stale', 'Drain operation is no longer current')
+    if ((record.state !== 'draining' && record.state !== 'deleting') || operation?.id !== operationId || operation.phase !== 'fenced') throw new ResourceLifecycleError('stale', 'Drain operation is no longer current')
     return drainScope.run({ root: this.root, taskId, operationId }, fn)
   }
 
@@ -815,7 +818,7 @@ export class ResourceLifecycleStore {
     const scope = drainScope.getStore()
     if (kind === 'write' && scope?.projection && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && ['moved', 'indexed'].includes(currentLifecycleOperation(record)!.phase)) return
     if (scope?.settlement && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && ['fenced', 'drained', 'move-prepared'].includes(currentLifecycleOperation(record)!.phase)) return
-    if (kind === 'write' && record.state === 'draining' && scope?.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && currentLifecycleOperation(record)?.phase === 'fenced') return
+    if (kind === 'write' && (record.state === 'draining' || record.state === 'deleting') && scope?.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && currentLifecycleOperation(record)?.phase === 'fenced') return
     throw new ResourceLifecycleError('unavailable', `Task is ${record.state}; admission is fenced`)
   }
   private validateRecord(record: TaskLifecycleRecord, taskId: string, checkPath = assertLifecyclePath): void {

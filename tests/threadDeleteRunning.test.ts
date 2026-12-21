@@ -223,7 +223,7 @@ it('closes a late MCP listener when a profile stops during worker startup', asyn
 
 /** Delete answers with the thread moved aside into the trash; its data is deleted in the background right after. */
 async function expectDeleted(services: MmsProfileServices, reply: { lifecycle: { state: string } }): Promise<void> {
-  expect(reply.lifecycle.state).toBe('trashed')
+  expect(reply.lifecycle.state).toBe('deleting')
   const { taskId } = reply.lifecycle as { taskId?: string }
   await services.deletesSettled()
   expect(services.threads.lifecycleStore.require(taskId!).state).toBe('purged')

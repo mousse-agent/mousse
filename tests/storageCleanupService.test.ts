@@ -15,6 +15,7 @@ import { StorageSweepClock } from '../src/mms/lifecycle/sweepClock'
 import { takeTrimNote, trimJournalPath } from '../src/mms/worktree/dependencyTrim'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
+import { sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
 import { acquireExecutionLease, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner, releaseExecutionLeaseHandle, tryAcquireExecutionLease, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
@@ -234,6 +235,36 @@ describe('deleted threads and orphans', () => {
 })
 
 const deletedRows = (run: StorageCleanupReport) => run.items.filter((entry) => entry.rule === 'worktree-deleted')
+
+describe('worktrees whose thread is gone', () => {
+  it('saves and removes a thread\'s worktree once its thread is being deleted, though it was never handed over', async () => {
+    const f = fixture(); setPolicy(f)
+    // A stop came between the thread's delete and the hand-over of its worktree.
+    f.store.update('task', (record) => { record.state = 'deleting' })
+    const report = await f.service.run('schedule')
+    expect(deletedRows(report)).toEqual([expect.objectContaining({ outcome: 'removed' })])
+    expect((await f.list.get('record-task'))!.state.kind).toBe('saved')
+    expect(existsSync(f.worktree)).toBe(false)
+  }, 60_000)
+
+  it('finishes a save and delete a stop cut short, with every rule off and without the deleted thread\'s lease', async () => {
+    const f = fixture(); setPolicy(f)
+    writeFileSync(join(f.worktree, 'notes.txt'), 'only here\n')
+    let removed = 0
+    const swept = await sweepWorktreeAsync({ list: f.list, record: (await f.list.get('record-task'))!, stillDue: () => undefined, beforeRemove: () => { if (++removed === 2) throw Object.assign(new Error('stopped'), { code: 'EBUSY' }) } })
+    expect(swept).toMatchObject({ kept: expect.any(String) })
+    const half = (await f.list.get('record-task'))!
+    expect(half.state.kind).toBe('sweeping')
+    // The thread is deleted, and something still holds its folder's lease: the delete needs only the repository's.
+    const held = tryAcquireExecutionLease(f.location, { source: 'another holder' })!
+    f.store.update('task', (record) => { record.state = 'purged' })
+    try {
+      await f.service.run('schedule')
+      expect((await f.list.get('record-task'))!.state.kind).toBe('saved')
+      if (half.state.kind === 'sweeping') expect(existsSync(half.state.aside)).toBe(false)
+    } finally { releaseExecutionLeaseHandle(held) }
+  }, 60_000)
+})
 
 describe('scheduling', () => {
   it('coalesces concurrent runs into one', async () => {

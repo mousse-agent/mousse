@@ -4,10 +4,12 @@ export const RESOURCE_LIFECYCLE_VERSION = 1 as const
 /** A delete the app stopped waiting for: the service may still finish it. */
 export const DELETE_TOO_LONG = 'The delete did not finish in time. It may still finish; if the thread is still in Archived, delete it again.'
 /**
- * Where a thread is. `trashed`: a delete moved its folder aside and its data is being deleted in the background
- * (`ThreadDeleter`); `purged`: it is gone, and its id is never used again. The other states are steps of the move.
+ * Where a thread is. `deleting`: a delete was decided for it (`ThreadDeleter`): its folder is moved aside, and its data
+ * is deleted in the background or at the next start, whatever stopped it. `purged`: it is gone, and its id is never used
+ * again. `trashed`: in the trash an older version kept, from where it goes back to Archived. The other states are steps
+ * of a move into or out of the trash.
  */
-export type LifecycleState = 'active' | 'draining' | 'trash-moving' | 'trashed' | 'restore-moving' | 'purged'
+export type LifecycleState = 'active' | 'deleting' | 'draining' | 'trash-moving' | 'trashed' | 'restore-moving' | 'purged'
 export type LifecycleOperationKind = 'trash' | 'restore'
 export type LifecycleOperationPhase = 'fenced' | 'drained' | 'move-prepared' | 'moved' | 'indexed' | 'completed' | 'rejected'
 export interface LifecycleOperationResult {

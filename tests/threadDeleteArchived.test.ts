@@ -112,7 +112,7 @@ describe('threads.delete', () => {
       const reply = await f.rpc.request<{ threads: Thread[]; lifecycle: { state: string } }>('threads.delete', { threadId: parent.id })
 
       // Before the answer: both threads are gone from every list, and both worktrees are the deleted thread's.
-      expect(reply.lifecycle.state).toBe('trashed')
+      expect(reply.lifecycle.state).toBe('deleting')
       for (const thread of [parent, child]) expect(reply.threads.some((listed) => listed.id === thread.id), thread.name).toBe(false)
       for (const { record } of work) {
         expect(await ownerOf(f.home, record)).toEqual({ kind: 'deleted-thread', profileId: f.alice.id, threadId: parent.id, name: 'Archived with a worktree', previous: record.owner })
@@ -135,18 +135,20 @@ describe('threads.delete', () => {
     } finally { vi.restoreAllMocks(); await f.close() }
   }, 60_000)
 
-  it('finishes at the next start a delete a stop cut short, and an older version\'s delete left half done', async () => {
+  it('finishes at the next start a delete a stop cut short, and an older version\'s delete left half done, and puts its old trash back in Archived', async () => {
     const f = await lifecycleHarness()
     let restarted: MousseMainService | undefined
     try {
       const store = f.services.threads.lifecycleStore
-      // A delete stopped right after it moved the thread aside: its worktree is still its own, and nothing is deleted.
+      // A delete recorded for a thread and its subagent thread, stopped between their moves: the subagent's folder is in
+      // the trash, the thread's is where it was, its worktree is still its own, and nothing is deleted.
       const stopped = f.services.threads.createThread('Quit right after Delete')
+      const child = f.services.threads.createThread('Its subagent', undefined, undefined, { lineage: subagentOf(stopped.id) })
       const work = await worktreeWithChanges(f, stopped.id, { kind: 'thread', profileId: f.alice.id, threadId: stopped.id })
-      writeConversation(f.services, stopped.id)
-      f.services.threads.setThreadArchived(stopped.id, true)
-      await f.services.trashThread(stopped.id)
-      expect(store.require(stopped.id).state).toBe('trashed')
+      const folders = [stopped, child].map((thread) => writeConversation(f.services, thread.id))
+      for (const thread of [stopped, child]) store.update(thread.id, (record) => { record.state = 'deleting' })
+      await f.services.trashThread(child.id)
+      expect(store.require(child.id).state).toBe('deleting')
       expect((await ownerOf(f.home, work.record)).kind).toBe('thread')
       // An older version's delete whose purge started, and one that deleted only the conversation and kept the folder.
       const halfPurged = f.services.threads.createThread('Older delete, purge started')
@@ -162,19 +164,49 @@ describe('threads.delete', () => {
       }
       legacy(halfPurged.id, (record) => { record.state = 'purge-started'; record.generation = (record.generation as number) + 1; record.purge = { schemaVersion: 1, items: [] } })
       legacy(chatOnly.id, (record) => { record.state = 'purged'; record.conversationDeleted = true; record.generation = (record.generation as number) + 1 })
-      const trashed = [stopped, halfPurged].map((thread) => store.require(thread.id).location)
+      // A thread an older version kept in its Trash: never deleted, it comes back to Archived with its conversation.
+      const oldTrash = f.services.threads.createThread('In the old Trash')
+      const oldTrashFolder = writeConversation(f.services, oldTrash.id)
+      await f.services.trashThread(oldTrash.id)
+      expect(store.require(oldTrash.id).state).toBe('trashed')
+      const gone = [...folders, ...[child, halfPurged].map((thread) => store.require(thread.id).location), chatOnlyFolder]
       await f.main.stop()
 
       restarted = await MousseMainService.create({ homeDir: f.home, repoRoot: f.root, requireOwnership: false, headless: true })
       const services = await restarted.getProfileServices(f.alice.id)
       await services.untilStartupLifecycleDone()
       await services.deletesSettled()
-      for (const thread of [stopped, halfPurged, chatOnly]) expect(services.threads.lifecycleStore.require(thread.id).state, thread.name).toBe('purged')
-      for (const folder of [...trashed, chatOnlyFolder]) expect(existsSync(folder), folder).toBe(false)
+      for (const thread of [stopped, child, halfPurged, chatOnly]) expect(services.threads.lifecycleStore.require(thread.id).state, thread.name).toBe('purged')
+      for (const folder of gone) expect(existsSync(folder), folder).toBe(false)
       // Its worktree was handed over before anything of the thread went, and its work is there.
       expect(await ownerOf(f.home, work.record)).toMatchObject({ kind: 'deleted-thread', threadId: stopped.id, name: 'Quit right after Delete' })
       expectWork(work.worktree, work.branch)
+      expect(services.threads.lifecycleStore.require(oldTrash.id).state).toBe('active')
+      expect(services.threads.getThread(oldTrash.id)?.archivedAt).toBeTruthy()
+      expect(existsSync(join(oldTrashFolder, 'thread.db'))).toBe(true)
     } finally { vi.restoreAllMocks(); await restarted?.stop(); await f.close() }
+  }, 60_000)
+
+  it('refuses a request asked for an older version of the thread before anything of its family changes', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const store = f.services.threads.lifecycleStore
+      const parent = f.services.threads.createThread('Changed since')
+      const child = f.services.threads.createThread('Its subagent', undefined, undefined, { lineage: subagentOf(parent.id) })
+      const work = await worktreeWithChanges(f, child.id, { kind: 'subagent', profileId: f.alice.id, threadId: child.id, parentThreadId: parent.id })
+      const folders = [parent, child].map((thread) => writeConversation(f.services, thread.id))
+      await f.rpc.request('threads.archive', { threadId: parent.id, archived: true })
+      const generation = store.require(parent.id).generation
+      await expect(f.rpc.request('threads.delete', { threadId: parent.id, expectedGeneration: generation + 1 })).rejects.toMatchObject({ code: 'stale' })
+      // Nothing moved, nothing was recorded, and no worktree changed hands.
+      for (const [index, thread] of [parent, child].entries()) {
+        expect(store.require(thread.id), thread.name).toMatchObject({ state: 'active', location: folders[index] })
+        expect(existsSync(join(folders[index]!, 'thread.db')), thread.name).toBe(true)
+      }
+      expect((await ownerOf(f.home, work.record)).kind).toBe('subagent')
+      await f.services.deletesSettled()
+      expect(store.require(child.id).state).toBe('active')
+    } finally { await f.close() }
   }, 60_000)
 
   it('the next cleanup saves and deletes the deleted thread\'s worktree, which comes back with its files', async () => {
