@@ -1,4 +1,4 @@
-import type { NetEngineAccount, NetEngineAccountApproval, NetEngineAccountPhone, NetEngineStatus } from '../../../shared/netEngine/local'
+import { plusLinked, type NetEngineAccount, type NetEngineAccountApproval, type NetEngineAccountPhone, type NetEngineStatus } from '../../../shared/netEngine/local'
 
 /** How long a phone that joined stays marked New in the list. */
 export const NEW_PHONE_MS = 24 * 60 * 60 * 1000
@@ -8,7 +8,7 @@ const SHOWN_STATES = new Set(['active', 'key_changed', 'error'])
 
 /** The account's phones when the group shows: networking on, Plus linked, and account access on in the helper. */
 export function accountPhonesShown(status: NetEngineStatus | undefined): NetEngineAccount | undefined {
-  if (!status?.on || !status.plus?.linked) return undefined
+  if (!status?.on || !plusLinked(status.plus)) return undefined
   const account = status.account
   return account && SHOWN_STATES.has(account.state) ? account : undefined
 }

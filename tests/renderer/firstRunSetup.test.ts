@@ -143,7 +143,7 @@ beforeEach(() => {
   net = owningNet
   plus = { connected: false }
   // Plus is set up and signed out: setup has its phone page.
-  engine = plusEngine({ linked: false })
+  engine = plusEngine({ state: 'unlinked' })
   useOnboarding.setState({ open: false, projectId: null })
   useProviderSnapshotsStore.setState({ profileId: null, scopes: {}, operations: {}, prompts: {} })
   window.open = (() => null) as typeof window.open
@@ -662,7 +662,7 @@ describe('Set up Mousse', () => {
 
 describe('Your phone with Mousse ID', () => {
   it('offers Sign in with Mousse ID and Pair phone', async () => {
-    engine = plusEngine({ linked: false })
+    engine = plusEngine({ state: 'unlinked' })
     await mount()
     await toPage('Use Mousse on your phone')
     expect(document.body.textContent).toContain('Sign in to Mousse ID')
@@ -674,7 +674,7 @@ describe('Your phone with Mousse ID', () => {
   })
 
   it('says which account this computer is linked to', async () => {
-    engine = plusEngine({ linked: true, plan: 'none', linkedAccount: 'ada@example.com' })
+    engine = plusEngine({ state: 'connected', plan: 'none', linkedAccount: 'ada@example.com' })
     await mount()
     await toPage('Use Mousse on your phone')
     expect(document.body.textContent).toContain('Linked to')
