@@ -24,16 +24,16 @@ const PUBLISH_APPLET_ARGUMENTS = {
   schemaVersion: Type.Literal(1),
   title: Type.Optional(Type.String({ maxLength: 120, description: 'Required for a new applet; a revision with edits keeps its title when omitted.' })),
   description: Type.Optional(Type.String({ maxLength: 1000, description: 'Required for a new applet; a revision with edits keeps its description when omitted.' })),
-  html: Type.Optional(Type.String()),
-  css: Type.Optional(Type.String()),
-  js: Type.Optional(Type.String()),
+  html: Type.Optional(Type.String({ description: 'Inline HTML. Omitted parts default to empty when creating a new applet.' })),
+  css: Type.Optional(Type.String({ description: 'Inline CSS. Omitted parts default to empty when creating a new applet.' })),
+  js: Type.Optional(Type.String({ description: 'Inline JavaScript. Omitted parts default to empty when creating a new applet.' })),
   htmlPath: Type.Optional(Type.String({ description: "An HTML file in this thread's folder, instead of html." })),
   cssPath: Type.Optional(Type.String({ description: "A CSS file in this thread's folder, instead of css." })),
   jsPath: Type.Optional(Type.String({ description: "A JavaScript file in this thread's folder, instead of js." })),
   data: Type.Optional(Type.Unknown()),
   stateVersion: Type.Optional(Type.Integer({ minimum: 1 })),
-  appletId: Type.Optional(Type.String()),
-  expectedRevision: Type.Optional(Type.String()),
+  appletId: Type.Optional(Type.String({ description: 'For revising a published applet (with expectedRevision). Omit when creating a new applet.' })),
+  expectedRevision: Type.Optional(Type.String({ description: 'For revising a published applet: the current revisionId of appletId (with appletId). Omit when creating a new applet.' })),
   edits: Type.Optional(Type.Array(Type.Object({
     part: Type.Union([Type.Literal('html'), Type.Literal('css'), Type.Literal('js')]),
     old_str: Type.String({ description: 'Text that occurs exactly once in the part.' }),
@@ -143,6 +143,42 @@ export function appletFromFiles(args: Record<string, unknown>, folder: string | 
 }
 
 /**
+ * Validates creation vs revision arguments before reading files or staging:
+ * - Creation (no `appletId`, `expectedRevision`, or `edits`): reads `*Path` files and fills omitted `html`/`css`/`js`
+ *   with empty strings.
+ * - Revision (`appletId`, `expectedRevision`, or `edits` present): requires both `appletId` and `expectedRevision`,
+ *   rejects `edits` combined with inline parts or paths, and does not default omitted parts to empty strings.
+ */
+export function prepareAppletArgs(
+  args: Record<string, unknown>,
+  folder: string | undefined
+): { args: Record<string, unknown>; mode: 'create' | 'revision' } | { refused: string } {
+  const hasId = args.appletId !== undefined
+  const hasRev = args.expectedRevision !== undefined
+  const hasEdits = args.edits !== undefined
+  if (hasEdits) {
+    if (!hasId || !hasRev)
+      return { refused: 'Revising an applet with edits requires both appletId and expectedRevision. To create a new applet, omit appletId, expectedRevision and edits.' }
+    for (const part of PARTS) {
+      if (args[part] !== undefined) return { refused: `Give edits or ${part}, not both: edits change the stored parts.` }
+      if (args[`${part}Path`] !== undefined) return { refused: `Give edits or ${part}Path, not both: edits change the stored parts.` }
+    }
+    return { args, mode: 'revision' }
+  }
+  if (hasId || hasRev) {
+    if (!hasId || !hasRev)
+      return { refused: 'To revise a published applet, pass both appletId and expectedRevision. To create a new applet, omit both.' }
+    const read = appletFromFiles(args, folder)
+    return 'refused' in read ? read : { args: read.args, mode: 'revision' }
+  }
+  const read = appletFromFiles(args, folder)
+  if ('refused' in read) return read
+  const out: Record<string, unknown> = { ...read.args }
+  for (const part of PARTS) if (out[part] === undefined) out[part] = ''
+  return { args: out, mode: 'create' }
+}
+
+/**
  * The turn stages applets (`AppToolTurn.onPublishApplet`): a thread's turns when applets are on, whatever runtime runs
  * them, a subagent's included (its applet shows in its own thread, docs/plans/tool-api.md §1.5). A personal bot's turn publishes as a thread's does when it
  * holds the tool (its main turns, never a consult: `compileBotThread`); its chat shows them (`replyApplets`).
@@ -158,17 +194,24 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
     listed: (listing) => !listing.botRole || (listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_APPLET_TOOL))),
     available: (turn) => (turn.onPublishApplet && (!turn.bot || turn.bot.appTools.has(BOT_APPLET_TOOL)) ? true : 'Applets are off for this turn.'),
     offered: (turn) => Boolean(turn.onPublishApplet) && (!turn.bot || turn.bot.appTools.has(BOT_APPLET_TOOL)),
-    describe: (args) => `Publish applet${typeof args.title === 'string' ? ` ${args.title}` : ''}`,
+    describe: (args) => `${args.appletId !== undefined || args.edits !== undefined ? 'Revise' : 'Publish'} applet${typeof args.title === 'string' ? ` ${args.title}` : ''}`,
     handler: (args, ctx) => {
       const publish = ctx.turn.onPublishApplet
       if (!publish) throw new Error('Unknown tool: publish_applet')
-      // Edits change the stored parts, so no file is read for them; a part or path given beside them is refused later.
-      const read = args.edits !== undefined ? { args } : appletFromFiles(args, ctx.turn.projectPath)
-      if ('refused' in read) return refused('invalid_arguments', read.refused)
+      const prepared = prepareAppletArgs(args, ctx.turn.projectPath)
+      if ('refused' in prepared) return refused('invalid_arguments', prepared.refused)
       try {
-        return { text: JSON.stringify(publish(read.args)) }
+        const raw = publish(prepared.args)
+        const out = raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? {
+              ...raw,
+              operation: prepared.mode,
+              ...(prepared.mode === 'revision' ? { appletId: args.appletId, expectedRevision: args.expectedRevision } : {})
+            }
+          : raw
+        return { text: JSON.stringify(out) }
       } catch (error) {
-        return { text: error instanceof Error ? error.message : 'Invalid applet.', isError: true }
+        return refused('invalid_arguments', error instanceof Error ? error.message : 'Invalid applet.')
       }
     }
   }, {
@@ -189,7 +232,7 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
       try {
         return { text: JSON.stringify(read(args)) }
       } catch (error) {
-        return { text: error instanceof Error ? error.message : 'The applet could not be read.', isError: true }
+        return refused('invalid_arguments', error instanceof Error ? error.message : 'The applet could not be read.')
       }
     }
   }, {
@@ -216,13 +259,13 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
         return refused('invalid_arguments', `screenshot must be one of ${APPLET_PREVIEW_FRAME_NAMES.join(', ')}.`)
       const names = [...new Set([...(frames as AppletPreviewFrameName[]), ...(screenshot ? [screenshot as AppletPreviewFrameName] : [])])]
       // The same reading and checks as publishing, so a draft refused here is refused there with the same words.
-      const read = candidate.edits !== undefined ? { args: candidate } : appletFromFiles(candidate, ctx.turn.projectPath)
-      if ('refused' in read) return refused('invalid_arguments', read.refused)
+      const prepared = prepareAppletArgs(candidate, ctx.turn.projectPath)
+      if ('refused' in prepared) return refused('invalid_arguments', prepared.refused)
       let submission: AppletSubmission
       try {
-        submission = prepare(read.args)
+        submission = prepare(prepared.args)
       } catch (error) {
-        return { text: error instanceof Error ? error.message : 'Invalid applet.', isError: true }
+        return refused('invalid_arguments', error instanceof Error ? error.message : 'Invalid applet.')
       }
       const previewer = host.appletPreview?.()
       if (!previewer) return { text: 'Preview is not available here. Publish without it.' }

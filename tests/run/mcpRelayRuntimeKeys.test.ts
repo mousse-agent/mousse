@@ -287,9 +287,12 @@ describe('ACP agents', () => {
     await antigravity.chat({ ...chat, prompt: 'second', headEntryId: 'history-1', history: 'history-1', mcp: relayed('rev-1') })
     expect(opened()).toHaveLength(2)
     expect(opened()[1]).toMatchObject({ method: 'session/resume' })
+    expect(opened()[0].params.mcpServers).toEqual([
+      { name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: auth }
+    ])
     expect(opened()[1].params.mcpServers).toEqual([
-      { name: 'mousse', type: 'http', url: MCP.url, headers: auth },
-      { name: 'mousse-relay', type: 'http', url: RELAY_URL, headers: auth }
+      { name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: auth },
+      { name: 'mousse-relay_e3b98a4da31a', type: 'http', url: RELAY_URL, headers: auth }
     ])
 
     antigravity.commitConversation('t', 'history-2')
@@ -300,6 +303,10 @@ describe('ACP agents', () => {
     await antigravity.chat({ ...chat, prompt: 'fourth', headEntryId: 'history-3', history: 'history-3', mcp: relayed('rev-2') })
     expect(opened()).toHaveLength(3)
     expect(opened()[2]).toMatchObject({ method: 'session/resume' })
+    expect(opened()[2].params.mcpServers).toEqual([
+      { name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: auth },
+      { name: 'mousse-relay_e3b98a4da31a', type: 'http', url: RELAY_URL, headers: auth }
+    ])
     await antigravity.stop()
   })
 })

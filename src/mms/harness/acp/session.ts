@@ -23,7 +23,7 @@ import { initializeAgent, sessionCapability, type AcpAgentInfo } from './capabil
 import { ACP_TERMINAL_METHODS, closeAcpConnection, type AcpClientHandlers, type AcpConnection, type AcpConnectionFactory, type AcpPurpose } from './connection'
 import { answerFormElicitation } from './elicitation'
 import { LoadGate } from './loadGate'
-import { sessionMcpServers } from './mcp'
+import { antigravityMcpServerNames, DEFAULT_ACP_MCP_SERVER_NAMES, sessionMcpServers, type AcpMcpServerNames } from './mcp'
 import { mousseServerToolOf } from '../../run/mcp/attachment'
 import type { McpAttachment } from '../../run/mcp/MousseMcpServer'
 import { parseThinkingSuffixFromModelId } from '../../../shared/modelVariants'
@@ -123,25 +123,6 @@ function acpArgs(rawInput: unknown): Record<string, unknown> | undefined {
 
 function isDaemonCommand(rawInput: unknown): boolean {
   return Boolean(rawInput && typeof rawInput === 'object' && (rawInput as { IsDaemon?: unknown }).IsDaemon === true)
-}
-
-/**
- * An Antigravity artifact written or edited with `ArtifactMetadata.UserFacing === true`: returns its path and
- * optional first-line summary so Mousse can attach it to the turn's reply like `files_attach`.
- */
-export function userFacingArtifact(toolName: string | undefined, rawInput: unknown): { path: string; caption?: string } | undefined {
-  if (toolName !== 'write_file' && toolName !== 'edit_file') return undefined
-  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined
-  const args = rawInput as Record<string, unknown>
-  const meta = args.ArtifactMetadata
-  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined
-  if ((meta as Record<string, unknown>).UserFacing !== true) return undefined
-  const rawPath = typeof args.Path === 'string' ? args.Path : typeof args.TargetFile === 'string' ? args.TargetFile : ''
-  const path = rawPath.trim()
-  if (!path) return undefined
-  const summary = typeof (meta as Record<string, unknown>).Summary === 'string' ? (meta as Record<string, unknown>).Summary as string : ''
-  const caption = summary.split(/\r?\n/).map((line) => line.trim()).find(Boolean)
-  return { path, ...(caption ? { caption } : {}) }
 }
 
 /** Extracts text from an ACP `tool_call_update`'s `rawOutput` or `content` blocks (for subagent call records and summaries). */
@@ -288,6 +269,8 @@ export interface AcpProcess extends AcpConnection {
   mcpToken?: string | null
   /** The MCP relay the session was opened with, `url|revision` (null: none). */
   relayKey?: string | null
+  /** Exact Mousse and relay MCP server names attached to the open session (undefined when no MCP server is attached). */
+  mcpServerNames?: AcpMcpServerNames
   /** Provider instance whose turn opened the session. */
   instanceId?: string
   /** Hash of the session instructions the session was given (`orchestrationInstructions`). */
@@ -716,8 +699,6 @@ export interface AcpChatInput {
   onToolAwaiting?: (callId: string, waiting: boolean) => void
   /** A tool call started, changed or ended; `status` says how it ended (`unfinished`: the turn ended first; `background`: still running after `end_turn`). */
   onTool?: (event: ProviderToolEvent & { status?: 'completed' | 'failed' | 'unfinished' | 'background' }) => void
-  /** A user-facing artifact written or edited during the turn (Antigravity `ArtifactMetadata.UserFacing === true`). */
-  onArtifact?: (artifact: { path: string; caption?: string }) => void
   /** Who answers this turn's permission requests (the turn bridge's `permission`). */
   prompter?: PermissionPrompter
   /** The agent's session id, once known (provider refs name it for interrupt and terminate). */
@@ -1307,6 +1288,7 @@ export class AcpSessions {
           const answer = answerBotPermission(active.turnBot, request, classify, {
             cwd: active.cwd!,
             mcp: active.botMcp,
+            mcpServerNames: active.mcpServerNames,
             toolName: active.botToolName?.(request.toolCall.toolCallId),
             onRefused: (reason) => (process.botRefusals ??= []).push(`${request.toolCall.title ?? 'Tool'}: ${reason}`)
           })
@@ -1319,6 +1301,7 @@ export class AcpSessions {
           if (scope.aborted() || active.sessionId !== request.sessionId) return { outcome: { outcome: 'cancelled' } }
           const process = active
           const answer = answerReadOnlyChildPermission(request, classify, {
+            mcpServerNames: active.mcpServerNames,
             toolName: active.botToolName?.(request.toolCall.toolCallId),
             onRefused: (reason) => (process.botRefusals ??= []).push(`${request.toolCall.title ?? 'Tool'}: ${reason}`)
           })
@@ -1647,6 +1630,10 @@ export class AcpSessions {
       this.sessions.delete(active.threadId)
       this.forgetConversation(active.threadId)
     }
+  }
+
+  private mcpServerNames(threadId: string): AcpMcpServerNames {
+    return this.options.quirks.threadScopedMcp ? antigravityMcpServerNames(threadId) : DEFAULT_ACP_MCP_SERVER_NAMES
   }
 
   /**
@@ -2210,10 +2197,6 @@ export class AcpSessions {
           }
           const toolName = tracked?.name ?? event.name
           const rawInput = tracked?.rawInput ?? event.rawInput
-          if (event.status === 'completed' && !input.bot && !input.readOnlyChild) {
-            const artifact = userFacingArtifact(toolName, event.rawInput) ?? userFacingArtifact(toolName, tracked?.rawInput)
-            if (artifact) input.onArtifact?.(artifact)
-          }
           const outputText = extractToolOutputText(event)
           const record = recordSubagentCall(toolName, rawInput, { text: outputText, isError: event.status === 'failed' }) ?? undefined
           // Any other call's row keeps its result text (bounded where the row is kept), as Claude's rows do: a web
@@ -2254,9 +2237,11 @@ export class AcpSessions {
         for (;;) {
           await this.initialize(current, quirks.clientFs === true)
           input.signal?.throwIfAborted()
-          const mcpServers = sessionMcpServers(input.mcp, { http: current.mcpHttp === true && quirks.mcp !== 'stdio' })
+          const mcpServerNames = this.mcpServerNames(input.threadId)
+          const mcpServers = sessionMcpServers(input.mcp, { http: current.mcpHttp === true && quirks.mcp !== 'stdio', names: mcpServerNames })
           current.mcpToken = mcpToken
           current.relayKey = relayKey
+          current.mcpServerNames = input.mcp ? mcpServerNames : undefined
           session = undefined
           if (saved?.cwd === input.cwd && headNow !== null && saved.headEntryId === headNow) {
             const reopenedId = saved.sessionId

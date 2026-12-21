@@ -115,6 +115,8 @@ export interface AppToolTurn {
   turnToken: string
   /** Monotonic turn count for this thread, kept across continuations of the same turn. */
   turnSeq?: number
+  /** Model id the turn runs on, recorded for call diagnostics only. */
+  model?: string
   /** The attempt a `per_call` runtime that tags calls by attempt runs (the Pi RPC engine). */
   attemptToken?: string
   mode: ChatMode
@@ -222,6 +224,8 @@ export interface ToolImage {
 }
 
 export interface ToolOutcome {
+  /** A wait expired normally. Diagnostics count it separately from a failed invocation. */
+  timedOut?: true
   text: string
   isError?: boolean
   /**

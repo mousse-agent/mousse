@@ -39,6 +39,7 @@ import { localizeIsoTimes } from '../../../bots/memory/render'
 import type { AppToolTurns } from './turns'
 import { botCompactTool, compactDeclaration } from './botCompactSchemas'
 import type { AgentAccessLevel } from '../../../../shared/settings'
+import { ToolCallDiagnostics, type ToolCallDiagnosticEvent, type ToolCallDiagnosticsSnapshot, type ToolCallTrace } from './diagnostics'
 import {
   ACCESS_CLASSES,
   McpToolError,
@@ -181,6 +182,8 @@ export interface ToolRegistryOptions {
   botMcp?: Pick<BotMcp, 'call'>
   /** The zone a bot's times are told in (its memory's, as its "Now" line); absent or undefined: times stay in UTC. */
   botTimeZone?(): string | undefined
+  /** Optional observer for per-call diagnostic outcomes (safe metadata only, no raw arguments or results). */
+  onDiagnostic?: (event: ToolCallDiagnosticEvent) => void
   /** Resolves the thread tools' `thread` addresses and keeps what each retry key resolved to; absent: `thread` takes ids only. */
   addresses?: ThreadAddresses
   /**
@@ -549,8 +552,16 @@ export class ToolRegistry {
    * resolves from here and never lists again (a new listing may name a tool differently).
    */
   private readonly offeredUserMcp = new Map<string, { turn: AppToolTurn; tools: Map<string, McpToolDescriptor> }>()
+  private readonly diagnostics: ToolCallDiagnostics
 
-  constructor(private readonly options: ToolRegistryOptions) {}
+  constructor(private readonly options: ToolRegistryOptions) {
+    this.diagnostics = new ToolCallDiagnostics({ onEvent: options.onDiagnostic })
+  }
+
+  /** Bounded in-memory counters of registry dispatch outcomes, refusals, timeouts and repeats. */
+  diagnosticsSnapshot(): ToolCallDiagnosticsSnapshot {
+    return this.diagnostics.snapshot()
+  }
 
   register(tool: MousseTool): this {
     if (!tool || typeof tool.name !== 'string' || !tool.name) throw new Error('A Mousse tool needs a name')
@@ -836,33 +847,77 @@ export class ToolRegistry {
   async call(name: string, rawArgs: Record<string, unknown>, request: McpCallRequest): Promise<ToolOutcome> {
     const registered = this.tools.get(name)
     const tool = registered && toolNeeds(registered).callable ? registered : undefined
-    // Any other name can only be one of the turn's proxied user MCP tools, looked up once the turn is known.
-    if (!tool && (registered || isToolAlias(name) || !this.options.userMcp)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
-    const admitted = await this.admit(rawArgs, request)
-    const { threadId, active, turn, caller, boundToken } = admitted
-    const { credential } = request
-    const called: RunningCall = { name, tool, args: admitted.args, site: { threadId, active, turn, credential, boundToken, request } }
-    // A catalogue turn's `use_tool` is the tool it names from here on, so everything below sees that tool: a bot's, or a
-    // thread's (`threadUseTool`), which keeps the Pi call id as its retry key.
-    const thread = name === BOT_USE_TOOL && threadCatalogueTurn(turn) ? this.threadUseTool(called) : undefined
-    const bot = !thread && name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool' ? this.botUseTool(called) : undefined
-    // A compact turn's direct call of a slimmed core tool: Pi checked it against the slim declaration only.
-    // Checked as admitted (the turn tokens taken out), and run with the arguments the check repaired.
-    const slim = thread || bot ? undefined : this.compactDirectCheck(name, admitted.args, turn)
-    if (slim && 'refused' in slim) return slim.refused
-    const running = thread ?? bot ?? (slim ? { ...called, args: slim.args } : called)
-    if ('refused' in running) return running.refused
-    const { args, site } = running
-    const outcome = await this.dispatch(running.name, running.tool, args, caller, site)
-    const family = running.name === 'thread_list' && args.scope === 'family' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
-    const delegations = running.name === 'thread_read' && args.view === 'delegations' && !outcome.isError
-    const shaped = family ? familyPage(family, outcome, this.readableBy(caller, turn), caller.threadId, args) : delegations ? delegationsView(caller.threadId, outcome) : outcome
-    // A refusal of the tool a thread's `use_tool` named for its arguments keeps its code and text, and adds the schema;
-    // so does one of a tool the catalogue turn hides, called directly (a model that remembers one). Added last, so a
-    // refusal the shaping above gives (a family page's bad cursor) gets it too.
-    const unwrapped = thread ?? bot
-    const schema = unwrapped ? ('refused' in unwrapped ? undefined : unwrapped.schema) : this.hiddenToolSchema(name, turn, threadId)
-    return this.reportingLacks(running.name, site, withSchemaOnArgumentRefusal(shaped, schema))
+    const trace = this.diagnostics.begin({
+      tool: name,
+      knownTool: tool !== undefined,
+      provider: request.credential.provider,
+      threadId: request.credential.threadId,
+      runId: request.credential.runId,
+      toolCallId: request.toolCallId,
+      args: rawArgs,
+      stage: 'unknown_tool'
+    })
+    let emitted = false
+    const finish = (outcome: ToolOutcome): ToolOutcome => {
+      if (!emitted) {
+        emitted = true
+        this.diagnostics.finish(trace, { outcome, signal: request.signal })
+      }
+      return outcome
+    }
+    try {
+      // Any other name can only be one of the turn's proxied user MCP tools, looked up once the turn is known.
+      if (!tool && (registered || isToolAlias(name) || !this.options.userMcp)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+      trace.stage = 'admit'
+      const admitted = await this.admit(rawArgs, request)
+      const { threadId, active, turn, caller, boundToken } = admitted
+      trace.runId = active
+      trace.model = turn.model
+      this.diagnostics.updateArgs(trace, admitted.args)
+      const { credential } = request
+      const called: RunningCall = { name, tool, args: admitted.args, site: { threadId, active, turn, credential, boundToken, request } }
+      // A catalogue turn's `use_tool` is the tool it names from here on, so everything below sees that tool: a bot's, or a
+      // thread's (`threadUseTool`), which keeps the Pi call id as its retry key.
+      const thread = name === BOT_USE_TOOL && threadCatalogueTurn(turn) ? this.threadUseTool(called) : undefined
+      const bot = !thread && name === BOT_USE_TOOL && turn.bot?.catalogue === 'use_tool' ? this.botUseTool(called) : undefined
+      // A compact turn's direct call of a slimmed core tool: Pi checked it against the slim declaration only.
+      // Checked as admitted (the turn tokens taken out), and run with the arguments the check repaired.
+      const slim = thread || bot ? undefined : this.compactDirectCheck(name, admitted.args, turn)
+      if (slim && 'refused' in slim) {
+        trace.stage = 'unwrap'
+        return finish(slim.refused)
+      }
+      const running = thread ?? bot ?? (slim ? { ...called, args: slim.args } : called)
+      if ('refused' in running) {
+        trace.stage = 'unwrap'
+        if (thread || bot) trace.via = 'use_tool'
+        return finish(running.refused)
+      }
+      if (thread || bot) {
+        trace.via = 'use_tool'
+        trace.tool = running.name
+        trace.knownTool = running.tool !== undefined
+        trace.toolCallId = running.site.request.toolCallId
+      }
+      this.diagnostics.updateArgs(trace, running.args)
+      const { args, site } = running
+      const outcome = await this.dispatch(running.name, running.tool, args, caller, site, trace)
+      const family = running.name === 'thread_list' && args.scope === 'family' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
+      const delegations = running.name === 'thread_read' && args.view === 'delegations' && !outcome.isError
+      const shaped = family ? familyPage(family, outcome, this.readableBy(caller, turn), caller.threadId, args) : delegations ? delegationsView(caller.threadId, outcome) : outcome
+      // A refusal of the tool a thread's `use_tool` named for its arguments keeps its code and text, and adds the schema;
+      // so does one of a tool the catalogue turn hides, called directly (a model that remembers one). Added last, so a
+      // refusal the shaping above gives (a family page's bad cursor) gets it too.
+      const unwrapped = thread ?? bot
+      const schema = unwrapped ? ('refused' in unwrapped ? undefined : unwrapped.schema) : this.hiddenToolSchema(name, turn, threadId)
+      return finish(this.reportingLacks(running.name, site, withSchemaOnArgumentRefusal(shaped, schema)))
+    } catch (error) {
+      if (!emitted) {
+        emitted = true
+        this.diagnostics.finish(trace, { error, signal: request.signal })
+      }
+      throw error
+    }
   }
 
   /**
@@ -1172,10 +1227,10 @@ export class ToolRegistry {
   }
 
   /** `call` once the call is admitted and names the tool that runs: a user MCP tool (no `tool`), or an app tool. */
-  private async dispatch(name: string, tool: MousseTool | undefined, args: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
+  private async dispatch(name: string, tool: MousseTool | undefined, args: Record<string, unknown>, caller: McpCaller, site: CallSite, trace: ToolCallTrace): Promise<ToolOutcome> {
     try {
-      if (!tool) return await this.callUserMcp(name, args, site)
-      return this.inOwnerZone(site.turn, await this.callAddressed(name, tool, args, caller, site))
+      if (!tool) return await this.callUserMcp(name, args, site, trace)
+      return this.inOwnerZone(site.turn, await this.callAddressed(name, tool, args, caller, site, trace))
     } catch (error) {
       const outcome = refusalOutcome(error)
       if (outcome) return outcome
@@ -1188,8 +1243,9 @@ export class ToolRegistry {
    * named its id; several (`children`, `descendants`) run as one call per target, each under a retry key of its own and
    * through every check, and the result has one row per target.
    */
-  private async callAddressed(name: string, tool: MousseTool, namedArgs: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
+  private async callAddressed(name: string, tool: MousseTool, namedArgs: Record<string, unknown>, caller: McpCaller, site: CallSite, trace: ToolCallTrace): Promise<ToolOutcome> {
     const { turn, request } = site
+    trace.reach('address')
     // The thread its `threadId` names, as this computer names it from the call's words, before any check.
     const declared = declaredThreadArgs(name, namedArgs, this.options.threadHomes)
     if (declared.refused) return declared.refused
@@ -1206,12 +1262,13 @@ export class ToolRegistry {
     // A call that named a thread by address is the thread tool, before and after it fans out (`variantOf`).
     const named = given.thread !== undefined
     if (!resolved?.many) {
-      const called = this.variantOf(name, tool, args, turn, named)
+      trace.reach('variant')
+      const called = this.variantOf(name, tool, args, turn, named, caller.threadId)
       if (!('name' in called)) return called
       // A plain id another computer lists: the thread there, looked for only once the call may read threads; an id two
       // computers list stays as it is, and only its refusal for not being here names them.
       const located = this.located(name, called, { args, here: declared.here }, caller, turn)
-      const admitted = await this.callAdmitted(name, called, located.args, caller, site)
+      const admitted = await this.callAdmitted(name, called, located.args, caller, site, trace)
       const outcome = withElsewhereFix(name, { args: located.args, here: declared.here }, withCandidates(String(args.threadId), admitted, located.candidates), this.options.threadHomes)
       // A thread an address named that the caller can't read by id: a refusal says no more than that.
       const target = resolved?.form === 'thread' && resolved.address !== args.threadId ? (args.threadId as string) : undefined
@@ -1219,6 +1276,7 @@ export class ToolRegistry {
     }
     if (args.runId !== undefined) return refused('invalid_arguments', `runId names one run; leave it out with thread "${resolved.address}".`)
     if (args.expectedRevision !== undefined) return refused('invalid_arguments', `expectedRevision is one thread's queue revision; leave it out with thread "${resolved.address}", or name one thread.`)
+    trace.fanOut = true
     // Each target's key comes from the call's key and the target; the one target of a set is keyed as a call that named it.
     const keyOf = (threadId: string) => (resolved.targets.length === 1 ? request.toolCallId : `${request.toolCallId}:${threadId}`)
     const one = async ({ target, args: targetArgs }: ReturnType<typeof fanOutCalls>[number]) => {
@@ -1227,8 +1285,9 @@ export class ToolRegistry {
       const each = { ...site, request: { ...request, toolCallId: keyOf(target.threadId) } }
       let outcome: ToolOutcome
       try {
-        const called = this.variantOf(name, tool, targetArgs, turn, named)
-        outcome = 'name' in called ? await this.callAdmitted(name, called, targetArgs, caller, each) : called
+        trace.reach('variant')
+        const called = this.variantOf(name, tool, targetArgs, turn, named, caller.threadId)
+        outcome = 'name' in called ? await this.callAdmitted(name, called, targetArgs, caller, each, trace) : called
       } catch (error) {
         const refusedNow = refusalOutcome(error)
         if (!refusedNow) throw error
@@ -1284,10 +1343,10 @@ export class ToolRegistry {
    * Addressed threads use thread permissions. Addressed bots use the bot's send variant.
    * A queue revision is accepted only by the variant that checks it.
    */
-  private variantOf(name: string, tool: MousseTool, args: Record<string, unknown>, turn: AppToolTurn, addressed = false): MousseTool | ToolOutcome {
+  private variantOf(name: string, tool: MousseTool, args: Record<string, unknown>, turn: AppToolTurn, addressed = false, callerThreadId?: string): MousseTool | ToolOutcome {
     const kind = turn.bot ? 'bot' : turn.definition ? 'definition' : 'thread'
     const botAddressed = addressed && turn.bot && args.bot === undefined
-    const keys = toolVariants(name, args, kind).filter((key) => !(botAddressed && isBotVariant(key)))
+    const keys = toolVariants(name, args, kind, callerThreadId).filter((key) => !(botAddressed && isBotVariant(key)))
     const declared = keys.flatMap((key) => this.variants.get(key) ?? [])
     if (turn.bot && keys.length && !declared.length) return refused('unavailable', `${name} is not available here: your bot's tools are not.`)
     const running = declared.find((variant) => variant.offered?.(turn) ?? true) ?? declared[0] ?? tool
@@ -1301,17 +1360,18 @@ export class ToolRegistry {
    * (`compileTool`), step by step: the bot's grant, the targets, what the turn lacks, a definition's grants, asking
    * first, then its handler.
    */
-  private async callAdmitted(name: string, called: MousseTool, calledArgs: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
+  private async callAdmitted(name: string, called: MousseTool, calledArgs: Record<string, unknown>, caller: McpCaller, site: CallSite, trace: ToolCallTrace): Promise<ToolOutcome> {
+    trace.reach('variant')
     // A tool of variants: the call is the variant its arguments name, with that variant's authority, under this name.
     const variant = called.variantOf?.(calledArgs, { threadId: caller.threadId, turn: site.turn, toolCallId: site.request.toolCallId })
     if (variant && 'refused' in variant) return variant.refused
-    if (!variant?.conceals) return this.callVariant(name, variant ?? { tool: called, args: calledArgs }, caller, site)
+    if (!variant?.conceals) return this.callVariant(name, variant ?? { tool: called, args: calledArgs }, caller, site, trace)
     // The variant read a thread from what the call named: a refusal that would name it (one the caller may not reach)
     // says only that there is no such request.
     const { threadId, refusal } = variant.conceals
     let outcome: ToolOutcome
     try {
-      outcome = await this.callVariant(name, variant, caller, site)
+      outcome = await this.callVariant(name, variant, caller, site, trace)
     } catch (error) {
       const refusedNow = refusalOutcome(error)
       if (!refusedNow) throw error
@@ -1373,7 +1433,7 @@ export class ToolRegistry {
     if ('refused' in addressed) return { refused: addressed.refused }
     const tool = this.tools.get(name)
     // A bot's own tool that this call is (`variantOf`): the gate judges it by that name, as the bot's grant does.
-    const running = tool && turn ? this.variantOf(name, tool, addressed.args, turn, named.thread !== undefined) : undefined
+    const running = tool && turn ? this.variantOf(name, tool, addressed.args, turn, named.thread !== undefined, at.threadId) : undefined
     if (running && !('name' in running)) return { refused: running }
     // Where the call reads a plain id another computer lists, as `callAddressed` finds it; the gate is never told which
     // computers list an id several do.
@@ -1398,9 +1458,10 @@ export class ToolRegistry {
   }
 
   /** `callAdmitted` once the call is its variant. */
-  private async callVariant(name: string, variant: { tool: MousseTool; args: Record<string, unknown> }, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
+  private async callVariant(name: string, variant: { tool: MousseTool; args: Record<string, unknown> }, caller: McpCaller, site: CallSite, trace: ToolCallTrace): Promise<ToolOutcome> {
     const { active, turn, request } = site
     const { tool, args } = variant
+    trace.reach('authorize')
     const held = this.heldNow(tool, args, caller, site)
     if ('refusal' in held) return held.refusal
     const { compiled } = held
@@ -1416,14 +1477,17 @@ export class ToolRegistry {
     // the call; a rejection ends the call before its handler runs and writes no ledger row.
     const ask = compiled.askFirst(args)
     if (ask) {
+      trace.reach('approval')
       const refusal = await this.askFirst(tool, caller, request.signal, args, ask, request.helper)
       if (refusal) return refusal
       // Asking took time: a bot's grant may have narrowed while the person answered. The call runs only under what holds
       // now, never the authority it had when it asked.
+      if (!trace.fanOut) trace.stage = 'authorize'
       const still = this.heldNow(tool, args, caller, site)
       if ('refusal' in still) return still.refusal
       scope = still.scope
     }
+    trace.reach('handler')
     const ctx: ToolCallContext = { caller, turn, toolCallId: request.toolCallId, signal: request.signal, transport: 'mcp', ...(scope ? { scope } : {}) }
     const ledger = this.options.toolLedger?.(active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: ctx.toolCallId, name, arguments: args } as ToolCall)
@@ -1437,8 +1501,10 @@ export class ToolRegistry {
       outcome = quick
         ? await quick.run({ tool: name, readOnly: true, signal: ctx.signal, call: (signal) => this.runHandler(tool, args, { ...ctx, signal }, turn.toolAccess) })
         : await this.runHandler(tool, args, ctx, turn.toolAccess)
+      if (outcome.timedOut) trace.timedOut = true
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
+      this.diagnostics.noteError(trace, error)
       if (error instanceof McpToolError) throw error
       return refused('failed', error instanceof Error ? error.message : String(error))
     }
@@ -1622,13 +1688,18 @@ export class ToolRegistry {
    * is held to: the turn's liveness (checked by the caller), a definition's grants and approvals,
    * the actor's grant at call time and the run's tool ledger.
    */
-  private async callUserMcp(name: string, args: Record<string, unknown>, at: CallSite): Promise<ToolOutcome> {
+  private async callUserMcp(name: string, args: Record<string, unknown>, at: CallSite, trace: ToolCallTrace): Promise<ToolOutcome> {
     const { active, turn, request } = at
     const proxy = this.options.userMcp!
-    if (turn.bot) return this.callBotMcp(turn.bot, name, args, at)
+    if (turn.bot) return this.callBotMcp(turn.bot, name, args, at, trace)
     const tool = this.offeredTool(active, turn, name)
     // Offered earlier in the turn is not enough: the caller-aware extension policy is read again at dispatch.
-    if (!tool || this.serverHidden(at.threadId, tool)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+    if (!tool || this.serverHidden(at.threadId, tool)) {
+      trace.stage = 'unknown_tool'
+      throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+    }
+    trace.knownTool = true
+    trace.stage = 'authorize'
     if (turn.definition) {
       const refused = await this.authorizeDefinition(name, args, at)
       if (refused) return refused
@@ -1637,7 +1708,11 @@ export class ToolRegistry {
     const allowed = await proxy.allowed(name, turn.projectPath, turn.actor)
     if (!allowed.allowed) return refused('not_granted', allowed.reason ?? 'MCP tool is not enabled for this actor.')
     // R1 & R10: recheck live caller policy after awaited authorization/grant checks so a mid-wait Bot disconnect or Thread mute sends nothing.
-    if (this.serverHidden(at.threadId, tool)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+    if (this.serverHidden(at.threadId, tool)) {
+      trace.stage = 'unknown_tool'
+      throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+    }
+    trace.stage = 'handler'
     const ledger = this.options.toolLedger?.(active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: request.toolCallId, name, arguments: checked } as ToolCall)
     let outcome: ToolOutcome
@@ -1646,11 +1721,15 @@ export class ToolRegistry {
       // R1 & R10: carry the live caller policy into McpManager's final pre-send dispatch fence too.
       outcome = userMcpOutcome(await proxy.call(name, checked, turn.projectPath, request.signal, { ...turn.actor, runId: active }, {
         assertDispatchActive: () => {
-          if (this.serverHidden(at.threadId, tool)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+          if (this.serverHidden(at.threadId, tool)) {
+            trace.stage = 'authorize'
+            throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+          }
         }
       }))
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
+      this.diagnostics.noteError(trace, error)
       if (error instanceof McpToolError) throw error
       return { text: error instanceof Error ? error.message : String(error), isError: true }
     }
@@ -1666,9 +1745,14 @@ export class ToolRegistry {
    * the bot's authority allows it, on the owner's connection, within the turn's stop signal and deadline. Its ledger
    * row is written like any proxied call's.
    */
-  private async callBotMcp(bot: NonNullable<AppToolTurn['bot']>, name: string, args: Record<string, unknown>, at: CallSite): Promise<ToolOutcome> {
+  private async callBotMcp(bot: NonNullable<AppToolTurn['bot']>, name: string, args: Record<string, unknown>, at: CallSite, trace: ToolCallTrace): Promise<ToolOutcome> {
     const mcp = this.options.botMcp
-    if (!mcp || !bot.mcpTools?.some((tool) => tool.providerName === name)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+    if (!mcp || !bot.mcpTools?.some((tool) => tool.providerName === name)) {
+      trace.stage = 'unknown_tool'
+      throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+    }
+    trace.knownTool = true
+    trace.stage = 'handler'
     const checked = withoutTransportFields(args)
     const ledger = this.options.toolLedger?.(at.active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: at.request.toolCallId, name, arguments: bot.maskMcpArguments?.(checked) ?? checked } as ToolCall)

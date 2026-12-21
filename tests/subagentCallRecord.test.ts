@@ -133,6 +133,28 @@ describe('two subagent calls started in the same instant', () => {
     })
   ]
 
+  it('records a scoped Antigravity thread_create and joins its transcript row to the right card', () => {
+    const toolName = 'mcp_mousse_0123456789ab_thread_create'
+    const input = { kind: 'subagent', title: 'API reviewer', prompt: 'PRIVATE' }
+    const result = { text: JSON.stringify({ delegationId: 'd-api', childThreadId: 't-api' }) }
+    expect(recordSubagentCall(toolName, { kind: 'thread' }, result)).toBeNull()
+    expect(recordSubagentCall('mcp_mousse-relay_0123456789ab_thread_create', input, result)).toBeNull()
+    const record = recordSubagentCall(toolName, input, result)
+    expect(record?.input).toEqual({ recordVersion: 1, kind: 'subagent', title: 'API reviewer' })
+    const call = { callId: 'create', title: `Run ${toolName}`, toolName }
+    const messages = assemble([
+      runtimeToolEvent({ ...call, phase: 'start', record: recordSubagentCall(toolName, input, {})! }),
+      runtimeToolEvent({ ...call, phase: 'complete', record: record! })
+    ])
+    expect(messages[0]?.toolCall?.input).toEqual(record!.input)
+    for (const details of [[], ['Server: mousse_0123456789ab']]) {
+      messages[0]!.toolCall!.details = details
+      const calls = collectSubagentCalls(mousseToUIMessages(messages))
+      const cards = joinSubagentCards(calls, subagents, { loaded: true })
+      expect([...cards.values()]).toMatchObject([{ title: 'API reviewer', childThreadId: 't-api', delegationId: 'd-api' }])
+    }
+  })
+
   it('recognizes Antigravity mcp_mousse_delegate_task and mcp_mousse_continue_subagent rows and joins them to their subagent cards', () => {
     expect(recordSubagentCall('mcp_mousse_delegate_task', { title: 'API reviewer', prompt: 'SECRET' }, { text: JSON.stringify({ delegationId: 'd-api', childThreadId: 't-api' }) })).toEqual({
       input: { recordVersion: 1, title: 'API reviewer' },

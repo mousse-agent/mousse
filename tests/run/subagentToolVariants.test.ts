@@ -53,6 +53,9 @@ describe('the subagent tools as variants of the thread tools', () => {
     expect(grantHoldsCall('list_subagents', 'thread_list', {})).toBe(false)
     expect(grantHoldsCall('continue_subagent', 'thread_send', { threadId: 'target', content: 'x' })).toBe(false)
     expect(grantHoldsCall('continue_subagent', 'thread_send', { subagent: 'x', content: 'x', intent: 'note' })).toBe(false)
+    expect(grantHoldsCall('list_delegations', 'thread_read', { view: 'delegations' })).toBe(true)
+    expect(grantHoldsCall('list_delegations', 'thread_read', { view: 'delegations', threadId: 'caller' }, 'caller')).toBe(true)
+    expect(grantHoldsCall('list_delegations', 'thread_read', { view: 'delegations', threadId: 'other' }, 'caller')).toBe(false)
   })
 
   it('a read-only Claude child keeps what the old tools allowed it, and no more', () => {

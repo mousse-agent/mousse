@@ -55,6 +55,7 @@ const ANSWER_TOOLS: readonly string[] = Object.values(REQUEST_ANSWER_KINDS).map(
 
 export * from './types'
 export * from './refusal'
+export * from './diagnostics'
 export * from './registry'
 export { compileTool, heldBeforeArguments, parentHolds, toolNeeds, unattendedRefusal, type CompiledTool, type ToolEffect, type ToolNeeds } from './authority'
 export * from './turns'

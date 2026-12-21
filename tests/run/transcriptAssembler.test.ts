@@ -692,6 +692,17 @@ describe('TranscriptAssembler.foregroundTools (the calls a held steer waits for)
     expect(ids(assembler)).toEqual(['q1'])
   })
 
+  it('holds a scoped subagent launch but never the calls under it once its arguments arrive', () => {
+    const { assembler } = harness()
+    const toolName = 'mcp_mousse_abcdef012345_thread_create'
+    assembler.tool(start('launch', toolName, { toolName, kind: 'generic' }))
+    assembler.tool({ ...start('launch', toolName), activity: undefined, input: { kind: 'subagent', title: 'Reviewer' } })
+    assembler.tool(start('nested', 'Bash', undefined, 'launch'))
+    expect(ids(assembler)).toEqual(['launch'])
+    assembler.tool(done('launch', toolName))
+    expect(ids(assembler)).toEqual([])
+  })
+
   it('Mousse\'s subagent tools are calls like any other: thread_create with kind subagent holds from its announcement to its result', () => {
     const { assembler } = harness()
     // Announced, its arguments still streaming.
@@ -774,6 +785,13 @@ describe('TranscriptAssembler.foregroundTools (the calls a held steer waits for)
     assembler.tool(start('e2', 'apply_patch', { toolName: 'apply_patch', kind: 'file_change', changes: [{ path: 'b.ts', change: 'add' }] }))
     assembler.tool(start('g1', 'grep', { toolName: 'grep', kind: 'search', scope: 'code', query: 'TODO' }))
     expect(assembler.foregroundTools().map((tool) => tool.toolName)).toEqual(['Bash', 'Create Issue', 'Edit', 'Write', 'Grep'])
+  })
+
+  it('names a scoped Antigravity call in a steer cut note', () => {
+    const { assembler } = harness()
+    const toolName = 'mcp_mousse_0123456789ab_thread_send'
+    assembler.tool(start('send', toolName, { toolName, kind: 'generic' }))
+    expect(assembler.foregroundTools().map((tool) => tool.toolName)).toEqual(['Thread Send'])
   })
 
   it('Mousse\'s thread_wait only waits: it never holds, by its own name or as the Mousse server\'s tool', () => {

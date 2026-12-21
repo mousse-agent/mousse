@@ -132,7 +132,7 @@ import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, w
 import { isOpenActivityRow } from '../run/restartNote'
 import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
 import { waitOnRun } from '../run/runWait'
-import { messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
+import { hasReadableMessage, messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type SubagentForkRequest } from '../../shared/subagents'
@@ -580,13 +580,20 @@ async function agentMessagesPage(ctx: HandlerContext, threadId: string, p: Recor
   if (problem) throw new DomainRpcError('invalid_params', problem)
   const messages: Array<Record<string, unknown>> = []
   let bytes = 0
+  let hasMore = false
   for (const { text, ...row } of messageRows(all, { afterIndex: index, limit, textOffset, maxChars: textMax })) {
     const shown = { ...row, content: text }
     bytes += Buffer.byteLength(JSON.stringify(shown), 'utf8')
-    if (messages.length > 0 && bytes > ROUTED_AGENT_READ.pageBytes) break
+    if (messages.length > 0 && bytes > ROUTED_AGENT_READ.pageBytes) {
+      hasMore = true
+      break
+    }
     messages.push(shown)
   }
-  return { messages, total: all.length }
+  if (!hasMore && messages.length === limit && messages.length > 0) {
+    hasMore = hasReadableMessage(all, (messages.at(-1)!.index as number) + 1)
+  }
+  return { messages, total: all.length, hasMore }
 }
 const MESSAGES_PAGE_MAX = 500
 /** The most messages a `thread.snapshot` with `newest` returns. */

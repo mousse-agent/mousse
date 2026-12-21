@@ -47,6 +47,12 @@ export interface AcpQuirks {
    * reply is the provider's failure (`acpErrorNoticeReply`).
    */
   errorNotice?: boolean
+  /**
+   * Attach Mousse and relay MCP servers under stable thread-derived names (`mousse_<12hex>`, `mousse-relay_<12hex>`)
+   * instead of bare names: agy 1.6.1 appends a random 8-hex suffix when two sessions share a process and overwrites
+   * `.json` schema files across processes.
+   */
+  threadScopedMcp?: boolean
 }
 
 export const NO_QUIRKS: Readonly<AcpQuirks> = Object.freeze({})

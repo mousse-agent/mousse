@@ -64,7 +64,7 @@ describe('memory tools', () => {
     const { call, onAppResult } = setup(fx)
     const saved = await call('memory_save', 'ada-home', { text: 'The owner is vegetarian.', kind: 'owner' })
     expect(saved.isError).toBeUndefined()
-    expect(saved.value).toEqual({ id: 'm1', version: 1, ref: 'm1', gauge: 'core 6/2,000 (owner 6/600)' })
+    expect(saved.value).toEqual({ id: 'm1', version: 1, ref: 'm1', gauge: 'core 6/2,000 (owner 6/600)', remaining: 594 })
     expect(onAppResult).toHaveBeenCalledWith({ botId: 'ada', activationId: 'act-chat', threadId: 'ada-home', runId: 'run-ada-home' }, 'memory_save', expect.objectContaining({ id: 'm1', text: 'The owner is vegetarian.' }))
     await call('memory_save', 'ada-home', { text: 'The owner is vegan since 1 Nov 2026.', kind: 'owner', replaces: 'm1' })
     const stale = await call('memory_save', 'ada-home', { text: 'The owner eats fish.', kind: 'owner', replaces: 'm1' })
@@ -455,4 +455,30 @@ it('still puts back entries absorbed from different words', async () => {
   await call('memory_save', 'ada-home', { kind: 'owner', text: 'Gym Tuesday 7pm, back by 9.', merges: ['m1'] })
   expect((await call('memory_save', 'ada-home', { kind: 'owner', text: 'Gym Wednesday 7pm.', replaces: 'm1v2' })).isError).toBeUndefined()
   expect(fx.store.active('ada')).toHaveLength(2)
+})
+
+it('validates save kind and forget batch size, and reports numeric remaining capacity', async () => {
+  const fx = memoryFixture()
+  const { call } = setup(fx)
+  expect((await call('memory_save', 'ada-home', { text: 'Missing kind' })).refusal?.code).toBe('invalid_arguments')
+  expect((await call('memory_save', 'ada-home', { text: 'Wrong kind', kind: 'preference' })).refusal?.code).toBe('invalid_arguments')
+  expect((await call('memory_save', 'ada-run', { text: 'Wrong run kind', kind: 'run_note' })).refusal?.code).toBe('invalid_arguments')
+  expect((await call('memory_save', 'ada-run', { text: 'Run note without kind' })).value).toMatchObject({ kind: 'run_note', remaining: 494 })
+  expect((await call('memory_save', 'ada-home', { text: 'x'.repeat(400), kind: 'owner' })).value).toMatchObject({ remaining: 500 })
+  expect((await call('memory_save', 'ada-home', { text: 'y'.repeat(400), kind: 'owner' })).value).toMatchObject({ remaining: 400 })
+  const list = await call('memory_list', 'ada-home', {})
+  expect(list.value.capacity).toEqual({
+    owner: { used: 200, cap: 600, remaining: 400 },
+    note: { used: 0, cap: 1400, remaining: 1400 },
+    run_note: { used: 6, cap: 500, remaining: 494 },
+    core: { used: 200, cap: 2000, remaining: 1800 }
+  })
+  for (let n = 0; n < 4; n++) expect((await call('memory_save', 'ada-home', { text: `${n}`.padEnd(400, 'a'), kind: 'owner' })).isError).toBeUndefined()
+  const over = await call('memory_save', 'ada-home', { text: 'z'.repeat(400), kind: 'owner' })
+  expect(over.refusal).toMatchObject({
+    code: 'conflict',
+    details: { error: 'over_cap', used: 600, cap: 600, remaining: 0, size: 100, needed: 100 }
+  })
+  const tooMany = Array.from({ length: 101 }, (_, n) => `j${n + 1}`)
+  expect((await call('memory_forget', 'ada-home', { refs: tooMany, reason: 'Batch too big' })).refusal?.code).toBe('invalid_arguments')
 })
