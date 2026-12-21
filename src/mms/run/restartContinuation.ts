@@ -16,6 +16,23 @@ export const RESTART_SOURCE = 'restart'
  */
 export const RESTART_CONTINUATION_CAP = 3
 
+/**
+ * How a terminal run handed its work on, if it did: to the continue turn of its usage-limit pause (`resume`), or to the
+ * continuation a restart started for it (`restart`, a run with `source: 'restart'` and `continuationOf` = it). A wait,
+ * a settle notice or a delegation reading the run follows it there.
+ */
+export function handOffOf(run: Pick<RunRecord, 'status' | 'outcome'>): 'resume' | 'restart' | undefined {
+  const endedBy = run.outcome?.pause?.endedBy
+  if (endedBy === 'resume' || endedBy === 'resume_now') return 'resume'
+  if (run.status === 'interrupted' && run.outcome?.interruptedBy === 'daemon_restart') return 'restart'
+  return undefined
+}
+
+/** Whether `next`, a run with `continuationOf` = a run handed on as `handOff` says, is the one carrying it on. */
+export function carriesOn(handOff: 'resume' | 'restart', next: Pick<RunRecord, 'source'>): boolean {
+  return handOff === 'resume' || next.source === RESTART_SOURCE
+}
+
 /** Why boot does not carry a cut-off run on: it shows Continue instead. */
 export type NotContinuedReason =
   | 'quit'

@@ -35,6 +35,7 @@ import type { RestartNote } from './restartNote'
 import type { RunStore } from './RunStore'
 import { bumpStopGenerations, currentStopGeneration, isRunAdmissionStale } from './stopGeneration'
 import { strandedQueuedRuns } from './strandedRuns'
+import { recordRunResultText } from './delegation/hold'
 import { writeTerminalRun, type RunTerminalStatus } from './terminal'
 import { OpenQuestions } from './OpenQuestions'
 import { ThreadApprovals, type BootRecovery } from './ThreadApprovals'
@@ -42,6 +43,7 @@ import { ThreadMutex } from './ThreadMutex'
 import { ToolInvocations } from './ToolInvocations'
 import {
   LOCAL_ACTION_SOURCES,
+  stoppedByPerson,
   TERMINAL_EFFECT_STATUSES,
   TERMINAL_RUN_STATUSES,
   isSendTurnPayload,
@@ -1203,17 +1205,22 @@ un_time_limits). */
         if (continues && !continuations.has(threadId) && !notContinued.has(threadId) && !elsewhere(threadId) && this.takesBackgroundContinuation(threadId))
           continuations.set(threadId, this.startRestartContinuation(threadId, null, cause, epoch))
       }
-      // `crashed` says why the transcript line reads Interrupted (a crash, or a restart); a write retried at a later boot
-      // still has this boot's answer.
-      for (const run of cutOff)
-        this.store.appendEvent({ threadId: RESTART_TRANSCRIPTS_THREAD_ID, runId: run.runId, type: RESTART_TRANSCRIPT_PENDING, payload: { threadId: run.threadId, epoch, crashed: previousCrashed } })
+      // A restart that carries nothing on (a quit, the setting off) starts no automatic work either: a continuation an
+      // earlier boot wrote ends, wherever it waits. A person's own message that had not started is sent, as a message in
+      // the queue is.
+      if (!continues)
+        for (const run of this.store.listNonTerminalRuns())
+          if (run.status === 'queued' && run.source === RESTART_SOURCE) this.writeTerminal(run, run.epoch, 'cancelled', { interruptedBy: 'daemon_restart' })
       const strandedQueued: string[] = []
       for (const { run } of strandedQueuedRuns(this.store, this.outbox)) {
-        // A continuation this boot wrote has its own live `turn.start`; only one an earlier boot wrote can be stranded.
         const note = noteFor(run.threadId)
         note.queuedRunIds = [...(note.queuedRunIds ?? []), run.runId]
         strandedQueued.push(run.runId)
       }
+      // `crashed` says why the transcript line reads Interrupted (a crash, or a restart); a write retried at a later boot
+      // still has this boot's answer.
+      for (const run of cutOff)
+        this.store.appendEvent({ threadId: RESTART_TRANSCRIPTS_THREAD_ID, runId: run.runId, type: RESTART_TRANSCRIPT_PENDING, payload: { threadId: run.threadId, epoch, crashed: previousCrashed } })
       // SPEC §17.6: what waited for a provider in the dead process can only continue the thread now.
       // A bot's, a workflow's and an agent definition's runs belong to their own runner, which a thread turn does not
       // continue; every other run's request parks for the person.
@@ -1283,7 +1290,10 @@ un_time_limits). */
     const runs = this.store.listRuns(threadId)
     if (runs.some((run) => run.status === 'queued')) return false
     const latest = [...runs].sort((a, b) => b.ordinal - a.ordinal)[0]
-    return !latest || !NOT_CONTINUABLE_ORIGINS.has(this.bindingForRun(latest.runId)?.policy.origin ?? 'interactive')
+    if (!latest) return true
+    // A thread the person stopped stays stopped, whatever its provider left running.
+    if (stoppedByPerson(latest.outcome) || isRunAdmissionStale(this.store, latest.runId)) return false
+    return !NOT_CONTINUABLE_ORIGINS.has(this.bindingForRun(latest.runId)?.policy.origin ?? 'interactive')
   }
 
   /**
@@ -1309,6 +1319,8 @@ un_time_limits). */
     })
     const cutOffStart = cutOff ? this.outbox.listForRun(cutOff.runId).filter((effect) => effect.kind === 'turn.start').at(-1)?.payload : undefined
     const mode = modeOfTurnPayload(cutOffStart)
+    // The model and permission limit the cut-off turn ran under (a scheduled turn's own model, a job's mode).
+    const { modelOverride, permissionMode } = (isSendTurnPayload(cutOffStart) ? cutOffStart : {}) as { modelOverride?: unknown; permissionMode?: unknown }
     this.outbox.enqueue({
       threadId,
       runId: run.runId,
@@ -1319,7 +1331,9 @@ un_time_limits). */
         input: { content: continuationPrompt(cause, Boolean(cutOff)), ...(mode ? { mode } : {}) },
         reuseLastUser: false,
         displayUserMessage: false,
-        source: RESTART_SOURCE
+        source: RESTART_SOURCE,
+        ...(modelOverride ? { modelOverride } : {}),
+        ...(typeof permissionMode === 'string' ? { permissionMode } : {})
       }
     })
     store.appendEvent({ threadId, runId: run.runId, type: 'restart.continuation', payload: { continuationOf: continuationOf ?? null, cause } })
@@ -1337,11 +1351,24 @@ un_time_limits). */
     return row ? this.store.getRun(String(row.run_id)) : null
   }
 
-  /** Whether a restart's continuation waits to start on `threadId` (§12.9): the thread's queue waits behind it. */
+  /**
+   * Whether a restart's continuation waits to start on `threadId` in its own `turn.start` (§12.9): the thread's queue
+   * waits behind it. One that went into the queue itself (its turn could not start) takes its place there instead.
+   */
   hasQueuedRestartContinuation(threadId: string): boolean {
     return Boolean(this.store.db
-      .statement("SELECT 1 FROM runs WHERE thread_id = ? AND status = 'queued' AND source = ? LIMIT 1")
+      .statement(
+        `SELECT 1 FROM runs r JOIN effects e ON e.run_id = r.run_id
+         WHERE r.thread_id = ? AND r.status = 'queued' AND r.source = ? AND e.kind = 'turn.start' AND e.status IN ('pending', 'running')
+         LIMIT 1`
+      )
       .get(threadId, RESTART_SOURCE))
+  }
+
+  /** Keeps the reply a run had so far, as its end would (`run.result`): for a run a shutdown cut off, which boot ends. */
+  keepResultText(runId: string, text: string | undefined): void {
+    const run = this.store.getRun(runId)
+    if (run) recordRunResultText(this.store, run, text)
   }
 
   /**

@@ -8794,7 +8794,9 @@ export class OrchestratorService extends EventEmitter {
     // turn takes the restart note. Busy with a turn that is not in its lane yet, it waits for it.
     if (run?.source === RESTART_SOURCE) {
       const session = this.getOrCreateSession(run.threadId)
-      const busy = session.turnAdmitted || session.isTurnRunning() || this.runEngine.getActiveRun(run.threadId) !== null
+      // The admission a queue drain took for this very run (it went into the queue when it could not start) is its own.
+      const ownAdmission = entry?.payload.admissionHeld === true || session.admissionRunId === run.runId
+      const busy = (session.turnAdmitted && !ownAdmission) || session.activeTurn !== null || this.runEngine.getActiveRun(run.threadId) !== null
       const followed = busy && this.runEngine.outbox.listForThread(run.threadId).some((other) =>
         other.kind === 'turn.start' && other.effectId !== effect.effectId && (other.status === 'pending' || other.status === 'running'))
       if (followed || session.deleted || this.runEngine.restartContinuationSuperseded(run)) {
@@ -17956,14 +17958,17 @@ export class OrchestratorService extends EventEmitter {
 
     let runTerminalMarked = false
     // `resultText` is the turn's final reply; a delegated child run publishes it (SPEC §14.1).
+    // The reply is kept as the run's result (`thread_wait`, a parent's delegation): masked like the thread's messages,
+    // with each applet as a line, also one a stopped turn streamed whole but never published.
+    const keptResult = (resultText?: string): string | undefined => {
+      const named = resultText ? redactAppletFences(resultText) : resultText
+      const mask = named ? this.keptSecretMaskerFor?.(session.threadId) : undefined
+      return mask && named ? mask(named) : named
+    }
     const markRunTerminal = (status: 'completed' | 'interrupted' | 'failed', outcome?: { error?: string; interruptedBy?: 'user' | 'daemon_restart' | 'bot_wall'; usageLimitUntil?: string; usageLimitKind?: string }, resultText?: string): void => {
       if (runTerminalMarked) return
       runTerminalMarked = true
-      // The reply is kept as the run's result (`thread_wait`, a parent's delegation): masked like the thread's messages,
-      // with each applet as a line, also one a stopped turn streamed whole but never published.
-      const named = resultText ? redactAppletFences(resultText) : resultText
-      const mask = named ? this.keptSecretMaskerFor?.(session.threadId) : undefined
-      const kept = mask && named ? mask(named) : named
+      const kept = keptResult(resultText)
       this.markRun(engineRunId, (engine, id) => engine.markTerminal(id, status, outcome, { resultText: kept }))
       // The run's count record goes with it: no later attempt starts from fresh counts.
       this.harness.runSettled?.(engineRunId)
@@ -18929,6 +18934,8 @@ export class OrchestratorService extends EventEmitter {
       // A shutdown leaves its run active: the next boot ends it and decides whether it carries on (SPEC §12.9). A bot's
       // dispatch still ends here, as its dispatcher settles it in this process (bots recover their own work).
       if (!restart || opts?.bot) markRunTerminal('interrupted', { interruptedBy: restart ? 'daemon_restart' : wall ? 'bot_wall' : 'user' }, stoppedResult)
+      // Its reply so far is kept as its end would keep it, for a parent or a wait that reads it once boot ends the run.
+      else this.markRun(engineRunId, (engine, id) => engine.keepResultText(id, keptResult(stoppedResult)))
       try {
         // A turn cut off by the service stopping saves where it ended and nothing more: it does not wait for its
         // repository or run Git while the service exits. The next turn's recovery takes its snapshot.

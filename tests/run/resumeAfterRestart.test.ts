@@ -7,16 +7,19 @@
  * - the cut-off run: an ordinary turn; uncertain (a crash with a non-idempotent tool in flight); a Stop asked for before
  *   the daemon went down; waiting on a person's approval; an automatic continuation itself (cut off by a crash, by an
  *   update, at the cap of continuations in a row);
- * - other actors: a subagent whose parent waits on it; the provider's background work after the thread's turn ended;
- *   a later restart before the continuation ran.
+ * - other actors: a subagent whose parent waits on it; another agent waiting on the cut-off run; the provider's
+ *   background work after the thread's turn ended; another process holding the thread when the continuation starts; a
+ *   later restart before the continuation ran, and a quit then.
  * Rules: a continuation exists only when the row says so, at most one per cut-off run across any number of boots, and a
  * waiting parent hears one result, from the continuation.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
+import { getExecutionLeasePath } from '../../src/mms/queue/ThreadExecutionLease'
+import { waitOnRun } from '../../src/mms/run/runWait'
 import type { DaemonEndCause, RunRecord } from '../../src/mms/run/types'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
@@ -146,6 +149,35 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       f!.reconciler.runOnce()
       expect(startOf(continuation)).toMatchObject({ status: 'pending', payload: { source: 'restart' } })
       expect(runsOf('t')).toHaveLength(2)
+    })
+
+    it('a quit before a continuation started ends it; a person\'s message that had not started is still sent', async () => {
+      boot()
+      const cut = await f!.runningRun('t')
+      restart('update')
+      const [continuation] = continuationOf(cut)
+      // A person's send whose turn the worker had not claimed yet when the person quit.
+      const sent = await f!.engine.dispatch({ kind: 'send', threadId: 'u', clientRequestId: 'send-u', source: 'gui' })
+      if (sent.status !== 'accepted') throw new Error('send rejected')
+      f!.outbox.enqueue({ threadId: 'u', runId: sent.runId, kind: 'turn.start', payload: { runId: sent.runId, threadId: 'u', input: 'hello' } })
+      const report = restart('quit')
+      expect(f!.engine.getRun(continuation.runId)!.status).toBe('cancelled')
+      // The person's message is theirs, not automatic work: rule 5 sends it, and only it.
+      expect(report.strandedQueued).toEqual([sent.runId])
+      expect(f!.reconciler.runOnce().queuedStarts).toEqual([sent.runId])
+    })
+
+    it('a wait on the cut-off run follows it into its continuation, and answers when the continuation ends', async () => {
+      boot()
+      const cut = await f!.runningRun('t')
+      restart('update')
+      const [continuation] = continuationOf(cut)
+      const deps = { engine: f!.engine, waitingOnPerson: () => 0, queued: () => 0, pollMs: 10 }
+      const meanwhile = await waitOnRun(deps, { threadId: 't', runId: cut.runId, timeoutMs: 30, resultMaxChars: 1000 })
+      expect(meanwhile).toMatchObject({ status: 'timeout', run: { runId: continuation.runId }, continuedFrom: cut.runId })
+      f!.finish(continuation.runId, 'the work, done')
+      const done = await waitOnRun(deps, { threadId: 't', runId: cut.runId, timeoutMs: 30, resultMaxChars: 1000 })
+      expect(done).toMatchObject({ status: 'finished', run: { runId: continuation.runId, status: 'completed' }, continuedFrom: cut.runId })
     })
 
     it('a subagent cut off is continued, and its parent hears one result, from the continuation', async () => {
@@ -293,6 +325,36 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       expect(seen).toHaveLength(1)
       expect(seen[0]).toContain('Mousse restarted after a crash while you were working')
       expect(systemLines(second, threadId)).toContain('Continuing run 1 after a crash.')
+    })
+
+    it('a continuation that waits for another process to let go of the thread runs once it does, and the thread goes on after it', async () => {
+      const dir = setupHome()
+      const firstSeen: string[] = []
+      const first = phase6Daemon(dir, [provider(firstSeen)], { pid: 1, orchestratorBoot: true })
+      const thread = first.store.createThread('Held by another process')
+      first.orch.setThreadModelOverride(thread.id, PI)
+      const sent = first.orch.send('work', false, { threadId: thread.id, source: 'gui' }).catch(() => undefined)
+      await waitFor(() => firstSeen.includes('work'), 'the turn to reach its provider')
+      first.engine.noteEnding('update')
+      await first.shutdown()
+      await sent
+      // A live process (this test's parent) holds the thread's execution lease as the daemon comes back.
+      const lease = getExecutionLeasePath(first.store.getThreadDir(thread.id))
+      const stamp = new Date().toISOString()
+      writeFileSync(lease, JSON.stringify({ pid: process.ppid, token: 'peer-token', processInstanceId: 'peer-instance', acquiredAt: stamp, heartbeatAt: stamp, source: 'cli' }))
+      const seen: string[] = []
+      const second = phase6Daemon(dir, [provider(seen)], { pid: 2, orchestratorBoot: true })
+      daemons.push(second)
+      // The continuation cannot take the thread: it waits in the thread's queue.
+      await waitFor(() => second.engine.queue.list(thread.id).length > 0, 'the continuation to wait for the thread')
+      expect(seen).toEqual([])
+      rmSync(lease, { force: true })
+      await waitFor(() => settled(second, thread.id) && second.engine.queue.list(thread.id).length === 0, 'the continuation to run').catch(() => undefined)
+      expect(sources(second, thread.id)).toEqual([['gui', 'interrupted'], ['restart', 'completed']])
+      // Nothing holds the thread's queue any more.
+      await second.orch.send('after', false, { threadId: thread.id, source: 'gui' })
+      expect(sources(second, thread.id)).toEqual([['gui', 'interrupted'], ['restart', 'completed'], ['gui', 'completed']])
+      expect(seen.map((prompt) => prompt.split('\n\n').at(-1))).toEqual([expect.stringMatching(/^Mousse restarted for an update while you were working/), 'after'])
     })
 
     it('the provider\'s background work cut off by an update: the thread is woken and told which tasks stopped', async () => {

@@ -14,6 +14,7 @@ import type { RunStanding, SubagentHoldReason } from '../../../../shared/subagen
 import { hostingTurn } from '../../nativeHelpers'
 import type { RunEngine } from '../../RunEngine'
 import { TERMINAL_RUN_STATUSES, isAgentNoteRow, type AgentActor, type AgentNotePayload, type DelegationRecord, type RunRecord, type ThreadEvent } from '../../types'
+import { carriesOn, handOffOf } from '../../restartContinuation'
 import { familyRelation, threadFamily } from './family'
 import { heldResult, JOINED_NOTE, noteDelivery, noteFrom, noteInboxId, postNote, runtimeOwnedResult, type SendDelivery } from './threadNotes'
 import { isAgentMessageHeld } from '../../AgentChains'
@@ -3110,14 +3111,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const deadline = Date.now() + timeoutMs
         // Terminal runs seen before the run to wait for is known (no runId given).
         const seenTerminal = new Set<string>()
-        // The run a usage-limit pause handed over to: its answer is the one the waiter wants, so the wait
-        // follows the pause into the run that continues it.
+        // The run a usage-limit pause or a restart handed over to: its answer is the one the waiter wants, so the wait
+        // follows the hand-off into the run that continues it.
         let continuedFrom: string | undefined
         const answered = (run: RunRecord): boolean => {
           if (!TERMINAL_RUN_STATUSES.has(run.status)) return false
-          const endedBy = run.outcome?.pause?.endedBy
-          if (endedBy === 'resume' || endedBy === 'resume_now') {
-            const next = engine.listRuns(threadId, { limit: 20 }).find((entry) => entry.outcome?.continuationOf === run.runId)
+          const handOff = handOffOf(run)
+          if (handOff) {
+            const next = engine.listRuns(threadId, { limit: 20 }).find((entry) => entry.outcome?.continuationOf === run.runId && carriesOn(handOff, entry))
             if (next) {
               continuedFrom ??= run.runId
               target = next.runId
