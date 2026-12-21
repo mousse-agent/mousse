@@ -9,7 +9,7 @@ import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { IGNORED_COPY_LIMITS } from '../src/mms/worktree/ignoredContent'
-import { cleanupMarkerPath, readCleanupMarker, StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
+import { StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
 import { takeTrimNote, trimJournalPath } from '../src/mms/worktree/dependencyTrim'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
@@ -50,7 +50,6 @@ interface FixtureOptions {
   codeHost?: { cachedDefaultBranch(cwd: string): string | undefined }
   thread?: Record<string, unknown>
   measure?: typeof measureTree
-  probeRemoval?: (worktreePath: string) => string | undefined
   freeSpace?: (path: string) => Promise<number | undefined>
 }
 
@@ -82,7 +81,7 @@ function fixture(options: FixtureOptions = {}) {
   const thread = { id: 'task', name: 'Task one', projectId: 'project-1', createdAt: OLD.toISOString(), ...options.thread }
   const service = new StorageCleanupService({
     store, threads: { getThread: (id) => id === 'task' && options.listed !== false ? thread as never : undefined }, policy,
-    idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure, probeRemoval: options.probeRemoval, freeSpace: options.freeSpace
+    idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure, freeSpace: options.freeSpace
   })
   const f = { root, home, location, repo, repositoryId, worktree, branch, sha, store, coordinator, clockState, policy, service, thread, now, list, admin }
   age(f)
@@ -177,6 +176,19 @@ describe('unused worktrees are saved, removed, and come back', () => {
     expect(existsSync(join(f.worktree, 'node_modules'))).toBe(false)
     expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toContain('<<<<<<<')
     expect((await f.list.get('record-task'))!.state.kind).toBe('trimmed')
+  }, 60_000)
+
+  it('never trims, saves or removes one Git has locked', async () => {
+    const f = fixture(); setPolicy(f, { worktrees: { removeDays: 14, trimDays: 3 } })
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
+    mkdirSync(join(f.worktree, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'), 'x')
+    git(f.repo, ['worktree', 'lock', '--reason', 'on a removable drive', f.worktree])
+    f.clockState.offset = 40 * DAY
+    const report = await f.service.run('manual')
+    expect(item(report, 'worktree-unused')).toMatchObject({ outcome: 'kept', reason: 'Locked in Git' })
+    expect(item(report, 'worktree-trim')).toMatchObject({ outcome: 'kept', reason: 'Locked in Git' })
+    expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'))).toBe(true)
+    expect((await f.list.get('record-task'))!.state.kind).toBe('live')
   }, 60_000)
 })
 
@@ -286,7 +298,7 @@ describe('plan', () => {
     const plan = await f.service.plan()
     expect(plan).toEqual([expect.objectContaining({ rule: 'worktree-unused', key: 'worktree:record-task', threadId: 'task', projectId: 'project-1', label: 'Task one', action: 'remove', reason: expect.stringMatching(/^Unused for \d+ days; saved and removed/), bytes: expect.any(Number) })])
     expect(plan[0]!.bytes).toBeGreaterThan(0)
-    expect(existsSync(f.worktree)).toBe(true); expect(existsSync(cleanupMarkerPath(f.store, 'task'))).toBe(false); expect(isExecutionLeaseHeld(f.location)).toBe(false); noRecord(f)
+    expect(existsSync(f.worktree)).toBe(true); expect(isExecutionLeaseHeld(f.location)).toBe(false); noRecord(f)
   }, 60_000)
 })
 
@@ -294,9 +306,7 @@ const junctionType = process.platform === 'win32' ? 'junction' : 'dir'
 
 describe('plan writes nothing', () => {
   it('does not stop a real run that follows: nothing is reserved while it runs', async () => {
-    // On Windows the plan's reads can hold a folder open just as the run's rename check looks, which keeps the worktree as
-    // in use; that check is not what this test is about, so it never reports files in use here.
-    const f = fixture({ probeRemoval: () => undefined }); setPolicy(f, unused())
+    const f = fixture(); setPolicy(f, unused())
     const [plan, report] = await Promise.all([f.service.plan(), f.service.run('manual')])
     expect(plan).toBeDefined(); expect(item(report)).toMatchObject({ rule: 'worktree-unused', outcome: 'removed' })
   }, 60_000)

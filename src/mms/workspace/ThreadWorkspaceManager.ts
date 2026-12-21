@@ -1,15 +1,11 @@
 import { execFileGitSync } from '../git/gitSpawn'
 import { createHash, randomUUID } from 'node:crypto'
 import { createLoggedBranchAsync, deleteVerifiedBranchAsync, lifecycleGitAsync, verifiedRefTransactionAsync } from '../lifecycle/lifecycleGit'
-import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
-import { WorktreeRetirementService } from '../lifecycle/WorktreeRetirementService'
 import { readDirectLifecycleRefAsync } from '../lifecycle/lifecycleGit'
-import { findCleanupRecord, resumeCleanupAsync, verifiedCleanupAsync } from '../worktree/verifiedCleanup'
 import { findListedWorktreeAsync, WorktreeListPass } from '../lifecycle/worktreeRegistry'
-import { assertFolderUnchanged, folderSignatureAsync, samePath, walkOwnedContentAsync, worktreeRegisteredAsync } from '../lifecycle/verifiedDelete'
-import { getThreadLifecycleGate } from '../queue/ThreadLifecycleAdmission'
+import { samePath, worktreeRegisteredAsync } from '../lifecycle/verifiedDelete'
 import { constants, existsSync, readFileSync, realpathSync } from 'node:fs'
-import { access, copyFile, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { access, copyFile, mkdir, realpath, rename, rm } from 'node:fs/promises'
 import { nonInteractiveGitEnv } from '../git/gitEnv'
 import { assertGitAllowedAsync, rethrowGitPolicyError, withOwnedBranches, type UserAction } from '../git/gitPolicy'
 import { safeWorktreeGit } from '../worktree/WorktreeManager'
@@ -22,7 +18,7 @@ import { runIsolatedCheckout } from './isolatedCheckout'
 import { addWorktree, checkoutInputsKey, checkoutLayoutKey, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
 import { loadSnapshotWorkspaceMetadataAsync } from './SnapshotWorkspace'
 import { recordWorktreeMade, threadWorktreeMade, worktreeListFor, type WorktreeRecord } from '../worktree/WorktreeList'
-import { bringBackSavedAsync } from '../worktree/worktreeSave'
+import { bringBackSavedAsync, releaseUnusedWorktreeAsync } from '../worktree/worktreeSave'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readRecordedCheckoutHead, recordCheckoutIdentity } from './checkoutIdentity'
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
@@ -434,7 +430,7 @@ export class ThreadWorkspaceManager {
   /**
    * The thread's worktree record, or, for a thread whose folder has no Git of its own, the snapshot workspace's as the
    * same shape (`snapshotOnly`). For the code that Undoes, reviews and releases snapshots; every rule about worktrees
-   * (retirement, cleanup, rebuilding, Publish) reads `load()` and never sees a folder that is the person's.
+   * (cleanup, rebuilding, Publish) reads `load()` and never sees a folder that is the person's.
    */
   async loadOrSnapshotAsync(): Promise<ThreadWorkspaceMetadata | undefined> {
     return this.load() ?? await loadSnapshotWorkspaceMetadataAsync(this.threadDirectory)
@@ -548,7 +544,7 @@ export class ThreadWorkspaceManager {
         threadId,
         conversationBranchId,
         // Not the branch: its temporary name says nothing, and a rename later never moves the folder.
-        // A name Git or a reconstruction manifest still names is never given to another worktree.
+        // A name Git or the worktree list still names (a saved worktree comes back to it) is never given to another worktree.
         taken: (path) => this.pathNamed(repository.gitCommonDirectory, path, registrations)
       })
       const worktreePath = placement.path
@@ -858,25 +854,27 @@ export class ThreadWorkspaceManager {
   }
 
   /**
-   * Once the original path is gone, the cleanup record owns any renamed files and the old Git
-   * registration. Storage cleanup can finish independently, even if only the registration is left.
+   * A release of the prepared worktree that removed its folder but could not finish (its branch is checked out
+   * elsewhere, or its pin moved): the record goes, so the thread gets a worktree of its own; the branch and pin stay.
    */
-  async separateRenamedPreparation(heldThreadLease: ThreadLeaseHandle): Promise<boolean> {
+  async forgetGonePreparation(heldThreadLease: ThreadLeaseHandle): Promise<boolean> {
     assertHeldThreadLease(this.threadDirectory, heldThreadLease)
     const metadata = this.load()
     const pending = metadata?.prepared && this.preparedReleasePending(metadata)
-    if (!metadata || !pending) return false
-    const record = await findCleanupRecord(getMousseHomeDir(), metadata.worktreePath)
-    if ((record && (!samePath(record.owner, this.threadDirectory) || record.branch !== metadata.branch)) ||
-        await pathExists(metadata.worktreePath)) return false
+    if (!metadata || !pending || await pathExists(metadata.worktreePath)) return false
     await rm(this.workspacePath, { force: true })
-    this.journal.append({ operationId: pending.operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled', details: { branch: metadata.branch, cleanupId: record?.id } })
+    this.journal.append({ operationId: pending.operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled', details: { branch: metadata.branch } })
     return true
   }
 
   /**
-   * Releases an unclaimed worktree under the thread's lease. Git removes clean worktrees without force.
-   * The durable release intent also lets a restart finish dropping the branch and pin after Git removed the files.
+   * Releases an unclaimed worktree under the thread's lease, when it is untouched (no change, no untracked or ignored
+   * file, checked again once it is saved). It leaves the way every worktree does, saved then deleted through the worktree
+   * list, but now rather than at storage cleanup's next run (`releaseUnusedWorktreeAsync`): the thread gets a new worktree
+   * next, and a save of nothing, its record and the branch made for it would otherwise be left for a checkout nobody
+   * used. That save and the record go, and the branch while it is still at its commit. A file written into it while it
+   * was deleted is kept in its save on the list, with the branch and pin. The durable release intent lets a restart finish dropping the branch
+   * and pin after the files went.
    */
   async releasePrepared(heldThreadLease: ThreadLeaseHandle, eligible: () => boolean = () => true, signal?: AbortSignal): Promise<'released' | 'kept' | 'none'> {
     assertHeldThreadLease(this.threadDirectory, heldThreadLease)
@@ -894,11 +892,9 @@ export class ThreadWorkspaceManager {
     if (!repository.capability.gitBacked || repository.repositoryId !== metadata.repositoryId) return 'kept'
     if (!eligible()) return 'kept'
     const previousRelease = this.preparedReleasePending(metadata)
-    const home = getMousseHomeDir()
-    const unfinished = previousRelease ? await findCleanupRecord(home, metadata.worktreePath) : undefined
     await assertWorktreeFolderConnected(metadata.worktreePath)
     const pathPresent = await pathExists(metadata.worktreePath)
-    if (pathPresent && !unfinished) {
+    if (pathPresent) {
       try { await this.assertRegisteredAt(metadata) } catch { return 'kept' }
       const status = await tryGit(metadata.worktreePath, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'])
       if (!status.ok || status.stdout !== '') return 'kept'
@@ -906,28 +902,24 @@ export class ThreadWorkspaceManager {
 
     const operationId = previousRelease?.operationId ?? randomUUID()
     if (!previousRelease) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'planned', details: { branch: metadata.branch } })
-    const stillEligible = (): void => { if (!eligible()) throw new Error('The draft is in use.') }
-    // Renaming the folder commits this cleanup. Complete it under the same thread lease even if the
-    // selection changes, so the next selection can provision at a fresh path.
-    const cleanup = unfinished
-      ? await resumeCleanupAsync({ home, id: unfinished.id, owner: this.threadDirectory, heldThreadLease })
-      : pathPresent
-        ? await verifiedCleanupAsync({
-          home, worktreePath: metadata.worktreePath, branch: metadata.branch, repositoryRoot: repository.primaryCheckoutPath,
-          keep: {
-            owner: this.threadDirectory,
-            record: (step) => { if (step.phase === 'deleting') stillEligible() }
-          },
-          git: (args) => git(metadata!.worktreePath, args), ignored: [], filters: true, heldThreadLease
-        })
-        : 'gone'
-    if (typeof cleanup !== 'string' && 'kept' in cleanup && await pathExists(metadata.worktreePath) && !await findCleanupRecord(home, metadata.worktreePath)) {
-      this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled' })
-      return 'kept'
-    }
-    if (cleanup === 'restart' || typeof cleanup !== 'string' && 'kept' in cleanup || await pathExists(metadata.worktreePath)) return 'kept'
     const lease = await acquireWorkspaceRepositoryLease(await resolveRepositoryIdentityAsync(repository.gitTopLevel, { requireMutationCapability: true }), undefined)
     try {
+      // Checked again under both leases, and right before the folder is renamed aside.
+      const untouched = async (): Promise<string | undefined> => {
+        const status = await tryGit(metadata!.worktreePath, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'])
+        return status.ok && status.stdout === '' ? undefined : 'The prepared worktree was written to.'
+      }
+      const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: metadata.worktreePath, commonDir: repository.gitCommonDirectory, filters: true, untouched, stillDue: () => eligible() ? undefined : 'The draft is in use.' }).catch((error: unknown) => ({ kept: error instanceof Error ? error.message : String(error) }))
+      if ('kept' in released) {
+        if (await pathExists(metadata.worktreePath)) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled' })
+        return 'kept'
+      }
+      if ('saved' in released) {
+        // Written into after the check: its work stays saved on the worktree list, with its branch and pin.
+        await rm(this.workspacePath, { force: true })
+        this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'completed', details: { branch: metadata.branch, saved: released.saved.id } })
+        return 'released'
+      }
       const listed = (await git(repository.primaryCheckoutPath, ['worktree', 'list', '--porcelain', '-z'])).split('\0')
       const ref = `refs/heads/${metadata.branch}`
       if (listed.includes(`branch ${ref}`) ||
@@ -1048,8 +1040,7 @@ export class ThreadWorkspaceManager {
     const metadata = this.load()
     if (!metadata || isProjectFolderWorkspace(metadata) || metadata.lifecycle !== 'ready') return 'the worktree is not ready'
     if (metadata.branch !== from) return 'the workspace records another branch'
-    // A worktree being retired or rebuilt keeps the name its reconstruction record has.
-    if (this.hasReconstructionManifest(metadata) || this.rebuildUnfinished(metadata)) return 'the worktree is being retired or rebuilt'
+    if (this.rebuildUnfinished(metadata)) return 'the worktree is being rebuilt'
     const record = this.branchRecord(metadata)
     if (record.pending) return 'another rename is not settled'
     if (!record.owned.has(from)) return 'Mousse did not make this branch'
@@ -1171,8 +1162,7 @@ export class ThreadWorkspaceManager {
     const metadata = this.load()
     if (!metadata || isProjectFolderWorkspace(metadata)) return
     const pending = this.branchRecord(metadata).pending
-    // A retired worktree's reconstruction record names the branch as it was; it is settled once nothing is retired.
-    if (!pending || this.hasReconstructionManifest(metadata)) return
+    if (!pending) return
     if (!metadata.integrationTarget?.checkoutPath) return
     const repository = await this.resolveRepositoryAsync(metadata.integrationTarget.checkoutPath)
     if (!repository.capability.gitBacked || repository.repositoryId !== metadata.repositoryId) return
@@ -1242,11 +1232,16 @@ export class ThreadWorkspaceManager {
   /**
    * Whether `restore` brings the thread's worktree back from the worktree list: it is saved or being saved (whatever is at
    * its path), or lost (deleted outside Mousse) and its folder is still gone, when it is rebuilt from the thread's latest
-   * turn snapshot.
+   * turn snapshot. A ready worktree whose folder is gone with no record (an older version retired it, or it was deleted
+   * by hand before the list) is recorded lost now (`recordLost`), unless its drive or folder root is not there.
    */
   async comesBackOnUse(metadata = this.load()): Promise<boolean> {
     if (!metadata || isProjectFolderWorkspace(metadata) || metadata.prepared) return false
-    const record = await worktreeListFor(getMousseHomeDir()).atPath(metadata.worktreePath)
+    let record = await worktreeListFor(getMousseHomeDir()).atPath(metadata.worktreePath)
+    if (!record && metadata.lifecycle === 'ready' && !await pathExists(metadata.worktreePath)) {
+      const home = getMousseHomeDir()
+      record = await worktreeListFor(home).recordLost(await threadWorktreeMade({ home, threadDirectory: this.threadDirectory, threadId: metadata.threadId, path: metadata.worktreePath, repositoryId: metadata.repositoryId, branch: metadata.branch }))
+    }
     if (!record) return false
     if (record.state.kind === 'saved' || record.state.kind === 'sweeping') return true
     if (await pathExists(metadata.worktreePath)) return false
@@ -1263,30 +1258,20 @@ export class ThreadWorkspaceManager {
   }
 
   /**
-   * Whether Git registers a worktree at `path`, or any thread's reconstruction manifest names it. Git's registrations are
-   * read without running Git (`worktreeRegistry`), once for all the names one placement tries (`registrations`).
+   * Whether Git registers a worktree at `path`, or the worktree list names it (a saved or lost worktree comes back to its
+   * path). Git's registrations are read without running Git (`worktreeRegistry`), once for all the names one placement
+   * tries (`registrations`).
    */
   private async pathNamed(commonDir: string, path: string, registrations: WorktreeListPass): Promise<boolean> {
     const fold = (value: string): string => process.platform === 'win32' || process.platform === 'darwin' ? resolve(value).toLowerCase() : resolve(value)
     // A repository Git could not list names nothing here, as before.
     if (await findListedWorktreeAsync(commonDir, path, (listed, wanted) => fold(listed) === fold(wanted), { pass: registrations }).catch(() => undefined)) return true
-    const gate = getThreadLifecycleGate(this.threadDirectory)
-    if (!(gate instanceof ResourceLifecycleStore)) return false
-    const retirement = new WorktreeRetirementService(gate)
-    let tasks: string[] = []
-    try { tasks = await readdir(join(gate.root, 'workspaces')) } catch { return false }
-    for (const task of tasks) if (await access(retirement.pathFor(task, path)).then(() => true, () => false)) return true
-    return false
-  }
-
-  hasReconstructionManifest(metadata = this.load()): boolean {
-    const gate = getThreadLifecycleGate(this.threadDirectory)
-    return Boolean(metadata && gate instanceof ResourceLifecycleStore && existsSync(new WorktreeRetirementService(gate).pathFor(metadata.threadId, metadata.worktreePath)))
+    return Boolean(await worktreeListFor(getMousseHomeDir()).atPath(path))
   }
 
   /**
-   * `onNotice` gets what the thread should be told about the restore, once it has finished: files a rebuild set aside
-   * (`keptAsideNotice`), with the command that brings each back. A failure to deliver it leaves the restore done.
+   * `onNotice` gets what the thread should be told about the restore, once it has finished: files a rebuild from the turn
+   * snapshot moved aside (`movedFilesNotice`). A failure to deliver it leaves the restore done.
    */
   async restore(projectPath: string, signal?: AbortSignal, heldThreadLease?: ThreadLeaseHandle, onNotice?: (notice: { id: string; text: string }) => unknown): Promise<ThreadWorkspaceMetadata> {
     // The project folder is the person's own: there is no worktree to bring back.
@@ -1359,8 +1344,7 @@ export class ThreadWorkspaceManager {
       }
       const verified = await this.verify(metadata)
       if (verified.lifecycle === 'ready' && metadata.lifecycle === 'ready' && !unfinishedProvision()) return verified
-      const leftover = (verified.lifecycle === 'recovery_required' || metadata.rebuilding) && await this.partlyRemoved(metadata)
-      if (verified.lifecycle !== 'missing' && verified.lifecycle !== 'ready' && !leftover) throw new Error(`Workspace recovery is blocked: ${verified.lifecycle}`)
+      if (verified.lifecycle !== 'missing' && verified.lifecycle !== 'ready') throw new Error(`Workspace recovery is blocked: ${verified.lifecycle}`)
       const repository = await this.resolveRepositoryAsync(projectPath)
       if (repository.repositoryId !== metadata.repositoryId) throw new Error('Workspace recovery repository identity changed.')
       repositoryLease = await acquireWorkspaceRepositoryLease(await resolveRepositoryIdentityAsync(repository.gitTopLevel, { requireMutationCapability: true }), signal)
@@ -1372,37 +1356,9 @@ export class ThreadWorkspaceManager {
         this.finishProvisionRecovery(ready)
         return ready
       }
-      // The manifest tracks reconstruction of the files. The workspace record fences readers through verification and
-      // clears the fence atomically with the generation update, including when there is only a retained snapshot.
+      // The workspace record fences readers through verification and clears the fence atomically with the generation update.
       const beginRebuild = () => atomicWriteJsonSync(this.workspacePath, { ...metadata, rebuilding: true })
       const { rebuilding: _rebuilding, ...next } = { ...metadata, generation: (metadata.generation ?? 0) + 1 }
-      const gate = getThreadLifecycleGate(this.threadDirectory)
-      if (gate instanceof ResourceLifecycleStore && this.hasReconstructionManifest(metadata)) {
-        const retirement = new WorktreeRetirementService(gate, { taskLease: threadLease, repositoryLease })
-        const manifestPath = retirement.pathFor(metadata.threadId, metadata.worktreePath)
-        const manifest = retirement.load(manifestPath)
-        // HEAD is the agent's to move, so the one the worktree had when retired is not compared with the last one Mousse saw.
-        if (manifest.branch !== metadata.branch || manifest.repositoryId !== metadata.repositoryId) throw new Error('Retired workspace manifest disagrees with authoritative task binding')
-        // Refused before the rebuild registers anything: a worktree made and then refused would be left empty, without its safety.
-        if (metadata.untrusted) await assertPerWorktreeConfig(repository.gitTopLevel)
-        // The worktree's own configuration went with the worktree: for someone else's commits it is put back before anything is checked out.
-        const safety = metadata.untrusted ? await untrustedSafety(repository.gitTopLevel) : undefined
-        beginRebuild()
-        if (leftover && await this.partlyRemoved(metadata)) await this.setAsidePartlyRemoved(metadata)
-        const rebuilt = await retirement.reconstruct(manifestPath, safety ? { prepare: async (path) => pinUntrustedWorktree(path, await untrustedSafety(path, true)), env: { ...nonInteractiveGitEnv(), GIT_LFS_SKIP_SMUDGE: '1' } } : undefined)
-        if (metadata.untrusted) await pinUntrustedWorktree(metadata.worktreePath, await untrustedSafety(metadata.worktreePath, true), true)
-        const restored = await this.verify(next)
-        if (restored.lifecycle !== 'ready') throw new Error('Reconstructed task workspace failed verification')
-        atomicWriteJsonSync(this.workspacePath, restored)
-        await this.recordInWorktreeList(restored.threadId, restored.worktreePath, restored.repositoryId, restored.branch)
-        noteThreadBranchChanged(restored.threadId)
-        const notice = retirement.keptAsideNotice(rebuilt)
-        if (notice) {
-          // The copies are kept and listed in the thread's journal either way; only the line in the thread is missing then.
-          try { await onNotice?.(notice) } catch (error) { console.warn('restore notice could not be delivered', { threadId: metadata.threadId, error: error instanceof Error ? error.message : String(error) }) }
-        }
-        return restored
-      }
       // The files come from the retained snapshot, and the worktree starts at the HEAD the snapshot was taken on: on the
       // branch it was on, or on the thread's own, when that branch still is at that commit; detached there otherwise.
       if (metadata.rebuilding && await pathExists(metadata.worktreePath)) {
@@ -1448,46 +1404,6 @@ export class ThreadWorkspaceManager {
       repositoryLease?.release()
       if (threadLease && !heldThreadLease) releaseExecutionLeaseHandle(threadLease)
     }
-  }
-
-  /**
-   * A folder that a failed retirement left behind: it has no `.git` file, and the reconstruction manifest
-   * is still `prepared` because the removal never finished. Only that case is repaired; a checkout
-   * whose `.git` file went missing for another reason is never moved.
-   */
-  private async partlyRemoved(metadata: ThreadWorkspaceMetadata): Promise<boolean> {
-    if (await pathExists(join(metadata.worktreePath, '.git')) || !await pathExists(metadata.worktreePath) || !this.hasReconstructionManifest(metadata)) return false
-    const gate = getThreadLifecycleGate(this.threadDirectory)
-    if (!(gate instanceof ResourceLifecycleStore)) return false
-    try {
-      const retirement = new WorktreeRetirementService(gate)
-      return retirement.load(retirement.pathFor(metadata.threadId, metadata.worktreePath)).state === 'prepared'
-    } catch { return false }
-  }
-
-  /**
-   * Moves the leftover folder aside so the worktree can be rebuilt from the pinned refs, and deletes
-   * the moved folder when everything in it is exactly what the manifest retained. Anything else stays
-   * next to the checkout for the person to look at. The caller holds the thread and repository leases.
-   */
-  private async setAsidePartlyRemoved(metadata: ThreadWorkspaceMetadata): Promise<void> {
-    const gate = getThreadLifecycleGate(this.threadDirectory) as ResourceLifecycleStore
-    const retirement = new WorktreeRetirementService(gate)
-    const manifest = retirement.load(retirement.pathFor(metadata.threadId, metadata.worktreePath))
-    const aside = `${metadata.worktreePath}.partial-${Date.now()}`
-    try { await rename(metadata.worktreePath, aside) }
-    catch { throw new Error('The worktree was partly removed and programs are still using files in it; close them and try again.') }
-    try {
-      const retained = new Map(manifest.content.map((entry) => [entry.path, entry]))
-      // What `lstat` says of every entry is read before the bytes are, so a write after that read is still seen right
-      // before the delete, which starts with nothing awaited after that check.
-      const signature = await folderSignatureAsync(aside, true)
-      const content = await walkOwnedContentAsync(aside, true)
-      const verified = content.every((entry) => entry.kind === 'directory' || (retained.get(entry.path)?.kind === entry.kind && retained.get(entry.path)?.digest === entry.digest))
-      if (!verified) return
-      assertFolderUnchanged(aside, signature, content, true)
-      await rm(aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-    } catch { /* The moved folder stays; the worktree is rebuilt beside it. */ }
   }
 
   private finishProvisionRecovery(metadata: ThreadWorkspaceMetadata): void {
@@ -1555,26 +1471,24 @@ export class ThreadWorkspaceManager {
   }
 
   /**
-   * Whether an operation of Mousse's own on the worktree did not finish: one its journal still waits on, a rebuild that
-   * stopped, or a retirement that left the folder partly removed. A worktree that is gone or that Git cannot read
-   * without any of these was removed or emptied by someone else (the agent, the person), and nothing waits to recover it.
+   * Whether an operation of Mousse's own on the worktree did not finish: one its journal still waits on, or a rebuild that
+   * stopped. A worktree that is gone or that Git cannot read without either was removed or emptied by someone else (the
+   * agent, the person), and nothing waits to recover it.
    */
   async ownOperationUnfinished(metadata: ThreadWorkspaceMetadata, inFlight?: InFlightTest): Promise<boolean> {
-    return this.hasPendingOperation(inFlight) || this.rebuildUnfinished(metadata) || await this.partlyRemoved(metadata)
+    return this.hasPendingOperation(inFlight) || this.rebuildUnfinished(metadata)
   }
 
   /** Whether the worktree's record has a rebuild that did not finish: the folder at its path is then not the worktree. */
   rebuildUnfinished(metadata: ThreadWorkspaceMetadata): boolean {
-    const gate = getThreadLifecycleGate(this.threadDirectory)
-    return !isProjectFolderWorkspace(metadata) && (metadata.rebuilding === true ||
-      gate instanceof ResourceLifecycleStore && new WorktreeRetirementService(gate).rebuildUnfinished(metadata.threadId, metadata.worktreePath))
+    return !isProjectFolderWorkspace(metadata) && metadata.rebuilding === true
   }
 
   /** `inFlight`: for status reads only, as in {@link hasPendingOperation}. */
   async verify(metadata = this.load(), options: { inFlight?: InFlightTest } = {}): Promise<ThreadWorkspaceMetadata> {
     if (!metadata) throw new Error('Thread workspace metadata is missing')
     if (metadata.lifecycle === 'provisioning') return metadata
-    // An unfinished rebuild is never the worktree, whatever is at its path: the next restore finishes it (`clearHalfBuilt`).
+    // An unfinished rebuild is never the worktree, whatever is at its path.
     if (this.rebuildUnfinished(metadata)) return { ...metadata, lifecycle: 'missing' as const, lastVerifiedAt: new Date().toISOString() }
     if (!await pathExists(metadata.worktreePath)) {
       const missing = { ...metadata, lifecycle: 'missing' as const, lastVerifiedAt: new Date().toISOString() }

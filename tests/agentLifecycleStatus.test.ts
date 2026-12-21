@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -159,39 +159,5 @@ describe('legacy agent settlement', () => {
     agents.updateStatus(agent.id, 'cancelled')
     expect(agents.updateStatus(agent.id, 'running')?.status ?? agents.get(agent.id)?.status).toBe('cancelled')
     expect(orchestrator.getActiveAgents()).toEqual([])
-  })
-})
-
-describe('agent worktree cleanup', () => {
-  it('refuses a path that is not a validated agent worktree', async () => {
-    const root = makeTempRoot()
-    const manager = new WorktreeManager(root)
-    await manager.init()
-
-    const refused = await manager.cleanupValidatedAgentWorktree({
-      path: join(root, 'src'),
-      branch: 'main'
-    })
-    expect(refused.success).toBe(false)
-    expect(refused.error).toMatch(/not a validated agent worktree/i)
-  })
-
-  it('removes only validated agent worktrees on explicit cleanup', async () => {
-    const root = makeTempRoot()
-    const manager = new WorktreeManager(root)
-    await manager.init()
-
-    // A validated agent worktree can be explicitly cleaned up.
-    const wt = await manager.createWorktree('33333333-3333-3333-3333-333333333333')
-    expect(existsSync(wt.path)).toBe(true)
-    expect(manager.isValidatedAgentWorktreePath(wt.path)).toBe(true)
-
-    const ghost = join(root, '.mousse-worktrees', 'random-folder')
-    mkdirSync(ghost, { recursive: true })
-
-    const result = await manager.cleanupValidatedAgentWorktree(wt, { keepIgnored: { owner: mkdtempSync(join(tmpdir(), 'mousse-cleanup-owner-')) } })
-    expect(result.success).toBe(true)
-    expect(existsSync(wt.path)).toBe(false)
-    expect(existsSync(ghost)).toBe(true)
   })
 })

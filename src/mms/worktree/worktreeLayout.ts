@@ -497,12 +497,6 @@ export function isThreadWorktreePlace(path: string, input: { home: string; repos
   return Boolean(placed && placed.repositoryId === input.repositoryId && placed.rest.length === 1 && isThreadFolderName(placed.rest[0]!, input.threadId))
 }
 
-/** The folders an agent worktree of the repository may be in: Mousse's own `agents` folder, and that of its verified folder in each connected chosen folder. */
-export async function agentWorktreeBases(home: string, repositoryId: string): Promise<string[]> {
-  await refreshWorktreeFolders()
-  return [defaultAgentWorktreeBase(home, repositoryId), ...[...repositoryFolders].filter(([, entry]) => entry.repositoryId === repositoryId).map(([path]) => join(path, 'agents'))]
-}
-
 /** Whether `path` is the agent's worktree in Mousse's own folder or in a verified repository folder of a chosen folder. */
 export function isAgentWorktreePlace(path: string, input: { home: string; repositoryId: string; agentId: string }): boolean {
   if (same(path, join(defaultAgentWorktreeBase(input.home, input.repositoryId), input.agentId))) return true
@@ -582,24 +576,6 @@ export function worktreeRegistrationOfSync(path: string): WorktreeRegistration {
   } catch (error) {
     return { problem: `${path} is not a worktree Mousse can check (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})` }
   }
-}
-
-// ---------------------------------------------------------------------------------------------------------
-// The trash
-
-/** The trash a worktree at `worktreePath` is moved to: its chosen folder's, on the same drive, or the profile's. */
-export function trashRootFor(worktreePath: string, profileHome: string): string {
-  const folder = chosenFolderHolding(worktreePath)
-  return folder ? join(folder, WORKTREE_TRASH_FOLDER) : join(profileHome, 'trash')
-}
-
-/** The trash that holds `path`: a chosen worktree folder's, or the profile's. */
-export function trashRootOf(path: string, profileHome: string): string {
-  for (const folder of knownWorktreeFolders()) {
-    const root = join(folder, WORKTREE_TRASH_FOLDER)
-    if (below(root, path)) return root
-  }
-  return join(profileHome, 'trash')
 }
 
 // ---------------------------------------------------------------------------------------------------------

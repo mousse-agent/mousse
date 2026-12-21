@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { git as actionGit } from '../src/mms/actions/git'
 import { closeSharedThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
@@ -16,9 +16,6 @@ import type { PullRequestDetail } from '../src/shared/pullRequests'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { clearGitPolicyLog, gitPolicyLog, userAction } from '../src/mms/git/gitPolicy'
 import { installGitRemoveGuard as installShellGitRemoveGuard, type GitRemoveGuard, type WorktreeRemoveCall } from './fixtures/gitRemoveGuard'
-import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
-import { listCleanupRecords } from '../src/mms/worktree/verifiedCleanup'
-import { projectKeptFilesOwner } from '../src/mms/actions/keptCopies'
 
 /** On Windows Node spawns Git executables directly. Observe the same remove boundary before real Git runs. */
 function installGitRemoveGuard(): Pick<GitRemoveGuard, 'removes' | 'assertNoRemoveOfExisting' | 'restore'> {
@@ -256,7 +253,7 @@ describe('a pull request that tries to run code', () => {
     expect(requests).toEqual([])
   }, 90_000)
 
-  it('a start that fails after its worktree was made deletes it against a proof, runs no driver, and keeps nothing', async () => {
+  it('a start that fails after its worktree was made saves then deletes it, runs no driver, and keeps nothing', async () => {
     // A checkout Git converts (CRLF line endings) beside files under the pull request's filter drivers.
     authorGit('rm', '-q', '--cached', '.gitattributes')
     writeFileSync(join(author, '.gitattributes'), '*.dat filter=evil\n*.bin filter=lfsx\n*.prc filter=proc\n*.txt text eol=crlf\n')
@@ -341,7 +338,6 @@ describe('a pull request that tries to run code', () => {
         made = git(path, 'rev-parse', 'HEAD')
       }).startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed' })
       expect(trash).toHaveBeenCalledWith(threadId)
-      expect(await listCleanupRecords(f.home)).toEqual([])
       collectGarbage()
       expect(execFileSync('git', ['cat-file', 'blob', `${made}:person.txt`], { cwd: f.repo })).toEqual(unique)
       await trashedKeeping(threadId, (path) => {
@@ -349,51 +345,6 @@ describe('a pull request that tries to run code', () => {
         expect(restoredBytes(join(path, 'person.txt'))).toEqual(unique)
       })
       expect(worktreePath).not.toBe('')
-      guard.assertNoRemoveOfExisting()
-    } finally { guard.restore() }
-  }, 180_000)
-
-  it('a failed start whose cleanup stops part way is discarded, and Storage finishes the cleanup its project owns', async () => {
-    const trash = realTrash()
-    const versions: Buffer[] = []
-    let threadId = '', worktreePath = ''
-    const guard = installGitRemoveGuard()
-    try {
-      // A file written into the folder each time its `.git` is about to go: the cleanup keeps it and stops after 3 rounds.
-      await expect(failingAfter(trash, (path, id) => { threadId = id; worktreePath = path }, {
-        cleanupBeforeRemove: (path) => {
-          if (basename(path) !== '.git' || !/^\.deleting-/.test(basename(dirname(path)))) return
-          const bytes = Buffer.from(`late write ${versions.length + 1}\r\n`)
-          versions.push(bytes)
-          writeFileSync(join(dirname(path), `late-${versions.length}.txt`), bytes)
-        }
-      }).startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed' })
-      expect(trash).not.toHaveBeenCalled()
-      expect(mms.threads.listAllThreads().some((thread) => thread.id === threadId)).toBe(false)
-      const [record] = await listCleanupRecords(f.home)
-      expect(record?.stopped).toBeDefined()
-      expect(record!.owner).toBe(projectKeptFilesOwner(mms.threads.lifecycleStore.profileHome, projectId))
-      expect(versions.length).toBeGreaterThanOrEqual(2)
-      // Once nothing has changed in it for an hour, Storage finishes it.
-      const items = await (mms.storageCleanup as unknown as { stoppedCleanupItems(now: number): Promise<Array<{ label: string; outcome: string }>> }).stoppedCleanupItems(Date.now() + 2 * 60 * 60_000)
-      expect(items).toMatchObject([{ label: `threads/${basename(worktreePath)}`, outcome: 'removed' }])
-      expect(existsSync(record!.deletingPath)).toBe(false)
-      expect(await listCleanupRecords(f.home)).toEqual([])
-      expect(git(f.repo, 'worktree', 'list', '--porcelain')).not.toContain(worktreePath)
-      collectGarbage()
-      // Every version written meanwhile is in a copy the project owns, byte for byte: one the stopped cleanup kept, or
-      // the one Storage kept before it finished.
-      const owned = git(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/mousse/preserved/').split('\n').filter(Boolean)
-      expect(owned.every((ref) => threadPreservedIndex(record!.owner).owns(ref))).toBe(true)
-      versions.forEach((bytes, at) => {
-        const name = `late-${at + 1}.txt`
-        const copy = owned.find((ref) => { try { git(f.repo, 'cat-file', '-e', `${ref}:${name}`); return true } catch { return false } })!
-        expect(copy).toBeDefined()
-        const restored = join(f.root, `restored-${name}`)
-        writeFileSync(restored, execFileSync('git', ['cat-file', 'blob', `${copy}:${name}`], { cwd: f.repo }))
-        expect(readFileSync(restored)).toEqual(bytes)
-      })
-      expect(marked()).toEqual([])
       guard.assertNoRemoveOfExisting()
     } finally { guard.restore() }
   }, 180_000)

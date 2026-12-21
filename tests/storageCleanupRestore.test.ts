@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
-import { cleanupMarkerPath } from '../src/mms/lifecycle/StorageCleanupService'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import type { StorageCleanupReport, StoragePolicy } from '../src/shared/storage'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
@@ -63,7 +62,6 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     if (!options.reuse) restored.push(metadata.worktreePath)
     return { threadId, worktreePath: metadata.worktreePath, generation: metadata.generation }
   }
-  const marker = (threadId: string) => cleanupMarkerPath(mms.threads.lifecycleStore, threadId)
 
   it('a terminal asked for while cleanup holds the thread is refused with a message that names cleanup', async () => {
     const project = mms.projects.openProject(f.repo)
