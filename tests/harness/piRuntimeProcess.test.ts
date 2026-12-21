@@ -30,8 +30,8 @@ function alive(pid: number): boolean {
   }
 }
 
-afterEach(() => {
-  for (const started of running.splice(0)) killTree(started.child)
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((started) => killTree(started.child)))
   for (const bridge of bridges.splice(0)) bridge.stop()
   for (const pid of fixtures.splice(0)) {
     try {
@@ -119,13 +119,13 @@ describe('Pi runtime process', () => {
     expect(commands.map((command) => ({ name: command.name, source: command.source, path: command.sourceInfo.path })))
       .toEqual([{ name: 'mousse-extension', source: 'extension', path: extension }])
 
-    killTree(started.child)
+    await killTree(started.child)
     const exit = await started.client.exited
     expect(exit.code === 0 && exit.signal === null).toBe(false)
     await expect(started.client.send({ type: 'get_state' })).rejects.toMatchObject({ code: 'exited' })
     expect(exits).toEqual([exit])
     // Killing a tree that is already gone is not an error.
-    expect(() => killTree(started.child)).not.toThrow()
+    await expect(killTree(started.child)).resolves.toBeUndefined()
   })
 
   // Pi's shell runs detached, in its own process group on POSIX, so killing Pi's group alone would
@@ -147,7 +147,7 @@ describe('Pi runtime process', () => {
     fixtures.push(grandchild)
     expect(alive(grandchild)).toBe(true)
 
-    killTree(started.child)
+    await killTree(started.child)
     await started.client.exited
     await expect(shell).rejects.toMatchObject({ code: 'exited' })
     await vi.waitFor(() => expect(alive(grandchild)).toBe(false), { timeout: 10_000, interval: 50 })

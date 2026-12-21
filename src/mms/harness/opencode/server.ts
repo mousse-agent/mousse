@@ -69,14 +69,14 @@ export function spawnOpencodeServer(env: InstanceEnv, launch: OpencodeLaunch, si
   const close = () => {
     try { child.stdin?.end() } catch { /* already closed */ }
     // A polite end through the pipe first; the tree goes if it is still there shortly after.
-    const timer = setTimeout(() => killTree(child), 3_000)
+    const timer = setTimeout(() => { void killTree(child) }, 3_000)
     timer.unref?.()
     void exited.then(() => clearTimeout(timer))
   }
   return readServerUrl(child, signal).then(
     (url) => ({ endpoint: { url, password }, close, exited, ...(child.pid !== undefined ? { pid: child.pid } : {}) }),
     (error: unknown) => {
-      killTree(child)
+      void killTree(child)
       throw error
     }
   )

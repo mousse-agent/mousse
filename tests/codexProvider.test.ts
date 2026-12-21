@@ -2023,6 +2023,25 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(onExit).toHaveBeenCalledTimes(1)
   })
 
+  it('the exit deadline starts once the tree kill has landed, however long the kill takes', async () => {
+    const server = turnServer({ provider: () => MANAGED })
+    const onExit = vi.fn()
+    let land!: () => void
+    const landed = new Promise<void>((resolve) => { land = resolve })
+    let slow: ReturnType<typeof slowToExit> | undefined
+    // The kill reads the process list first (a slow `ps` on a busy computer); the process exits once it lands.
+    const killTree = vi.fn(() => landed.then(() => slow!.exit()))
+    const service = managed(server, { prepareLaunch: async () => ({ args: [], onExit }) }, { killTree, stopTiming: { killAfterMs: 10, exitDeadlineMs: 30 } })
+    await service.userSetup(home)
+    slow = slowToExit(server.processes[0]!)
+    const stopping = service.stopAll('account_changed')
+    await vi.waitFor(() => expect(killTree).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    land()
+    await expect(stopping).resolves.toBeUndefined()
+    expect(onExit).toHaveBeenCalledTimes(1)
+  })
+
   it('stopAll rejects when the process never exits, and when the kill throws', async () => {
     for (const killTree of [() => {}, () => { throw new Error('access denied') }]) {
       const server = turnServer({ provider: () => MANAGED })

@@ -10,6 +10,7 @@ import {
   windowsTreeKillCommand,
   type ListedProcess
 } from '../../src/mms/harness/stopProcesses'
+import { readProcessEntries } from '../../src/mms/git/stoppedGitTree'
 
 // Issue #417: what Stop does with a command an agent still runs after its interrupt.
 
@@ -166,5 +167,35 @@ describe.skipIf(process.platform === 'win32')('stopping real processes', () => {
     expect(await reaped).toBe('killed')
     expect(alive(shell)).toBe(false)
     expect(syncChildren).toEqual([])
+  })
+
+  it("notes the agent's own group from its handle, so a child left in it is killed though the list missed the agent", async () => {
+    // An agent leading its own group, with a child in that group, that exits when its input ends.
+    const code = [
+      "const { spawn } = require('node:child_process')",
+      "const child = spawn('sleep', ['300'], { stdio: 'ignore' })",
+      'process.stdout.write(String(child.pid) + "\\n")',
+      "process.stdin.on('end', () => process.exit(0))",
+      'process.stdin.resume()'
+    ].join(';')
+    const agentProcess = spawn(process.execPath, ['-e', code], { stdio: ['pipe', 'pipe', 'ignore'], detached: true })
+    started.push(agentProcess)
+    const member = await new Promise<number>((resolve, reject) => {
+      agentProcess.stdout!.once('data', (chunk: Buffer) => resolve(Number(chunk.toString().trim())))
+      agentProcess.once('error', reject)
+    })
+    started.push({ pid: member, kill: () => true } as unknown as ChildProcess)
+    const agentPid = agentProcess.pid!
+    let reads = 0
+    // The first list reads as if Node had reaped the agent first: no row for it, and its child moved to init.
+    const table = async () => {
+      const rows = await readProcessEntries()
+      reads += 1
+      return reads > 1 ? rows : rows?.filter((row) => row.pid !== agentPid).map((row) => (row.ppid === agentPid ? { ...row, ppid: 1 } : row))
+    }
+    const exited = () => agentProcess.exitCode !== null || agentProcess.signalCode !== null
+    const outcome = await reapProcessTree(agentPid, { graceMs: 300, root: { spawnedAt: Date.now(), exited }, table, close: () => agentProcess.stdin!.end() })
+    expect(outcome).toBe('killed')
+    await expect.poll(() => alive(member)).toBe(false)
   })
 })

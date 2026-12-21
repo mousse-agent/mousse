@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { execFileSync, spawn } from 'node:child_process'
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { descendantsOf, killProcessTree, readProcessTable, readStartTime, type ProcessEntry } from '../../src/mms/harness/processTree.mjs'
+import { killTree } from '../../src/mms/harness/spawn'
 
 // The POSIX path with a recorded process table and signals; the real processes are exercised by
 // piRuntimeProcess.test.ts and scripts/check-pi-runtime-install.mjs (Linux under WSL).
@@ -48,11 +53,29 @@ describe('process tree kill', () => {
 
   it('does not kill a pid that was reused after it was found', async () => {
     const { signals, kill } = recorder()
-    // By the time the groups are killed, 400 is another program.
+    // Once 400 is frozen, the next read shows another program at its pid.
     const reused = TABLE.map((entry) => (entry.pid === 400 ? { ...entry, started: 'someone else' } : entry))
-    await killProcessTree(200, { platform: 'linux', kill, table: async () => (signals.includes('SIGKILL -200') ? reused : TABLE), self: 100 })
+    await killProcessTree(200, { platform: 'linux', kill, table: async () => (signals.includes('SIGSTOP 400') ? reused : TABLE), self: 100 })
     expect(signals).toContain('SIGSTOP 400')
     expect(signals).not.toContain('SIGKILL 400')
+  })
+
+  it('without a handle, leaves the child alone once its pid shows another start time', async () => {
+    const { signals, kill } = recorder()
+    // Pi alone; once frozen, its pid shows another program, in no group of Pi's.
+    const pi = TABLE.filter((entry) => [1, 100, 200].includes(entry.pid))
+    const reused = pi.map((entry) => (entry.pid === 200 ? { ...entry, started: 'someone else' } : entry))
+    await killProcessTree(200, { platform: 'linux', kill, table: async () => (signals.length ? reused : pi), self: 100 })
+    expect(signals).toEqual(['SIGSTOP -200'])
+  })
+
+  it('kills everything it froze when a later read of the table fails', async () => {
+    const { signals, kill } = recorder()
+    const tables = [TABLE, TABLE]
+    await killProcessTree(200, { platform: 'linux', kill, table: async () => tables.shift(), self: 100 })
+    const frozen = signals.filter((entry) => entry.startsWith('SIGSTOP')).map((entry) => entry.replace('SIGSTOP', 'SIGKILL'))
+    expect(frozen).toHaveLength(4)
+    expect(signals.filter((entry) => entry.startsWith('SIGKILL')).sort()).toEqual(frozen.sort())
   })
 
   it('reads the table again until no new descendant appears', async () => {
@@ -120,5 +143,54 @@ describe('process tree kill', () => {
     const run = ((command: string, args: readonly string[]) => ({ status: 0, stdout: args.includes('999') ? 'Mon Oct 26 14:30:00 2026\n' : '' })) as never
     expect(readStartTime(999, run)).toBe('ps:Mon Oct 26 14:30:00 2026')
     expect(readStartTime(998, (() => ({ status: 1, stdout: '' })) as never)).toBeUndefined()
+  })
+})
+
+// Node reaps a child the moment it exits, and its pid is free for another program from then on. The tree kill reads the
+// process list without blocking, so the child can exit and be reaped while `ps` runs: nothing may then be signalled on
+// what that read showed.
+describe.skipIf(process.platform === 'win32')('a child reaped while the tree kill reads the process list', () => {
+  it('is never signalled once its handle shows it exited, though the list read before that shows it running', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-slow-ps-'))
+    const release = join(dir, 'release')
+    const calls = join(dir, 'calls')
+    const realPs = execFileSync('/bin/sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).trim()
+    // A slow `ps`: it lists the processes at once, as `ps` does, and answers only once the test releases it.
+    writeFileSync(join(dir, 'ps'), [
+      '#!/bin/sh',
+      `echo start >> "${calls}"`,
+      `out=$("${realPs}" "$@")`,
+      `while [ ! -e "${release}" ]; do sleep 0.02; done`,
+      `printf '%s\\n' "$out"`,
+      `echo end >> "${calls}"`
+    ].join('\n'), { mode: 0o755 })
+    appendFileSync(calls, '')
+    const path = process.env.PATH
+    process.env.PATH = `${dir}:${path}`
+    const child = spawn('/bin/sh', ['-c', 'exec sleep 0.3'], { detached: true, stdio: 'ignore' })
+    const pid = child.pid!
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+    const signals: string[] = []
+    const real = process.kill.bind(process)
+    const spy = vi.spyOn(process, 'kill').mockImplementation(((target: number, signal?: string | number) => {
+      if (signal !== 0 && Math.abs(target) === pid) signals.push(`${signal} ${target} ${child.exitCode === null && child.signalCode === null ? 'while running' : 'after exit'}`)
+      return real(target, signal)
+    }) as typeof process.kill)
+    let lines: string[] = []
+    try {
+      const killing = killTree(child)
+      await exited
+      writeFileSync(release, '')
+      await killing
+      lines = readFileSync(calls, 'utf8').split('\n').filter(Boolean)
+    } finally {
+      spy.mockRestore()
+      process.env.PATH = path
+      rmSync(dir, { recursive: true, force: true })
+    }
+    // The kill had finished: it read the list through the slow `ps`, and no read was still running.
+    expect(lines.filter((line) => line === 'start').length).toBeGreaterThan(0)
+    expect(lines.filter((line) => line === 'end').length).toBe(lines.filter((line) => line === 'start').length)
+    expect(signals).toEqual([])
   })
 })

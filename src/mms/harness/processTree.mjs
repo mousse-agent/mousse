@@ -5,9 +5,6 @@
 import { readFileSync } from 'node:fs'
 import { execFile, spawnSync } from 'node:child_process'
 
-/** `ps` in the C locale, so `lstart` always prints in the one form. */
-const PS_ENV = { ...process.env, LC_ALL: 'C', LANG: 'C' }
-
 /**
  * Every process as `{ pid, ppid, pgid, started }` (POSIX `ps`, Linux and macOS), read without
  * blocking, or undefined when `ps` cannot run. `started` is when it started, opaque and to the
@@ -16,8 +13,8 @@ const PS_ENV = { ...process.env, LC_ALL: 'C', LANG: 'C' }
 export function readProcessTable(run = execFile) {
   return new Promise((resolve) => {
     try {
-      // `lstart` last: it holds spaces.
-      run('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, env: PS_ENV }, (error, stdout) => {
+      // `lstart` last: it holds spaces; the C locale prints it in the one form.
+      run('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, env: { ...process.env, LC_ALL: 'C', LANG: 'C' } }, (error, stdout) => {
         if (error || typeof stdout !== 'string') return resolve(undefined)
         const table = []
         for (const line of stdout.split('\n')) {
@@ -96,23 +93,39 @@ function signal(kill, target, name) {
  * parent links are lost. So:
  *
  * 1. A child that is gone with no group left returns at once (no `ps`).
- * 2. The child's group (or the child alone, when it leads none) is frozen, then the group of every
- *    descendant found, reading the table again until no new descendant appears.
- * 3. Every descendant group is killed, then the child's group.
- * 4. A descendant no killed group covered (one in Mousse's own group) is killed by pid, only if it
- *    still has the start time it had when it was found, so a reused pid is never hit.
+ * 2. The table is read, and the child's group (or the child alone, when it leads none) is frozen.
+ * 3. The table is read again and the group of every descendant found is frozen (a descendant in no
+ *    group of its own, alone), until a read finds no new descendant.
+ * 4. Every descendant group is killed, then the child's group, then the descendants frozen alone.
+ *
+ * The tree keeps running while the table is read, so nothing is signalled on what an earlier read
+ * showed: each batch of signals is sent in the same synchronous step as the check that allows it,
+ * with no wait in between.
+ * - The child, only while it still runs: by its handle (`options.exited`, true once Node has reaped
+ *   it, after which its pid may be another program's), else by the latest table, which must list it
+ *   with the start time it had at the first read.
+ * - The child's group, while the child runs, or once it is gone while the latest table lists another
+ *   member of it and no other program at the child's pid: a group's id is not reused while it has
+ *   members.
+ * - Any other group or process, only while the latest table lists it (a group by a member), a
+ *   process with the start time it had when it was found.
+ * The last step goes by the latest table that could be read, so a read that fails never leaves a
+ * frozen process behind, and no read follows the kills.
  *
  * Mousse's own group is never signalled, neither as a descendant's group nor as the child's.
- * Windows: `taskkill /T` follows parent links regardless of groups.
+ * Windows: `taskkill /T` follows parent links regardless of groups; it is not started once the
+ * handle shows the child exited.
  *
- * Every read of the table is awaited (`options.table`, default {@link readProcessTable}); the
- * start times come from the same reads. Resolves once the signals are sent.
+ * Every read of the table is awaited (`options.table`, default {@link readProcessTable}). Resolves
+ * once the signals are sent.
  */
 export async function killProcessTree(pid, options = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return
   const platform = options.platform ?? process.platform
   const run = options.run ?? execFile
+  const exited = options.exited ?? (() => undefined)
   if (platform === 'win32') {
+    if (exited() === true) return
     await new Promise((resolve) => {
       try {
         run('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, () => resolve())
@@ -130,23 +143,45 @@ export async function killProcessTree(pid, options = {}) {
   // A reaped child with no group left: nothing to walk.
   if (!signal(kill, pid, 0) && !signal(kill, -pid, 0)) return
 
-  // The first snapshot only decides which groups are safe to signal.
-  const before = await table()
-  const ownGroup = before?.find((entry) => entry.pid === self)?.pgid
+  const first = await table()
+  /** The latest table that could be read: every check goes by it. */
+  let latest = first
+  const ownGroup = first?.find((entry) => entry.pid === self)?.pgid
+  const child = first?.find((entry) => entry.pid === pid)
   // Without a table, assume the usual case: the child leads its own group (spawned detached).
-  const childGroup = before?.find((entry) => entry.pid === pid)?.pgid ?? pid
-  const leadsGroup = childGroup === pid && pid !== ownGroup
-  if (leadsGroup) signal(kill, -pid, 'SIGSTOP')
-  else signal(kill, pid, 'SIGSTOP')
-  // Descendants come from a snapshot taken after the freeze: one the child started between the
-  // first read and the stop (a detached shell) is in it.
-  let current = before && await table()
+  const leadsGroup = (child?.pgid ?? pid) === pid && pid !== ownGroup
+  /** The latest table's process at the child's pid, when it is the child (the start time it had at the first read). */
+  const childListed = () => {
+    const entry = latest?.find((candidate) => candidate.pid === pid)
+    return entry !== undefined && entry.started === child?.started ? entry : undefined
+  }
+  /** Whether the child still runs as the process this kill started on. Without a handle or a table, by its pid alone. */
+  const childRuns = () => {
+    const gone = exited()
+    if (gone !== undefined) return !gone
+    return latest ? childListed() !== undefined : signal(kill, pid, 0)
+  }
+  /** Whether the group with the child's pid as its id is still the child's. */
+  const childGroup = () => {
+    if (!leadsGroup) return false
+    if (childRuns()) return true
+    if (!latest) return false
+    const atPid = latest.find((entry) => entry.pid === pid)
+    return (atPid === undefined || atPid === childListed()) && latest.some((entry) => entry.pgid === pid && entry.pid !== pid)
+  }
+  if (childGroup()) signal(kill, -pid, 'SIGSTOP')
+  else if (childRuns()) signal(kill, pid, 'SIGSTOP')
 
   const groups = new Set()
   /** Descendants no group signal covers, with their start time when found. */
   const single = new Map()
   const seen = new Set()
-  for (let round = 0; round < 5 && current; round += 1) {
+  // Descendants come from reads after the freeze: one the child started between the first read and
+  // the stop (a detached shell) is in them.
+  for (let round = 0; round < 5 && first; round += 1) {
+    const current = await table()
+    if (!current) break
+    latest = current
     let added = false
     for (const entry of descendantsOf(current, pid)) {
       if (entry.pid === self || seen.has(entry.pid)) continue
@@ -165,17 +200,16 @@ export async function killProcessTree(pid, options = {}) {
       signal(kill, entry.pid, 'SIGSTOP')
     }
     if (!added) break
-    current = await table()
   }
 
   const killedGroups = new Set()
-  for (const group of groups) if (signal(kill, -group, 'SIGKILL')) killedGroups.add(group)
-  const childGroupKilled = leadsGroup && signal(kill, -pid, 'SIGKILL')
-  if (!childGroupKilled) signal(kill, pid, 'SIGKILL')
-  const left = [...single].filter(([, { pgid }]) => !killedGroups.has(pgid))
-  if (left.length === 0) return
-  const now = await table()
-  for (const [descendant, { started }] of left) {
-    if (now?.find((entry) => entry.pid === descendant)?.started === started) signal(kill, descendant, 'SIGKILL')
+  for (const group of groups) {
+    if (latest?.some((entry) => entry.pgid === group) && signal(kill, -group, 'SIGKILL')) killedGroups.add(group)
+  }
+  const childGroupKilled = childGroup() && signal(kill, -pid, 'SIGKILL')
+  if (!childGroupKilled && childRuns()) signal(kill, pid, 'SIGKILL')
+  for (const [descendant, { started, pgid }] of single) {
+    if (killedGroups.has(pgid)) continue
+    if (latest?.find((entry) => entry.pid === descendant)?.started === started) signal(kill, descendant, 'SIGKILL')
   }
 }

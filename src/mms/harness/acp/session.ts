@@ -2839,7 +2839,8 @@ export class AcpSessions {
       input.signal.removeEventListener('abort', abort)
       // The tree ends first, while the connection still listens: `refuseTools` and `onUpdate` stay until it has gone,
       // so a tool reported or requested while it ends still refuses the answer.
-      if (active.child.exitCode === null && active.child.signalCode === null) active.child.kill()
+      // The reap's deadline starts once the kill has landed.
+      if (active.child.exitCode === null && active.child.signalCode === null) await active.child.kill()
       let gone: unknown
       try {
         await reaped(active)

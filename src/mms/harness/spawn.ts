@@ -66,7 +66,7 @@ export function spawnHarness(
     try {
       onProcess(child.pid)
     } catch (error) {
-      killTree(child)
+      void killTree(child)
       throw error
     }
   }
@@ -75,15 +75,17 @@ export function spawnHarness(
 
 /**
  * Kills `child` and everything it started, including helpers it put in other process groups
- * (`processTree.mjs`). A process that is already gone is not an error. Returns at once: the tree is
- * found by reading the process list without blocking, and the kill lands once that answers.
+ * (`processTree.mjs`). A process that is already gone is not an error. The tree is found by reading
+ * the process list without blocking: the promise settles once the kill has landed, for a caller
+ * whose deadline starts after it; one that only starts the kill leaves it (it never rejects).
  */
-export function killTree(child: ChildProcess): void {
+export function killTree(child: ChildProcess): Promise<void> {
   const pid = child.pid
-  if (!pid) return
-  void killProcessTree(pid).catch(() => {
+  if (!pid) return Promise.resolve()
+  // The child's own handle tells when it exited: once Node reaped it, its pid is never signalled.
+  return killProcessTree(pid, { exited: () => child.exitCode !== null || child.signalCode !== null }).catch(() => {
     try {
-      child.kill('SIGKILL')
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     } catch {
       /* already gone */
     }
@@ -124,12 +126,12 @@ export function runHarness(
       resolve({ ...result, stdout, stderr })
     }
     const timer = setTimeout(() => {
-      killTree(child)
+      void killTree(child)
       finish({ code: null, timedOut: true })
     }, options.timeoutMs)
     timer.unref?.()
     const onAbort = () => {
-      killTree(child)
+      void killTree(child)
       finish({ code: null, timedOut: false, spawnError: 'aborted' })
     }
     try {
