@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, X, type Globe } from '../lib/icons'
+import { Plus, SquareX, X, type Globe } from '../lib/icons'
 import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 
 /**
@@ -61,6 +61,8 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
   const [openMenu, setOpenMenu] = useState<'add' | 'tab' | null>(null)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const menuAnchor = useRef<HTMLElement | null>(null)
+  /** The tab whose menu is open. */
+  const menuTabKey = useRef<string | null>(null)
   const addRef = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLElement>(null)
   // The tab being closed while focus was in it: once it is gone, focus goes to the tab shown next.
@@ -95,9 +97,10 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
     }
   }, [openMenu, closeMenu])
 
-  const openTabMenu = (anchor: HTMLElement, x: number, y: number) => {
+  const openTabMenu = (key: string, anchor: HTMLElement, x: number, y: number) => {
+    menuTabKey.current = key
     menuAnchor.current = anchor
-    setMenuPosition({ top: Math.max(8, Math.min(y, window.innerHeight - 52)), left: Math.max(8, Math.min(x, window.innerWidth - 168)) })
+    setMenuPosition({ top: Math.max(8, Math.min(y, window.innerHeight - 84)), left: Math.max(8, Math.min(x, window.innerWidth - 168)) })
     setOpenMenu('tab')
   }
 
@@ -108,6 +111,12 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
   const closeFocused = (tab: T) => {
     closingKey.current = tab.key
     onClose(tab)
+  }
+  const closeMenuTab = () => {
+    closeMenu()
+    // The tab may have closed by itself while its menu was open.
+    const tab = tabs.find((entry) => entry.key === menuTabKey.current)
+    if (tab?.closable) closeFocused(tab)
   }
   const itemKeys = tabs.map((tab) => tab.key).join('\n')
 
@@ -139,7 +148,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
     if (onCloseAll && tabs[index]!.closable && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
       event.preventDefault()
       const bounds = event.currentTarget.getBoundingClientRect()
-      openTabMenu(event.currentTarget, bounds.left, bounds.bottom + 4)
+      openTabMenu(tabs[index]!.key, event.currentTarget, bounds.left, bounds.bottom + 4)
       return
     }
     const last = tabs.length - 1
@@ -183,7 +192,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
               if (!anchor) return
               event.preventDefault()
               event.stopPropagation()
-              openTabMenu(anchor, event.clientX, event.clientY)
+              openTabMenu(tab.key, anchor, event.clientX, event.clientY)
             } : undefined}
           >
             <button
@@ -248,11 +257,14 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
       {openMenu && createPortal(
         <div ref={menuRef} className="surface-menu-popover" role="menu" aria-label={openMenu === 'add' ? 'Add panel' : 'Panel tab actions'}
           style={{ position: 'fixed', ...menuPosition, ...(openMenu === 'tab' ? { minWidth: 160 } : {}) }} onKeyDown={onMenuKeyDown}>
-          {openMenu === 'add' ? menu?.(() => setOpenMenu(null)) : (
-            <button type="button" role="menuitem" className="surface-menu-row" onClick={() => { closeMenu(); onCloseAll?.() }}>
-              <span className="surface-menu-row-label"><X size={16} strokeWidth={1.8} />Close all</span>
+          {openMenu === 'add' ? menu?.(() => setOpenMenu(null)) : <>
+            <button type="button" role="menuitem" className="surface-menu-row" onClick={closeMenuTab}>
+              <span className="surface-menu-row-label"><X size={16} strokeWidth={1.8} />Close tab</span>
             </button>
-          )}
+            <button type="button" role="menuitem" className="surface-menu-row" onClick={() => { closeMenu(); onCloseAll?.() }}>
+              <span className="surface-menu-row-label"><SquareX size={16} strokeWidth={1.8} />Close all</span>
+            </button>
+          </>}
         </div>,
         document.body
       )}
