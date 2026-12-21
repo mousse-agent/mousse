@@ -537,6 +537,23 @@ describe('low disk', () => {
     const report = (await f.service.checkLowDisk())!
     expect(report.items).toEqual([])
     expect(worktrees.map(trimmed)).toEqual([false, false])
-    expect(reads).toEqual([f.home])
+    // One read for the one volume both worktrees are on.
+    expect(reads).toHaveLength(1)
+    expect(worktrees).toContain(reads[0])
+  }, 60_000)
+
+  it('reports a worktree that cannot be looked at and goes on to trim the next one', async () => {
+    const { f, worktrees } = lowDisk(5)
+    // Used longest ago, but its thread's lifecycle record cannot be read.
+    const broken = await another(f, 'broken', OLD.getTime() - 86_400_000)
+    writeFileSync(f.store.recordPath('broken'), '{ not json')
+    worktrees.push(broken)
+    const report = (await f.service.checkLowDisk())!
+    // The report lists removed rows first; the broken worktree came first in the pass.
+    expect(report.items.map((entry) => [entry.threadId, entry.outcome, entry.reason])).toEqual([
+      ['task', 'removed', 'Trimmed because the drive had less than 10 GB free: node_modules'],
+      ['broken', 'kept', expect.stringContaining('Lifecycle source unreadable')]
+    ])
+    expect(worktrees.map(trimmed)).toEqual([true, false])
   }, 60_000)
 })

@@ -1,10 +1,10 @@
 import { knownAppError } from '../../shared/errors'
-import { chosenFolderHolding, disconnectedWorktreeFolder, worktreeContainers, worktreeRegistrationOf } from '../worktree/worktreeLayout'
+import { disconnectedWorktreeFolder, worktreeContainers, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { worktreeLastUsed, type WorktreeList, type WorktreeRecord } from '../worktree/WorktreeList'
 import { finishSweepsAsync, LOCKED_REASON, saveProblemAsync, sweepWorktreeAsync, worktreeLockedAsync } from '../worktree/worktreeSave'
 import { existsSync, lstatSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
-import { access, readdir, statfs } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { access, readdir, stat, statfs } from 'node:fs/promises'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { REPORT_ENTRY_LIMIT, storagePolicyRemoves, storagePolicySavesWorktrees, storagePolicyTrims, STORAGE_PLAN_TTL_MS, type StorageCleanupItem, type StorageCleanupPlanItem, type StorageCleanupPlanToken, type StorageCleanupReport, type StoragePolicy } from '../../shared/storage'
 import type { Thread } from '../../shared/types'
@@ -612,17 +612,9 @@ export class StorageCleanupService {
     return current
   }
 
-  /** The folder whose drive a worktree is on, as free space is read for it: its chosen worktree folder, the home, or its own folder. */
-  private driveOf(path: string): string {
-    const chosen = chosenFolderHolding(path)
-    if (chosen) return chosen
-    const home = resolve(this.deps.installationHome)
-    return resolve(path).startsWith(home + sep) ? home : dirname(resolve(path))
-  }
-
   /**
-   * The low disk rule: for each drive holding this profile's live worktrees with less free than the setting, trims them
-   * least recently used first (`worktreeLastUsed`), reading free space again after each, until the drive has the setting
+   * The low disk rule: for each file system (device) holding this profile's live worktrees with less free than the setting, trims them
+   * least recently used first (`worktreeLastUsed`), reading free space again after each, until it has the setting
    * free. Only worktrees unused for an hour and in use in no profile, not kept ready, whatever their rule's days. It only
    * trims: nothing is saved or removed early. A drive left low with nothing to trim is let be for an hour.
    */
@@ -631,41 +623,53 @@ export class StorageCleanupService {
     const list = this.deps.worktreeList
     if (gb === null || !list) return []
     const threshold = gb * GB
+    // By the file system each worktree is on (its device), so one volume is one group whatever folders hold its worktrees.
     const drives = new Map<string, WorktreeRecord[]>()
     for (const record of await list.list()) {
       if (record.owner.profileId !== this.deps.store.profileId || record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' || record.keepReady || record.state.kind !== 'live') continue
-      const drive = this.driveOf(record.path)
-      drives.set(drive, [...drives.get(drive) ?? [], record])
+      const device = await stat(record.path).then((entry) => String(entry.dev), () => undefined)
+      if (device === undefined) continue
+      let group = drives.get(device)
+      if (!group) drives.set(device, (group = []))
+      group.push(record)
     }
     const items: StorageCleanupItem[] = []
     for (const [drive, records] of drives) {
       if (this.stopping) break
       const now = this.now()
       if ((this.lowDiskQuiet.get(drive) ?? 0) > now) continue
-      const free = await this.freeSpace(drive)
+      // Free space is read on a worktree of the group, so a mount inside a folder reads its own volume.
+      const free = await this.freeSpace(records[0]!.path)
       if (free === undefined || free >= threshold) { this.lowDiskQuiet.delete(drive); continue }
       const used: Array<{ record: WorktreeRecord; at: number }> = []
       for (const record of records) {
-        const at = await worktreeLastUsed(record)
-        if (now - at >= LOW_DISK_MIN_UNUSED_MS) used.push({ record, at })
+        const at = await worktreeLastUsed(record).catch(() => undefined)
+        if (at !== undefined && now - at >= LOW_DISK_MIN_UNUSED_MS) used.push({ record, at })
       }
       used.sort((a, b) => a.at - b.at)
-      const mounts = await readMountPoints()
+      const mounts = await readMountPoints().catch(() => undefined)
       const journal = new TrimJournal(trimJournalPath(this.deps.store.root))
       let trimmed = false
       for (const { record } of used) {
         if (this.stopping) break
-        const task = this.ownerTask(record)
-        const ageDays = task ? await this.listedAge(record, task, now) : undefined
-        if (!task || ageDays === undefined || ageDays * DAY_MS < LOW_DISK_MIN_UNUSED_MS) continue
-        const check = await checkTrimFolders(record.path, mounts)
-        if (!check.folders.length || this.listedInUse(record) || isExecutionLeaseHeld(task.location)) continue
-        const item = await this.trim(record, { trim: check.folders, ageDays, days: LOW_DISK_MIN_UNUSED_MS / DAY_MS, task }, mounts, journal, snapshot.digest, gb)
+        let item: StorageCleanupItem | undefined
+        // One worktree that cannot be looked at is reported and passed over; the others and the other drives go on.
+        try {
+          const task = this.ownerTask(record)
+          const ageDays = task ? await this.listedAge(record, task, now) : undefined
+          if (!task || ageDays === undefined || ageDays * DAY_MS < LOW_DISK_MIN_UNUSED_MS) continue
+          const check = await checkTrimFolders(record.path, mounts)
+          if (!check.folders.length || this.listedInUse(record) || isExecutionLeaseHeld(task.location)) continue
+          item = await this.trim(record, { trim: check.folders, ageDays, days: LOW_DISK_MIN_UNUSED_MS / DAY_MS, task }, mounts, journal, snapshot.digest, gb)
+        } catch (error) {
+          item = { ...this.listedBase('worktree-trim', record), bytes: 0, outcome: 'kept', reason: (error as Error).message }
+        }
         items.push(item)
         if (item.outcome !== 'removed') continue
         trimmed = true
-        const after = await this.freeSpace(drive)
-        if (after !== undefined && after >= threshold) break
+        // Free space that cannot be read again stops this drive until the next look.
+        const after = await this.freeSpace(record.path)
+        if (after === undefined || after >= threshold) break
         await yieldToLoop()
       }
       if (!trimmed) this.lowDiskQuiet.set(drive, now + LOW_DISK_MIN_UNUSED_MS)
@@ -726,13 +730,22 @@ export class StorageCleanupService {
     try {
       const current = await this.deps.worktreeList!.get(record.id)
       if (!current || current.state.kind !== record.state.kind || !samePath(current.path, record.path)) return kept('Worktree changed since check')
+      if (current.keepReady) return kept('Kept ready')
       // A manual run evaluates every worktree before it trims the first, so the thread may have been used since.
       if ((this.now() - await worktreeLastUsed(current)) / DAY_MS < verdict.days) return kept('Thread was used since check')
       const busy = this.listedInUse(current)
       if (busy) return kept(busy)
       if (await worktreeLockedAsync(current.path)) return kept(LOCKED_REASON)
-      // Right before each rename: a policy saved during the run (the rule turned off, say) stops the renames still to come.
-      trimmed = await this.trimFolders(current, verdict.trim, verdict.days, mounts, journal, () => this.deps.policy.digest() !== policyDigest ? 'Settings changed since check' : this.listedInUse(current), lowDiskGb)
+      // Right before each rename, with nothing awaited after it: a policy saved during the run (the rule turned off, say),
+      // Keep ready set, or a changed state since stops the renames still to come.
+      const stillDue = (): string | undefined => {
+        if (this.deps.policy.digest() !== policyDigest) return 'Settings changed since check'
+        const latest = this.deps.worktreeList!.peek(record.id)
+        if (!latest || latest.keepReady) return latest ? 'Kept ready' : 'Worktree changed since check'
+        if (latest.state.kind !== current.state.kind) return 'Worktree changed since check'
+        return this.listedInUse(current)
+      }
+      trimmed = await this.trimFolders(current, verdict.trim, verdict.days, mounts, journal, stillDue, lowDiskGb)
     } catch (error) {
       return kept((error as Error).message)
     } finally {
