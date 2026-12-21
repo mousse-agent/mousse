@@ -49,6 +49,50 @@ it('logs a hold of the main thread under the stall threshold once, with how long
   expect(mainThreadHeldMs()).toBeUndefined()
 }, 15_000)
 
+it('still logs duration when capped, and samples stack for a 12 s hold over the cap', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'stall-watch-cap-'))
+  const log = join(dir, 'daemon.log')
+  const wait = (ms: number): void => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  }
+  watch = startDaemonStallWatch({
+    logPath: log,
+    heartbeatMs: 50,
+    pollMs: 50,
+    noteMs: 100_000,
+    thresholdMs: 300,
+    maxPerHour: 1,
+    resampleMs: 15_000
+  })
+  expect(watch).not.toBeNull()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+
+  // First stall consumes the hourly sampling budget (maxPerHour: 1).
+  wait(450)
+  await vi.waitFor(() => expect(lines(log).some((l) => l.includes('"stack"'))).toBe(true), { timeout: 5_000 })
+  await vi.waitFor(() => expect(lines(log).some((l) => l.includes('"samples":1'))).toBe(true), { timeout: 5_000 })
+  const afterFirst = lines(log).length
+
+  // Second stall is over the cap and below 10 s: no stack, but MUST still log its closing duration line.
+  wait(450)
+  await vi.waitFor(() => expect(lines(log).length).toBeGreaterThan(afterFirst), { timeout: 3_000 })
+  const cappedLines = lines(log).slice(afterFirst)
+  expect(cappedLines.some((l) => l.includes('"stack"'))).toBe(false)
+  expect(cappedLines.some((l) => /main thread was held/.test(l) && l.includes('"samples":0'))).toBe(true)
+  const afterSecond = lines(log).length
+
+  // Third stall is over the cap and lasts 12 s (>= 10 s severe threshold): MUST log both duration and stack.
+  wait(12_000)
+  await vi.waitFor(() => {
+    const severe = lines(log).slice(afterSecond)
+    expect(severe.some((l) => l.includes('"stack"'))).toBe(true)
+    expect(severe.some((l) => /main thread was held 1[123]\.\d s/.test(l))).toBe(true)
+  }, { timeout: 5_000 })
+  const severeLines = lines(log).slice(afterSecond)
+  expect(severeLines.some((l) => l.includes('"stack"') && l.includes('"sample":1'))).toBe(true)
+  expect(severeLines.some((l) => /main thread was held 1[123]\.\d s/.test(l) && l.includes('"overCap":true'))).toBe(true)
+}, 30_000)
+
 it('reads holds on the monotonic clock: a wall clock set back is not a hold', async () => {
   dir = mkdtempSync(join(tmpdir(), 'stall-watch-'))
   const log = join(dir, 'daemon.log')

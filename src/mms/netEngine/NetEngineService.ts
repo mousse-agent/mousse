@@ -3456,7 +3456,9 @@ export class NetEngineService implements EngineDirectoryPort {
       if (address === QUIC_ROUTE) continue
       const parsed = parseRoute(address)
       const way = parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct'
-      targets.set(address, { way, address })
+      // The helper tries only an address's canonical form: a tunnel added by its https:// link is stored without its
+      // port (wss://host/mousse-net/1), and dialled as wss://host:443/mousse-net/1.
+      targets.set(address, { way, address: parsed?.canonical ?? address })
     }
     if (device.sshRoute) targets.set('ssh', { way: 'direct', address: device.sshRoute })
     for (const destination of device.relay?.allowed ?? []) targets.set(destination, { way: 'relay', destination })
