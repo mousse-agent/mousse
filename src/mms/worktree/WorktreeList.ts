@@ -348,8 +348,8 @@ export class WorktreeList {
   }
 
   /**
-   * Takes the record of a worktree off the list once its maker removed it untouched, with nothing to save
-   * (`removeUntouchedWorktreeAsync`): there is no worktree and no work left to bring back.
+   * Takes the record of a worktree off the list once it is gone with no work left to bring back: a worktree nobody
+   * claimed whose save held nothing (`releaseUnusedWorktreeAsync`).
    */
   async forget(id: string): Promise<void> {
     await this.ready()

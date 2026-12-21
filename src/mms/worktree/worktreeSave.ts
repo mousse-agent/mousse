@@ -8,7 +8,7 @@ import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
 import { gitRunError, LISTING_MAX_BUFFER, runGitProcess } from '../git/runGitProcess'
 import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
 import { renameFolderAsync } from '../lifecycle/renameFolder'
-import { deleteVerifiedAsync, unregisterDeletedAsync, walkOwnedContentAsync, worktreeRegisteredAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
+import { deleteVerifiedAsync, unregisterDeletedAsync, walkOwnedContentAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
 import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing, sizeText } from './ignoredContent'
 import { chosenFolderHolding, driveNotConnectedText, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
@@ -525,17 +525,53 @@ export async function finishSweepsAsync(list: WorktreeList, owns: (record: Workt
   return outcomes
 }
 
+/** Whether a save holds nothing but the commit it was made on: no file changed or added, and nothing staged. */
+async function saveHoldsNothing(commonDir: string, save: WorktreeSave): Promise<boolean> {
+  const git = repositoryGit(commonDir)
+  const [tree, base, staged] = (await git(['rev-parse', `${save.commit}^{tree}`, `${save.commit}^1^{tree}`, `${save.commit}^2^{tree}`])).split(/\r?\n/)
+  return tree === base && staged === base
+}
+
+export type ReleaseOutcome = { released: true } | { saved: WorktreeRecord } | { kept: string }
+
 /**
- * Removes a worktree Mousse made that nobody used, with no save: one handed back unclaimed (prepared for a new thread, or
- * made by a pull request start that failed), which the caller checked holds nothing but its commit (no change, no
- * untracked or ignored file). Git removes it only while it is still clean, and unregisters one whose folder is already
- * gone. Its record leaves the list: no worktree and no work is left to bring back. The caller holds the thread's lease and
- * the repository's, and drops the branch it made with it.
+ * Takes away a worktree Mousse made that nobody claimed (one prepared for a new thread, or one a pull request start made
+ * before it failed), now, the way every worktree leaves: saved, then deleted against the save (`sweepWorktreeAsync`),
+ * or finished from a sweep a stop cut short. A save that holds nothing but the commit the worktree was made on (no file
+ * changed or added, nothing staged) has no work to bring back, so the save and the record go too (`released`): the
+ * caller then drops the branch it made for it. One whose save holds anything stays saved, its work kept (`saved`). One
+ * whose folder is already gone has its registration and record dropped (`released`). `stillDue` runs right before the
+ * folder is renamed aside. The caller holds the thread's lease, when there is a thread, and the repository's.
  */
-export async function removeUntouchedWorktreeAsync(input: { list: WorktreeList; path: string; commonDir: string }): Promise<void> {
-  if (await present(input.path) || await worktreeRegisteredAsync(input.commonDir, input.path)) await lifecycleGitAsync(input.commonDir, ['worktree', 'remove', input.path])
-  const record = await input.list.atPath(input.path)
-  if (record) await input.list.forget(record.id)
+export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; path: string; commonDir: string; stillDue?: () => string | undefined }): Promise<ReleaseOutcome> {
+  const { list } = input
+  let record = await list.atPath(input.path)
+  if (!record || record.state.kind === 'lost' || (record.state.kind === 'live' || record.state.kind === 'trimmed') && !await present(input.path)) {
+    // Its folder is gone (deleted outside Mousse, or a release a stop cut short after the delete): nothing to save.
+    if (await present(input.path)) return { kept: 'The worktree has no record on the worktree list' }
+    const unregistered = await unregisterDeletedAsync({ commonDir: input.commonDir, path: input.path, place: 'cleanup', held: async () => () => undefined, unregistered: async () => undefined })
+    if ('kept' in unregistered) return unregistered
+    if (record) await list.forget(record.id)
+    return { released: true }
+  }
+  if (record.state.kind === 'live' || record.state.kind === 'trimmed') {
+    const swept = await sweepWorktreeAsync({ list, record, stillDue: input.stillDue ?? (() => undefined) })
+    if ('cannot' in swept) return { kept: swept.cannot }
+    if ('kept' in swept) return swept
+    if ('restored' in swept) return { kept: 'The worktree changed since it was checked' }
+    record = swept.saved
+  } else if (record.state.kind === 'sweeping') {
+    const finished = await finishSweepAsync({ list, record })
+    if ('cannot' in finished) return { kept: finished.cannot }
+    if ('kept' in finished) return finished
+    if ('restored' in finished) return { kept: 'The worktree changed since it was checked' }
+    record = finished.saved
+  }
+  if (record.state.kind !== 'saved') return { kept: `The worktree is ${record.state.kind}` }
+  if (!await saveHoldsNothing(record.state.commonDir, record.state.save)) return { saved: record }
+  await dropSave(record.state.commonDir, record.state.save)
+  await list.forget(record.id)
+  return { released: true }
 }
 
 /** Whether a state is one a worktree comes back from on use: saved, being swept, or lost. */

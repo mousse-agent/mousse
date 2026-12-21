@@ -26,7 +26,7 @@ import { gitRunError, runGitProcess } from './runGitProcess'
 import { rethrowGitPolicyError, withOwnedBranches, type UserAction } from './gitPolicy'
 import { getMousseHomeDir } from '../data/paths'
 import { worktreeListFor } from '../worktree/WorktreeList'
-import { removeUntouchedWorktreeAsync } from '../worktree/worktreeSave'
+import { releaseUnusedWorktreeAsync } from '../worktree/worktreeSave'
 import { withDrivers } from './gitEnv'
 import { ignoredFilesOf } from '../worktree/WorktreeManager'
 
@@ -304,12 +304,13 @@ export class PullRequestThreadService {
 
   /**
    * Removes a thread whose start failed, with whatever the failed provisioning left in the repository (a worktree, its
-   * branch, its retained ref), only when the worktree holds nothing but the head the start fetched ({@link startOnly}):
-   * then, under the repository's lease, Git removes it while it is still clean and its record leaves the worktree list
-   * (`removeUntouchedWorktreeAsync`), its branch and pin go, and the thread, which nothing has used, is discarded. It does
-   * not wait for storage cleanup's save then delete: the thread is discarded now, and a saved record and a branch would
-   * be left for a checkout nobody saw. Anything else (a commit made there, a file written or staged) leaves the worktree
-   * where it is, untouched, and the thread goes to the trash.
+   * branch, its retained ref), only when the worktree holds nothing but the head the start fetched ({@link startOnly}).
+   * The worktree leaves the way every worktree does, saved then deleted through the worktree list, under the repository's
+   * lease, but now rather than at storage cleanup's next run (`releaseUnusedWorktreeAsync`): the thread is discarded
+   * now, and a save that holds nothing, its record and the branch would otherwise be left for a checkout nobody saw. The
+   * empty save and the record go, then the branch and pin, and the thread, which nothing has used, is discarded.
+   * Anything else (a commit made there, a file written or staged, a file written while it was deleted, which its save
+   * keeps) leaves the thread, which goes to the trash.
    */
   private async discard(threadId: string, project: { id: string; path: string }, topLevel: string, made: StartMade): Promise<void> {
     let removed = true
@@ -339,15 +340,20 @@ export class PullRequestThreadService {
         } else {
           lease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(topLevel, { requireMutationCapability: true }))
           const commonDir = resolve(primary, await git(primary, ['rev-parse', '--git-common-dir']))
-          await removeUntouchedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: workspace.worktreePath, commonDir })
-          // This start made the branch (`worktree add -b` on a name it found free), whatever prefix the person chose.
-          await withOwnedBranches([workspace.branch], () => attempt(['branch', '-D', workspace.branch]))
-          await attempt(['update-ref', '--no-deref', '-d', workspace.retainedRef])
-          try {
-            // The folder provisioning made for the worktree; only removed when it is empty.
-            await rmdir(dirname(workspace.worktreePath))
-          } catch {
-            // Not empty or already gone.
+          const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: workspace.worktreePath, commonDir })
+          if (!('released' in released)) {
+            removed = false
+            console.warn('a failed pull request thread start kept its worktree', { path: workspace.worktreePath, reason: 'kept' in released ? released.kept : 'its save holds what was written there' })
+          } else {
+            // This start made the branch (`worktree add -b` on a name it found free), whatever prefix the person chose.
+            await withOwnedBranches([workspace.branch], () => attempt(['branch', '-D', workspace.branch]))
+            await attempt(['update-ref', '--no-deref', '-d', workspace.retainedRef])
+            try {
+              // The folder provisioning made for the worktree; only removed when it is empty.
+              await rmdir(dirname(workspace.worktreePath))
+            } catch {
+              // Not empty or already gone.
+            }
           }
         }
       }

@@ -18,7 +18,7 @@ import { runIsolatedCheckout } from './isolatedCheckout'
 import { addWorktree, checkoutInputsKey, checkoutLayoutKey, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
 import { loadSnapshotWorkspaceMetadataAsync } from './SnapshotWorkspace'
 import { recordWorktreeMade, threadWorktreeMade, worktreeListFor, type WorktreeRecord } from '../worktree/WorktreeList'
-import { bringBackSavedAsync, removeUntouchedWorktreeAsync } from '../worktree/worktreeSave'
+import { bringBackSavedAsync, releaseUnusedWorktreeAsync } from '../worktree/worktreeSave'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readRecordedCheckoutHead, recordCheckoutIdentity } from './checkoutIdentity'
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
@@ -868,12 +868,13 @@ export class ThreadWorkspaceManager {
   }
 
   /**
-   * Releases an unclaimed worktree under the thread's lease. It is untouched (no change, no untracked or ignored file),
-   * so there is nothing to save: Git removes it while it is still clean, and its record leaves the worktree list
-   * (`removeUntouchedWorktreeAsync`), with the branch made for it while that is still at its commit. It does not wait
-   * for storage cleanup's save then delete: the thread gets a new worktree next, and a saved record and a branch would be
-   * left for a checkout that holds nothing. The durable release intent lets a restart finish dropping the branch and pin
-   * after Git removed the files.
+   * Releases an unclaimed worktree under the thread's lease, when it is untouched (no change, no untracked or ignored
+   * file). It leaves the way every worktree does, saved then deleted through the worktree list, but now rather than at
+   * storage cleanup's next run (`releaseUnusedWorktreeAsync`): the thread gets a new worktree next, and a save that holds
+   * nothing, its record and the branch made for it would otherwise be left for a checkout nobody used. The empty save and
+   * the record go, and the branch while it is still at its commit. A file written into it after the check is kept in
+   * its save on the list, with the branch and pin. The durable release intent lets a restart finish dropping the branch
+   * and pin after the files went.
    */
   async releasePrepared(heldThreadLease: ThreadLeaseHandle, eligible: () => boolean = () => true, signal?: AbortSignal): Promise<'released' | 'kept' | 'none'> {
     assertHeldThreadLease(this.threadDirectory, heldThreadLease)
@@ -903,18 +904,17 @@ export class ThreadWorkspaceManager {
     if (!previousRelease) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'planned', details: { branch: metadata.branch } })
     const lease = await acquireWorkspaceRepositoryLease(await resolveRepositoryIdentityAsync(repository.gitTopLevel, { requireMutationCapability: true }), undefined)
     try {
-      // Checked again under both leases, right before Git removes it; Git itself refuses a worktree that changed since.
-      if (!eligible()) {
-        this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled' })
+      // Checked again under both leases, and right before the folder is renamed aside.
+      const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: metadata.worktreePath, commonDir: repository.gitCommonDirectory, stillDue: () => eligible() ? undefined : 'The draft is in use.' }).catch((error: unknown) => ({ kept: error instanceof Error ? error.message : String(error) }))
+      if ('kept' in released) {
+        if (await pathExists(metadata.worktreePath)) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled' })
         return 'kept'
       }
-      try {
-        await removeUntouchedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: metadata.worktreePath, commonDir: repository.gitCommonDirectory })
-      } catch {
-        if (await pathExists(metadata.worktreePath)) {
-          this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled' })
-          return 'kept'
-        }
+      if ('saved' in released) {
+        // Written into after the check: its work stays saved on the worktree list, with its branch and pin.
+        await rm(this.workspacePath, { force: true })
+        this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'completed', details: { branch: metadata.branch, saved: released.saved.id } })
+        return 'released'
       }
       const listed = (await git(repository.primaryCheckoutPath, ['worktree', 'list', '--porcelain', '-z'])).split('\0')
       const ref = `refs/heads/${metadata.branch}`
