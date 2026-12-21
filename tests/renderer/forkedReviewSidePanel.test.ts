@@ -219,14 +219,14 @@ describe("the parent composer's takeaway line", () => {
     expect(host.querySelector('.composer-takeaway')).toBeNull()
   })
 
-  it('keeps the line while the takeaway is already being delivered', async () => {
+  it('drops the line without a refusal when × meets the takeaway already going out with a message', async () => {
     const pending = { transferId: 't9', childThreadId: 'r1', text: 'Add a TTL.', createdAt: AT }
     useAppStore.getState().setSubagents('parent', [subagent('r1', {}, { pendingTakeaway: pending })])
     await act(async () => root.render(createElement(Composer)))
     cancelTakeaway.mockResolvedValueOnce({ cancelled: false, code: 'delivering', message: 'On its way.' })
     await act(async () => button('Remove takeaway from Neon review')!.click())
-    expect(host.querySelector('.composer-takeaway')).not.toBeNull()
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe('On its way.')
+    expect(host.querySelector('.composer-takeaway')).toBeNull()
+    expect(host.querySelector('[role="alert"]')).toBeNull()
   })
 
   it('says why × did not reach the service', async () => {

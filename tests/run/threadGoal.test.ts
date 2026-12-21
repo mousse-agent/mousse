@@ -143,21 +143,36 @@ describe('a thread goal', () => {
     expect(goalOf(d, id)).toMatchObject({ state: 'met', turns: 2 })
   })
 
-  it('survives a restart as stopped, and the goal turn left in the queue never runs', async () => {
-    const home = newHome()
-    const first = piAdapter(() => 'unused')
-    const d = boot(home, first)
+  /** What a daemon that died mid-goal leaves: the goal working, and its next turn queued on disk. */
+  const crashMidGoal = async (home: string): Promise<string> => {
+    const d = boot(home, piAdapter(() => 'unused'))
     const { id } = thread(d)
-    // What a daemon that died mid-goal leaves: the goal working, and its next turn queued on disk.
     d.store.updateThreadMeta(id, { goal: newGoal('Ship it', 20, new Date().toISOString(), 'goal-before-restart') }, { touch: false })
     d.orch.enqueueForThread(id, { content: CONTINUE_TEXT, mode: 'agent' }, { source: 'goal', internal: true })
     // The thread list writes its entry changes within a second (`STANDALONE_INDEX_WRITE_MS`); a goal that has been
     // working longer than that is in the list a restart reads.
     d.store.flushStandaloneIndex()
     await d.crash()
+    return id
+  }
 
+  // SPEC §12.9: a restart that carries work on carries the goal on too.
+  it('keeps working across a restart that carries work on: its queued turn runs', async () => {
+    const home = newHome()
+    const id = await crashMidGoal(home)
     const second = piAdapter(() => 'continued')
     const again = boot(home, second, {}, true, 2)
+    again.orch.scheduleStartupQueueRecovery()
+    await waitFor(() => second.turns.length >= 1, 'the goal turn left in the queue')
+    expect(second.turns[0]!.prompt).toContain('<mousse_goal>')
+    expect(goalOf(again, id)?.stoppedBy).toBeUndefined()
+  })
+
+  it('survives a restart that does not carry work on (the setting off) as stopped, and the goal turn left in the queue never runs', async () => {
+    const home = newHome()
+    const id = await crashMidGoal(home)
+    const second = piAdapter(() => 'continued')
+    const again = boot(home, second, { resumeAfterRestart: false }, true, 2)
     again.orch.scheduleStartupQueueRecovery()
     await settle()
     await settle()

@@ -7,6 +7,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Answering an approval for Claude's background work after its reply no longer blocks your next message to that thread.
+- Threads, subagents and background work cut off by an update, a restart or a crash now carry on by themselves, with a note that Mousse restarted. After you quit Mousse they wait for Continue. You can turn this off in Settings.
+- Devices already connected over your local network are no longer probed every minute in the background.
+
+- A computer on your Mousse ID account now keeps its Mousse relay route listed under Devices routes when connected over another route, so you can see and pick it.
+- Phones and computers on the newest network engine reach computers on older Mousse builds through Mousse relays again.
+- The takeaway note above the message box now goes away once it is sent.
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
 - Group channels hide the Refresh messages button while live updates are connected, showing it with Retry only when reconnecting or unavailable.
