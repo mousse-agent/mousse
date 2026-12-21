@@ -4,7 +4,7 @@ import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openS
 import { lstat, open, readFile, readdir } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { atomicWriteJsonNoFsyncSync, atomicWriteJsonSync } from '../data/AtomicFs'
 import { cacheSignature, sameFileIdentity, type FileIdentityStats } from '../data/FileSignature'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { canonicalizeAbsolutePath } from '../profiles/pathSafety'
@@ -310,6 +310,10 @@ export class ResourceLifecycleStore {
   private readonly listReadingScope = new AsyncLocalStorage<ListReading>()
   /** The manifest file last found compatible. */
   private compatibleManifest: string | undefined
+  /** Location indexes are written without fsync: the first lookup that finds no route checks every task kept its routes. */
+  private locationIndexesVerified = false
+  /** Tasks the last check could not verify (record unreadable, or its gate held elsewhere): read again on the next miss. */
+  private readonly unverifiedRouteTasks = new Set<string>()
 
   constructor(options: ResourceLifecycleStoreOptions) {
     this.profileId = identity(options.profileId)
@@ -493,10 +497,12 @@ export class ResourceLifecycleStore {
     if (contains(this.root, path)) return undefined
     this.assertCompatibleCached()
     // The index only routes to the authoritative record. Hot writes never scan all retained tasks.
-    const indexRoot = join(this.root, 'locations')
-    if (!existsSync(indexRoot) && existsSync(join(this.root, 'tasks'))) {
-      this.withGate('_registry', () => { for (const record of this.list()) this.writeLocationIndexes(record) })
-    }
+    const routed = this.findRoutedLocation(path)
+    if (routed || (this.locationIndexesVerified && !this.unverifiedRouteTasks.size)) return routed
+    return this.findLostRoute(path)
+  }
+
+  private findRoutedLocation(path: string): TaskLifecycleRecord | undefined {
     let candidate = resolve(path)
     while (this.allowedTaskRoots.some((root) => contains(root, candidate)) || contains(join(this.profileHome, 'trash', 'threads'), candidate)) {
       type LocationIndex = { schemaVersion?: number; profileId?: string; taskId?: string; location?: string }
@@ -510,6 +516,53 @@ export class ResourceLifecycleStore {
         if (!record.locations.some((location) => pathsEqual(location, candidate))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle source does not authorize indexed location')
         return record
       }
+      const parent = dirname(candidate)
+      if (parent === candidate) break
+      candidate = parent
+    }
+    return undefined
+  }
+
+  /**
+   * A lookup that found no route while some task's routes are not yet verified since this store opened. Routes are written without fsync, so a power cut
+   * can drop one while its task record (fsynced) survives. Every record is read once to put back the routes it is
+   * missing, each under that task's own gate. A record that cannot be read, or a task whose gate another process
+   * holds, is noted and read again on the next miss, so a record repaired later is found by this same store; only
+   * those are read then, not every record. Neither fails this lookup, and no registry-wide gate is taken.
+   */
+  private findLostRoute(path: string): TaskLifecycleRecord | undefined {
+    const tasks = join(this.root, 'tasks')
+    noteLifecycleRead(tasks)
+    assertLifecyclePath(this.root, tasks)
+    const ids = !this.locationIndexesVerified
+      ? (existsSync(tasks) ? readdirSync(tasks).filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -5)) : [])
+      : [...this.unverifiedRouteTasks]
+    this.locationIndexesVerified = true
+    this.unverifiedRouteTasks.clear()
+    const records: TaskLifecycleRecord[] = []
+    for (const id of ids) {
+      let record: TaskLifecycleRecord | undefined
+      try { record = this.get(id) } catch {
+        this.unverifiedRouteTasks.add(id)
+        continue
+      }
+      if (!record) continue
+      records.push(record)
+      if (record.locations.every((location) => existsSync(this.locationIndexPath(location)))) continue
+      try {
+        this.withGate(record.taskId, () => {
+          const current = this.get(record!.taskId)
+          if (current) this.writeLocationIndexes(current)
+        })
+      } catch { this.unverifiedRouteTasks.add(id) }
+    }
+    const routed = this.findRoutedLocation(path)
+    if (routed) return routed
+    let candidate = resolve(path)
+    while (this.allowedTaskRoots.some((root) => contains(root, candidate)) || contains(join(this.profileHome, 'trash', 'threads'), candidate)) {
+      const owners = records.filter((record) => record.locations.some((location) => pathsEqual(location, candidate)))
+      if (owners.length > 1) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path has conflicting ownership')
+      if (owners[0]) return owners[0]
       const parent = dirname(candidate)
       if (parent === candidate) break
       candidate = parent
@@ -854,7 +907,8 @@ export class ResourceLifecycleStore {
       if (existsSync(path)) {
         const previous = this.readJson(path)
         if (JSON.stringify(previous) !== JSON.stringify(value)) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path index has conflicting ownership')
-      } else atomicWriteJsonSync(path, value)
+      // Routing index only: the authoritative task record is written with full fsync durability right after.
+      } else atomicWriteJsonNoFsyncSync(path, value)
     }
   }
   private readJson(path: string): unknown {

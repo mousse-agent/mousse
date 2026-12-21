@@ -4459,6 +4459,7 @@ export class MmsProfileServices {
       ['bots database close', () => this.botStore?.close()],
       ['automations database close', () => this.automationRuns?.close()],
       ['run engine database close', () => this.runEngine.store.db.close()],
+      ['line edit stats database close', () => this.lineEditStats.close()],
       ['thread databases close', () => this.threads.closeThreadStorage()]
     ]
     for (const [what, close] of closes) {
