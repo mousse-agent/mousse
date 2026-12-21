@@ -92,11 +92,14 @@ describe('bots.chat.send', () => {
   })
 
   // The owner writes again while the bot answers; the bot reads it once its first reply is written (row `t-table`). That
-  // reply is never posted as it stands: the turn posts one message (issue #3620, rule 2), and the draft is kept until it
-  // does. Inputs: what the turn writes after it (an answer in a new row; nothing, its last words being that reply), and
-  // whether the runtime says its read cut the turn with no words after it.
+  // reply is never posted as it stands: it and what the turn writes after it are one message (issue #3620, rule 2), and
+  // the draft is kept until it posts. Inputs: what the turn writes after it (an answer in a new row; more in the same row,
+  // as a runtime that appends does; the draft again; nothing, its last words being that reply; an empty row), and whether
+  // the runtime says its read cut the turn with no words after it.
   it.each([
-    ['an answer after it', { text: 'Hourly VPS table, without Hetzner.', messageId: 't-answer' }, ['Hourly VPS table, without Hetzner.']],
+    ['an answer after it', { text: 'Then leave Hetzner out.', messageId: 't-answer' }, ['Hourly VPS table\n\nThen leave Hetzner out.']],
+    ['more in the same row', { text: 'Hourly VPS table Then leave Hetzner out.', messageId: 't-table' }, ['Hourly VPS table Then leave Hetzner out.']],
+    ['the draft again', { text: 'Hourly VPS table\n\nWithout Hetzner: 3 hosts.', messageId: 't-answer' }, ['Hourly VPS table\n\nWithout Hetzner: 3 hosts.']],
     ['nothing after it', { text: 'Hourly VPS table', messageId: 't-table' }, ['Hourly VPS table']],
     ['only an applet added to its row', { text: 'Hourly VPS table\n\n[Prices applet]', messageId: 't-table' }, ['Hourly VPS table\n\n[Prices applet]']],
     ['an empty last row', { text: '', messageId: 't-empty' }, ['Hourly VPS table']],
@@ -110,8 +113,8 @@ describe('bots.chat.send', () => {
     steer.attached()
     const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
     const read = steer.take()!
-    // The turn is told nothing it wrote was sent, so its next reply answers both messages.
-    expect(read.text).toContain('Nothing you wrote has been sent yet')
+    // The turn is told its reply so far was not sent and goes out with what it writes next.
+    expect(read.text).toContain('has not been sent yet: it reaches them together with what you write next, as one reply')
     steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
     expect(posted()).toEqual([])

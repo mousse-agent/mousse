@@ -3785,13 +3785,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Keeps `text`, dispatch `n`'s reply, as the turn's one draft. It replaces an earlier one, which that dispatch was given
-   * (`continuationPrompt`, `chatSteerText`), keeping its chips and the message it answers; with no words of its own, a
-   * draft of the same dispatch stays. `chips`: the dispatch's, once it ended. Inside the caller's transaction.
+   * Keeps `text`, dispatch `n`'s reply, as the turn's one draft. A draft of an earlier dispatch, which this one was given
+   * to answer everything with (`continuationPrompt`), is replaced; one of the same dispatch (the owner's message reached
+   * it, `chatSteerText`) goes on in `text` (`withDraft`). Either keeps its chips and the message it answers. `chips`: the
+   * dispatch's, once it ended. Inside the caller's transaction.
    */
   private holdChatDraft(row: BotActivationRow, n: number, text: string | undefined, chips: readonly BotChip[] = []): boolean {
     const held = this.chatDraft(row)
-    const words = text?.trim() ? text : held?.n === n ? held.text : undefined
+    const words = held?.n === n ? withDraft(held.text, text) : text
     if (!words?.trim()) return false
     const replyTo = held?.replyTo ?? this.answeredOwnerMessageOf(row.id)
     const draft: HeldChatDraft = { n, text: words, ...(replyTo ? { replyTo } : {}), chips: [...(held?.chips ?? []), ...chips] }
@@ -4270,8 +4271,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The reply a chat turn had written when the owner's next message reached it: never posted as it stands. It is kept as
-   * the turn's draft (`HeldChatDraft`), and the turn is told nothing was sent (`chatSteerText`), so its one reply answers
-   * both messages. Kept until that reply posts, so a turn that fails or is stopped still posts it (`postChatDraft`).
+   * the turn's draft (`HeldChatDraft`), and the turn is told it was not sent and goes on from it (`chatSteerText`): what
+   * it writes next joins the draft in one reply (`postReply`), which answers both messages. Kept until that reply posts,
+   * so a turn that fails or is stopped still posts it (`postChatDraft`).
    */
   private holdReplyBeforeSteer(row: BotActivationRow, n: number, reply: string): void {
     const text = readSilentReply(withoutRuntimePlaceholder(reply).text).text.trim()
@@ -7814,7 +7816,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return
       }
       // Cut off again: what it held back and what it had now go out with the line that asks the owner to send it again.
-      if (unanswered && !retryUnanswered) text = [this.chatDraft(row)?.text.trim(), text?.trim(), UNANSWERED_REPLY].filter(Boolean).join('\n\n')
+      if (unanswered && !retryUnanswered) {
+        const draft = this.chatDraft(row)
+        text = [(draft ? withDraft(draft.text, text) : text ?? '').trim(), UNANSWERED_REPLY].filter(Boolean).join('\n\n')
+      }
       this.steeredChats.delete(row.id)
       this.cutReplies.delete(row.id)
       let heldDraft = false
@@ -7985,12 +7990,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.pendingReplies.get(key)?.timer.clear()
     this.pendingReplies.delete(key)
     this.lateTexts.delete(key)
-    // A turn that wrote nothing after the owner's message reached its reply answers with that reply, kept as its draft
-    // (`holdReplyBeforeSteer`): it is never lost.
-    const steered = row.lane === 'chat' && !text?.trim() ? this.chatDraft(row) : undefined
+    // The reply the owner's message reached (`holdReplyBeforeSteer`) and what the turn wrote after it are one reply: the
+    // draft, then the rest, once (`withDraft`), or the draft alone when it wrote nothing more. Never lost, never twice.
+    const steered = row.lane === 'chat' ? this.chatDraft(row) : undefined
     if (steered?.n === dispatch.n && steered.text.trim()) {
-      text = steered.text
-      draftReplyTo ??= steered.replyTo
+      if (!text?.trim()) draftReplyTo ??= steered.replyTo
+      text = withDraft(steered.text, text)
     }
     // The thread's message this reply is, when its words are that message's (not a draft's, nor an earlier turn's).
     const replyRow = this.replyRows.get(key)
@@ -17327,6 +17332,17 @@ export function withoutRuntimePlaceholder(text: string): { text: string; cut: bo
 const RUNTIME_PLACEHOLDER_PATTERN = /^no response requested\.?$/i
 
 /**
+ * A reply the owner's message reached (`draft`) with what the turn wrote after it (`rest`), as one reply: the draft
+ * alone when it wrote nothing more; `rest` alone when it holds the draft already (its runtime went on in the same
+ * message, or it wrote the draft again); else the draft, then the rest.
+ */
+function withDraft(draft: string, rest: string | undefined): string {
+  const said = draft.trim()
+  if (!rest?.trim()) return draft
+  return !said || rest.includes(said) ? rest : `${said}\n\n${rest.trim()}`
+}
+
+/**
  * A chat turn's reply with the questions it asked (`question_ask`) at its end, so the turn posts one message: one
  * question's words as they are, several numbered as their answers are (`BotChatMessage.questions`).
  */
@@ -17341,7 +17357,7 @@ function withQuestions(body: string, questions: readonly Pick<BotQuestionRow, 's
  * conversation, answered in the one reply the turn is writing, never as a separate request.
  */
 export function chatSteerText(messages: readonly string[]): string {
-  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. Nothing you wrote has been sent yet: your next reply is the only one they get. Answer everything in it, what they asked before and this, without dropping what you already found.`
+  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. What you wrote since your last tool call has not been sent yet: it reaches them together with what you write next, as one reply. Go on from there and answer this too, without repeating it.`
 }
 
 /** Keeps `key` in a small in-memory set, dropping the oldest past 512 (a restart forgets: the reply is then written as typed). */
