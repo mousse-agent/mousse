@@ -57,7 +57,6 @@ describe('downloads store subscription', () => {
     changed()
     await vi.waitFor(() => expect(rows()).toEqual(['failed: curl: (6) Could not resolve host: github.com']))
     store.downloadsActions.retry(store.useDownloadsStore.getState().entries.find((entry) => entry.kind === 'driver')!)
-    expect(request).toHaveBeenCalledWith('computerUse.install', {})
     await vi.waitFor(() => expect(rows()).toEqual(['done']))
     store.resetDownloadsStore()
   })

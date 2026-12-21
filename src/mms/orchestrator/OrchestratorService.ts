@@ -2695,8 +2695,15 @@ export class OrchestratorService extends EventEmitter {
         const access = this.settingsStore.get().agentAccess
         return { enabled: access.computerUse !== false, ...(access.computerDriver ? { driverPath: access.computerDriver } : {}) }
       },
-      // An update of the driver waits until the turns that used it end.
-      turnActive: (threadId) => this.isTurnActive(threadId)
+      // An update of the driver waits until the turns that used it end, an agent definition's turn (run by the run
+      // engine) included. A lookup that fails counts as running.
+      turnActive: (threadId) => {
+        try {
+          return this.isTurnActive(threadId) || this.runEngine.getActiveRun(threadId) !== null
+        } catch {
+          return true
+        }
+      }
     })
     return this.computerDriver
   }

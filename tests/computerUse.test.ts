@@ -333,6 +333,15 @@ describe('the driver version this Mousse uses', () => {
     expect((await d.status(true)).update).toBeUndefined()
   })
 
+  it('a call a broken driver refused does not hold up its Reinstall until that turn ends', async () => {
+    const { profile, runInstaller } = computer({ version: 'none' })
+    const { d } = profile(new Set(['t1']))
+    await expect(d.call('click', {}, signal, 't1')).rejects.toThrow(/didn't start/)
+    const reinstall = d.install()
+    await vi.waitFor(() => expect(runInstaller).toHaveBeenCalledWith('linux', '0.82.1'))
+    expect(await reinstall).toMatchObject({ state: 'found', version: '0.82.1' })
+  })
+
   it("leaves the driver's own update check out of what agents see and run", async () => {
     const { d } = computer({ version: '0.82.1' }).profile()
     expect((await d.listTools('t1')).tools.map((tool) => tool.name)).toEqual(['click'])

@@ -457,10 +457,11 @@ export class ComputerUseDriver extends EventEmitter {
   private async using<T>(threadId: string | undefined, work: (path: string) => Promise<T>): Promise<T> {
     this.inFlight += 1
     try {
-      if (threadId) this.usedBy.add(threadId)
       if (this.updates.phase() === 'running') throw new Error(`Cua Driver is being updated to ${this.pinned}. Try again in a minute.`)
       const path = await this.ready()
       if (!path) throw new Error(this.unavailable(await this.status()))
+      // Only a turn that reached a running driver holds it: a refused call never holds up an install.
+      if (threadId) this.usedBy.add(threadId)
       return await work(path)
     } finally {
       this.inFlight -= 1
