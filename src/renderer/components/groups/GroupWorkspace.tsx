@@ -12,7 +12,7 @@ import {
   type GroupView
 } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
-import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
+import { ChannelEditor, groupBotStatus, ManageGroup, RosterAvatar } from './GroupEditors'
 import { GroupDevices } from './GroupDevices'
 import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
@@ -316,12 +316,13 @@ function InfoPanel({
         {bots.map((b) => (
           <SettingsRow
             key={b.botId}
+            className={b.inactive ? 'is-inactive' : undefined}
             leading={<RosterAvatar name={b.name} bot look={botLooks.get(b.botId) ?? parseWireBotLook(b.look)} />}
             title={b.name}
             description={
               whole ? group.members.find((m) => m.memberId === b.ownerMemberId)?.name : undefined
             }
-            control={b.online ? 'Online' : 'Offline'}
+            control={groupBotStatus(b)}
           />
         ))}
       </SettingsGroup>
@@ -531,7 +532,11 @@ function GroupWorkspaceContent({
               {channel.isGeneral ? 'Everyone in this Group' : members.map((m) => m.name).join(', ')}
             </p>
             {!!bots.length && (
-              <p>{bots.map((b) => b.name + (b.online ? '' : ' (Offline)')).join(', ')}</p>
+              <p>
+                {bots
+                  .map((b) => b.name + (b.inactive ? ' (Inactive)' : b.online ? '' : ' (Offline)'))
+                  .join(', ')}
+              </p>
             )}
             <button className="settings-btn" onClick={() => show('channel')}>
               View channel info

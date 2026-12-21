@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Group bots whose device was removed or unlinked now appear as Inactive and cannot be mentioned or added to channels.
 - What a bot needs from you shows one thing at a time above the message box, with Skip on questions, and bots no longer send "Still need your answer" reminders.
 - Starting networking over now keeps your saved local network and route settings, and Settings shows local network discovery as off whenever the network helper is not serving it.
 - Computers can read the Mousse relay list from the live Mousse Plus server again and reconnect over relays.
