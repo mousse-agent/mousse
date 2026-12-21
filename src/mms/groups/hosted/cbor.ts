@@ -1,9 +1,9 @@
 /**
- * The small canonical CBOR subset the Plus Spaces API speaks (`docs/spaces-api.md` in mousse-plus): unsigned
- * integers, byte and text strings, arrays and maps with unsigned keys in ascending order. Lengths are always the
- * shortest form. Anything else (floats, tags, indefinite lengths, negative numbers) is refused when decoding.
+ * The small canonical CBOR subset the Plus Spaces API speaks (`docs/spaces-api.md` in mousse-plus): booleans,
+ * unsigned integers, byte and text strings, arrays and maps with unsigned keys in ascending order. Lengths are always
+ * the shortest form. Anything else (floats, tags, indefinite lengths, negative numbers) is refused when decoding.
  */
-export type CborValue = number | bigint | string | Uint8Array | CborValue[] | CborMap
+export type CborValue = boolean | number | bigint | string | Uint8Array | CborValue[] | CborMap
 export type CborMap = Map<number, CborValue>
 
 const textEncoder = new TextEncoder()
@@ -26,7 +26,9 @@ function head(major: number, length: number | bigint, out: number[]) {
 }
 
 function write(value: CborValue, out: number[]) {
-  if (typeof value === 'number' || typeof value === 'bigint') {
+  if (typeof value === 'boolean') {
+    out.push(value ? 0xf5 : 0xf4)
+  } else if (typeof value === 'number' || typeof value === 'bigint') {
     if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new RangeError('Not an integer')
     head(0, value, out)
   } else if (typeof value === 'string') {
@@ -84,7 +86,13 @@ class Reader {
     if (depth > 16) throw new RangeError('CBOR too deep')
     const first = this.byte()
     const major = first >> 5
-    const n = this.length(first & 31)
+    const info = first & 31
+    if (major === 7) {
+      if (info === 20) return false
+      if (info === 21) return true
+      throw new RangeError('CBOR type not supported')
+    }
+    const n = this.length(info)
     switch (major) {
       case 0:
         return n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : n
