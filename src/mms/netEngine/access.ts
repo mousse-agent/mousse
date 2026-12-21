@@ -7,7 +7,6 @@ import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import type { PairingStep } from './pairing'
-import { OWNER_ROLE, roleForLevel } from './roles'
 import type { EngineSessions } from './sessions'
 import type { EngineMessage } from './session/frame'
 import {
@@ -115,13 +114,13 @@ export class EngineAccess {
 
   constructor(private readonly port: EngineAccessPort) {}
 
-  /** The session features this computer says: `access-ask` only while its helper can grant over a connection. */
+  /** The session features this computer says: `access-ask` only while its helper runs, to grant over a connection. */
   features(): string[] {
     return [...SESSION_FEATURES, ...(this.able() ? [ACCESS_FEATURE] : [])]
   }
 
   private able(): boolean {
-    return this.port.helper()?.has('grant-add-connected') === true
+    return this.port.helper()?.ready() === true
   }
 
   stop(): void {
@@ -507,18 +506,13 @@ export class EngineAccess {
     if (!row || row.state !== 'connected' || row.ways !== 'out' || row.source || row.revoking)
       throw new NetError('bad_request', 'It already uses this computer, or the pairing changed.')
     const helper = this.port.helper()
-    if (!helper?.has('grant-add-connected'))
-      throw new NetError('bad_request', 'Update networking to do this.', { details: { reason: 'not_supported' } })
-    // A helper without roles makes every grant `owner`: it lets a device in at Full control only.
-    if (!helper.has('grant-roles') && roleForLevel(access) !== OWNER_ROLE)
-      throw new NetError('bad_request', 'Update networking to let it in below Full control.', {
-        details: { reason: 'role_unsupported' }
-      })
+    if (!helper?.ready()) throw new NetError('peer_offline', 'Turn networking on first.')
     const conn = Number(sessions.client(node).connection.id)
     if (!Number.isSafeInteger(conn)) throw new NetError('peer_offline', 'Not connected right now.')
     this.port.applyAccess(node, access)
-    // The grant takes the role of the level just saved.
-    const role = helper.has('grant-roles') ? this.port.grantRole(node) : OWNER_ROLE
+    // The grant takes the role of the level just saved. Its ways are left to the helper: the way this connection
+    // came over.
+    const role = this.port.grantRole(node)
     const fields = { conn, name: grantName(row.name, `Computer ${row.endpoint.slice(0, 8)}`), role }
     let answer: Record<string, unknown>
     try {

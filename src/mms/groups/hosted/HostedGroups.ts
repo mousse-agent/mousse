@@ -26,8 +26,6 @@ export interface SpacesTransport {
   /** A stable, non-secret name for the signed-in account, when known. */
   account(): string | undefined
   post(route: SpacesRoute, body: Uint8Array): Promise<SpacesReply>
-  /** The running helper's hello features (`plus-spaces-resolve`, ...). */
-  features?(): readonly string[]
 }
 
 /**

@@ -21,13 +21,10 @@ const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
  */
 export function CloudflareSetup({
   connection,
-  readiness,
   onMake,
   onOwnTunnel
 }: {
   connection: NetEngineCloudflare | undefined
-  /** Whether the helper reports the tunnel way ready, asked of it once the tunnel runs. */
-  readiness: boolean
   /** The tunnel runs and the helper carries it: make a code for it. */
   onMake: () => void
   /** Use my own tunnel: Reach this computer takes its address. */
@@ -47,7 +44,7 @@ export function CloudflareSetup({
   const [tunnelWay, setTunnelWay] = useState<NetEngineWayReadiness>()
   useEffect(() => {
     setTunnelWay(undefined)
-    if (!running || !readiness) return
+    if (!running) return
     let live = true
     void call<{ ways: NetEngineWayReadiness[] }>('netEngine.routes.available', {}).then((answer) => {
       if (live && answer) setTunnelWay(answer.value.ways.find((item) => item.way === 'tunnel'))
@@ -55,11 +52,11 @@ export function CloudflareSetup({
     return () => {
       live = false
     }
-  }, [running, readiness, connection?.hostname, call])
+  }, [running, connection?.hostname, call])
   if (!connection) return <p role="status" className="settings-muted">Waiting for networking…</p>
   const { state, hostname, message, canForget } = connection
-  const notCarried = readiness && tunnelWay && tunnelWay.state !== 'ready' ? tunnelWay : undefined
-  const canMake = state === 'connected' && (!readiness || tunnelWay?.state === 'ready')
+  const notCarried = tunnelWay && tunnelWay.state !== 'ready' ? tunnelWay : undefined
+  const canMake = state === 'connected' && tunnelWay?.state === 'ready'
   return (
     <div className="engine-choices">
       <div className="engine-choice-list" role="radiogroup" aria-label="Cloudflare Tunnel">

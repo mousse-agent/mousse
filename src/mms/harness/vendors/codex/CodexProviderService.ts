@@ -486,8 +486,8 @@ export type CodexServiceDependencies = {
    * killed, then the wait for its exit before `stopAll` gives up and rejects.
    */
   stopTiming?: { killAfterMs?: number; exitDeadlineMs?: number }
-  /** Kills a process and everything it started (tests substitute it; it may throw). */
-  killTree?: (process: CodexProcess) => void
+  /** Kills a process and everything it started, settling once the kill has landed (tests substitute it; it may throw). */
+  killTree?: (process: CodexProcess) => void | Promise<void>
   /** How long Stop gives Codex to end a thread's running commands while it reads the process list (tests). */
   stopGraceMs?: number
   /** Kills the processes below `roots` running one of `commands` (`stopCommandProcesses`; tests substitute it). */
@@ -615,9 +615,10 @@ interface LiveProcess {
   done: boolean
 }
 
-function defaultKillTree(process: CodexProcess): void {
-  if (process.pid) killTree(process as unknown as ChildProcess)
-  else process.kill('SIGKILL')
+function defaultKillTree(process: CodexProcess): Promise<void> {
+  if (process.pid) return killTree(process as unknown as ChildProcess)
+  process.kill('SIGKILL')
+  return Promise.resolve()
 }
 
 export type CodexToolEvent = ProviderToolEvent
@@ -3087,7 +3088,8 @@ export class CodexProviderService {
       }
       if (await exitWithin(entry.exited, killAfterMs)) return
       try {
-        (this.dependencies.killTree ?? defaultKillTree)(entry.process)
+        // The exit deadline starts once the kill has landed: reading the process list may take seconds on a busy computer.
+        await (this.dependencies.killTree ?? defaultKillTree)(entry.process)
       } catch (error) {
         failures.push(`the kill failed (${error instanceof Error ? error.message : String(error)})`)
         return

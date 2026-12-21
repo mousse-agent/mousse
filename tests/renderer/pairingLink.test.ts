@@ -43,7 +43,7 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
       approvals: [],
       sendLink: true,
       reach: { lan: true, tailnet: true, public: [], tunnels: [] } as unknown as NetEngineStatus['reach'],
-      features: ['invite-way', 'route-readiness', 'pair-with-ip', 'join-probe', 'confirmed-link'],
+      features: ['route-readiness', 'pair-with-ip', 'join-probe'],
       me: { name: 'Studio PC', device: DEVICE },
       ...initial
     }
@@ -104,7 +104,7 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
           kind: 1,
           name: 'Office',
           device: DEVICE,
-          ...(state.status.features?.includes('confirmed-link') ? { hostDevice: DEVICE } : {}),
+          hostDevice: DEVICE,
           needsConfirm: params?.arrival === 'link' && !params?.confirmed,
           hints: [{ route: `tcp://${ADDRESS}`, way: 'lan', eligibility: 'automatic', local: 'interface_present' }]
         }
@@ -314,18 +314,6 @@ describe('Use another computer → Link', () => {
     d.gate.refuseCheck = false
     await click(button('Check again'))
     expect(button('Connect')!.disabled).toBe(false)
-  })
-
-  it('says a pasted code-free link works only when scanned where networking can’t take its id, and sends nothing', async () => {
-    const d = daemon({ features: ['invite-way', 'route-readiness', 'pair-with-ip', 'join-probe'] })
-    await useIt(d)
-    await paste(uriOf('link1'))
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe('This link works only when scanned.')
-    expect(text()).toContain('Scan its QR code, or update networking here.')
-    expect(button('Connect')!.disabled).toBe(true)
-    // Checking again can't change it.
-    expect(button('Check again')).toBeUndefined()
-    expect(d.called('netEngine.join')).toEqual([])
   })
 })
 

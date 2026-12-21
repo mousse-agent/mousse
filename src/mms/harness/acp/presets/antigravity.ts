@@ -373,7 +373,7 @@ export function antigravityLoginLauncher(options: AntigravityLaunchOptions): Ant
     child.once('exit', (code) => end(code))
     return {
       answer: (text) => { if (!ended) child.stdin.write(`${text}\n`) },
-      stop: () => { if (!ended) tree.kill() }
+      stop: () => { if (!ended) void tree.kill() }
     }
   }
 }

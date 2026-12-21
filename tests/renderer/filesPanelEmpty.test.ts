@@ -469,4 +469,18 @@ describe('the folder the Files tree shows', () => {
     await act(async () => projectTab.click())
     expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')?.value).toBe('my project edit')
   })
+
+  it('expands a home-relative link (~/) outside the project folder and opens it from its own folder', async () => {
+    const threadId = 'home-link-thread'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
+    window.mousse.fs.readFile = vi.fn(async (name: string, _project?: string, _thread?: string | null, folder?: string) => {
+      if (folder !== '/home/me/.mousse/brain/c1' || name !== 'writeup.txt') throw new Error(`unexpected read: ${folder}/${name}`)
+      return 'artifact text'
+    })
+    await mountFiles()
+    await openLink('~/.mousse/brain/c1/writeup.txt')
+    await flush()
+    expect(editor()?.value).toBe('artifact text')
+  })
 })

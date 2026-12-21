@@ -40,6 +40,19 @@ describe('sliceRecentExchanges and model head selection', () => {
     expect(sliced.promptBlock).not.toContain('hidden undone')
   })
 
+  it('keeps the head on the last reply when a background task\'s approval is answered after the turn, while a handoff still reads the answer', () => {
+    const answered = { questionAnswers: [{ prompt: 'Allow Claude Code to run a command (Bash)?', chosen: ['Allow once'] }] }
+    const messages: ChatMessage[] = [
+      msg('u1', 'user', 'merge both PRs'),
+      msg('a1', 'assistant', 'Both are merged.'),
+      msg('qa1', 'user', 'Q: Allow Claude Code to run a command (Bash)?\nA: Allow once', answered),
+      msg('u2', 'user', 'are they live?')
+    ]
+
+    expect(latestModelHeadEntryId(messages, 'u2')).toBe('a1')
+    expect(sliceRecentExchanges({ messages, beforeEntryId: 'u2', budgetChars: 10_000 }).promptBlock).toContain('A: Allow once')
+  })
+
   it('stops hard at the latest /clear row and respects beforeEntryId', () => {
     const messages: ChatMessage[] = [
       msg('u1', 'user', 'old topic'),

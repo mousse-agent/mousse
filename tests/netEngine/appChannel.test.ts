@@ -495,7 +495,7 @@ describe('the helper, as the app sees it', () => {
     expect(asked).toMatchObject({ op: 'hello', proto: [1, 2], name: 'Desk', profile: 'profile-1' })
     p.push(jsonFrame({ re: asked.id, proto: [1, 1], identity: 'ab', paused: 'journal' }))
     await hello
-    expect(helper.speaks(1)).toBe(true)
+    expect(helper.ready()).toBe(true)
     expect(helper.paused).toBe('journal')
     p.push(jsonFrame({ ev: 'net.resumed' }))
     p.push(jsonFrame({ ev: 'net.paused', reason: 'disk' }))
