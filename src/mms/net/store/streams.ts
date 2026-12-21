@@ -184,7 +184,8 @@ export class SqliteStreamStore implements StreamStore {
 
   appendAsAuthority(stream: StreamId, input: AppendInput): AppendOutcome {
     if (!isId('event', input.id)) fail('bad_request', 'Invalid event identity.')
-    return this.db.transaction(() => {
+    // Stream tables only, so it may join a display transaction (`NetDatabase.displayTransaction`).
+    return this.db.streamWrite(() => this.db.transaction(() => {
       const r = this.row(stream)
       const rec: StoredRecord = {
         epoch: r.epoch,
@@ -214,7 +215,7 @@ export class SqliteStreamStore implements StreamStore {
         .run(rec.seq, rec.seq, stream)
       this.db.checkpoint('streams.append.beforeCursorCommit')
       return { kind: 'stored', epoch: rec.epoch, seq: rec.seq, recvTs: rec.recvTs }
-    })
+    }))
   }
 
   applyFromAuthority(stream: StreamId, records: StoredRecord[]): Cursor {
@@ -778,6 +779,10 @@ export class SqliteStreamStore implements StreamStore {
     })
   }
   truncate(stream: StreamId, throughSeq: number, options?: { forgetIds?: boolean }): void {
+    // Stream tables only (records, event ids, blob refs), so it may join a display transaction.
+    this.db.streamWrite(() => this.truncateStream(stream, throughSeq, options))
+  }
+  private truncateStream(stream: StreamId, throughSeq: number, options?: { forgetIds?: boolean }): void {
     integer(throughSeq)
     const initial = this.row(stream)
     if (initial.kind === 'space.meta') fail('forbidden', 'Meta history cannot be truncated.')

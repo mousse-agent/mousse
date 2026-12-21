@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FileKeyStore, NetIdentityService } from '../../../../src/mms/net/identity'
-import { NetDatabase } from '../../../../src/mms/net/store/database'
+import { NetDatabase, type DatabaseOptions } from '../../../../src/mms/net/store/database'
 import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { ThreadStreamAdapter, type ThreadSourceEvent } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
@@ -13,10 +13,10 @@ afterEach(() => {
   for (const dispose of cleanups.splice(0).reverse()) dispose()
 })
 
-async function setup() {
+async function setup(options: Omit<DatabaseOptions, 'profileDir'> = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-net-display-durability-')))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
-  const db = new NetDatabase({ profileDir: dir })
+  const db = new NetDatabase({ profileDir: dir, checkpointIntervalMs: 0, ...options })
   cleanups.push(() => db.close())
   const keys = new FileKeyStore(dir)
   const identity = new NetIdentityService({ database: db.database, keys, clock: systemClock, coordinator: db })
@@ -106,21 +106,110 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
     expect(modeInAfterCommit).toBe(2)
   })
 
-  it('catches checkpoint worker startup errors and escalates with a warning when WAL exceeds the hard cap', async () => {
-    const { db } = await setup()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      const target = db as unknown as {
-        escalateWalCheckpoint?: (walBytes: number) => { escalated: boolean; mode?: string }
-        runBackgroundPassiveCheckpoint?: (mode?: 'PASSIVE' | 'RESTART' | 'TRUNCATE', truncateWhenIdle?: boolean) => Promise<void>
+  /** The `synchronous` level each commit ran at, read just before its COMMIT. */
+  function commitLevels(): { levels: number[]; fault: (point: string) => void; bind: (db: NetDatabase) => void } {
+    const levels: number[] = []
+    let bound: NetDatabase | undefined
+    return {
+      levels,
+      bind: (db) => (bound = db),
+      fault: (point) => {
+        if (point === 'transaction.beforeCommit' && bound)
+          levels.push((bound.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous)
       }
-      expect(typeof target.escalateWalCheckpoint).toBe('function')
-      expect(typeof target.runBackgroundPassiveCheckpoint).toBe('function')
-      const res = target.escalateWalCheckpoint!(40 * 1024 * 1024)
-      expect(res.escalated).toBe(true)
-      expect(warn).toHaveBeenCalled()
-    } finally {
-      warn.mockRestore()
     }
+  }
+  /** Makes SQLite refuse `sql` the next `times` times it is run on this connection. */
+  function refuse(db: NetDatabase, sql: string, times: number): void {
+    const exec = db.database.exec.bind(db.database)
+    let left = times
+    db.database.exec = (text: string) => {
+      if (text === sql && left > 0) {
+        left--
+        throw Object.assign(new Error('Safety level may not be changed inside a transaction'), { errcode: 1 })
+      }
+      return exec(text)
+    }
+  }
+
+  it('refuses a ledger write inside a display transaction instead of committing it at NORMAL', async () => {
+    const probe = commitLevels()
+    const { db } = await setup({ fault: probe.fault })
+    probe.bind(db)
+    db.database.exec('CREATE TABLE ledger_probe(x)')
+    expect(() =>
+      db.displayTransaction(() => {
+        db.transaction(() => {
+          db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
+        })
+      })
+    ).toThrow('A ledger write cannot join a display transaction')
+    expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 0 })
+    expect(probe.levels).toEqual([])
+  })
+
+  it('never commits an ordinary write at NORMAL after SQLite refused to restore FULL', async () => {
+    const probe = commitLevels()
+    const { db } = await setup({ fault: probe.fault })
+    probe.bind(db)
+    db.database.exec('CREATE TABLE ledger_probe(x)')
+    refuse(db, 'PRAGMA synchronous=FULL', 1)
+    try {
+      db.displayTransaction(() => undefined)
+    } catch {
+      /* The display write committed; only the restore failed. */
+    }
+    db.transaction(() => {
+      db.database.prepare('INSERT INTO ledger_probe VALUES(1)').run()
+    })
+    expect(probe.levels).toEqual([1, 2])
+
+    // Still refused: the write is not made at all.
+    refuse(db, 'PRAGMA synchronous=FULL', 2)
+    db.displayTransaction(() => undefined)
+    expect(() =>
+      db.transaction(() => {
+        db.database.prepare('INSERT INTO ledger_probe VALUES(2)').run()
+      })
+    ).toThrow('could not restore FULL durability')
+    expect(probe.levels).toEqual([1, 2, 1])
+    expect(db.database.prepare('SELECT count(*) AS n FROM ledger_probe').get()).toEqual({ n: 1 })
+  })
+
+  it('commits at FULL and still runs observers when SQLite refused to lower durability', async () => {
+    const probe = commitLevels()
+    const { db } = await setup({ fault: probe.fault })
+    probe.bind(db)
+    refuse(db, 'PRAGMA synchronous=NORMAL', 1)
+    const seen: string[] = []
+    db.displayTransaction(() => {
+      db.afterCommit(() => seen.push('display'))
+    })
+    db.transaction(() => {
+      db.afterCommit(() => seen.push('ledger'))
+    })
+    expect(seen).toEqual(['display', 'ledger'])
+    expect(probe.levels).toEqual([2, 2])
+  })
+
+  it('survives a checkpoint worker that cannot start and counts the failures for diagnostics', async () => {
+    let attempts = 0
+    const { db, emit } = await setup({
+      createCheckpointWorker: () => {
+        attempts++
+        throw new Error('ERR_WORKER_INIT_FAILED')
+      }
+    })
+    // Real display writes until the WAL passes the checkpoint threshold.
+    const big = 'x'.repeat(200_000)
+    for (let i = 0; i < 40; i++) emit({ snapshot: true, value: { text: `${big}${i}` } })
+    expect(db.walCheckpointStatus().walBytes).toBeGreaterThan(4 * 1024 * 1024)
+    await expect(db.checkpointWal()).resolves.toBeUndefined()
+    expect(attempts).toBe(1)
+    expect(db.walCheckpointStatus()).toMatchObject({
+      workerFailures: 1,
+      consecutiveWorkerFailures: 1,
+      lastWorkerError: 'ERR_WORKER_INIT_FAILED'
+    })
   })
 })
