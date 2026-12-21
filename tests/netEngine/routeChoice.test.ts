@@ -201,3 +201,33 @@ it.skipIf(REAL_HELPER)('does not re-probe an in-use LAN route after 60 s and kee
     await fabric.close()
   }
 }, 120_000)
+
+it.skipIf(REAL_HELPER)('checks and uses a tunnel added by its https link at the address the helper dials', async () => {
+  const fabric = new Fabric()
+  fabric.network.minor = 2
+  try {
+    for (const [name, last] of [['link-desk', 1], ['link-book', 2]] as const) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.66.${last}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
+    const desk = await fabric.computer('link-desk')
+    const book = await fabric.computer('link-book')
+    desk.fake!.probeMs = 41
+    const { callerOnOwner: node } = await fabric.pair(desk, book)
+    await desk.dispatch('netEngine.address.add', { node, address: 'https://studio.example.com' }, true)
+    // Stored as the link names it, without the port; the helper takes only wss://studio.example.com:443/mousse-net/1.
+    const stored = 'wss://studio.example.com/mousse-net/1'
+    const canonical = 'wss://studio.example.com:443/mousse-net/1'
+    const view = () => desk.mms.netEngine.status().devices.find(row => row.node === node)
+    expect(view()?.addresses).toContain(stored)
+    await eventually(() => expect(view()?.routeChoice?.checks).toContainEqual({ key: stored, ms: 41 }))
+    // Use this route dials it there too.
+    await expect(desk.dispatch('netEngine.route.choose', { node, key: stored }, true)).rejects.toThrow()
+    const tries = desk.fake!.requests.filter(r => r.op === 'path.try' && r.way === 'direct')
+    expect(tries.map(r => r.address)).toEqual(tries.map(() => canonical))
+    expect(tries.some(r => r.activate)).toBe(true)
+  } finally {
+    await fabric.close()
+  }
+}, 120_000)
