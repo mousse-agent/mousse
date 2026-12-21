@@ -587,19 +587,23 @@ describe('agent browser tools', () => {
     transport.controls.reconcile(host.tabs)
     expect(ended).toEqual([{ tabId: 'tab-1', askId: (resClose as { askId: string }).askId, outcome: 'closed' }])
 
-    // Remote phone answering + handing back notifies onParkedAskEnded('resumed') and frees tab to idle.
+    // Remote phone answering + runEnded before handBack preserves the parked run until explicit handBack, then resumes once.
     const resRemote = await browser.requestHuman(run2, 'tab-2', 'Tap 2FA', new AbortController().signal)
     const remoteAskId = (resRemote as { askId: string }).askId
     const phone = new AbortController()
     const control2 = transport.controls.get('tab-2')!
     control2.takeOver(phone.signal, control2.current.epoch)
     control2.answer(phone.signal, control2.current.epoch, remoteAskId)
+    browser.runEnded('run-2')
+    expect(control2.current).toMatchObject({ kind: 'human', interrupted: 'run-2' })
+    expect(ended.filter((e) => e.askId === remoteAskId)).toEqual([])
     control2.handBack(phone.signal, control2.current.epoch)
-    expect(ended.at(-1)).toEqual({ tabId: 'tab-2', askId: remoteAskId, outcome: 'resumed' })
+    expect(ended.filter((e) => e.askId === remoteAskId)).toEqual([{ tabId: 'tab-2', askId: remoteAskId, outcome: 'resumed' }])
     expect(control2.current.kind).toBe('idle')
 
     // cancelParkedAsk while a person holds the tab clears the ask without taking the tab away.
-    const resCancel = await browser.requestHuman(run2, 'tab-2', 'Approve step', new AbortController().signal)
+    const run3 = { threadId: 'parent', runId: 'run-3' }
+    const resCancel = await browser.requestHuman(run3, 'tab-2', 'Approve step', new AbortController().signal)
     const cancelAskId = (resCancel as { askId: string }).askId
     const holder = new AbortController()
     control2.takeOver(holder.signal, control2.current.epoch)

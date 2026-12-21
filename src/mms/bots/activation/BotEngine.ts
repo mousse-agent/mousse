@@ -983,7 +983,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * only: after a restart that dispatch has ended.
    */
   private readonly askedIn = new Map<string, number>()
-  private readonly browserAsks = new Map<string, { messageId: string; card: BotBrowserAskCard }>()
+  private readonly browserAsks = new Map<string, { messageId: string; dispatchN: number; card: BotBrowserAskCard }>()
   /** Bots whose held steps an answer sends or drops now: one answer at a time (`answerChainHold`). */
   private readonly answeringHolds = new Set<string>()
   /**
@@ -7917,6 +7917,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if ((row.offline || (run.status === 'failed' && isConnectionFailure(error))) && await this.offlineEnd(row, main)) return
           // The turn reached its runtime's cap on model turns: the turn ended, not the work, which goes on while it has room.
           if (run.status === 'failed' && isProviderTurnCap(error)) return this.continueAfterTurnCap(row, main, text)
+          const browserAsk = this.browserAsks.get(row.id)
+          if (
+            run.status === 'failed' &&
+            browserAsk &&
+            browserAsk.dispatchN === main.n &&
+            (browserAsk.card.status === 'open' || browserAsk.card.status === 'resumed') &&
+            row.lane === 'run' &&
+            WORK_WAIT_RULES.browser_human.allows(row)
+          ) {
+            const parked = this.recorded(row, () => {
+              if (!this.park(row, 'browser_human', ['running'], browserAsk.card.status === 'open' ? 'browser_human' : 'browser_resumed')) return undefined
+              return this.store.activation(row.id)!
+            })
+            if (parked) this.parkForQuestion(parked, main)
+            return
+          }
           return this.failActivation(row, error ?? run.status)
         }
       }
@@ -7994,7 +8010,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if (!this.park(row, 'waiting', ['running'])) return undefined
         } else if (question) {
           if (!this.park(row, 'question', ['running'], question.status === 'open' ? 'question' : 'question_answered')) return undefined
-        } else if (this.browserAsks.has(row.id) && row.lane === 'run' && WORK_WAIT_RULES.browser_human.allows(row)) {
+        } else if (this.browserAsks.has(row.id) && this.browserAsks.get(row.id)!.dispatchN === main.n && row.lane === 'run' && WORK_WAIT_RULES.browser_human.allows(row)) {
           const status = this.browserAsks.get(row.id)!.card.status
           if (status === 'open' || status === 'resumed') {
             if (!this.park(row, 'browser_human', ['running'], status === 'open' ? 'browser_human' : 'browser_resumed')) return undefined
@@ -8667,6 +8683,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (input.network) this.store.setOffline(row.id, false)
       return { kind: 'sent', dispatch: this.store.dispatch(row.id, n)! }
     })
+    if (decided.kind === 'sent' && input.browserResumed && this.browserAsks.get(row.id)?.card.status === 'resumed') {
+      this.browserAsks.delete(row.id)
+    }
     if (decided.kind === 'fail') {
       this.failActivation(this.store.activation(row.id) ?? row, decided.reason)
       return 'none'
@@ -13933,7 +13952,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`BOT_TURN_KINDS`).
    */
   /** Parks a bot work activation on an explicit browser human-handoff ask without holding the MCP call open. */
-  parkBrowserAsk(input: { threadId: string; runId: string; tabId: string; askId: string; reason: string; title: string; url: string }): boolean {
+  parkBrowserAsk(input: { threadId: string; tabThreadId?: string; runId: string; tabId: string; askId: string; reason: string; title: string; url: string }): boolean {
     const found = this.activationOf(input.threadId)
     if (!found || found.role !== 'activation' || found.lane !== 'run') return false
     const row = this.store.activation(found.activationId)
@@ -13944,7 +13963,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const card: BotBrowserAskCard = {
       workId: row.id,
       tabId: input.tabId,
-      threadId: input.threadId,
+      threadId: input.tabThreadId ?? input.threadId,
       askId: input.askId,
       reason: input.reason,
       ...(input.title ? { title: input.title } : {}),
@@ -13952,7 +13971,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       status: 'open'
     }
     this.saveBrowserAsk(row.botId, messageId, card)
-    this.browserAsks.set(row.id, { messageId, card })
+    this.browserAsks.set(row.id, { messageId, dispatchN: n, card })
     this.chat.post({
       id: messageId,
       botId: row.botId,

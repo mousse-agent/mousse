@@ -79,7 +79,10 @@ export interface AgentSignInSecrets {
 }
 
 export interface AgentBrowserParkedAsk {
+  /** Caller's activation thread (used to look up the bot work activation). */
   threadId: string
+  /** Actual owning thread of the tab (differs from `threadId` when canonical bot tabs live on home, #3619). */
+  tabThreadId: string
   runId: string
   tabId: string
   askId: string
@@ -355,7 +358,7 @@ export class AgentBrowser {
     this.setTarget(caller.threadId, tab.id)
 
     const askId = control.openAsk?.askId
-    if (askId && this.parkHumanAsk?.({ threadId: caller.threadId, runId: caller.runId, tabId: tab.id, askId, reason, title: tab.title, url: tab.url })) {
+    if (askId && this.parkHumanAsk?.({ threadId: caller.threadId, tabThreadId: tab.threadId, runId: caller.runId, tabId: tab.id, askId, reason, title: tab.title, url: tab.url })) {
       this.parkedAsks.set(tab.id, { runId: caller.runId, threadId: caller.threadId, tabId: tab.id, askId })
       this.watchParkedAsk(tab.id, askId)
       return {
@@ -464,7 +467,7 @@ export class AgentBrowser {
       const state = control?.current
       const keepsAsk = parked?.runId === runId && state && (
         (state.kind === 'asked' && state.askId === parked.askId) ||
-        (state.kind === 'human' && state.ask?.askId === parked.askId && state.interrupted === runId)
+        (state.kind === 'human' && state.interrupted === runId && (!state.ask || state.ask.askId === parked.askId))
       )
       if (!keepsAsk) control?.endRun(runId)
     }

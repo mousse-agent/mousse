@@ -91,6 +91,110 @@ describe('bot browser human handoff waiting', () => {
     expect(continued.prepared.prompt).toContain('tab-login')
     expect(continued.prepared.prompt).toContain('browser_observe')
     expect(cancelled).toEqual([])
+
+    // R1: completing dispatch 2 finishes the work done with one final report and no dispatch 3, keeping the historical card.
+    await finish(f, continued.payload, 'completed', { text: 'Portal checked: all clear.' })
+    expect(f.store.activation(workId)).toMatchObject({ status: 'done', endReason: null })
+    expect(f.store.dispatches(workId)).toHaveLength(2)
+    expect(chatOf(f, botId).filter((m) => m.text.includes('Portal checked: all clear.'))).toHaveLength(1)
+    expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_1')?.browserAsk?.status).toBe('resumed')
+  })
+
+  it('supports early Resume while dispatch 1 is ending and a genuine subsequent ask on dispatch 2', async () => {
+    const f = botFixture({
+      browser: {
+        closeBot: async () => undefined,
+        forgetBot: async () => undefined,
+        resumeAsk: () => ({ ok: true }),
+        cancelAsk: () => undefined
+      }
+    })
+    openFixtures.push(f)
+
+    const { botId, firstActivation } = await createBot(f)
+    const chatTurn = await start(f, firstActivation, 1)
+    const { workId, turn } = await makeWork(f, botId, firstActivation, 'Two asks')
+    await finish(f, chatTurn.payload, 'completed', { text: 'Working.' })
+
+    // Early Resume before dispatch 1 finishes.
+    expect(f.bots.parkBrowserAsk({
+      threadId: turn.payload.threadId,
+      tabThreadId: 'home-owner',
+      runId: turn.payload.runId,
+      tabId: 'tab-shared',
+      askId: 'ask_early',
+      reason: 'First step',
+      title: 'Step 1',
+      url: 'https://portal.example.test/1'
+    })).toBe(true)
+    expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_early')?.browserAsk?.threadId).toBe('home-owner')
+    expect(f.bots.resumeBrowserAsk(botId, workId, 'ask_early')).toEqual({ resumed: true })
+    await finish(f, turn.payload, 'completed', { text: '' })
+    await flush()
+
+    const d2 = await start(f, workId, 2)
+    expect(d2.prepared.prompt).toContain('tab-shared')
+
+    // Genuine second ask on dispatch 2 parks again cleanly.
+    expect(f.bots.parkBrowserAsk({
+      threadId: d2.payload.threadId,
+      tabThreadId: 'home-owner',
+      runId: d2.payload.runId,
+      tabId: 'tab-shared',
+      askId: 'ask_second',
+      reason: 'Second step',
+      title: 'Step 2',
+      url: 'https://portal.example.test/2'
+    })).toBe(true)
+    await finish(f, d2.payload, 'completed', { text: '' })
+    expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
+    expect(f.bots.resumeBrowserAsk(botId, workId, 'ask_second')).toEqual({ resumed: true })
+    await flush()
+
+    const d3 = await start(f, workId, 3)
+    await finish(f, d3.payload, 'completed', { text: 'Both steps done.' })
+    expect(f.store.activation(workId)).toMatchObject({ status: 'done', endReason: null })
+    expect(f.store.dispatches(workId)).toHaveLength(3)
+    expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_early')?.browserAsk?.status).toBe('resumed')
+    expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_second')?.browserAsk?.status).toBe('resumed')
+  })
+
+  it('parks instead of failing when provider times out (failed) after accepting a browser ask, while preserving unrelated failures', async () => {
+    const cancelled: Array<{ tabId: string; askId: string }> = []
+    const f = botFixture({
+      browser: {
+        closeBot: async () => undefined,
+        forgetBot: async () => undefined,
+        resumeAsk: () => ({ ok: true }),
+        cancelAsk: (tabId, askId) => { cancelled.push({ tabId, askId }) }
+      }
+    })
+    openFixtures.push(f)
+
+    const { botId, firstActivation } = await createBot(f)
+    const chatTurn = await start(f, firstActivation, 1)
+    const w1 = await makeWork(f, botId, firstActivation, 'Timeout after ask')
+    const w2 = await makeWork(f, botId, firstActivation, 'Unrelated failure')
+    await finish(f, chatTurn.payload, 'completed', { text: 'Started.' })
+
+    expect(f.bots.parkBrowserAsk({
+      threadId: w1.turn.payload.threadId,
+      runId: w1.turn.payload.runId,
+      tabId: 'tab-timeout',
+      askId: 'ask_timeout',
+      reason: 'Solve captcha',
+      title: 'Captcha',
+      url: 'https://captcha.example.test/'
+    })).toBe(true)
+    // Provider aborts / fails after 180s timeout: accepted ask stays open and work parks.
+    await finish(f, w1.turn.payload, 'failed', { outcome: { error: 'Tool call timed out after 180s' } })
+    expect(f.store.activation(w1.workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
+    expect(cancelled).toEqual([])
+    expect(chatOf(f, botId).find((m) => m.browserAsk?.askId === 'ask_timeout')?.browserAsk?.status).toBe('open')
+
+    // Unrelated failure with no accepted ask still fails as before.
+    await finish(f, w2.turn.payload, 'failed', { outcome: { error: 'Boom' } })
+    expect(f.store.activation(w2.workId)).toMatchObject({ status: 'failed' })
   })
 
   it('cancels the parked ask on Stop and ends parked work cleanly when the tab closes', async () => {
