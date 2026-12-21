@@ -1132,18 +1132,14 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
     const guard = installGitRemoveGuard()
     try {
       const cleanup = storage(f)
-      const { token } = await cleanup.planWithToken()
-      const refused = await cleanup.run('manual', { plan: token })
-      expect(refused.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'kept', reason: 'It has uncommitted changes (draft.txt), so it stays as it is. It can be removed once they are committed or discarded.' })])
+      await expect(cleanup.removeDispatchWorktree(record.id)).rejects.toThrow('It has uncommitted changes (draft.txt), so it stays as it is. It can be removed once they are committed or discarded.')
       expect(guard.removes()).toEqual([])
       expect(readFileSync(join(worktree, 'draft.txt'), 'utf8')).toBe('draft\n')
       for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(worktree, path)).equals(bytes)).toBe(true)
       expect(listKeptWorktrees(f.profile)).toHaveLength(1)
 
       await rm(join(worktree, 'draft.txt'))
-      const again = await cleanup.planWithToken()
-      const confirmed = await cleanup.run('manual', { plan: again.token })
-      expect(confirmed.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'removed', label: record.id })])
+      await cleanup.removeDispatchWorktree(record.id)
       expect(existsSync(worktree)).toBe(false)
       expect(guard.removes().map((call) => call.path)).toEqual([worktree])
       guard.assertNoRemoveOfExisting()
@@ -1153,7 +1149,7 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
     }
   })
 
-  it('Storage keeps a dispatch\'s left worktree another thread works in, even once a plan listed it; once nobody does it removes it', async () => {
+  it('Storage keeps a dispatch\'s left worktree another thread works in, and a run never removes it; once nobody does, Remove does', async () => {
     const files = outputs()
     const f = await completedDispatch(files)
     const limit = KEEP_COPY_LIMITS.bytes
@@ -1170,21 +1166,19 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
     const guard = installGitRemoveGuard()
     try {
       const cleanup = storage(f, (path) => { asked.push(path); return other })
-      const { token } = await cleanup.planWithToken()
-      // Work starts in it after the person confirmed the plan.
+      const dispatchId = f.service.query(f.execution, f.context)!.id
       other = 'Another thread is working in this worktree'
-      const refused = await cleanup.run('manual', { plan: token })
-      expect(refused.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'kept', reason: other })])
+      await expect(cleanup.removeDispatchWorktree(dispatchId)).rejects.toThrow(other)
       expect(asked.at(-1)).toBe(worktree)
       expect(guard.removes()).toEqual([])
       for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(worktree, path)).equals(bytes)).toBe(true)
-      // A plan made while the work goes on does not offer it for removal.
-      expect((await cleanup.plan()).filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ action: 'keep', reason: other })])
+      // A run reports it and leaves it to the person.
+      const run = await cleanup.run('manual')
+      expect(run.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'kept' })])
+      expect(existsSync(worktree)).toBe(true)
 
       other = undefined
-      const again = await cleanup.planWithToken()
-      const confirmed = await cleanup.run('manual', { plan: again.token })
-      expect(confirmed.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'removed' })])
+      await cleanup.removeDispatchWorktree(dispatchId)
       expect(existsSync(worktree)).toBe(false)
       await cleanup.stop()
     } finally {
@@ -1298,7 +1292,7 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
     60_000
   )
 
-  it('a worktree a dispatch with no thread left in place is listed in Storage, and is deleted only when a confirmed plan names it', async () => {
+  it('a worktree a dispatch with no thread left in place is listed in Storage, and is deleted only by its Remove', async () => {
     const files = outputs()
     const f = await fixture()
     await ignoreOutputs(f.repo)
@@ -1324,24 +1318,24 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
     const worktree = record.worktree!.path
 
     const cleanup = storage(f)
-    const { plan, token } = await cleanup.planWithToken()
-    const row = plan.filter((item) => item.rule === 'dispatch-worktree')
-    expect(row).toEqual([expect.objectContaining({ action: 'remove', key: `dispatch-worktree:${record.id}`, label: record.id, reason: expect.stringContaining('2 ignored files'), bytes: expect.any(Number) })])
+    const page = await cleanup.worktreeRows()
+    const row = page.rows.filter((entry) => entry.id.startsWith('dispatch:'))
+    expect(row).toEqual([expect.objectContaining({ id: `dispatch:${record.id}`, group: 'cannot-save', label: record.id, actions: ['remove'], reason: expect.stringContaining('2 ignored files'), removeLoses: 'Its 2 ignored files are deleted for good.' })])
     expect(row[0]!.bytes).toBeGreaterThan(3000)
-    // It is not also listed as an unused worktree.
-    expect(plan.filter((item) => item.rule === 'worktree-orphan')).toEqual([])
+    // It is not also listed as a folder Mousse did not make.
+    expect(page.rows.filter((entry) => entry.group === 'unclaimed')).toEqual([])
 
-    // A run nobody confirmed leaves it, and says so.
+    // A run leaves it, and says so.
     const unplanned = await cleanup.run('manual')
     expect(unplanned.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'kept' })])
     for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(worktree, path)).equals(bytes)).toBe(true)
 
-    const confirmed = await cleanup.run('manual', { plan: token })
-    expect(confirmed.items.filter((item) => item.rule === 'dispatch-worktree')).toEqual([expect.objectContaining({ outcome: 'removed', label: record.id })])
+    // Remove on its row deletes it.
+    await cleanup.removeDispatchWorktree(record.id)
     expect(existsSync(worktree)).toBe(false)
     expect(await git(f.repo, ['worktree', 'list', '--porcelain'])).not.toContain(worktree)
     expect(listKeptWorktrees(f.profile)).toEqual([])
-    expect((await cleanup.plan()).filter((item) => item.rule === 'dispatch-worktree')).toEqual([])
+    expect((await cleanup.worktreeRows()).rows.filter((entry) => entry.id.startsWith('dispatch:'))).toEqual([])
     await cleanup.stop()
   })
 

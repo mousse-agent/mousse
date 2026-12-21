@@ -1156,7 +1156,7 @@ export class StorageCleanupService {
         reason: await this.dispatchWorktreeReason(entry), actions: ['remove'], removeLoses: `Its ${plural(entry.ignoredFiles, 'ignored file')} ${entry.ignoredFiles === 1 ? 'is' : 'are'} deleted for good.`
       })
     }
-    for (const folder of await unclaimedFolders(this.deps.installationHome, [...records.map((record) => record.path), ...kept.map((entry) => entry.path)])) {
+    for (const folder of await unclaimedFolders(this.deps.installationHome, this.claimedPaths(records))) {
       rows.push(await this.unclaimedRow(folder, deadline))
       await yieldToLoop()
     }
@@ -1175,12 +1175,23 @@ export class StorageCleanupService {
     return record
   }
 
+  /**
+   * The folders in the worktree folders Mousse made and claims: the list's worktrees, a dispatch's worktree left in
+   * place, and what a rebuild is clearing (the next rebuild finishes it). Any other folder there is not Mousse's.
+   */
+  private claimedPaths(records: readonly WorktreeRecord[]): string[] {
+    return [
+      ...records.map((record) => record.path),
+      ...listKeptWorktrees(this.deps.store.profileHome).map((entry) => entry.path),
+      ...new WorktreeRetirementService(this.deps.store).clearingFolders()
+    ]
+  }
+
   /** A folder Mousse did not make that the page listed, found again: never a path the caller made up. */
   private async pageFolder(id: string): Promise<string> {
     const path = id.slice('folder:'.length)
-    const listed = this.deps.worktreeList ? (await this.deps.worktreeList.list()).map((record) => record.path) : []
-    const kept = listKeptWorktrees(this.deps.store.profileHome).map((entry) => entry.path)
-    const found = (await unclaimedFolders(this.deps.installationHome, [...listed, ...kept])).find((folder) => samePath(folder.path, path))
+    const records = this.deps.worktreeList ? await this.deps.worktreeList.list() : []
+    const found = (await unclaimedFolders(this.deps.installationHome, this.claimedPaths(records))).find((folder) => samePath(folder.path, path))
     if (!found) throw new Error('This folder is no longer listed')
     return found.path
   }

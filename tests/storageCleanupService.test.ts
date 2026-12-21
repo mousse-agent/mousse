@@ -274,32 +274,7 @@ describe('scheduling', () => {
   }, 60_000)
 })
 
-describe('plan', () => {
-  const noRecord = (f: Fixture) => {
-    const names = readdirSync(f.store.root)
-    expect(names).not.toContain('storage-cleanup-last-run.json')
-  }
-
-  it('is a dry run: it names what would be removed with its size and changes nothing', async () => {
-    const f = fixture(); setPolicy(f, unused())
-    const plan = await f.service.plan()
-    expect(plan).toEqual([expect.objectContaining({ rule: 'worktree-unused', key: 'worktree:record-task', threadId: 'task', projectId: 'project-1', label: 'Task one', action: 'remove', reason: expect.stringMatching(/^Unused for \d+ days; saved and removed/), bytes: expect.any(Number) })])
-    expect(plan[0]!.bytes).toBeGreaterThan(0)
-    expect(existsSync(f.worktree)).toBe(true); expect(existsSync(cleanupMarkerPath(f.store, 'task'))).toBe(false); expect(isExecutionLeaseHeld(f.location)).toBe(false); noRecord(f)
-  }, 60_000)
-})
-
 const junctionType = process.platform === 'win32' ? 'junction' : 'dir'
-
-describe('plan writes nothing', () => {
-  it('does not stop a real run that follows: nothing is reserved while it runs', async () => {
-    // On Windows the plan's reads can hold a folder open just as the run's rename check looks, which keeps the worktree as
-    // in use; that check is not what this test is about, so it never reports files in use here.
-    const f = fixture({ probeRemoval: () => undefined }); setPolicy(f, unused())
-    const [plan, report] = await Promise.all([f.service.plan(), f.service.run('manual')])
-    expect(plan).toBeDefined(); expect(item(report)).toMatchObject({ rule: 'worktree-unused', outcome: 'removed' })
-  }, 60_000)
-})
 
 describe('a manual run asked for during a scheduled one', () => {
   it('follows it as its own full run, and repeated requests share it', async () => {
@@ -315,50 +290,6 @@ describe('a manual run asked for during a scheduled one', () => {
     expect(a.trigger).toBe('schedule'); expect(b.trigger).toBe('manual')
     expect(item(a)).toMatchObject({ outcome: 'removed' })
   }, 60_000)
-})
-
-describe('a confirmed plan bounds the run', () => {
-
-  it('removes what the plan listed and nothing that became eligible after it', async () => {
-    const f = fixture(); setPolicy(f, unused())
-    // Used a moment ago, so the plan says nothing about it.
-    await f.list.touch(f.worktree, f.now())
-    const { plan, token } = await f.service.planWithToken()
-    expect(plan.find((entry) => entry.threadId === 'task')).toBeUndefined()
-    expect(token.keys).toEqual([])
-    // Then it is found unused after all, which would make it eligible for an unbounded run.
-    await f.list.register({ path: f.worktree, repositoryId: f.repositoryId, branch: f.branch, owner: { kind: 'thread', profileId: 'test', threadId: 'task' } }, OLD.getTime())
-    const report = await f.service.run('manual', { plan: token })
-    expect(item(report)).toBeUndefined(); expect(report.counts).toEqual({ removed: 0, kept: 0, failed: 0 })
-    expect(existsSync(f.worktree)).toBe(true)
-    // The next ordinary run handles it.
-    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' }); expect(existsSync(f.worktree)).toBe(false)
-  }, 90_000)
-
-  it('refuses a plan that has expired, and one made under other settings', async () => {
-    const f = fixture(); setPolicy(f, unused())
-    const { token } = await f.service.planWithToken()
-    setPolicy(f, unused(45))
-    await expect(f.service.run('manual', { plan: token })).rejects.toThrow(/Settings changed since the plan/)
-    expect(existsSync(f.worktree)).toBe(true)
-    const second = await f.service.planWithToken()
-    f.clockState.offset += 11 * 60_000
-    await expect(f.service.run('manual', { plan: second.token })).rejects.toThrow(/plan has expired/)
-    expect(existsSync(f.worktree)).toBe(true)
-    // A refused plan leaves the service free for the next run.
-    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'removed' })
-  }, 120_000)
-
-  it('waits for a run in progress and is never merged into it', async () => {
-    const f = fixture(); setPolicy(f, unused())
-    const { token } = await f.service.planWithToken()
-    const first = f.service.run('schedule')
-    const planned = f.service.run('manual', { plan: token })
-    expect(planned).not.toBe(first)
-    const [scheduled, confirmed] = await Promise.all([first, planned])
-    expect(scheduled.trigger).toBe('schedule')
-    expect(confirmed.trigger).toBe('manual')
-  }, 90_000)
 })
 
 describe('trim rule', () => {
@@ -383,11 +314,6 @@ describe('trim rule', () => {
     const leftover = join(f.worktree, 'node_modules.mousse-trim-0123456789ab')
     mkdirSync(join(leftover, 'old'), { recursive: true }); writeFileSync(join(leftover, 'old', 'index.js'), 'old'); utimesSync(join(leftover, 'old', 'index.js'), OLD, OLD)
     mkdirSync(dirname(trimJournalPath(f.store.root)), { recursive: true }); writeFileSync(trimJournalPath(f.store.root), JSON.stringify({ schemaVersion: 1, pending: [leftover] }))
-
-    const plan = (await f.service.plan()).filter((entry) => entry.rule === 'worktree-trim')
-    expect(plan).toEqual([expect.objectContaining({ threadId: 'task', key: 'worktree-trim:record-task', action: 'remove', reason: 'Unused for 90 days: node_modules' })])
-    expect(plan[0]!.bytes).toBeGreaterThanOrEqual(10_000)
-    expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'))).toBe(true)
 
     const report = await f.service.run('schedule')
     expect(item(report, 'worktree-trim')).toMatchObject({ outcome: 'removed', label: 'Task one', reason: 'Unused for 90 days: node_modules' })

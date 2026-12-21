@@ -7,7 +7,7 @@ import { runReadOnlyGitAsync } from '../git/readOnlyGit'
 import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
 import { IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing } from './ignoredContent'
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
-import { worktreeContainers, worktreeRegistrationOf } from './worktreeLayout'
+import { isReservedInRepositoryFolder, worktreeContainers, worktreeRegistrationOf } from './worktreeLayout'
 
 /**
  * What the Storage page needs beyond the worktree list: the folders in Mousse's worktree folders that no record names,
@@ -52,10 +52,10 @@ export async function unclaimedFolders(home: string, listed: readonly string[]):
     let names: string[]
     try { names = await readdir(folder) } catch { continue }
     for (const name of names.sort()) {
-      // A repository's folder in a chosen worktree folder holds its agents' folder beside the threads' worktrees.
-      if (kind === 'folder' && name === 'agents') continue
-      // A folder renamed aside while it is deleted (a trim, a sweep or a cleanup): Mousse's own, finished by it.
-      if (/\.(mousse-trim-[0-9a-f]+|sweep-[0-9a-f]+)$/i.test(name) || name.startsWith('.deleting-')) continue
+      // A repository's folder in a chosen worktree folder holds its agents' folder and its marker beside the worktrees.
+      if (kind === 'folder' && isReservedInRepositoryFolder(name)) continue
+      // A folder renamed aside while it is deleted (a trim, a sweep, a removal or a cleanup): Mousse's own, finished by it.
+      if (/\.(mousse-trim|mousse-remove|sweep)-[0-9a-f]+$/i.test(name) || name.startsWith('.deleting-')) continue
       await visit(join(folder, name), `${kind === 'folder' ? basename(folder) : kind}/${name}`, 0)
     }
   }

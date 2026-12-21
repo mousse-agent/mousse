@@ -56,6 +56,7 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
+import type { StorageWorktreeList } from '../../shared/storage'
 import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
@@ -2022,6 +2023,20 @@ function assertStorageGui(ctx: HandlerContext): void {
 }
 
 /**
+ * A Storage page row's action, from the app only. Why it could not be done ("Thread is in use", "This folder is no
+ * longer listed") is the page's to show, so it reaches the app as it is; the reply is the list as it is after.
+ */
+async function worktreeRowAction(ctx: HandlerContext, work: () => Promise<void>): Promise<{ list: StorageWorktreeList }> {
+  assertStorageGui(ctx)
+  try { await work() }
+  catch (error) {
+    if (error instanceof DomainRpcError) throw error
+    throw new DomainRpcError('storage_action_refused', error instanceof Error ? error.message : String(error))
+  }
+  return { list: await ctx.mms.storageCleanup.worktreeRows() }
+}
+
+/**
  * The matches of this computer and of the others in one list: thread matches, then project matches, then
  * message matches, this computer's first within each kind, cut to `limit`.
  */
@@ -2236,7 +2251,7 @@ const FOLDER_METHODS = new Set([
   'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
   'thread.fork', 'thread.mergeBack', 'threads.delete', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
-  'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
+  'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
 /**
  * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` reads a
@@ -7094,36 +7109,29 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { list: await ctx.mms.storageCleanup.worktreeRows() }
     // A row's actions. Each answers the list as it is after.
     case 'storage.worktrees.restore': {
-      assertStorageGui(ctx)
       const p = isObject(params) ? params : {}
-      await ctx.mms.untilStartupLifecycleDone()
-      await ctx.mms.storageCleanup.restoreWorktree(asWorktreeRowId(p.id), (threadId) => ensureWorkspaceMaterialized(ctx, threadId))
-      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+      return worktreeRowAction(ctx, async () => {
+        await ctx.mms.untilStartupLifecycleDone()
+        await ctx.mms.storageCleanup.restoreWorktree(asWorktreeRowId(p.id), (threadId) => ensureWorkspaceMaterialized(ctx, threadId))
+      })
     }
     case 'storage.worktrees.trim': {
-      assertStorageGui(ctx)
       const p = isObject(params) ? params : {}
-      await ctx.mms.storageCleanup.trimWorktree(asWorktreeRowId(p.id))
-      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.trimWorktree(asWorktreeRowId(p.id)))
     }
     case 'storage.worktrees.keepReady': {
-      assertStorageGui(ctx)
       const p = isObject(params) ? params : {}
       if (typeof p.keepReady !== 'boolean') throw new DomainRpcError('bad_request', 'keepReady must be true or false')
-      await ctx.mms.storageCleanup.keepWorktreeReady(asWorktreeRowId(p.id), p.keepReady)
-      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+      const keepReady = p.keepReady
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.keepWorktreeReady(asWorktreeRowId(p.id), keepReady))
     }
     case 'storage.worktrees.forget': {
-      assertStorageGui(ctx)
       const p = isObject(params) ? params : {}
-      await ctx.mms.storageCleanup.forgetWorktree(asWorktreeRowId(p.id))
-      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.forgetWorktree(asWorktreeRowId(p.id)))
     }
     case 'storage.worktrees.remove': {
-      assertStorageGui(ctx)
       const p = isObject(params) ? params : {}
-      await ctx.mms.storageCleanup.removeWorktree(asWorktreeRowId(p.id))
-      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+      return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.removeWorktree(asWorktreeRowId(p.id)))
     }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.
