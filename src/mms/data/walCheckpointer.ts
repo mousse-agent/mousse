@@ -43,8 +43,11 @@ export interface WalCheckpointerOptions {
    * cannot run now (closed, or inside a transaction). Throws what SQLite threw.
    */
   foregroundPassive: () => WalCheckpointResult | undefined
-  /** A foreground checkpoint failed: the owner records storage errors here (an IO error asks for `quick_check`). */
-  onForegroundError?: (error: unknown) => void
+  /**
+   * A checkpoint failed, in the worker or on the owner's connection. The owner records storage errors here (an IO error
+   * asks for `quick_check`). A worker's SQLite error arrives as an `Error` with its `errcode`.
+   */
+  onCheckpointError?: (error: unknown) => void
   /** Starts the checkpoint worker; tests pass one that throws. */
   createWorker?: (source: string, options: WorkerOptions) => Worker
 }
@@ -63,7 +66,7 @@ try {
   const row = db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() || {}
   parentPort.postMessage({ ok: true, busy: Number(row.busy || 0), log: Number(row.log || 0), checkpointed: Number(row.checkpointed || 0) })
 } catch (error) {
-  parentPort.postMessage({ ok: false, error: String((error && error.message) || error) })
+  parentPort.postMessage({ ok: false, error: String((error && error.message) || error), errcode: error && error.errcode })
 } finally {
   try { db && db.close() } catch {}
 }
@@ -165,11 +168,15 @@ export class WalCheckpointer {
       logWarn(this.options.label, 'Foreground WAL checkpoint failed', error, {
         foregroundFailures: this.state.foregroundFailures
       })
-      try {
-        this.options.onForegroundError?.(error)
-      } catch {
-        /* The owner's bookkeeping must not break the tick. */
-      }
+      this.reportError(error)
+    }
+  }
+
+  private reportError(error: unknown): void {
+    try {
+      this.options.onCheckpointError?.(error)
+    } catch {
+      /* The owner's bookkeeping must not break the tick. */
     }
   }
 
@@ -230,7 +237,9 @@ export class WalCheckpointer {
         return
       }
       this.worker = worker
-      let reply: { ok?: boolean; busy?: number; log?: number; checkpointed?: number; error?: string } | undefined
+      let reply:
+        | { ok?: boolean; busy?: number; log?: number; checkpointed?: number; error?: string; errcode?: number }
+        | undefined
       let failure: unknown
       worker.on('message', (message) => {
         reply = message
@@ -245,6 +254,9 @@ export class WalCheckpointer {
           this.state.consecutiveWorkerFailures = 0
           return resolveRun({ busy: reply.busy ?? 0, log: reply.log ?? 0, checkpointed: reply.checkpointed ?? 0 })
         }
+        if (reply && !reply.ok)
+          // SQLite failed inside the worker: the owner sees the same error it would have seen on its own connection.
+          this.reportError(Object.assign(new Error(reply.error ?? 'WAL checkpoint failed'), { errcode: reply.errcode }))
         this.noteWorkerFailure(failure ?? reply?.error ?? 'exited without a reply')
         resolveRun(undefined)
       })

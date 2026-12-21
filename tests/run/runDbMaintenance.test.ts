@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Worker } from 'node:worker_threads'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { WAL_WORKER_FAILURES_BEFORE_FOREGROUND } from '../../src/mms/data/walCheckpointer'
+import { WAL_SIZE_LIMIT_BYTES, WAL_WORKER_FAILURES_BEFORE_FOREGROUND } from '../../src/mms/data/walCheckpointer'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RUN_MIGRATIONS } from '../../src/mms/run/db/migrations'
 import { END_CAUSE_FILE } from '../../src/mms/run/DaemonEpoch'
@@ -166,5 +167,59 @@ describe('run.db startup quick_check gating and background WAL checkpoints', () 
     const reopened = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
     dbs.push(reopened)
     expect(reopened.ranQuickCheck).toBe(true)
+  })
+
+  /** Fills the WAL past the checkpoint threshold. */
+  const fill = (db: ProfileDatabase, megabytes: number): void => {
+    db.database.exec('CREATE TABLE IF NOT EXISTS filler(data BLOB)')
+    const insert = db.database.prepare('INSERT INTO filler VALUES(randomblob(?))')
+    for (let i = 0; i < megabytes; i++) insert.run(1024 * 1024)
+  }
+
+  it('asks for quick_check on the next open when SQLite reports an IO error inside the checkpoint worker', async () => {
+    const home = makeHome()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    // The real worker script, with SQLite's checkpoint statement failing as a disk would make it fail.
+    const ioError = `
+      const sqlite = require('node:sqlite')
+      const prepare = sqlite.DatabaseSync.prototype.prepare
+      sqlite.DatabaseSync.prototype.prepare = function (sql) {
+        const statement = prepare.call(this, sql)
+        if (String(sql).includes('wal_checkpoint'))
+          statement.get = () => { throw Object.assign(new Error('disk I/O error'), { errcode: 522 }) }
+        return statement
+      }
+    `
+    const db = new ProfileDatabase({
+      profileHome: home,
+      checkpointIntervalMs: 0,
+      createCheckpointWorker: (source, options) => new Worker(ioError + source, options)
+    })
+    dbs.push(db)
+    db.migrate(RUN_MIGRATIONS)
+    fill(db, 5)
+    await db.checkpointWal()
+    expect(db.walCheckpointStatus()).toMatchObject({ workerFailures: 1, lastWorkerError: 'disk I/O error' })
+    expect(existsSync(join(home, 'run', 'run.needs-quick-check'))).toBe(true)
+    endCause(home, '1 requested')
+    db.close()
+
+    const reopened = new ProfileDatabase({ profileHome: home, checkpointIntervalMs: 0 })
+    dbs.push(reopened)
+    expect(reopened.ranQuickCheck).toBe(true)
+  })
+
+  it('trims the WAL to its size limit on the first write after a complete checkpoint', async () => {
+    const db = new ProfileDatabase({ profileHome: makeHome(), checkpointIntervalMs: 0 })
+    dbs.push(db)
+    fill(db, 6)
+    const walPath = `${db.path}-wal`
+    expect(statSync(walPath).size).toBeGreaterThan(6 * 1024 * 1024)
+    await db.checkpointWal()
+    const last = db.walCheckpointStatus().last!
+    expect(last).toMatchObject({ where: 'worker', busy: 0 })
+    expect(last.checkpointed).toBe(last.log)
+    db.database.prepare('INSERT INTO filler VALUES(randomblob(16))').run()
+    expect(statSync(walPath).size).toBe(WAL_SIZE_LIMIT_BYTES)
   })
 })

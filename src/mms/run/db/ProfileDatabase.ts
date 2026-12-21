@@ -129,8 +129,9 @@ export class ProfileDatabase {
       intervalMs: options.checkpointIntervalMs,
       createWorker: options.createCheckpointWorker,
       foregroundPassive: () => this.foregroundPassiveCheckpoint(),
-      // An IO or corruption error here asks for `quick_check` on the next open, as any other statement's does.
-      onForegroundError: (error) => void this.translate(error)
+      // An IO or corruption error in any checkpoint, worker or foreground, asks for `quick_check` on the next open, as
+      // any other statement's does.
+      onCheckpointError: (error) => void this.translate(error)
     })
     this.checkpointer.start()
   }
