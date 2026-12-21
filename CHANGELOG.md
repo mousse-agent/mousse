@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - On macOS, Settings now notices when Local Network access may be blocking Mousse, names that reason on Same network routes, skips tunnel interfaces for discovery, and links straight to Local Network settings with a restart button that restarts the service too.
+- Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
 - A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.

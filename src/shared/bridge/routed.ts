@@ -376,7 +376,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     version: 3,
     since: { after: 2, index: 3, textOffset: 3, textMax: 3 }
   }),
-  'thread.changesSince': read('thread', ['threadId', 'seq', 'epoch'], TRANSCRIPT),
   // The image of one message or queued message, by its place in it (the stream carries only the newest images' data).
   'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], KEYS, {
     required: ['index']
@@ -1273,7 +1272,6 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'thread.messageImage',
   'thread.replyImage',
   'thread.handedFile',
-  'thread.changesSince',
   'files.read',
   'files.readAsset',
   'git.diff',

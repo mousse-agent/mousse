@@ -352,7 +352,6 @@ export const PROTOCOL_METHODS = [
   'thread.attachedFile',
   'thread.handedFile',
   'thread.handedFileStates',
-  'thread.changesSince',
   'orchestrator.send',
   'orchestrator.sendAccepted',
   'computers.threadFiles',
