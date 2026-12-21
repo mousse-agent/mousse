@@ -6,6 +6,7 @@ import { WarmStartCache } from './warmStartCache'
 
 import { detectCliMode, stripCliModeArgs } from '../cli/cliLaunch'
 import { configureElectronContext, configureWindowlessElectron, finishElectronCli } from '../cli/electronContext'
+import { guardCliProcess } from '../cli/cliProcessGuard'
 import { isChatgptTokenArgv } from '../cli/fastpath/chatgptToken'
 import { isSshProxyArgv } from '../cli/fastpath/sshProxy'
 import { resolveMousseHome } from '../cli/paths'
@@ -106,6 +107,8 @@ const helperStartFailed = startNetHelperInstead(app)
 // The daemon starts the app's binary as an applet preview host (`preview_applet`): one render, no app, no CLI.
 const isAppletPreviewHost = !helperStartFailed && process.argv.includes(APPLET_PREVIEW_HOST_SWITCH)
 const isCliMode = !helperStartFailed && !isAppletPreviewHost && detectCliMode(process.argv)
+// A CLI command ends quietly when its output closes, and an uncaught error never opens Electron's error dialog.
+if (isCliMode) guardCliProcess((code) => app.exit(code))
 // Linux with no display: a CLI command starts again headless before Chromium sets up X11 or Wayland and aborts. Runs
 // first, so nothing below sees a process that is about to be replaced.
 const cliStartFailed = isCliMode && startCliWithoutDisplay(app, process.platform, process.env)

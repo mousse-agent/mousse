@@ -8,6 +8,7 @@ import { connectDaemonClient, type DaemonClient } from '../daemonClient'
 import { bindDaemonProfile } from '../profileBinding'
 import { flagString, type ParsedArgs } from '../parseArgs'
 import { writeError, writeOutput } from '../output'
+import { readerMayLeave } from '../cliProcessGuard'
 
 const INPUT_LIMIT = 1024 * 1024
 const HASH = /^[a-f0-9]{64}$/
@@ -241,8 +242,12 @@ export async function runWorkflow(args: ParsedArgs): Promise<void> {
   let request: WorkflowCliRequest | undefined
   const controller = new AbortController()
   const interrupt = () => controller.abort()
+  let readerLeft: (() => void) | undefined
   try {
     request = await prepareWorkflowCommand(args)
+    // Watch prints until stopped and changes nothing: its reader leaving ends it at once. A `start --wait` is not
+    // declared, so its reader leaving reports cut-short output and never cancels the run.
+    if (request.command === 'watch') readerLeft = readerMayLeave()
     // Do not use openMms: its chat override path can persist provider settings.
     client = await connectDaemonClient({ homeDir: args.globals.homeDir || undefined })
     const { profile } = await bindDaemonProfile(client, args.globals.profile)
@@ -256,6 +261,7 @@ export async function runWorkflow(args: ParsedArgs): Promise<void> {
     writeError(message + retry, args.globals.mode)
     process.exitCode = 2
   } finally {
+    readerLeft?.()
     process.removeListener('SIGINT', interrupt)
     await client?.close()
   }

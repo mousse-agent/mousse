@@ -1,4 +1,5 @@
 import { join } from 'path'
+import { leaveCliProcessGuard } from './cliProcessGuard'
 import { setErrorReferenceSink, type ErrorReferenceEntry } from '../shared/errors'
 import { setDiagSink } from '../mms/log/diag'
 import { RotatingFileLog } from '../mms/log/rotatingFileLog'
@@ -189,6 +190,8 @@ export function installDaemonDiagnostics(opts: {
     flushSync: () => log.flushSync(),
     exit: (code) => process.exit(code)
   })
+  // The CLI's own rule (exit on any uncaught error or closed output) gives way to the daemon's.
+  leaveCliProcessGuard()
   process.on('unhandledRejection', handlers.onUnhandledRejection)
   process.on('uncaughtException', handlers.onUncaughtException)
   const onExit = (): void => log.flushSync()
