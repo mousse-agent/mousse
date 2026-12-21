@@ -72,22 +72,6 @@ export interface MessagePage {
   missing?: true
 }
 export interface MessageChanges { info: DbInfo; reset: boolean; messages: Array<{ ord: number; payload: string }>; removed: string[] }
-/**
- * What a reader of a thread holds, for `transcriptAgainst`: the ids of its messages (`held`), or the database and position
- * at which the stored transcript held exactly its transcript, no row more (`since`; it then holds every row up to there).
- */
-export type TranscriptHeld = { held: readonly string[] } | { dbId: string; since: number }
-/**
- * The visible transcript as one read saw it, against what a reader holds (`transcriptAgainst`): the position of that
- * read, and each visible message the reader may lack, in order, with the id of the visible message just before it in the
- * stored transcript (`after`; null when it is the first). Against `held`, that is each one whose id it does not name
- * (and `after` is the nearest earlier one it does); against `since`, each one changed after that position, which may
- * include some the reader holds. `stale`: `since` names another database, or more rows changed after it than
- * `TRANSCRIPT_CHANGED_ROWS_MAX`, so nothing was read; ask again with `held`.
- */
-/** Rows changed since a reader's `since` that `transcriptAgainst` sends; past this it asks for the reader's ids. */
-export const TRANSCRIPT_CHANGED_ROWS_MAX = 256
-export interface TranscriptAgainst { info: DbInfo; missing: Array<{ id: string | null; after: string | null; payload: string }>; stale?: true }
 
 
 const SCHEMA = `
@@ -518,56 +502,6 @@ export class ThreadDbEngine {
           : (db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) > (?, ?)").get(last.ord, last.rid) as { n: number })
         if (Number(before.n) > 0) out.earlier = { before: rowCursor(db, first), count: Number(before.n) }
         if (Number(after.n) > 0) out.later = { after: rowCursor(db, last), count: Number(after.n) }
-      }
-      return out
-    } finally {
-      if (db.isTransaction) db.exec('COMMIT')
-    }
-  }
-
-  /**
-   * The visible transcript against what a reader holds (`TranscriptHeld`), read in one transaction: the position, and
-   * the messages it may lack. Null reads the position alone. Against `since`, only rows changed after it are read, so a
-   * reader that matched the stored transcript recently costs a few rows, not the whole transcript.
-   */
-  transcriptAgainst(dir: string, request: TranscriptHeld | null): TranscriptAgainst {
-    const connection = this.open(dir)
-    const { db } = connection
-    db.exec('BEGIN')
-    try {
-      const info = readInfo(db)
-      const out: TranscriptAgainst = { info, missing: [] }
-      if (request === null) return out
-      const read = this.statement(connection, 'SELECT rid, coll, ord, payload, blob_paths FROM items WHERE rid = ?')
-      const payload = (rid: number): string | undefined => {
-        const raw = read.get(rid) as (DbRow & { blob_paths: string | null }) | undefined
-        return raw ? hydrateRows(dir, [raw])[0]!.payload : undefined
-      }
-      if ('since' in request) {
-        if (request.dbId !== info.dbId) return { info, missing: [], stale: true }
-        // Far behind, checking the reader's ids costs less than sending every row changed since.
-        const count = this.statement(connection, "SELECT count(*) AS n FROM items WHERE changed_seq > ? AND coll = 'm' AND hidden = 0").get(request.since) as { n: number }
-        if (Number(count.n) > TRANSCRIPT_CHANGED_ROWS_MAX) return { info, missing: [], stale: true }
-        const changed = this.statement(connection, "SELECT rid, ord, msg_id FROM items WHERE changed_seq > ? AND coll = 'm' AND hidden = 0 ORDER BY ord ASC, rid ASC").all(request.since) as Array<{ rid: number; ord: number; msg_id: string | null }>
-        const before = this.statement(connection, "SELECT msg_id FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) < (?, ?) ORDER BY ord DESC, rid DESC LIMIT 1")
-        for (const row of changed) {
-          const text = payload(row.rid)
-          if (text === undefined) continue
-          const prior = before.get(row.ord, row.rid) as { msg_id: string | null } | undefined
-          out.missing.push({ id: row.msg_id, after: prior?.msg_id ?? null, payload: text })
-        }
-        return out
-      }
-      const ids = new Set(request.held)
-      const visible = this.statement(connection, "SELECT rid, msg_id FROM items WHERE coll = 'm' AND hidden = 0 ORDER BY ord ASC, rid ASC").all() as Array<{ rid: number; msg_id: string | null }>
-      let after: string | null = null
-      for (const row of visible) {
-        if (row.msg_id !== null && ids.has(row.msg_id)) {
-          after = row.msg_id
-          continue
-        }
-        const text = payload(row.rid)
-        if (text !== undefined) out.missing.push({ id: row.msg_id, after, payload: text })
       }
       return out
     } finally {

@@ -667,50 +667,6 @@ interface RestoreReview {
 }
 
 /**
- * A loaded session's messages with the committed ones it may lack (`readTranscriptAgainst`, in stored order). One the
- * session holds by now keeps the session's copy. Each other one goes right after the message stored before it, when
- * that one is shown; at the start when it is the first; at the end otherwise.
- */
-function withCommittedMessages(own: ChatMessage[], missing: Array<{ after: string | null; message: ChatMessage }>): ChatMessage[] {
-  if (!missing.length) return own
-  const shown = new Set(own.map((message) => message.id))
-  const START = Symbol('start')
-  const placed = new Map<string | typeof START, ChatMessage[]>()
-  const last: ChatMessage[] = []
-  for (const { after, message } of missing) {
-    if (shown.has(message.id)) continue
-    const anchor = after === null ? START : shown.has(after) ? after : undefined
-    if (anchor === undefined) last.push(message)
-    else placed.set(anchor, [...(placed.get(anchor) ?? []), message])
-    shown.add(message.id)
-  }
-  const out: ChatMessage[] = []
-  const emit = (message: ChatMessage): void => {
-    out.push(message)
-    const next = placed.get(message.id)
-    if (!next) return
-    placed.delete(message.id)
-    for (const child of next) emit(child)
-  }
-  for (const child of placed.get(START) ?? []) emit(child)
-  for (const message of own) emit(message)
-  for (const message of last) emit(message)
-  return out
-}
-
-/**
- * Where a reader of a loaded session's snapshot catches up from (`seq`, `epoch`). The messages the session lacks are as
- * the read saw them, so the cursor is at most that read's position. The messages it holds match the database at the
- * position the session last matched it (`synced`: where it loaded, or its last own save), so the cursor is at most
- * that too: another writer's change to one of them comes after it. Without a match in this database, everything is
- * caught up from the start.
- */
-function snapshotCursor(read: { dbId: string; seq: number; epoch: number }, synced: { dbId: string; seq: number; epoch: number } | undefined): { seq: number; epoch: number } {
-  if (!synced || synced.dbId !== read.dbId) return { seq: 0, epoch: read.epoch }
-  return synced.seq <= read.seq ? { seq: synced.seq, epoch: synced.epoch } : { seq: read.seq, epoch: read.epoch }
-}
-
-/**
  * A visible message the person sent to start a turn. The answers to an agent's questions are stored as user messages
  * (`questionAnswers`) but shown as a step of the agent's turn, so Undo never names one as the turn's prompt.
  */
@@ -3515,24 +3471,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // A thread kept in thread.db is read off the event loop first, so loading its session below finds it in memory.
       await ctx.mms.threads.warmThread(threadId)
-      // The session's transcript, plus what the database holds that the session lacks (read once, on the read worker:
-      // another writer's message, or one written around the session). Where the stored transcript last held exactly the
-      // session's transcript, only rows changed since are read; otherwise every visible row is checked against the
-      // session's ids. The cursor never passes a change the answer may not show: it is that read's position, or earlier
-      // where the session last matched the database. A reader that catches up from it may get a message it already
-      // holds again, and replaces it by its id.
-      const synced = ctx.mms.orchestrator.transcriptSyncedAt(threadId)
-      const heldIds = (): string[] => ctx.mms.orchestrator.getMessages(threadId).map((message) => message.id)
-      let committed = await ctx.mms.threads.readTranscriptAgainst(threadId, !withTranscript ? null : synced?.complete ? { dbId: synced.dbId, since: synced.seq } : { held: heldIds() })
-      if (committed?.stale) committed = await ctx.mms.threads.readTranscriptAgainst(threadId, { held: heldIds() })
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       const session = ctx.mms.orchestrator.getOrCreateSession(threadId)
-      const own = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
-      const missing = committed?.missing ?? []
-      if (missing.length) ctx.mms.orchestrator.maskThreadMessages(threadId, missing.map((entry) => entry.message))
-      const all = withCommittedMessages(own, missing)
+      const all = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
       const shown = newest ? newestPage(all, newest, ROUTED_SNAPSHOT_MESSAGE_BYTES) : { messages: all }
-      const position = committed && snapshotCursor(committed, ctx.mms.orchestrator.transcriptSyncedAt(threadId))
+      const position = ctx.mms.threads.threadDbPosition(threadId)
       const mark = ctx.mms.orchestrator.transcriptMark(threadId)
       return {
         ...common,

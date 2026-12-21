@@ -56,7 +56,7 @@ import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import { INDEX_FILE } from './threadDb/threadIndex'
 import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
-import { THREAD_DB_FILE, type TranscriptHeld } from './threadDb/threadDbEngine'
+import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
 import { forEachYielding } from '../startup/startupTiming'
 
@@ -192,8 +192,6 @@ export interface ThreadDataPatch {
   contextState?: ThreadContextState | null
   /** undefined preserves; null explicitly clears durable subagent sessions. */
   mousseAgentSessions?: MousseAgentSessionSnapshot[] | null
-  /** Called once `messages` is stored, with the position (`ThreadDataChange.onTranscriptSynced`). */
-  onTranscriptSynced?: (at: { dbId: string; seq: number; epoch: number }, complete: boolean) => void
 }
 
 /** What `readSessionSnapshot` read for a session, and where: `isSessionSnapshotCurrent` says whether it still holds. */
@@ -608,41 +606,6 @@ export class ThreadDataStore extends EventEmitter {
     const dir = this.getThreadDir(id)
     const info = this.threadDb().info(dir)
     return { seq: info.seq, epoch: info.epoch }
-  }
-
-  /**
-   * The database position the thread's copy in memory was read or last saved at, from memory alone; undefined for a
-   * thread not kept in `thread.db` or not in memory. What a session just loaded from that copy holds is the transcript
-   * there.
-   */
-  threadDbCachedPosition(id: string): { dbId: string; seq: number; epoch: number } | undefined {
-    const info = this.threadDbStore?.cachedInfo(this.getThreadDir(id))
-    return info && { dbId: info.dbId, seq: info.seq, epoch: info.epoch }
-  }
-
-  /**
-   * The thread's visible transcript as committed now, against what a reader holds, read in one transaction on the read
-   * worker: the position of that read, and each visible message the reader may lack with the id of the message before
-   * it (`TranscriptHeld`, `TranscriptAgainst`). Null reads the position alone. Undefined for a thread not kept in
-   * `thread.db`.
-   */
-  async readTranscriptAgainst(id: string, request: TranscriptHeld | null): Promise<{
-    dbId: string
-    seq: number
-    epoch: number
-    missing: Array<{ after: string | null; message: ChatMessage }>
-    stale?: true
-  } | undefined> {
-    const dir = this.getThreadDir(id)
-    if (!ThreadDbStore.usesDb(dir)) return undefined
-    const read = await this.threadDb().client.call('transcriptAgainst', dir, request)
-    return {
-      dbId: read.info.dbId,
-      seq: read.info.seq,
-      epoch: read.info.epoch,
-      missing: read.missing.map((entry) => ({ after: entry.after, message: JSON.parse(entry.payload) as ChatMessage })),
-      ...(read.stale ? { stale: true as const } : {})
-    }
   }
 
   /** How many transcript messages a thread folder holds, without loading them. */
@@ -2237,7 +2200,6 @@ export class ThreadDataStore extends EventEmitter {
       if (patch.tasks !== undefined) change.tasks = patch.tasks
       if (patch.contextState !== undefined) change.contextState = patch.contextState
       if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
-      if (patch.messages !== undefined && patch.onTranscriptSynced) change.onTranscriptSynced = patch.onTranscriptSynced
       this.threadDb().save(threadDir, change)
       if (change.messages !== undefined) this.noteIndexChange(id, threadDir)
       this.touchAfterSave(threadDir, patch.messages ? patch.messages.length > 0 : this.threadDb().messageCount(threadDir) > 0)
@@ -2331,7 +2293,6 @@ export class ThreadDataStore extends EventEmitter {
           if (patch.tasks !== undefined) change.tasks = patch.tasks
           if (patch.contextState !== undefined) change.contextState = patch.contextState
           if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
-          if (patch.messages !== undefined && patch.onTranscriptSynced) change.onTranscriptSynced = patch.onTranscriptSynced
           messagesSaved = change.messages !== undefined
           hasMessages = patch.messages ? patch.messages.length > 0 : false
           sent = this.threadDb().saveInBackground(threadDir, change)

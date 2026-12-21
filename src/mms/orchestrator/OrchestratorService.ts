@@ -13015,9 +13015,6 @@ export class OrchestratorService extends EventEmitter {
     const session = new ThreadSession(threadId)
     if (this.threadStore?.getThread(threadId)) {
       const data = snapshot?.data ?? this.threadStore.loadThreadData(threadId)
-      // Where the transcript was read: a repair below is saved after it, so a reader catching up from here gets it.
-      const at = snapshot ? snapshot.revision.info : this.threadStore.threadDbCachedPosition(threadId)
-      session.transcriptSyncedAt = at && { dbId: at.dbId, seq: at.seq, epoch: at.epoch, complete: true }
       this.recoverApplets(threadId, data.messages)
       session.load(
         data.messages,
@@ -13506,27 +13503,6 @@ export class OrchestratorService extends EventEmitter {
     // What is saved never keeps a secret the running turn showed the person (`shownSecrets`).
     this.maskThreadSecrets(threadId, messages, true)
     return messages
-  }
-
-  /**
-   * What a save of the session's transcript gives the thread store: the session's own list (`liveMessagesForSave`), and
-   * the call that records where the stored transcript held it once the save is on disk (`transcriptSyncedAt`).
-   */
-  transcriptForSave(threadId: string): { messages: ChatMessage[]; onTranscriptSynced: (at: { dbId: string; seq: number; epoch: number }, complete: boolean) => void } {
-    const session = threadId === this.boundSession.threadId ? this.boundSession : this.getOrCreateSession(threadId)
-    return {
-      messages: this.liveMessagesForSave(threadId) as ChatMessage[],
-      onTranscriptSynced: (at, complete) => { session.transcriptSyncedAt = { dbId: at.dbId, seq: at.seq, epoch: at.epoch, complete } }
-    }
-  }
-
-  /**
-   * The database position at which the stored transcript last held the loaded session's transcript (`ThreadSession`):
-   * every change another writer made to a message the session holds comes after it. Undefined when not loaded, or not
-   * read from `thread.db`.
-   */
-  transcriptSyncedAt(threadId: string): { dbId: string; seq: number; epoch: number; complete: boolean } | undefined {
-    return this.loadedSession(threadId)?.transcriptSyncedAt
   }
 
   getMessagesForPersistence(threadId?: string): ChatMessage[] {

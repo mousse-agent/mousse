@@ -67,13 +67,6 @@ export class ThreadSession {
     this.transcriptRows = value
     this.noteTranscriptChanged()
   }
-  /**
-   * The database position at which the stored transcript last held this session's transcript: where the session was
-   * loaded, or where its last own save left the thread. Every change to the messages it holds that another writer made
-   * comes after it (`OrchestratorService.transcriptSyncedAt`). `complete`: the stored transcript held no row besides
-   * the session's there. Undefined for a transcript not read from `thread.db`.
-   */
-  transcriptSyncedAt?: { dbId: string; seq: number; epoch: number; complete: boolean }
   /** Last authoritative provider context measurement for this thread. */
   contextMeasurement: ContextMeasurement = { kind: 'unknown' }
   /** Last prompt-cache observation for this thread. */

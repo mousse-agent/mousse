@@ -4124,8 +4124,7 @@ export class MmsProfileServices {
       /* keep current */
     }
     return {
-      // The session's list, and the call that records where the stored transcript held it once the save is on disk.
-      ...this.orchestrator.transcriptForSave(id),
+      messages: this.orchestrator.liveMessagesForSave(id) as ChatMessage[],
       agents,
       tasks,
       contextState: this.orchestrator.getContextStateForSave(id) ?? null
