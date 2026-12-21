@@ -84,5 +84,28 @@ describe('a fresh profile can reach hosted creation', () => {
     const { list } = dispatch(false, false)
     await expect(list()).rejects.toMatchObject({ code: 'unavailable' })
   })
+
+  it('triggers debounced hosted discovery on GUI first-page groups.list only', async () => {
+    const domains = new DomainHandlerRegistry()
+    const requestSync = vi.fn()
+    const groups = new GroupService('one', '', vi.fn(), () => undefined, () => true, () => false)
+    const hosted = {
+      state: async () => ({ available: true, linked: true, recoveryScope: 's', displayName: 'Ana' }),
+      requestSync
+    }
+    registerGroupMethods(domains, async () => groups, async () => hosted as never)
+    await domains.dispatch(local as never, 'groups.list', {})
+    await Promise.resolve()
+    expect(requestSync).toHaveBeenCalledTimes(1)
+
+    await domains.dispatch(local as never, 'groups.list', { cursor: '1'.repeat(32) }).catch(() => undefined)
+    await domains.dispatch(
+      { connection: { ...local.connection, clientType: 'cli' } } as never,
+      'groups.list',
+      {}
+    )
+    await Promise.resolve()
+    expect(requestSync).toHaveBeenCalledTimes(1)
+  })
 })
 

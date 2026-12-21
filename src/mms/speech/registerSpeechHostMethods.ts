@@ -14,6 +14,7 @@ const REFUSAL_CODES = new Set(['no_host', 'no_model', 'unavailable', 'invalid', 
 const KEYS: Record<SpeechHostMethod, readonly string[]> = {
   'speech.host.wait': [],
   'speech.host.take': ['id'],
+  'speech.host.audio': ['id', 'from'],
   'speech.host.progress': ['id', 'data'],
   'speech.host.finish': ['id', 'result']
 }
@@ -35,6 +36,8 @@ export function validateSpeechHostParams(method: SpeechHostMethod, value: unknow
   const params = domainObject(value ?? {}, ['profileId', ...KEYS[method]])
   if (method !== 'speech.host.wait' && (typeof params.id !== 'string' || !JOB_ID.test(params.id)))
     throw new DomainRpcError('invalid_params', 'A speech job id is required')
+  if (method === 'speech.host.audio' && (!Number.isSafeInteger(params.from) || (params.from as number) < 0))
+    throw new DomainRpcError('invalid_params', 'from must be a piece index')
   if (method === 'speech.host.progress') boundedJson(params.data, 'data')
   if (method === 'speech.host.finish') {
     boundedJson(params.result, 'result')
@@ -82,6 +85,8 @@ export function registerSpeechHostMethods(
             return relay.wait(connection.id)
           case 'speech.host.take':
             return { job: relay.take(connection.id, id) }
+          case 'speech.host.audio':
+            return relay.audio(connection.id, id, params.from as number)
           case 'speech.host.progress':
             return relay.progress(connection.id, id, params.data)
           case 'speech.host.finish':

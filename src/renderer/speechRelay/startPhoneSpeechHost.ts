@@ -1,4 +1,4 @@
-import type { PhoneSpeechRefusal, SpeechHostMethod, SpeechJobInput, SpeechJobNotice } from '../../shared/speechRelay'
+import type { PhoneSpeechRefusal, SpeechAudioAnswer, SpeechHostMethod, SpeechJobInput, SpeechJobNotice } from '../../shared/speechRelay'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from './phoneSpeechJobs'
 
 /** The window's request bridge to the daemon, narrowed to the speech host methods. */
@@ -85,7 +85,8 @@ export function startPhoneSpeechHost(
             controller.abort()
             return false
           }
-        }
+        },
+        audio: (from) => request<SpeechAudioAnswer>('speech.host.audio', { id: job.id, from })
       })
       if (!controller.signal.aborted && !stopped) {
         await request('speech.host.finish', { id: job.id, result })

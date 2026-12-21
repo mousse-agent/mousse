@@ -10,6 +10,7 @@ import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
+import { listenDictation } from './listenDictation'
 import type { PhoneSpeechDeps } from './phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from './startPhoneSpeechHost'
 
@@ -52,6 +53,10 @@ const windowDeps: PhoneSpeechDeps = {
     // Loads this profile's preferences, so a phone's dictation uses the vocabulary too.
     currentSpeechPreferences()
     return transcribeRecording(...args)
+  },
+  listen: (...args) => {
+    currentSpeechPreferences()
+    return listenDictation(...args)
   },
   synthesizeLocal: synthesizeWithLocalModel,
   synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),

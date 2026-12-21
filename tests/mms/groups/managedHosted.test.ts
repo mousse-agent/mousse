@@ -1222,4 +1222,264 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await expect(groups.call('groups.info', { groupId: GROUP })).rejects.toMatchObject({ code: 'access_denied' })
     managed.dispose()
   })
+
+  it('retries hosted discovery after a failed sign-in attempt, stops on unlink/dispose/gen change, and avoids overlapping syncs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000_000)
+    const spaceA = 'a'.repeat(32)
+    const syncedInputs: Record<string, unknown>[] = []
+    let gen = 1
+    let linked = true
+    let listCalls = 0
+    let failList: 'ok' | 'http503' | 'throw' = 'http503'
+    let failIssuers = false
+    let holdList: ((reply: { status: number; body: Uint8Array }) => void) | undefined
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-retry-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.hosted.sync') {
+            syncedInputs.push(req.input)
+            return out({ re: req.id, result: { active: (req.input.spaces as unknown[]).length, pruned: 0 } })
+          }
+          if (req.op === 'groups.hosted.clear') return out({ re: req.id, result: { cleared: 0 } })
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    const okList = () => ({
+      status: 200,
+      body: encodeCbor(
+        new Map<number, CborValue>([
+          [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]]
+        ])
+      )
+    })
+    const transport = {
+      available: async () => true,
+      linked: () => linked,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async (route: SpacesRoute) => {
+        if (route !== 'list') throw new SpacesTransportError('unsupported')
+        listCalls++
+        if (holdList) {
+          return new Promise<{ status: number; body: Uint8Array }>((resolve) => {
+            holdList = resolve
+          })
+        }
+        if (failList === 'throw') throw new SpacesTransportError('unavailable')
+        if (failList === 'http503') return { status: 503, body: encodeCbor(new Map([[1, 'unavailable']])) }
+        return okList()
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => {
+      if (failIssuers) throw new SpacesTransportError('unavailable')
+      return { generation: 1, issuers: [ISSUER] }
+    })
+    try {
+      // 1. Sign in while list returns 503 → retries with backoff and succeeds without restart.
+      await managed.onLinkChanged(gen, true, 'account-a')
+      expect(listCalls).toBe(1)
+      expect(syncedInputs).toHaveLength(0)
+
+      // Fails again on first retry (30 s), then succeeds on doubled backoff (60 s).
+      failList = 'throw'
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(listCalls).toBe(2)
+      expect(syncedInputs).toHaveLength(0)
+
+      failList = 'ok'
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(listCalls).toBe(3)
+      expect(syncedInputs).toHaveLength(1)
+      expect(syncedInputs[0]).toMatchObject({
+        complete: true,
+        spaces: [{ spaceId: spaceA, state: 'active', epoch: 0, owned: true }]
+      })
+
+      // 2. Unlink stops any pending retry timer immediately.
+      failList = 'http503'
+      await managed.onLinkChanged(++gen, true, 'account-b')
+      expect(listCalls).toBe(4)
+      linked = false
+      await managed.onLinkChanged(++gen, false, undefined)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(listCalls).toBe(4)
+
+      // 3. Stale generation mid-flight does not arm a retry; issuer failure while linked does retry.
+      linked = true
+      holdList = () => undefined
+      const stale = managed.sync()
+      await vi.waitFor(() => expect(listCalls).toBe(5))
+      const finishStale = holdList!
+      gen++
+      finishStale({ status: 503, body: encodeCbor(new Map([[1, 'unavailable']])) })
+      expect(await stale).toMatchObject({ synced: false, stale: true })
+      holdList = undefined
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(listCalls).toBe(5)
+
+      // 4. Concurrent sync() calls for the same generation share one in-flight request.
+      failList = 'ok'
+      holdList = () => undefined
+      const first = managed.sync()
+      const second = managed.sync()
+      await vi.waitFor(() => expect(listCalls).toBe(6))
+      const finishOverlap = holdList!
+      holdList = undefined
+      finishOverlap(okList())
+      expect(await Promise.all([first, second])).toEqual([
+        { synced: true, active: 1, pruned: 0 },
+        { synced: true, active: 1, pruned: 0 }
+      ])
+      expect(listCalls).toBe(6)
+
+      // 5. Issuer failure on a new profile retries when issuers recover.
+      failIssuers = true
+      const dir2 = mkdtempSync(join(tmpdir(), 'hosted-retry-issuers-'))
+      dirs.push(dir2)
+      const child2 = new EventEmitter() as EventEmitter & {
+        requests: Req[]
+        stdin: Writable
+        stdout: PassThrough
+        kill: () => void
+      }
+      child2.requests = []
+      child2.stdout = new PassThrough()
+      child2.kill = vi.fn(() => child2.emit('close'))
+      child2.stdin = new Writable({
+        write: (bytes: Buffer, _encoding, done) => {
+          const req = JSON.parse(bytes.subarray(5).toString()) as Req
+          child2.requests.push(req)
+          done()
+          queueMicrotask(() => {
+            const out = (v: unknown) => child2.stdout.emit('data', Buffer.from(jsonFrame(v)))
+            if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+            if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+            if (req.op === 'groups.hosted.sync') {
+              syncedInputs.push(req.input)
+              return out({ re: req.id, result: { active: (req.input.spaces as unknown[]).length, pruned: 0 } })
+            }
+            if (req.op === 'groups.hosted.clear') return out({ re: req.id, result: { cleared: 0 } })
+            out({ re: req.id, error: 'unsupported' })
+          })
+        }
+      })
+      const groups2 = new GroupService('p2', dir2, vi.fn(), () => child2 as never, () => true, () => true)
+      const managed2 = new ManagedHosted(join(dir2, 'managed.json'), transport, groups2, dir2, async () => {
+        if (failIssuers) throw new SpacesTransportError('unavailable')
+        return { generation: 1, issuers: [ISSUER] }
+      })
+      try {
+        await managed2.onLinkChanged(gen, true, 'account-b')
+        expect(listCalls).toBe(6)
+        failIssuers = false
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(listCalls).toBe(7)
+        expect(syncedInputs).toHaveLength(3)
+      } finally {
+        managed2.dispose()
+        await groups2.close()
+      }
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+      vi.useRealTimers()
+    }
+  })
+
+  it('debounces directory-refresh discovery triggers without overlapping an in-flight sync', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(2_000_000)
+    const spaceA = 'a'.repeat(32)
+    let listCalls = 0
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-debounce-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.hosted.sync') {
+            return out({ re: req.id, result: { active: (req.input.spaces as unknown[]).length, pruned: 0 } })
+          }
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => 1,
+      post: async (route: SpacesRoute) => {
+        if (route !== 'list') throw new SpacesTransportError('unsupported')
+        listCalls++
+        return {
+          status: 200,
+          body: encodeCbor(
+            new Map<number, CborValue>([
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]]
+            ])
+          )
+        }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+      generation: 1,
+      issuers: [ISSUER]
+    }))
+    try {
+      managed.requestSync()
+      managed.requestSync()
+      await vi.waitFor(() => expect(listCalls).toBe(1))
+      // Inside debounce window: ignored.
+      await vi.advanceTimersByTimeAsync(5_000)
+      managed.requestSync()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(listCalls).toBe(1)
+      // Past debounce window: runs again.
+      await vi.advanceTimersByTimeAsync(10_000)
+      managed.requestSync()
+      await vi.waitFor(() => expect(listCalls).toBe(2))
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+      vi.useRealTimers()
+    }
+  })
 })
