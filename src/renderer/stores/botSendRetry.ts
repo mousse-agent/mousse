@@ -24,7 +24,7 @@ export const BOT_SEND_NO_ANSWER = 'No answer came in time, so the message may ha
  * runs an earlier attempt with this request id). The message may or may not be saved; the same request id sent again
  * finds out without saving it twice.
  */
-const ON_ITS_WAY = new Set(['service_connection_lost', 'service_timeout', 'backpressure', 'outcome_uncertain'])
+const ON_ITS_WAY = new Set(['service_connection_lost', 'service_reconnecting', 'service_timeout', 'backpressure', 'outcome_uncertain'])
 
 export function failedOnItsWay(error: unknown): boolean {
   const code = error && typeof error === 'object' && 'code' in error ? (error as { code?: unknown }).code : undefined
