@@ -43,6 +43,11 @@ describe('usage reply validation', () => {
     expect(parseUsageSnapshot(usage()).names.threads.t1).toBe('Fix storage')
   })
 
+  it('keeps a known part of a kind, and counts an unknown one under its kind', () => {
+    const parsed = parseUsageSnapshot({ ...usage(), entries: [{ kind: 'browser', part: 'cache', bytes: 10, files: 1 }, { kind: 'other', part: 'newer-part', bytes: 20, files: 1 }] })
+    expect(parsed.entries).toEqual([{ kind: 'browser', part: 'cache', bytes: 10, files: 1 }, { kind: 'other', bytes: 20, files: 1 }])
+  })
+
   it.each([
     ['not an object', 'text'],
     ['null', null],

@@ -43,8 +43,8 @@ so a shared worktree dependency tree is counted once instead of once per agent.
 
 Named agents (created from the former Agents tab) no longer exist, and nothing creates new ones.
 Data from earlier versions stays where it was: a task's `agent-episodes.json`, its saved agent
-contexts, and the result branch of each isolated write episode. Disk usage still counts the worktrees
-they name, and a deleted thread's data goes with it. Nothing merges them automatically. To keep an old result, merge its retained branch by
+contexts, and the result branch of each isolated write episode. Disk usage counts the worktrees they
+left under Worktrees, with the folders no record names, and a deleted thread's data goes with it. Nothing merges them automatically. To keep an old result, merge its retained branch by
 hand, for example `git merge mousse/agent/<id>` from the project checkout (the branch name is in
 `agent-episodes.json` under the episode's `binding.branch`, and `git branch --list "mousse/agent/*"`
 shows what is left).

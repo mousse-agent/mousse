@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Clicking the reply count on a finished turn's Worked for line now opens only the hidden replies, keeping tool calls and thoughts collapsed, and agents are guided not to bury answers before trailing tool calls.
+- Disk usage now counts the built-in browser's data, with a button that clears its cache and keeps your sign-ins, and shows what Other is made of.
 - When a drive holding worktrees has less than 10 GB free, Mousse trims dependency folders from the worktrees used longest ago until there is room again.
 - A finished dispatch's worktree is now saved and removed right away, and a thread whose worktree folder is missing comes back from its latest turn.
 - Settings → Storage no longer shows the browser captures rule, the paused cleanup notice or the recommended rules notice, which no longer did anything.
