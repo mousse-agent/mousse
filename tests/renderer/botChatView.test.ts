@@ -955,7 +955,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     ['that it types', { state: 'typing', line: 'Typing…', lead: { activationId: 'act_c1', kind: 'chat', line: '' }, more: 2 }, 'Typing… +2'],
     // Its line names none of what runs: no "+1" beside the question (the jobs button counts it).
     ['what it waits on you for', { state: 'needs_you', line: 'Asked: Which flat?', more: 1, needsYou: true }, 'Asked: Which flat?'],
-    ['nothing while it is free', { state: 'free', line: '', more: 0 }, null]
+    ['"free" while nothing of it runs', { state: 'free', line: '', more: 0 }, 'free']
   ] as const)('the line under its name says %s, read from its presence alone', async (_, presence, shown) => {
     // Its older status fields say something else: the line follows the presence.
     await open(summary('inbox', { name: 'Inbox helper', state: 'idle', stateText: 'Older words', presence }))

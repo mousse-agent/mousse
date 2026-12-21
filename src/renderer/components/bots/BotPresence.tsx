@@ -200,8 +200,8 @@ export function BotActivitySticker({ presence }: { presence: BotPresence }) {
 
 /**
  * Under the bot's name in the header: what its presence says it does now ("Working on Price check +1", "Typing…",
- * "Asked: Which flat?"), the whole line on hover when it is cut short. Nothing while it is free, paused or waiting for the
- * internet (`presenceHeader`).
+ * "Asked: Which flat?", "free"), the whole line on hover when it is cut short. Nothing while it is paused or waiting for
+ * the internet (`presenceHeader`).
  */
 export function BotPresenceLine({ presence }: { presence: BotPresence }) {
   const shown = presenceHeader(presence)

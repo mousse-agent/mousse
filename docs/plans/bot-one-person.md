@@ -36,7 +36,7 @@ The lists of jobs, threads and background commands (`work`, `threads`, `watchers
 
 ### One live bubble
 
-The chat shows at most one live bubble: the newest job's line, with "+N more" when several run. There is no "waiting on you" bubble, because the needs-you slot says that. Offline is this bubble's line, never a posted message. The header is where you see what the bot is working on: under its name, a line drawn from the same presence names the job, thread or background command it runs, with "+N" for the rest, says it is typing, or says what it waits on you for. It shows nothing when the bot is free, and never repeats offline or paused, which the chat says once. The jobs button beside it opens the full list. The sidebar shows a live line only for bots whose chat is not open.
+The chat shows at most one live bubble: the newest job's line, with "+N more" when several run. There is no "waiting on you" bubble, because the needs-you slot says that. Offline is this bubble's line, never a posted message. The header is where you see what the bot is working on: under its name, a line drawn from the same presence names the job, thread or background command it runs, with "+N" for the rest, says it is typing, or says what it waits on you for. It says "free" when nothing runs, and never repeats offline or paused, which the chat says once. The jobs button beside it opens the full list. The sidebar shows a live line only for bots whose chat is not open.
 
 ### One voice
 
