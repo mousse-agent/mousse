@@ -379,11 +379,16 @@ function summarizeOwn(entries: readonly DownloadEntry[]): DownloadsSummary {
   const has = (phase: DownloadPhase) => entries.filter((entry) => entry.phase === phase).length
   if (has('installing')) return { status: 'installing', active: 0, label: 'Installing update' }
   const failed = has('failed')
-  if (failed) return { status: 'failed', active: 0, label: failed > 1 ? `${failed} downloads failed` : 'Download failed' }
+  // Updates (agents, Cua Driver) say so; a download that failed among them makes it a download.
+  const updates = (phase: DownloadPhase) => entries.filter((entry) => entry.phase === phase).every((entry) => entry.operation === 'update')
+  if (failed) {
+    const noun = updates('failed') ? 'update' : 'download'
+    return { status: 'failed', active: 0, label: failed > 1 ? `${failed} ${noun}s failed` : `${noun === 'update' ? 'Update' : 'Download'} failed` }
+  }
   if (has('ready')) return { status: 'ready', active: 0, label: 'Restart to update' }
   const available = has('available')
   if (available) return { status: 'available', active: 0, label: available > 1 ? `${available} updates available` : 'Update available' }
-  if (has('done')) return { status: 'done', active: 0, label: 'Downloaded' }
+  if (has('done')) return { status: 'done', active: 0, label: updates('done') ? 'Updated' : 'Downloaded' }
   return { status: 'idle', active: 0, label: '' }
 }
 

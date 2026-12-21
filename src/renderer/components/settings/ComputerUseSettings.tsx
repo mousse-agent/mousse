@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CUA_DRIVER_VERSION, type ComputerUseStatus } from '../../../shared/computerUse'
 import { normalizeAgentAccessSettings, type MousseSettings, type MousseSettingsUpdate } from '../../../shared/settings'
-import { ArrowUp, Copy, Monitor, RefreshCw, RotateCcw } from '../../lib/icons'
+import { ArrowUp, Copy, Monitor, RefreshCw, RotateCcwArrow } from '../../lib/icons'
 import { Turning } from '../../lib/turning'
 import { showToast } from '../ui/Toast'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
@@ -17,6 +17,7 @@ export function driverStateText(status: ComputerUseStatus | null): string {
   if (status.state === 'installing') return 'Installing…'
   if (status.update === 'waiting') return 'Update waiting'
   if (status.update === 'running') return 'Updating…'
+  if (status.update === 'failed') return 'Update failed'
   if (status.state === 'found') return 'Installed'
   if (status.state === 'broken') return "Didn't start"
   return 'Not installed'
@@ -138,7 +139,7 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
 
   const state = status?.state
   const updating = status?.update === 'waiting' || status?.update === 'running' || busy === 'update'
-  const tone = updating ? 'muted' : state === 'found' ? 'ok' : state === 'broken' ? 'bad' : state === 'missing' ? 'warn' : 'muted'
+  const tone = updating ? 'muted' : status?.update === 'failed' ? 'warn' : state === 'found' ? 'ok' : state === 'broken' ? 'bad' : state === 'missing' ? 'warn' : 'muted'
   const needsInstall = state === 'missing' || state === 'broken'
   const installing = state === 'installing' || busy === 'install'
   const source = status ? sourceText(status) : undefined
@@ -177,7 +178,7 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
                   disabled={busyAny}
                   onClick={() => void update()}
                 >
-                  {status?.update === 'failed' ? <RotateCcw size={15} /> : <ArrowUp size={15} />}
+                  {status?.update === 'failed' ? <RotateCcwArrow size={15} /> : <ArrowUp size={15} />}
                 </button>
               )}
               <button

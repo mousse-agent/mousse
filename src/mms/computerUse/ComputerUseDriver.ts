@@ -161,6 +161,17 @@ function runVersion(path: string): Promise<string> {
   })
 }
 
+/**
+ * Why the installer failed, from its output: its last `error:` line, leaving out the retries it went on from and the
+ * hints to set `CUA_DRIVER_RS_VERSION` (Mousse sets it); else its last line.
+ */
+export function installerReason(output: string, code: number | null): string {
+  const lines = output.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean)
+  const errors = lines.filter((entry) => /^error:/i.test(entry) && !/retrying|CUA_DRIVER_RS_VERSION/.test(entry))
+  const reason = errors.at(-1)?.replace(/^error:\s*/i, '') ?? lines.at(-1)
+  return reason ?? `The installer stopped with code ${code}.`
+}
+
 /** The installer of `version`: both official installers install exactly the version `CUA_DRIVER_RS_VERSION` names. */
 function runInstaller(platform: NodeJS.Platform, version: string): Promise<void> {
   if (underTest()) return Promise.reject(new Error('The installer is not run from tests.'))
@@ -180,7 +191,7 @@ function runInstaller(platform: NodeJS.Platform, version: string): Promise<void>
     child.once('close', (code) => {
       clearTimeout(timer)
       if (code === 0) resolve()
-      else reject(new Error(tail.trim().split(/\r?\n/).filter(Boolean).at(-1) ?? `The installer stopped with code ${code}.`))
+      else reject(new Error(installerReason(tail, code)))
     })
   })
 }

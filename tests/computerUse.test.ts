@@ -5,7 +5,7 @@
  */
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { ComputerUseDriver, locateDriver, parseDriverVersion, type DriverConnection } from '../src/mms/computerUse/ComputerUseDriver'
+import { ComputerUseDriver, installerReason, locateDriver, parseDriverVersion, type DriverConnection } from '../src/mms/computerUse/ComputerUseDriver'
 import { DriverUpdates } from '../src/mms/computerUse/driverUpdates'
 import { computerTools, computerUseAllowed, type ComputerUseLineage, type ComputerUseToolHost } from '../src/mms/run/mcp/appTools/computer'
 import type { AppToolHost } from '../src/mms/run/mcp/appTools/host'
@@ -340,6 +340,20 @@ describe('the driver version this Mousse uses', () => {
     const reinstall = d.install()
     await vi.waitFor(() => expect(runInstaller).toHaveBeenCalledWith('linux', '0.82.1'))
     expect(await reinstall).toMatchObject({ state: 'found', version: '0.82.1' })
+  })
+
+  it("says the installer's own reason for a failed download, not its retries or its hint to pin a version", () => {
+    // The lines install.sh's `err` prints when a download fails (_install-rust.sh, December 2026); the last one was seen
+    // in a real failed update.
+    const url = 'http://127.0.0.1:9/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-x86_64-unknown-linux-gnu.tar.gz'
+    const output = [
+      '==> downloading cua-driver 0.82.1',
+      `error: download attempt 1 of 7 failed (HTTP 000, curl exit 7); retrying ${url} in 5s`,
+      `error: could not download ${url} after 7 attempt(s) (HTTP 000, curl exit 7)`,
+      'error: download failed; try CUA_DRIVER_RS_VERSION=<version> to pin a specific release'
+    ].join('\n')
+    expect(installerReason(output, 1)).toBe(`could not download ${url} after 7 attempt(s) (HTTP 000, curl exit 7)`)
+    expect(installerReason('', 1)).toBe('The installer stopped with code 1.')
   })
 
   it("leaves the driver's own update check out of what agents see and run", async () => {
