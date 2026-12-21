@@ -4,7 +4,7 @@ import type { StorageCleanupRule } from '../../shared/storage'
  * The words next to each cleanup rule. A rule row shows its title, one short line and its control; what it
  * deletes and never deletes is in the tooltip. Kept in one place so the page and its tests read the same text.
  */
-export type StorageRuleId = 'trim' | 'subagents' | 'inactive' | 'merged'
+export type StorageRuleId = 'trim' | 'subagents' | 'remove'
 
 export interface StorageRuleCopy {
   title: string
@@ -27,20 +27,14 @@ export const STORAGE_RULE_COPY: Record<StorageRuleId, StorageRuleCopy> = {
   },
   subagents: {
     title: 'Subagent worktrees',
-    line: 'Their dependency folders are trimmed after this long unused.',
-    deletes: 'the same dependency folders from a subagent’s worktree once it has been unused this long.',
-    never: 'tracked files, other ignored files, or anything through a link or on another drive.'
+    line: 'Trimmed, then saved and removed, after this long unused.',
+    deletes: 'a subagent’s dependency folders once its worktree has been unused this long, then the worktree folder itself after saving its files. It comes back if the subagent is used again.'
   },
-  inactive: {
-    title: 'Remove worktrees inactive for',
-    line: 'Restored when you use the thread again.',
-    deletes: 'the worktree folder of a thread that has had no activity for this long. It is restored the next time you use the thread.'
-  },
-  merged: {
-    title: 'Remove merged worktrees',
-    line: 'Restored when you use the thread again.',
-    deletes: 'the worktree folder of a thread once its commits are in the default branch. It is restored the next time you use the thread.',
-    note: 'Merged means the worktree’s commits are in the default branch, or Publish put exactly the worktree’s files into your checkout. A pull request’s state is not checked, and a rebased or squashed branch counts as not merged.'
+  remove: {
+    title: 'Remove unused worktrees after',
+    line: 'Saved first; it comes back when you use the thread.',
+    deletes: 'the folder of a worktree unused this long, after saving its changes, untracked files, staged state and small ignored files in Git. It comes back, with those files, the next time you use the thread.',
+    never: 'a branch, or a worktree that is in use, has a merge or rebase in progress, or holds another repository.'
   }
 }
 
@@ -51,10 +45,10 @@ export function ruleTooltip(rule: StorageRuleId): string {
 }
 
 /** The Worktrees group's one-line note: what no worktree rule ever removes. */
-export const WORKTREE_GROUP_DESCRIPTION = 'Worktrees with ignored files, unpublished commits or a running thread are always kept. Uncommitted changes are saved when a worktree is removed.'
+export const WORKTREE_GROUP_DESCRIPTION = 'A removed worktree is saved first and comes back, with its files, when you use its thread.'
 
 /** Its tooltip: what counts as a local file, and how to remove such a worktree. */
-export const WORKTREE_GROUP_TOOLTIP = 'Ignored files (such as .env or node_modules) keep a worktree, as do commits that are not in the default branch, staged changes, a merge or rebase in progress, and a thread that is running or waiting. Uncommitted and untracked files do not: they are saved when the worktree is removed and come back with it. Archive and delete the thread to remove a worktree that is kept.'
+export const WORKTREE_GROUP_TOOLTIP = 'Before a worktree is removed, its uncommitted and untracked files, its staged state and small ignored files (such as .env) are saved in Git, and dependency folders are trimmed. A worktree in use in any profile is kept, and so is one with a merge or rebase in progress, conflicts, another repository inside it, or more ignored files than can be saved. Branches are never deleted.'
 
 export const CLEANUP_COPY = {
   idle: 'Runs the rules below now. Nothing is deleted until you confirm what would be removed.',
@@ -68,17 +62,19 @@ export const CLEANUP_COPY = {
 /** Short names for the report and the dry run: which rule acted. */
 export const STORAGE_RULE_LABELS: Record<StorageCleanupRule, string> = {
   'worktree-deleted': 'Deleted thread',
+  'worktree-unused': 'Saved worktree',
   'worktree-inactive': 'Inactive worktree',
   'worktree-merged': 'Merged worktree',
   'worktree-trim': 'Dependency folders',
   'worktree-orphan': 'Unused worktree',
   'dispatch-worktree': 'Dispatch worktree',
+  'browser-capture': 'Browser capture',
   trash: 'Trash'
 }
 
 /** The name of the rule in front of an item. A kept worktree is just a worktree: the rule that looked at it did not act. */
 export function ruleLabel(rule: StorageCleanupRule, outcome: 'removed' | 'kept' | 'failed' | 'keep' | 'remove'): string {
-  if ((rule === 'worktree-inactive' || rule === 'worktree-merged' || rule === 'worktree-trim') && (outcome === 'kept' || outcome === 'keep')) return 'Worktree'
+  if ((rule === 'worktree-unused' || rule === 'worktree-inactive' || rule === 'worktree-merged' || rule === 'worktree-trim') && (outcome === 'kept' || outcome === 'keep')) return 'Worktree'
   return STORAGE_RULE_LABELS[rule]
 }
 

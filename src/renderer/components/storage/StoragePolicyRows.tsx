@@ -2,11 +2,12 @@ import { useState, type ReactNode } from 'react'
 import { STORAGE_POLICY_MAX_DAYS, type StoragePolicy } from '../../../shared/storage'
 import { GitBranch } from '../../lib/icons'
 import { STORAGE_RULE_COPY, WORKTREE_GROUP_DESCRIPTION, WORKTREE_GROUP_TOOLTIP, ruleTooltip, type StorageRuleId } from '../../lib/storageCopy'
-import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
+import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Select } from '../ui/Select'
 
 const PRESET_DAYS = [7, 30, 90]
 const TRIM_DAYS = [1, 3, 7]
+const REMOVE_DAYS = [7, 14, 30]
 const CUSTOM = 'custom'
 
 /** The one short line under a rule's title; the details are its tooltip. */
@@ -157,29 +158,22 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
         />}
       />
       <SettingsRow
-        data-testid="storage-inactive"
-        title={STORAGE_RULE_COPY.inactive.title}
-        anchor="storage-inactive"
-        htmlFor="storage-inactive-select"
-        description={<RuleLine rule="inactive" />}
+        data-testid="storage-remove"
+        title={STORAGE_RULE_COPY.remove.title}
+        anchor="storage-remove"
+        htmlFor="storage-remove-select"
+        description={<RuleLine rule="remove" />}
         control={<DaysSelect
-          id="storage-inactive-select"
-          testId="storage-inactive-select"
-          value={policy ? policy.worktrees.inactiveDays : undefined}
+          id="storage-remove-select"
+          testId="storage-remove-select"
+          value={policy ? policy.worktrees.removeDays : undefined}
           offLabel="Off"
           offValue="off"
-          label={STORAGE_RULE_COPY.inactive.title}
+          presets={REMOVE_DAYS}
+          label={STORAGE_RULE_COPY.remove.title}
           disabled={busy}
-          onChange={(days) => setWorktrees({ inactiveDays: days })}
+          onChange={(days) => setWorktrees({ removeDays: days })}
         />}
-      />
-      <SettingsRow
-        data-testid="storage-merged"
-        title={STORAGE_RULE_COPY.merged.title}
-        anchor="storage-merged"
-        htmlFor="storage-merged-switch"
-        description={<RuleLine rule="merged" />}
-        control={<Switch id="storage-merged-switch" checked={policy?.worktrees.removeMerged ?? false} disabled={busy || !policy} onChange={(next) => setWorktrees({ removeMerged: next })} />}
       />
     </SettingsGroup>
 

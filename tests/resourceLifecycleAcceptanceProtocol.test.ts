@@ -10,7 +10,7 @@ import { piAdapter } from './run/phase6Fixture'
 import { archived } from './support/archived'
 
 describe('lifecycle public protocol acceptance', () => {
-  it('the trash preserves opaque data, requires reviewed purge admission and restores the same identity', async () => {
+  it('the trash preserves opaque data and restores the same identity', async () => {
     const f = await lifecycleHarness()
     try {
       const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'recoverable task' })
@@ -20,13 +20,8 @@ describe('lifecycle public protocol acceptance', () => {
       await f.services.trashThread(thread.id)
       expect(existsSync(path)).toBe(false)
       await expect(f.rpc.request('threads.get', { threadId: thread.id })).rejects.toThrow()
-      const trashed = f.services.threads.lifecycleStore.require(thread.id)
-      await expect(f.services.lifecycle.purge({ taskId: thread.id } as never)).rejects.toThrow(/operation identity/i)
-      await expect(f.services.lifecycle.purge({ taskId: thread.id, operationId: 'unreviewed-purge' })).rejects.toThrow(/preview|review/i)
       const after = f.services.threads.lifecycleStore.require(thread.id)
       expect(after.state).toBe('trashed')
-      expect(after.generation).toBe(trashed.generation)
-      expect(after.purge).toBeUndefined()
       expect(readFileSync(join(after.location, 'sole-copy-unknown.bin'))).toEqual(bytes)
       expect((await f.services.restoreThread(thread.id)).state).toBe('active')
       expect(f.services.threads.getThread(thread.id)?.id).toBe(thread.id)
@@ -86,10 +81,7 @@ describe('lifecycle public protocol acceptance', () => {
       await f.services.start()
       pending = f.rpc.request('orchestrator.send', { threadId: thread.id, content: 'wait in provider seam' })
       await Promise.race([started, pending.then(() => { throw new Error('Turn completed before reaching the held provider') })])
-      // This case assumes a provider that ignores Stop, so the turn outlives the delete's Stop and the delete is refused.
-      // (The delete stops a turn and waits for it to end; with a provider that honours Stop it then succeeds, as
-      // tests/threadDeleteRunning.test.ts shows.) The wait is cut short here.
-      ;(f.services as unknown as { deleteStopWaitMs: number }).deleteStopWaitMs = 300
+      // A delete is refused while the thread's turn runs (tests/threadDeleteRunning.test.ts), and so is the move itself.
       for (const attempt of [() => peer.request('threads.delete', { threadId: archived(f.services.threads, thread.id) }), () => f.services.trashThread(thread.id)]) {
         await expect(attempt()).rejects.toThrow(/active|busy|drain|running|blocked/i)
       }
@@ -108,18 +100,6 @@ describe('lifecycle public protocol acceptance', () => {
       await pending?.catch(() => undefined)
       await f.close()
     }
-  })
-
-  it('a malformed or stale plan token is refused', async () => {
-    const f = await lifecycleHarness()
-    try {
-      const gui = await f.connect(f.alice.id, [ERROR_INFO_CAPABILITY])
-      const { token } = await gui.request<{ token: { keys: string[]; policyDigest: string } }>('storage.cleanup.plan', {})
-      for (const bad of [{ ...token, keys: 'all' }, { ...token, keys: [''] }, { ...token, expiresAt: 'soon' }, { ...token, policyDigest: undefined }, 'everything']) {
-        await expect(gui.request('storage.cleanup.run', { token: bad })).rejects.toThrow()
-      }
-      await expect(gui.request('storage.cleanup.run', { token: { ...token, policyDigest: 'f'.repeat(64) } })).rejects.toThrow(/Settings changed/)
-    } finally { await f.close() }
   })
 
   it.runIf(process.platform === 'win32')('threads can be trashed while a scan is walking their folders', async () => {

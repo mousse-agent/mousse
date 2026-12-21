@@ -103,9 +103,8 @@ export class IncognitoThreadReaper {
   /** The delete running or waiting its turn for a chat, at most one. `stop` waits for them, so none outlives the profile's storage. */
   private readonly active = new Map<string, Promise<void>>()
   /**
-   * The last delete asked for: each waits for the one before it. Two chats' moves through the trash at once refuse each
-   * other's purge (the files a purge froze change, a peer's folder cannot be proven), as the expiry pass's one at a time
-   * avoids.
+   * The last delete asked for: each waits for the one before it, so two chats' moves into the trash never refuse each
+   * other as busy.
    */
   private turn: Promise<void> = Promise.resolve()
   /** Chats whose last refusal was logged, so a delete refused every minute is logged once. */

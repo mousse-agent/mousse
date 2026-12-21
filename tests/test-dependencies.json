@@ -49,7 +49,7 @@
     {
       "name": "workflows and lifecycle reach their daemon crash and CLI contracts",
       "when": ["src/mms/workflows/**", "src/mms/lifecycle/**", "src/mms/data/**", "src/shared/workflows*", "src/shared/workflow*/**"],
-      "run": ["tests/platformWorkflow*.test.ts", "tests/resourceLifecycle*.test.ts", "tests/resourcePurge*.test.ts", "tests/gitFoundation*.test.ts", "tests/chatUndoFullShell.test.ts"]
+      "run": ["tests/platformWorkflow*.test.ts", "tests/resourceLifecycle*.test.ts", "tests/gitFoundation*.test.ts", "tests/chatUndoFullShell.test.ts"]
     },
     {
       "name": "renderer sources and styles reach the Electron fixture tests and the tests that read them from disk",

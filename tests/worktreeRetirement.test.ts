@@ -17,9 +17,7 @@ import { committedGitTemplate } from './support/gitBase'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import * as gitProcess from '../src/mms/git/runGitProcess'
-import { unverifiableThread } from './support/unverifiableThread'
 import { registerBranchNamer } from '../src/mms/workspace/branchNaming'
-import { verifyWorktreeFact } from '../src/mms/lifecycle/ResourceInventory'
 import { BRANCH_RENAME_OPERATION } from '../src/mms/workspace/threadBranchRecords'
 
 /** Git lists worktrees with forward slashes on every platform; paths are compared in that form, and case-folded on Windows. */
@@ -76,23 +74,6 @@ test.each([false, true])('retire and reconstruct clean checkout including select
   expect(existsSync(join(f.worktree, 'b.txt'))).toBe(!sparse)
   expect(git(f.repo, ['status', '--porcelain'])).toBe('')
 })
-test.skipIf(process.platform !== 'win32')('an uppercase second manifest prevents unique ownership of a retired checkout', async () => {
-  const f = await fixture()
-  const manifest = await f.service.prepare(f.input)
-  await f.service.retire(f.path)
-  expect(await verifyWorktreeFact(f.store, f.worktree, f.branch, manifest.repositoryId)).toBeUndefined()
-  const other = join(f.home, 'thread-data', 'other')
-  mkdirSync(other)
-  writeFileSync(join(other, 'meta.json'), JSON.stringify({ id: 'other' }))
-  f.store.registerTask({ taskId: 'other', location: other })
-  const candidate = f.service.pathFor('other', f.worktree)
-  mkdirSync(dirname(candidate))
-  const uppercase = join(dirname(candidate), candidate.slice(dirname(candidate).length + 1).toUpperCase())
-  writeFileSync(uppercase, JSON.stringify({ ...manifest, taskId: 'other' }))
-  expect(existsSync(candidate)).toBe(true)
-  expect(await verifyWorktreeFact(f.store, f.worktree, f.branch, manifest.repositoryId)).toMatch(/lacks unique reconstruction authority/)
-})
-
 test('ignored sole copy, hidden index flags and changed content block retirement', async () => {
   const f = await fixture(true)
   writeFileSync(join(f.worktree, '.mousse', 'secret'), 'not captured')
@@ -317,58 +298,6 @@ test('an outside-root Mousse-named linked checkout remains retained even with a 
   await expect(f.service.inspectForDiscard({ ...f.input, branch, worktreePath: foreign })).rejects.toThrow(/generated workspace location/)
   expect(readFileSync(join(foreign, 'a.txt'), 'utf8')).toBe('first\n')
 })
-
-test('direct retirement preserves a checkout still referenced by another task', async () => {
-  const f = await fixture(); await f.service.prepare(f.input)
-  const peer = join(f.home, 'thread-data', 'peer'); mkdirSync(peer, { recursive: true })
-  writeFileSync(join(peer, 'meta.json'), JSON.stringify({ id: 'peer' }))
-  writeFileSync(join(peer, 'agents.json'), JSON.stringify([{ id: 'worker', branch: f.branch, worktreePath: f.worktree, status: 'ready' }]))
-  f.store.registerTask({ taskId: 'peer', location: peer })
-  await expect(f.service.retire(f.path)).rejects.toThrow(/Another task/)
-  expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toBe('first\n')
-})
-
-test('a claim by another task that appears while retirement waits stops the move: the claims are read again right before it', async () => {
-  const f = await fixture(); await f.service.prepare(f.input)
-  const peer = join(f.home, 'thread-data', 'peer')
-  // The second pin check comes after the first claims check; the other task names this checkout from then on.
-  const verifyPins = WorktreeRetirementService.prototype.verifyPins
-  let calls = 0
-  const spy = vi.spyOn(WorktreeRetirementService.prototype, 'verifyPins').mockImplementation(async function (this: WorktreeRetirementService, manifest) {
-    await verifyPins.call(this, manifest)
-    if (++calls === 2) {
-      mkdirSync(peer, { recursive: true })
-      writeFileSync(join(peer, 'meta.json'), JSON.stringify({ id: 'peer' }))
-      writeFileSync(join(peer, 'agents.json'), JSON.stringify([{ id: 'worker', branch: f.branch, worktreePath: f.worktree, status: 'ready' }]))
-      f.store.registerTask({ taskId: 'peer', location: peer })
-    }
-  })
-  try {
-    await expect(f.service.retire(f.path)).rejects.toThrow(/Another task/)
-  } finally { spy.mockRestore() }
-  expect(calls).toBeGreaterThanOrEqual(2)
-  expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toBe('first\n')
-  expect(f.service.load(f.path).trashPath).toBeUndefined()
-})
-
-test('a thread whose worktree points at a deleted and recreated repository does not stop moving a checkout of another repository to the trash', async () => {
-  const f = await fixture(); await f.service.prepare(f.input)
-  const broken = unverifiableThread(f.store, { id: 'broken', name: 'Fix prices', repo: join(f.root, 'other-repo'), how: 'recreated' })
-  await f.service.retire(f.path)
-  expect(existsSync(f.worktree)).toBe(false); expect(listed(f.repo)).not.toContain(slashes(f.worktree))
-  const restarted = new WorktreeRetirementService(new ResourceLifecycleStore({ profileId: 'test', profileHome: f.home }), f.ownership)
-  await restarted.reconstruct(f.path); expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toBe('first\n')
-  expect(readFileSync(join(broken.worktree, 'a.txt'), 'utf8')).toBe('first\n')
-}, 60_000)
-
-test('a broken thread in the same repository keeps the checkout where it is, and the refusal names that thread', async () => {
-  const f = await fixture(); await f.service.prepare(f.input)
-  writeFileSync(join(f.worktree, 'a.txt'), 'edited\n')
-  const broken = unverifiableThread(f.store, { id: 'broken', name: 'Fix prices', repo: f.repo, how: 'unlinked' })
-  await expect(f.service.retire(f.path)).rejects.toThrow(`Thread “Fix prices” has a worktree Mousse can’t check: ${broken.worktree}. This checkout is kept until Mousse can check that worktree again.`)
-  expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toBe('edited\n'); expect(listed(f.repo)).toContain(slashes(f.worktree))
-  expect(f.service.load(f.path).trashPath).toBeUndefined()
-}, 60_000)
 
 test("the caller's own check runs right before the move, and a refusal there moves nothing", async () => {
   const f = await fixture(); await f.service.prepare(f.input)

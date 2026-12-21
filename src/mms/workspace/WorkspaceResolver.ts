@@ -153,7 +153,8 @@ export class WorkspaceResolver {
       // On a drive that is not connected: the turn waits for it (`DriveNotConnectedError`), and nothing is marked or rebuilt.
       await assertWorktreeFolderConnected(existing.worktreePath)
       const verified = await manager.verify(existing)
-      if (verified.lifecycle === 'missing' && manager.hasReconstructionManifest(existing)) {
+      // Retired by an older version (its manifest), or saved, being saved or lost on the worktree list: brought back now.
+      if ((verified.lifecycle === 'missing' && manager.hasReconstructionManifest(existing)) || await manager.comesBackOnUse(existing)) {
         onStep?.('restore')
         const restored = await manager.restore(this.projectPath, signal, heldThreadLease, this.notify)
         // The worktree was rebuilt: what the turn read of it before is read again (`repositoryFacts.ts`).

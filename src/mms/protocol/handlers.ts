@@ -32,7 +32,7 @@ import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
 import { assertHeldThreadLease, withGitMutationLocks } from '../actions/GitOperationCoordinator'
 import { tryAcquireExecutionLease, waitAcquireExecutionLease, type ThreadLeaseHandle, heartbeatExecutionLease, releaseExecutionLeaseHandle, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner } from '../queue/ThreadExecutionLease'
-import { clearCleanupMarker, DELETED_CHAT_CLEANUP_KEY_PREFIX, readCleanupMarker } from '../lifecycle/StorageCleanupService'
+import { clearCleanupMarker, readCleanupMarker } from '../lifecycle/StorageCleanupService'
 import { WorktreeRetirementService } from '../lifecycle/WorktreeRetirementService'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { ThreadTerminalWriters } from '../terminals/threadTerminalWriter'
@@ -61,7 +61,6 @@ import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestIn
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
-import { lifecycleForReply } from '../../shared/resourceLifecycle'
 import type { ChatMessage, FileGrepResponse, FileSearchResponse, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
 import { WORKSPACE_CHANGED_MESSAGE, isProjectShellAgentId } from '../../shared/types'
 import { botTerminalOwner, type BotTerminalCreated } from '../../shared/bots/personal/terminal'
@@ -1281,7 +1280,9 @@ async function ensureWorkspaceMaterialized(ctx: HandlerContext, threadId: string
   const workspace = manager.load()
   // A folder without its `.git` file is what a retirement that failed partway leaves; `restore` sets it aside and rebuilds.
   // An unfinished rebuild is finished here too, whatever it left at the worktree's path.
-  if (!workspace || workspace.prepared || existsSync(join(workspace.worktreePath, '.git')) && !manager.rebuildUnfinished(workspace) || !manager.hasReconstructionManifest()) return
+  if (!workspace || workspace.prepared) return
+  // Saved, being saved or lost on the worktree list: it comes back now, as it does for a turn.
+  if (!await manager.comesBackOnUse(workspace) && (existsSync(join(workspace.worktreePath, '.git')) && !manager.rebuildUnfinished(workspace) || !manager.hasReconstructionManifest())) return
   // One restore per thread: calls that arrive together (a focus refresh asks for status, files and the pull request at once) share it.
   const key = ctx.mms.threads.getThreadDir(threadId)
   const running = restoresInFlight.get(key)
@@ -1407,7 +1408,7 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
     // Another device is never told a private thread works on a pull request.
     ...(connectionIsLocal(ctx.connection) ? {} : { hidden: (thread: Thread) => !otherComputersSee(ctx.mms.threads)(thread.id, thread) }),
     // A failed start's thread goes through the one delete; with unpublished work it stays in Archived.
-    trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { human: false, discard: false, internal: true }),
+    trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { internal: true }),
     // Like `threads.create`: a new thread starts on the model last used.
     prepareThread: (thread) => {
       const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
@@ -1480,7 +1481,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
     // Only making, claiming or rebuilding the worktree takes the thread's lease. A thread in its project's folder, or one
     // whose worktree is ready, is used as it is: a Git action does not wait for a terminal open in the thread, which
     // holds the lease for as long as it runs.
-    if (workspaceNeedsWriter(manager, manager.load(), placement)) {
+    if (await workspaceNeedsWriter(manager, manager.load(), placement)) {
       const lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace' })
       try {
         return await ensureOwnedTaskWorkspace(ctx, params, lease)
@@ -1500,7 +1501,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
   }
   const stored = manager.load()
   await assertWorktreeFolderConnected(stored?.worktreePath)
-  if (stored && worktreeNeedsRestore(manager, stored)) {
+  if (stored && await worktreeNeedsRestore(manager, stored)) {
     await manager.restore(project, undefined, heldThreadLease, (notice) => ctx.mms.orchestrator.noteThreadUpdate(threadId, notice.text, { messageId: notice.id, kind: 'warning' }))
     clearCleanupMarker(ctx.mms.threads.lifecycleStore, threadId)
   }
@@ -1541,16 +1542,19 @@ function terminalBeforeWork(ctx: HandlerContext, threadId: string, directory: st
   return !threadStartedWork(ctx, threadId, directory)
 }
 
-/** A worktree a retirement or rebuild left without its `.git`, or unfinished, that its reconstruction manifest can bring back. */
-function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata): boolean {
-  return (!existsSync(join(workspace.worktreePath, '.git')) || manager.rebuildUnfinished(workspace)) && manager.hasReconstructionManifest(workspace)
+/**
+ * A worktree a retirement or rebuild left without its `.git`, or unfinished, that its reconstruction manifest can bring
+ * back; or one saved, being saved or lost on the worktree list (`comesBackOnUse`).
+ */
+async function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata): Promise<boolean> {
+  return (!existsSync(join(workspace.worktreePath, '.git')) || manager.rebuildUnfinished(workspace)) && manager.hasReconstructionManifest(workspace) || await manager.comesBackOnUse(workspace)
 }
 
 /** Whether {@link ensureOwnedTaskWorkspace} has a worktree to claim, make or restore, which needs the thread's lease. */
-function workspaceNeedsWriter(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata | undefined, placement: ReturnType<typeof threadPlacement>): boolean {
+async function workspaceNeedsWriter(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata | undefined, placement: ReturnType<typeof threadPlacement>): Promise<boolean> {
   if (workspace?.prepared) return true
   if (placement === 'project-folder') return false
-  return !workspace || worktreeNeedsRestore(manager, workspace)
+  return !workspace || await worktreeNeedsRestore(manager, workspace)
 }
 
 /** Refusals that follow from a thread's worktree being the thread's own. Each has a fixed code the GUI can show copy for. */
@@ -2066,13 +2070,6 @@ function refuseDelete(ctx: HandlerContext, threadId: string): void {
     throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
 }
 
-/**
- * Whether a person confirmed the delete, so files that may be the only copy can go with it (`discard`): a window here, or
- * a person on another of the user's devices (a phone, or another computer, whose router passes `discard` from a window only).
- */
-const deleteByPerson = (ctx: HandlerContext): boolean =>
-  ctx.connection?.clientType === 'gui' || ctx.connection?.clientType === 'bridge'
-
 export async function dispatchMethod(
   ctx: HandlerContext,
   method: string,
@@ -2105,23 +2102,10 @@ async function dispatchNamed(ctx: HandlerContext, method: string, params: unknow
 async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'git.heads') checkGitReadParams(method, params)
   if (method === 'threads.delete') {
-    // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
+    // One reading of the lifecycle records for the whole delete: its checks, move and answer list them several times.
     const store = ctx.mms.threads?.lifecycleStore
     // Not named: the Git access check reads a local function by its bare name, so a `run` here would stand for every `run`.
-    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchDelete(ctx, method, params)) : dispatchDelete(ctx, method, params))
-  }
-  return dispatchAdmittedNow(ctx, method, params)
-}
-
-/**
- * Deleting an archived thread stops what still runs in it first, once nothing that would refuse the delete is found:
- * the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. A thread of
- * another computer (a qualified id) is routed to its owner, which stops it there.
- */
-async function dispatchDelete(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
-  if (isObject(params) && isLifecycleIdentity(params.threadId)) {
-    const threadId = params.threadId
-    await deleteStep('stopBeforeDelete', () => ctx.mms.stopThreadBeforeDelete?.(threadId, { human: deleteByPerson(ctx), discard: params.discard === true }))
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchAdmittedNow(ctx, method, params)) : dispatchAdmittedNow(ctx, method, params))
   }
   return dispatchAdmittedNow(ctx, method, params)
 }
@@ -3145,17 +3129,16 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'threads.delete': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
-      // Archive first, then delete: only an archived thread is deleted, and for good. One a delete left in the trash is finished.
+      // Archive first, then delete: only an archived thread is deleted, and for good. Its worktrees are saved and can be
+      // restored from Storage. One a delete left in the trash is finished.
       try {
         refuseDelete(ctx, threadId)
         const lifecycle = await deleteStep('delete', () => ctx.mms.deleteThreadForGood(threadId, {
-          human: deleteByPerson(ctx),
-          discard: asOptionalBoolean(p.discard, 'discard') === true,
           operationId: asOptionalString(p.operationId, 256),
           expectedGeneration: lifecycleExpectedGeneration(p)
         }))
         const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
-        return { threads: listedThreadsFor(ctx, threads), version, lifecycle: lifecycleForReply(lifecycle) }
+        return { threads: listedThreadsFor(ctx, threads), version, lifecycle }
       } finally {
         // Also after a refusal: a thread put back in Archived shows there again.
         ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
@@ -5691,7 +5674,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const inFlight = liveCheckpointTest(lookup.threadDirectory)
       const metadata = stored && lookup.projectPath && !provisioning ? await manager.verify(stored, { inFlight }) : stored
       // Never restores: the hover card and the active-project lookup call this for passive reads.
-      const marker = stored && !provisioning && !await access(stored.worktreePath).then(() => true, () => false) ? readCleanupMarker(ctx.mms.threads.lifecycleStore, lookup.threadId) : undefined
+      const gone = stored && !provisioning && !await access(stored.worktreePath).then(() => true, () => false)
+      // Saved and removed by storage cleanup (the worktree list says when), or retired by an older version (its marker).
+      const saved = gone ? await ctx.mms.worktreeList.atPath(stored.worktreePath) : undefined
+      const marker = saved?.state.kind === 'saved' || saved?.state.kind === 'sweeping'
+        ? { retiredAt: saved.state.at, rule: 'worktree-unused' as const }
+        : gone ? readCleanupMarker(ctx.mms.threads.lifecycleStore, lookup.threadId) : undefined
       // What the thread waits on, for the banner and the CLI; absent while nothing does. A thread recording into a hidden
       // store (no Git of its own) is read through `loadOrSnapshotAsync`, so it shows the banner too.
       const recovery = provisioning ? undefined : await threadRecovery(lookup.threadDirectory, lookup.projectPath, { inFlight })
@@ -7102,8 +7090,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // After the start's lifecycle pass, which finishes and checks the same records.
       await ctx.mms.untilStartupLifecycleDone()
       const plan = p.token === undefined ? undefined : asPlanToken(p.token)
-      if (plan?.keys.some((key) => key.startsWith(DELETED_CHAT_CLEANUP_KEY_PREFIX)) && !deleteByPerson(ctx))
-        throw new DomainRpcError('forbidden', 'Confirm cleanup of deleted threads in the Mousse app.')
       return { report: await ctx.mms.storageCleanup.run('manual', plan ? { plan } : undefined) }
     }
     // Dry run: what a run would remove or keep now. Changes nothing, so it is open to any local client too.

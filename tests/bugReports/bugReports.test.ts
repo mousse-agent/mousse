@@ -1,9 +1,10 @@
 // Bug reports: what a draft leaves out, how one bug is found again, filing and revoking, and which reports a release fixes.
+import { createServer } from 'node:http'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BugReportService } from '../../src/mms/bugReports/BugReportService'
+import { BugReportService, relayFetch } from '../../src/mms/bugReports/BugReportService'
 import { buildBugReportDraft, cleanReportText, finalDraft, prefilledIssueUrl } from '../../src/shared/bugReports'
 
 describe('a bug report draft', () => {
@@ -273,5 +274,23 @@ describe('the prefilled issue page', () => {
   it('keeps a body that fits whole, with no cut note', () => {
     const url = prefilledIssueUrl({ title: 'Short', body: 'Saving failed 😀' })
     expect(new URL(url).searchParams.get('body')).toBe('Saving failed 😀')
+  })
+})
+
+describe('the report service connection', () => {
+  it('passes over an address of the name that refuses, and reaches the next one (Happy Eyeballs)', async () => {
+    // Listening on 127.0.0.1 only: `localhost` also names ::1 first on most systems, which refuses.
+    const server = createServer((request, response) => {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ method: request.method }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as { port: number }
+      const response = await relayFetch(`http://localhost:${port}/v1/reports`, { method: 'POST', body: '{}' })
+      expect(await response.json()).toEqual({ method: 'POST' })
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
   })
 })

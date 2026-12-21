@@ -21,7 +21,7 @@ import { workModelDetail } from '../../../shared/bots/personal/chips'
 import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
-import { plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
+import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
 import { cardFileName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
@@ -251,7 +251,7 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
     ...(lateWords ? { late: lateWords } : {}),
     ...(nudge ? { nudge: true as const } : {}),
     ...(rowId !== latestCarrier(question) ? { nudged: true as const } : {}),
-    ...(question.spec.relay ? { thread: { threadId: question.spec.relay.threadId, title: question.spec.relay.title, ...(threadOptionsOf(question.spec) ? { options: threadOptionsOf(question.spec)! } : {}) } } : {})
+    ...(question.spec.relay ? { thread: { threadId: question.spec.relay.threadId, title: question.spec.relay.title, ...(threadOptionsOf(question.spec) ? { options: threadOptionsOf(question.spec)! } : {}), ...(cardViewOf(question.spec) ? { card: cardViewOf(question.spec)! } : {}) } } : {})
   }
 }
 
@@ -478,9 +478,10 @@ export class BotChatProjection {
       : work ?? (job ? { threadId: job.threadId, title: job.title } : undefined)
     // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
     const cards = row.author === 'bot' ? chatCards(row.cards, (id) => this.watcherResult(row, id)) : []
-    // A thread question whose options are not buttons: its options, one per line, as the thread wrote them.
+    // A thread question whose options are not buttons: its options, one per line, as the thread wrote them. A card of
+    // several: each question's answers by its number.
     const listed = asks ? threadOptionsOf(asks.spec) : undefined
-    const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : ''].filter(Boolean).join('\n\n')
+    const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : '', asks ? plainCard(asks.spec) : ''].filter(Boolean).join('\n\n')
     // A reply a work's result turn wrote (`job:work-reply:<work>:<n>`) answers that work.
     const forWork = row.author === 'bot' && row.activationId && !activation ? workReplyOf(this.store.activation(row.activationId)?.idempotencyKey) : undefined
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).

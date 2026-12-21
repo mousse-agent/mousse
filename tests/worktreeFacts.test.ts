@@ -8,16 +8,12 @@
  */
 import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
-import { verifyWorktreeFact } from '../src/mms/lifecycle/ResourceInventory'
-import { getExternalResourceClaims, unverifiedOwnerOver } from '../src/mms/lifecycle/LifecycleClaims'
 import { standardLinkedWorktreeAsync, trustedCheckoutsAsync, verifyPinsAsync } from '../src/mms/lifecycle/worktreeFacts'
 import type { WorktreeReconstructionManifest } from '../src/mms/lifecycle/WorktreeRetirementService'
-import { unverifiableThread } from './support/unverifiableThread'
 import * as gitPrograms from '../src/mms/git/repoPrograms'
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -47,7 +43,6 @@ function git(cwd: string, ...args: string[]): string {
 const gitVersion = (): number[] => (git(tmpdir(), '--version').match(/(\d+)\.(\d+)/) ?? []).slice(1).map(Number)
 const relativePathsSupported = (): boolean => { const [major = 0, minor = 0] = gitVersion(); return major > 2 || major === 2 && minor >= 48 }
 const repositoryIdOf = (commonDir: string): string => createHash('sha256').update(realpathSync(commonDir).toLowerCase()).digest('hex').slice(0, 32)
-const link = (target: string, path: string) => symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir')
 
 function tempRoot(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-worktree-facts-')))
@@ -67,70 +62,7 @@ function repository(root: string, name: string) {
   return { main, commonDir: join(main, '.git') }
 }
 
-/** Git processes started while `run` runs, read from Git's own trace. */
-async function gitStarts<T>(root: string, run: () => Promise<T>): Promise<{ value: T; starts: number }> {
-  const trace = join(root, `trace-${Math.random().toString(16).slice(2)}`)
-  mkdirSync(trace)
-  process.env.GIT_TRACE2_EVENT = trace
-  try {
-    const value = await run()
-    return { value, starts: readdirSync(trace).flatMap((file) => readFileSync(join(trace, file), 'utf8').split('\n').filter((line) => line.includes('"event":"start"'))).length }
-  } finally { delete process.env.GIT_TRACE2_EVENT }
-}
-
-/**
- * Git's own answer: the checkout opens, its real common directory is the recorded repository, its top level is the
- * folder itself, and `git worktree list --porcelain -z` in that repository lists it.
- */
-function gitVerifies(path: string, expectedRepository: string): boolean {
-  try {
-    const common = realpathSync(resolve(path, git(path, 'rev-parse', '--git-common-dir')))
-    if (createHash('sha256').update(common.toLowerCase()).digest('hex').slice(0, 32) !== expectedRepository) return false
-    if (realpathSync(git(path, 'rev-parse', '--show-toplevel')).toLowerCase() !== realpathSync(path).toLowerCase()) return false
-    const listed = git(common, '--git-dir', common, 'worktree', 'list', '--porcelain', '-z').split('\0').filter((field) => field.startsWith('worktree ')).map((field) => field.slice('worktree '.length))
-    return listed.some((entry) => resolve(entry).toLowerCase() === resolve(path).toLowerCase())
-  } catch { return false }
-}
-
-/** The ways a worktree is laid out or broken, applied to a fresh worktree `path` of the repository at `main`. */
-const LAYOUTS: Record<string, (path: string, main: string, root: string) => void> = {
-  plain: () => undefined,
-  locked: (path, main) => git(main, 'worktree', 'lock', '--reason', 'away', path),
-  'malformed HEAD': (path) => { const gitDir = gitDirOf(path); rmSync(join(gitDir, 'HEAD')); writeFileSync(join(gitDir, 'HEAD'), 'not a head\n') },
-  'core.bare in config.worktree': (path, main) => { git(main, 'config', 'extensions.worktreeConfig', 'true'); writeFileSync(join(gitDirOf(path), 'config.worktree'), '[core]\n\tbare = true\n') },
-  'core.worktree in config.worktree': (path, main, root) => { git(main, 'config', 'extensions.worktreeConfig', 'true'); mkdirSync(join(root, 'elsewhere'), { recursive: true }); writeFileSync(join(gitDirOf(path), 'config.worktree'), `[core]\n\tworktree = ${join(root, 'elsewhere').replace(/\\/g, '/')}\n`) },
-  'repositoryformatversion 2': (_path, main) => git(main, 'config', 'core.repositoryformatversion', '2'),
-  'uppercase object format': (_path, main) => { git(main, 'config', 'core.repositoryformatversion', '1'); git(main, 'config', 'extensions.objectFormat', 'SHA1') },
-  'version zero with object format': (_path, main) => { git(main, 'config', 'core.repositoryformatversion', '0'); git(main, 'config', 'extensions.objectFormat', 'sha1') },
-  'version zero with relative worktrees': (_path, main) => { git(main, 'config', 'core.repositoryformatversion', '0'); git(main, 'config', 'extensions.relativeWorktrees', 'true') },
-  'unknown extension': (_path, main) => { git(main, 'config', 'core.repositoryformatversion', '1'); git(main, 'config', 'extensions.noSuchExtension', 'true') },
-  'include in the repository config': (_path, main, root) => { writeFileSync(join(root, 'extra.gitconfig'), '[user]\n\tname = Included\n'); git(main, 'config', 'include.path', join(root, 'extra.gitconfig').replace(/\\/g, '/')) },
-  'admin folder is a junction': (path) => { const gitDir = gitDirOf(path); renameSync(gitDir, `${gitDir}-real`); link(`${gitDir}-real`, gitDir) },
-  'names another registration': (path, main) => { const other = join(dirname(path), 'other'); git(main, 'worktree', 'add', '-q', '-b', `other-${Math.random().toString(16).slice(2, 8)}`, other); const pointer = readFileSync(join(other, '.git'), 'utf8'); rmSync(join(path, '.git')); writeFileSync(join(path, '.git'), pointer) },
-  'repository moved, link left behind': (_path, main) => { renameSync(main, `${main}-moved`); link(`${main}-moved`, main) }
-}
 const gitDirOf = (path: string): string => readFileSync(join(path, '.git'), 'utf8').trim().slice('gitdir: '.length)
-/** Layouts that can reuse Mousse's repository safety check without asking Git about layout or registration. */
-const READER_ANSWERS = new Set(['plain', 'locked'])
-
-it('gives Git’s answer for every layout, without Git only for the standard one', async () => {
-  const root = tempRoot()
-  const store = new ResourceLifecycleStore({ profileId: '11111111-1111-4111-8111-111111111111', profileHome: join(root, 'home') })
-  const layouts = Object.entries(LAYOUTS)
-  if (relativePathsSupported()) layouts.push(['relative paths', () => undefined])
-  for (const [name, apply] of layouts) {
-    const repo = repository(root, `repo-${layouts.findIndex(([entry]) => entry === name)}`)
-    const id = repositoryIdOf(repo.commonDir)
-    const path = join(root, 'wt', name.replace(/\W+/g, '-'), 'main')
-    git(repo.main, 'worktree', 'add', '-q', ...(name === 'relative paths' ? ['--relative-paths'] : []), '-b', 'wt', path)
-    apply(path, repo.main, root)
-    const oracle = gitVerifies(path, id)
-    if (READER_ANSWERS.has(name)) await gitPrograms.checkRepoPrograms(path)
-    const { value, starts } = await gitStarts(root, () => verifyWorktreeFact(store, path, undefined, id))
-    expect({ name, verified: value === undefined }).toEqual({ name, verified: oracle })
-    expect({ name, git: starts > 0 }).toEqual({ name, git: !READER_ANSWERS.has(name) })
-  }
-})
 
 it('leaves even an absolute worktree to Git when Git may refuse a repository extension', async () => {
   if (!relativePathsSupported()) return
@@ -141,47 +73,6 @@ it('leaves even an absolute worktree to Git when Git may refuse a repository ext
   git(main, 'worktree', 'add', '-q', '--relative-paths', '-b', 'relative', join(root, 'relative'))
   expect(await standardLinkedWorktreeAsync(absolute, async () => 2_047)).toBeUndefined()
   expect(await standardLinkedWorktreeAsync(absolute, async () => 2_048)).toBeDefined()
-})
-
-it('Git checks the checkout itself when only safe.directory can trust it', async () => {
-  const root = tempRoot()
-  const store = new ResourceLifecycleStore({ profileId: '11111111-1111-4111-8111-111111111111', profileHome: join(root, 'home') })
-  const repo = repository(root, 'repo')
-  const id = repositoryIdOf(repo.commonDir)
-  const path = join(root, 'wt', 'main')
-  git(repo.main, 'worktree', 'add', '-q', '-b', 'wt', path)
-  // Git's own switch for treating every owner as someone else's: trust can only come from safe.directory.
-  process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1'
-  // Production strips inherited Git test switches. Pass this one to the real Git process only for this test, and keep
-  // the machine's system config out: CI images trust every folder there (`safe.directory = *`).
-  const normalEnv = gitPrograms.repoProgramEnv
-  vi.spyOn(gitPrograms, 'repoProgramEnv').mockImplementation((env) => ({ ...normalEnv(env), GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_NOSYSTEM: '1' }))
-  const config = join(root, 'global.gitconfig')
-  writeFileSync(config, '')
-  process.env.GIT_CONFIG_GLOBAL = config
-  writeFileSync(config, `[safe]\n\tdirectory = ${repo.main.replace(/\\/g, '/')}\n`)
-  const untrusted = await gitStarts(root, () => verifyWorktreeFact(store, path, undefined, id))
-  expect(untrusted.value).toMatch(/dubious ownership|not a git repository/i)
-  expect(untrusted.starts).toBeGreaterThan(0)
-  writeFileSync(config, `[safe]\n\tdirectory = ${path.replace(/\\/g, '/')}\n`)
-  const trusted = await gitStarts(root, () => verifyWorktreeFact(store, path, undefined, id))
-  expect(trusted.value).toBeUndefined()
-  expect(trusted.starts).toBeGreaterThan(0)
-  writeFileSync(config, '[safe]\n\tdirectory = *\n\tdirectory =\n')
-  expect(await verifyWorktreeFact(store, path, undefined, id)).toBeDefined()
-})
-
-it('holds a repository when a peer has a refused per-worktree Git setting', async () => {
-  const root = tempRoot()
-  const store = new ResourceLifecycleStore({ profileId: '11111111-1111-4111-8111-111111111111', profileHome: join(root, 'home') })
-  const repo = join(root, 'repo')
-  const peer = unverifiableThread(store, { id: 'peer', name: 'Peer', repo, how: 'intact' })
-  await gitPrograms.checkRepoPrograms(peer.worktree)
-  git(repo, 'config', 'extensions.worktreeConfig', 'true')
-  git(peer.worktree, 'config', '--worktree', 'core.gitProxy', 'forbidden-proxy')
-  expect(gitVerifies(peer.worktree, peer.repositoryId)).toBe(true)
-  const claims = await getExternalResourceClaims(store, new Set())
-  expect(unverifiedOwnerOver(claims, { repositoryIds: [peer.repositoryId] })?.taskId).toBe('peer')
 })
 
 it.skipIf(process.platform !== 'win32')('defers trust on a Windows UNC path to Git', async () => {

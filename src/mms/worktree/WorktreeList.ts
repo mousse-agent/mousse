@@ -17,7 +17,9 @@ import { chosenFolderHolding, folderConnectedReadOnly, worktreeRegistrationOf } 
  * (`check`): worktrees an older version made whose folder is there are added from their thread's `workspace.json` and the
  * workflow agents' records, and a record whose folder has gone since becomes lost, unless the folder's drive is not there.
  *
- * Nothing decides anything from the list yet: later steps move trimming, removal, bringing back and delete onto it.
+ * Trimming, save then delete, bringing back and a thread's delete act on the list. A deleted thread's worktrees are handed
+ * to it as the deleted thread's (`handToDeletedThread`); cleanup then saves and deletes them, and the saved work stays
+ * until the person forgets it.
  *
  * One process owns an installation (the service), so the records are read once and kept in memory. A change is kept at
  * once and written to its file in the background (a temporary file, synced, then renamed; one write at a time per
@@ -28,20 +30,40 @@ import { chosenFolderHolding, folderConnectedReadOnly, worktreeRegistrationOf } 
 /** The folder of the list inside the installation home. */
 export const WORKTREE_LIST_FOLDER = 'worktree-list'
 
-/** Who a worktree belongs to. A deleted thread's worktrees get an owner of their own in a later step. */
-export type WorktreeOwner =
+/** Who a worktree belongs to while its thread, subagent, dispatch job or workflow agent is there. */
+export type LiveWorktreeOwner =
   | { kind: 'thread'; profileId: string; threadId: string }
   | { kind: 'subagent'; profileId: string; threadId: string; parentThreadId: string }
   | { kind: 'dispatch'; profileId: string; jobId: string }
   | { kind: 'workflow'; profileId: string; threadId: string; agentId: string }
 
 /**
+ * A worktree of a thread the person deleted: `threadId` and `name` are the deleted thread's (the one the person chose to
+ * delete, also for its subagents' and workflow agents' worktrees), and `previous` is who it belonged to before.
+ */
+export interface DeletedThreadOwner { kind: 'deleted-thread'; profileId: string; threadId: string; name: string; previous: Exclude<LiveWorktreeOwner, { kind: 'dispatch' }> }
+
+/** Who a worktree belongs to. */
+export type WorktreeOwner = LiveWorktreeOwner | DeletedThreadOwner
+
+/**
+ * A worktree's save (`worktreeSave.ts`): one commit under `refs/mousse/saved/<record id>` holding its files, on top of the
+ * commit HEAD was on, with its staged state as a second parent. `branch` is the branch HEAD was on (empty: detached).
+ */
+export interface WorktreeSave { ref: string; commit: string; branch: string }
+
+/**
  * A worktree's one state. `live`: its folder is there. `trimmed`: there, with its dependency and build folders deleted.
- * `lost`: its folder was deleted outside Mousse. Later steps add `sweeping` and `saved`, each naming its save.
+ * `sweeping`: saved, and its folder is being deleted against the save from `aside`, where it was renamed to. `saved`:
+ * its folder is gone and Git no longer registers it; the save holds its files and brings it back when it is used. Both
+ * name the repository's common folder, where the save is.
+ * `lost`: its folder was deleted outside Mousse.
  */
 export type WorktreeState =
   | { kind: 'live' }
   | { kind: 'trimmed'; at: string }
+  | { kind: 'sweeping'; at: string; save: WorktreeSave; aside: string; commonDir: string }
+  | { kind: 'saved'; at: string; save: WorktreeSave; commonDir: string }
   | { kind: 'lost'; at: string }
 
 export interface WorktreeRecord {
@@ -82,6 +104,9 @@ export interface WorktreeCheckReport {
   live: number
   trimmed: number
   lost: number
+  /** Saved records, and records whose delete is under way: nothing on disk to compare until they are brought back. */
+  saved: number
+  sweeping: number
   /** Records left as they were because the folder's drive or folder root is not there, or it could not be read. */
   unchanged: number
   /** Records whose state changed (adopted ones not counted). */
@@ -119,9 +144,11 @@ function pacer(): () => Promise<void> {
 const isoTime = (value: unknown): string | undefined =>
   typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(Date.parse(value)).toISOString() : undefined
 
-/** The key a record is found by its owner with: the thread it works for, or the dispatch job. */
+/** The key a record is found by its owner with: the thread it works for, the dispatch job, or the deleted thread. */
 function ownerKey(owner: WorktreeOwner): string {
-  return owner.kind === 'dispatch' ? `dispatch:${owner.profileId}:${owner.jobId}` : `thread:${owner.profileId}:${owner.threadId}`
+  if (owner.kind === 'dispatch') return `dispatch:${owner.profileId}:${owner.jobId}`
+  if (owner.kind === 'deleted-thread') return `deleted:${owner.profileId}:${owner.threadId}`
+  return `thread:${owner.profileId}:${owner.threadId}`
 }
 
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0
@@ -134,14 +161,24 @@ function validOwner(value: unknown): value is WorktreeOwner {
     case 'subagent': return text(owner.threadId) && text(owner.parentThreadId)
     case 'dispatch': return text(owner.jobId)
     case 'workflow': return text(owner.threadId) && text(owner.agentId)
+    case 'deleted-thread': return text(owner.threadId) && typeof owner.name === 'string' && validOwner(owner.previous) && (owner.previous as WorktreeOwner).kind !== 'dispatch' && (owner.previous as WorktreeOwner).kind !== 'deleted-thread'
     default: return false
   }
+}
+
+function validSave(value: unknown): value is WorktreeSave {
+  const save = value as Partial<WorktreeSave> | undefined
+  return Boolean(save) && text(save!.ref) && save!.ref!.startsWith('refs/mousse/saved/') && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(save!.commit ?? '') && typeof save!.branch === 'string'
 }
 
 function validState(value: unknown): value is WorktreeState {
   const state = value as Partial<Record<string, unknown>> | undefined
   if (state?.kind === 'live') return true
-  return (state?.kind === 'trimmed' || state?.kind === 'lost') && isoTime(state.at) !== undefined
+  if (isoTime(state?.at) === undefined) return false
+  const commonDir = text(state!.commonDir) && isAbsolute(state!.commonDir)
+  if (state!.kind === 'sweeping') return commonDir && validSave(state!.save) && text(state!.aside) && isAbsolute(state!.aside)
+  if (state!.kind === 'saved') return commonDir && validSave(state!.save)
+  return state!.kind === 'trimmed' || state!.kind === 'lost'
 }
 
 function validRecord(value: unknown, id: string): value is WorktreeRecord {
@@ -158,6 +195,8 @@ export class WorktreeList {
   private readonly byOwner = new Map<string, Set<string>>()
   /** Each record's file write under way, the last one made. */
   private readonly writing = new Map<string, Promise<void>>()
+  /** What each live profile says uses a worktree now (`addUseCheck`). */
+  private readonly useChecks = new Map<string, (record: WorktreeRecord) => string | undefined>()
   private loading?: Promise<void>
   private startCheck?: Promise<WorktreeCheckReport>
 
@@ -192,6 +231,12 @@ export class WorktreeList {
   async ownedByThread(profileId: string, threadId: string): Promise<WorktreeRecord[]> {
     await this.ready()
     return [...this.byOwner.get(`thread:${profileId}:${threadId}`) ?? []].map((id) => this.byId.get(id)!).filter(Boolean)
+  }
+
+  /** The records of worktrees a deleted thread left (`handToDeletedThread`). */
+  async ownedByDeletedThread(profileId: string, threadId: string): Promise<WorktreeRecord[]> {
+    await this.ready()
+    return [...this.byOwner.get(`deleted:${profileId}:${threadId}`) ?? []].map((id) => this.byId.get(id)!).filter(Boolean)
   }
 
   async ownedByDispatch(profileId: string, jobId: string): Promise<WorktreeRecord[]> {
@@ -236,6 +281,54 @@ export class WorktreeList {
     }
   }
 
+  /**
+   * Changes the record's state when it is still one of `from` (and the record is the same worktree): undefined when it
+   * was not, so a change made meanwhile stands. Returns the record as written.
+   */
+  async changeState(id: string, from: ReadonlyArray<WorktreeState['kind']>, state: WorktreeState): Promise<WorktreeRecord | undefined> {
+    await this.ready()
+    let written: WorktreeRecord | undefined
+    await this.update(id, (current) => from.includes(current.state.kind) ? (written = { ...current, state }) : undefined)
+    return written
+  }
+
+  /**
+   * Hands the worktrees of thread `threadId` (its own, a subagent's under the subagent's id, and its workflow agents') to
+   * the deleted thread `deleted`, one write per record, whatever state each is in. A record already handed over stays as
+   * it is. Returns the records handed over now.
+   */
+  async handToDeletedThread(profileId: string, threadId: string, deleted: { threadId: string; name: string }): Promise<WorktreeRecord[]> {
+    const handed: WorktreeRecord[] = []
+    for (const record of await this.ownedByThread(profileId, threadId)) {
+      await this.update(record.id, (current) => {
+        if (current.owner.kind === 'dispatch' || current.owner.kind === 'deleted-thread' || current.owner.profileId !== profileId || current.owner.threadId !== threadId) return undefined
+        const next: WorktreeRecord = { ...current, owner: { kind: 'deleted-thread', profileId, threadId: deleted.threadId, name: deleted.name, previous: current.owner } }
+        handed.push(next)
+        return next
+      })
+    }
+    return handed
+  }
+
+  /**
+   * One profile's way to tell whether a worktree is in use now (a turn, queued messages, an open question, a terminal, a
+   * command, another thread working in it, a project folder inside it). The list is the installation's, so every live
+   * profile adds one; the returned function takes it away when the profile closes.
+   */
+  addUseCheck(profileId: string, check: (record: WorktreeRecord) => string | undefined): () => void {
+    this.useChecks.set(profileId, check)
+    return () => { if (this.useChecks.get(profileId) === check) this.useChecks.delete(profileId) }
+  }
+
+  /** Why the worktree is in use now in any live profile, or undefined. A check that fails counts as in use. */
+  inUse(record: WorktreeRecord): string | undefined {
+    for (const check of this.useChecks.values()) {
+      try { const reason = check(record); if (reason) return reason }
+      catch (error) { return (error as Error).message }
+    }
+    return undefined
+  }
+
   /** The worktree at `path` is on `branch` now (Mousse renamed the branch it made). */
   async renameBranch(path: string, branch: string): Promise<void> {
     await this.ready()
@@ -261,7 +354,7 @@ export class WorktreeList {
     const now = options.now ?? Date.now
     await this.ready()
     const pace = pacer()
-    const report: WorktreeCheckReport = { records: 0, adopted: 0, goneBeforeAdoption: 0, notRegistered: 0, live: 0, trimmed: 0, lost: 0, unchanged: 0, changed: 0, ms: 0 }
+    const report: WorktreeCheckReport = { records: 0, adopted: 0, goneBeforeAdoption: 0, notRegistered: 0, live: 0, trimmed: 0, saved: 0, sweeping: 0, lost: 0, unchanged: 0, changed: 0, ms: 0 }
     const disk = new DiskView(this.home)
     const seen = new Set<string>()
     const count = (state: WorktreeState | undefined): void => { if (state) report[state.kind]++; else report.unchanged++ }
@@ -304,6 +397,8 @@ export class WorktreeList {
     for (const before of [...this.byId.values()]) {
       if (stopping()) break
       if (seen.has(before.id)) continue
+      // A saved worktree has no folder to compare, and one being swept is finished by its profile (`finishSweeps`).
+      if (before.state.kind === 'saved' || before.state.kind === 'sweeping') { report[before.state.kind]++; continue }
       const state = await disk.stateOf(before.path, before.state, now())
       count(state)
       // Written only when it changed, onto the record as it is now; one moved or changed state meanwhile is left as it is.
@@ -316,6 +411,19 @@ export class WorktreeList {
     report.records = this.byId.size
     report.ms = Math.round(performance.now() - started)
     return report
+  }
+
+  /**
+   * Compares one live or trimmed record with the disk now, as the start-up check does: a folder that is gone while its
+   * drive and folder root are there makes it lost. Returns the record as it is after.
+   */
+  async observe(id: string, now = Date.now()): Promise<WorktreeRecord | undefined> {
+    await this.ready()
+    const before = this.byId.get(id)
+    if (!before || (before.state.kind !== 'live' && before.state.kind !== 'trimmed')) return before
+    const state = await new DiskView(this.home).stateOf(before.path, before.state, now)
+    if (state?.kind === 'lost') await this.update(id, (latest) => latest.state.kind === before.state.kind && latest.path === before.path ? { ...latest, state } : undefined)
+    return this.byId.get(id)
   }
 
   /** {@link check} with adoption, once for this list however many profiles start. */
@@ -580,7 +688,7 @@ export async function worktreeLastUsed(record: Pick<WorktreeRecord, 'path' | 'la
     // "XY path": the status letters, a space, then the path from the worktree's top.
     if (entry.length < 4 || looked++ >= STATUS_FILE_LIMIT) continue
     const file = await lstat(join(record.path, entry.slice(3))).catch(() => undefined)
-    if (file) changed(Math.max(file.mtimeMs, file.ctimeMs))
+    if (file) changed(file.mtimeMs)
     await pace()
   }
   return newest

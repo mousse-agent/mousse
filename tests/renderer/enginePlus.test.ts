@@ -23,10 +23,11 @@ const { EngineDevicesSection } = await import(
 const { forgetPlusSignIn } = await import('../../src/renderer/components/netEngine/EnginePlusGroup')
 const { removalText } = await import('../../src/renderer/components/netEngine/plusRows')
 
+const PICTURES = ['lilac', 'sorbet', 'lagoon', 'pistachio'].map((id) => ({ id, url: `https://plus.test/v1/avatars/${id}.webp` }))
 const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true }
 const LINKED: NetEnginePlus = {
   configured: true,
-  linked: true,
+  state: 'connected',
   plan: 'active',
   planId: 'plus',
   bulk: { allowance: 50 * 1024 ** 3, available: 20 * 1024 ** 3 },
@@ -35,8 +36,18 @@ const LINKED: NetEnginePlus = {
 
 function daemon(
   initial: Partial<NetEngineStatus> = {},
-  /** What `netEngine.plus.signIn` answers, and methods that fail with an error (its message is what shows). */
-  options: { signIn?: Record<string, unknown>; fails?: Record<string, Error> } = {}
+  /**
+   * What `netEngine.plus.signIn` answers, and methods that fail with an error (its message is what shows). For the
+   * picture picker: `setFailsOnce` fails the first `netEngine.plus.setPicture`, `setWaits` holds each one until it
+   * settles, and `offered` is what `netEngine.plus.pictures` answers after its first read.
+   */
+  options: {
+    signIn?: Record<string, unknown>
+    fails?: Record<string, Error>
+    setFailsOnce?: Error
+    setWaits?: Promise<unknown>
+    offered?: typeof PICTURES
+  } = {}
 ) {
   const state: { status: NetEngineStatus } = {
     status: {
@@ -58,10 +69,23 @@ function daemon(
     switch (method) {
       // Turning networking on brings Mousse ID up, signed out (a fresh install).
       case 'netEngine.enable':
-        state.status = { ...state.status, on: true, helper: { state: 'running' }, plus: { configured: true, linked: false } }
+        state.status = { ...state.status, on: true, helper: { state: 'running' }, plus: { configured: true, state: 'unlinked' } }
         return state.status
       case 'netEngine.plus.signIn':
         return options.signIn ?? { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
+      case 'netEngine.plus.pictures':
+        return { pictures: calls.filter(([name]) => name === method).length > 1 ? (options.offered ?? PICTURES) : PICTURES }
+      // The daemon saves the picture and answers the status with the new profile.
+      case 'netEngine.plus.setPicture': {
+        const failOnce = options.setFailsOnce
+        options.setFailsOnce = undefined
+        if (failOnce) throw failOnce
+        await options.setWaits
+        const plus = state.status.plus!
+        const url = PICTURES.find((picture) => picture.id === params.id)!.url
+        state.status = { ...state.status, plus: { ...plus, profile: { ...plus.profile!, avatarUrl: url, revision: plus.profile!.revision + 1 } } }
+        return state.status
+      }
       case 'netEngine.removeEverywhere.plan':
         return {
           hosts: [
@@ -160,11 +184,11 @@ const typeEmail = async (value: string) => {
 }
 /** The page the browser was sent to, last. */
 const opened = (d: ReturnType<typeof daemon>) => new URL(String(d.openLoginUrl.mock.calls.at(-1)?.[0 as never]))
-const PENDING = { configured: true, linked: false, link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 } }
+const PENDING = { configured: true, state: 'linking', link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 } }
 
 describe('Mousse ID in Settings → Devices', () => {
   it('shows nothing for Plus in a build without a Plus address', async () => {
-    daemon({ plus: { configured: false, linked: false } })
+    daemon({ plus: { configured: false, state: 'unlinked' } })
     await mount()
     expect(button('Continue with email')).toBeUndefined()
     expect(text()).not.toContain('Mousse ID')
@@ -172,7 +196,7 @@ describe('Mousse ID in Settings → Devices', () => {
 
   it('on an older Plus, leads with Continue with email and Continue with Google, and keeps a self-hosted relay a quiet link', async () => {
     forgetPlusSignIn(true)
-    daemon({ plus: { configured: true, linked: false } })
+    daemon({ plus: { configured: true, state: 'unlinked' } })
     await mount()
     const card = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
     // Plus is the first thing on the page, above the devices.
@@ -190,7 +214,7 @@ describe('Mousse ID in Settings → Devices', () => {
 
   it('signs in with email: the browser opens the Plus website with the code and email in the fragment, never the query', async () => {
     forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
+    const d = daemon({ plus: { configured: true, state: 'unlinked' } })
     await mount()
     await typeEmail(' ada@example.com ')
     await click(button('Continue with email'))
@@ -203,7 +227,7 @@ describe('Mousse ID in Settings → Devices', () => {
 
   it('asks for an email address before starting, and starts nothing for a bad one', async () => {
     forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
+    const d = daemon({ plus: { configured: true, state: 'unlinked' } })
     await mount()
     await typeEmail('ada')
     await click(button('Continue with email'))
@@ -214,7 +238,7 @@ describe('Mousse ID in Settings → Devices', () => {
 
   it('signs in with Google: the fragment names the provider', async () => {
     forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
+    const d = daemon({ plus: { configured: true, state: 'unlinked' } })
     await mount()
     await click(button('Continue with Google'))
     const page = opened(d)
@@ -224,7 +248,7 @@ describe('Mousse ID in Settings → Devices', () => {
 
   it('shows Finish in your browser with the code while the helper waits, opens the same page again, and can cancel', async () => {
     forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
+    const d = daemon({ plus: { configured: true, state: 'unlinked' } })
     await mount()
     await click(button('Continue with Google'))
     await d.change({ plus: PENDING })
@@ -240,7 +264,7 @@ describe('Mousse ID in Settings → Devices', () => {
 
   it('opens the same page again after Settings switched sections and back', async () => {
     forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
+    const d = daemon({ plus: { configured: true, state: 'unlinked' } })
     await mount()
     await typeEmail('ada@example.com')
     await click(button('Continue with email'))
@@ -276,7 +300,7 @@ describe('Mousse ID in Settings → Devices', () => {
     ['expired', 'The code expired. Sign in again.'],
     ['gone', 'Sign-in ended. Sign in again.']
   ])('says how a sign-in that did not finish ended: %s', async (linkResult, line) => {
-    daemon({ plus: { configured: true, linked: false, linkResult } })
+    daemon({ plus: { configured: true, state: 'unlinked', linkResult } })
     await mount()
     expect(text()).toContain(line)
     expect(button('Sign in with Mousse ID')).toBeTruthy()
@@ -407,22 +431,33 @@ describe('Mousse ID in Settings → Devices', () => {
     expect(statusLines()).toEqual([])
   })
 
-  it('says the typing allowance is used up, with no top-up, and the outage line while Plus is down', async () => {
+  it('says the typing allowance is used up, with no top-up', async () => {
     daemon({
-      plus: {
-        ...LINKED,
-        unreachableSince: 1_700_000_000,
-        relay: { interactive: { state: 'unfunded', bytesLeft: 0, refillError: 'balance_empty' } }
-      }
+      plus: { ...LINKED, relay: { interactive: { state: 'unfunded', bytesLeft: 0, refillError: 'balance_empty' } } }
     })
     await mount()
-    expect(statusLines()).toEqual([
-      'Typing allowance used up for this period.',
-      "Mousse ID can't be reached. Showing what was last known."
-    ])
+    expect(statusLines()).toEqual(['Typing allowance used up for this period.'])
     expect(text()).not.toMatch(/top up|paid/i)
-    // What was last known still shows.
-    expect(text()).toContain('Plus · Connected')
+  })
+
+  it.each([
+    ['connected', { state: 'connected' }, 'Plus · Connected', true],
+    ['degraded', { state: 'degraded' }, 'Plus · Limited', false],
+    ['offline', { state: 'offline', since: 1_700_000_000 }, `Plus · Offline since ${new Date(1_700_000_000_000).toLocaleString()}`, false]
+  ] as const)('shows green Connected only while Plus is connected: %s', async (_name, state, line, green) => {
+    daemon({ plus: { ...LINKED, ...state } as NetEnginePlus })
+    await mount()
+    const word = host.querySelector<HTMLElement>('[data-plus-state]')!
+    expect(word.dataset.plusState).toBe(state.state)
+    expect(text()).toContain(line)
+    expect(word.classList.contains('settings-status-ok')).toBe(green)
+    if (!green) {
+      expect(word.textContent).not.toContain('Connected')
+      expect(word.classList.contains('settings-status-warn')).toBe(true)
+      expect(word.title).not.toBe('')
+    }
+    // What was last known still shows, signed in.
+    expect(button('Sign out')).toBeTruthy()
   })
 
   it('says the linked account first, and opens the Plus dashboard from Manage in dashboard', async () => {
@@ -454,6 +489,162 @@ describe('Mousse ID in Settings → Devices', () => {
     await click(button('Sign out'))
     expect(d.called('netEngine.plus.refresh')).toHaveLength(1)
     expect(d.called('netEngine.plus.signOut')).toHaveLength(1)
+  })
+})
+
+describe('Choosing the Mousse ID picture', () => {
+  const PROFILED: NetEnginePlus = { ...LINKED, profile: { username: 'ada', avatarUrl: PICTURES[2]!.url, revision: 3 } }
+  const options = () => [...host.querySelectorAll<HTMLButtonElement>('.plus-picture-grid [role="radio"]')]
+  const marked = () => options().filter((option) => option.getAttribute('aria-checked') === 'true').map((option) => option.getAttribute('aria-label'))
+  const tabStops = () => options().filter((option) => option.tabIndex === 0).map((option) => option.getAttribute('aria-label'))
+  const focused = () => document.activeElement?.getAttribute('aria-label')
+  const press = async (key: string) => {
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    await flush()
+  }
+
+  it('offers Change picture only when the account has a profile', async () => {
+    daemon({ plus: LINKED })
+    await mount()
+    expect(button('Refresh')).toBeTruthy()
+    expect(button('Change picture')).toBeUndefined()
+    act(() => root.unmount())
+    root = createRoot(host)
+    daemon({ plus: PROFILED })
+    await mount()
+    expect(button('Change picture')).toBeTruthy()
+  })
+
+  it('marks the current picture, or none for an uploaded photo, and makes it the one tab stop', async () => {
+    const rows: Array<[string | undefined, string[], string]> = [
+      [PICTURES[2]!.url, ['Lagoon'], 'Lagoon'],
+      ['https://plus.test/v1/avatars/0f9e.webp', [], 'Lilac']
+    ]
+    for (const [avatarUrl, expectedMarked, stop] of rows) {
+      daemon({ plus: { ...LINKED, profile: { username: 'ada', avatarUrl, revision: 3 } } })
+      await mount()
+      await click(button('Change picture'))
+      expect(options()).toHaveLength(4)
+      expect(marked()).toEqual(expectedMarked)
+      expect(tabStops()).toEqual([stop])
+      expect(focused()).toBe(stop)
+      act(() => root.unmount())
+      root = createRoot(host)
+    }
+  })
+
+  it('moves with the arrow keys without saving, saves on Enter, and shows the new picture in the row', async () => {
+    const d = daemon({ plus: PROFILED })
+    await mount()
+    await click(button('Change picture'))
+    await press('ArrowRight')
+    expect(focused()).toBe('Pistachio')
+    expect(tabStops()).toEqual(['Pistachio'])
+    await press('ArrowRight')
+    expect(focused()).toBe('Lilac')
+    await press('ArrowLeft')
+    expect(focused()).toBe('Pistachio')
+    expect(d.called('netEngine.plus.setPicture')).toHaveLength(0)
+    expect(marked()).toEqual(['Lagoon'])
+    await press('Enter')
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'pistachio' }])
+    expect(marked()).toEqual(['Pistachio'])
+    const row = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
+    expect(row.querySelector('.settings-item-lead .plus-avatar img')?.getAttribute('src')).toBe(PICTURES[3]!.url)
+  })
+
+  it('picks with Space, and goes to the ends with Home and End', async () => {
+    const d = daemon({ plus: PROFILED })
+    await mount()
+    await click(button('Change picture'))
+    await press('End')
+    expect(focused()).toBe('Pistachio')
+    await press('Home')
+    expect(focused()).toBe('Lilac')
+    expect(d.called('netEngine.plus.setPicture')).toHaveLength(0)
+    await press(' ')
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'lilac' }])
+    expect(marked()).toEqual(['Lilac'])
+  })
+
+  it('keeps focus on the picture being saved: the arrow keys do not move until it is saved', async () => {
+    let saved!: () => void
+    const d = daemon({ plus: PROFILED }, { setWaits: new Promise<void>((resolve) => { saved = resolve }) })
+    await mount()
+    await click(button('Change picture'))
+    await press('ArrowRight')
+    await press('Enter')
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'pistachio' }])
+    await press('ArrowRight')
+    await press('Home')
+    expect(focused()).toBe('Pistachio')
+    expect(tabStops()).toEqual(['Pistachio'])
+    await act(async () => saved())
+    await flush()
+    expect(marked()).toEqual(['Pistachio'])
+    expect(focused()).toBe('Pistachio')
+  })
+
+  it('reads the list again once when a pick finds it no longer offered (a restart), then saves', async () => {
+    const restarted = new Error("That picture isn't offered any more. Pick another.")
+    const d = daemon({ plus: PROFILED }, { setFailsOnce: restarted })
+    await mount()
+    await click(button('Change picture'))
+    await press('ArrowRight')
+    await press('Enter')
+    expect(d.called('netEngine.plus.pictures')).toHaveLength(2)
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'pistachio' }, { id: 'pistachio' }])
+    expect(marked()).toEqual(['Pistachio'])
+    expect(host.querySelector('.plus-picture-picker [role="alert"]')).toBeNull()
+
+    // Plus really no longer offers it: the line shows, and it is not tried again.
+    act(() => root.unmount())
+    root = createRoot(host)
+    const gone = daemon({ plus: PROFILED }, { setFailsOnce: restarted, offered: PICTURES.slice(0, 3) })
+    await mount()
+    await click(button('Change picture'))
+    await press('ArrowRight')
+    await press('Enter')
+    expect(gone.called('netEngine.plus.setPicture')).toHaveLength(1)
+    expect(host.querySelector('.plus-picture-picker [role="alert"]')?.textContent).toBe(restarted.message)
+    expect(marked()).toEqual(['Lagoon'])
+  })
+
+  it('closes when the profile goes away, and stays closed when it comes back', async () => {
+    const d = daemon({ plus: PROFILED })
+    await mount()
+    await click(button('Change picture'))
+    expect(options()).toHaveLength(4)
+    await d.change({ plus: LINKED })
+    expect(host.querySelector('.plus-picture-picker')).toBeNull()
+    await d.change({ plus: PROFILED })
+    expect(button('Change picture')).toBeTruthy()
+    expect(host.querySelector('.plus-picture-picker')).toBeNull()
+  })
+
+  it('closes on Escape and gives focus back to Change picture, also when the pictures did not load', async () => {
+    daemon({ plus: PROFILED })
+    await mount()
+    await click(button('Change picture'))
+    expect(focused()).toBe('Lagoon')
+    await press('Escape')
+    expect(options()).toHaveLength(0)
+    expect(focused()).toBe('Change picture')
+    expect(button('Change picture')!.getAttribute('aria-expanded')).toBe('false')
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    daemon({ plus: PROFILED }, { fails: { 'netEngine.plus.pictures': new Error("Mousse ID can't be reached. Try again later.") } })
+    await mount()
+    await click(button('Change picture'))
+    expect(host.querySelector('.plus-picture-picker [role="alert"]')?.textContent).toBe("Mousse ID can't be reached. Try again later.")
+    expect(host.querySelector('[aria-busy="true"]')).toBeNull()
+    button('Change picture')!.focus()
+    await press('Escape')
+    expect(host.querySelector('.plus-picture-picker')).toBeNull()
+    expect(focused()).toBe('Change picture')
   })
 })
 
@@ -554,7 +745,7 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
   const BROWSER_URL = 'https://dash.mousse.work/link/r/abc#v=verifier'
   const BROWSER_PENDING: NetEnginePlus = {
     configured: true,
-    linked: false,
+    state: 'linking',
     link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: BROWSER_URL }
   }
   const typeCode = async (value: string) => {
@@ -568,7 +759,7 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
   const useCode = () => click(button('Use code'))
 
   it('offers one Sign in with Mousse ID button, with no email or Google in the app', async () => {
-    daemon({ plus: { configured: true, linked: false } })
+    daemon({ plus: { configured: true, state: 'unlinked' } })
     await mount()
     const card = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
     const controls = [...card.querySelectorAll('input, button')].map(
@@ -579,11 +770,11 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
   })
 
   it('on an older Plus (no browser page), opens its page with the code, then offers email and Google', async () => {
-    const d = daemon({ plus: { configured: true, linked: false } })
+    const d = daemon({ plus: { configured: true, state: 'unlinked' } })
     await mount()
     await click(button('Sign in with Mousse ID'))
     expect(opened(d).hash).toBe('#code=WXYZ-1234')
-    await d.change({ plus: { configured: true, linked: false, linkResult: 'expired' } })
+    await d.change({ plus: { configured: true, state: 'unlinked', linkResult: 'expired' } })
     expect(button('Sign in with Mousse ID')).toBeUndefined()
     expect(button('Continue with email')).toBeTruthy()
     expect(button('Continue with Google')).toBeTruthy()
@@ -591,7 +782,7 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
 
   it('opens the page Plus gave as it is, with no code added, and shows Finish in your browser with no code to check', async () => {
     const d = daemon(
-      { plus: { configured: true, linked: false } },
+      { plus: { configured: true, state: 'unlinked' } },
       { signIn: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: BROWSER_URL } }
     )
     await mount()
@@ -610,7 +801,7 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
 
   it('never opens a browser page that is not https', async () => {
     const d = daemon(
-      { plus: { configured: true, linked: false } },
+      { plus: { configured: true, state: 'unlinked' } },
       { signIn: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'javascript:alert(1)' } }
     )
     await mount()
@@ -679,7 +870,7 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
 
   it("shows the keyring line for a Plus key this computer couldn't save", async () => {
     const line = "Couldn't save the Mousse ID key in the system keyring. Try again."
-    daemon({ plus: { configured: true, linked: false } }, { fails: { 'netEngine.plus.signIn': new Error(line) } })
+    daemon({ plus: { configured: true, state: 'unlinked' } }, { fails: { 'netEngine.plus.signIn': new Error(line) } })
     await mount()
     await click(button('Sign in with Mousse ID'))
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(line)
@@ -749,7 +940,7 @@ describe('Sign in with networking off (release E2E, first run)', () => {
 
 describe('signed out after Plus had unlinked this computer already', () => {
   it('shows the signed-out card with Sign in and no error', async () => {
-    daemon({ plus: { configured: true, linked: false, linkResult: 'unlinked' } })
+    daemon({ plus: { configured: true, state: 'unlinked', linkResult: 'unlinked' } })
     await mount()
     expect(text()).toContain('Sign in')
     expect(document.querySelector('[role="alert"]')).toBeNull()

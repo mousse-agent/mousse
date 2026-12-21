@@ -187,8 +187,8 @@ it('forks applets with isolated state, survives source deletion, and serves side
   // Deleting the source thread leaves the fork's applets readable, exportable, and writable.
   const sourceDir = main.threads.getThreadDir(thread.id)
   await request(main, 'threads.archive', { threadId: thread.id, archived: true })
-  await main.deleteThreadForGood(thread.id, { human: true, discard: true })
-  await main.storageCleanup.deletesSettled()
+  await main.deleteThreadForGood(thread.id)
+  await main.deletesSettled()
   expect(main.threads.lifecycleStore.require(thread.id).state).toBe('purged')
   rmSync(sourceDir, { recursive: true, force: true })
   expect(await request(main, 'applets.get', forkParams)).toMatchObject({ threadId: fork.threadId })

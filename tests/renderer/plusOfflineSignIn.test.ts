@@ -23,7 +23,7 @@ const daemon = (onEnable: () => void) => {
         calls.push(method)
         if (method === 'netEngine.enable') onEnable()
         if (method === 'netEngine.status')
-          return { on: true, helper: { state: 'running' }, plus: { configured: true, linked: false }, devices: [], approvals: [] }
+          return { on: true, helper: { state: 'running' }, plus: { configured: true, state: 'unlinked' }, devices: [], approvals: [] }
         return {}
       })
     },

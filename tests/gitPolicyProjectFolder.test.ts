@@ -46,7 +46,7 @@ const state = () => ({
 })
 
 describe('under MOUSSE_GIT_POLICY=refuse, a thread in its project folder', () => {
-  it('a turn, Undo and the purge of the thread need nothing they are not allowed', async () => {
+  it('a turn, Undo and the delete of the thread need nothing they are not allowed', async () => {
     // A thread as the lifecycle store knows it, and the person's own uncommitted work: a staged edit and a new file.
     const profile = join(f.home, 'profile'), task = join(profile, 'thread-data', 'task')
     mkdirSync(task, { recursive: true }); writeFileSync(join(task, 'meta.json'), JSON.stringify({ id: 'task' })); writeFileSync(join(task, 'messages.json'), '[]')
@@ -78,14 +78,12 @@ describe('under MOUSSE_GIT_POLICY=refuse, a thread in its project folder', () =>
     expect(f.read(f.repo, 'mine.txt')).toBe('the person\'s\n')
     expect(state()).toEqual(before)
 
-    // Trash, then purge: the thread's refs go, nothing in the folder does.
-    expect(plain(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/mousse/threads/task/')).not.toBe('')
-    const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} })
-    await coordinator.trash({ taskId: 'task', operationId: 'trash' })
-    const preview = await coordinator.cleanup.preview('task')
-    expect(preview.blockers).toEqual([])
-    expect((await coordinator.purge({ taskId: 'task', operationId: 'purge', expectedGeneration: preview.generation, previewDigest: preview.digest })).state).toBe('purged')
-    expect(plain(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/mousse/threads/task/', 'refs/mousse/changes/')).toBe('')
+    // The delete moves the thread aside and runs no Git in the folder: its refs and the person's files stay.
+    const refs = plain(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/mousse/threads/task/', 'refs/mousse/changes/')
+    expect(refs).not.toBe('')
+    const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {} })
+    expect((await coordinator.trash({ taskId: 'task', operationId: 'trash' })).state).toBe('trashed')
+    expect(plain(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/mousse/threads/task/', 'refs/mousse/changes/')).toBe(refs)
     expect(f.read(f.repo, 'mine.txt')).toBe('the person\'s\n')
     expect(state()).toEqual(before)
 

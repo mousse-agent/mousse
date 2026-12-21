@@ -6,6 +6,16 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Deleting a thread is faster, and its worktrees are now saved instead of kept on disk, so they no longer fill it up.
+- Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
+- Bug reports still go through when one Mousse Plus server is down.
+- A phone's routes in Settings → Devices no longer list this computer's tunnels and relays, so removing one there can't turn them off for every device. Manage them in Reach this computer.
+- Worktrees unused for 14 days (subagents after 1 day) are now saved and removed to free space, and come back with their files when you use the thread.
+- A bot's header now names the work it is doing, not work held for hours, and its work list shows each task's status in full with tooltips beside the list.
+- A bot's automation run that was cut off and left waiting for you now ends when the automation runs again, so it no longer sits held for hours.
+- When a thread a bot started asks you several questions at once, the bot can show them as one card in its chat, and one Send passes all your answers to the thread as yours.
+- When a phone or another computer picks a model this computer refuses, it now shows the reason instead of "couldn't confirm".
+- A bot's side panel opens again after you have looked at an automation run on the Automations page.
 - Storage cleanup now frees space by deleting node_modules and build folders from worktrees unused for 3 days (subagents after 1 day); the next build installs them again.
 - A bot that hands your request off to work now always says what it is doing, and a longer reply it writes then is no longer cut to nothing.
 - When you message a bot while it is still answering, the reply it already wrote now shows instead of being dropped.
@@ -17,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
 - Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.
 - A bot's browser tabs now show even when the thread right panel is closed.
+- Opening a new browser tab from your phone no longer crashes the desktop app while the phone controls the browser.
 - Hosted Mousse Groups now receive new messages live without a manual refresh, and if live updates drop they quietly reconnect and check for new messages in the background.
 - Group chats now use the same message box as personal bot chats, with emoji, dictation, keyboard shortcuts, and the `@` bot picker built in. Attachments stay hidden until Groups support files.
 - Group chats now open a bot picker when you type `@`, send resolved bot mentions when the Group engine supports them, and show a plain notice instead of silently ignoring `@Name` when it does not or when the bot is not in the channel.
@@ -259,6 +270,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 - Your Mousse ID now shows its picture and username in the sidebar and in Settings.
+- You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
+- The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

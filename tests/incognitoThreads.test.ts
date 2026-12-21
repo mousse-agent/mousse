@@ -560,40 +560,35 @@ describe('incognito chats in the service', () => {
   })
 
   it('finishes a chat a failed move left halfway into the trash, and never puts one back in Archived (D5)', async () => {
-    const halfway = incognito('Left draining')
-    const unrecorded = incognito('Left in the trash with no delete recorded')
+    const halfway = incognito('Left halfway')
+    const later = incognito('Moved into the trash by a later start')
     const store = mms.threads.lifecycleStore
     const settle = store.withMutationSettlement.bind(store)
-    const failing = new Set([halfway.id, unrecorded.id])
+    let busy = true
     vi.spyOn(store, 'withMutationSettlement').mockImplementation(<T,>(taskId: string, operationId: string, fn: () => T): T => {
-      // The settlement after the fence fails once for each: the move stops with the record draining.
-      if (failing.delete(taskId)) throw new Error('EBUSY: resource busy or locked')
+      // The settlement after the fence fails while a file is held: each move stops after its fence.
+      if (busy && (taskId === halfway.id || taskId === later.id)) throw new Error('EBUSY: resource busy or locked')
       return settle(taskId, operationId, fn)
     })
-    for (const chat of [halfway, unrecorded]) {
-      await mms.incognitoReaper.reap(chat.id)
-      expect(store.get(chat.id)?.state, chat.name).toBe('draining')
-    }
-    // The reaper is held off (its delete is committed and would go on at once), so the passes below meet them alone.
+    for (const chat of [halfway, later]) await mms.incognitoReaper.reap(chat.id)
     await mms.incognitoReaper.stop()
-    // A cleanup pass keeps the delete recorded for both, though neither is in the trash yet: it is committed.
-    await mms.storageCleanup.run('manual')
-    const deletes = (mms as unknown as { threadDeletes: { committed(id: string): boolean; forgetIntent(id: string): void } }).threadDeletes
-    for (const chat of [halfway, unrecorded]) expect(deletes.committed(chat.id), chat.name).toBe(true)
-    // One whose record is lost anyway (an older version's trash) has its move finished, as a start does...
-    deletes.forgetIntent(unrecorded.id)
-    await mms.lifecycle.recover(unrecorded.id)
-    expect(store.get(unrecorded.id)?.state).toBe('trashed')
-    // ...and the start's pass leaves it in the trash, never back in Archived.
-    expect(await mms.finishCutShortDeletes()).toContainEqual(expect.objectContaining({ taskId: unrecorded.id, outcome: 'kept' }))
-    expect(store.get(unrecorded.id)?.state).toBe('trashed')
-    expect(mms.threads.getThread(unrecorded.id)).toBeUndefined()
-    // Started again, the reaper finds both where they are, finishes the move of the one left draining, and deletes both.
-    mms.incognitoReaper.start()
-    for (const chat of [halfway, unrecorded]) {
-      await mms.incognitoReaper.reap(chat.id)
-      expect(store.get(chat.id)?.state, chat.name).toBe('purged')
+    await mms.deletesSettled()
+    // The delete is recorded all the same: both stay committed, never back in Archived.
+    const deletes = (mms as unknown as { threadDeletes: { committed(id: string): boolean } }).threadDeletes
+    for (const chat of [halfway, later]) {
+      expect(store.get(chat.id)?.state, chat.name).toBe('deleting')
+      expect(deletes.committed(chat.id), chat.name).toBe(true)
     }
+    busy = false
+    // One whose move a start finished is in the trash and still recorded as deleting: the start's pass deletes both.
+    await mms.lifecycle.recover(later.id)
+    expect(store.get(later.id)?.state).toBe('deleting')
+    expect(mms.threads.getThread(later.id)).toBeUndefined()
+    const { finishing, returned } = await mms.finishCutShortDeletes()
+    expect(finishing.sort()).toEqual([halfway.id, later.id].sort())
+    expect(returned).toEqual([])
+    await mms.deletesSettled()
+    for (const chat of [halfway, later]) expect(store.get(chat.id)?.state, chat.name).toBe('purged')
   }, 60_000)
 
   it('finishes the move of a thread of the chat left halfway into the trash, then deletes them together (D5)', async () => {
@@ -615,6 +610,7 @@ describe('incognito chats in the service', () => {
     await expect(mms.lifecycle.trash({ taskId: side, operationId: randomUUID() })).rejects.toThrow('EBUSY')
     expect(store.get(side)?.state).toBe('draining')
     await mms.incognitoReaper.reap(chat.id)
+    await mms.deletesSettled()
     for (const id of [chat.id, side]) expect(store.get(id)?.state, id).toBe('purged')
   }, 60_000)
 
@@ -634,13 +630,15 @@ describe('incognito chats in the service', () => {
     })) as typeof store.update)
     await mms.incognitoReaper.reap(chat.id)
     const left = store.get(chat.id)!
-    expect(left.state).toBe('trash-moving')
+    expect(left.state).toBe('deleting')
+    expect(currentLifecycleOperation(left)?.phase).toBe('move-prepared')
     // The record still names the folder it left, and the list read afresh (as after a restart) has no row for it.
     expect(existsSync(join(left.location, 'meta.json'))).toBe(false)
     ;(mms.threads as unknown as { invalidateListCache(): void }).invalidateListCache()
     expect(mms.threads.listAllThreads().some((thread) => thread.id === chat.id)).toBe(false)
     expect(mms.threads.getThread(chat.id)).toBeUndefined()
     await mms.incognitoReaper.reap(chat.id)
+    await mms.deletesSettled()
     expect(store.get(chat.id)?.state).toBe('purged')
   }, 60_000)
 
@@ -673,6 +671,7 @@ describe('incognito chats in the service', () => {
     })
     await mms.incognitoReaper.reap(chat.id)
     expect(late).toEqual([{ routed: false, focused: false, deleted: true }, { routed: false, focused: false, deleted: true }])
+    await mms.deletesSettled()
     for (const id of [chat.id, helper.threadId]) expect(store.get(id)?.state, id).toBe('purged')
     expect(mms.orchestrator.residency.isViewed(chat.id)).toBe(false)
   }, 60_000)
@@ -692,12 +691,13 @@ describe('incognito chats in the service', () => {
     })
     await mms.incognitoReaper.reap(chat.id)
     expect(told).toEqual([chat.id, helper.threadId, agent.id].map(() => ({ routed: false, focused: false, deleted: true })))
-    // The trash failed: nothing went back, nothing was shown, and the chat stays committed.
-    expect(store.get(chat.id)?.state ?? 'active').toBe('active')
+    // The move of one thread failed: nothing went back, nothing was shown, and the chat stays committed.
+    expect(store.get(chat.id)?.state).toBe('deleting')
     for (const threadId of [chat.id, helper.threadId, agent.id]) expect(mms.orchestrator.residency.isViewed(threadId), threadId).toBe(false)
     expect(await focus(chat.id)).toEqual({ routed: false, focused: false, deleted: true })
     // The next try goes on from there, whatever a window shows.
     await mms.incognitoReaper.reap(chat.id)
+    await mms.deletesSettled()
     for (const id of [chat.id, helper.threadId]) expect(store.get(id)?.state, id).toBe('purged')
   }, 60_000)
 
@@ -715,22 +715,20 @@ describe('incognito chats in the service', () => {
     await expect(runs.start(start(ordinary.id), { connectionId: 'window', source: 'gui' } as never)).rejects.not.toThrow('cannot run workflows')
   }, 60_000)
 
-  it('finishes a committed delete as it was recorded when someone deletes the chat again, and never puts it back', async () => {
+  it('finishes a committed delete when someone deletes the chat again after its data could not be deleted, and never puts it back', async () => {
     const chat = incognito()
     const store = mms.threads.lifecycleStore
     const deletes = (mms as unknown as { threadDeletes: { committed(id: string): boolean } }).threadDeletes
-    const purge = vi.spyOn(mms.lifecycle.cleanup, 'purge').mockRejectedValue(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }))
+    const removeOwnData = vi.spyOn(mms as unknown as { removeDeletedThreadData(taskId: string, location: string): Promise<void> }, 'removeDeletedThreadData').mockRejectedValue(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }))
     await mms.incognitoReaper.reap(chat.id)
-    expect(store.get(chat.id)?.state).toBe('trashed')
+    await mms.deletesSettled()
+    expect(store.get(chat.id)?.state).toBe('deleting')
     expect(deletes.committed(chat.id)).toBe(true)
-    // A Delete from a window or a script, as for any thread in the trash: it goes on with the committed record.
-    await as('gui', { id: 'window' })('threads.delete', { threadId: chat.id }).catch(() => undefined)
-    await mms.storageCleanup.deletesSettled()
-    expect(deletes.committed(chat.id)).toBe(true)
-    expect(store.get(chat.id)?.state).toBe('trashed')
     expect(mms.threads.getThread(chat.id)).toBeUndefined()
-    purge.mockRestore()
-    await mms.incognitoReaper.reap(chat.id)
+    // A Delete from a window or a script, as for any thread in the trash: it goes on from there.
+    removeOwnData.mockRestore()
+    await as('gui', { id: 'window' })('threads.delete', { threadId: chat.id })
+    await mms.deletesSettled()
     expect(store.get(chat.id)?.state).toBe('purged')
   }, 60_000)
 
@@ -745,6 +743,7 @@ describe('incognito chats in the service', () => {
     })
     const ended = await Promise.race([mms.incognitoReaper.reap(chat.id).then(() => 'ended'), new Promise((resolve) => setTimeout(() => resolve('stuck'), 20_000))])
     expect(ended).toBe('ended')
+    await mms.deletesSettled()
     expect(mms.threads.lifecycleStore.get(chat.id)?.state).toBe('purged')
   }, 60_000)
 
@@ -807,6 +806,7 @@ describe('incognito chats in the service', () => {
 
     // No window shows it: its wait ends.
     await mms.incognitoReaper.reap(chat.id)
+    await mms.deletesSettled()
 
     for (const id of members) {
       expect(mms.threads.getThread(id), id).toBeUndefined()

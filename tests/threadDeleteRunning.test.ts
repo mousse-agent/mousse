@@ -221,15 +221,16 @@ it('closes a late MCP listener when a profile stops during worker startup', asyn
   }
 })
 
-/** Delete answers with the thread in the trash, its delete recorded; storage cleanup purges it right after. */
+/** Delete answers with the thread moved aside into the trash; its data is deleted in the background right after. */
 async function expectDeleted(services: MmsProfileServices, reply: { lifecycle: { state: string } }): Promise<void> {
-  expect(reply.lifecycle.state).toBe('trashed')
+  expect(reply.lifecycle.state).toBe('deleting')
   const { taskId } = reply.lifecycle as { taskId?: string }
-  await services.storageCleanup.deletesSettled()
+  await services.deletesSettled()
   expect(services.threads.lifecycleStore.require(taskId!).state).toBe('purged')
 }
 
-const stopsFor = (services: MmsProfileServices) => vi.spyOn(services as unknown as { stopRunsForDelete: (ids: readonly string[]) => Promise<void> }, 'stopRunsForDelete')
+/** Every Stop the profile makes: a refused delete makes none. */
+const stopsFor = (services: MmsProfileServices) => vi.spyOn(services.orchestrator, 'stopThread')
 
 /** A Git repository opened as a project of the profile, for threads with worktrees. */
 function project(f: Harness): { repo: string; projectId: string } {
@@ -268,25 +269,60 @@ function sharedSubagent(f: Harness, parentId: string, sharedPath: string): Threa
   })
 }
 
-/** Nothing of `threadId` was touched: listed, active, its turn running and its queue as it was. */
-function untouched(p: Awaited<ReturnType<typeof profile>>, threadId: string, queued = 1): void {
+/** Nothing of `threadId` was touched: listed, active, and its turn running (or not) with its queue as it was. */
+function untouched(p: Awaited<ReturnType<typeof profile>>, threadId: string, queued = 1, running = 1): void {
   expect(p.f.services.threads.getThread(threadId)).toBeDefined()
   expect(p.f.services.threads.lifecycleStore.get(threadId)?.state ?? 'active').toBe('active')
-  expect(p.adapter.live(threadId)).toBe(1)
+  expect(p.adapter.live(threadId)).toBe(running)
   expect(p.pending(threadId)).toBe(queued)
 }
 
-describe('a delete that will be refused stops nothing', () => {
-  it('a thread the deleted one launched, still running: neither turn is stopped', async () => {
+describe('a delete is refused, stopping nothing, while anything runs in the thread', () => {
+  it('its own turn runs: the turn and its queue go on, and nothing moves', async () => {
+    const p = await profile()
+    try {
+      const target = await p.thread('still running')
+      const subagent = p.f.services.threads.createThread('its subagent', undefined, undefined, { started: true, lineage: { parentThreadId: target.id, rootThreadId: target.id, relationship: 'subagent' } })
+      await p.run(target.id)
+      archived(p.f.services.threads, target.id)
+      const folder = p.f.services.threads.getThreadDir(target.id)
+      const stops = stopsFor(p.f.services)
+      // Its send, waiting for the turn, is work of the thread the delete would remove.
+      await expect(p.f.rpc.request('threads.delete', { threadId: target.id })).rejects.toThrow(/work in this thread or its subagent threads is still active/)
+      expect(stops).not.toHaveBeenCalled()
+      untouched(p, target.id)
+      expect(existsSync(join(folder, 'meta.json'))).toBe(true)
+      expect(p.f.services.threads.getThread(subagent.id)).toBeDefined()
+      expect(p.f.services.threads.lifecycleStore.get(subagent.id)?.state ?? 'active').toBe('active')
+    } finally {
+      await p.close()
+    }
+  })
+
+  it('a turn of its subagent runs: the delete is refused and the subagent goes on', async () => {
+    const p = await profile()
+    try {
+      const target = await p.thread('parent at rest')
+      const subagent = p.f.services.threads.createThread('working subagent', undefined, undefined, { started: true, lineage: { parentThreadId: target.id, rootThreadId: target.id, relationship: 'subagent' } })
+      await p.run(subagent.id, false)
+      archived(p.f.services.threads, target.id)
+      await expect(p.f.rpc.request('threads.delete', { threadId: target.id })).rejects.toThrow(/work in this thread or its subagent threads is still active/)
+      untouched(p, target.id, 0, 0)
+      expect(p.adapter.live(subagent.id)).toBe(1)
+    } finally {
+      await p.close()
+    }
+  })
+
+  it('a thread it launched still runs', async () => {
     const p = await profile()
     try {
       const creator = await p.thread('creator')
       const launched = p.f.services.threads.createThread('launched by it', undefined, undefined, { started: true, createdByThreadId: creator.id })
-      await p.run(creator.id)
       await p.run(launched.id, false)
       archived(p.f.services.threads, creator.id)
       await expect(p.f.rpc.request('threads.delete', { threadId: creator.id })).rejects.toThrow(/a thread it launched is still running/)
-      untouched(p, creator.id)
+      untouched(p, creator.id, 0, 0)
       expect(p.adapter.live(launched.id)).toBe(1)
       expect(p.f.services.threads.getThread(launched.id)).toBeDefined()
     } finally {
@@ -296,22 +332,19 @@ describe('a delete that will be refused stops nothing', () => {
 })
 
 describe('other threads keep working through a delete', () => {
-  it('deletes a running thread while another streams: the other keeps streaming, and its queue stays', async () => {
+  it('deletes a thread while another streams: the other keeps streaming, and its queue stays', async () => {
     const p = await profile()
     try {
       const target = await p.thread('to delete')
       const other = await p.thread('still working')
-      await p.run(target.id)
       await p.run(other.id)
       archived(p.f.services.threads, target.id)
       const stops = stopsFor(p.f.services)
       const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
       await expectDeleted(p.f.services, reply)
       expect(p.f.services.threads.getThread(target.id)).toBeUndefined()
-      expect(p.adapter.live(target.id)).toBe(0)
-      // Only the deleted thread was stopped.
-      expect(stops).toHaveBeenCalledTimes(1)
-      expect(stops.mock.calls[0]![0]).toEqual([target.id])
+      // The other thread's turn was never stopped.
+      expect(stops.mock.calls.filter(([threadId]) => threadId === other.id)).toEqual([])
       untouched(p, other.id)
       expect(p.f.services.orchestrator.isTurnActive(other.id)).toBe(true)
       // Its thread still reads and writes: a window's read answers, and another message joins the queue.
@@ -321,36 +354,6 @@ describe('other threads keep working through a delete', () => {
       await waitFor(() => p.pending(other.id) === 2, 'the next message to be queued')
       expect(p.adapter.live(other.id)).toBe(1)
     } finally {
-      await p.close()
-    }
-  })
-
-  it('deletes it while another thread\'s send is still being set up (no turn yet), and that send goes on', async () => {
-    const p = await profile()
-    let release = () => {}
-    try {
-      const target = await p.thread('to delete')
-      const other = await p.thread('starting')
-      await p.run(target.id)
-      // The other thread's send waits for its repository or a folder prompt: it is being handled, with no turn yet.
-      const orchestrator = p.f.services.orchestrator as unknown as { sendOwned: (...args: unknown[]) => Promise<unknown> }
-      const sendOwned = orchestrator.sendOwned.bind(p.f.services.orchestrator)
-      const hold = new Promise<void>((resolve) => { release = resolve })
-      vi.spyOn(orchestrator, 'sendOwned').mockImplementation(async (...args: unknown[]) => {
-        if ((args[2] as { threadId?: string } | undefined)?.threadId === other.id) await hold
-        return sendOwned(...args)
-      })
-      p.sends.push(p.f.rpc.request('orchestrator.send', { threadId: other.id, content: 'hello' }).catch(() => undefined))
-      await waitFor(() => p.f.services.orchestrator.getOwnedActivity().send === 2, 'the other send to be handled')
-      archived(p.f.services.threads, target.id)
-      const reply = await p.f.rpc.request<{ lifecycle: { state: string } }>('threads.delete', { threadId: target.id })
-      await expectDeleted(p.f.services, reply)
-      expect(p.adapter.live(target.id)).toBe(0)
-      release()
-      await waitFor(() => p.adapter.live(other.id) === 1, 'the other thread\'s turn to start')
-    } finally {
-      release()
-      vi.restoreAllMocks()
       await p.close()
     }
   })
@@ -384,14 +387,13 @@ describe('a delete is refused, stopping nothing, while other work touches what i
       const at = project(p.f)
       const { thread: target, workspace } = await worktreeThread(p.f, at, 'to delete')
       const other = await p.thread('in its worktree')
-      await p.run(target.id)
       await p.run(other.id, false)
       worksIn(p.f, other.id, workspace)
       archived(p.f.services.threads, target.id)
       const stops = stopsFor(p.f.services)
       await expect(p.f.rpc.request('threads.delete', { threadId: target.id })).rejects.toThrow(/another thread is working in its worktree/)
       expect(stops).not.toHaveBeenCalled()
-      untouched(p, target.id)
+      untouched(p, target.id, 0, 0)
       expect(p.adapter.live(other.id)).toBe(1)
     } finally {
       await p.close()
@@ -405,7 +407,6 @@ describe('a delete is refused, stopping nothing, while other work touches what i
     try {
       const target = await p.thread('to delete')
       const other = await p.thread('makes the send')
-      await p.run(target.id)
       archived(p.f.services.threads, target.id)
       const hold = new Promise<void>((resolve) => { release = resolve })
       const orchestrator = p.f.services.orchestrator
@@ -413,13 +414,13 @@ describe('a delete is refused, stopping nothing, while other work touches what i
       vi.spyOn(orchestrator, 'getBoundThreadId').mockReturnValue(null)
       send = runInWorkScope({ threadIds: [other.id] }, () => orchestrator.send({ content: 'hello' } as never))
       await waitFor(() => orchestrator.getOwnedWork().some((entry) => entry.label === 'send'), 'the send to be in flight')
-      // The profile's, never the scope of the work that made it. (The target's own send is in flight too.)
-      const sends = orchestrator.getOwnedWork().filter((entry) => entry.label === 'send' && entry.scope?.threadIds[0] !== target.id)
+      // The profile's, never the scope of the work that made it.
+      const sends = orchestrator.getOwnedWork().filter((entry) => entry.label === 'send')
       expect(sends.map((entry) => entry.scope)).toEqual([null])
       const stops = stopsFor(p.f.services)
       await expect(p.f.rpc.request('threads.delete', { threadId: target.id })).rejects.toThrow(/profile execution is still active/)
       expect(stops).not.toHaveBeenCalled()
-      untouched(p, target.id)
+      untouched(p, target.id, 0, 0)
     } finally {
       release()
       await send?.catch(() => undefined)

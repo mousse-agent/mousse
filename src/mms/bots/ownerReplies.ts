@@ -3,10 +3,10 @@ import type { BotQuestionRow, BotStore } from './store/BotStore'
 
 /**
  * Owner answers a bot relays (docs/plans/owner-answer-relay.md), bots.db's side. A binding is the bot's own chat question
- * that showed the owner one question of a thread (`BotQuestionSpec.relay`), and the owner's saved answer to it: a tap on
- * one of its options, or a reply to its bubble (`answer_message`). Where each binding stands is kept in
- * `bot_memory_state`, under `owner-reply:<question id>`: reserved before the thread's question is settled, then delivered
- * or closed. A binding is reserved once, under any call key.
+ * that showed the owner one question of a thread (`BotQuestionSpec.relay`), or a card of several, and the owner's saved
+ * answer to it: a tap on one of its options, a reply to its bubble, or a card's answers sent at once (`answer_message`).
+ * Where each binding stands is kept in `bot_memory_state`, under `owner-reply:<question id>`: reserved before the
+ * thread's question is settled, then delivered or closed. A binding is reserved once, under any call key.
  */
 
 const STATE_KEY = 'owner-reply:'
@@ -25,6 +25,8 @@ function rowOf(stored: StoredState): { threadId: string; rowId: string } | undef
 
 const NOT_A_BINDING = (id: string) => `${id} is no question of yours that showed your owner a thread's question. Nothing was sent.`
 const FORGOTTEN = 'Your owner asked you to forget that answer. Nothing was sent.'
+const MISMATCHED = 'Your owner\'s answers don\'t match that card\'s questions. Nothing was sent.'
+const WITH_FILES = 'Your owner\'s answer has files with it, and only words are passed on as theirs. Ask them to answer in words, or tell the thread yourself. Nothing was sent.'
 
 export class OwnerReplies implements OwnerReplyBindings {
   constructor(
@@ -60,16 +62,34 @@ export class OwnerReplies implements OwnerReplyBindings {
     if (this.store.get('SELECT 1 FROM bot_work_notes WHERE from_message = ? AND activation_id = ? AND applied_at IS NULL', message.id, activationId))
       return { refused: 'Your owner\'s answer reached this turn after it started, and you have not read it yet. Read it first; nothing was sent.' }
     if (this.forgotten(botId, message.id)) return { refused: FORGOTTEN }
-    const target = { threadId: relay.threadId, requestId: relay.requestId, questionId: relay.questionId }
+    const target = { threadId: relay.threadId, requestId: relay.requestId }
     const botName = this.botName(botId) ?? botId
+    // A card of several questions: every one answered with one Send, each a tap or words kept exactly as typed.
+    if (relay.parts) {
+      if (message.attachments?.length) return { refused: WITH_FILES }
+      const card = answer.card
+      if (!card || card.length !== relay.parts.length) return { refused: 'Your owner has not answered every question of that card. Wait for their answer; nothing was sent.' }
+      const answers: OwnerReplyBinding['answers'] = []
+      for (const [index, part] of relay.parts.entries()) {
+        const given = card[index]
+        if (given?.questionId !== part.questionId) return { refused: MISMATCHED }
+        if (given.choice !== undefined) {
+          const option = part.options.find((entry) => entry.label === given.choice)
+          if (!option || !part.choices.includes(given.choice)) return { refused: 'An option your owner tapped is not one the thread offered. Nothing was sent.' }
+          answers.push({ questionId: part.questionId, answer: { kind: 'option', optionId: option.id, label: option.label } })
+        } else if (given.text?.trim()) answers.push({ questionId: part.questionId, answer: { kind: 'typed', text: given.text } })
+        else return { refused: MISMATCHED }
+      }
+      return { target, answers, messageId: message.id, botName }
+    }
     if (answer.tapped || answer.choice !== undefined) {
       const option = relay.options.find((entry) => entry.label === answer.choice)
       if (!option) return { refused: 'The option your owner tapped is not one the thread offered. Nothing was sent.' }
-      return { target, answer: { kind: 'option', optionId: option.id, label: option.label }, messageId: message.id, botName }
+      return { target, answers: [{ questionId: relay.questionId, answer: { kind: 'option', optionId: option.id, label: option.label } }], messageId: message.id, botName }
     }
-    if (message.attachments?.length) return { refused: 'Your owner\'s answer has files with it, and only words are passed on as theirs. Ask them to answer in words, or tell the thread yourself. Nothing was sent.' }
+    if (message.attachments?.length) return { refused: WITH_FILES }
     if (!message.text) return { refused: FORGOTTEN }
-    return { target, answer: { kind: 'typed', text: message.text }, messageId: message.id, botName }
+    return { target, answers: [{ questionId: relay.questionId, answer: { kind: 'typed', text: message.text } }], messageId: message.id, botName }
   }
 
   stateOf(botId: string, ownerReply: string): OwnerReplyState | undefined {

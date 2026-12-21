@@ -13,7 +13,7 @@ import { backgroundSaveAt } from './backgroundSaves'
 
 const SEPARATOR = '#'
 
-/** Strings that mark a transcript row as embedding an artifact; see `ResourceInventory`. */
+/** Strings that mark a transcript row as embedding an artifact. */
 export const ARTIFACT_MARKERS = ['"sha256"', '"artifactId"', '"artifactRef"', '"blobId"']
 
 export const DURABLE_SESSION_RECORD = 'mousse-agent-sessions.json'

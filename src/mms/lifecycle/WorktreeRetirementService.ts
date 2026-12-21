@@ -16,9 +16,6 @@ import { AgentEpisodeStore } from '../agents/AgentEpisodeStore'
 import { WorktreeIdentity } from '../worktree/WorktreeIdentity'
 import { assertWorktreeFolderConnected, defaultWorkflowAgentWorktreeBase, disconnectedWorktreeFolder, driveNotConnectedText, isAgentWorktreePlace, isThreadWorktreePlace, isWorkflowAgentWorktreePlace, trashRootFor, trashRootOf } from '../worktree/worktreeLayout'
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
-import { claimOverlapsPath, getExternalResourceClaims, getExternalResourceClaimsFromFacts, repositoryTargetAsync, unverifiedOwnerOver } from './LifecycleClaims'
-import { canonicalPathAsync } from './canonicalPath'
-import { OwnershipFacts } from './ResourceInventory'
 import type { ConversationBranch, ThreadAction } from '../../shared/threadActions'
 import { READ_ONLY_GIT_ENV } from '../git/readOnlyGit'
 import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
@@ -596,47 +593,21 @@ export class WorktreeRetirementService {
     this.store.withGate(manifest.taskId, () => this.verifySource(manifest, options.purging))
     const identity = await this.inspectIdentity(manifest.worktreePath, manifest.branch, manifest.repositoryId)
     if (JSON.stringify(identity.rootIdentity) !== JSON.stringify(manifest.rootIdentity) || identity.gitDirectory !== manifest.gitDirectory || identity.commonDir !== manifest.commonDir) throw new Error('Workspace directory was replaced')
-    const excludedNow = (): Set<string> => {
-      const excluded = new Set([this.ownership?.cleanupTaskId ?? manifest.taskId])
-      if (this.ownership?.cleanupTaskId) {
-        const records = this.store.list()
-        for (let added = true; added;) { added = false; for (const record of records) if (record.parentTaskId && excluded.has(record.parentTaskId) && record.state !== 'trashed' && !excluded.has(record.taskId)) { excluded.add(record.taskId); added = true } }
-      }
-      return excluded
-    }
-    // Compared by real paths and real repositories, so an alias of this checkout, or a record written before the repository
-    // moved, still names it.
-    const worktreeReal = await canonicalPathAsync(manifest.worktreePath)
-    const repository = await repositoryTargetAsync(manifest.commonDir, manifest.repositoryId)
-    /** Why another owner keeps this checkout: a claim on it, or a thread whose checkout can't be verified and whose records may name it. */
-    const shares = (all: Awaited<ReturnType<typeof getExternalResourceClaims>>, excluded: Set<string>): string | undefined => {
-      const claims = all.filter((resource) => !(resource.peerProfileId === this.store.profileId && excluded.has(resource.ownerTaskId)))
-      if (claims.some((resource) => claimOverlapsPath(resource, worktreeReal))) return 'Another task or profile retains this checkout; retirement is blocked'
-      const unverified = unverifiedOwnerOver(claims, { ...repository, path: worktreeReal })
-      return unverified && `${unverified.reason} This checkout is kept until Mousse can check that worktree again.`
-    }
-    const excluded = excludedNow()
-    const blocked = shares(await getExternalResourceClaims(this.store, excluded), excluded)
-    if (blocked) throw new Error(blocked)
+    // Nothing of Mousse calls this any more (the worktree list saves and deletes worktrees), so no other thread's claims
+    // are read here; the checkout's own record and leases are still checked right before the move.
     await this.verifyPins(manifest)
     const trashPath = this.trashPathFor(manifest)
     if (await exists(trashPath)) throw new Error(`An earlier copy of this worktree is still in the trash at ${trashPath}; it is kept`)
     await assertWorktreeFolderConnected(manifest.worktreePath)
     await mkdir(dirname(trashPath), { recursive: true })
-    // Right before the move, with nothing awaited between these checks and its start: the checkouts other records name
-    // are read again now, then the leases, the reservation, the source and every claim are checked from the records, and
-    // last the caller's own checks run. A claim on a checkout not read here fails closed.
+    // Right before the move, with nothing awaited between these checks and its start: the leases and the source are
+    // checked from the records, and last the caller's own checks run.
     const lease = await this.readRepositoryLease()
-    const facts = new OwnershipFacts(true)
     const prepare = options.beforeMove?.(manifest.worktreePath)
     const admit = prepare ? await prepare : undefined
-    await getExternalResourceClaims(this.store, excludedNow(), facts)
     this.store.withGate(manifest.taskId, () => {
       this.assertOwnership(manifest.taskId, manifest.commonDir, manifest.repositoryId, lease)
       this.verifySource(manifest, options.purging)
-      const current = excludedNow()
-      const late = shares(getExternalResourceClaimsFromFacts(this.store, current, facts), current)
-      if (late) throw new Error(late)
     })
     admit?.()
     // The destination is fixed by the manifest, so a crash after the move finds the folder there.
@@ -1796,7 +1767,7 @@ export class WorktreeRetirementService {
   private registered(manifest: WorktreeReconstructionManifest): Promise<boolean> { return worktreeRegisteredAsync(manifest.commonDir, manifest.worktreePath) }
   private verifySource(input: RetirementInput, purging = false): { baseSha?: string; resultSha?: string } {
     const task = this.store.require(input.taskId)
-    if ((task.state === 'purged' && !task.conversationDeleted) || task.state === 'blocked' || task.state === 'purge-started' && (!purging || !task.purge?.items.some((item) => item.kind === 'worktree' && item.identity === input.worktreePath && item.status === 'pending'))) throw new Error('Workspace owner is unavailable for retirement or recall')
+    if (task.state === 'purged') throw new Error('Workspace owner is unavailable for retirement or recall')
     // Locate a moved source by its relative position in the stable owner history.
     let sourcePath = input.sourcePath
     for (const location of task.locations) { const rel = relative(location, sourcePath); if (rel && !rel.startsWith('..') && !isAbsolute(rel)) { sourcePath = join(task.location, rel); break } }
@@ -2007,15 +1978,7 @@ export class WorktreeRetirementService {
       this.store.captureAdmission(taskId, task.location)
       return
     }
-    if (!ownership.cleanupTaskId) throw new Error('Retirement requires task execution ownership or an exact cleanup reservation')
-    const cleanup = this.store.require(ownership.cleanupTaskId)
-    const reservedState = cleanup.state === 'trashed' || cleanup.state === 'purge-started' || cleanup.state === 'purged' && cleanup.conversationDeleted
-    if (!reservedState || cleanup.generation !== ownership.cleanupGeneration || cleanup.cleanupOwner?.token !== ownership.cleanupToken || cleanup.cleanupOwner?.pid !== process.pid || cleanup.cleanupOwner?.processInstanceId !== PROCESS_INSTANCE_ID) throw new Error('Retirement cleanup ownership was lost')
-    let owner = task
-    const seen = new Set<string>()
-    while (owner.taskId !== cleanup.taskId) {
-      if (seen.has(owner.taskId) || !owner.parentTaskId || owner.state !== 'active') throw new Error('Cleanup reservation does not own this workspace')
-      seen.add(owner.taskId); owner = this.store.require(owner.parentTaskId)
-    }
+    // A thread's delete no longer retires its worktrees (the worktree list saves them), so no cleanup reserves one.
+    throw new Error('Retirement requires task execution ownership')
   }
 }

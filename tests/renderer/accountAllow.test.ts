@@ -43,7 +43,7 @@ function status(extra: Partial<NetEngineStatus> = {}, account?: NetEngineAccount
     identity: 'me',
     devices: [],
     approvals: [],
-    plus: { configured: true, linked: true, plan: 'active' },
+    plus: { configured: true, state: 'connected', plan: 'active' },
     ...(account ? { account } : {}),
     ...extra
   }

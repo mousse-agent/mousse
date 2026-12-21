@@ -114,3 +114,104 @@ html[data-theme='light'] .plus-signin-hero .plus-signin-btn.primary {
 .plus-signin-alt:hover {
   color: var(--text-primary);
 }
+
+/* The Mousse ID picture picker, under the Mousse ID row (Change picture): the default pictures in one wrapping
+   line, aligned with the row's text, and one muted line under them. A picture is its own colour, so it cannot take
+   the selection fill: the current one takes a ring as a border, and keyboard focus an outline outside it, both of
+   which stay in Windows forced colours (a box-shadow does not). */
+.plus-picture-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-8) 0 var(--space-4) calc(28px + var(--space-12) - 4px);
+}
+
+.plus-picture-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+/* 32px pictures inside a 2px ring and a 2px gap. */
+.plus-picture-option,
+.plus-picture-place {
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+
+.plus-picture-option {
+  display: block;
+  padding: 2px;
+  border: 2px solid transparent;
+  background: none;
+  cursor: pointer;
+}
+
+.plus-picture-option img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  transition: transform calc(120ms * var(--ui-motion-scale, 1));
+}
+
+.plus-picture-option:hover:not(:disabled) img {
+  transform: scale(1.08);
+}
+
+.plus-picture-option[aria-checked='true'] {
+  border-color: var(--text-primary);
+  cursor: default;
+}
+
+.plus-picture-option:focus {
+  outline: none;
+}
+
+.plus-picture-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* While one is saved the others wait, dimmed; the one being saved stays as it is. */
+.plus-picture-option:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.plus-picture-place {
+  border: 4px solid transparent;
+  background: var(--ui-hover);
+  background-clip: padding-box;
+}
+
+/* In line with the pictures and the row's text, past the pictures' ring and gap. */
+.plus-picture-note,
+.plus-picture-picker > [role='alert'] {
+  margin: 0;
+  padding-left: var(--space-4);
+}
+
+.plus-picture-note {
+  font-size: var(--settings-fs-small, 12.5px);
+}
+
+html[data-theme='high-contrast'] .plus-picture-option[aria-checked='true'] {
+  border-color: Highlight;
+}
+
+@media (forced-colors: active) {
+  .plus-picture-option {
+    border-color: Canvas;
+  }
+
+  .plus-picture-option[aria-checked='true'] {
+    border-color: Highlight;
+  }
+
+  .plus-picture-option:focus-visible {
+    outline-color: CanvasText;
+  }
+}

@@ -12,8 +12,7 @@ import { defaultAgentSettings } from '../src/shared/agents/defaults'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../src/shared/workflowPlatform'
 import { WORKFLOW_RUN_CAPABILITY, type WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import type { WorkflowBundle, WorkflowGraph } from '../src/shared/workflows'
-import type { LifecyclePurgePreview } from '../src/shared/resourceLifecycle'
-import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
+import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
 import { createWorkflowExecutionClient } from '../src/renderer/services/workflowExecutionClient'
 import type { Harness } from '../src/mms/harness/gateway'
@@ -170,20 +169,18 @@ it('E2E04 executes script, condition, isolated mutating Agents, deterministic jo
     const children = services.threads.listAllThreads().filter((entry) => entry.id !== thread.id)
     expect(children).toHaveLength(2)
     const childPaths = children.map((entry) => services.threads.getThreadDir(entry.id))
-    const lifecycleStore = services.threads.lifecycleStore
-    const beforeTrash = await buildResourceInventory(lifecycleStore, lifecycleStore.require(thread.id))
-    expect(beforeTrash.blockers).toEqual([])
-    const runContainers = beforeTrash.resources.filter((entry) => entry.kind === 'workflow-record' && entry.identity.includes(view.runId)).map((entry) => entry.identity)
-    expect(runContainers.length).toBeGreaterThan(0)
-    await services.trashThread(thread.id)
-    const preview = await services.lifecycle.cleanup.preview(thread.id)
-    expect(preview.blockers).toEqual([])
-    expect(preview.ownedTaskIds).toEqual(expect.arrayContaining([thread.id, ...children.map((entry) => entry.id)]))
-    await services.lifecycle.purge({ taskId: thread.id, operationId: 'fanout-reviewed-purge', expectedGeneration: preview.generation, previewDigest: preview.digest, discard: true, human: true })
-    for (const path of [...branchPaths, scriptCwd, ...childPaths, ...runContainers]) expect(existsSync(path), path).toBe(false)
-    expect(existsSync(join(services.getProfileHomeDir(), 'artifacts', artifact.id))).toBe(false)
+    // Deleted, the thread and its workflow agents' threads go; their worktrees are the deleted thread's work now.
+    vi.spyOn(services.storageCleanup, 'sweepDeletedSoon').mockImplementation(() => undefined)
+    archived(services.threads, thread.id)
+    await services.deleteThreadForGood(thread.id)
+    await services.deletesSettled()
+    for (const path of childPaths) expect(existsSync(path), path).toBe(false)
     expect(services.threads.listAllThreads()).toEqual([])
-    expect(git('for-each-ref', '--format=%(refname)', 'refs/mousse/', 'refs/heads/mousse/')).toBe('')
+    const list = worktreeListFor(homeDir)
+    for (const path of [scriptCwd, ...branchPaths]) {
+      expect((await list.atPath(path))?.owner, path).toMatchObject({ kind: 'deleted-thread', threadId: thread.id })
+      expect(existsSync(path), path).toBe(true)
+    }
     expect(git('rev-parse', 'HEAD')).toBe(originalHead); expect(git('status', '--porcelain')).toBe('')
   } finally {
     await rpc?.close(); await server.stop(); harness?.stop(); await main.stop()

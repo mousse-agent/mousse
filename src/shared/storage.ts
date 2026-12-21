@@ -2,11 +2,14 @@
 export interface StoragePolicy {
   schemaVersion: 1
   worktrees: {
-    inactiveDays: number | null
-    removeMerged: boolean
+    /**
+     * Days a thread's or workflow agent's worktree is unused before it is saved and removed (`worktreeSave.ts`); it comes
+     * back when the thread is used.
+     */
+    removeDays: number | null
     /** Days a thread's worktree is unused before its dependency folders are trimmed (`dependencyTrim.ts`). */
     trimDays: number | null
-    /** The same for a subagent's worktree. */
+    /** Days a subagent's worktree is unused before it is trimmed, and then saved and removed. */
     subagentDays: number | null
   }
 }
@@ -16,13 +19,16 @@ export const STORAGE_POLICY_MAX_DAYS = 3650
 /** What the trim rules are when a saved policy does not name them: a policy saved before they existed reads these. */
 export const STORAGE_TRIM_DEFAULTS = { trimDays: 3, subagentDays: 1 } as const
 
+/** Days before an unused worktree is saved and removed, when the policy does not say otherwise. */
+export const STORAGE_REMOVE_DAYS_DEFAULT = 14
+
 /**
- * A profile with no saved policy removes worktrees inactive for 30 days or already merged and trims dependency folders
- * of unused worktrees. Each rule keeps unpublished work and can be changed in Settings → Storage.
+ * A profile with no saved policy saves and removes worktrees unused for 14 days (they come back on use) and trims
+ * dependency folders of unused worktrees. Each rule can be changed in Settings → Storage.
  */
 export const STORAGE_POLICY_DEFAULTS: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { inactiveDays: 30, removeMerged: true, ...STORAGE_TRIM_DEFAULTS }
+  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, ...STORAGE_TRIM_DEFAULTS }
 }
 
 /** True when a trim rule is on. */
@@ -30,9 +36,14 @@ export function storagePolicyTrims(policy: StoragePolicy): boolean {
   return policy.worktrees.trimDays !== null || policy.worktrees.subagentDays !== null
 }
 
+/** True when a rule saves and removes unused worktrees (`removeDays`, or `subagentDays` for subagents). */
+export function storagePolicySavesWorktrees(policy: StoragePolicy): boolean {
+  return policy.worktrees.removeDays !== null || policy.worktrees.subagentDays !== null
+}
+
 /** True when a rule that removes worktrees is on. */
 export function storagePolicyRemoves(policy: StoragePolicy): boolean {
-  return policy.worktrees.inactiveDays !== null || policy.worktrees.removeMerged
+  return storagePolicySavesWorktrees(policy)
 }
 
 /** True when any cleanup rule, including trimming, would act on a run. */
@@ -42,17 +53,24 @@ export function storagePolicyHasRule(policy: StoragePolicy): boolean {
 
 export type StorageCleanupRule =
   | 'worktree-deleted'
+  /** An unused worktree saved (`refs/mousse/saved/<record>`) and removed; it comes back when its thread is used. */
+  | 'worktree-unused'
+  /**
+   * Rules that are gone, named by reports written before: an inactive or merged worktree moved to the trash, and a
+   * browser capture deleted.
+   */
   | 'worktree-inactive'
   | 'worktree-merged'
   /** Dependency folders deleted from an unused worktree, which stays where it is. */
   | 'worktree-trim'
   | 'worktree-orphan'
   | 'dispatch-worktree'
+  | 'browser-capture'
   | 'trash'
 
 export interface StorageCleanupItem {
   rule: StorageCleanupRule
-  /** What a confirmed plan names this item by (`worktree:<thread>`, `worktree-trim:<thread>`). */
+  /** What a confirmed plan names this item by (`worktree:<record>`, `worktree-trim:<record>`). */
   key?: string
   threadId?: string
   projectId?: string
