@@ -41,7 +41,9 @@ function MacLocalNetworkNotice({ lanAccess }: { lanAccess: NetEngineStatus['lanA
   const restartService = async () => {
     setRestarting(true)
     try {
-      await window.mousse.lanAccess.restartService()
+      // Not ok: a window kept the app open (unsaved edits), and nothing was restarted.
+      const { ok } = await window.mousse.lanAccess.restartService()
+      if (!ok) setRestarting(false)
     } catch {
       setRestarting(false)
     }

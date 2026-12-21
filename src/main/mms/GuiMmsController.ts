@@ -516,9 +516,25 @@ export class GuiMmsController extends EventEmitter {
     this.startPromise = operation
     try {
       return await operation
+    } catch (err) {
+      this.retryFailedFirstStart()
+      throw err
     } finally {
       if (this.startPromise === operation) this.startPromise = null
     }
+  }
+
+  /**
+   * The first start failed: no service could be started (a spawn that failed, a service that exited before it was
+   * ready, an old one that was slow to leave). The app keeps trying with the reconnect's backoff, so a window that came
+   * up with no service is connected once one starts, without waiting for something else to ask. Not when this app may
+   * not start the service, nor while Git must be installed first (the person's Retry starts it then).
+   */
+  private retryFailedFirstStart(): void {
+    if (this.lastHello || this.quitting || this.held) return
+    if (this.disableAutoStart && !this.managedDaemon) return
+    if (this.gitSetup?.phase === 'required') return
+    this.scheduleReconnect('start_failed')
   }
 
   /**

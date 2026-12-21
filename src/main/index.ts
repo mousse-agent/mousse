@@ -17,6 +17,7 @@ import { SettingsStore } from '../mms/settings/SettingsStore'
 import { GuiMmsController } from './mms/GuiMmsController'
 import { stopServiceForQuit } from './mms/stopServiceForQuit'
 import { createTrayQuit } from './trayQuit'
+import { createAppRestart, stopServiceAfterRelaunch } from './appRestart'
 import { GuiConnectionLog, logErrorReferences } from './mms/guiConnectionLog'
 import { registerRendererErrorIpc, RendererErrorLog } from './diagnostics/rendererErrorLog'
 import { PresentationState } from './mms/PresentationState'
@@ -200,6 +201,8 @@ function startGuiApp(): void {
   let warmStart: WarmStartCache | null = null
   /** Set by the tray's Quit: this quit also stops the background service. */
   let stopServiceOnQuit = false
+  /** A relaunch by a service restart (`RESTART_SERVICE_ARG`) asked the old service to stop. */
+  let serviceRestartHandled = false
 
   const presentation = new PresentationState()
   // The main window's browser: tabs of this computer's threads, each scoped to the profile main bound the window to.
@@ -264,7 +267,7 @@ function startGuiApp(): void {
     argv: process.argv,
     env: process.env,
     notify: () => {
-      if (isQuitting || quitAndStopService.closing) return
+      if (isQuitting || closingForQuit()) return
       windows.getMain()?.webContents.send(PAIR_LINK_IPC.arrived)
       if (app.isReady()) openWindowFromBackground()
     }
@@ -272,7 +275,7 @@ function startGuiApp(): void {
 
   app.on('second-instance', (_event, argv) => {
     // Quitting: nothing comes back on screen.
-    if (isQuitting || quitAndStopService.closing) return
+    if (isQuitting || closingForQuit()) return
     if (pairLinks.fromArgv(argv)) return
     const action = pillActionFromArgv(argv)
     if (action) {
@@ -284,12 +287,12 @@ function startGuiApp(): void {
   })
 
   async function openMousse(): Promise<BrowserWindow | null> {
-    if (isQuitting || quitAndStopService.closing) return null
+    if (isQuitting || closingForQuit()) return null
     openMainOnStartup = true
     if (!bootstrapComplete) {
       await bootstrap()
       const existing = windows.getMain()
-      if (existing || isQuitting || quitAndStopService.closing) return existing
+      if (existing || isQuitting || closingForQuit()) return existing
     }
     return createWindow()
   }
@@ -312,6 +315,20 @@ function startGuiApp(): void {
     }
   })
 
+  /** Restarting the app (and with it, when asked, the background service): see `createAppRestart`. */
+  const appRestart = createAppRestart({
+    windows: () => BrowserWindow.getAllWindows(),
+    argv: () => process.argv.slice(1),
+    relaunch: (args) => app.relaunch({ args }),
+    shutdown: () => coordinatedShutdown(),
+    quit: () => app.quit()
+  })
+
+  /** Windows are closing for the tray's Quit or for a restart: nothing opens again meanwhile. */
+  function closingForQuit(): boolean {
+    return quitAndStopService.closing || appRestart.closing
+  }
+
   function quitFromPillOrTray(): void {
     if (trayQuitRequested) return
     trayQuitRequested = true
@@ -323,7 +340,7 @@ function startGuiApp(): void {
   }
 
   function syncPillWindow(): void {
-    if (isQuitting || quitAndStopService.closing) return
+    if (isQuitting || closingForQuit()) return
     const controller = guiMms
     if (!controller) return
     if (pillSettings.enabled && !pillWindow) {
@@ -362,12 +379,12 @@ function startGuiApp(): void {
   }
 
   function dispatchPillAction(action: PillAction): void {
-    if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
+    if (isQuitting || closingForQuit() || !pillSettings.enabled) return
     pillWindow?.dispatchAction(action)
   }
 
   function dispatchPillShortcut(action: PillAction, binding: string): void {
-    if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
+    if (isQuitting || closingForQuit() || !pillSettings.enabled) return
     const main = windows.getMain()
     if (main?.isFocused() && resolveBindings(getWindowShortcuts(main.webContents.id) ?? {}, process.platform).has(binding)) {
       main.webContents.send('commands:run', { binding, source: 'key' } satisfies CommandRun)
@@ -377,7 +394,7 @@ function startGuiApp(): void {
   }
 
   async function setPillEnabled(enabled: boolean): Promise<void> {
-    if (isQuitting || quitAndStopService.closing || !guiMms) return
+    if (isQuitting || closingForQuit() || !guiMms) return
     await guiMms.request('settings.set', { partial: { pill: { enabled } } })
   }
 
@@ -390,7 +407,7 @@ function startGuiApp(): void {
     return {
       visible: pillWindow?.window.isVisible() ?? false,
       toggle: () => {
-        if (isQuitting || quitAndStopService.closing) return
+        if (isQuitting || closingForQuit()) return
         if (pillWindow) {
           pillWindow.toggleVisibility()
           return
@@ -635,6 +652,14 @@ function startGuiApp(): void {
         guiMms = controller
       }
       const browserMms = guiMms
+      // Relaunched by a service restart: the service found here is asked to stop first, and the start below waits for it
+      // to leave and starts the next one. Once per launch: a retried bootstrap connects to whatever runs by then.
+      if (!serviceRestartHandled) {
+        serviceRestartHandled = true
+        await stopServiceAfterRelaunch(homeDir, process.argv).catch((error: unknown) => {
+          console.error('The service could not be asked to restart:', error instanceof Error ? error.message : String(error))
+        })
+      }
 
       if (!warmStart) {
         warmStart = new WarmStartCache(join(app.getPath('userData'), 'warm-start.json'))
@@ -652,9 +677,7 @@ function startGuiApp(): void {
             settings,
             nativeBrowser,
             repoRoot,
-            requestAppRestart: () => coordinatedRestart(),
-            requestServiceRestart: () =>
-              coordinatedRestart({ stopService: true, stopReason: 'requested-local-network-restart' }),
+            restartApp: appRestart,
             systemAudio: {
               session: session.defaultSession,
               isPillFrame: frame => pillWindow?.ownsRendererFrame(frame) === true
@@ -797,7 +820,7 @@ function startGuiApp(): void {
   /**
    * Disconnect GUI client only — daemon keeps running.
    */
-  async function coordinatedShutdown(opts?: { stopService?: boolean; stopReason?: string }): Promise<void> {
+  async function coordinatedShutdown(): Promise<void> {
     if (shutdownPromise) return shutdownPromise
     isQuitting = true
     pillShortcuts.update({})
@@ -814,11 +837,8 @@ function startGuiApp(): void {
         }
         desktopUpdater?.dispose()
         await browserHosts.stop()
-        if (opts?.stopService || stopServiceOnQuit) {
-          await stopServiceForQuit(guiMms, mousseHome, { reason: opts?.stopReason ?? 'gui-quit' })
-        } else if (guiMms) {
-          await guiMms.stop()
-        }
+        if (stopServiceOnQuit) await stopServiceForQuit(guiMms, mousseHome)
+        else if (guiMms) await guiMms.stop()
       } catch (err) {
         console.error('guiMms.stop failed during shutdown:', err)
       }
@@ -834,12 +854,6 @@ function startGuiApp(): void {
 
   async function beginQuit(): Promise<void> {
     await coordinatedShutdown()
-    app.quit()
-  }
-
-  async function coordinatedRestart(opts?: { stopService?: boolean; stopReason?: string }): Promise<void> {
-    await coordinatedShutdown(opts)
-    app.relaunch({ args: process.argv.slice(1).filter((arg) => !arg.startsWith('--pill=')) })
     app.quit()
   }
 
@@ -866,14 +880,14 @@ function startGuiApp(): void {
   // unreachable app alive or prevent Electron from emitting window-all-closed.
   app.on('browser-window-created', (_event, window) => {
     window.once('closed', () => {
-      if (process.platform === 'darwin' || serviceTray || isQuitting || trayQuitRequested) return
+      if (process.platform === 'darwin' || serviceTray || isQuitting || trayQuitRequested || appRestart.closing) return
       if (!BrowserWindow.getAllWindows().some(other => !other.isDestroyed())) nativeBrowser.dispose()
     })
   })
 
   app.on('window-all-closed', () => {
     if (process.platform === 'darwin') return
-    if (trayQuitRequested) return
+    if (trayQuitRequested || appRestart.closing) return
     // The tray icon keeps the app reachable while the background service runs.
     if (serviceTray && !isQuitting) return
     // No embedded MMS work to retain — quit disconnects client only.

@@ -1,3 +1,4 @@
+import { promises as dns } from 'node:dns'
 import { isIP } from 'node:net'
 import type { LanAccessState } from '../../shared/netEngine/local'
 import { classifyIp } from '../../shared/netEngine/routes'
@@ -29,16 +30,45 @@ function bareHost(value: string): string | undefined {
   return text.replace(/\.+$/g, '').toLowerCase() || undefined
 }
 
+/** The addresses a name resolves to on this computer. */
+export type HostLookup = (host: string) => Promise<string[]>
+
+const LOOKUP_TIMEOUT_MS = 2_000
+
+/** The system resolver (the one the helper's connection used), bounded so a stuck lookup counts as no evidence. */
+export const systemLookup: HostLookup = async (host) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      dns.lookup(host, { all: true, verbatim: true }).then((found) => found.map((entry) => entry.address)),
+      new Promise<string[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), LOOKUP_TIMEOUT_MS)
+        timer.unref?.()
+      })
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 /**
- * True only when `hostOrEndpoint` names a literal IP address that classifies as `public` (never `lan`, `tailnet`, or
- * `forbidden`). Hostnames (including local ones such as `relay.home.arpa.` or split-horizon DNS names) return false
- * because a hostname alone does not prove the reached address is off the local network.
+ * Whether a connection that succeeded to `hostOrEndpoint` reached a public address, whatever named it: a literal
+ * public IP, or a name every address of which, as this computer resolves it, is public. The name alone is never
+ * evidence: one that resolves to a LAN, tailnet or reserved address (split-horizon DNS, `relay.home.arpa.`), to a mix,
+ * or to nothing, does not count.
  */
-export function isOffLanHost(hostOrEndpoint: string | undefined): boolean {
+export async function reachedPublicAddress(hostOrEndpoint: string | undefined, lookup: HostLookup): Promise<boolean> {
   if (!hostOrEndpoint) return false
   const host = bareHost(hostOrEndpoint)
-  if (!host || !isIP(host)) return false
-  return classifyIp(host) === 'public'
+  if (!host) return false
+  if (isIP(host)) return classifyIp(host) === 'public'
+  let addresses: string[]
+  try {
+    addresses = await lookup(host)
+  } catch {
+    return false
+  }
+  return addresses.length > 0 && addresses.every((address) => isIP(address) !== 0 && classifyIp(address) === 'public')
 }
 
 type TimerHandle = ReturnType<typeof setTimeout>
@@ -49,18 +79,21 @@ type TimerHandle = ReturnType<typeof setTimeout>
  * Declares `local_network_denied` only when all three hold:
  * 1. At least one real non-tunnel LAN interface reported a send failure (`frontMdns.eligibleLinks`).
  * 2. The failure code is `EHOSTUNREACH` (macOS privacy rejection, not `ENETUNREACH` / no route).
- * 3. Mousse already has real off-LAN reachability (connected Mousse Plus, a registered own relay at a public IP, or a
- *    connected peer over a Mousse relay, public-IP relay, or public route). No third-party probe is sent.
+ * 3. Mousse already has real off-LAN reachability: a connection that succeeded to a public address, whatever named it
+ *    (`reachedPublicAddress`), connected Mousse Plus, or a Mousse relay. No third-party probe is sent.
  *
  * Checks are single-flight and rate-limited by `cooldownMs`. A changed set of blocked links arriving during flight or
  * cooldown is retained and re-evaluated automatically once the cooldown expires, so recovery of off-LAN reachability
- * cannot leave the monitor stuck at `ok`.
+ * cannot leave the monitor stuck at `ok`. So can new evidence with the same blocked links (`recheck`): the front reports
+ * a set of links only when it changes, so the last one is kept until the links recover or the front closes.
  */
 export class LanAccessMonitor {
   private current: LanAccessState = { state: 'ok' }
   private seq = 0
   private inFlight = false
   private pending: readonly BlockedLanLink[] | undefined
+  /** The links last reported blocked, kept while they stay blocked: the front does not report the same set again. */
+  private lastDenied: readonly BlockedLanLink[] | undefined
   private cooldownTimer: TimerHandle | undefined
   private lastCheckAt: number | undefined
   private readonly platform: NodeJS.Platform
@@ -102,6 +135,7 @@ export class LanAccessMonitor {
   reset(): void {
     this.seq += 1
     this.pending = undefined
+    this.lastDenied = undefined
     this.clearCooldownTimer()
     this.lastCheckAt = undefined
     this.set({ state: 'ok' })
@@ -113,6 +147,7 @@ export class LanAccessMonitor {
       this.reset()
       return
     }
+    this.lastDenied = denied
     if (this.inFlight) {
       this.pending = denied
       return
@@ -125,6 +160,15 @@ export class LanAccessMonitor {
     }
     this.clearCooldownTimer()
     this.runCheck(denied, now)
+  }
+
+  /**
+   * Off-LAN evidence may have changed (Mousse Plus connected, a relay registered, a connection came up): links still
+   * blocked while the state says `ok` are checked again, with the same single flight and cooldown as a report.
+   */
+  recheck(): void {
+    if (this.current.state !== 'ok' || !this.lastDenied?.length) return
+    this.update(this.lastDenied)
   }
 
   private clearCooldownTimer(): void {

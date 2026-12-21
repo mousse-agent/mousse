@@ -1,8 +1,10 @@
 /**
  * NetEngineService integration checks for macOS Local Network health:
- * - R2: only real off-LAN evidence (connected Mousse Plus, registered own relay at a public IP, or live session over a
- *   Mousse relay, public-IP relay, or public route) satisfies the connectivity check. Arbitrary hostnames (such as
- *   `relay.home.arpa.`), SSH, Tailnet, LAN, and private relays do not.
+ * - Evidence that Mousse reaches beyond the local network is a connection that reached a public address, whatever
+ *   named it (a self-hosted relay reached by name counts by the addresses the name resolves to), connected Mousse
+ *   Plus, or a Mousse relay. A name alone (`relay.home.arpa.`), SSH on the same Wi-Fi, Tailnet, LAN and private relays
+ *   do not count.
+ * - New evidence (Plus connecting later) checks blocked links again, though the front reports them only once.
  * - R4: helper exit resets the monitor immediately when the channel closes — before any replacement helper attaches —
  *   even when the first close listener clears `this.helper`.
  */
@@ -23,13 +25,13 @@ function setPlatform(value: NodeJS.Platform): () => void {
 }
 
 describe.skipIf(REAL_HELPER)('NetEngineService lanAccess', () => {
-  it('counts only real off-LAN evidence (not unverified hostnames, SSH, Tailnet, LAN, or private relays)', async () => {
+  it('counts a connection that reached a public address, whatever named it, and never a name alone', async () => {
     const restorePlatform = setPlatform('darwin')
     const fabric = new Fabric()
     try {
       const mac = await fabric.computer('mac')
       const service = mac.mms.netEngine as unknown as {
-        hasOffLanReachability(): boolean
+        hasOffLanReachability(lookup: (host: string) => Promise<string[]>): Promise<boolean>
         started?: {
           peers: { all(): Array<{ localId: string }> }
           sessions: { route(node: string): EngineRoute | undefined }
@@ -37,9 +39,21 @@ describe.skipIf(REAL_HELPER)('NetEngineService lanAccess', () => {
         relayView?: { available: boolean; relays: Map<string, { id: string; endpoint: string; state: string }> } | null
         plus: { view(): { plus?: { state: string } } }
       }
+      // As this computer's resolver answers.
+      const resolver: Record<string, string[]> = {
+        'relay.example.net': ['93.184.216.34'],
+        'relay.home.arpa': ['192.168.0.50'],
+        'mac.local': ['192.168.0.9']
+      }
+      const lookup = async (host: string): Promise<string[]> => {
+        const found = resolver[host]
+        if (!found) throw new Error(`ENOTFOUND ${host}`)
+        return found
+      }
+      const reaches = () => service.hasOffLanReachability(lookup)
 
       // No off-LAN state at all -> false.
-      expect(service.hasOffLanReachability()).toBe(false)
+      expect(await reaches()).toBe(false)
 
       const originalStarted = service.started!
       const setRoute = (route: EngineRoute | undefined) => {
@@ -50,70 +64,104 @@ describe.skipIf(REAL_HELPER)('NetEngineService lanAccess', () => {
       }
 
       setRoute({ kind: 'ssh', class: 'ssh', address: 'ssh://mac.local' })
-      expect(service.hasOffLanReachability()).toBe(false)
+      expect(await reaches()).toBe(false)
 
       setRoute({ kind: 'tcp', class: 'tailnet', address: 'tcp://100.89.27.27:57989' })
-      expect(service.hasOffLanReachability()).toBe(false)
+      expect(await reaches()).toBe(false)
 
       setRoute({ kind: 'tcp', class: 'lan', address: 'tcp://192.168.0.9:57989' })
-      expect(service.hasOffLanReachability()).toBe(false)
+      expect(await reaches()).toBe(false)
 
       setRoute({ kind: 'relay', class: 'relay', destination: 'relay://192.168.0.50:8443' })
-      expect(service.hasOffLanReachability()).toBe(false)
+      expect(await reaches()).toBe(false)
 
       setRoute({ kind: 'relay', class: 'relay', destination: 'relay://100.89.27.1:8443' })
-      expect(service.hasOffLanReachability()).toBe(false)
+      expect(await reaches()).toBe(false)
 
-      // Hostnames without a known reached IP do not count (could resolve privately, e.g. relay.home.arpa.).
+      // A name that resolves to the LAN (split-horizon DNS), or does not resolve, is no evidence.
       setRoute({ kind: 'relay', class: 'relay', destination: 'relay://relay.home.arpa.:8443' })
-      expect(service.hasOffLanReachability()).toBe(false)
+      expect(await reaches()).toBe(false)
 
-      setRoute({ kind: 'relay', class: 'relay', destination: 'relay://relay.mousse.work:443' })
-      expect(service.hasOffLanReachability()).toBe(false)
+      setRoute({ kind: 'relay', class: 'relay', destination: 'relay://relay.unknown.example:443' })
+      expect(await reaches()).toBe(false)
 
       // Public IP literal / Mousse relay / public direct route -> true.
       setRoute({ kind: 'relay', class: 'relay', destination: 'relay://93.184.216.34:8443' })
-      expect(service.hasOffLanReachability()).toBe(true)
+      expect(await reaches()).toBe(true)
 
       setRoute({ kind: 'relay', class: 'relay_bulk', destination: 'mousse-relay:abc', relayKind: 'mousse' })
-      expect(service.hasOffLanReachability()).toBe(true)
+      expect(await reaches()).toBe(true)
 
       setRoute({ kind: 'tcp', class: 'public', address: 'tcp://93.184.216.35:57989' })
-      expect(service.hasOffLanReachability()).toBe(true)
+      expect(await reaches()).toBe(true)
 
       setRoute({ kind: 'quic', class: 'public' })
-      expect(service.hasOffLanReachability()).toBe(true)
+      expect(await reaches()).toBe(true)
 
       setRoute({ kind: 'quic', class: 'lan' })
-      expect(service.hasOffLanReachability()).toBe(false)
+      expect(await reaches()).toBe(false)
+
+      // The incident: signed out of Plus, no shared relay, a session over a self-hosted relay reached by its name.
+      setRoute({ kind: 'relay', class: 'relay', destination: 'relay://relay.example.net:8443', relayKind: 'own' })
+      expect(await reaches()).toBe(true)
 
       service.started = originalStarted
 
-      // Registered own relay: private or hostname rejected, public IP literal accepted.
-      service.relayView = {
+      // Registered own relay: private address or a LAN-resolving name rejected; a public address, by IP or name, accepted.
+      const registered = (endpoint: string) => ({
         available: true,
-        relays: new Map([['r1', { id: 'r1', endpoint: '192.168.0.2:8443', state: 'registered' }]])
-      }
-      expect(service.hasOffLanReachability()).toBe(false)
-
-      service.relayView = {
-        available: true,
-        relays: new Map([['r1', { id: 'r1', endpoint: 'relay.home.arpa.:8443', state: 'registered' }]])
-      }
-      expect(service.hasOffLanReachability()).toBe(false)
-
-      service.relayView = {
-        available: true,
-        relays: new Map([['r1', { id: 'r1', endpoint: '93.184.216.34:8443', state: 'registered' }]])
-      }
-      expect(service.hasOffLanReachability()).toBe(true)
+        relays: new Map([['r1', { id: 'r1', endpoint, state: 'registered' }]])
+      })
+      service.relayView = registered('192.168.0.2:8443')
+      expect(await reaches()).toBe(false)
+      service.relayView = registered('relay.home.arpa.:8443')
+      expect(await reaches()).toBe(false)
+      service.relayView = registered('93.184.216.34:8443')
+      expect(await reaches()).toBe(true)
+      // The incident, as this computer's own relay: registered by name, at a public address.
+      service.relayView = registered('relay.example.net:8443')
+      expect(await reaches()).toBe(true)
+      service.relayView = { available: true, relays: new Map([['r1', { id: 'r1', endpoint: 'relay.example.net:8443', state: 'retrying' }]]) }
+      expect(await reaches()).toBe(false)
 
       // Connected Mousse Plus -> true even with no relays or peers.
       service.relayView = undefined
       const origView = service.plus.view.bind(service.plus)
       service.plus.view = () => ({ plus: { state: 'connected' } })
-      expect(service.hasOffLanReachability()).toBe(true)
+      expect(await reaches()).toBe(true)
       service.plus.view = origView
+    } finally {
+      await fabric.close()
+      restorePlatform()
+    }
+  }, 60_000)
+
+  it('checks LAN health again when Mousse Plus connects after the first failure, with the same links still blocked', async () => {
+    const restorePlatform = setPlatform('darwin')
+    const fabric = new Fabric()
+    try {
+      const mac = await fabric.computer('mac-plus-later')
+      const service = mac.mms.netEngine as unknown as {
+        relayView?: unknown
+        plus: { view(): { plus?: { state: string } } }
+        lanAccess: {
+          update(links: Array<{ link: string; code: string }>): void
+          state(): { state: string }
+        }
+      }
+      service.relayView = undefined
+      // The cooldown between checks is not what this is about: checks may run back to back.
+      ;(service.lanAccess as unknown as { cooldownMs: number }).cooldownMs = 0
+      service.lanAccess.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
+      await flush()
+      expect(service.lanAccess.state().state).toBe('ok')
+
+      // Plus connects; the helper's Plus event reaches the service the way every Plus change does.
+      const origView = service.plus.view.bind(service.plus)
+      service.plus.view = () => ({ ...origView(), plus: { state: 'connected' } })
+      ;(service.plus as unknown as { changed(): void }).changed()
+      await flush()
+      expect(service.lanAccess.state().state).toBe('blocked')
     } finally {
       await fabric.close()
       restorePlatform()

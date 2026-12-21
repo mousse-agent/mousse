@@ -1,6 +1,7 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
 import type { PillWindow } from '../pill/PillWindow'
+import type { AppRestart } from '../appRestart'
 import { pasteText, undoPaste } from '../pill/textDelivery'
 import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
@@ -264,8 +265,8 @@ export interface GuiIpcServices {
   /** The main window's native browser tabs (`browser:*`); absent in fixtures without one. */
   nativeBrowser?: NativeBrowserHost
   repoRoot: string
-  requestAppRestart?: () => Promise<void>
-  requestServiceRestart?: () => Promise<void>
+  /** Restarts the app, and when asked the background service too (`createAppRestart`). */
+  restartApp?: AppRestart
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
@@ -4005,11 +4006,8 @@ export function registerGuiIpc(
       return false
     }
   })
-  registerHandler('lanAccess:restartService', async () => {
-    if (!services.requestServiceRestart) return { ok: false }
-    await services.requestServiceRestart()
-    return { ok: true }
-  })
+  // The service is what macOS blocks: it restarts with the app, which the relaunched app does (`RESTART_SERVICE_ARG`).
+  registerHandler('lanAccess:restartService', async () => services.restartApp ? services.restartApp({ service: true }) : { ok: false })
 
   // ── Settings/providers are daemon-owned (above). Electron-local: files/git/browser/window.
 
@@ -5138,10 +5136,7 @@ export function registerGuiIpc(
   })
 
   registerHandler('app:restart', async () => {
-    if (services.requestAppRestart) {
-      await services.requestAppRestart()
-      return { ok: true }
-    }
+    if (services.restartApp) return services.restartApp()
     app.relaunch()
     app.quit()
     return { ok: true }

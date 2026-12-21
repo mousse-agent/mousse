@@ -79,7 +79,7 @@ import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { EngineGrantWays } from './grantWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
-import { isOffLanHost, LanAccessMonitor } from './lanAccess'
+import { LanAccessMonitor, reachedPublicAddress, systemLookup, type HostLookup } from './lanAccess'
 import {
   findNetHelper,
   helperEnv,
@@ -2531,6 +2531,9 @@ export class NetEngineService implements EngineDirectoryPort {
     } catch {
       // A window that missed it reads again on focus.
     }
+    // Off-LAN evidence may be new (Plus connected, a relay registered, a connection came up): blocked links that were
+    // not yet reported are checked again. The front does not report the same blocked links twice.
+    this.lanAccess.recheck()
   }
 
   /**
@@ -3350,7 +3353,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.direct.clear()
       this.dropRefusals()
       this.grantWays.reset()
-    this.lanAccess.reset()
+      this.lanAccess.reset()
       started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)
     })
@@ -3418,41 +3421,40 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * The LAN front of `helper` (`serve --front`): every socket its plan puts beyond loopback, and its mDNS, opened by
-   * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
-   * does not list `front` listens by itself, as before.
+   * True only when Mousse already reaches beyond the local network: a connection that succeeded to a public address,
+   * whatever named it (a registered relay, or a live session's relay or route, its name resolved as the helper's
+   * connection resolved it), connected Mousse Plus, or a Mousse relay. A name that resolves to a LAN, tailnet or
+   * reserved address is no evidence, and no third-party probe is made.
    */
-  /**
-   * True only when Mousse already has real off-LAN connectivity (connected Mousse Plus, a registered public own relay,
-   * or a live peer session over a Mousse/public relay or public route). Excludes LAN, SSH (may be on the same Wi-Fi),
-   * Tailnet/VPN, and tunnel routes, and makes no third-party network probes.
-   */
-  private hasOffLanReachability(): boolean {
+  private async hasOffLanReachability(lookup: HostLookup = systemLookup): Promise<boolean> {
     if (this.helper && this.plus.view().plus?.state === 'connected') return true
-    if (this.relayView) {
-      for (const relay of this.relayView.relays.values()) {
-        if (relay.state === 'registered' && isOffLanHost(relay.endpoint)) return true
-      }
+    const reached: string[] = []
+    for (const relay of this.relayView?.relays.values() ?? []) {
+      if (relay.state === 'registered') reached.push(relay.endpoint)
     }
     const started = this.started
-    if (!started) return false
-    for (const row of started.peers.all()) {
-      const route = started.sessions.route(row.localId)
+    for (const row of started?.peers.all() ?? []) {
+      const route = started!.sessions.route(row.localId)
       if (!route) continue
       if (route.kind === 'quic') {
         if (route.class === 'public') return true
         continue
       }
       if (route.relayKind === 'mousse' || route.destination?.startsWith('mousse-relay:')) return true
-      if (route.class === 'relay' || route.class === 'relay_bulk') {
-        if (isOffLanHost(route.destination)) return true
-      } else if (route.class === 'public' && isOffLanHost(route.address)) {
-        return true
-      }
+      if (route.destination) reached.push(route.destination)
+      if (route.address) reached.push(route.address)
+    }
+    for (const endpoint of new Set(reached)) {
+      if (await reachedPublicAddress(endpoint, lookup)) return true
     }
     return false
   }
 
+  /**
+   * The LAN front of `helper` (`serve --front`): every socket its plan puts beyond loopback, and its mDNS, opened by
+   * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
+   * does not list `front` listens by itself, as before.
+   */
   private frontFor(helper: EngineHelper, pid?: number): WorkerLanFront {
     const front = new WorkerLanFront({
       script: this.frontWorkerScript,

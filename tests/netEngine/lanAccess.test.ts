@@ -1,35 +1,53 @@
 /**
  * macOS Local Network privacy denial detection: only declare `local_network_denied` when
- * (1) a real non-tunnel LAN interface failed, (2) the error is EHOSTUNREACH, and (3) Mousse already has real off-LAN
- * reachability (no third-party probe, no hostnames that could resolve privately, no SSH/VPN/LAN routes). Checks are
- * single-flight and cooldown-limited, and changed link sets arriving during cooldown are re-evaluated after it.
+ * (1) a real non-tunnel LAN interface failed, (2) the error is EHOSTUNREACH, and (3) Mousse already reached a public
+ * address (no third-party probe; a name counts only by the addresses it resolves to). Checks are single-flight and
+ * cooldown-limited; a changed link set, or new evidence for the same one, is re-evaluated after the cooldown.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { isOffLanHost, LAN_ACCESS_COOLDOWN_MS, LanAccessMonitor } from '../../src/mms/netEngine/lanAccess'
+import { LAN_ACCESS_COOLDOWN_MS, LanAccessMonitor, reachedPublicAddress } from '../../src/mms/netEngine/lanAccess'
 
 const flush = async () => {
   for (let i = 0; i < 4; i++) await Promise.resolve()
 }
 
-describe('isOffLanHost', () => {
+describe('whether a connection that succeeded reached a public address', () => {
+  // As this computer's resolver answers: a public name, split-horizon and local names, and a name with both kinds.
+  const resolver: Record<string, string[]> = {
+    'relay.example.net': ['93.184.216.34'],
+    'relay6.example.net': ['2606:2800:220:1:248:1893:25c8:1946'],
+    'relay.home.arpa': ['192.168.0.50'],
+    'relay.split.example': ['10.0.0.8'],
+    'relay.mixed.example': ['93.184.216.34', '192.168.0.50'],
+    'studio.local': ['192.168.0.9'],
+    'mac.tailnet.ts.net': ['100.89.27.27']
+  }
+  const lookup = async (host: string): Promise<string[]> => {
+    const found = resolver[host]
+    if (!found) throw new Error(`ENOTFOUND ${host}`)
+    return found
+  }
   it.each([
     ['public IPv4 endpoint', '93.184.216.34:8443', true],
     ['public relay URI', 'relay://93.184.216.34:8443', true],
     ['public IPv6 relay URI', 'relay://[2606:2800:220:1:248:1893:25c8:1946]:443', true],
-    ['arbitrary hostname (unverified DNS)', 'relay.mousse.work:443', false],
-    ['local DNS hostname with trailing dot', 'relay://relay.home.arpa.:8443', false],
+    ['self-hosted relay name that resolves to a public IP', 'relay://relay.example.net:8443', true],
+    ['the same name as a bare endpoint, with a trailing dot', 'relay.example.net.:8443', true],
+    ['a name that resolves to a public IPv6 address', 'relay6.example.net:443', true],
+    ['local DNS name that resolves to a LAN address', 'relay://relay.home.arpa.:8443', false],
+    ['split-horizon name that resolves to 10/8', 'relay.split.example:8443', false],
+    ['a name that resolves to public and LAN addresses', 'relay.mixed.example:8443', false],
+    ['a name that does not resolve', 'relay.mousse.work:443', false],
+    ['mDNS local name', 'studio.local:8443', false],
+    ['tailnet name', 'mac.tailnet.ts.net:443', false],
     ['RFC1918 192.168/16', 'relay://192.168.0.9:8443', false],
     ['RFC1918 10/8', '10.0.0.5:8443', false],
     ['RFC1918 172.16/12', '172.16.1.2:8443', false],
     ['Tailnet CGNAT 100.64/10', '100.89.27.27:8443', false],
     ['loopback', '127.0.0.1:8443', false],
-    ['localhost', 'localhost:8443', false],
-    ['mDNS local suffix', 'studio.local:8443', false],
-    ['tailscale suffix', 'mac.tailnet.ts.net:443', false],
-    ['internal suffix', 'relay.internal:443', false],
     ['empty', '', false]
-  ])('%s → %s', (_label, input, expected) => {
-    expect(isOffLanHost(input)).toBe(expected)
+  ])('%s → %s', async (_label, input, expected) => {
+    expect(await reachedPublicAddress(input, lookup)).toBe(expected)
   })
 })
 
@@ -164,5 +182,49 @@ describe('LanAccessMonitor', () => {
       interfaces: ['en1', 'en2'],
       errno: 'EHOSTUNREACH'
     })
+  })
+
+  it('checks the same blocked links again when evidence arrives later (the front reports them only once)', async () => {
+    let now = 5_000
+    let scheduled: (() => void) | undefined
+    let reachable = false
+    const probe = vi.fn(() => reachable)
+    const monitor = new LanAccessMonitor({
+      platform: 'darwin',
+      offLanReachable: probe,
+      now: () => now,
+      schedule: (fn) => {
+        scheduled = fn
+        return 1 as unknown as ReturnType<typeof setTimeout>
+      },
+      cancel: () => {
+        scheduled = undefined
+      },
+      changed: () => undefined
+    })
+    monitor.update([{ link: 'en0', code: 'EHOSTUNREACH' }])
+    await flush()
+    expect(monitor.state()).toEqual({ state: 'ok' })
+
+    // Mousse Plus connects a moment later; the links stay blocked, so the front says nothing more.
+    reachable = true
+    now += 1_000
+    monitor.recheck()
+    now += LAN_ACCESS_COOLDOWN_MS
+    scheduled?.()
+    await flush()
+    expect(monitor.state()).toEqual({
+      state: 'blocked',
+      reason: 'local_network_denied',
+      interfaces: ['en0'],
+      errno: 'EHOSTUNREACH'
+    })
+
+    // Links that recovered leave nothing to check again.
+    monitor.update([])
+    reachable = true
+    monitor.recheck()
+    await flush()
+    expect(monitor.state()).toEqual({ state: 'ok' })
   })
 })
