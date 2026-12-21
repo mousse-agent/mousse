@@ -101,19 +101,36 @@ export function assertNetSchemaBeforeMove(profileDir: string): void {
 }
 
 /** One connection and one transaction boundary for every participating ledger. */
-const WAL_CHECKPOINT_THRESHOLD_BYTES = 4 * 1024 * 1024
+export const WAL_CHECKPOINT_THRESHOLD_BYTES = 4 * 1024 * 1024
+export const WAL_HARD_CAP_BYTES = 32 * 1024 * 1024
 const WAL_CHECKPOINT_INTERVAL_MS = 15_000
+const CHECKPOINT_WARN_INTERVAL_MS = 60_000
+const CHECKPOINT_WORKER_FAILURE_FALLBACK = 3
 
 const PASSIVE_CHECKPOINT_WORKER_SOURCE = String.raw`
-const { workerData } = require('node:worker_threads')
+const { parentPort, workerData } = require('node:worker_threads')
 const { DatabaseSync } = require('node:sqlite')
 let db
 try {
   db = new DatabaseSync(workerData.path)
-  db.exec('PRAGMA busy_timeout=1000')
-  db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()
-} catch {
-  // Retry on the next interval if the file is busy or closed.
+  const mode = workerData.mode === 'RESTART' || workerData.mode === 'TRUNCATE' ? workerData.mode : 'PASSIVE'
+  db.exec('PRAGMA busy_timeout=' + (mode === 'PASSIVE' ? 1000 : 2000))
+  const row = db.prepare('PRAGMA wal_checkpoint(' + mode + ')').get() || {}
+  let truncated = false
+  if (workerData.truncateWhenIdle && Number(row.busy) === 0 && Number(row.log) === Number(row.checkpointed)) {
+    const tr = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() || {}
+    truncated = Number(tr.busy) === 0
+  }
+  parentPort && parentPort.postMessage({
+    ok: true,
+    mode,
+    busy: Number(row.busy || 0),
+    log: Number(row.log || 0),
+    checkpointed: Number(row.checkpointed || 0),
+    truncated
+  })
+} catch (error) {
+  parentPort && parentPort.postMessage({ ok: false, error: String(error && error.message || error) })
 } finally {
   try { db && db.close() } catch {}
 }
@@ -128,6 +145,10 @@ export class NetDatabase {
   private readonly walPath: string
   private checkpointTimer?: ReturnType<typeof setInterval>
   private checkpointWorker?: Worker
+  private consecutiveCheckpointFailures = 0
+  private lastWalWarnAt = 0
+  private inDisplayTransaction = false
+  private displayDeferred: Array<() => void> = []
   private depth = 0
   private rows = 0
   private bytes = 0
@@ -278,6 +299,42 @@ export class NetDatabase {
     }
     const deferred = this.deferred
     this.deferred = []
+    if (this.inDisplayTransaction) {
+      // Wait until `displayTransaction` restores `synchronous=FULL` before running observers.
+      this.displayDeferred.push(...deferred)
+    } else {
+      for (const notify of deferred) {
+        try {
+          notify()
+        } catch {
+          /* An observer cannot undo durable commit. */
+        }
+      }
+    }
+    return result
+  }
+  /**
+   * Runs a transaction for replaceable display-stream records with `PRAGMA synchronous=NORMAL` so
+   * commits never fsync on the main thread, then immediately restores `FULL` for all ledger tables
+   * (including `net_executions`) before invoking `afterCommit` observers. Joins an enclosing
+   * transaction without lowering its durability.
+   */
+  displayTransaction<T>(work: () => T): T {
+    if (this.closed) fail('internal', 'Net database is closed.')
+    if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
+    if (this.depth) return this.transaction(work)
+    this.inDisplayTransaction = true
+    this.displayDeferred = []
+    this.database.exec('PRAGMA synchronous=NORMAL')
+    let result: T
+    try {
+      result = this.transaction(work)
+    } finally {
+      this.inDisplayTransaction = false
+      if (!this.closed) this.database.exec('PRAGMA synchronous=FULL')
+    }
+    const deferred = this.displayDeferred
+    this.displayDeferred = []
     for (const notify of deferred) {
       try {
         notify()
@@ -287,21 +344,11 @@ export class NetDatabase {
     }
     return result
   }
-  /**
-   * Runs a transaction for replaceable display-stream records with `PRAGMA synchronous=NORMAL` so
-   * commits never fsync on the main thread, then immediately restores `FULL` for all ledger tables
-   * (including `net_executions`). Joins an enclosing transaction without lowering its durability.
-   */
-  displayTransaction<T>(work: () => T): T {
-    if (this.closed) fail('internal', 'Net database is closed.')
-    if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
-    if (this.depth) return this.transaction(work)
-    this.database.exec('PRAGMA synchronous=NORMAL')
-    try {
-      return this.transaction(work)
-    } finally {
-      if (!this.closed) this.database.exec('PRAGMA synchronous=FULL')
-    }
+  private warnWal(message: string, details: Record<string, unknown>): void {
+    const now = this.clock.now()
+    if (now - this.lastWalWarnAt < CHECKPOINT_WARN_INTERVAL_MS && this.lastWalWarnAt > 0) return
+    this.lastWalWarnAt = now
+    console.warn(`[NetDatabase] ${message}`, details)
   }
   private startBackgroundCheckpoints(): void {
     this.checkpointTimer = setInterval(() => {
@@ -313,20 +360,121 @@ export class NetDatabase {
         return
       }
       if (walBytes < WAL_CHECKPOINT_THRESHOLD_BYTES) return
-      const worker = new Worker(PASSIVE_CHECKPOINT_WORKER_SOURCE, {
-        eval: true,
-        workerData: { path: this.path },
-        resourceLimits: { maxOldGenerationSizeMb: 32 }
-      })
-      this.checkpointWorker = worker
-      const finish = (): void => {
-        if (this.checkpointWorker === worker) this.checkpointWorker = undefined
+      if (walBytes >= WAL_HARD_CAP_BYTES || this.consecutiveCheckpointFailures >= CHECKPOINT_WORKER_FAILURE_FALLBACK) {
+        this.escalateWalCheckpoint(walBytes)
+        return
       }
-      worker.once('exit', finish)
-      worker.once('error', finish)
-      worker.unref()
+      void this.runBackgroundPassiveCheckpoint('PASSIVE', false)
     }, WAL_CHECKPOINT_INTERVAL_MS)
     this.checkpointTimer.unref?.()
+  }
+  /**
+   * Escalates WAL checkpointing when the WAL exceeds `WAL_HARD_CAP_BYTES` or checkpoint workers
+   * repeatedly fail: logs a rate-limited warning, runs a bounded non-blocking main-thread `PASSIVE`
+   * fallback, and (when workers are healthy) escalates the worker to `RESTART` (+ `TRUNCATE` when idle).
+   */
+  escalateWalCheckpoint(walBytes: number): { escalated: boolean; mode: 'PASSIVE' | 'RESTART' } {
+    const useFallback = this.consecutiveCheckpointFailures >= CHECKPOINT_WORKER_FAILURE_FALLBACK
+    this.warnWal('WAL exceeded checkpoint cap; escalating checkpoint', {
+      path: this.path,
+      walBytes,
+      hardCapBytes: WAL_HARD_CAP_BYTES,
+      consecutiveFailures: this.consecutiveCheckpointFailures,
+      strategy: useFallback ? 'main-thread-passive-fallback' : 'worker-restart-truncate'
+    })
+    if (useFallback || this.depth > 0) {
+      this.runMainThreadPassiveFallback()
+      return { escalated: true, mode: 'PASSIVE' }
+    }
+    this.runMainThreadPassiveFallback()
+    void this.runBackgroundPassiveCheckpoint('RESTART', true)
+    return { escalated: true, mode: 'RESTART' }
+  }
+  private runMainThreadPassiveFallback(): void {
+    if (this.closed || this.depth > 0) return
+    try {
+      this.database.exec('PRAGMA busy_timeout=0')
+      this.database.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()
+    } catch (error) {
+      this.warnWal('Main-thread passive WAL checkpoint fallback failed', {
+        path: this.path,
+        error: error instanceof Error ? error.message : String(error)
+      })
+    } finally {
+      if (!this.closed) {
+        try { this.database.exec('PRAGMA busy_timeout=5000') } catch { /* closing */ }
+      }
+    }
+  }
+  /** Spawns a one-shot worker to run a WAL checkpoint off the main thread; startup failures never crash the daemon. */
+  runBackgroundPassiveCheckpoint(mode: 'PASSIVE' | 'RESTART' | 'TRUNCATE' = 'PASSIVE', truncateWhenIdle = false): Promise<void> {
+    if (this.closed || this.checkpointWorker) return Promise.resolve()
+    return new Promise((resolveDone) => {
+      let settled = false
+      const done = (): void => {
+        if (settled) return
+        settled = true
+        resolveDone()
+      }
+      try {
+        const worker = new Worker(PASSIVE_CHECKPOINT_WORKER_SOURCE, {
+          eval: true,
+          workerData: { path: this.path, mode, truncateWhenIdle },
+          resourceLimits: { maxOldGenerationSizeMb: 32 }
+        })
+        this.checkpointWorker = worker
+        let reported = false
+        worker.on('message', (msg: { ok?: boolean; busy?: number; log?: number; checkpointed?: number; error?: string }) => {
+          reported = true
+          if (this.closed) return
+          if (msg?.ok) {
+            this.consecutiveCheckpointFailures = 0
+            if ((msg.busy ?? 0) > 0 || (msg.log ?? 0) > (msg.checkpointed ?? 0)) {
+              this.warnWal('WAL checkpoint could not advance past active reader', {
+                path: this.path,
+                mode,
+                busy: msg.busy,
+                log: msg.log,
+                checkpointed: msg.checkpointed
+              })
+            }
+          } else {
+            this.consecutiveCheckpointFailures += 1
+            this.warnWal('WAL checkpoint worker reported an error', {
+              path: this.path,
+              mode,
+              error: msg?.error,
+              consecutiveFailures: this.consecutiveCheckpointFailures
+            })
+          }
+        })
+        const finish = (err?: unknown): void => {
+          if (this.checkpointWorker === worker) this.checkpointWorker = undefined
+          if (!this.closed && (err || !reported)) {
+            this.consecutiveCheckpointFailures += 1
+            this.warnWal('WAL checkpoint worker failed', {
+              path: this.path,
+              mode,
+              error: err instanceof Error ? err.message : err ? String(err) : 'exited without reply',
+              consecutiveFailures: this.consecutiveCheckpointFailures
+            })
+          }
+          done()
+        }
+        worker.once('exit', () => finish())
+        worker.once('error', (err) => finish(err))
+        worker.unref()
+      } catch (err) {
+        this.consecutiveCheckpointFailures += 1
+        this.warnWal('WAL checkpoint worker failed to start', {
+          path: this.path,
+          mode,
+          error: err instanceof Error ? err.message : String(err),
+          consecutiveFailures: this.consecutiveCheckpointFailures
+        })
+        done()
+      }
+    })
   }
   charge(rows: number, bytes = 0): void {
     this.rows += rows

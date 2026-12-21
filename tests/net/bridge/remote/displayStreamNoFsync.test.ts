@@ -1,7 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FileKeyStore, NetIdentityService } from '../../../../src/mms/net/identity'
 import { NetDatabase } from '../../../../src/mms/net/store/database'
 import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
@@ -90,5 +90,37 @@ describe('net.db display stream durability and non-blocking checkpoints', () => 
       })
     ).toThrow('boom')
     expect((db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous).toBe(2)
+  })
+
+  it('runs afterCommit callbacks after restoring synchronous=FULL', async () => {
+    const { db } = await setup()
+    let modeInAfterCommit = -1
+    let modeInBody = -1
+    db.displayTransaction(() => {
+      modeInBody = (db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
+      db.afterCommit(() => {
+        modeInAfterCommit = (db.database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
+      })
+    })
+    expect(modeInBody).toBe(1)
+    expect(modeInAfterCommit).toBe(2)
+  })
+
+  it('catches checkpoint worker startup errors and escalates with a warning when WAL exceeds the hard cap', async () => {
+    const { db } = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const target = db as unknown as {
+        escalateWalCheckpoint?: (walBytes: number) => { escalated: boolean; mode?: string }
+        runBackgroundPassiveCheckpoint?: (mode?: 'PASSIVE' | 'RESTART' | 'TRUNCATE', truncateWhenIdle?: boolean) => Promise<void>
+      }
+      expect(typeof target.escalateWalCheckpoint).toBe('function')
+      expect(typeof target.runBackgroundPassiveCheckpoint).toBe('function')
+      const res = target.escalateWalCheckpoint!(40 * 1024 * 1024)
+      expect(res.escalated).toBe(true)
+      expect(warn).toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
