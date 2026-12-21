@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Threads, subagents and background work cut off by an update, a restart or a crash now carry on by themselves, with a note that Mousse restarted. After you quit Mousse they wait for Continue. You can turn this off in Settings.
 - Deleting a thread is faster, and its worktrees are now saved instead of kept on disk, so they no longer fill it up.
 - Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
 - Bug reports still go through when one Mousse Plus server is down.

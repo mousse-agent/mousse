@@ -9,6 +9,8 @@ import { DaemonEpoch } from './DaemonEpoch'
 import { CommandRejection, fail, reject, RunStoreError } from './db/RunStoreError'
 import { reservedAddressTitle } from './addressing'
 import { inheritedAgentChain, inheritedAgentHops } from './agentHops'
+import { ProviderBackgroundWork } from './ProviderBackgroundWork'
+import { chainAllowsContinuation, continuationPrompt, RESTART_CONTINUATION_CAP, RESTART_SOURCE, restartContinuesWork, type NotContinuedReason } from './restartContinuation'
 import { AgentChains, chainIdOf, holdAsksNotify } from './AgentChains'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from './delegation/sources'
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
@@ -39,6 +41,7 @@ import { ThreadApprovals, type BootRecovery } from './ThreadApprovals'
 import { ThreadMutex } from './ThreadMutex'
 import { ToolInvocations } from './ToolInvocations'
 import {
+  LOCAL_ACTION_SOURCES,
   TERMINAL_EFFECT_STATUSES,
   TERMINAL_RUN_STATUSES,
   isSendTurnPayload,
@@ -55,6 +58,7 @@ import {
   type ProviderRef,
   type ReceiptRecord,
   type DaemonEndCause,
+  type RestartCause,
   type RunOutcome,
   type RunPause,
   type RunPauseEnd,
@@ -287,6 +291,14 @@ export interface BootReport {
   uncertain: string[]
   /** The daemon epoch this boot opened. */
   epoch: number
+  /** Why the daemon before went down (`unknown` on a first boot, or for a row from before the record). */
+  cause: RestartCause
+  /** Whether this restart carries on the work it cut off (SPEC §12.9): not after a quit, nor with the setting off. */
+  continues: boolean
+  /** The continuation runs this boot started (SPEC §12.9). */
+  continued: string[]
+  /** Threads whose cut-off run this boot did not carry on: they show Continue. */
+  notContinued: string[]
   /** Queued delegated child runs whose `turn.start` died with the daemon; they publish a failure. */
   orphanedChildren: string[]
   /** Queued wake runs whose `turn.start` died; their rows are pending again (rule 4 re-wakes). */
@@ -592,6 +604,8 @@ un_time_limits). */
   readonly remoteLaunches: RemoteLaunchRecords
   /** Saved approval requests (SPEC §17). */
   readonly approvals: ThreadApprovals
+  /** The provider's background work per thread, which a restart cuts off (SPEC §12.9). */
+  readonly backgroundWork: ProviderBackgroundWork
   /** The chains of agent messages and the messages held at their budget (issues #1442, #1443). */
   readonly chains: AgentChains
   /** Questions agents asked without waiting (`question_ask` with `wait: false`). */
@@ -636,6 +650,7 @@ un_time_limits). */
     this.runTimeLimits = new RunTimeLimitRecords(opts.store)
     this.remoteLaunches = new RemoteLaunchRecords(opts.store)
     this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox })
+    this.backgroundWork = new ProviderBackgroundWork(opts.store)
     this.chains = new AgentChains(opts.store)
     this.openQuestions = new OpenQuestions(opts.store)
     this.transfers = new ContextTransfers(opts.store)
@@ -1061,38 +1076,48 @@ un_time_limits). */
   }
 
   /**
-   * Boot recovery (SPEC §12.5 steps 1-5), one transaction:
-   * 1. open a daemon epoch and learn whether the previous daemon crashed;
+   * Boot recovery (SPEC §12.5 steps 1-5, §12.9), one transaction:
+   * 1. open a daemon epoch and learn why the previous daemon went down;
    * 2. cancel process-bound effects in `pending|running` (`daemon_restart`);
    * 3. re-queue running replay-safe effects; revoke every live Mousse MCP credential row (the
    *    tokens existed only in the previous daemon's memory, SPEC §15.1);
    * 4. every active run becomes `uncertain` when the previous daemon crashed while one of the
-   *    run's non-idempotent tools was `started`, otherwise `interrupted` by `daemon_restart`. So does
-   *    a send the previous daemon had begun: its `turn.start` was claimed (`running`), but the run
-   *    was still `queued` (the turn was being set up and never reached its provider). It is not
-   *    started again (`cutOffStart`), unless the message queue holds it (`options.queued`: a send that
-   *    could not start went back to the queue with its run, which runs it in its turn). Every run cut
-   *    off here gets a `restart.transcript_pending` event, kept until the orchestrator has written the
-   *    thread's transcript line (`pendingRestartTranscripts`), so a write that fails is tried again;
-   * 5. one `restart.note` event per affected thread. Nothing auto-resumes. A note also covers runs
-   *    the previous daemon's clean shutdown interrupted (`interruptedBy: 'daemon_restart'`, completed
-   *    since that epoch started, not noted yet, no later run started on the thread) and lists
-   *    stranded queued runs (`queuedRunIds`, see `strandedQueuedRuns`; reconciler rule 5 restarts or
-   *    cancels them). Delegated child runs and wake runs whose `turn.start` died are settled here
-   *    (SPEC §14.3: a parent never waits forever): a queued child run is interrupted and publishes
-   *    the failure, and a queued wake is cancelled with its rows pending again. Interrupted and
-   *    uncertain child runs publish through the terminal write's publication gate.
+   *    run's non-idempotent tools was `started`, otherwise `interrupted` by `daemon_restart` (a shutdown
+   *    leaves the turns it cuts off active for this step). Unless the restart was a quit or
+   *    `continueWork` is off, an interrupted run is carried on (§12.9): its continuation run and that
+   *    run's `turn.start` are written before the cut-off run ends, so a parent waiting on the thread
+   *    finds it busy. A send the previous daemon had begun (its `turn.start` claimed, the run still
+   *    `queued`) never reached its provider: carried on, it stays queued and rule 5 starts it again;
+   *    otherwise it is interrupted (`cutOffStart`). The message queue's own sends (`options.queued`)
+   *    are its own. Every run cut off here gets a `restart.transcript_pending` event, kept until the
+   *    orchestrator has written the thread's transcript line (`pendingRestartTranscripts`);
+   * 5. the provider's background work the restart cut off (`ProviderBackgroundWork`) joins its thread's
+   *    note and, when the restart carries work on, starts a continuation of its own on a thread that has
+   *    none; one `restart.note` event per affected thread lists what was cut off. Stranded queued runs are
+   *    listed (`queuedRunIds`; reconciler rule 5 restarts or cancels them). Delegated child runs and wake
+   *    runs whose `turn.start` died are settled here (SPEC §14.3: a parent never waits forever).
    * Step 6 (heartbeat and reconciler) belongs to the profile that owns the worker (Phase 2b).
    */
-  reconcileOnBoot(options: { queued?: (run: RunRecord) => boolean } = {}): BootReport {
+  reconcileOnBoot(options: {
+    queued?: (run: RunRecord) => boolean
+    /** Carry on what the restart cut off (`runs.resumeAfterRestart`); off unless the profile says so. */
+    continueWork?: boolean
+    /** Threads whose work their own owner carries on after a restart (a bot's threads and its jobs' threads). */
+    carriedOnElsewhere?: (threadId: string) => boolean
+  } = {}): BootReport {
     this.epochs.clear()
     const report = this.store.db.transaction((): BootReport => {
       const now = this.now()
       const { epoch, previous, previousCrashed, previousCause } = this.daemonEpochs.begin(this.pid, now)
       // Every run this boot (and this daemon, until its own shutdown starts) ends as cut off by a restart records why the
-      // daemon before went down: a requested restart, a crash or a full disk (unknown for a row from before the record).
+      // daemon before went down: an update, a quit, a requested restart, a crash or a full disk (unknown for a row from
+      // before the record).
       this.store.restartCause = previousCause ?? undefined
       this.endingCause = null
+      const cause: RestartCause = previousCause ?? 'unknown'
+      // Whether this restart carries on what it cut off: never after a person quit Mousse, nor with the setting off.
+      const continues = previous !== null && options.continueWork === true && restartContinuesWork(cause)
+      const elsewhere = (threadId: string): boolean => options.carriedOnElsewhere?.(threadId) === true
       const active = this.store
         .listNonTerminalRuns()
         .filter((run) => ACTIVE_STATUSES.has(run.status))
@@ -1104,18 +1129,20 @@ un_time_limits). */
       this.store.db.statement('UPDATE credentials SET revoked_at = ? WHERE revoked_at IS NULL').run(now)
       const interrupted: string[] = []
       const uncertain: string[] = []
+      /** The continuation run each thread got from this boot (§12.9). */
+      const continuations = new Map<string, RunRecord>()
+      /** Threads whose cut-off run this boot did not carry on: they show Continue. */
+      const notContinued = new Set<string>()
       /** The tools a crash may have cut off mid-call, per run: a saved approval request records them. */
       const uncertainTools = new Map<string, string[]>()
       /** Runs this boot cut off: their threads' transcripts still have to say so. */
       const cutOff: RunRecord[] = []
       const notes = new Map<string, Omit<RestartNote, 'epoch'>>()
       const noteFor = (threadId: string): Omit<RestartNote, 'epoch'> => {
-        const note = notes.get(threadId) ?? { runIds: [], uncertainRunIds: [], cutOffTools: [] }
+        const note = notes.get(threadId) ?? { runIds: [], uncertainRunIds: [], cutOffTools: [], cause }
         notes.set(threadId, note)
         return note
       }
-      // Runs the previous daemon's shutdown already interrupted have no active row left to find.
-      if (previous) for (const run of this.shutdownInterruptedRuns(previous.startedAt)) noteFor(run.threadId).runIds.push(run.runId)
       for (const run of active) {
         const started = this.tools.listStarted(run.runId)
         const unsafe = previousCrashed ? started.filter((tool) => !tool.idempotent) : []
@@ -1129,7 +1156,12 @@ un_time_limits). */
           })
           uncertain.push(run.runId)
           uncertainTools.set(run.runId, names)
+          notContinued.add(run.threadId)
         } else {
+          // Carried on: the continuation exists before the cut-off run ends, so its thread never reads as idle.
+          if (continues && !elsewhere(run.threadId) && this.cutOffNotContinued(run, cause) === null)
+            continuations.set(run.threadId, this.startRestartContinuation(run.threadId, run, cause, epoch))
+          else notContinued.add(run.threadId)
           this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart' })
           interrupted.push(run.runId)
         }
@@ -1155,10 +1187,21 @@ un_time_limits). */
         if (!run || !cutOffStart(run, effect.payload)) continue
         // A queued message owns it: the queue runs it in its turn (an unreadable queue counts as owning it).
         if (options.queued?.(run)) continue
+        // Its provider never had it: carried on, it is started again by rule 5, a few times at most.
+        const starts = this.outbox.listForRun(run.runId).filter((start) => start.kind === 'turn.start').length
+        if (continues && starts < RESTART_CONTINUATION_CAP && !elsewhere(run.threadId) && this.cutOffNotContinued(run, cause) === null) continue
         this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart' })
         interrupted.push(run.runId)
         cutOff.push(run)
+        notContinued.add(run.threadId)
         noteFor(run.threadId).runIds.push(run.runId)
+      }
+      // The provider's background work died with its process: each thread is told what stopped, and a thread whose work
+      // the restart carries on is woken for it when nothing else carries it on already.
+      for (const { threadId, tasks } of this.backgroundWork.takeAll()) {
+        noteFor(threadId).backgroundTasks = tasks
+        if (continues && !continuations.has(threadId) && !notContinued.has(threadId) && !elsewhere(threadId) && this.takesBackgroundContinuation(threadId))
+          continuations.set(threadId, this.startRestartContinuation(threadId, null, cause, epoch))
       }
       // `crashed` says why the transcript line reads Interrupted (a crash, or a restart); a write retried at a later boot
       // still has this boot's answer.
@@ -1166,6 +1209,7 @@ un_time_limits). */
         this.store.appendEvent({ threadId: RESTART_TRANSCRIPTS_THREAD_ID, runId: run.runId, type: RESTART_TRANSCRIPT_PENDING, payload: { threadId: run.threadId, epoch, crashed: previousCrashed } })
       const strandedQueued: string[] = []
       for (const { run } of strandedQueuedRuns(this.store, this.outbox)) {
+        // A continuation this boot wrote has its own live `turn.start`; only one an earlier boot wrote can be stranded.
         const note = noteFor(run.threadId)
         note.queuedRunIds = [...(note.queuedRunIds ?? []), run.runId]
         strandedQueued.push(run.runId)
@@ -1185,7 +1229,19 @@ un_time_limits). */
       // A subagent's question lives in the previous process's memory: nobody can answer it now.
       this.inbox.markAcknowledged(this.inbox.listOpenChildQuestions().map((row) => row.inboxId))
       this.settleAllWaitingDelegations()
-      return { interrupted, uncertain, epoch, orphanedChildren, recoveredWakes, strandedQueued, approvals }
+      return {
+        interrupted,
+        uncertain,
+        epoch,
+        cause,
+        continues,
+        continued: [...continuations.values()].map((run) => run.runId),
+        notContinued: [...notContinued],
+        orphanedChildren,
+        recoveredWakes,
+        strandedQueued,
+        approvals
+      }
     })
     this.daemonEpoch = report.epoch
     // A stop that came while the daemon was still starting: recorded on the epoch now open.
@@ -1193,6 +1249,110 @@ un_time_limits). */
     this.pendingEndingCause = null
     if (pending) this.noteEnding(pending)
     return report
+  }
+
+  /**
+   * Why boot does not carry `run` on (§12.9), or null when it does: a Stop asked for it (or for an ancestor after it was
+   * admitted), it is not a thread's own turn (a local action; a bot's, workflow's or agent definition's run, which their
+   * runners recover; a turn delivering notices, a wake's or a queued one's, which are delivered again), it waits for a
+   * person's answer to an approval (the answer
+   * continues it), or the chain of automatic continuations ends (`chainAllowsContinuation`).
+   */
+  private cutOffNotContinued(run: RunRecord, cause: RestartCause): NotContinuedReason | null {
+    if (run.outcome?.stopRequested || isRunAdmissionStale(this.store, run.runId)) return 'stopped'
+    if (LOCAL_ACTION_SOURCES.has(run.source)) return 'not_a_thread_turn'
+    if (NOT_CONTINUABLE_ORIGINS.has(this.bindingForRun(run.runId)?.policy.origin ?? 'interactive')) return 'not_a_thread_turn'
+    const kind = turnPayloadKind(this.outbox.listForRun(run.runId).filter((effect) => effect.kind === 'turn.start').at(-1)?.payload)
+    if (kind === 'bot' || kind === 'wake') return 'not_a_thread_turn'
+    // The notices it was delivering go back to pending and are delivered again (rule 4): that carries it on.
+    if (this.inbox.listDeliveredByRun(run.runId).length) return 'not_a_thread_turn'
+    if (this.store.db
+      .statement("SELECT 1 FROM approval_requests WHERE run_id = ? AND (status = 'pending' OR (status = 'answered' AND delivered_at IS NULL)) LIMIT 1")
+      .get(run.runId))
+      return 'waiting_for_person'
+    return chainAllowsContinuation(this.store, run, cause)
+  }
+
+  /**
+   * Whether a thread whose provider background work the restart cut off gets a continuation of its own: not while
+   * something else will run there anyway (a queued run, a paused run, whose next turn carries the restart note), nor on a
+   * thread whose latest run belongs to a bot, a workflow or an agent definition.
+   */
+  private takesBackgroundContinuation(threadId: string): boolean {
+    if (this.store.getPausedRun(threadId)) return false
+    const runs = this.store.listRuns(threadId)
+    if (runs.some((run) => run.status === 'queued')) return false
+    const latest = [...runs].sort((a, b) => b.ordinal - a.ordinal)[0]
+    return !latest || !NOT_CONTINUABLE_ORIGINS.has(this.bindingForRun(latest.runId)?.policy.origin ?? 'interactive')
+  }
+
+  /**
+   * Writes the run that carries on what a restart cut off on `threadId` (§12.9): `cutOff`, or only its background work
+   * when null. An ordinary send with source `restart`, in the cut-off run's mode, so the turn executor runs it, rule 5
+   * starts it again if a later restart strands it, and the Stop fence refuses it after a Stop. Joins boot's transaction.
+   */
+  private startRestartContinuation(threadId: string, cutOff: RunRecord | null, cause: RestartCause, epoch: number): RunRecord {
+    const store = this.store
+    const continuationOf = cutOff?.runId
+    const carriedHops = inheritedAgentHops(store, threadId, RESTART_SOURCE, continuationOf)
+    const chain = inheritedAgentChain(store, threadId, RESTART_SOURCE, continuationOf)
+    const outcome: RunOutcome = {
+      ...(continuationOf ? { continuationOf } : {}),
+      ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}),
+      ...(chain ? { agentChain: chain } : {})
+    }
+    const run = store.createRun({
+      threadId,
+      source: RESTART_SOURCE,
+      clientRequestId: `restart:${continuationOf ?? `${threadId}:epoch:${epoch}`}`,
+      ...(Object.keys(outcome).length ? { outcome } : {})
+    })
+    const cutOffStart = cutOff ? this.outbox.listForRun(cutOff.runId).filter((effect) => effect.kind === 'turn.start').at(-1)?.payload : undefined
+    const mode = modeOfTurnPayload(cutOffStart)
+    this.outbox.enqueue({
+      threadId,
+      runId: run.runId,
+      kind: 'turn.start',
+      payload: {
+        runId: run.runId,
+        threadId,
+        input: { content: continuationPrompt(cause, Boolean(cutOff)), ...(mode ? { mode } : {}) },
+        reuseLastUser: false,
+        displayUserMessage: false,
+        source: RESTART_SOURCE
+      }
+    })
+    store.appendEvent({ threadId, runId: run.runId, type: 'restart.continuation', payload: { continuationOf: continuationOf ?? null, cause } })
+    return run
+  }
+
+  /**
+   * The continuation a restart started for `runId` (§12.9), if any. The thread then shows it running instead of
+   * Continue on the cut-off turn.
+   */
+  restartContinuationOf(runId: string): RunRecord | null {
+    const row = this.store.db
+      .statement("SELECT run_id FROM runs WHERE source = ? AND json_extract(outcome, '$.continuationOf') = ? LIMIT 1")
+      .get(RESTART_SOURCE, runId)
+    return row ? this.store.getRun(String(row.run_id)) : null
+  }
+
+  /** Whether a restart's continuation waits to start on `threadId` (§12.9): the thread's queue waits behind it. */
+  hasQueuedRestartContinuation(threadId: string): boolean {
+    return Boolean(this.store.db
+      .statement("SELECT 1 FROM runs WHERE thread_id = ? AND status = 'queued' AND source = ? LIMIT 1")
+      .get(threadId, RESTART_SOURCE))
+  }
+
+  /**
+   * Whether a restart's continuation has nothing left to do (§12.9): another run of its thread started after it was
+   * written (a person's message ran first, and carried the restart note). It is then cancelled before it starts.
+   */
+  restartContinuationSuperseded(run: RunRecord): boolean {
+    if (run.source !== RESTART_SOURCE) return false
+    return Boolean(this.store.db
+      .statement('SELECT 1 FROM runs WHERE thread_id = ? AND run_id <> ? AND started_at IS NOT NULL AND started_at >= ? LIMIT 1')
+      .get(run.threadId, run.runId, run.requestedAt))
   }
 
   /**
@@ -2938,30 +3098,6 @@ un_time_limits). */
   }
 
   /**
-   * Boot: turns the previous daemon's shutdown interrupted (`interruptedBy: 'daemon_restart'`,
-   * started, completed since `since`, the previous epoch's start) that no `restart.note` lists yet
-   * and that no later started run on their thread has superseded. A later run still `queued` does
-   * not count: it has not seen the note. Runs that never started (a send abandoned at shutdown, a
-   * child settled by the previous boot) were not cut off mid-turn.
-   */
-  private shutdownInterruptedRuns(since: string): RunRecord[] {
-    return this.store.listInterruptedByRestartSince(since).filter((run) => {
-      if (!run.startedAt) return false
-      const noted = this.store.db
-        .statement(
-          `SELECT 1 FROM thread_events e, json_each(e.payload, '$.runIds') r
-           WHERE e.thread_id = ? AND e.type = 'restart.note' AND r.value = ? LIMIT 1`
-        )
-        .get(run.threadId, run.runId)
-      if (noted) return false
-      const later = this.store.db
-        .statement(`SELECT 1 FROM runs WHERE thread_id = ? AND ordinal > ? AND status <> 'queued' LIMIT 1`)
-        .get(run.threadId, run.ordinal)
-      return !later
-    })
-  }
-
-  /**
    * Boot: queued child runs of running delegations whose `turn.start` is gone publish a failure;
    * queued `provider-continuation` runs whose effect is gone end `cancelled`: the process whose turn they would read died with the
    * daemon, and so did the background work that woke it.
@@ -2996,6 +3132,20 @@ un_time_limits). */
  * never had it. Payloads with a `kind` (wakes, bots, integrations, provider continuations) are settled by their own
  * recovery, and a queue item's send by the message queue's: its claim is handed back and the item runs in its turn.
  */
+/** The `kind` of a `turn.start` payload (`wake`, `bot`, `continuation`, ...), or undefined for an ordinary send. */
+function turnPayloadKind(payload: unknown): string | undefined {
+  const kind = payload && typeof payload === 'object' ? (payload as { kind?: unknown }).kind : undefined
+  return typeof kind === 'string' ? kind : undefined
+}
+
+/** The chat mode an ordinary send's `turn.start` ran in, so a continuation keeps it. */
+function modeOfTurnPayload(payload: unknown): string | undefined {
+  if (!isSendTurnPayload(payload)) return undefined
+  const input = payload.input
+  const mode = input && typeof input === 'object' ? (input as { mode?: unknown }).mode : undefined
+  return typeof mode === 'string' && mode ? mode : undefined
+}
+
 function cutOffStart(run: RunRecord, payload: unknown): boolean {
   if (run.status !== 'queued' || !isSendTurnPayload(payload) || payload.queueItemId !== undefined) return false
   return typeof (payload as { kind?: unknown }).kind !== 'string'

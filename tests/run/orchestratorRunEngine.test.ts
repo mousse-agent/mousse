@@ -385,7 +385,8 @@ describe('OrchestratorService over the Run Engine', () => {
     await rejected
     expect(chatCalls).toBe(0)
     const [run] = engine.listRuns(thread.id)
-    expect(run).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
+    // The run stays queued with its start cancelled: the next boot starts it again (reconciler rule 5, SPEC §12.9).
+    expect(run).toMatchObject({ status: 'queued', outcome: null })
     expect(effectStatuses(engine, thread.id, 'turn.start', run.runId)).toEqual(['pending', 'cancelled'])
   })
 

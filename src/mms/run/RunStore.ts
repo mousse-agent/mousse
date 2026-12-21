@@ -438,21 +438,6 @@ export class RunStore {
       .map(toRun)
   }
 
-  /**
-   * Runs a daemon shutdown interrupted (`interrupted`, `interruptedBy: 'daemon_restart'`) that
-   * completed at or after `since`, oldest first (SPEC §12.5: the next boot notes them).
-   */
-  listInterruptedByRestartSince(since: string): RunRecord[] {
-    return this.db
-      .statement(
-        `SELECT * FROM runs WHERE status = 'interrupted' AND completed_at >= ?
-           AND json_extract(outcome, '$.interruptedBy') = 'daemon_restart'
-         ORDER BY thread_id, ordinal`
-      )
-      .all(since)
-      .map(toRun)
-  }
-
   getAttempt(attemptId: string): AttemptRecord | null {
 
     const row = this.db.statement('SELECT * FROM run_attempts WHERE attempt_id = ?').get(attemptId)
