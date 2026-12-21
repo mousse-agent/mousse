@@ -298,6 +298,7 @@ export const GIT_ACCESS = {
   'storage.worktrees.forget': 'owned',
   'storage.worktrees.remove': 'owned',
   'storage.usage': 'read',
+  'storage.browserPartitions': 'none',
   'files.list': 'owned',
   'files.read': 'owned',
   'files.write': 'owned',

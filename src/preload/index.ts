@@ -1155,6 +1155,8 @@ const api = {
     worktrees: (): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:worktrees'),
     worktreeAction: (action: import('../shared/storage').StorageWorktreeAction, id: string, keepReady?: boolean): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:worktreeAction', action, id, keepReady),
     usage: (options?: { refresh?: boolean }): Promise<import('../shared/storage').StorageUsageSnapshot> => storageInvoke('storage:usage', options),
+    /** Empties this computer's browser cache; sign-ins, cookies and site data stay. */
+    clearBrowserCache: (): Promise<{ cleared: number; failed: number }> => storageInvoke('storage:clearBrowserCache'),
     worktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:worktreeFolder'),
     /** Opens the folder picker; null when the person cancelled it. */
     chooseWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus } | null> => storageInvoke('storage:chooseWorktreeFolder'),

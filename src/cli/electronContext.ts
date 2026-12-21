@@ -5,6 +5,16 @@ import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitc
 import { MAC_KEYCHAIN_NAME, markOwnMacKeychainItem, teamSignedMacApp } from '../mms/providers/secretCodec'
 import { usePasswordStore } from '../mms/providers/passwordStore'
 
+/**
+ * The folder the desktop keeps apps' data in, as Electron's `app.getPath('appData')` names it: for a process that is not
+ * Electron (a service started with Node) to find the app's own folder (`resolveElectronUserData`).
+ */
+export function desktopAppData(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  if (platform === 'win32') return env.APPDATA || join(home, 'AppData', 'Roaming')
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support')
+  return env.XDG_CONFIG_HOME || join(home, '.config')
+}
+
 /** Resolve before app.ready: safeStorage and Chromium share this vault context. */
 export function resolveElectronUserData(
   appData: string,

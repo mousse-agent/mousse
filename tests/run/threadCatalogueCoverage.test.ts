@@ -95,4 +95,18 @@ describe('the thread catalogue covers every thread tool and every sentence of th
     expect(withRelay).toContain(RELAY_SESSION_INSTRUCTION)
     expect(withoutRelay).not.toContain(RELAY_SESSION_INSTRUCTION)
   })
+
+  it('sessionInstructions warns against answering before a trailing tool call across all thread modes', () => {
+    for (const instructions of [
+      sessionInstructions({ mcp: true }),
+      sessionInstructions({ mcp: false }),
+      sessionInstructions({ mcp: true, threadCatalogue: true }),
+    ]) {
+      expect(instructions).toContain('thread_send')
+      expect(instructions).toContain('wake')
+      expect(instructions).toContain('task_update')
+      expect(instructions).toMatch(/run.*first/i)
+      expect(instructions).toMatch(/repeat.*full answer/i)
+    }
+  })
 })

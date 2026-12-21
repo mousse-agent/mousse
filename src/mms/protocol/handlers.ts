@@ -7112,6 +7112,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       return worktreeRowAction(ctx, () => ctx.mms.storageCleanup.removeWorktree(asWorktreeRowId(p.id)))
     }
+    // The profile's browser sessions (`profileBrowserPartitions`), for this computer's window to clear their cache.
+    case 'storage.browserPartitions': {
+      if (!connectionIsLocal(ctx.connection) || ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only a window on this computer reads its browser sessions')
+      rejectUnknownKeys(isObject(params) ? params : {}, [])
+      return { partitions: ctx.mms.browserPartitions() }
+    }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.
     case 'storage.usage': {

@@ -155,6 +155,19 @@
   background: var(--ui-hover);
 }
 
+/* A kind's parts, under its row: indented past the swatch, in the quieter colour. */
+.storage-table .storage-part-row :is(th, td) {
+  color: var(--text-secondary);
+}
+
+.storage-part-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  padding-left: calc(10px + var(--space-8));
+}
+
 .storage-table .storage-num {
   text-align: right;
   font-variant-numeric: tabular-nums;

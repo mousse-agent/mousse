@@ -4,11 +4,13 @@ import {
   STORAGE_REMOVE_DAYS_DEFAULT,
   STORAGE_TRIM_DEFAULTS,
   STORAGE_USAGE_KINDS,
+  STORAGE_USAGE_PARTS,
   STORAGE_WORKTREE_ACTIONS,
   STORAGE_WORKTREE_GROUPS,
   type StorageLastCheck,
   type StoragePolicy,
   type StorageUsageEntry,
+  type StorageUsagePart,
   type StorageUsageSnapshot,
   type StorageWorktreeAction,
   type StorageWorktreeGroup,
@@ -88,8 +90,11 @@ export function parseUsageSnapshot(value: unknown): StorageUsageSnapshot {
     const threadId = text(entry.threadId, 'thread id', true, 1)
     const estimated = flag(entry.estimated, 'estimated')
     const partial = flag(entry.partial, 'partial')
+    // A part this version does not know counts under its kind, as an older version reads it.
+    const part = typeof entry.part === 'string' && STORAGE_USAGE_PARTS.includes(entry.part as never) ? entry.part as StorageUsagePart : undefined
     return {
       kind: kind as StorageUsageEntry['kind'],
+      ...(part ? { part } : {}),
       ...(projectId !== undefined ? { projectId } : {}),
       ...(threadId !== undefined ? { threadId } : {}),
       bytes: count(entry.bytes, 'usage bytes'),
