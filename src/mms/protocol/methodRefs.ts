@@ -116,7 +116,6 @@ const DECLARED = {
   'thread.attachedFile': AS_ROUTED,
   'thread.handedFile': AS_ROUTED,
   'thread.handedFileStates': AS_ROUTED,
-  'thread.changesSince': AS_ROUTED,
   'orchestrator.send': AS_ROUTED,
   'orchestrator.sendAccepted': AS_ROUTED,
   'computers.threadFiles': KEYS,

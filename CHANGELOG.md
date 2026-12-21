@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - On macOS, the network helper gets minimal entitlements while keeping its signing identifier so existing pairings stay intact, the LaunchAgent runs Mousse directly instead of the shell wrapper, and only one background service runs.
+- Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
 - A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
@@ -34,6 +35,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Devices already connected over your local network are no longer probed every minute in the background.
 - A computer on your Mousse ID account now keeps its Mousse relay route listed under Devices routes when connected over another route, so you can see and pick it.
 - Answering an approval for Claude's background work after its reply no longer blocks your next message to that thread.
+- A message shows as sending as soon as you click Send, even while its files are getting ready.
+- A quote opens the folded reply it points to and highlights the quoted words.
+- Local threads show when they are opening or refreshing a saved conversation.
 - Phones and computers on the newest network engine reach computers on older Mousse builds through Mousse relays again.
 - The takeaway note above the message box now goes away once it is sent.
 - On macOS and Linux, threads no longer show a false "Drive not connected" warning for folders on your main drive when the computer is busy.

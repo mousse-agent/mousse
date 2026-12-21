@@ -135,6 +135,14 @@
   padding: 0 2px;
 }
 
+.queued-message-sending {
+  align-self: flex-start;
+  display: inline-flex;
+  margin-inline-end: 4px;
+  color: var(--text-secondary);
+  opacity: .8;
+}
+
 /* Held by a compaction: a small spinner before "Queued"; the tooltip says it sends after compacting. */
 .queued-message-state.is-held {
   display: inline-flex;

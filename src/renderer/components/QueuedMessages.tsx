@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { QueuedMessage } from '../../shared/types'
-import { ArrowTurnForward, Check, ChevronDown, ChevronUp, GripVertical, Loader2, Pencil, Trash2, X } from '../lib/icons'
+import { ArrowTurnForward, Check, ChevronDown, ChevronUp, Clock, GripVertical, Loader2, Pencil, Trash2, X } from '../lib/icons'
 import { queueFoldCount, queueFoldLimit } from '../lib/queueFold'
 import { COMPOSER_STACK_VAR } from '../chat/components/agent-elements/composer-stack-height'
 import { useAfterTurnsLayout } from '../chat/components/agent-elements/after-turns'
@@ -425,7 +425,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
           ? 'Sent into the running reply'
           : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : `Steer: send now (${steerKey})`
         // After a Stop nothing drains the queue: the next turn the person starts lifts the hold, and it sends after that.
-        const label = !last ? null : item.heldAfterStop
+        const label = optimistic ? <span className="queued-message-sending" title="Sending"><Clock size={10} strokeWidth={1.5} aria-hidden="true" /></span>
+          : !last ? null : item.heldAfterStop
           ? <span className="queued-message-state" title={HELD_AFTER_STOP_TITLE}>Held after Stop</span>
           : hold
           ? <span className="queued-message-state is-held" title="Sends after compacting"><Loader2 size={12} className="animate-spin" aria-hidden="true" />Queued</span>
@@ -440,7 +441,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             data-queued-id={item.id}
             // Focusable, so the steer chord can send it now (from the item or one of its buttons).
             tabIndex={edit ? undefined : 0}
-            aria-label={edit ? undefined : `Queued message. ${steerKey} sends it now.`}
+            aria-label={edit ? undefined : optimistic ? 'Sending queued message' : `Queued message. ${steerKey} sends it now.`}
             onKeyDown={(event) => {
               if (edit || busy || fixed || !isSteerKey(event, platform)) return
               event.preventDefault()

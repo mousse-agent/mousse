@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { NetEnginePlus, NetEngineStatus } from '../../../shared/netEngine/local'
 import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../devices/useDaemonCall'
-import { PLUS_DASHBOARD_URL, PLUS_DEVICES_URL } from '../../../shared/netEngine/plusLink'
+import { plusDashboardUrl } from '../../../shared/netEngine/plusLink'
 import { useEngineStatus } from './useEngineStatus'
 
 /**
@@ -91,11 +91,12 @@ export function openPlusPage(url: string): void {
     void window.mousse.providers?.openLoginUrl?.(url)
 }
 
-/** Manage in dashboard: the Plus dashboard, where the account, plan and devices are managed. */
-export const openPlusDashboard = (): void => openPlusPage(PLUS_DASHBOARD_URL)
+/** Manage in dashboard: the Plus dashboard on the Plus website this computer uses, where the account is managed. */
+export const openPlusDashboard = (plus: NetEnginePlus | undefined): void => openPlusPage(plusDashboardUrl(plus?.dashboard))
 
 /** The dashboard's Devices page: where a phone or computer is removed from the account. */
-export const openPlusDevices = (): void => openPlusPage(PLUS_DEVICES_URL)
+export const openPlusDevices = (plus: NetEnginePlus | undefined): void =>
+  openPlusPage(plusDashboardUrl(plus?.dashboard, '/devices'))
 
 /**
  * Starts a Plus sign-in from outside Settings: a newer Plus's page opens in the browser at once. Settings → Devices

@@ -246,8 +246,8 @@ export function stepSeenAt(state: TurnProgressState | null | undefined, now = Da
   return now;
 }
 
-/** The steps that show the thinking icon: those that read "Thinking…", and the turn's start. */
-const THINKING_KINDS: ReadonlySet<TurnProgressKind> = new Set(["thinking", "starting", "preparing", "waiting", "finishing"]);
+/** The steps that show the thinking icon. The wait for the first output uses the three dots. */
+const THINKING_KINDS: ReadonlySet<TurnProgressKind> = new Set(["thinking", "starting", "preparing", "finishing"]);
 
 /** A turn not started yet reads "Starting…"; the wait for the model's first output says only that it thinks. */
 const STARTING: TurnProgress = { kind: "starting", label: "Starting…", title: "Starting the agent and its tools" };
@@ -561,8 +561,9 @@ export function TurnProgressRow({
   const swapIn = syncedRef.current && !syncShown && !!progress;
   if (syncShown) syncedRef.current = true;
   else if (progress) syncedRef.current = false;
-  const syncComputer = syncing?.name ?? "its computer";
-  useCalmAnnouncement(statusRef, syncShown && syncing.phase === "shown" ? `Syncing with ${syncComputer}` : announcementOf(progress));
+  const syncComputer = syncing?.name;
+  useCalmAnnouncement(statusRef, syncShown && syncing.phase === "shown"
+    ? (syncComputer ? `Syncing with ${syncComputer}` : "Syncing thread") : announcementOf(progress));
   const dots = !!progress && !THINKING_KINDS.has(progress.kind) && !progress.tool;
   const pauseDots = useOffscreenPause<HTMLSpanElement>(dots);
   // Whatever took the chevron's focus took it as it mounted; no line that mounts later may take it.
@@ -602,7 +603,7 @@ export function TurnProgressRow({
       )}
       {syncShown && (
         <div key="syncing" className="turn-progress turn-syncing flex items-center gap-2 min-w-0 max-w-full" data-turn-progress="syncing"
-          data-thread-syncing={syncing.phase} title={`Checking ${syncComputer} for new messages`}>
+          data-thread-syncing={syncing.phase} title={syncComputer ? `Checking ${syncComputer} for new messages` : "Refreshing this conversation"}>
           <span className="turn-progress-dots" aria-hidden="true">
             <span />
             <span />

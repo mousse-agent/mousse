@@ -346,7 +346,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
               >
                 <RefreshCw size={14} />
               </button>
-              <button type="button" className="settings-btn" onClick={openPlusDashboard}>
+              <button type="button" className="settings-btn" onClick={() => openPlusDashboard(plus)}>
                 <ExternalLink size={14} />
                 Manage in dashboard
               </button>

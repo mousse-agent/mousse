@@ -77,14 +77,12 @@ export function ThreadOpeningView({ working = false }: { working?: boolean } = {
 
 function ThreadOpeningLoading({ threadId, delayMs }: { threadId: string; delayMs: number }) {
   const shown = useShownAfter(delayMs)
-  const node = useThreadNode(threadId)
-  const computer = useComputerName(node)
+  const label = useOpeningLabel(threadId)
   if (delayMs > 0 && !shown) return null
-  const label = node ? `Loading from ${computer}…` : 'Loading thread'
   return (
     <div className="thread-opening-view thread-opening-loading" data-thread-opening="loading">
       <DelayedLoader size="small" delayMs={0} label={label} />
-      {node && <p className="thread-opening-line">{label}</p>}
+      <p className="thread-opening-line">{label}</p>
     </div>
   )
 }
