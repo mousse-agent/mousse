@@ -134,9 +134,9 @@ Devices, `computer_list`, `bot_list` and the notice a bot reads for a message
 from another computer. A phone's version is the phone app's own and is never
 compared with the desktop's. An app that says nothing shows "Version unknown".
 
-After hello, the host offers **Use my bots on this phone**, on by default.
-Saving adds the phone to the current bots' Devices choices. Each bot's
-choice can be changed later. A bot call held while the owner picks returns
+After hello, the host asks **Let this phone use your bots?** once, with
+**Don't allow** and **Allow**, each saved at once. Allow adds the phone to
+the current bots' Devices choices. Each bot's choice can be changed later. A bot call held while the owner picks returns
 `forbidden` with reason `bots_off`. A denied or unknown bot returns
 `stream_unknown` with reason `bot_unavailable`. An empty `mousse.bots` feed
 includes `emptyReason: "no_bots_shared"`.
