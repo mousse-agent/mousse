@@ -19,7 +19,6 @@ vi.mock('jsqr', () => ({ default: () => (qr.text ? { data: qr.text } : null) }))
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { ThisComputerSection } = await import('../../src/renderer/components/netEngine/ThisComputerSection')
-const { takePendingSettingsRequest } = await import('../../src/renderer/lib/settingsNavigation')
 const { AccessAskHost } = await import('../../src/renderer/components/netEngine/AccessAskHost')
 const { CheckStep, UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -277,6 +276,17 @@ const detail = () => host.querySelector<HTMLElement>('[data-device-detail]')
 const detailText = () => (detail()?.textContent ?? '').replace(/\s+/g, ' ')
 /** The devices in the list, by node, in order. */
 const listNodes = () => [...host.querySelectorAll<HTMLElement>('[data-device-node]')].map((row) => row.dataset.deviceNode)
+/** A route or way line as read: its kind, where it goes, and its state, the ones it has. */
+const lineText = (row: Element): string =>
+  ['.engine-route-kind', '.engine-route-where', '.engine-route-state']
+    .map((cell) => (row.querySelector(cell)?.textContent ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' · ')
+/** An item of the open menu, by its name (the first line of a two-line item). */
+const menuItem = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (item) => (item.querySelector('.row-menu-item-label') ?? item).textContent?.trim() === label
+  )
 
 describe('Settings → Devices, new networking', () => {
   it('turns the switch on and off through the daemon', async () => {
@@ -676,17 +686,23 @@ describe('Settings → Devices, new networking', () => {
       ]
     })
     await mount()
-    const kinds = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(
-      (row) => row.querySelector('.settings-row-title, [class*="title"]')?.textContent ?? row.textContent ?? ''
-    )
+    const kinds = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(lineText)
     const order = ['Same network', 'Tailscale', 'Direct QUIC', 'Tunnel', 'Relay']
     expect(order.map((kind) => kinds.findIndex((text) => text.startsWith(kind)))).toEqual(
       [...order.map((kind) => kinds.findIndex((text) => text.startsWith(kind)))].sort((a, b) => a - b)
     )
-    await click(button('Add route'))
-    await click(button('Direct QUIC'))
-    await click(button('Add'))
-    expect(d.called('netEngine.address.add')).toEqual([{ node: 'n1', address: 'quic' }])
+    // Direct QUIC is already added: Add address no longer offers it.
+    await click(button('Add address'))
+    expect(menuItem('Direct QUIC')).toBeUndefined()
+    act(() => root.unmount())
+    root = createRoot(host)
+    const d2 = daemon({ devices: [device({ node: 'n1', route: 'relay', online: true, relay: { allowed: ['relay://relay.example.net:443'] } })] })
+    await mount()
+    // It has no address: picking it adds it.
+    await click(button('Add address'))
+    await click(menuItem('Direct QUIC'))
+    expect(d2.called('netEngine.address.add')).toEqual([{ node: 'n1', address: 'quic' }])
+    expect(d.called('netEngine.address.add')).toEqual([])
   })
 
   it('shows its routes, the one in use first, adds a Tailscale fallback that the add allows, and removes a route', async () => {
@@ -704,14 +720,14 @@ describe('Settings → Devices, new networking', () => {
     })
     await mount()
     const routes = () =>
-      [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map((row) =>
-        (row.textContent ?? '').replace(/\s+/g, ' ').trim()
-      )
-    expect(routes()[0]).toMatch(/^Same network\s*192\.168\.1\.20:47100 · In use/)
-    expect(routes()).toContainEqual(expect.stringMatching(/^Tunnel\s*studio\.example\.com · Available/))
+      [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(lineText)
+    expect(routes()[0]).toBe('Same network · 192.168.1.20:47100 · In use')
+    // A route standing by says no state: its line is dimmed instead.
+    expect(routes()).toContain('Tunnel · studio.example.com')
+    expect(host.querySelector('[data-route-key="wss://studio.example.com/mousse-net/1"]')?.classList.contains('is-live')).toBe(false)
 
-    await click(button('Add route'))
-    expect(button('Tailscale')!.getAttribute('aria-checked')).toBe('true')
+    await click(button('Add address'))
+    await click(menuItem('Tailscale'))
     await type(document.querySelector<HTMLInputElement>('input[aria-label="Tailscale address"]')!, '100.101.7.9')
     expect(button('Add')!.title).toBe('Adding it allows it.')
     await click(button('Add'))
@@ -751,15 +767,15 @@ describe('Settings → Devices, new networking', () => {
     // Its own routes are not this computer's: nothing in the panel can stop the tunnel or remove a relay.
     const actions = [...(routes()?.querySelectorAll<HTMLButtonElement>('button[aria-label^="Actions for"]') ?? [])]
     expect(actions.map((b) => b.getAttribute('aria-label'))).toEqual([])
-    expect(routes()?.textContent).not.toContain('Add route')
+    expect(routes()?.textContent).not.toContain('Add address')
     expect(d.called('netEngine.cloudflare.stop')).toEqual([])
     expect(d.called('netEngine.routes.removeTunnel')).toEqual([])
     expect(d.called('netEngine.relay.remove')).toEqual([])
   })
 
-  it('lets the owner pick each way a phone or a computer only let in may reach this computer, never leaving none', async () => {
-    // Inputs: a phone (no SSH) and a computer only let in (with SSH); a way on, off and in use; Direct QUIC with Relay
-    // off and on; Relay turned off with Direct QUIC on; the last way.
+  it('lists the ways a phone or a computer only let in may reach this computer, adds and stops one, never leaving none', async () => {
+    // Inputs: a phone (no SSH) and a computer only let in (with SSH); a way allowed, not allowed and in use; Direct
+    // QUIC with Relay off and on; Relay stopped with Direct QUIC on; the last way; this computer's own address for a way.
     const phone = device({
       node: 'n1',
       name: 'Phone',
@@ -777,47 +793,66 @@ describe('Settings → Devices, new networking', () => {
     })
     await mount()
     const ways = (name: string) => host.querySelector<HTMLElement>(`[aria-label="Ways ${name} may reach this computer"]`)
-    const switchOf = (name: string, kind: string) =>
-      host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name} may reach this computer over ${kind}"]`) ?? undefined
-    const on = (name: string) =>
-      [...(ways(name)?.querySelectorAll<HTMLElement>('[role="switch"]') ?? [])].map((item) => [
-        item.getAttribute('aria-label')!.replace(`${name} may reach this computer over `, ''),
-        item.getAttribute('aria-checked') === 'true'
+    const allowed = (name: string) => [...(ways(name)?.querySelectorAll<HTMLElement>('[data-way]') ?? [])].map(lineText)
+    // A press outside closes any menu still open, as a pointer would.
+    const away = () => act(async () => void document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    const offered = async (name: string) => {
+      await away()
+      await click([...(ways(name)?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find((b) => b.textContent?.trim() === 'Allow a way in'))
+      return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map((item) => [
+        item.querySelector('.row-menu-item-label')?.textContent ?? item.textContent,
+        item.getAttribute('aria-disabled') === 'true' || item.disabled
       ])
+    }
+    const stop = async (name: string, kind: string) => {
+      await away()
+      await click(ways(name)?.querySelector<HTMLButtonElement>(`button[aria-label="Actions for ${kind}"]`) ?? undefined)
+      return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+        (item) => item.getAttribute('aria-label') === `Stop letting ${name} reach this computer over ${kind}`
+      )
+    }
 
     await choose('Phone')
-    expect(on('Phone')).toEqual([
-      ['Same network', true],
+    // Only the allowed ways are listed, with this computer's own side of each: its tunnel for Tunnel.
+    expect(allowed('Phone')).toEqual(['Same network · In use', 'Tunnel · pc-tunnel.example'])
+    // Direct QUIC starts through a relay connection: not while Relay is off. No SSH for a phone.
+    expect(await offered('Phone')).toEqual([
       ['Tailscale', false],
       ['Internet', false],
-      ['Direct QUIC', false],
-      ['Tunnel', true],
+      ['Direct QUIC', true],
       ['Relay', false]
     ])
-    expect(ways('Phone')?.querySelector('[data-way="lan"]')?.textContent).toContain('In use')
-    // Direct QUIC starts through a relay connection: not while Relay is off.
-    expect(switchOf('Phone', 'Direct QUIC')?.disabled).toBe(true)
-    expect(ways('Phone')?.querySelector('[data-way="quic"]')?.textContent).toContain('Needs Relay')
-    // Turning the tunnel off for this phone only: this computer's tunnel stays as it is.
-    await click(switchOf('Phone', 'Tunnel'))
+    expect(menuItem('Direct QUIC')?.textContent).toContain('Needs Relay first')
+    // Nothing is set up here for Tailscale: allowing it says so first.
+    expect(menuItem('Tailscale')?.textContent).toContain('Not set up here yet')
+    // Stopping the tunnel for this phone only: this computer's tunnel stays as it is.
+    await click(await stop('Phone', 'Tunnel'))
     expect(d.called('netEngine.grant.setWays')).toEqual([{ node: 'n1', ways: ['lan'] }])
     expect(d.called('netEngine.cloudflare.stop')).toEqual([])
     expect(d.called('netEngine.routes.removeTunnel')).toEqual([])
     await d.change({ devices: [{ ...phone, inbound: { ways: ['lan'], route: 'lan' } }, desk] })
-    // Its last way stays on.
-    expect(switchOf('Phone', 'Same network')?.disabled).toBe(true)
-    await click(switchOf('Phone', 'Relay'))
+    // Its last way stays.
+    const last = await stop('Phone', 'Same network')
+    expect(last?.getAttribute('aria-disabled')).toBe('true')
+    expect(last?.textContent).toContain('At least one way stays on')
+    await click(last)
+    expect(d.called('netEngine.grant.setWays')).toHaveLength(1)
+    await offered('Phone')
+    await click(menuItem('Relay'))
     expect(d.called('netEngine.grant.setWays').at(-1)).toEqual({ node: 'n1', ways: ['lan', 'relay'] })
 
-    // A computer only let in has its ways too, SSH among them.
+    // A computer only let in has its ways too, SSH among the ones it may be allowed.
     await choose('Desk')
-    expect(on('Desk').map(([kind]) => kind)).toContain('SSH')
-    // Relay off would take Direct QUIC with it and leave none.
-    expect(switchOf('Desk', 'Relay')?.disabled).toBe(true)
-    await click(switchOf('Desk', 'Same network'))
+    expect(allowed('Desk')).toEqual(['Direct QUIC · Through a relay', 'Relay'])
+    expect((await offered('Desk')).map(([kind]) => kind)).toContain('SSH')
+    await click(menuItem('Same network'))
     expect(d.called('netEngine.grant.setWays').at(-1)).toEqual({ node: 'n2', ways: ['lan', 'quic', 'relay'] })
+    // Stopping Relay would take Direct QUIC with it and leave none.
+    expect((await stop('Desk', 'Relay'))?.getAttribute('aria-disabled')).toBe('true')
     await d.change({ devices: [phone, { ...desk, inbound: { ways: ['lan', 'quic', 'relay'] } }] })
-    await click(switchOf('Desk', 'Relay'))
+    const relay = await stop('Desk', 'Relay')
+    expect(relay?.textContent).toContain('Direct QUIC stops too')
+    await click(relay)
     expect(d.called('netEngine.grant.setWays').at(-1)).toEqual({ node: 'n2', ways: ['lan'] })
   })
 
@@ -834,13 +869,11 @@ describe('Settings → Devices, new networking', () => {
       ]
     })
     await mount()
-    const routes = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(
-      (row) => (row.textContent ?? '').replace(/\s+/g, ' ').trim()
-    )
+    const routes = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(lineText)
     expect(routes.find((row) => row.includes('In use')))
-      .toMatch(/^Tailscale\s*100\.101\.7\.9:47100 · In use/)
-    expect(routes).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
-    expect(routes).toContainEqual(expect.stringMatching(/^Tunnel\s*studio\.example\.com · Available/))
+      .toBe('Tailscale · 100.101.7.9:47100 · In use')
+    expect(routes).toContain('Same network · Looked for automatically · Not confirmed')
+    expect(routes).toContain('Tunnel · studio.example.com')
     // The route the pairing completed over is the owner's: removable like any added route.
     expect(button('Actions for Tunnel studio.example.com')).toBeDefined()
   })
@@ -848,12 +881,10 @@ describe('Settings → Devices, new networking', () => {
   it('lists the same network ahead of SSH on a computer added over SSH', async () => {
     daemon({ devices: [device({ node: 'n1', direction: 'out', route: 'ssh', source: 'ssh', ssh: 'me@box.example' })] })
     await mount()
-    const routes = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(
-      (row) => (row.textContent ?? '').replace(/\s+/g, ' ').trim()
-    )
+    const routes = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(lineText)
     expect(routes.find((row) => row.includes('In use')))
-      .toMatch(/^SSH\s*me@box\.example · In use/)
-    expect(routes).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
+      .toBe('SSH · me@box.example · In use')
+    expect(routes).toContain('Same network · Looked for automatically · Not confirmed')
   })
 
   it('lists the same network once when it has a same-network address', async () => {
@@ -869,12 +900,8 @@ describe('Settings → Devices, new networking', () => {
       ]
     })
     await mount()
-    const routes = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(
-      (row) => (row.textContent ?? '').replace(/\s+/g, ' ').trim()
-    )
-    expect(routes.filter((route) => route.startsWith('Same network'))).toEqual([
-      expect.stringMatching(/^Same network\s*192\.168\.1\.20:47100 · In use/)
-    ])
+    const routes = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(lineText)
+    expect(routes.filter((route) => route.startsWith('Same network'))).toEqual(['Same network · 192.168.1.20:47100 · In use'])
   })
 
   it('says once that profiles in this account can read each other, with the reason as its tooltip', async () => {
@@ -1433,7 +1460,9 @@ describe('routes (1b §1.3, §1.5)', () => {
     expect(d.called('netEngine.invite')).toEqual([])
   })
 
-  it('sends a person with their own tunnel to Reach this computer for its address', async () => {
+  it('takes the address of a tunnel the person runs in the dialog and makes a link over it', async () => {
+    let tunnel: Record<string, unknown> = { way: 'tunnel', state: 'unavailable', reason: 'not_configured', routes: [] }
+    let down = false
     const d = daemon(
       {
         features: ['route-readiness'],
@@ -1441,20 +1470,53 @@ describe('routes (1b §1.3, §1.5)', () => {
         cloudflare: { state: 'off' }
       },
       {
-        'netEngine.routes.available': () => ({
-          ways: [{ way: 'tunnel', state: 'unavailable', reason: 'not_configured', routes: [] }]
-        })
+        'netEngine.routes.available': () => {
+          if (down) throw new Error('Turn networking on first.')
+          return { ways: [tunnel] }
+        },
+        // The first tunnel needs new listeners: the helper restarts.
+        'netEngine.routes.config': () => {
+          down = true
+          return { restarted: true }
+        }
       }
     )
     await mount()
     await click(button(/Let a device in/))
     await click(radio('Cloudflare Tunnel')!.querySelector<HTMLButtonElement>('button')!)
     await click(radio('Use my own tunnel'))
-    await click(button('Paste address'))
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    const dialog = () => document.querySelector('[role="dialog"]')
+    const address = () => dialog()!.querySelector<HTMLInputElement>('input[aria-label="Tunnel address"]')
+    expect(dialog()!.textContent).toContain('Point it at http://127.0.0.1:47101')
+    expect(button('Make link')!.disabled).toBe(true)
+
+    await type(address()!, ' https://mousse.example.net ')
+    await click(button('Make link'))
+    expect(d.called('netEngine.routes.config')).toEqual([{ tunnels: ['https://mousse.example.net'] }])
+    expect(dialog()!.textContent).toContain('Restarting networking…')
+
+    // While the helper restarts, the step and what was typed stay, and nothing shows an error.
+    await d.change({ helper: { state: 'starting' }, reach: undefined, cloudflare: undefined })
+    expect(address()!.value).toBe(' https://mousse.example.net ')
+    expect(dialog()!.textContent).toContain('Point it at http://127.0.0.1:47101')
+    expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+
+    // Back up, the helper doesn't carry the tunnel yet: the dialog says why and makes nothing.
+    down = false
+    tunnel = { way: 'tunnel', state: 'unavailable', reason: 'origin_unavailable', routes: [] }
+    const saved = { lan: true, tailnet: false, public: [], tunnels: ['wss://mousse.example.net:443/mousse-net/1'], wsPort: 47101 }
+    await d.change({ helper: { state: 'running' }, reach: saved, cloudflare: { state: 'off' } })
+    expect(dialog()!.textContent).toContain('Tunnel isn’t answering')
+    expect(address()!.value).toBe('https://mousse.example.net')
+    expect(d.called('netEngine.invite')).toEqual([])
+
+    // Once it does, Make link makes the link without saving the same address again.
+    tunnel = { way: 'tunnel', state: 'ready', routes: ['wss://mousse.example.net:443/mousse-net/1'] }
+    await click(button('Make link'))
+    expect(d.called('netEngine.routes.config')).toHaveLength(1)
     expect(d.called('netEngine.cloudflare.connect')).toEqual([])
-    // Reach this computer is on This computer, so Settings opens there with it in view.
-    expect(takePendingSettingsRequest()).toEqual({ section: 'this-computer', anchor: 'devices-engine-reach' })
+    expect(d.called('netEngine.invite').at(-1)).toEqual({ way: 'tunnel' })
+    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
   })
 
   it('forgets a Cloudflare connection in one click', async () => {
@@ -1684,9 +1746,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
   })
 
   const routeRows = (): string[] =>
-    [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map((row) =>
-      (row.textContent ?? '').replace(/\s+/g, ' ').trim()
-    )
+    [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')].map(lineText)
 
   it('names how the connection in use carries its bytes, with its round trip, on its route and how it is connected', async () => {
     daemon({
@@ -1704,7 +1764,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     expect(routeRows().find((row) => row.includes('In use')))
-      .toMatch(/^Relay\s*Other relay · In use · TCP\/WebSocket via relay · 48 ms$/)
+      .toMatch(/^Relay · Other relay · TCP\/WebSocket via relay · 48 ms · In use$/)
     expect(detailText()).toContain('through a relay · TCP/WebSocket via relay · 48 ms')
   })
 
@@ -1712,11 +1772,11 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     daemon({ devices: [device({ node: 'n1', route: 'quic', transport: 'quic', rttMs: 0.4 })] })
     await mount()
     expect(routeRows().find((row) => row.includes('In use')))
-      .toMatch(/^Direct QUIC\s*In use · QUIC · under 1 ms$/)
+      .toMatch(/^Direct QUIC · QUIC · under 1 ms · In use$/)
   })
 
   const directNote = (): string | undefined =>
-    host.querySelector<HTMLElement>('[aria-label="Routes to Studio"] [data-route-note]')?.textContent?.replace(/\s+/g, ' ').trim()
+    host.querySelector<HTMLElement>('[aria-label="Routes to Studio"] [data-route-note="direct"]')?.textContent?.replace(/\s+/g, ' ').trim()
 
   it('says once for the device why a search where nothing came up did not leave the relay, and pins no route', async () => {
     daemon({
@@ -1739,15 +1799,15 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const rows = routeRows()
     expect(rows.find((row) => row.includes('In use')))
-      .toMatch(/^Relay\s*Other relay · In use · TCP\/WebSocket via relay$/)
+      .toMatch(/^Relay · Other relay · TCP\/WebSocket via relay · In use$/)
     // A failed search is about no one route: none is called failed, and none available, as it was just tried.
-    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
-    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Not confirmed$/))
-    expect(directNote()).toMatch(/^Direct\s*Couldn't reach directly: no answer in time$/)
-    expect(host.querySelector<HTMLElement>('[data-route-note] [title]')?.title).toBe('timed out: TCP connect')
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network · Looked for automatically · Not confirmed$/))
+    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale · 100\.101\.7\.9:47100 · Not confirmed$/))
+    expect(directNote()).toMatch(/^Couldn't reach directly: no answer in time$/)
+    expect(host.querySelector<HTMLElement>('[data-route-note="direct"] [title]')?.title).toBe('timed out: TCP connect')
     // The punch is about the one QUIC path.
     expect(rows).toContainEqual(
-      expect.stringMatching(/^Direct QUIC\s*Couldn't reach directly: no UDP reply \(UDP may be blocked\)$/)
+      expect.stringMatching(/^Direct QUIC · Couldn't reach directly: no UDP reply \(UDP may be blocked\) · Failed$/)
     )
     const tip = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [title]')].find((item) =>
       item.textContent?.startsWith("Couldn't reach directly: no UDP")
@@ -1771,8 +1831,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     let rows = routeRows()
     expect(rows.find((row) => row.includes('In use')))
-      .toMatch(/^Same network\s*192\.168\.1\.21:47100 · In use · TCP$/)
-    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.1\.20:47100 · Not confirmed$/))
+      .toMatch(/^Same network · 192\.168\.1\.21:47100 · TCP · In use$/)
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network · 192\.168\.1\.20:47100 · Not confirmed$/))
     act(() => root.unmount())
     root = createRoot(host)
     daemon({
@@ -1789,7 +1849,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     rows = routeRows()
     expect(rows.find((row) => row.includes('In use')))
-      .toMatch(/^Tailscale\s*In use · TCP$/)
+      .toMatch(/^Tailscale · TCP · In use$/)
     expect(rows.filter((row) => row.includes('In use'))).toHaveLength(1)
   })
 
@@ -1809,7 +1869,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       addresses: ['quic://direct'], routeChoice: { checks: [{ key: 'local', ms: 4 }] }
     })] })
     await mount()
-    expect(routeRows().join(' ')).toContain('In use · QUIC · 7 ms · Automatic only')
+    expect(routeRows().join(' ')).toContain('Direct QUIC · QUIC · 7 ms · Automatic only · In use')
     expect(document.querySelector('[data-route-key="quic"]')?.textContent).not.toContain('Use')
   })
 
@@ -1820,9 +1880,10 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       addresses: [address], routeChoice: { preferred: 'local', checks: [{ key: 'local' }, { key: address }] }
     })] })
     await mount()
-    expect(document.body.textContent).toContain('Using the route you chose')
+    expect(lineText(document.querySelector(`[data-route-key="${address}"]`)!)).toBe('Same network · 192.168.1.20:47100 · Chosen · In use')
     expect(document.body.textContent).not.toContain('Your route is unavailable')
-    await click(button('Use'))
+    await click(button('Actions for Same network 192.168.1.20:47100'))
+    await click(menuItem('Use this route'))
     expect(d.called('netEngine.route.choose')).toEqual([{ node: 'n1', key: address }])
   })
 
@@ -1841,7 +1902,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       ]
     })
     await mount()
-    expect(routeRows().find((row) => row.includes('In use'))).toMatch(/^Same network\s*Looked for automatically · In use · TCP · 9 ms/)
+    expect(routeRows().find((row) => row.includes('In use'))).toMatch(/^Same network · Looked for automatically · TCP · 9 ms · In use$/)
 
     await d.change({
       devices: [
@@ -1857,7 +1918,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
         })
       ]
     })
-    expect(routeRows().find((row) => row.includes('In use'))).toMatch(/^Same network\s*In use · TCP · 3 ms · connected from Studio$/)
+    expect(routeRows().find((row) => row.includes('In use'))).toMatch(/^Same network · TCP · 3 ms · connected from Studio · In use$/)
     expect(document.querySelector('[data-route-key="local"]')?.textContent).toContain(
       "Studio connected to this computer, so it isn't checked from here"
     )
@@ -1873,13 +1934,12 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       routeChoice: { preferred: 'local', checks: [{ key: 'local', ms: 2 }, { key: relay, standby: true }] }
     })] })
     await mount()
-    expect(document.body.textContent).toContain('Using the route you chose')
+    expect(lineText(document.querySelector('[data-route-key="local"]')!)).toMatch(/ · Chosen · In use$/)
     const relayRow = document.querySelector(`[data-route-key="${relay}"]`)
     expect(relayRow?.getAttribute('data-route-state')).toBe('available')
     expect(relayRow?.textContent).toContain('Mousse relay')
-    const useRelay = [...(relayRow?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Use')
-    expect(useRelay).toBeTruthy()
-    await click(useRelay!)
+    await click(relayRow?.querySelector<HTMLButtonElement>('button[aria-label^="Actions for"]') ?? undefined)
+    await click(menuItem('Use this route'))
     expect(d.called('netEngine.route.choose')).toEqual([{ node: 'n1', key: relay }])
   })
 
@@ -1889,8 +1949,9 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       routeChoice: { checks: [{ key: 'local', ms: 4 }] } })
     const d = daemon({ devices: [peer] })
     await mount()
-    expect(routeRows().join(' ')).toContain('Available · 4 ms')
-    await click(button('Use'))
+    expect(routeRows()).toContain('Same network · Looked for automatically · 4 ms')
+    await click(button('Actions for Same network Looked for automatically'))
+    await click(menuItem('Use this route'))
     await d.change({ devices: [{ ...peer, routeChoice: {
       preferred: 'local', checks: [{ key: 'local', failed: true }]
     } }] })
@@ -1915,7 +1976,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     expect(routeRows()).toContainEqual(
-      expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed · Not found on this network yetUse$/)
+      expect.stringMatching(/^Same network · Looked for automatically · Not found on this network yet · Not confirmed$/)
     )
     expect(host.textContent).not.toContain('Couldn’t connect from here')
   })
@@ -1939,7 +2000,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network.*Studio doesn’t allow this way/))
-    expect(directNote()).toMatch(/^Direct\s*Couldn't reach directly: it doesn’t allow this way$/)
+    expect(directNote()).toMatch(/^Couldn't reach directly: it doesn’t allow this way$/)
     expect(host.textContent).not.toContain('route_not_allowed')
   })
 
@@ -1980,14 +2041,14 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const rows = routeRows()
     expect(rows.find((row) => row.includes('In use')))
-      .toMatch(/^Same network\s*In use · TCP · 3 ms · connected from Studio$/)
-    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.1\.20:47100 · /))
+      .toMatch(/^Same network · TCP · 3 ms · connected from Studio · In use$/)
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network · 192\.168\.1\.20:47100/))
   })
 
   it('shows the same network as not confirmed, never available, while the computer is still connecting', async () => {
     daemon({ devices: [device({ node: 'n1', direction: 'out', state: 'connecting', online: false })] })
     await mount()
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network · Looked for automatically · Not confirmed$/))
   })
 
   it('shows the same network as not confirmed, never available, while a relay carries the computer and no try failed', async () => {
@@ -2007,8 +2068,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const rows = routeRows()
     expect(rows.find((row) => row.includes('In use')))
-      .toMatch(/^Relay\s*Other relay · In use/)
-    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.0\.45:47100 · Not confirmed$/))
+      .toMatch(/^Relay · Other relay · .*In use$/)
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network · 192\.168\.0\.45:47100 · Not confirmed$/))
     expect(rows.filter((row) => row.startsWith('Same network'))).toHaveLength(1)
     expect(rows.join('\n')).not.toMatch(/Same network.*Available/)
   })
@@ -2016,7 +2077,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
   it('shows the same network as in use, not available, once the computer moved onto it', async () => {
     daemon({ devices: [device({ node: 'n1', direction: 'out', route: 'lan', transport: 'tcp' })] })
     await mount()
-    expect(routeRows()).toEqual([expect.stringMatching(/^Same network\s*Looked for automatically · In use · TCP$/)])
+    expect(routeRows()).toEqual([expect.stringMatching(/^Same network · Looked for automatically · TCP · In use$/)])
   })
 
   it('says a relayed connection the other computer dialled is its own, with no reasons from this side', async () => {
@@ -2036,7 +2097,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const rows = routeRows()
     expect(rows.find((row) => row.includes('In use')))
-      .toMatch(/In use · TCP\/WebSocket via relay · connected from Studio$/)
+      .toMatch(/TCP\/WebSocket via relay · connected from Studio · In use$/)
     expect(rows.join('\n')).not.toContain("Couldn't reach")
   })
 
@@ -2100,7 +2161,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     expect(routeRows().find((row) => row.includes('In use')))
-      .toMatch(/^Relay\s*Your relay · In use/)
+      .toMatch(/^Relay · Your relay · .*In use$/)
   })
 
   it('names a relay it asks about by whose it is, when its own allow did not go through', async () => {
@@ -2113,7 +2174,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     const d = daemon({ devices: [device({ node: 'n1', relay: { allowed: [DESTINATION], kinds: { [DESTINATION]: 'mousse' } } })] })
     await mount()
     expect(host.textContent).not.toContain('Allow?')
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Relay\s*Mousse relay · /))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Relay · Mousse relay$/))
     expect(await menuItems('Studio')).toContain('Stop using the Mousse relay')
     await click(button('Stop using the Mousse relay'))
     expect(d.called('netEngine.relay.disallow')).toEqual([{ node: 'n1', destination: DESTINATION }])
@@ -2173,16 +2234,16 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     // Nothing was tried: no failure wording anywhere, the routes stay as they were.
     expect(directNote()).toBeUndefined()
     expect(host.querySelector('[aria-label="Routes to Studio"]')?.textContent).not.toContain("Couldn't reach")
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Available$/))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network · Looked for automatically · Not confirmed$/))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Tailscale · 100\.101\.7\.9:47100$/))
     // A try that was made and failed is said, apart from the neutral case.
     await d.change({ devices: [relayed([{ kind: 'direct', why: 'unreachable', reason: 'connection refused', at: 2 }])] })
-    expect(directNote()).toMatch(/^Direct\s*Couldn't reach directly: the address didn't answer$/)
+    expect(directNote()).toMatch(/^Couldn't reach directly: the address didn't answer$/)
     // A QUIC connection that ran out of time after the host answered is not "no UDP reply".
     await d.change({
       devices: [relayed([{ kind: 'quic', why: 'quic_timeout', reason: 'the direct QUIC connection timed out', at: 3 }])]
     })
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Direct QUIC\s*Couldn't reach directly: the QUIC connection timed out$/))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Direct QUIC · Couldn't reach directly: the QUIC connection timed out · Failed$/))
     expect(host.querySelector('[aria-label="Routes to Studio"]')?.textContent).not.toContain('no UDP reply')
   })
 
@@ -2301,8 +2362,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const rows = routeRows()
     expect(rows.find((row) => row.includes('In use')))
-      .toMatch(/^Tailscale\s*100\.64\.0\.9:47100 · In use/)
-    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Available$/))
+      .toMatch(/^Tailscale · 100\.64\.0\.9:47100 · .*In use$/)
+    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale · 100\.101\.7\.9:47100$/))
   })
 
   it('shows one SSH row when SSH is in use, by the address the helper dials it by', async () => {
@@ -2323,7 +2384,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const ssh = routeRows().filter((row) => row.startsWith('SSH'))
     expect(ssh).toHaveLength(1)
-    expect(ssh[0]).toMatch(/^SSH\s*me@box\.example · In use/)
+    expect(ssh[0]).toMatch(/^SSH · me@box\.example · .*In use$/)
   })
 })
 

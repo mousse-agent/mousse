@@ -584,33 +584,216 @@
   overflow-wrap: anywhere;
 }
 
-/* A device's routes in its open row, and Add route under them. The chosen kind has a background, no edge. */
-.engine-route-live {
+/*
+ * A device's routes in its open row: two lists, one per direction, each under a sentence and ended by its add line.
+ * A line is its kind, where (address and notes), its state and its menu, on one row. Lines not in use are dimmed
+ * until hovered; the menu shows on hover or focus, and always on touch.
+ */
+.settings-group-rows > .settings-item + .engine-routes {
+  border-top: 1px solid var(--ui-line);
+}
+
+.engine-routes {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4) 0 var(--space-8);
+  --engine-route-lead: 14px;
+}
+
+.engine-routes > [role='group'] + [role='group'] {
+  margin-top: var(--space-8);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--ui-line);
+}
+
+.engine-routes-head {
+  padding: var(--space-8) 0 var(--space-4);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.engine-route-line {
+  display: grid;
+  grid-template-columns: var(--engine-route-lead) minmax(96px, 132px) minmax(0, 1fr) auto var(--settings-control-h);
+  grid-template-areas: 'lead kind where state more';
+  align-items: center;
+  column-gap: var(--space-12);
+  min-height: 32px;
+  margin: 0 calc(-1 * var(--space-8));
+  padding: 0 var(--space-4) 0 var(--space-8);
+  border-radius: var(--ui-control-radius);
+  font-size: var(--settings-fs-row);
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.engine-route-line:not(.engine-route-form) > .engine-route-lead { grid-area: lead; }
+.engine-route-line:not(.engine-route-form) > .engine-route-kind { grid-area: kind; }
+.engine-route-line:not(.engine-route-form) > .engine-route-where { grid-area: where; }
+.engine-route-line:not(.engine-route-form) > .engine-route-state { grid-area: state; }
+.engine-route-line:not(.engine-route-form) > .engine-route-more { grid-area: more; }
+
+.engine-route-line:not(.is-live):not(.engine-route-form) {
+  opacity: 0.55;
+}
+
+.engine-route-line:hover,
+.engine-route-line:focus-within {
+  background: var(--ui-hover);
+}
+
+.engine-route-line:not(.is-live):not(.engine-route-form):is(:hover, :focus-within) {
+  opacity: 1;
+}
+
+.engine-route-lead {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.engine-route-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.engine-route-kind,
+.engine-route-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.engine-route-where {
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.engine-route-where.settings-status-warn {
+  color: var(--warning);
+}
+
+.engine-route-state {
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small);
+  white-space: nowrap;
+}
+
+.engine-route-more {
+  display: inline-flex;
+  justify-content: center;
+}
+
+.engine-route-more .row-menu-btn {
+  opacity: 0;
+}
+
+.engine-route-line:hover .engine-route-more .row-menu-btn,
+.engine-route-line:focus-within .engine-route-more .row-menu-btn,
+.engine-route-more .row-menu-btn[aria-expanded='true'] {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .engine-route-more .row-menu-btn {
+    opacity: 1;
+  }
+}
+
+/* The add line ends a list: an accent + where the dot goes, then what it adds, the whole line one button. */
+.engine-route-add {
+  display: grid;
+  grid-template-columns: var(--engine-route-lead) minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--space-12);
+  width: calc(100% + 2 * var(--space-8));
+  min-height: 32px;
+  margin: 0 calc(-1 * var(--space-8));
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--settings-fs-row);
+  text-align: left;
+  cursor: pointer;
+}
+
+.engine-route-add:hover:not(:disabled),
+.engine-route-add[aria-expanded='true'] {
+  background: var(--ui-hover);
   color: var(--text-primary);
 }
 
-.engine-route-add {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding: var(--space-8) var(--space-12) var(--space-12) calc(var(--space-12) + var(--space-24, 24px));
+.engine-route-add:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
 }
 
-.engine-route-kinds {
-  display: flex;
-  flex-wrap: wrap;
+.engine-route-add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Adding an address: the add line becomes a form in place. */
+.engine-route-form {
+  grid-template-columns: var(--engine-route-lead) minmax(96px, 132px) minmax(0, 1fr) auto;
+  padding-block: var(--space-4);
+  background: var(--ui-hover);
+}
+
+.settings-group-rows .engine-route-form .settings-input {
+  width: 100%;
+  min-width: 0;
+  height: var(--settings-control-h);
+}
+
+.engine-route-form-actions {
+  display: inline-flex;
+  align-items: center;
   gap: var(--space-4);
 }
 
-.engine-route-kinds > .settings-btn,
-.engine-route-add .engine-paste > .settings-btn {
-  height: var(--settings-control-h, 28px);
-  border-radius: var(--ui-control-radius);
-  font-size: var(--settings-fs-small, 12.5px);
+.engine-route-ssh {
+  padding: var(--space-8) 0 var(--space-8) calc(var(--engine-route-lead) + var(--space-12));
 }
 
-.engine-route-kinds > .settings-btn.engine-route-kind-on {
-  background: var(--ui-selected, var(--ui-hover));
+.engine-routes-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  min-height: var(--settings-control-h);
+  padding: var(--space-4) 0 var(--space-4) calc(var(--engine-route-lead) + var(--space-12));
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small);
+}
+
+@media (max-width: 560px) {
+  .engine-route-line:not(.engine-route-form) {
+    grid-template-columns: var(--engine-route-lead) minmax(0, 1fr) auto var(--settings-control-h);
+    grid-template-areas: 'lead kind state more' '. where . more';
+    padding-block: var(--space-4);
+  }
+
+  .engine-route-form {
+    grid-template-columns: var(--engine-route-lead) minmax(0, 1fr) auto;
+  }
+
+  .engine-route-form > .engine-route-kind {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .engine-route-line {
+    transition: none;
+  }
 }
 
 /*

@@ -6,8 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A device's Routes card now shows two short lists, one for how this computer reaches it and one for how it may connect here, and you add or remove a route from a menu instead of flipping switches.
 - Group bots whose device was removed or unlinked now appear as Inactive and cannot be mentioned or added to channels.
 - A bot holds its updates while you type and sends them after your message, and what it sent while you were away shows in one "While you were away" view.
+- Using your own Cloudflare tunnel now gives you a box to paste its address right in the setup, then makes the link.
 - Long dictations from your phone now show up about as fast as short ones, because your computer transcribes them while you talk.
 - What a bot needs from you shows one thing at a time above the message box, with Skip on questions, and bots no longer send "Still need your answer" reminders.
 - Starting networking over now keeps your saved local network and route settings, and Settings shows local network discovery as off whenever the network helper is not serving it.

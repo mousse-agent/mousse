@@ -1,6 +1,6 @@
-import { GRANT_WAYS, WAY_WORDS, type GrantWay, type NetEngineDevice, type NetEngineDirectMiss, type NetEngineRelayKind, type NetEngineTransport } from '../../../shared/netEngine/local'
+import { GRANT_WAYS, WAY_WORDS, type GrantWay, type NetEngineDevice, type NetEngineDirectMiss, type NetEngineRelayKind, type NetEngineStatus, type NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
-import { parseRoute, relayDestination, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
+import { classifyIp, parseRoute, relayDestination, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
 
 /**
@@ -839,3 +839,46 @@ export function inboundWayRows(device: NetEngineDevice): InboundWayRow[] {
   })
 }
 
+/** This computer's own side of one way a device may come in over: its address there, or that nothing is set up. */
+export interface WayHere {
+  /** The address as a row shows it. */
+  text?: string
+  /** The whole address, for the tooltip, when `text` was shortened. */
+  full?: string
+  /** Reach this computer has nothing on for this way, so allowing it lets nothing in yet. */
+  missing?: true
+}
+
+/**
+ * For each way a device may come in over, this computer's own side of it as Reach this computer has it: the
+ * same-network and Tailscale addresses it advertises, its port forward, its tunnel or Cloudflare Tunnel. Relay and SSH
+ * are left out, as what this computer knows of them here is not enough to say. Nothing before its helper runs.
+ */
+export function waysHere(
+  status: Pick<NetEngineStatus, 'on' | 'reach' | 'routes' | 'cloudflare'> | undefined
+): Partial<Record<GrantWay, WayHere>> {
+  const reach = status?.on ? status.reach : undefined
+  if (!reach) return {}
+  const at = (route: string | undefined): WayHere => {
+    if (!route) return {}
+    const { address, full } = shown(routeText(route))
+    return { text: address, ...(full ? { full } : {}) }
+  }
+  const advertised = (cls: 'lan' | 'tailnet') =>
+    (status?.routes ?? []).find((route) => {
+      const parsed = parseRoute(route)
+      return parsed?.kind === 'tcp' && parsed.literal && classifyIp(parsed.host) === cls
+    })
+  const cloudflare = status?.cloudflare && status.cloudflare.state !== 'off' ? status.cloudflare : undefined
+  return {
+    lan: reach.lan ? at(advertised('lan')) : { missing: true },
+    tailnet: reach.tailnet ? at(advertised('tailnet')) : { missing: true },
+    public: reach.public.length ? at(reach.public[0]) : { missing: true },
+    tunnel: reach.tunnels.length
+      ? at(reach.tunnels[0])
+      : cloudflare
+        ? cloudflare.hostname ? { text: cloudflare.hostname } : {}
+        : { missing: true },
+    quic: { text: 'Through a relay' }
+  }
+}
