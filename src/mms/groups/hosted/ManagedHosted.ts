@@ -420,6 +420,18 @@ export class ManagedHosted {
       const items = body?.get(1)
       if (reply.status !== 200 || !body || !Array.isArray(items))
         return { synced: false, active: 0, pruned: 0 }
+      // Plus sends top-level key `3: true` only when new-device enrollment (auto-bind) is enabled.
+      if (page === 0 && body.get(3) !== true) {
+        const result = await this.call('groups.hosted.sync', {
+          spaces: [],
+          complete: true
+        })
+        return {
+          synced: true,
+          active: typeof result.active === 'number' ? result.active : 0,
+          pruned: typeof result.pruned === 'number' ? result.pruned : 0
+        }
+      }
       for (const entry of items) {
         if (!(entry instanceof Map)) continue
         const spaceId = hex(entry.get(1), 16)
