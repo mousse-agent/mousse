@@ -89,7 +89,7 @@ it('a join answered "already paired" changes nothing on either side', async () =
   const first = await fabric.pair(owner, caller)
   const before = { owner: rowFor(owner, caller)!, caller: rowFor(caller, owner)! }
   // The caller holds a live grant on the owner: a join of a fresh invitation is let in on it, with no enrollment.
-  const invite = await owner.dispatch('netEngine.invite', {}, true)
+  const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
   const stopApproving = approveAll(owner)
   try {
     await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)

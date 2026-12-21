@@ -55,6 +55,8 @@ function daemon(
       case 'netEngine.invite':
         invites += 1
         return { invitation: `inv${invites}`, uri: LINK, code: '123456', attemptsLeft: 3 }
+      case 'netEngine.routes.available':
+        return { ways: [{ way: 'lan', state: 'ready', routes: ['tcp://192.168.1.20:7443'] }] }
       case 'netEngine.join.preview':
         // The daemon refuses what it cannot decode (`bad_ticket`).
         if (options.damaged) throw new Error("This isn't a Mousse pairing code.")
@@ -187,6 +189,8 @@ async function dialog(d: ReturnType<typeof daemon>, side: 'in' | 'out') {
       side === 'in'
         ? createElement(LetDeviceInDialog, {
             status: d.state.status,
+            // A link over the same network, as Reach this computer opens it.
+            initial: { kind: 'link', way: 'lan' },
             onClose: () => undefined,
             onSetUp: () => undefined
           })

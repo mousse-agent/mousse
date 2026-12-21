@@ -44,7 +44,7 @@ const setLevel = (host: Computer, node: NodeId, level: AccessPresetId) =>
 
 /** `caller` joins `host` both ways; `host`'s window says Allow at `level`. Answers `caller`'s row on `host`. */
 async function pairAt(host: Computer, caller: Computer, level: AccessPresetId): Promise<NodeId> {
-  const invite = await host.dispatch('netEngine.invite', {}, true)
+  const invite = await host.dispatch('netEngine.invite', { way: 'lan' }, true)
   const access = accessPreset(level).fields
   const answered = new Set<string>()
   const timer = setInterval(() => {

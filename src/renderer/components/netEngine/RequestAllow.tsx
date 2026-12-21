@@ -16,7 +16,6 @@ export function RequestAllow({
   levels,
   onLevel,
   busy,
-  showDevice,
   onAnswer
 }: {
   pending: NetEngineInviteApproval[]
@@ -25,8 +24,6 @@ export function RequestAllow({
   levels: Readonly<Record<string, AccessPresetFields>>
   onLevel: (request: string, fields: AccessPresetFields) => void
   busy: boolean
-  /** Shows each device's short id (when the helper lists `pair-with-ip`). */
-  showDevice: boolean
   onAnswer: (approval: NetEngineInviteApproval, yes: boolean, access?: AccessPresetFields) => void
 }) {
   const titleId = useId()
@@ -50,8 +47,8 @@ export function RequestAllow({
               label={item.name || 'A device'}
               detail={
                 <>
-                  {showDevice && item.device && <span className="engine-device-id">{groupedId(item.device)}</span>}
-                  {item.state === 'away' ? `${showDevice && item.device ? ' · ' : ''}reconnecting` : ''}
+                  {item.device && <span className="engine-device-id">{groupedId(item.device)}</span>}
+                  {item.state === 'away' ? `${item.device ? ' · ' : ''}reconnecting` : ''}
                 </>
               }
               onPick={() => onPick(item.request)}
@@ -64,7 +61,7 @@ export function RequestAllow({
         key={approval.request}
         approval={approval}
         // With the list above, its row shows the id and whether it is reconnecting already.
-        showDevice={showDevice && !several}
+        showDevice={!several}
         busy={busy}
         fields={levels[approval.request] ?? defaultLevel()}
         onFields={(fields) => onLevel(approval.request, fields)}

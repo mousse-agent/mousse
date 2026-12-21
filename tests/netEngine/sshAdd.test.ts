@@ -42,7 +42,7 @@ function a(answers: {
   let dials = 0
   const parked: string[] = []
   const helper = {
-    speaks: () => true,
+    ready: () => true,
     claim: () => undefined,
     dial: async () => {
       dials += 1

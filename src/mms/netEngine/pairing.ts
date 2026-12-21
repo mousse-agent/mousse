@@ -3,10 +3,7 @@ import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
 import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
 import {
-  DIRECT_NAMES_FEATURE,
   directCode,
-  isDirectName,
-  splitDirectAddress,
   isNetEngineWay,
   isSshParked,
   type NetEngineWay,
@@ -24,8 +21,7 @@ import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
-import { OWNER_ROLE } from './roles'
-import { approvedHints, loopbackClass, pairbackRoutes, privateRoute, splitPairback } from './routes'
+import { approvedHints, loopbackClass, offersRelay, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
 import {
   computerReservation,
@@ -195,6 +191,11 @@ export class EnginePairing {
   private readonly parked = new Map<NodeId, NetEngineSshParked>()
   /** The step a pairing is running, so one runs at a time per pairing. */
   private readonly running = new Map<NodeId, Promise<void>>()
+  /**
+   * Connects whose `join` still waits on the helper: their `consented` rows, and the invitations of joins journaled
+   * beside an older pairing. Neither a start's recovery nor a pairing's steps send that join again meanwhile.
+   */
+  private readonly joinsWaiting = { rows: new Set<NodeId>(), journals: new Set<string>() }
   /** The session features each caller's app said in its last `hello` here, this run. */
   private readonly callerFeatures = new Map<NodeId, string[]>()
   /** Removals under way, so one runs at a time per pairing and a second Remove joins it. */
@@ -431,11 +432,6 @@ export class EnginePairing {
   linkUnfinished(node: NodeId): boolean {
     return this.unfinished.has(node)
   }
-  /** A join cut short of a pasted link, waiting at a start for networking that takes its confirmed id. */
-  waitsForConfirmedLink(row: EnginePeerRow): boolean {
-    const helper = this.port.helper()
-    return row.state === 'consented' && !row.link && row.arrival === 'link' && !!helper && !helper.has('confirmed-link')
-  }
   accepted(node: NodeId): boolean {
     return !this.notAccepted.has(node)
   }
@@ -465,9 +461,9 @@ export class EnginePairing {
    * checked), and the code this computer shows, to be read out another way.
    */
   async invite(
-    name?: string,
-    kind?: 'link',
-    way?: NetEngineWay,
+    name: string | undefined,
+    kind: 'link' | undefined,
+    way: NetEngineWay,
     access?: AccessPresetFields
   ): Promise<{
     invitation: string
@@ -477,32 +473,25 @@ export class EnginePairing {
     attemptsLeft?: number
     ways?: NetEngineWay[]
   }> {
-    // A way is sent only to a helper that lists `invite-way`: the caller checked, and a code is never made without it.
-    if (way && !this.helper().has('invite-way'))
-      throw new NetError('bad_request', 'Update networking to pick a way.', {
-        details: { reason: 'not_supported' }
-      })
     // The role is fixed in the invitation (§8.1): for a link, at the level picked with it, since it has no Allow; in
-    // person, at the default level until the Allow names its own.
-    // A helper without roles makes an in-person invitation without one: its Allow refuses a level below Full control.
-    const role =
-      kind === 'link' || this.helper().has('grant-roles') ? this.roleOf(undefined, kind === 'link' ? access : undefined) : undefined
-    const wayFields = { ...(way ? { way } : {}), ...(role ? { role } : {}) }
-    const ways = (answer: Record<string, unknown>): { ways?: NetEngineWay[] } => {
+    // person, at the default level until the Allow names its own. The way is the one the device may use to reach
+    // this computer: its grant allows that way only, until the owner changes it in its Routes.
+    const role = this.roleOf(undefined, kind === 'link' ? access : undefined)
+    const wayFields = { way, ...(role ? { role } : {}) }
+    const ways = (answer: Record<string, unknown>): { ways: NetEngineWay[] } => {
       const listed = Array.isArray(answer.ways) ? answer.ways.filter(isNetEngineWay) : []
-      return listed.length ? { ways: listed } : way ? { ways: [way] } : {}
+      return { ways: listed.length ? listed : [way] }
     }
-    return this.inSlot(() => this.make(name, kind, way, access, role, wayFields, ways))
+    return this.inSlot(() => this.make(name, kind, way, access, wayFields, ways))
   }
 
   private async make(
     name: string | undefined,
     kind: 'link' | undefined,
-    way: NetEngineWay | undefined,
+    way: NetEngineWay,
     access: AccessPresetFields | undefined,
-    role: string | undefined,
     wayFields: Record<string, unknown>,
-    ways: (answer: Record<string, unknown>) => { ways?: NetEngineWay[] }
+    ways: (answer: Record<string, unknown>) => { ways: NetEngineWay[] }
   ): Promise<{
     invitation: string
     uri: string
@@ -535,10 +524,7 @@ export class EnginePairing {
       this.port.changed()
       return { ...shown, uri: sendLink(ticket.slice(ticket.lastIndexOf('#') + 1)), ...ways(answer) }
     }
-    const answer =
-      way || role
-        ? await this.helper().request('invite.create', wayFields)
-        : await this.helper().request('invite.create')
+    const answer = await this.helper().request('invite.create', wayFields)
     const ticket = String(answer.uri)
     const made = {
       invitation: String(answer.invitation),
@@ -549,7 +535,7 @@ export class EnginePairing {
     // Open until used, expired or revoked, whatever happens to the window that showed it (Active invites).
     this.openLinks.set(made.invitation, {
       uri: made.uri,
-      ...(way ? { way } : made.ways?.length === 1 ? { way: made.ways[0] } : {}),
+      way,
       ...(made.expiresAt !== undefined ? { expiresAt: made.expiresAt } : {})
     })
     this.expireInvites()
@@ -565,11 +551,7 @@ export class EnginePairing {
    */
   async inviteDirect(way: 'lan' | 'tailnet'): Promise<NetEngineDirectInvite & { code: string }> {
     const helper = this.helper()
-    if (!helper.has('pair-with-ip'))
-      throw new NetError('bad_request', 'Update networking to pair with an IP address.', {
-        details: { reason: 'not_supported' }
-      })
-    const role = helper.has('grant-roles') ? this.roleOf(undefined) : undefined
+    const role = this.roleOf(undefined)
     return this.inSlot(async () => {
       const answer = await helper.request('invite.create', { kind: 'direct', way, ...(role ? { role } : {}) })
       const shown: NetEngineDirectInvite = {
@@ -582,9 +564,7 @@ export class EnginePairing {
         attemptsLeft: typeof answer.attempts_left === 'number' ? answer.attempts_left : 0,
         ...(typeof answer.expires_at === 'number' ? { expiresAt: answer.expires_at } : {}),
         // The name the other computer may type instead of the IP, where networking dials names.
-        ...(typeof answer.host_name === 'string' && answer.host_name && helper.has(DIRECT_NAMES_FEATURE)
-          ? { hostName: answer.host_name }
-          : {})
+        ...(typeof answer.host_name === 'string' && answer.host_name ? { hostName: answer.host_name } : {})
       }
       const code = String(answer.code ?? '')
       this.directInvites.set(shown.invitation, shown)
@@ -770,10 +750,6 @@ export class EnginePairing {
         came.confirmed ? 'That isn’t the id of the computer in this link.' : 'Confirm the other computer’s id first.',
         { details: { reason: 'pairing_failed' } }
       )
-    if (came && !helper.has('confirmed-link'))
-      throw new NetError('bad_request', 'Update networking to pair from a pasted link, or scan its QR code.', {
-        details: { reason: 'not_supported' }
-      })
     const { peers } = this.port
     // Connect approves the ticket's destinations (§1.3); the ticked routes of this computer go in pairback.
     const approved = approvedHints(facts.routes)
@@ -820,15 +796,23 @@ export class EnginePairing {
       peers.journalJoin(facts.invitation, facts.host, serving.localId, { ticket, ...arrival, approved, share, back })
     this.port.changed()
     this.at('consented')
-    const joined = await helper
-      .request('join', joinFields(helper, ticket, approved, came), engineLimits().joinDeadlineMs)
-      .catch((error) => {
-        // Refused, or that host was removed here: nothing to resume. Any other failure keeps the journal, as the host
-        // may have let this computer in before the answer was lost.
-        if (!row && (isRefusal(error) || isForgotten(error))) peers.dropJournal(facts.invitation)
-        throw isForgotten(error) ? removedWhileJoining() : error
-      })
-    return this.joined(row, facts, joined, share, back, approved, row ? undefined : serving?.localId)
+    const waiting = row ? this.joinsWaiting.rows : this.joinsWaiting.journals
+    const key = row ? row.localId : facts.invitation
+    waiting.add(key)
+    try {
+      const joined = await helper
+        .request('join', joinFields(ticket, approved, came), engineLimits().joinDeadlineMs)
+        .catch((error) => {
+          // Refused, or that host was removed here: nothing to resume. Any other failure keeps the journal, as the
+          // host may have let this computer in before the answer was lost.
+          if (!row && (isRefusal(error) || isForgotten(error))) peers.dropJournal(facts.invitation)
+          throw isForgotten(error) ? removedWhileJoining() : error
+        })
+      return this.joined(row, facts, joined, share, back, approved, row ? undefined : serving?.localId)
+    } finally {
+      // Until the answer moved the row on: a join that failed is the steps' and the next start's to repeat.
+      waiting.delete(key)
+    }
   }
 
   /**
@@ -964,6 +948,8 @@ export class EnginePairing {
           ? { ...found, state: 'granted' as const }
           : found
       if (row.state === 'consented') {
+        // Its Connect's own join still waits: that answer moves the row on.
+        if (this.joinsWaiting.rows.has(node)) return
         await this.rejoin(row)
         if (peers.get(node)?.state === 'consented') return
         continue
@@ -1056,11 +1042,18 @@ export class EnginePairing {
     for (const old of this.port.peers.inState('replaced'))
       if (old.endpoint === row.endpoint) await this.finishReplaced(old)
     const role = this.roleOf(row.localId)
+    // The host may reach this computer over the ways the pairback offers it (sent once this grant is made), and the
+    // relays this computer's helper offers it.
     const fields = {
       identity: row.endpoint,
       name: row.name,
       ...(row.receipt ? { receipt: row.receipt } : {}),
-      ...(role ? { role } : {})
+      ...(role ? { role } : {}),
+      ways: pairbackWays(
+        pairbackRoutes(this.helper().info, row.share ?? []),
+        // A helper without relays refuses the list: it offers none.
+        offersRelay(await this.helper().request('relay.list').catch(() => undefined))
+      )
     }
     let answer: Record<string, unknown>
     try {
@@ -1084,19 +1077,15 @@ export class EnginePairing {
     const facts = readTicket(row.ticket)
     let joined: Record<string, unknown>
     // Repeated as it came: a pasted ticket with the id the person confirmed, a scan as a scan. A pasted one is never
-    // repeated as a scan; while the helper can't take a confirmed link, the join waits (`waitsForConfirmedLink`).
+    // repeated as a scan.
     const came =
       row.arrival === 'link'
         ? { arrival: 'link' as const, ...(row.confirmed ? { confirmed: row.confirmed } : {}) }
         : undefined
-    if (came && !this.helper().has('confirmed-link')) {
-      this.port.changed()
-      return
-    }
     try {
       joined = await this.helper().request(
         'join',
-        joinFields(this.helper(), row.ticket, row.approved ?? [], came),
+        joinFields(row.ticket, row.approved ?? [], came),
         engineLimits().joinDeadlineMs
       )
     } catch (error) {
@@ -1369,17 +1358,9 @@ export class EnginePairing {
    */
   joinDirect(address: string, typed: string): string {
     const helper = this.helper()
-    if (!helper.has('pair-with-ip'))
-      throw new NetError('bad_request', 'Update networking to pair with an IP address.', {
-        details: { reason: 'not_supported' }
-      })
     const code = directCode(typed)
     if (!code)
       throw new NetError('bad_request', 'Type the 12-character code.', { details: { reason: 'bad_code' } })
-    // A computer name is dialled only by networking that resolves names; else it is an IP address or nothing.
-    const typedHost = splitDirectAddress(address.trim()).host
-    if (!helper.has(DIRECT_NAMES_FEATURE) && isDirectName(typedHost))
-      throw new NetError('bad_request', 'Type its IP address.', { details: { reason: 'bad_address' } })
     const join = `direct-${this.nextDirectJoin++}`
     this.directJoinList.set(join, { join, address, step: 'connecting' })
     this.port.changed()
@@ -1553,19 +1534,24 @@ export class EnginePairing {
     this.directAcks.set(invitation, sent)
   }
 
-  /** At a start: Pair with IP joins the helper finished while nothing here heard (a recovery) get their rows. */
-  private async recoverDirect(): Promise<void> {
-    if (!this.helper().has('pair-with-ip')) return
+  /**
+   * At a start: Pair with IP joins the helper finished while nothing here heard (a recovery) get their rows. Answers
+   * the rows it wrote.
+   */
+  private async recoverDirect(): Promise<NodeId[]> {
     const status = await this.helper().request('join.status', {})
     this.alive()
+    const written: NodeId[] = []
     for (const done of Array.isArray(status.direct) ? status.direct : [])
       if (done && typeof done === 'object')
         try {
-          this.directRow(done as Record<string, unknown>)
+          const row = this.directRow(done as Record<string, unknown>)
+          if (row) written.push(row.localId)
         } catch {
           // Its row is written at the next start: the helper keeps the completion until it is acknowledged.
         }
     this.port.changed()
+    return written
   }
 
   // ---------------------------------------------------------------- host: the other direction
@@ -1890,18 +1876,9 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  /**
-   * The role a grant made now takes, when the helper takes roles (`grant-roles`). A helper without them makes every
-   * grant `owner`: it lets a device in at Full control only, and below that this refuses.
-   */
+  /** The role a grant made now takes: its device's level's. */
   private roleOf(node: NodeId | undefined, access?: AccessPresetFields): string | undefined {
-    const role = this.port.grantRole?.(node, access)
-    if (this.helper().has('grant-roles')) return role
-    if (role !== undefined && role !== OWNER_ROLE)
-      throw new NetError('bad_request', 'Update networking to let it in below Full control.', {
-        details: { reason: 'role_unsupported' }
-      })
-    return undefined
+    return this.port.grantRole?.(node, access)
   }
 
   /**
@@ -1949,7 +1926,6 @@ export class EnginePairing {
           !(typeof grant.expires_at === 'number' && grant.expires_at <= now))
         automatic.set(grant.identity, grant.computer_binding)
     }
-    const liveGrants = new Set(grants.map((grant) => `${grant.identity}:${grant.grant}`))
     for (const row of this.port.peers.all()) {
       if (!isServingState(row.state) || !row.grant) continue
       const removedAccount = row.source === 'account' && (signedOut ||
@@ -1959,11 +1935,6 @@ export class EnginePairing {
         this.port.resetPolicy?.(row)
         this.port.peers.prune(row.localId)
         this.port.changed()
-      } else if (!accountsOnly && helper.speaks?.(5) && row.state === 'connected' && !row.source &&
-          !liveGrants.has(`${row.endpoint}:${row.grant}`) && !accountIdentities.has(row.endpoint)) {
-        // Older projections can retain a grant absent from the helper's durable table.
-        // Keep its outbound pairing and all app data. The missing grant can't serve.
-        this.port.peers.update(row.localId, { grant: '', ...(row.ways === 'in' ? {} : { ways: 'out' }) })
       }
     }
     for (const grant of grants) {
@@ -2027,9 +1998,6 @@ export class EnginePairing {
     if (row.phoneBots) throw new NetError('bad_request', 'A phone can only use this computer.')
     // A row only let in has no client of its own: the pairback is the other computer letting this one in too.
     if (row.state === 'connected' && row.ways !== 'in' && this.port.sessions.online(row.localId)) return
-    // An app without one-way pairing sends pairback whatever its owner chose: it is answered (nothing waits on it),
-    // and this computer uses it only once its own owner adds it from here.
-    if (row.ways === 'in' && this.callerSays(row.localId, 'one-way') !== true) return
     this.at('pairback')
     // LAN routes are dialled at once; the others wait on the row until the owner taps Use (§1.3).
     const split = splitPairback(request.routes)
@@ -2078,9 +2046,8 @@ export class EnginePairing {
     const known = row.addresses ?? []
     const fresh = offered.filter((route) => !known.includes(route))
     // A tailnet address is inside the owner's own tailnet: it is used at once, as a LAN one is, so a computer that
-    // paired over Tailscale is reached back over Tailscale without a Use. Internet addresses and tunnels still wait,
-    // and so does every address on a 1.0 helper, which takes owner addresses in private ranges only.
-    let now = this.helper().speaks(1) ? fresh.filter(tailnetRoute) : []
+    // paired over Tailscale is reached back over Tailscale without a Use. Internet addresses and tunnels still wait.
+    let now = fresh.filter(tailnetRoute)
     let waiting = fresh.filter((route) => !now.includes(route))
     if (now.length) {
       const addresses = [...now, ...known]
@@ -2158,7 +2125,9 @@ export class EnginePairing {
     // A ceremony's replace a stop cut short: the old pairing's grant goes by id and its row is pruned.
     for (const row of peers.inState('replaced')) await this.finishReplaced(row).catch(() => undefined)
     // A join sent beside an older pairing and not answered (a stop, a lost answer): asked again with its ticket.
-    for (const pending of peers.journaledJoins()) await this.resumeJournal(pending).catch(() => undefined)
+    for (const pending of peers.journaledJoins())
+      if (!this.joinsWaiting.journals.has(pending.invitation))
+        await this.resumeJournal(pending).catch(() => undefined)
     // A direction the owner removed stays removed: its grant goes before any owed row could take it back.
     for (const row of peers.all())
       if (row.revoking) await this.finishRevoke(row).catch(() => undefined)
@@ -2174,9 +2143,13 @@ export class EnginePairing {
       } catch {
         // Cleared at the next start.
       }
-    await this.recoverDirect().catch(() => undefined)
+    // A pairing that starts while the helper is asked runs its own steps: only the rows there now, and those the
+    // helper finished meanwhile, are resumed here.
+    const resumed = new Set(peers.all().map((row) => row.localId))
+    for (const node of await this.recoverDirect().catch((): NodeId[] => [])) resumed.add(node)
     for (const row of peers.all()) {
       if (this.crashed || this.stopped) return
+      if (!resumed.has(row.localId)) continue
       if (
         row.state === 'consented' ||
         row.state === 'joined' ||
@@ -2405,7 +2378,7 @@ export class EnginePairing {
     const helper = this.helper()
     let answer: Record<string, unknown>
     try {
-      answer = await helper.request('join', joinFields(helper, ticket, approved, came), engineLimits().joinDeadlineMs)
+      answer = await helper.request('join', joinFields(ticket, approved, came), engineLimits().joinDeadlineMs)
     } catch (error) {
       // Only a final answer ends the journal (refused, the ticket used up or no good, or that host removed here); a
       // helper that failed for now is asked again at the next start, as the host may have let this computer in already.
@@ -2505,10 +2478,6 @@ export class EnginePairing {
   /** It no longer uses this computer: serving stops first, then the helper drops the grant (`grant.revoke_local`). */
   private async endIn(row: EnginePeerRow): Promise<void> {
     const helper = this.helper()
-    if (!helper.has('grant-revoke-local'))
-      throw new NetError('bad_request', 'Update networking to remove one direction.', {
-        details: { reason: 'not_supported' }
-      })
     const { peers } = this.port
     const node = row.localId
     const grant = row.grant
@@ -2756,18 +2725,19 @@ function joinWays(
   return { oneWay: true, stoppedUsing: null, ...(!row.ways && row.grant === '' ? { ways: 'out' as const } : {}) }
 }
 
-/** The other computer refuses this one (it removed it, or never let it in). */
-function isRefusal(error: unknown): boolean {
+/**
+ * The other computer refuses this one (it removed it, or never let it in). A route it refuses for this computer
+ * (`route_not_allowed`) is not that: the next route may work.
+ */
+export function isRefusal(error: unknown): boolean {
   const code = helperCode(error)
   return code === 'not_authorized' || code === 'grant_revoked' || code === 'pairing_declined'
 }
 
 /**
- * A join's fields (§1.3): the ticket, pinned, and to a 1.1 helper the hints Connect approved. A 1.0 helper dials
- * the private ones only and takes no `approved`.
+ * A join's fields (§1.3): the ticket, pinned, and the hints Connect approved.
  */
 function joinFields(
-  helper: EngineHelper,
   ticket: string,
   approved: readonly string[],
   came?: { arrival: 'link'; confirmed?: string }
@@ -2776,7 +2746,7 @@ function joinFields(
     ticket,
     pinned: true,
     ...(came ?? {}),
-    ...(helper.speaks(1) && approved.length ? { approved: [...approved] } : {})
+    ...(approved.length ? { approved: [...approved] } : {})
   }
 }
 

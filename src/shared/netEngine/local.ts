@@ -17,6 +17,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.join.code',
   'netEngine.retry',
   'netEngine.route.choose',
+  // Which ways one device may use to reach this computer (its grant's ways)
+  'netEngine.grant.setWays',
   'netEngine.remove',
   'netEngine.address.add',
   'netEngine.plus.signIn',
@@ -201,13 +203,6 @@ export function directCode(typed: string): string | undefined {
   return code.length === 12 ? `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}` : undefined
 }
 
-/**
- * The helper feature that dials a typed computer name for Pair with IP (`join.direct {address: "name:port"}`) and
- * gives the host's name with its code (listed with `pair-with-ip`, from wire minor 4). Without it, Pair with IP takes an IP
- * address only.
- */
-export const DIRECT_NAMES_FEATURE = 'pair-with-ip-names' satisfies EngineFeature
-
 /** A typed or shown Pair with IP host that is a computer name, not an IPv4 or IPv6 address. */
 export const isDirectName = (host: string): boolean => !!host && !parseIpv4(host) && !host.includes(':')
 
@@ -246,11 +241,11 @@ export function parseDirectAddress(text: string): { host: string; port: number; 
 
 /**
  * What Pair with IP's joiner typed, as `join.direct` takes it (`host:port`, an IPv6 address in brackets), or the first
- * thing to fix. The computer field takes a name (when `names`), an IPv4 address, or an IPv6 address with or without
+ * thing to fix. The computer field takes a name, an IPv4 address, or an IPv6 address with or without
  * brackets; a port typed after it (`192.168.1.20:47100`) is used when the Port field is empty. An address the helper
  * would refuse as `bad_address` is never returned.
  */
-export function directAddress(computer: string, portText: string, names: boolean): { address: string } | { error: string } {
+export function directAddress(computer: string, portText: string): { address: string } | { error: string } {
   let host = computer.trim()
   let port = portText.trim()
   const inline = /^(\[[^\]]*\]|[^:]*):(\d*)$/.exec(host)
@@ -258,12 +253,11 @@ export function directAddress(computer: string, portText: string, names: boolean
     host = inline[1]!
     if (!port) port = inline[2]!
   }
-  if (!host) return { error: names ? 'Type its computer name or IP address.' : 'Type its IP address.' }
+  if (!host) return { error: 'Type its computer name or IP address.' }
   if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`
   // The computer is read first, with a stand-in port, so its fix is asked for before the port's.
   const read = parseDirectAddress(`${host}:1`)
-  if (!read || (read.name && !names))
-    return { error: names ? 'That isn’t a computer name or IP address.' : 'That isn’t an IP address.' }
+  if (!read) return { error: 'That isn’t a computer name or IP address.' }
   if (!port) return { error: 'Type its port.' }
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return { error: 'The port is a number from 1 to 65535.' }
   return { address: `${host}:${port}` }
@@ -394,7 +388,16 @@ export interface NetEngineDevice {
   /** Keys match the selectable route rows. Absence means this pairing cannot initiate a route. */
   routeChoice?: {
     preferred?: string
-    checks: Array<{ key: string; ms?: number; failed?: boolean; busy?: boolean; standby?: boolean; notFound?: boolean }>
+    /** `refused`: it failed because the other computer doesn't let this one in over that way (`route_not_allowed`). */
+    checks: Array<{
+      key: string
+      ms?: number
+      failed?: boolean
+      busy?: boolean
+      standby?: boolean
+      notFound?: boolean
+      refused?: boolean
+    }>
   }
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
   offered?: string[]
@@ -410,26 +413,31 @@ export interface NetEngineDevice {
    */
   direction?: 'out' | 'in'
   /**
-   * Its Mousse is older than one-way pairing. Used one way from here: its own row keeps waiting for this computer to
-   * let it in, until it is updated. Only let in here: its pairback adds nothing, so this computer uses it only once
-   * it is added from here.
+   * How it may reach this computer, while it holds a grant here (it uses this computer): kept apart from the routes
+   * this computer dials it on (`addresses`, `routeChoice`, `route`).
    */
-  olderApp?: boolean
+  inbound?: NetEngineInbound
   /** A Send link it consented to did not finish (no code confirmed, or the outcome was lost): Retry or Remove. */
   unfinished?: boolean
   /** That link is still valid, so Retry may ask for the code again. */
   linkValid?: boolean
-  /**
-   * Its pairing from a pasted link stopped before it finished, and networking here can't send the id that was
-   * confirmed: it waits, never sent as a scan, until networking is updated (or its QR code is scanned).
-   */
-  waitsForConfirmedLink?: true
   /** Its relays (Phase 3), when anything about them needs showing. */
   relay?: NetEngineDeviceRelay
   /** The missing direction of a pairing made one way, when its row may offer it. */
   other?: NetEngineOtherWay
   /** Its last connection was refused for version: one of the two computers needs a Mousse update. */
   needsUpdate?: NetEngineNeedsUpdate
+}
+
+/**
+ * The ways a device may use to reach this computer (`grants.list[].ways`), and the way it came in on now. Only the
+ * helper enforces them: a connection that arrives another way is refused (`route_not_allowed`).
+ */
+export interface NetEngineInbound {
+  /** Its grant's ways, in `GRANT_WAYS` order; never empty. Undefined until the helper has listed them. */
+  ways?: GrantWay[]
+  /** The way of the connection it dialled to this computer, while one is up. */
+  route?: GrantWay
 }
 
 /**
@@ -604,39 +612,18 @@ export const isInviteApproval = (approval: NetEngineApproval): approval is NetEn
   approval.kind !== 'account'
 
 /**
- * What a 1.2 helper may list in its `hello` (pairing flow §1). The app sends a new field or operation only when the
- * helper lists the feature that covers it; without it, that part works as it did with protocol 1.1.
+ * What the helper lists in its `hello` (pairing flow §1): only what depends on how it runs. Everything else of protocol
+ * 1.2 is always there.
  */
 export const ENGINE_FEATURES = [
-  'invite-way',
-  'route-readiness',
-  'join-probe',
-  'grant-revoke-local',
-  'grant-roles',
-  'grant-add-connected',
-  'managed-tunnel',
-  'version-refusals',
-  'pair-with-ip',
-  // Pair with IP dials a typed computer name (`join.direct {address: "<name>:<port>"}`, `not_found`) and the host gives
-  // its own (`host_name`); listed with `pair-with-ip`, from wire minor 4.
-  'pair-with-ip-names',
   // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
   'front',
-  // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
-  'confirmed-link',
-  // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
-  'direct-status',
-  'path-choice',
-  'path-callback',
   // Account trust: client apps on this computer's Mousse Plus account (`account.status`, `account.devices`).
   'account-access',
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
   // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
   'account-shared-allow',
-  'account-computers',
-  // Plus Space passes for hosted Groups (`plus.spaces` routes `resolve` and `issuers`, issue #3287 D3).
-  'plus-spaces-resolve',
-  'plus-spaces-issuers'
+  'account-computers'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -672,6 +659,21 @@ export type NetEngineWay = (typeof NET_ENGINE_WAYS)[number]
 export const isNetEngineWay = (value: unknown): value is NetEngineWay =>
   (NET_ENGINE_WAYS as readonly unknown[]).includes(value)
 
+/**
+ * The ways a grant may let its device reach this computer (`grants.list[].ways`, `grant.set_ways`), in the helper's
+ * order. `quic` is punched through a relay connection, so it works only with `relay`.
+ */
+export const GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
+export type GrantWay = (typeof GRANT_WAYS)[number]
+export const isGrantWay = (value: unknown): value is GrantWay => (GRANT_WAYS as readonly unknown[]).includes(value)
+
+/** `ways` read as a grant's ways: known ones only, each once, in `GRANT_WAYS` order; undefined when none is left. */
+export function grantWays(ways: unknown): GrantWay[] | undefined {
+  if (!Array.isArray(ways)) return undefined
+  const listed = GRANT_WAYS.filter((way) => ways.includes(way))
+  return listed.length ? listed : undefined
+}
+
 /** Whether this computer can make a code for one way now (`routes.available`, pairing flow §3). */
 export interface NetEngineWayReadiness {
   way: NetEngineWay
@@ -702,8 +704,8 @@ export interface NetEngineJoinCheck {
   /** An in-person link not confirmed yet: Connect pairs only once the person says its device id matches. */
   needsConfirm?: boolean
   /**
-   * The id as the helper read it off the ticket (`host_device`): given only by networking that pairs a pasted link
-   * with its id confirmed. A pasted in-person link is joined only once a check gave it.
+   * The id as the helper read it off the ticket (`host_device`). A pasted in-person link is joined only once a check
+   * gave it, with that id confirmed.
    */
   hostDevice?: string
   hints: NetEngineJoinHint[]
@@ -995,7 +997,7 @@ export interface NetEngineStatus {
   approvals: NetEngineApproval[]
   /** Paired computers asking to use this one too (the other direction of a one-way pairing). */
   accessAsks?: NetEngineAccessAsk[]
-  /** Where this computer listens (`tcp://host:port`), for Add address on the other computer. */
+  /** Every route this computer offers (`hello.routes`), in way order: its addresses, tunnels and relay hints. */
   routes?: string[]
   /** Another profile under this OS account has the new networking on too, so they can read each other's keys. */
   sharedAccount?: boolean
@@ -1021,12 +1023,10 @@ export interface NetEngineStatus {
   loginStart?: 'ask'
   /** Whether other computers may work on this computer's threads. */
   workOnThreads: boolean
-  /** This computer's own routes, when its helper speaks protocol 1.1. */
+  /** This computer's own routes, while its helper runs. */
   reach?: NetEngineReach
   cloudflare?: NetEngineCloudflare
-  /** The helper speaks protocol 1.1, so Send link and Enter link work. */
-  sendLink?: boolean
-  /** What the helper implements beyond 1.1 (its 1.2 `hello`); absent from an older helper. */
+  /** What the helper's `hello` lists of how it runs (`front`, account trust's). */
   features?: EngineFeature[]
   /** Send links this computer shows. */
   links?: NetEngineLinkInvite[]

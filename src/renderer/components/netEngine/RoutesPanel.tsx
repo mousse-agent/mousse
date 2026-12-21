@@ -3,8 +3,8 @@ import type { NetEngineDevice } from '../../../shared/netEngine/local'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { parseRoute, routeText } from '../../../shared/netEngine/routes'
 import { RowMenu } from '../integrations/RowMenu'
-import { SettingsRow } from '../settings/SettingsRow'
-import { classOf, deviceDirectNote, deviceRoutes, ROUTE_KIND } from './engineRows'
+import { SettingsRow, Switch } from '../settings/SettingsRow'
+import { classOf, deviceDirectNote, deviceRoutes, engineLink, inboundWayRows, ROUTE_KIND } from './engineRows'
 import { SshAddSteps } from './SshAddSteps'
 
 type Adding = 'tailnet' | 'ssh' | 'address' | 'quic'
@@ -12,12 +12,16 @@ type Adding = 'tailnet' | 'ssh' | 'address' | 'quic'
 const STATE_WORDS = { 'in use': 'In use', available: 'Available', 'not confirmed': 'Not confirmed', failed: 'Failed' } as const
 
 /**
- * A device's routes in its open row, in the route selector's cost order (same network, Tailscale, internet and Direct
- * QUIC, tunnel and SSH, relay): each with its kind, address and state, and a route that failed with why, in plain
- * words. The cheapest route that works is the one in use. Add route adds a kind (Tailscale, SSH, a port forward or
- * tunnel, Direct QUIC); the helper's refusal (Direct QUIC needs a relay route) shows as the section's error. Remove
- * removes a route for good. A phone only dials this computer: its panel lists the routes it used, with no route choice
- * and no Add route. This computer's own tunnels and relays are not a device's routes; Reach this computer manages them.
+ * A device's routes in its open row. The routes this computer dials it on, in the route selector's cost order (same
+ * network, Tailscale, internet and Direct QUIC, tunnel and SSH, relay): each with its kind, address and state, and a
+ * route that failed with why, in plain words. The cheapest route that works is the one in use. Add route adds a kind
+ * (Tailscale, SSH, a port forward or tunnel, Direct QUIC); the helper's refusal (Direct QUIC needs a relay route) shows
+ * as the section's error. Remove removes a route for good.
+ *
+ * Apart from those, for a device that uses this computer (a phone, a computer let in): the ways it may reach this
+ * computer over, each with a switch (its grant's ways, which the helper enforces). Turning one off closes its
+ * connections over that way only; this computer's own tunnels and relays stay as they are for every other device
+ * (Reach this computer manages them). A phone, or a computer only let in, shows only those ways once they are known.
  */
 export function RoutesPanel({
   device,
@@ -44,6 +48,10 @@ export function RoutesPanel({
   const directNote = deviceDirectNote(device)
   // Tailscale addresses it offered (they wait for Use), to pick from.
   const tailnetOffered = (device.offered ?? []).filter((route) => classOf(route) === 'tailnet')
+  // The ways it may reach this computer over, and whether this computer dials it (then its own routes show too).
+  const waysIn = inboundWayRows(device)
+  const dials = !phone && device.direction !== 'in'
+  const listsRoutes = dials || !waysIn.length
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -55,7 +63,9 @@ export function RoutesPanel({
   }
 
   return (
-    <div className="engine-routes" role="group" aria-label={phone ? `Routes used by ${device.name}` : `Routes to ${device.name}`}>
+    <>
+    {listsRoutes && (
+    <div className="engine-routes" role="group" aria-label={dials ? `Routes to ${device.name}` : `Routes used by ${device.name}`}>
       {choice && (
         <SettingsRow
           indent
@@ -137,7 +147,7 @@ export function RoutesPanel({
         />
       ))}
 
-      {phone ? null : !adding ? (
+      {!dials ? null : !adding ? (
         <SettingsRow
           indent
           title={
@@ -241,6 +251,56 @@ export function RoutesPanel({
         </div>
       )}
     </div>
+    )}
+    {waysIn.length > 0 && (
+      <div className="engine-routes" role="group" aria-label={`Ways ${device.name} may reach this computer`}>
+        <SettingsRow title="Can reach this computer over" />
+        {waysIn.map((row) => {
+          const label = ROUTE_KIND[row.way]
+          const link = row.inUse ? engineLink(device) : undefined
+          return (
+            <SettingsRow
+              key={row.way}
+              indent
+              data-way={row.way}
+              disabled={row.blocked === 'needs-relay'}
+              title={label}
+              description={
+                row.blocked === 'needs-relay' ? (
+                  <span className="engine-row-line">Needs Relay</span>
+                ) : row.inUse ? (
+                  <span className="engine-row-line">
+                    <span className="engine-route-live">In use</span>
+                    {link && ` · ${link}`}
+                  </span>
+                ) : undefined
+              }
+              control={
+                <span
+                  title={
+                    row.blocked === 'last-way'
+                      ? 'At least one way stays on. Remove the device to stop it using this computer.'
+                      : row.blocked === 'needs-relay'
+                        ? 'Direct QUIC starts through a relay connection. Turn Relay on first.'
+                        : row.on && row.inUse
+                          ? `Turning it off disconnects ${device.name} now.`
+                          : undefined
+                  }
+                >
+                  <Switch
+                    checked={row.on}
+                    label={`${device.name} may reach this computer over ${label}`}
+                    disabled={busy || !!row.blocked}
+                    onChange={() => void action('netEngine.grant.setWays', { node: device.node, ways: row.next })}
+                  />
+                </span>
+              }
+            />
+          )
+        })}
+      </div>
+    )}
+    </>
   )
 }
 

@@ -291,6 +291,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
 - The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
 - A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
+- Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
