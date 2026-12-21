@@ -1,5 +1,6 @@
 import { verifiedRoutes } from '../../shared/netEngine/verifiedRoutes'
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -3171,7 +3172,19 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Start over: the engine stops and its folder goes aside with `net/` (its rows are in that `net.db`). */
   private async setAside(suffix: string): Promise<void> {
     await this.stop()
-    if (existsSync(this.directory)) renameSync(this.directory, `${this.directory}.${suffix}`)
+    const aside = `${this.directory}.${suffix}`
+    if (!existsSync(this.directory)) return
+    renameSync(this.directory, aside)
+    // Start Over keeps the owner's saved listener settings (LAN, tailnet, port, tunnels), matching key replacement.
+    if (!suffix.startsWith('start-over-')) return
+    const routes = join(aside, 'endpoint', 'routes.json')
+    if (!existsSync(routes)) return
+    try {
+      mkdirSync(this.endpointPath, { recursive: true })
+      copyFileSync(routes, join(this.endpointPath, 'routes.json'))
+    } catch {
+      // Best effort: the set-aside folder still keeps the original routes.json.
+    }
   }
 
   /**
@@ -4062,7 +4075,7 @@ function readReach(value: unknown, info: Record<string, unknown>): NetEngineReac
         ? info.port
         : undefined
   return {
-    lan: config.lan !== false,
+    lan: config.lan === true,
     tailnet: config.tailnet === true,
     public: strings(config.public),
     ...(typeof config.forward_to === 'string' && config.forward_to

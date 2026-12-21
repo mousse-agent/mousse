@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Long dictations from your phone now show up about as fast as short ones, because your computer transcribes them while you talk.
+- Starting networking over now keeps your saved local network and route settings, and Settings shows local network discovery as off whenever the network helper is not serving it.
+- Computers can read the Mousse relay list from the live Mousse Plus server again and reconnect over relays.
 - A bot's chat shows one live bubble at most, with "+2 more" when several things run, and says what the bot is doing in one place.
 - Bots now reply in one message: a question sits inside the reply, a job's report is no longer followed by a second reply, and bots ask fewer questions.
 - Hosted Group chats stay connected while idle instead of dropping and reconnecting behind proxies.
