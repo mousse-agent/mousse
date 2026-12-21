@@ -1,0 +1,155 @@
+import { lstat, readdir, rename, rm } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { basename, dirname, join } from 'node:path'
+import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
+import { canonicalPathAsync, pathsOverlap } from '../lifecycle/canonicalPath'
+import { runReadOnlyGitAsync } from '../git/readOnlyGit'
+import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
+import { IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing } from './ignoredContent'
+import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
+import { worktreeContainers, worktreeRegistrationOf } from './worktreeLayout'
+
+/**
+ * What the Storage page needs beyond the worktree list: the folders in Mousse's worktree folders that no record names,
+ * what each holds, the ignored folders that keep a worktree from being saved, and the refs a deleted thread leaves
+ * behind once its last saved worktree is forgotten.
+ */
+
+const CONTROL_FILES = new Set(MOUSSE_CONTROL_FILE_PATHS)
+
+/** A folder in one of Mousse's worktree folders that no record on the worktree list names. */
+export interface UnclaimedFolder {
+  path: string
+  /** Where it is, as the page shows it: `<container>/<name>`. */
+  label: string
+}
+
+/**
+ * Every folder in Mousse's worktree folders (its own and the chosen ones that are connected) that no record on the
+ * worktree list names, whatever the record's state or profile (`listed`: the records' paths). A folder that holds a
+ * listed worktree (a thread's folder with its worktree inside) is looked into, one level, so what sits beside the
+ * worktree is found too. An empty folder, a link, and what is left of Mousse's own work in progress (a folder renamed
+ * aside to be deleted) are left out. Reads only.
+ */
+export async function unclaimedFolders(home: string, listed: readonly string[]): Promise<UnclaimedFolder[]> {
+  const listedReal = await Promise.all(listed.map((path) => canonicalPathAsync(path)))
+  const found: UnclaimedFolder[] = []
+  const visit = async (directory: string, label: string, depth: number): Promise<void> => {
+    let stat
+    try { stat = await lstat(directory) } catch { return }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return
+    const real = await canonicalPathAsync(directory)
+    if (listedReal.some((path) => path === real || pathsOverlap(path, real) && path.length < real.length)) return
+    if (listedReal.some((path) => pathsOverlap(path, real))) {
+      if (depth >= 1) return
+      for (const name of await readdir(directory).catch(() => [] as string[])) await visit(join(directory, name), `${label}/${name}`, depth + 1)
+      return
+    }
+    if (!await hasEntries(directory)) return
+    found.push({ path: directory, label })
+  }
+  for (const { path: folder, kind } of await worktreeContainers(home)) {
+    let names: string[]
+    try { names = await readdir(folder) } catch { continue }
+    for (const name of names.sort()) {
+      // A repository's folder in a chosen worktree folder holds its agents' folder beside the threads' worktrees.
+      if (kind === 'folder' && name === 'agents') continue
+      // A folder renamed aside while it is deleted (a trim, a sweep or a cleanup): Mousse's own, finished by it.
+      if (/\.(mousse-trim-[0-9a-f]+|sweep-[0-9a-f]+)$/i.test(name) || name.startsWith('.deleting-')) continue
+      await visit(join(folder, name), `${kind === 'folder' ? basename(folder) : kind}/${name}`, 0)
+    }
+  }
+  return found
+}
+
+async function hasEntries(directory: string): Promise<boolean> {
+  try { return (await readdir(directory)).length > 0 } catch { return false }
+}
+
+/** What the page shows of a folder Mousse did not make. `worktree`: Git registers it as a linked worktree. */
+export interface FolderFacts {
+  worktree?: { commonDir: string; repositoryId: string }
+  /** It has a Git repository of its own (a `.git` folder): removing it deletes that repository too. */
+  repository: boolean
+  branch?: string
+  /** "Clean", "3 changed files", or empty when Git cannot read it. */
+  status?: string
+  /** The newest change time among its top-level entries (ms). */
+  lastChangeAt?: number
+}
+
+export async function folderFacts(path: string): Promise<FolderFacts> {
+  const facts: FolderFacts = { repository: false }
+  const registration = await worktreeRegistrationOf(path)
+  if (!('problem' in registration)) facts.worktree = { commonDir: registration.commonDir, repositoryId: registration.repositoryId }
+  else facts.repository = Boolean((await lstat(join(path, '.git')).catch(() => undefined))?.isDirectory())
+  if (facts.worktree || facts.repository) {
+    const branch = await runReadOnlyGitAsync(path, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => undefined)
+    if (branch?.status === 0) facts.branch = branch.stdout.trim() === 'HEAD' ? '' : branch.stdout.trim()
+    const status = await runReadOnlyGitAsync(path, ['status', '--porcelain=v1', '-z', '--untracked-files=normal'], LISTING_MAX_BUFFER).catch(() => undefined)
+    if (status?.status === 0) {
+      const changed = status.stdout.split('\0').filter((entry) => entry.length > 3).length
+      facts.status = changed ? `${changed} changed ${changed === 1 ? 'file' : 'files'}` : 'Clean'
+    }
+  }
+  let newest = 0
+  for (const name of await readdir(path).catch(() => [] as string[])) {
+    if (name === '.git') continue
+    const entry = await lstat(join(path, name)).catch(() => undefined)
+    if (entry && entry.mtimeMs > newest) newest = entry.mtimeMs
+  }
+  if (newest) facts.lastChangeAt = newest
+  return facts
+}
+
+/**
+ * The ignored folders that keep the worktree at `path` from being saved, when it holds more ignored files than a save
+ * takes (the 1,000-file and 16 MB limits) once the folders in `trimmed` are gone: every folder Git ignores as a whole.
+ * Undefined when the limits are not what keeps it, or when leaving those folders out would still not be enough.
+ */
+export async function overLimitFolders(path: string, trimmed: readonly string[] = []): Promise<string[] | undefined> {
+  const skip = new Set(trimmed)
+  const listing = await runReadOnlyGitAsync(path, [...IGNORED_LISTING_ARGS], LISTING_MAX_BUFFER).catch(() => undefined)
+  if (listing?.status !== 0) return undefined
+  const ignored = parseIgnoredListing(listing.stdout).filter((entry) => !CONTROL_FILES.has(entry.replace(/\/$/, '')) && !skip.has(entry.replace(/\/$/, '')))
+  const measured = await measureIgnoredAsync(path, ignored)
+  if (!('tooLarge' in measured)) return undefined
+  const folders = ignored.filter((entry) => entry.endsWith('/'))
+  const files = ignored.filter((entry) => !entry.endsWith('/'))
+  // What is left once the folders go must fit in a save.
+  const rest = await measureIgnoredAsync(path, files)
+  if ('tooLarge' in rest || 'refused' in rest || !folders.length) return undefined
+  return folders.map((entry) => entry.slice(0, -1))
+}
+
+/**
+ * Deletes a folder Mousse did not make, as the person confirmed: renamed aside in its own folder first (so nothing finds
+ * it half deleted), then deleted without following links. A folder another program holds open on Windows fails the
+ * rename and is left as it is.
+ */
+export async function deleteFolder(path: string): Promise<void> {
+  const stat = await lstat(path)
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${path} is not a folder`)
+  const aside = join(dirname(path), `.${basename(path)}.mousse-remove-${randomBytes(4).toString('hex')}`)
+  try { await rename(path, aside) }
+  catch (error) { throw new Error(`${basename(path)} could not be removed: files in it may be in use (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})`) }
+  await rm(aside, { recursive: true, force: true, maxRetries: 3 })
+}
+
+/**
+ * The refs of a deleted thread in the repository whose common folder is `commonDir`, which nothing needs once its last
+ * saved worktree is forgotten: its pins (`refs/mousse/threads/<id>/`), its publish (`refs/mousse/published/<id>`), the
+ * results its subagent work left (`refs/mousse/delegations/<id>/`) and what older versions kept of its retired worktrees
+ * (`refs/mousse/lifecycle/<profile>/<id>/`). Each is deleted only while it still names what was read. Returns how many.
+ */
+export async function dropThreadRefs(commonDir: string, profileId: string, threadIds: readonly string[]): Promise<number> {
+  const patterns = threadIds.flatMap((id) => [`refs/mousse/threads/${id}/`, `refs/mousse/published/${id}`, `refs/mousse/delegations/${id}/`, `refs/mousse/lifecycle/${profileId}/${id}/`])
+  if (!patterns.length) return 0
+  const listed = await lifecycleGitAsync(commonDir, ['for-each-ref', '--format=%(refname) %(objectname)', ...patterns], undefined, LISTING_MAX_BUFFER)
+  const refs = listed.split(/\r?\n/).filter(Boolean).map((line) => line.split(' ') as [string, string])
+    // `refs/mousse/published/<id>` also matches `refs/mousse/published/<id>/…`; only the thread's own name counts.
+    .filter(([ref]) => threadIds.some((id) => ref === `refs/mousse/published/${id}` || [`refs/mousse/threads/${id}/`, `refs/mousse/delegations/${id}/`, `refs/mousse/lifecycle/${profileId}/${id}/`].some((prefix) => ref.startsWith(prefix))))
+  if (!refs.length) return 0
+  await lifecycleGitAsync(commonDir, ['update-ref', '--stdin'], ['start', ...refs.map(([ref, oid]) => `delete ${ref} ${oid}`), 'prepare', 'commit', ''].join('\n'))
+  return refs.length
+}

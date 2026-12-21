@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, readdir, readFile, stat } from 'node:fs/promises'
+import { lstat, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteJsonAsync } from '../data/AtomicFs'
 import { getMousseHomeDir } from '../data/paths'
@@ -43,8 +43,15 @@ export type LiveWorktreeOwner =
  */
 export interface DeletedThreadOwner { kind: 'deleted-thread'; profileId: string; threadId: string; name: string; previous: Exclude<LiveWorktreeOwner, { kind: 'dispatch' }> }
 
+/**
+ * A folder Mousse did not make that the person removed from Settings → Storage (`StorageCleanupService.removeFolder`): a
+ * Git worktree is taken on the list so its work is saved before its folder goes. `threadId` is the record's own made-up
+ * id (no thread is behind it) and `name` the folder's name.
+ */
+export interface FolderOwner { kind: 'folder'; profileId: string; threadId: string; name: string }
+
 /** Who a worktree belongs to. */
-export type WorktreeOwner = LiveWorktreeOwner | DeletedThreadOwner
+export type WorktreeOwner = LiveWorktreeOwner | DeletedThreadOwner | FolderOwner
 
 /**
  * A worktree's save (`worktreeSave.ts`): one commit under `refs/mousse/saved/<record id>` holding its files, on top of the
@@ -148,6 +155,7 @@ const isoTime = (value: unknown): string | undefined =>
 function ownerKey(owner: WorktreeOwner): string {
   if (owner.kind === 'dispatch') return `dispatch:${owner.profileId}:${owner.jobId}`
   if (owner.kind === 'deleted-thread') return `deleted:${owner.profileId}:${owner.threadId}`
+  if (owner.kind === 'folder') return `folder:${owner.profileId}:${owner.threadId}`
   return `thread:${owner.profileId}:${owner.threadId}`
 }
 
@@ -161,7 +169,8 @@ function validOwner(value: unknown): value is WorktreeOwner {
     case 'subagent': return text(owner.threadId) && text(owner.parentThreadId)
     case 'dispatch': return text(owner.jobId)
     case 'workflow': return text(owner.threadId) && text(owner.agentId)
-    case 'deleted-thread': return text(owner.threadId) && typeof owner.name === 'string' && validOwner(owner.previous) && (owner.previous as WorktreeOwner).kind !== 'dispatch' && (owner.previous as WorktreeOwner).kind !== 'deleted-thread'
+    case 'deleted-thread': return text(owner.threadId) && typeof owner.name === 'string' && validOwner(owner.previous) && (owner.previous as WorktreeOwner).kind !== 'dispatch' && (owner.previous as WorktreeOwner).kind !== 'deleted-thread' && (owner.previous as WorktreeOwner).kind !== 'folder'
+    case 'folder': return text(owner.threadId) && typeof owner.name === 'string'
     default: return false
   }
 }
@@ -301,13 +310,38 @@ export class WorktreeList {
     const handed: WorktreeRecord[] = []
     for (const record of await this.ownedByThread(profileId, threadId)) {
       await this.update(record.id, (current) => {
-        if (current.owner.kind === 'dispatch' || current.owner.kind === 'deleted-thread' || current.owner.profileId !== profileId || current.owner.threadId !== threadId) return undefined
+        if (current.owner.kind === 'dispatch' || current.owner.kind === 'deleted-thread' || current.owner.kind === 'folder' || current.owner.profileId !== profileId || current.owner.threadId !== threadId) return undefined
         const next: WorktreeRecord = { ...current, owner: { kind: 'deleted-thread', profileId, threadId: deleted.threadId, name: deleted.name, previous: current.owner } }
         handed.push(next)
         return next
       })
     }
     return handed
+  }
+
+  /** The person keeps the worktree ready (Settings → Storage), or no longer does: a kept one is never trimmed or removed. */
+  async setKeepReady(id: string, keepReady: boolean): Promise<WorktreeRecord | undefined> {
+    await this.ready()
+    await this.update(id, (current) => current.keepReady === keepReady ? undefined : { ...current, keepReady })
+    return this.byId.get(id)
+  }
+
+  /**
+   * Takes the record of a worktree off the list once it is gone with no work left to bring back: a worktree nobody
+   * claimed whose save held nothing (`releaseUnusedWorktreeAsync`).
+   */
+  async forget(id: string): Promise<void> {
+    await this.ready()
+    const record = this.byId.get(id)
+    if (!record) return
+    this.byId.delete(id)
+    if (this.byPath.get(fold(record.path)) === id) this.byPath.delete(fold(record.path))
+    this.byOwner.get(ownerKey(record.owner))?.delete(id)
+    const file = join(this.folder, `${id}.json`)
+    const removed = (this.writing.get(id) ?? Promise.resolve()).catch(() => undefined).then(() => rm(file, { force: true }))
+    this.writing.set(id, removed)
+    void removed.finally(() => { if (this.writing.get(id) === removed) this.writing.delete(id) }).catch(() => undefined)
+    await removed
   }
 
   /**

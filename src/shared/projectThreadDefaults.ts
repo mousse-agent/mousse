@@ -11,6 +11,21 @@ export interface ProjectThreadDefaults {
 
 export interface ProjectSettingsChange extends ProjectThreadDefaults {
   repositories?: string[]
+  trimFolders?: string[]
+}
+
+/** The folder names a project may add to the ones trimmed: exact names, no path, at most 16. Undefined when one is not valid. */
+export function trimFolderNames(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length > 16) return undefined
+  const names: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string') return undefined
+    const name = entry.trim()
+    if (!name) continue
+    if (name.length > 64 || name === '.' || name === '..' || name === '.git' || /[\\/:*?"<>|\0]/.test(name)) return undefined
+    if (!names.includes(name)) names.push(name)
+  }
+  return names
 }
 
 /** Checks defaults arriving in a checkout link or another computer's lists. */

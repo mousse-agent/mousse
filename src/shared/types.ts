@@ -1599,6 +1599,11 @@ export interface Project {
   quickActionsVersion?: number
   /** GitHub repositories associated with this project. Absent until configured. */
   repositories?: string[]
+  /**
+   * Folder names storage cleanup trims in this project's worktrees besides `node_modules` and build output, at any depth,
+   * when Git ignores the whole folder (Settings → Storage → Extra folders to trim). Absent until set.
+   */
+  trimFolders?: string[]
   /** The original project this folder was added as a checkout of. */
   checkoutOf?: string
 }

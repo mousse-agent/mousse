@@ -3,14 +3,16 @@ import {
   STORAGE_REMOVE_DAYS_DEFAULT,
   STORAGE_TRIM_DEFAULTS,
   STORAGE_USAGE_KINDS,
-  type StorageCleanupItem,
-  type StorageCleanupPlanItem,
-  type StorageCleanupPlanToken,
-  type StorageCleanupReport,
-  type StorageCleanupRule,
+  STORAGE_WORKTREE_ACTIONS,
+  STORAGE_WORKTREE_GROUPS,
+  type StorageLastCheck,
   type StoragePolicy,
   type StorageUsageEntry,
-  type StorageUsageSnapshot
+  type StorageUsageSnapshot,
+  type StorageWorktreeAction,
+  type StorageWorktreeGroup,
+  type StorageWorktreeList,
+  type StorageWorktreeRow
 } from './storage'
 
 /**
@@ -27,8 +29,6 @@ export class StorageReplyError extends Error {
 
 const MAX_ROWS = 20_000
 const MAX_TEXT = 2_000
-const RULES: readonly StorageCleanupRule[] = ['worktree-deleted', 'worktree-unused', 'worktree-inactive', 'worktree-merged', 'worktree-trim', 'worktree-orphan', 'dispatch-worktree', 'browser-capture', 'trash']
-const OUTCOMES: readonly StorageCleanupItem['outcome'][] = ['removed', 'kept', 'failed']
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const own = (record: Record<string, unknown>, key: string): unknown => Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
@@ -110,89 +110,49 @@ export function parseUsageSnapshot(value: unknown): StorageUsageSnapshot {
   }
 }
 
-function reportItem(value: unknown): StorageCleanupItem {
-  const item = record(value, 'report item')
-  if (typeof item.rule !== 'string' || !RULES.includes(item.rule as StorageCleanupRule)) throw new StorageReplyError('report rule is unknown')
-  if (typeof item.outcome !== 'string' || !OUTCOMES.includes(item.outcome as StorageCleanupItem['outcome'])) throw new StorageReplyError('report outcome is unknown')
-  const threadId = text(item.threadId, 'thread id', true, 1)
-  const projectId = text(item.projectId, 'project id', true, 1)
-  const approximate = flag(item.bytesApproximate, 'bytesApproximate')
-  const lower = flag(item.bytesLowerBound, 'bytesLowerBound')
-  return {
-    rule: item.rule as StorageCleanupRule,
-    ...(threadId !== undefined ? { threadId } : {}),
-    ...(projectId !== undefined ? { projectId } : {}),
-    label: text(item.label, 'label')!,
-    bytes: count(item.bytes, 'item bytes'),
-    ...(approximate ? { bytesApproximate: approximate } : {}),
-    ...(lower ? { bytesLowerBound: lower } : {}),
-    ...(item.files !== undefined ? { files: count(item.files, 'item files') } : {}),
-    outcome: item.outcome as StorageCleanupItem['outcome'],
-    reason: text(item.reason, 'reason')!
-  }
-}
-
-/** The last-run report from `storage.cleanup.run` or `storage.cleanup.lastReport`. */
-export function parseCleanupReport(value: unknown): StorageCleanupReport {
-  const raw = record(value, 'report')
-  if (raw.trigger !== 'schedule' && raw.trigger !== 'manual') throw new StorageReplyError('report trigger is unknown')
-  if (typeof raw.bytesApproximate !== 'boolean') throw new StorageReplyError('report bytesApproximate is not a flag')
-  if (raw.bytesLowerBound !== undefined && typeof raw.bytesLowerBound !== 'boolean') throw new StorageReplyError('report bytesLowerBound is not a flag')
-  const counts = record(raw.counts, 'report counts')
-  const items = list(raw.items, 'report items').map(reportItem)
-  const total = { removed: count(counts.removed, 'removed'), kept: count(counts.kept, 'kept'), failed: count(counts.failed, 'failed') }
-  const omitted = count(raw.omittedCount, 'omittedCount')
-  // The totals must account for exactly the listed items and the ones left out, or the sentence and the list would disagree.
-  if (total.removed + total.kept + total.failed !== items.length + omitted) throw new StorageReplyError('report counts do not match its items')
-  for (const outcome of OUTCOMES) if (items.filter((entry) => entry.outcome === outcome).length > total[outcome]) throw new StorageReplyError('report counts do not match its items')
-  if (raw.bytesRecovered !== 0 && total.removed === 0) throw new StorageReplyError('report recovered space without removing anything')
-  return {
-    startedAt: time(raw.startedAt, 'startedAt'),
-    completedAt: time(raw.completedAt, 'completedAt'),
-    trigger: raw.trigger,
-    bytesRecovered: count(raw.bytesRecovered, 'bytesRecovered'),
-    bytesApproximate: raw.bytesApproximate,
-    ...(raw.bytesLowerBound !== undefined ? { bytesLowerBound: raw.bytesLowerBound as boolean } : {}),
-    counts: total,
-    items,
-    omittedCount: omitted
-  }
-}
-
-/** The dry run from `storage.cleanup.plan`: the items and the token a confirmed run is bounded by. */
-export function parseCleanupPlanReply(value: unknown): { plan: StorageCleanupPlanItem[]; token: StorageCleanupPlanToken } {
-  const raw = record(value, 'plan reply')
-  const token = record(raw.token, 'plan token')
-  const issuedAt = token.issuedAt, expiresAt = token.expiresAt
-  if (typeof issuedAt !== 'number' || typeof expiresAt !== 'number' || !Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) || issuedAt < 0 || expiresAt < issuedAt) throw new StorageReplyError('plan token times are not valid')
-  const keys = list(token.keys, 'plan token keys').map((key) => text(key, 'plan key', false, 1)!)
-  return { plan: parseCleanupPlan(raw.plan), token: { issuedAt, expiresAt, policyDigest: text(token.policyDigest, 'plan digest', false, 1)!, keys } }
-}
-
-/** The dry run's items. */
-export function parseCleanupPlan(value: unknown): StorageCleanupPlanItem[] {
-  return list(value, 'plan').map((entry) => {
-    const item = record(entry, 'plan item')
-    if (typeof item.rule !== 'string' || !RULES.includes(item.rule as StorageCleanupRule)) throw new StorageReplyError('plan rule is unknown')
-    if (item.action !== 'remove' && item.action !== 'keep') throw new StorageReplyError('plan action is unknown')
-    const threadId = text(item.threadId, 'thread id', true, 1)
-    const projectId = text(item.projectId, 'project id', true, 1)
-    const approximate = flag(item.bytesApproximate, 'bytesApproximate')
-    const lower = flag(item.bytesLowerBound, 'bytesLowerBound')
-    const key = text(item.key, 'key', true, 1)
-    return {
-      rule: item.rule as StorageCleanupRule,
-      ...(key !== undefined ? { key } : {}),
-      ...(threadId !== undefined ? { threadId } : {}),
-      ...(projectId !== undefined ? { projectId } : {}),
-      label: text(item.label, 'label')!,
-      action: item.action,
-      reason: text(item.reason, 'reason')!,
-      bytes: count(item.bytes, 'plan bytes'),
-      ...(approximate ? { bytesApproximate: approximate } : {}),
-      ...(lower ? { bytesLowerBound: lower } : {})
-    }
+function worktreeRow(value: unknown): StorageWorktreeRow {
+  const row = record(value, 'worktree row')
+  if (typeof row.group !== 'string' || !STORAGE_WORKTREE_GROUPS.includes(row.group as StorageWorktreeGroup)) throw new StorageReplyError('worktree group is unknown')
+  const actions = list(row.actions, 'worktree actions').map((action) => {
+    if (typeof action !== 'string' || !STORAGE_WORKTREE_ACTIONS.includes(action as StorageWorktreeAction)) throw new StorageReplyError('worktree action is unknown')
+    return action as StorageWorktreeAction
   })
+  const optionalText = (key: string, minLength = 0): Record<string, string> => {
+    const value = text(row[key], key, true, minLength)
+    return value === undefined ? {} : { [key]: value }
+  }
+  const lastUsedAt = row.lastUsedAt === undefined ? undefined : time(row.lastUsedAt, 'lastUsedAt')
+  return {
+    id: text(row.id, 'worktree id', false, 1)!,
+    group: row.group as StorageWorktreeGroup,
+    label: text(row.label, 'label')!,
+    ...optionalText('threadId', 1), ...optionalText('projectId', 1),
+    ...(row.bytes !== undefined ? { bytes: count(row.bytes, 'worktree bytes') } : {}),
+    ...(flag(row.bytesApproximate, 'bytesApproximate') ? { bytesApproximate: true as const } : {}),
+    ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+    reason: text(row.reason, 'reason')!,
+    ...(row.keepReady !== undefined ? { keepReady: bool(row.keepReady, 'keepReady') } : {}),
+    actions,
+    ...optionalText('branch'), ...optionalText('gitStatus'), ...optionalText('removeLoses')
+  }
+}
+
+function lastCheck(value: unknown): StorageLastCheck {
+  const raw = record(value, 'last check')
+  const tally = (input: unknown, what: string) => { const entry = record(input, what); return { count: count(entry.count, `${what} count`), bytes: count(entry.bytes, `${what} bytes`) } }
+  return { at: time(raw.at, 'last check time'), trimmed: tally(raw.trimmed, 'trimmed'), removed: tally(raw.removed, 'removed') }
+}
+
+/** The Storage page's list of worktrees, from `storage.worktrees`, `storage.cleanup.run` and a row's action. */
+export function parseWorktreeList(value: unknown): StorageWorktreeList {
+  const raw = record(record(value, 'worktree list reply').list, 'worktree list')
+  if (typeof raw.running !== 'boolean') throw new StorageReplyError('running is not a flag')
+  return {
+    rows: list(raw.rows, 'worktree rows').map(worktreeRow),
+    totalBytes: count(raw.totalBytes, 'totalBytes'),
+    ...(raw.lastCheck !== undefined ? { lastCheck: lastCheck(raw.lastCheck) } : {}),
+    running: raw.running
+  }
 }
 
 function days(value: unknown, what: string): number | null {

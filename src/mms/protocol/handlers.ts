@@ -26,7 +26,6 @@ import { projectIconFor, readIconFile, resolveStoredIconPath } from '../data/pro
 import { WALLPAPER_PIECE_MAX_BYTES, WallpaperRefused } from '../appearance/WallpaperStore'
 import { isWallpaperBucket, WALLPAPER_MAX_BYTES, WALLPAPER_UPLOAD_MAX_BASE64, WALLPAPER_UPLOAD_MAX_BYTES } from '../../shared/themes/wallpaperImage'
 import type { ProjectIconChoice } from '../../shared/projectIcon'
-import type { StorageCleanupPlanToken } from '../../shared/storage'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
@@ -82,7 +81,7 @@ import { pickProblemText, turnModelOf } from '../../shared/bots/personal/modelSl
 import { REPRESENTATIVE_BOT_POLICY } from '../bots/model/BotModelResolver'
 import { checkoutLinkWithinPermission, readCheckoutLink, repositoryNames } from '../../shared/projectCheckoutLink'
 import { isQuickActionId, readProjectQuickAction, type ProjectQuickActionChange } from '../../shared/quickActions'
-import { projectThreadChoices, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
+import { projectThreadChoices, trimFolderNames, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
 import { projectRememberingPick, rememberedChoiceFor } from '../data/newThreadChoice'
 import {
   ACCENT_COLORS,
@@ -2012,19 +2011,14 @@ function buildSendInput(
   return content
 }
 
-function badPlan(message: string): AppError {
-  return knownAppError({ code: 'storage_plan_invalid', message }, { category: 'invalid', retryable: false })
+/** The id of a row of the Storage page's worktree list, as a client returns it. */
+function asWorktreeRowId(value: unknown): string {
+  return asString(value, 'id', 4096)
 }
 
-/** The token a dry run issued, as a client returns it. Anything else is refused rather than guessed. */
-function asPlanToken(value: unknown): StorageCleanupPlanToken {
-  const raw = isObject(value) ? value : {}
-  const time = (input: unknown, name: string): number => {
-    if (typeof input !== 'number' || !Number.isFinite(input) || input < 0) throw badPlan(`Invalid plan ${name}`)
-    return input
-  }
-  if (!Array.isArray(raw.keys) || raw.keys.length > 20_000 || raw.keys.some((key) => typeof key !== 'string' || key.length === 0 || key.length > 512)) throw badPlan('Invalid plan keys')
-  return { issuedAt: time(raw.issuedAt, 'time'), expiresAt: time(raw.expiresAt, 'expiry'), policyDigest: asString(raw.policyDigest, 'policyDigest', 128), keys: raw.keys as string[] }
+/** A change from the Storage page's list: only the person, from Settings → Storage, makes one. */
+function assertStorageGui(ctx: HandlerContext): void {
+  if (ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only Settings → Storage can change worktrees')
 }
 
 /**
@@ -3017,6 +3011,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const repositories = repositoryNames(p.repositories)
         if (!repositories) throw new DomainRpcError('invalid_params', 'Enter up to 32 GitHub repositories as owner/repository')
         change.repositories = repositories
+      }
+      if (p.trimFolders !== undefined) {
+        const trimFolders = trimFolderNames(p.trimFolders)
+        if (!trimFolders) throw new DomainRpcError('invalid_params', 'Enter up to 16 folder names, without slashes')
+        change.trimFolders = trimFolders
       }
       const project = ctx.mms.projects.setSettings(projectId, change)
       const projects = ctx.mms.projects.listProjects()
@@ -7083,21 +7082,49 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw error
       }
     }
-    // Any local client may run it: it only applies rules a person already configured.
-    // With a `token` from the dry run it removes only what that plan named, and only if it is still eligible.
+    // "Clean up now": any local client may run it; it only applies rules a person already configured. Answers the list.
     case 'storage.cleanup.run': {
-      const p = isObject(params) ? params : {}
       // After the start's lifecycle pass, which finishes and checks the same records.
       await ctx.mms.untilStartupLifecycleDone()
-      const plan = p.token === undefined ? undefined : asPlanToken(p.token)
-      return { report: await ctx.mms.storageCleanup.run('manual', plan ? { plan } : undefined) }
+      await ctx.mms.storageCleanup.run('manual')
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
     }
-    // Dry run: what a run would remove or keep now. Changes nothing, so it is open to any local client too.
-    // The token is what a confirmed run is bounded by.
-    case 'storage.cleanup.plan':
-      return await ctx.mms.storageCleanup.planWithToken()
-    case 'storage.cleanup.lastReport':
-      return { report: ctx.mms.storageCleanup.lastReport() }
+    // The Storage page's list of worktrees by state, and folders Mousse did not make. Reads only.
+    case 'storage.worktrees':
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+    // A row's actions. Each answers the list as it is after.
+    case 'storage.worktrees.restore': {
+      assertStorageGui(ctx)
+      const p = isObject(params) ? params : {}
+      await ctx.mms.untilStartupLifecycleDone()
+      await ctx.mms.storageCleanup.restoreWorktree(asWorktreeRowId(p.id), (threadId) => ensureWorkspaceMaterialized(ctx, threadId))
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+    }
+    case 'storage.worktrees.trim': {
+      assertStorageGui(ctx)
+      const p = isObject(params) ? params : {}
+      await ctx.mms.storageCleanup.trimWorktree(asWorktreeRowId(p.id))
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+    }
+    case 'storage.worktrees.keepReady': {
+      assertStorageGui(ctx)
+      const p = isObject(params) ? params : {}
+      if (typeof p.keepReady !== 'boolean') throw new DomainRpcError('bad_request', 'keepReady must be true or false')
+      await ctx.mms.storageCleanup.keepWorktreeReady(asWorktreeRowId(p.id), p.keepReady)
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+    }
+    case 'storage.worktrees.forget': {
+      assertStorageGui(ctx)
+      const p = isObject(params) ? params : {}
+      await ctx.mms.storageCleanup.forgetWorktree(asWorktreeRowId(p.id))
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+    }
+    case 'storage.worktrees.remove': {
+      assertStorageGui(ctx)
+      const p = isObject(params) ? params : {}
+      await ctx.mms.storageCleanup.removeWorktree(asWorktreeRowId(p.id))
+      return { list: await ctx.mms.storageCleanup.worktreeRows() }
+    }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.
     case 'storage.usage': {

@@ -79,14 +79,22 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
  * The folders of `worktree` a trim would delete now: the drop-list entries of Git's ignored listing (`--directory`, so a
  * folder is listed whole only when Git ignores all of it), with nothing in them tracked, each checked as `problem` says.
  * `node_modules` counts at any depth; `out`, `dist` and `build` with a `package.json` beside them; `target` with a
- * `Cargo.toml` beside it. A link Git lists by that name counts too, and only the link would go.
+ * `Cargo.toml` beside it. A link Git lists by that name counts too, and only the link would go. `extra`: the project's
+ * own folder names, which count at any depth when Git ignores the whole folder.
  */
-export async function checkTrimFolders(worktree: string, mounts: readonly string[] | undefined): Promise<TrimCheck> {
+export async function checkTrimFolders(worktree: string, mounts: readonly string[] | undefined, extra: readonly string[] = []): Promise<TrimCheck> {
   const listed = parseIgnoredListing(await readOnlyGitAsync(worktree, [...IGNORED_LISTING_ARGS], LISTING_MAX_BUFFER))
+  const extraNames = new Set(extra.map((name) => foldCase ? name.toLowerCase() : name))
   const candidates: Array<{ folder: string; whole: boolean }> = []
   for (const entry of listed) {
     const folder = entry.replace(/\/$/, '')
-    if (!folder || !dropListed(folder)) continue
+    if (!folder) continue
+    // A project's own names (Settings → Storage → Extra folders to trim) count at any depth, but only as whole folders.
+    if (extraNames.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && !dropListed(folder)) {
+      if (entry.endsWith('/')) candidates.push({ folder, whole: true })
+      continue
+    }
+    if (!dropListed(folder)) continue
     const name = foldCase ? basename(folder).toLowerCase() : basename(folder)
     const besideFile = BESIDE.get(name)
     if (besideFile && !existsSync(join(worktree, dirname(folder), besideFile))) continue
@@ -234,7 +242,9 @@ export function trimNoteText(note: TrimNote): string {
   const more = note.folders.length - names.length
   const list = more > 0 ? `${names.join(', ')} and ${more} more` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? ''
   const day = Number.isFinite(Date.parse(note.trimmedAt)) ? new Date(note.trimmedAt).toISOString().slice(0, 10) : 'an earlier day'
-  return `Storage cleanup removed ${list} from this worktree on ${day} because it was unused for ${note.days} ${note.days === 1 ? 'day' : 'days'}; reinstall dependencies before building.`
+  // Days 0: the person trimmed it from Settings → Storage.
+  const why = note.days > 0 ? `because it was unused for ${note.days} ${note.days === 1 ? 'day' : 'days'}` : 'from Storage settings'
+  return `Storage cleanup removed ${list} from this worktree on ${day} ${why}; reinstall dependencies before building.`
 }
 
 /** The note for the thread's next turn, once: it is deleted as it is read. Undefined when there is none. */
