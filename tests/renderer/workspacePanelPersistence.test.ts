@@ -11,10 +11,11 @@ import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { DEFAULT_BOT_PANEL_WIDTH, useBotPanelWidth, usePanelTargetStore } from '../../src/renderer/stores/panelTargetStore'
 import { BotSidePanel, forgetBotSides, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
+import { useBotTerminals } from '../../src/renderer/stores/botTerminalsStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
-window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as unknown as typeof window.matchMedia
 
 const P1 = 'prf_ws_one'
 const P2 = 'prf_ws_two'
@@ -27,8 +28,28 @@ let root: Root
 let host: HTMLElement
 let slot: HTMLElement
 
+let hasHomeABrowserTab = false
 beforeEach(() => {
+  hasHomeABrowserTab = false
   window.localStorage.clear()
+  ;(window as unknown as { mousse: unknown }).mousse = {
+    nativeBrowser: {
+      state: async (threadId: string) => ({
+        profileId: useAppStore.getState().profileId,
+        threadId,
+        tabs: hasHomeABrowserTab && threadId === 'home-a' ? [{ id: 'tab-a', url: 'https://example.com/', title: 'Example', loading: false, canGoBack: false, canGoForward: false }] : [],
+        selectedId: hasHomeABrowserTab && threadId === 'home-a' ? 'tab-a' : null
+      }),
+      open: async (threadId: string) => ({ profileId: useAppStore.getState().profileId, threadId, tabs: [], selectedId: null }),
+      select: async (threadId: string) => ({ profileId: useAppStore.getState().profileId, threadId, tabs: [], selectedId: null }),
+      close: async (threadId: string) => ({ profileId: useAppStore.getState().profileId, threadId, tabs: [], selectedId: null }),
+      navigate: async () => {},
+      history: async () => {},
+      control: async (threadId: string) => ({ profileId: useAppStore.getState().profileId, threadId, tabs: [], selectedId: null }),
+      place: async () => {},
+      onState: () => () => {}
+    }
+  }
   useAppStore.getState().activateProfile(P1)
   useAppStore.setState({
     activeThreadId: null,
@@ -55,7 +76,9 @@ afterEach(() => {
   host.remove()
   slot.remove()
   usePanelTargetStore.getState().setSlot(null)
+  useBotTerminals.setState({ terminals: {}, front: null })
   forgetBotSides()
+  delete (window as unknown as { mousse?: unknown }).mousse
 })
 
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
@@ -141,6 +164,7 @@ describe('per-bot workspace persistence', () => {
   }
 
   it('persists bot open state, durable view, and width per profile without mutating the active thread', async () => {
+    hasHomeABrowserTab = true
     useAppStore.setState({ activeThreadId: 'thread-x', mainAreaOpen: true, mainView: 'git', mainAreaWidth: 500, sideCardOn: false, sidebarMode: 'chats' })
     const threadBefore = {
       activeThreadId: useAppStore.getState().activeThreadId,
@@ -155,16 +179,25 @@ describe('per-bot workspace persistence', () => {
     expect(latestWidth).toBe(DEFAULT_BOT_PANEL_WIDTH)
     act(() => {
       latestSide!.pick('files')
+      latestSide!.show('browser')
       setWidth!(460)
     })
     await settle()
-    expect(useAppStore.getState().botPanelById['bot-a']).toEqual({ open: true, view: 'files', width: 460 })
+    expect(latestSide!.tabs.map((tab) => tab.view)).toEqual(['browser', 'files'])
+    expect(latestSide!.view).toBe('browser')
+    expect(useAppStore.getState().botPanelById['bot-a']?.width).toBe(460)
 
-    // Switching to bot B shows B's own defaults.
+    // Switching to bot B shows B's own defaults; returning to bot A preserves both tabs in order.
     act(() => root.render(createElement(Harness, { bot: botB })))
     await settle()
     expect(latestSide!.open).toBe(false)
     expect(latestWidth).toBe(DEFAULT_BOT_PANEL_WIDTH)
+
+    act(() => root.render(createElement(Harness, { bot: botA })))
+    await settle()
+    expect(latestSide!.open).toBe(true)
+    expect(latestSide!.tabs.map((tab) => tab.view)).toEqual(['browser', 'files'])
+    expect(latestSide!.view).toBe('browser')
 
     // Thread state stayed completely untouched while working in Chats.
     expect({
@@ -175,7 +208,7 @@ describe('per-bot workspace persistence', () => {
       sideCardOn: useAppStore.getState().sideCardOn
     }).toEqual(threadBefore)
 
-    // Simulate reload via profile switch and back: bot A restores open on files at width 460.
+    // Simulate reload via profile switch and back: bot A restores ordered durable tabs and width.
     act(() => root.render(createElement('div')))
     useAppStore.getState().activateProfile(P2)
     expect(useAppStore.getState().botPanelById).toEqual({})
@@ -183,23 +216,72 @@ describe('per-bot workspace persistence', () => {
     act(() => root.render(createElement(Harness, { bot: botA })))
     await settle()
     expect(latestSide!.open).toBe(true)
-    expect(latestSide!.view).toBe('files')
+    expect(latestSide!.tabs.map((tab) => tab.view)).toEqual(['browser', 'files'])
+    expect(latestSide!.view).toBe('browser')
     expect(latestWidth).toBe(460)
+  })
+
+  it('keeps two live terminals with the second active across bot switches, without persisting terminal ids', async () => {
+    useBotTerminals.setState({
+      terminals: {
+        'term-1': { id: 'term-1', botId: botA.id, node: null, ptyId: 'p1', cwd: '/tmp' },
+        'term-2': { id: 'term-2', botId: botA.id, node: null, ptyId: 'p2', cwd: '/tmp' }
+      } as never,
+      front: null
+    })
+    act(() => root.render(createElement(Harness, { bot: botA })))
+    await settle()
+    expect(latestSide!.tabs.map((tab) => tab.terminal)).toEqual(['term-1', 'term-2'])
+    act(() => latestSide!.select(latestSide!.tabs[1]!.id))
+    await settle()
+    expect(latestSide!.tabs.find((tab) => tab.id === latestSide!.active)?.terminal).toBe('term-2')
+
+    // Serialized workspace never writes terminal ids.
+    const savedRaw = window.localStorage.getItem(keyOf(P1)) ?? ''
+    expect(savedRaw).not.toContain('term-1')
+    expect(savedRaw).not.toContain('term-2')
+
+    // Switch bots and return: both live terminals keep their order and term-2 stays selected.
+    act(() => root.render(createElement(Harness, { bot: botB })))
+    await settle()
+    act(() => root.render(createElement(Harness, { bot: botA })))
+    await settle()
+    expect(latestSide!.open).toBe(true)
+    expect(latestSide!.tabs.map((tab) => tab.terminal)).toEqual(['term-1', 'term-2'])
+    expect(latestSide!.tabs.find((tab) => tab.id === latestSide!.active)?.terminal).toBe('term-2')
+  })
+
+  it('preserves an open empty picker when switching bots', async () => {
+    act(() => root.render(createElement(Harness, { bot: botA })))
+    await settle()
+    act(() => latestSide!.toggle())
+    await settle()
+    expect(latestSide!.open).toBe(true)
+    expect(latestSide!.view).toBeNull()
+
+    act(() => root.render(createElement(Harness, { bot: botB })))
+    await settle()
+    expect(latestSide!.open).toBe(false)
+
+    act(() => root.render(createElement(Harness, { bot: botA })))
+    await settle()
+    expect(latestSide!.open).toBe(true)
+    expect(latestSide!.view).toBeNull()
   })
 
   it('never resurrects transient terminal, thread, or extensionPanel sessions from saved workspace', () => {
     window.localStorage.setItem(keyOf(P2), JSON.stringify({
       botPanelById: {
-        'bot-t': { open: true, view: 'terminal', width: 420 },
-        'bot-th': { open: true, view: 'thread', width: 430 },
-        'bot-ext': { open: true, view: 'extensionPanel', width: 440 }
+        'bot-t': { open: true, tabs: [{ id: 1, view: 'terminal', terminal: 'term-dead' }, { id: 2, view: 'files' }], active: 1, width: 420 },
+        'bot-th': { open: true, tabs: [{ id: 1, view: 'thread' }], active: 1, width: 430 },
+        'bot-ext': { open: true, tabs: [{ id: 1, view: 'extensionPanel', session: 'ext-dead' }], active: 1, width: 440 }
       }
     }))
     useAppStore.getState().activateProfile(P2)
     expect(useAppStore.getState().botPanelById).toEqual({
-      'bot-t': { open: true, view: null, width: 420 },
-      'bot-th': { open: true, view: null, width: 430 },
-      'bot-ext': { open: true, view: null, width: 440 }
+      'bot-t': { open: true, tabs: [{ id: 2, view: 'files' }], active: 2, width: 420 },
+      'bot-th': { open: true, width: 430 },
+      'bot-ext': { open: true, width: 440 }
     })
   })
 })

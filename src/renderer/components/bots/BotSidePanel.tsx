@@ -6,7 +6,7 @@ import { botTerminalHome, botTerminalsOf, useBotTerminals } from '../../stores/b
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import type { BotChatMessage, BotSummary } from '../../../shared/bots/personal/chat'
 import { useBotsStore } from '../../stores/botsStore'
-import { useAppStore, type SavedBotPanelView } from '../../stores/appStore'
+import { useAppStore } from '../../stores/appStore'
 import { useOpenBotSideThread, useSideThreadStore } from '../../stores/sideThreadStore'
 import { openLinkedThread } from '../../utils/chatLinks'
 import { usePanelTargetStore } from '../../stores/panelTargetStore'
@@ -107,23 +107,24 @@ const pickerOnly = (id: number): SideState => ({ open: false, tabs: [{ id, view:
 const terminalTabs = (botId: string, nextId: { current: number }): BotSideTab[] =>
   botTerminalsOf(botId).map((terminal) => ({ id: nextId.current++, view: 'terminal', terminal: terminal.id }))
 const sideKey = (profileId: string, botId: string) => `${profileId}\n${botId}`
-const DURABLE_BOT_VIEWS: ReadonlySet<string> = new Set(['browser', 'files', 'settings'])
-const durableBotView = (view: BotSideView | null): SavedBotPanelView =>
-  view && DURABLE_BOT_VIEWS.has(view) ? (view as SavedBotPanelView) : null
 /** Forgets every bot's saved panel state (tests start fresh). */
 export function forgetBotSides(): void { useAppStore.setState({ botPanelById: {} }) }
-/** A chat opens its panel as saved in the profile workspace (`appStore.botPanelById`), keeping only live terminals and durable views. */
+/** A chat opens its panel from the profile workspace (`appStore.botPanelById`), reconciling live terminals and side threads. */
 const opening = (botId: string, nextId: { current: number }): SideState => {
   const saved = useAppStore.getState().botPanelById[botId]
-  const tabs: BotSideTab[] = [...terminalTabs(botId, nextId)]
-  let active: number | undefined
-  if (saved?.view) {
-    const id = nextId.current++
-    tabs.push({ id, view: saved.view })
-    active = id
+  if (saved?.tabs?.length) {
+    const terminals = new Set(botTerminalsOf(botId).map((terminal) => terminal.id))
+    const sideThread = Boolean(useSideThreadStore.getState().botThreadByBot[botId])
+    const tabs = saved.tabs.filter((tab) => (tab.view !== 'terminal' || terminals.has(tab.terminal!)) && (tab.view !== 'thread' || sideThread))
+    const kept = new Set(tabs.flatMap((tab) => (tab.terminal ? [tab.terminal] : [])))
+    nextId.current = Math.max(nextId.current, ...saved.tabs.map((tab) => tab.id + 1))
+    const all = [...tabs, ...terminalTabs(botId, nextId).filter((tab) => !kept.has(tab.terminal!))]
+    if (all.length) return { open: saved.open, tabs: all, active: all.some((tab) => tab.id === saved.active) ? saved.active! : all[0]!.id }
   }
-  if (tabs.length === 0) return pickerOnly(nextId.current++)
-  return { open: Boolean(saved?.open), tabs, active: active ?? tabs[0]!.id }
+  const tabs = terminalTabs(botId, nextId)
+  if (tabs.length) return { open: Boolean(saved?.open), tabs, active: tabs[0]!.id }
+  const empty = pickerOnly(nextId.current++)
+  return saved?.open ? { ...empty, open: true } : empty
 }
 const activeView = (state: SideState) => state.tabs.find((tab) => tab.id === state.active)?.view ?? null
 
@@ -170,11 +171,11 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
   const current = useRef(side)
   current.current = side
 
-  // Persist open/closed and durable view in the profile workspace store; Agent settings follows `aboutOpen`.
+  // Persist full ordered live tabs, selection, and open state in `appStore.botPanelById`; serialization strips transient sessions.
   const apply = useCallback((next: SideState) => {
     current.current = next
     setSide(next)
-    useAppStore.getState().setBotPanel(botId, { open: next.open, view: durableBotView(activeView(next)) })
+    useAppStore.getState().setBotPanel(botId, { open: next.open, tabs: next.tabs, active: next.active })
     const view = next.open ? activeView(next) : null
     if (useBotsStore.getState().aboutOpen !== (view === 'settings')) useBotsStore.setState({ aboutOpen: view === 'settings' })
   }, [botId])
@@ -266,16 +267,15 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     apply({ ...state, tabs: [...state.tabs, { id, view }] })
   }, [apply, closeTab])
 
-  // Another bot's chat, or another profile's, opens its panel as saved in the profile workspace.
-  const shownBot = useRef(sideKey(profileId, botId))
-  useEffect(() => {
-    const key = sideKey(profileId, botId)
-    if (shownBot.current === key) return
+  const key = sideKey(profileId, botId)
+  const shownBot = useRef(key)
+  let renderedSide = side
+  if (shownBot.current !== key) {
     shownBot.current = key
-    const reset = opening(botId, nextId)
-    current.current = reset
-    setSide(reset)
-  }, [botId, profileId])
+    renderedSide = opening(botId, nextId)
+    current.current = renderedSide
+    setSide(renderedSide)
+  }
 
   // Extension panels: each open session of the bot is a tab, those an agent summoned while another chat showed too. One
   // brought to the front (picked here, or summoned with focus) opens the panel on it; the picker in front becomes it.
@@ -327,7 +327,7 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     else if (!aboutOpen && was && state.open && activeView(state) === 'settings') closeTab(state.active)
   }, [aboutOpen, show, closeTab])
 
-  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), show, pick, select, closeTab, openTerminal, close, toggle, keep }
+  return { open: renderedSide.open, tabs: renderedSide.tabs, active: renderedSide.active, view: activeView(renderedSide), show, pick, select, closeTab, openTerminal, close, toggle, keep }
 }
 
 /** Text an extension panel offered, added to the bot's composer as an applet's is. */
