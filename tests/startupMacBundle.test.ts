@@ -17,6 +17,7 @@ const {
   buildLaunchAgentPlist,
   getLaunchAgentPath,
   installMacosStartup,
+  launchdJobUsesShim,
   reloadLaunchAgent,
   startMacosLaunchdService,
   tieLaunchAgentToBundle
@@ -177,6 +178,7 @@ describe('starting the macOS LaunchAgent', () => {
     expect(await startMacosLaunchdService(okRun, 501, '/Users/alice')).toEqual({ ok: true })
     expect(calls).toEqual([
       ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
+      ['launchctl', 'print-disabled', 'gui/501'],
       ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms']
     ])
 
@@ -190,6 +192,7 @@ describe('starting the macOS LaunchAgent', () => {
     expect(await startMacosLaunchdService(fallbackRun, 501, '/Users/alice')).toEqual({ ok: true })
     expect(calls).toEqual([
       ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
+      ['launchctl', 'print-disabled', 'gui/501'],
       ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms'],
       ['launchctl', 'bootstrap', 'gui/501', '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist']
     ])
@@ -200,6 +203,7 @@ describe('starting the macOS LaunchAgent', () => {
     const raceRun = async (cmd: string, args: string[]) => {
       calls.push([cmd, ...args])
       if (args[0] === 'print') return { code: 113, stdout: '', stderr: 'not loaded' }
+      if (args[0] === 'print-disabled') return { code: 0, stdout: 'disabled services = {\n}\n', stderr: '' }
       if (args[0] === 'kickstart') {
         kickCount++
         return kickCount === 1
@@ -211,9 +215,54 @@ describe('starting the macOS LaunchAgent', () => {
     expect(await startMacosLaunchdService(raceRun, 501, '/Users/alice')).toEqual({ ok: true })
     expect(calls).toEqual([
       ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
+      ['launchctl', 'print-disabled', 'gui/501'],
       ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms'],
       ['launchctl', 'bootstrap', 'gui/501', '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist'],
       ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms']
+    ])
+
+    // Race: macOS reports the same race as "Bootstrap failed: 5: Input/output error"; recheck print confirms it registered.
+    calls.length = 0
+    let ioPrints = 0
+    let ioKicks = 0
+    const ioErrRaceRun = async (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args])
+      if (args[0] === 'print-disabled') return { code: 0, stdout: 'disabled services = {\n}\n', stderr: '' }
+      if (args[0] === 'print') {
+        ioPrints++
+        return ioPrints === 1
+          ? { code: 113, stdout: '', stderr: 'not loaded' }
+          : { code: 0, stdout: 'gui/501/com.ryspa.mousse.mms = {\n\tprogram = /Applications/Mousse.app/Contents/MacOS/Mousse\n}\n', stderr: '' }
+      }
+      if (args[0] === 'kickstart') {
+        ioKicks++
+        return ioKicks === 1
+          ? { code: 113, stdout: '', stderr: 'Could not find service' }
+          : { code: 0, stdout: '', stderr: '' }
+      }
+      return { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }
+    }
+    expect(await startMacosLaunchdService(ioErrRaceRun, 501, '/Users/alice')).toEqual({ ok: true })
+    expect(calls).toEqual([
+      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
+      ['launchctl', 'print-disabled', 'gui/501'],
+      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms'],
+      ['launchctl', 'bootstrap', 'gui/501', '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist'],
+      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
+      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms']
+    ])
+
+    // Disabled LaunchAgent left on disk: return disabled=true without trying bootstrap.
+    calls.length = 0
+    const disabledRun = async (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args])
+      if (args[0] === 'print') return { code: 113, stdout: '', stderr: 'not loaded' }
+      return { code: 0, stdout: 'disabled services = {\n\t"com.ryspa.mousse.mms" => disabled\n}\n', stderr: '' }
+    }
+    expect(await startMacosLaunchdService(disabledRun, 501, '/Users/alice')).toMatchObject({ ok: false, disabled: true })
+    expect(calls).toEqual([
+      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
+      ['launchctl', 'print-disabled', 'gui/501']
     ])
 
     // Cached shim job loaded in launchd after a detached start upgraded the plist on disk: bootout + bootstrap.
@@ -245,5 +294,21 @@ describe('starting the macOS LaunchAgent', () => {
       ok: false,
       detail: 'bootstrap failed'
     })
+  })
+
+  it('detects a cached shim job only when the plist on disk already points at Contents/MacOS/Mousse', async () => {
+    const { cli, home } = bundle(INFO)
+    mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true })
+    const printShim = async () => ({
+      code: 0,
+      stdout: `gui/501/com.ryspa.mousse.mms = {\n\tprogram = ${cli}\n}\n`,
+      stderr: ''
+    })
+    writeFileSync(getLaunchAgentPath(home), buildLaunchAgentPlist(cli, '/Users/alice/.mousse', 'com.ryspa.mousse'))
+    expect(await launchdJobUsesShim(printShim, 501, home)).toBe(true)
+
+    // Hand-edited shim plist still on disk: avoid a reload loop.
+    writeFileSync(getLaunchAgentPath(home), `<plist><string>${cli}</string></plist>`)
+    expect(await launchdJobUsesShim(printShim, 501, home)).toBe(false)
   })
 })

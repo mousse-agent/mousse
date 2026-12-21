@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { configureWindowlessElectron, useOwnMacKeychainItem } from '../cli/electronContext'
+import { configureWindowlessElectron, finishElectronCli, useOwnMacKeychainItem } from '../cli/electronContext'
 import { guardCliProcess } from '../cli/cliProcessGuard'
 import { startCliWithoutDisplay } from './linuxRendering'
 
@@ -18,8 +18,8 @@ const argv = process.argv.slice(1)
 
 if (!startFailed) import('../cli/runCliMain')
   .then(({ runCliMain }) => runCliMain(argv))
-  .then(() => app.exit(Number(process.exitCode ?? 0)))
+  .then(() => finishElectronCli(app, process.exitCode))
   .catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
-    app.exit(1)
+    finishElectronCli(app, 1)
   })

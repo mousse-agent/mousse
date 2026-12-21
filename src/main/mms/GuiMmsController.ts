@@ -215,7 +215,7 @@ export interface GuiMmsControllerOptions {
 export interface SystemdService {
   /** Read at once (a small file), so a start with no unit goes on to its own service without waiting. */
   runsHome(homeDir: string): boolean
-  start(): Promise<{ ok: boolean; detail?: string }>
+  start(): Promise<{ ok: boolean; disabled?: boolean; detail?: string }>
 }
 
 const LINUX_SYSTEMD_SERVICE: SystemdService = {
@@ -1595,7 +1595,8 @@ export class GuiMmsController extends EventEmitter {
     }
     const agent = this.launchdAgentForHome()
     if (agent) {
-      return this.startThroughLaunchd(agent)
+      const viaAgent = await this.startThroughLaunchd(agent)
+      if (viaAgent) return viaAgent
     }
     const child = await this.spawnDaemon()
     const record = await this.waitForSpawnedDaemon(child)
@@ -1653,12 +1654,19 @@ export class GuiMmsController extends EventEmitter {
 
   /**
    * macOS: when the LaunchAgent plist runs this home, the service starts through launchd instead of spawning a
-   * competing detached child that fights launchd for `mms.owner.json`. Never falls through to `spawnDaemon()`.
+   * competing detached child that fights launchd for `mms.owner.json`. Returns undefined only when launchd reports
+   * the agent is disabled (so manual launch after disabling start-at-login still works); any other failure throws
+   * `service_not_ready` instead of falling through to `spawnDaemon()`.
    */
-  private async startThroughLaunchd(agent: SystemdService): Promise<MmsRuntimeRecord> {
+  private async startThroughLaunchd(agent: SystemdService): Promise<MmsRuntimeRecord | undefined> {
     prepareOwnMacKeychainItem()
     const started = await agent.start()
-    this.log('service.launchd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
+    this.log('service.launchd-start', {
+      ok: started.ok,
+      ...(started.disabled ? { disabled: true } : {}),
+      ...(started.detail ? { detail: started.detail } : {})
+    })
+    if (started.disabled) return undefined
     if (!started.ok) {
       throw linkError(
         'service_not_ready',

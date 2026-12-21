@@ -187,6 +187,33 @@ export function launchdAgentRunsHome(
 }
 
 const ALREADY_LOADED_ERROR = /already loaded|already exists|EALREADY/iu
+const SHIM_PROGRAM = /^\s*program = .*\/Contents\/Resources\/mousse-cli$/mu
+const DISABLED_ENTRY = new RegExp(`"${MACOS_LABEL.replace(/\./g, '\\.')}"\\s*=>\\s*(?:disabled|true)\\b`, 'iu')
+
+/** True when `launchctl print` reports the loaded job still points at the old `Contents/Resources/mousse-cli` shim. */
+export function launchdPrintUsesShim(printed: string): boolean {
+  return SHIM_PROGRAM.test(printed)
+}
+
+/** True when `launchctl print-disabled` marks the LaunchAgent as disabled by the user/system. */
+export function launchdPrintDisabled(output: string): boolean {
+  return DISABLED_ENTRY.test(output)
+}
+
+/**
+ * True when launchd is still running the cached `Contents/Resources/mousse-cli` shim even though the plist on disk
+ * already points at `Contents/MacOS/Mousse` (avoids reloading a hand-edited shim plist in a loop).
+ */
+export async function launchdJobUsesShim(
+  run: typeof runCommand = runCommand,
+  uid: number = os.userInfo().uid,
+  userHome: string = os.homedir()
+): Promise<boolean> {
+  const plist = await fs.readFile(getLaunchAgentPath(userHome), 'utf8').catch(() => undefined)
+  if (!plist || !plist.includes('/Contents/MacOS/Mousse</string>')) return false
+  const printed = await run('launchctl', ['print', `${getGuiDomain(uid)}/${MACOS_LABEL}`]).catch(() => undefined)
+  return printed?.code === 0 && launchdPrintUsesShim(printed.stdout)
+}
 
 /**
  * Starts the launchd agent, as the desktop app does when no service runs and the agent runs its home: one supervised
@@ -194,24 +221,32 @@ const ALREADY_LOADED_ERROR = /already loaded|already exists|EALREADY/iu
  *
  * - If launchd still holds a cached job pointing at the old `Contents/Resources/mousse-cli` shim (for example after a
  *   detached start upgraded the plist on disk), reloads the job with `bootout` + `bootstrap`.
+ * - If the job is not loaded and `launchctl print-disabled` marks it disabled, returns `{ ok: false, disabled: true }`
+ *   so manual launch falls through to the app's own daemon instead of failing.
  * - Otherwise tries `kickstart` first; if the job is not loaded yet, falls back to `bootstrap` (which starts it
  *   because `RunAtLoad` is true).
- * - If launchd loads the job between `kickstart` and `bootstrap` ("already loaded"), retries `kickstart` once and
- *   treats the loaded job as success so the GUI never falls through to a competing detached spawn.
+ * - If `bootstrap` fails due to a race (whether "already loaded" or macOS's `Bootstrap failed: 5: Input/output error`),
+ *   rechecks `launchctl print`; if the job registered meanwhile, retries `kickstart` once and returns `{ ok: true }`.
  */
 export async function startMacosLaunchdService(
   run: typeof runCommand = runCommand,
   uid: number = os.userInfo().uid,
   userHome: string = os.homedir()
-): Promise<{ ok: boolean; detail?: string }> {
+): Promise<{ ok: boolean; disabled?: boolean; detail?: string }> {
   try {
-    const target = `${getGuiDomain(uid)}/${MACOS_LABEL}`
+    const domain = getGuiDomain(uid)
+    const target = `${domain}/${MACOS_LABEL}`
     const plistPath = getLaunchAgentPath(userHome)
     const printed = await run('launchctl', ['print', target]).catch(() => undefined)
-    if (printed?.code === 0 && /^\s*program = .*\/Contents\/Resources\/mousse-cli$/mu.test(printed.stdout)) {
+    if (printed?.code === 0 && launchdPrintUsesShim(printed.stdout)) {
       await run('launchctl', ['bootout', target]).catch(() => undefined)
       const reloaded = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
       if (reloaded.code === 0 || ALREADY_LOADED_ERROR.test(`${reloaded.stderr}\n${reloaded.stdout}`)) {
+        return { ok: true }
+      }
+      const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
+      if (recheck?.code === 0) {
+        await run('launchctl', ['kickstart', target]).catch(() => undefined)
         return { ok: true }
       }
       return {
@@ -219,11 +254,23 @@ export async function startMacosLaunchdService(
         detail: reloaded.stderr.trim() || `reload bootstrap exit ${reloaded.code}`
       }
     }
+    if (printed?.code !== 0) {
+      const disabledOut = await run('launchctl', ['print-disabled', domain]).catch(() => undefined)
+      if (disabledOut?.code === 0 && launchdPrintDisabled(disabledOut.stdout)) {
+        return { ok: false, disabled: true, detail: `LaunchAgent ${MACOS_LABEL} is disabled in launchd` }
+      }
+    }
     const kicked = await run('launchctl', ['kickstart', target])
     if (kicked.code === 0) return { ok: true }
     const bootstrapped = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
     if (bootstrapped.code === 0) return { ok: true }
     if (ALREADY_LOADED_ERROR.test(`${bootstrapped.stderr}\n${bootstrapped.stdout}`)) {
+      await run('launchctl', ['kickstart', target]).catch(() => undefined)
+      return { ok: true }
+    }
+    // macOS can report an already-loaded race as "Bootstrap failed: 5: Input/output error"; recheck registration.
+    const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
+    if (recheck?.code === 0) {
       await run('launchctl', ['kickstart', target]).catch(() => undefined)
       return { ok: true }
     }

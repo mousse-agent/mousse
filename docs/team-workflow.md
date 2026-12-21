@@ -85,6 +85,12 @@ The pre-PR test rule (which files to run, on which commit, and what a failure me
 
 Hosted CI runs basic checks on every PR and push to the default branch: the workflow tools test, typecheck and lint, a build, and the Windows-relevant tests. It does not run the full suite. The full suite can be started by hand from the CI workflow's `workflow_dispatch` trigger, and the nightly and stable release builds run it before publishing (`docs/releases.md`); do not start or wait for it as an extra completion or merge gate unless explicitly requested. Do not wait for the basic checks either unless GitHub requires them; actual GitHub-enforced checks still apply.
 
+### Prove the cause
+
+No failing or non-connecting case in a test matrix, cross-version run or manual test may be put down to "emulator limit", "environment" or "flake" without logs from both sides showing the code actually tried, plus either a control probe proving the environment blocks it, or an issue with a reproducer.
+
+Networking code must never skip a route, punch or dial silently.
+
 ## Review and merge
 
 Changes intended for the shared default branch go through a PR. Local-only testing does not require a PR and does not authorize a remote merge. The relevant local tests must have passed on the current code, focused verification must cover the current changes, and actual GitHub-required checks and reviews must be satisfied. Passing tests do not by themselves prove the requested behavior works; include direct verification evidence. The manual full-suite CI run is not an additional merge requirement.

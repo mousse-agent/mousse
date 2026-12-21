@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import { join } from 'path'
 import { cliEntryScript, resolveCliPathForInstall } from '../cliLaunch'
-import { MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
+import { launchdJobUsesShim, MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
 import { createDaemonOwner } from '../daemonOwner'
@@ -405,7 +405,9 @@ async function runForeground(homeFlag?: string): Promise<void> {
  */
 async function tieLaunchAgentFirst(): Promise<void> {
   const tied = await tieLaunchAgentToBundle(resolveCliPathForInstall(process.argv[1])).catch(() => false)
-  if (!tied || process.env.XPC_SERVICE_NAME !== MACOS_LABEL || !reloadLaunchAgent()) return
+  if (process.env.XPC_SERVICE_NAME !== MACOS_LABEL) return
+  const needsReload = tied || (await launchdJobUsesShim().catch(() => false))
+  if (!needsReload || !reloadLaunchAgent()) return
   await new Promise((resolve) => setTimeout(resolve, RELOAD_WAIT_MS))
 }
 

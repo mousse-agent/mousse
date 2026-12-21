@@ -272,4 +272,24 @@ describe('GuiMmsController lifecycle', () => {
       rmSync(launchdHome, { recursive: true, force: true })
     }
   })
+
+  it('falls through to spawnDaemon when launchdService reports the agent is disabled', async () => {
+    const launchdHome = mkdtempSync(join(tmpdir(), 'mousse-gui-launchd-disabled-'))
+    const start = vi.fn(async () => ({ ok: false, disabled: true, detail: 'disabled in launchd' }))
+    const gui = new GuiMmsController({
+      homeDir: launchdHome,
+      systemdService: null,
+      launchdService: { runsHome: (h) => h === launchdHome, start }
+    })
+    try {
+      const spawnSpy = vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<never> }, 'spawnDaemon')
+        .mockRejectedValueOnce(new Error('spawned-fallback'))
+      await expect(gui.start()).rejects.toThrow('spawned-fallback')
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(spawnSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      await gui.stop().catch(() => undefined)
+      rmSync(launchdHome, { recursive: true, force: true })
+    }
+  })
 })

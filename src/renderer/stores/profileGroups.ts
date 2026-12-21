@@ -307,6 +307,7 @@ export function profileGroups(profile: string) {
         if (
           code === 'service_timeout' ||
           code === 'service_connection_lost' ||
+          code === 'service_reconnecting' ||
           token !== generation
         )
           throw offline()
