@@ -4,6 +4,9 @@
  * platform and updates often, and on macOS its own signed app holds the Accessibility and Screen Recording grants, so a
  * copy inside Mousse would grow every download and ask for those grants again.
  *
+ * Each Mousse build names the driver version it uses (`CUA_DRIVER_VERSION`), so updating Mousse is the only update the
+ * person sees: Mousse installs that version, and brings a driver it found older than it up to it by itself.
+ *
  * Threads get it by default (Settings → Computer use can turn it off). A personal bot needs "use the computer"
  * (`BOT_COMPUTER_PERMISSION`), and a thread a bot started gets it only while that bot holds it.
  */
@@ -15,15 +18,32 @@ export const COMPUTER_TOOLS_TOOL = 'computer_tools'
 export const COMPUTER_USE_TOOL = 'computer_use'
 export const COMPUTER_TOOL_NAMES: readonly string[] = [COMPUTER_TOOLS_TOOL, COMPUTER_USE_TOOL]
 
+/**
+ * The Cua Driver version this Mousse build uses. Mousse installs exactly this version, and updates a driver it found
+ * (on the PATH or in the installer's folder) that is older. It never goes back from a newer one (updated by hand or by
+ * another app; the install is shared with them) and never changes a driver the person chose in Settings. Move it only
+ * to a stable release that was tried with this build.
+ */
+export const CUA_DRIVER_VERSION = '0.82.1'
+
 /** Where the driver came from: the path the person chose, the PATH, or the installer's default folder. */
 export type ComputerDriverSource = 'chosen' | 'path' | 'default'
+
+/** How a driver's version compares with `CUA_DRIVER_VERSION`. */
+export type DriverPin = 'same' | 'older' | 'newer'
+
+/**
+ * Mousse bringing the driver to `CUA_DRIVER_VERSION`: `waiting` for the turns using the driver to end, `running` the
+ * installer, or `failed` (why in `updateError`; `computerUse.install` tries again).
+ */
+export type DriverUpdatePhase = 'waiting' | 'running' | 'failed'
 
 /**
  * The driver as Settings shows it:
  * - `found`: it runs and said its version.
  * - `missing`: none was found (or the chosen path has none).
  * - `broken`: a file is there but did not run or say a version.
- * - `installing`: the official installer runs now.
+ * - `installing`: the official installer runs now, where no driver ran before.
  */
 export interface ComputerUseStatus {
   state: 'found' | 'missing' | 'broken' | 'installing'
@@ -38,10 +58,40 @@ export interface ComputerUseStatus {
   installable: boolean
   /** The command the installer runs, shown so the person can run it themselves. */
   installCommand?: string
+  /** The version this Mousse uses (`CUA_DRIVER_VERSION`). */
+  pinnedVersion?: string
+  /** How the found driver's version compares with `pinnedVersion`. */
+  pin?: DriverPin
+  /** Mousse's update of the found driver to `pinnedVersion`, while it waits, runs or after it failed. */
+  update?: DriverUpdatePhase
+  /** Why the update failed, in one line. */
+  updateError?: string
 }
 
 export const COMPUTER_USE_METHODS = ['computerUse.status', 'computerUse.install', 'computerUse.setupRequest.get', 'computerUse.setupRequest.dismiss'] as const
 export type ComputerUseMethod = (typeof COMPUTER_USE_METHODS)[number]
+
+/** The driver's state changed on its own (Mousse's update started, ended or failed); carries nothing. */
+export const COMPUTER_USE_DRIVER_EVENT = 'computerUse.driver.changed'
+
+/** `0.82.1` → [0, 82, 1, prerelease]; undefined for anything else. */
+function versionParts(version: string): [number, number, number, boolean] | undefined {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[\w.]+)?(?:\+[\w.]+)?$/.exec(version.trim())
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3]), Boolean(match[4])] : undefined
+}
+
+/**
+ * How `version` compares with `pinned`: a pre-release (`0.83.0-nightly.…`) counts before its own release. Undefined when
+ * either is not a version.
+ */
+export function driverPin(version: string | undefined, pinned: string = CUA_DRIVER_VERSION): DriverPin | undefined {
+  const a = version ? versionParts(version) : undefined
+  const b = versionParts(pinned)
+  if (!a || !b) return undefined
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return (a[i] as number) < (b[i] as number) ? 'older' : 'newer'
+  if (a[3] === b[3]) return 'same'
+  return a[3] ? 'older' : 'newer'
+}
 
 /**
  * The tool an agent calls when it needs computer use and it isn't set up here: it shows the person a setup card above
@@ -132,10 +182,18 @@ export function isComputerUseRequestCall(toolName: string | undefined, input?: u
 export const CUA_INSTALL_PS1 = 'https://cua.ai/driver/install.ps1'
 export const CUA_INSTALL_SH = 'https://cua.ai/driver/install.sh'
 
-/** The command that installs the driver on `platform`, as a person would type it. */
-export function cuaInstallCommand(platform: NodeJS.Platform | string): string | undefined {
-  if (platform === 'win32') return `irm ${CUA_INSTALL_PS1} | iex`
-  if (platform === 'darwin' || platform === 'linux') return `/bin/bash -c "$(curl -fsSL ${CUA_INSTALL_SH})"`
+/**
+ * What every installer run of Mousse's sets (both installers read them): the pinned version, and none of the steps a
+ * person at a terminal gets after it (connecting Claude Code, Codex and Cursor, the permission guide, the self-test).
+ */
+export function cuaInstallerEnv(version: string = CUA_DRIVER_VERSION): Record<string, string> {
+  return { CUA_DRIVER_RS_VERSION: version, CUA_DRIVER_NO_CONNECT: '1', CUA_DRIVER_NO_TEST: '1' }
+}
+
+/** The command that installs the pinned driver on `platform`, as a person would type it. */
+export function cuaInstallCommand(platform: NodeJS.Platform | string, version: string = CUA_DRIVER_VERSION): string | undefined {
+  if (platform === 'win32') return `$env:CUA_DRIVER_RS_VERSION='${version}'; irm ${CUA_INSTALL_PS1} | iex`
+  if (platform === 'darwin' || platform === 'linux') return `CUA_DRIVER_RS_VERSION=${version} /bin/bash -c "$(curl -fsSL ${CUA_INSTALL_SH})"`
   return undefined
 }
 
