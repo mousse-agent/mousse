@@ -33,42 +33,51 @@ describe('thread.db maintenance lane and quiesce', () => {
     expect(idleMs).toBeGreaterThanOrEqual(60_000)
   })
 
-  it('runs idle WAL checkpoint without blocking a concurrent writer while a reader holds a snapshot', async () => {
+  // A reader holding an older snapshot keeps the WAL from being fully checkpointed. The idle checkpoint, running on the
+  // maintenance worker, must not hold the write lock while it waits for that reader: writes go on meanwhile.
+  it('a writer is never blocked while the idle checkpoint runs and a reader holds an older snapshot', async () => {
     const dir = join(out, 'maint-passive')
     mkdirSync(dir, { recursive: true })
     const client = new ThreadDbClient({ script: workerScript })
+    const dbPath = join(dir, 'thread.db')
     try {
       client.callSync('create', dir)
       const store = new ThreadDbStore(client)
-      store.save(dir, { messages: [{ id: 'm1', role: 'user', content: 'x'.repeat(2048), timestamp: 't' } as ChatMessage] })
-      const dbPath = join(dir, 'thread.db')
-      // Hold an open WAL read snapshot like a concurrent reader.
+      const messages = [{ id: 'm1', role: 'user', content: 'x'.repeat(2048), timestamp: 't' } as ChatMessage]
+      store.save(dir, { messages })
       const reader = new DatabaseSync(dbPath, { readOnly: true })
       reader.exec('BEGIN; SELECT count(*) FROM items;')
-      const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
+      // A commit after the reader's snapshot, so the WAL cannot be checkpointed to its end while the reader stays.
+      store.save(dir, { messages: [...messages, { id: 'm2', role: 'user', content: 'y'.repeat(2048), timestamp: 't' } as ChatMessage] })
       const writer = new DatabaseSync(dbPath)
       writer.exec('PRAGMA busy_timeout=100;')
+      let settled = false
+      const outcome = client.scheduleCheckpoint(dir).finally(() => { settled = true })
+      const blocked: string[] = []
+      let tries = 0
       try {
-        const res = engine.checkpoint(dir)
-        // With a reader holding a snapshot, PASSIVE reports busy=0 without holding an exclusive lock.
-        expect(() => {
-          writer.exec('BEGIN IMMEDIATE;')
-          writer.exec('ROLLBACK;')
-        }).not.toThrow()
-        expect(res.log).toBeGreaterThanOrEqual(0)
-        // The maintenance lane itself must still spin up via scheduleCheckpoint.
-        await client.scheduleCheckpoint(dir)
-        expect(client.workerRoles()).toContain('maintenance')
+        while (!settled) {
+          tries += 1
+          try {
+            writer.exec('BEGIN IMMEDIATE;')
+            writer.exec('ROLLBACK;')
+          } catch (error) {
+            blocked.push(String(error))
+          }
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+        expect(await outcome).toBe('ran')
+        expect(tries).toBeGreaterThan(0)
+        expect(blocked).toEqual([])
       } finally {
         reader.exec('ROLLBACK')
         reader.close()
         writer.close()
-        engine.closeAll()
       }
     } finally {
       await client.close()
     }
-  })
+  }, 30_000)
 
   it('does not reopen a quiesced thread database from a late maintenance checkpoint notice', async () => {
     const dir = join(out, 'quiesce-fence')
