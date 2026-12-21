@@ -31,7 +31,6 @@ import type { Clock } from '../../../../src/mms/net/contracts'
 import { sharedBuild } from '../../../support/build'
 import { StorageCleanupService } from '../../../../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../../../../src/mms/lifecycle/StoragePolicyStore'
-import { StorageSweepClock } from '../../../../src/mms/lifecycle/sweepClock'
 import { STORAGE_POLICY_DEFAULTS } from '../../../../src/shared/storage'
 import type { DispatchRecord } from '../../../../src/mms/bridge/dispatch/types'
 import { worktreeListFor } from '../../../../src/mms/worktree/WorktreeList'
@@ -871,11 +870,9 @@ it.each(['preparing', 'running'] as const)(
 /** Storage cleanup over the installation's worktree list, with its default rules. */
 function storageCleanup(f: Awaited<ReturnType<typeof fixture>>, otherWork?: (path: string) => string | undefined) {
   const store = f.threads.lifecycleStore
-  const clock = new StorageSweepClock(store.root)
-  clock.start()
-  const policy = new StoragePolicyStore(store, clock)
+  const policy = new StoragePolicyStore(store)
   policy.configure(STORAGE_POLICY_DEFAULTS, true)
-  return new StorageCleanupService({ store, threads: f.threads, policy, clock, idle: () => undefined, otherWork, installationHome: f.home, worktreeList: worktreeListFor(f.home) })
+  return new StorageCleanupService({ store, threads: f.threads, policy, idle: () => undefined, otherWork, installationHome: f.home, worktreeList: worktreeListFor(f.home) })
 }
 
 describe('a dispatch\'s worktree leaves through the worktree list', () => {

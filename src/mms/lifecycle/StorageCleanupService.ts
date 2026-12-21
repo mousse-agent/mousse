@@ -2,23 +2,22 @@ import { knownAppError } from '../../shared/errors'
 import { disconnectedWorktreeFolder, worktreeContainers, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { worktreeLastUsed, type WorktreeList, type WorktreeRecord } from '../worktree/WorktreeList'
 import { finishSweepsAsync, saveProblemAsync, sweepWorktreeAsync } from '../worktree/worktreeSave'
-import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, type Dirent } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
 import { access, readdir } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
-import type { TaskLifecycleRecord, TrashRetentionPolicy } from '../../shared/resourceLifecycle'
-import { REPORT_ENTRY_LIMIT, storagePolicyHasRule, storagePolicyRemoves, storagePolicySavesWorktrees, storagePolicyTrims, STORAGE_PLAN_TTL_MS, type StorageCleanupItem, type StorageCleanupPlanItem, type StorageCleanupPlanToken, type StorageCleanupReport, type StoragePolicy } from '../../shared/storage'
+import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import { REPORT_ENTRY_LIMIT, storagePolicyRemoves, storagePolicySavesWorktrees, storagePolicyTrims, STORAGE_PLAN_TTL_MS, type StorageCleanupItem, type StorageCleanupPlanItem, type StorageCleanupPlanToken, type StorageCleanupReport, type StoragePolicy } from '../../shared/storage'
 import type { Thread } from '../../shared/types'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
-import { atomicWriteFileSync, atomicWriteJsonSync } from '../data/AtomicFs'
+import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { acquireRepositoryLease } from '../git/RepositoryLease'
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
 import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, STORAGE_CLEANUP_LEASE_SOURCE, tryAcquireExecutionLease } from '../queue/ThreadExecutionLease'
 import { checkTrimFolders, deleteAside, deleteTrimLeftovers, measureTrimFolders, moveTrimFoldersAside, readMountPoints, TrimJournal, trimJournalPath, writeTrimNote, type TrimFolder } from '../worktree/dependencyTrim'
 import { measureTree, type Measurement } from './diskMeasure'
 import { canonicalPathAsync, pathsOverlap } from './canonicalPath'
-import { assertLifecyclePath, type ResourceLifecycleStore } from './ResourceLifecycleStore'
+import type { ResourceLifecycleStore } from './ResourceLifecycleStore'
 import type { PolicySnapshot, StoragePolicyStore } from './StoragePolicyStore'
-import type { StorageSweepClock } from './sweepClock'
 import { expireSnapshotTrash } from '../workspace/SnapshotWorkspace'
 import { expireTrashedSnapshotRefs, trashRemovedProjectStores } from '../actions/SnapshotRefReleaseService'
 import { inBackgroundGitLane } from '../git/gitSpawn'
@@ -29,33 +28,12 @@ const RUN_INTERVAL_MS = 60 * 60_000
 const POLICY_CHANGE_DELAY_MS = 60_000
 const REPOSITORY_LEASE_WAIT_MS = 2_000
 const MEASURE_BUDGET_MS = 20_000
-const FORWARD_JUMP_NOTE_MS = 24 * 60 * 60_000
-const HISTORY_FILE = 'storage-cleanup-history.jsonl'
-const HISTORY_MAX_BYTES = 1024 * 1024
-const HISTORY_KEEP_LINES = 2_000
 /** Whether `path` is there, as `existsSync` answers; read without blocking. */
 const present = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
-/**
- * A screenshot capture: `art_<uuid>.png` (the worker and the attached browser) or `art_<uuid>` (the default
- * artifact port). Downloads share the `art_` prefix but never this shape: the worker adds `.download`, and an
- * older download keeps its own extension, so neither matches.
- */
-const CAPTURE_NAME = /^art_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.png)?$/
-const SESSION_NAME = /^[a-zA-Z0-9:_-]{1,160}$/
-/** A file another process holds open fails to delete with these codes (on Windows also EPERM and EACCES). */
-const IN_USE_CODES = new Set(process.platform === 'win32' ? ['EBUSY', 'EPERM', 'EACCES'] : ['EBUSY'])
-/** These can also mean a lasting permission problem, so a file that keeps failing with one is reported as failed. */
-const MAYBE_PERMANENT_CODES = new Set(['EPERM', 'EACCES'])
-const MAX_IN_USE_TRIES = 3
-
-/** The capture folder, the profile folder and one session folder, each with the canonical location it had when the run began. */
-interface CaptureChain { root: string; rootReal: string; profileDir: string; profileReal: string; dir?: string; dirReal?: string }
-
 export interface StorageCleanupDeps {
   store: ResourceLifecycleStore
   threads: { getThread(threadId: string): Pick<Thread, 'id' | 'name' | 'projectId' | 'createdAt'> | undefined }
   policy: StoragePolicyStore
-  clock: StorageSweepClock
   /** Why a thread is not idle (`threadHasPendingWork`), or undefined. */
   idle(threadId: string): string | undefined
   /**
@@ -66,16 +44,7 @@ export interface StorageCleanupDeps {
   otherWork?(path: string, exceptThreadId?: string): string | undefined
   installationHome: string
   codeHost?: { cachedDefaultBranch(cwd: string): string | undefined }
-  /**
-   * Where the browser worker writes captures (`<root>/<profileId>/<sessionId>/art_<uuid>[.png]`) and what is
-   * known about each session: whether it is still open and which thread it belongs to. `staleBefore` is a
-   * time (ms): a session that has been disconnected since before it, with no worker to close it, counts as
-   * closed. Without this dependency the browser capture rule does nothing.
-   */
-  browserCaptures?: { workerArtifactRoot: string; sessions(staleBefore: number): Map<string, { open: boolean; threadId?: string }> }
   now?: () => number
-  /** Test seam: deletes one capture file. Defaults to `unlinkSync`. */
-  removeFile?: (path: string) => void
   /**
    * The installation's worktree list (`WorktreeList`): the trim and remove rules act on this profile's records on it, and
    * ask it whether any profile uses a worktree. Without it, neither rule does anything.
@@ -106,11 +75,8 @@ export type PlannedCleanup = StorageCleanupPlanItem
 /** What a confirmed plan names a listed worktree's removal and its trim by: its record on the worktree list. */
 const worktreeKey = (recordId: string): string => `worktree:${recordId}`
 const trimKey = (recordId: string): string => `worktree-trim:${recordId}`
-/** Automatic trash emptying is gone: threads no longer wait in a trash (`StorageCleanupService` reads it as off). */
-export const TRASH_EMPTYING_OFF: TrashRetentionPolicy = { schemaVersion: 1, graceDays: 30, automaticPurge: false }
 /** How long after a delete answers its worktrees are saved and deleted (`sweepDeletedSoon`). */
 const DELETED_SWEEP_AFTER_MS = 500
-const captureKey = (sessionId: string): string => `capture:${sessionId}`
 const approximate = (measurement: Pick<Measurement, 'estimated' | 'partial'>) => ({
   ...(measurement.estimated || measurement.partial ? { bytesApproximate: true as const } : {}),
   ...(measurement.partial && !measurement.estimated ? { bytesLowerBound: true as const } : {})
@@ -177,8 +143,8 @@ async function hasAnyFile(root: string): Promise<boolean> {
 /**
  * The daemon's storage cleanup rules. It acts on the worktree list in a fixed order with a plain reason for every keep:
  * it trims and saves then deletes unused worktrees after the thread and repository leases are held and the checks are
- * repeated, saves then deletes at once the worktrees of deleted threads and ended dispatch jobs, guards against a clock
- * set backwards and stores the last report. A saved worktree comes back on use (`worktreeSave.ts`).
+ * repeated, saves then deletes at once the worktrees of deleted threads and ended dispatch jobs, and stores the last
+ * report. A saved worktree comes back on use (`worktreeSave.ts`).
  */
 export class StorageCleanupService {
   private current?: Promise<StorageCleanupReport>
@@ -191,16 +157,12 @@ export class StorageCleanupService {
   private stopping = false
   private now: () => number
   private readonly measure: typeof measureTree
-  private readonly removeFile: (path: string) => void
-  /** Consecutive runs in which a capture could not be deleted because it looked in use (in memory). */
-  private readonly lockedAttempts = new Map<string, number>()
   /** The save and delete of deleted threads' worktrees a delete asked for (`sweepDeletedSoon`), waiting or running. */
   private deletedSweep?: { timer?: ReturnType<typeof setTimeout>; running?: Promise<void>; again?: boolean }
 
   constructor(private readonly deps: StorageCleanupDeps) {
     this.now = deps.now ?? Date.now
     this.measure = deps.measure ?? measureTree
-    this.removeFile = deps.removeFile ?? unlinkSync
   }
 
   /** Test seam: replaces the clock used for ages and report times. */
@@ -209,7 +171,6 @@ export class StorageCleanupService {
   start(): void {
     if (this.interval || this.firstRun) return
     this.stopping = false
-    this.deps.clock.start()
     this.firstRun = setTimeout(() => {
       this.firstRun = undefined
       void inBackgroundGitLane(() => this.run('schedule')).catch(() => undefined)
@@ -246,7 +207,6 @@ export class StorageCleanupService {
         // After a run in progress, which may be sweeping the same worktrees.
         while (this.current || this.queuedManual) await (this.queuedManual ?? this.current)!.catch(() => undefined)
         const items = await inBackgroundGitLane(() => this.deletedPhase())
-        this.recordOutcomes(new Date(this.now()).toISOString(), 'delete', items)
         if (items.some((item) => item.outcome === 'removed')) { try { this.deps.onRunComplete?.(this.buildReport('schedule', this.now(), items)) } catch { /* Only a listener. */ } }
       })().catch((error: unknown) => {
         console.warn('a deleted thread\'s worktrees could not be saved and deleted now; the next storage cleanup tries again', { error: error instanceof Error ? error.message : String(error) })
@@ -282,9 +242,6 @@ export class StorageCleanupService {
   /** True while a run is in progress (or queued behind one). Disk usage scans wait for it. */
   isRunning(): boolean { return this.current !== undefined || this.queuedManual !== undefined }
 
-  /** True while the time-based rules are paused after the clock moved backwards; saving the policy resumes them. */
-  clockSuspended(): boolean { return this.deps.clock.suspended() }
-
   lastReport(): StorageCleanupReport | null {
     const path = this.reportPath
     try { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as StorageCleanupReport : null } catch { return null }
@@ -292,8 +249,8 @@ export class StorageCleanupService {
 
   /**
    * One run at a time: a request during a run gets that run's report. The exception is a manual run
-   * ("Preview cleanup", then confirmed) asked for during a scheduled one: the scheduled run looks at one batch of worktrees
-   * and five trash records, so the manual request follows it and gets its own full run. Repeated manual
+   * ("Preview cleanup", then confirmed) asked for during a scheduled one: the scheduled run looks at one batch of worktrees,
+   * so the manual request follows it and gets its own full run. Repeated manual
    * requests share that one queued run.
    */
   run(trigger: StorageCleanupReport['trigger'], options?: { plan?: StorageCleanupPlanToken }): Promise<StorageCleanupReport> {
@@ -322,9 +279,8 @@ export class StorageCleanupService {
   /**
    * Dry run: what a run would remove or keep now, with the reason and the space it would free. It covers
    * everything a manual run touches (the worktrees of deleted threads, the inactive and merged rules,
-   * overdue trash and unclaimed directories) and applies the same clock check and the same keep reasons.
-   * It is read-only: no lease, no lifecycle-record, manifest or Git-ref write, no report, no history,
-   * no memo and no change to the clock guard. A removal it lists can still be kept by the checks a run
+   * trimming and unclaimed directories) and applies the same keep reasons.
+   * It is read-only: no lease, no lifecycle-record, manifest or Git-ref write, no report and no memo. A removal it lists can still be kept by the checks a run
    * repeats under the thread and repository leases, and by whether files are in use at that moment.
    */
   async plan(now = this.now()): Promise<PlannedCleanup[]> {
@@ -343,35 +299,17 @@ export class StorageCleanupService {
   }
 
   private async buildPlan(snapshot: PolicySnapshot, now: number): Promise<PlannedCleanup[]> {
-    const clock = this.deps.clock.peek()
     const planned: PlannedCleanup[] = []
-    if (clock.suspended) planned.push({ rule: 'worktree-unused', label: 'Time-based rules', action: 'keep', reason: clock.reason ?? 'Paused after the system clock moved backwards', bytes: 0 })
     try { planned.push(...await this.planDeleted()) }
     catch (error) { planned.push({ rule: 'worktree-deleted', label: 'Worktrees of deleted threads', action: 'keep', reason: (error as Error).message, bytes: 0 }) }
-    try { planned.push(...await this.planUnused(snapshot.policy, now, !clock.suspended)) }
+    try { planned.push(...await this.planUnused(snapshot.policy, now, true)) }
     catch (error) { planned.push({ rule: 'worktree-unused', label: 'Unused worktrees', action: 'keep', reason: (error as Error).message, bytes: 0 }) }
     try { planned.push(...await this.planTrim(snapshot.policy, now)) }
     catch (error) { planned.push({ rule: 'worktree-trim', label: 'Dependency folders', action: 'keep', reason: (error as Error).message, bytes: 0 }) }
-    if (!clock.suspended) planned.push(...await this.planCaptures(snapshot, now))
     try {
       for (const orphan of await this.orphanItems()) planned.push({ rule: orphan.rule, label: orphan.label, action: 'keep', reason: orphan.reason, bytes: orphan.bytes, ...(orphan.bytesApproximate ? { bytesApproximate: true as const } : {}), ...(orphan.bytesLowerBound ? { bytesLowerBound: true as const } : {}) })
     } catch { /* Ownership could not be proven; a run reports nothing here either. */ }
     return distinctRows(planned, (row) => row.action)
-  }
-
-  /** The capture rule's rows for the dry run: the same decisions as a run, with nothing deleted. */
-  private async planCaptures(snapshot: PolicySnapshot, now: number): Promise<PlannedCleanup[]> {
-    try {
-      return (await this.captureItems(snapshot, now, false)).map((entry) => ({
-        rule: entry.rule, label: entry.label, action: entry.outcome === 'removed' ? 'remove' as const : 'keep' as const, reason: entry.reason,
-        ...(entry.outcome === 'removed' && entry.key ? { key: entry.key } : {}),
-        bytes: entry.outcome === 'removed' ? entry.bytes : 0,
-        ...(entry.outcome === 'removed' && entry.bytesApproximate ? { bytesApproximate: true as const } : {}),
-        ...(entry.outcome === 'removed' && entry.bytesLowerBound ? { bytesLowerBound: true as const } : {})
-      }))
-    } catch (error) {
-      return [{ rule: 'browser-capture', label: 'Browser captures', action: 'keep', reason: (error as Error).message, bytes: 0 }]
-    }
   }
 
   private get reportPath(): string { return join(this.deps.store.root, 'storage-cleanup-last-run.json') }
@@ -407,17 +345,15 @@ export class StorageCleanupService {
   private async executeQuiet(trigger: StorageCleanupReport['trigger'], plan?: StorageCleanupPlanToken): Promise<StorageCleanupReport> {
     const startedMs = this.now()
     const items: StorageCleanupItem[] = []
-    let suspended: string | undefined
-    let clockNote: string | undefined
     // One snapshot for the whole run: the rules, and the digest that is compared under the leases, come from the same read.
     let snapshot: PolicySnapshot | undefined
     let hasRule = true
-    // A rule that removes something, as opposed to trimming: only these need the worktree, dispatch, trash and capture passes.
+    // A rule that removes something, as opposed to trimming: only these need the worktree, dispatch and orphan passes.
     let removes = true
     try {
       snapshot = this.deps.policy.snapshot()
-      hasRule = storagePolicyHasRule(snapshot.policy, TRASH_EMPTYING_OFF)
-      removes = storagePolicyRemoves(snapshot.policy, TRASH_EMPTYING_OFF)
+      removes = storagePolicyRemoves(snapshot.policy)
+      hasRule = removes || storagePolicyTrims(snapshot.policy)
     } catch (error) {
       items.push({ rule: 'worktree-unused', label: 'Storage settings', bytes: 0, outcome: 'failed', reason: `Storage policy could not be read: ${(error as Error).message}` })
     }
@@ -429,13 +365,8 @@ export class StorageCleanupService {
       if (!snapshot || snapshot.digest !== plan.policyDigest) throw knownAppError({ code: 'storage_plan_stale', message: 'Settings changed since the plan was made. Check what would be removed again.' }, { category: 'invalid', retryable: false })
       allowed = new Set(plan.keys)
     }
-    // Checked before any age is evaluated and whether or not automatic trash emptying is on.
-    const clock = this.deps.clock.check()
-    if (clock.suspended) suspended = clock.reason
-    else if ((clock.forwardJumpMs ?? 0) > FORWARD_JUMP_NOTE_MS) clockNote = `Clock moved forward by ${Math.round(clock.forwardJumpMs! / 3_600_000)} h since the last run`
-
     if (snapshot && (removes || trigger === 'manual')) {
-      try { items.push(...await this.worktreePhase(snapshot, !clock.suspended, startedMs, trigger, allowed)) }
+      try { items.push(...await this.worktreePhase(snapshot, true, startedMs, trigger, allowed)) }
       catch (error) { items.push({ rule: 'worktree-unused', label: 'Worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
     // A worktree delete a stop or a file in use cut short is finished whatever rules are on: its save already holds it.
@@ -450,26 +381,19 @@ export class StorageCleanupService {
       catch (error) { items.push({ rule: 'worktree-deleted', label: 'Worktrees of deleted threads', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
     // Snapshot stores already in the trash are settled whatever rules are on now; a confirmed plan touches only what it named.
-    if (!allowed && !clock.suspended && !this.stopping) {
+    if (!allowed && !this.stopping) {
       try { items.push(...await this.snapshotTrashItems(startedMs)) }
       catch (error) { items.push({ rule: 'trash', label: 'Snapshot stores in the trash', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
-    // After the worktree rules, so a worktree they just saved and deleted is not trimmed first. Trimming loses nothing a build does
-    // not make again, so it is not paused when the clock moved backwards.
+    // After the worktree rules, so a worktree they just saved and deleted is not trimmed first.
     if (snapshot && storagePolicyTrims(snapshot.policy) && !this.stopping) {
       try { items.push(...await this.trimPhase(snapshot, startedMs, allowed)) }
       catch (error) { items.push({ rule: 'worktree-trim', label: 'Dependency folders', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
     if (snapshot && (removes || trigger === 'manual')) {
-      // A time-based rule, so it waits while the clock is suspended (the report already says why).
-      if (!clock.suspended) {
-        try { items.push(...await this.captureItems(snapshot, startedMs, true, allowed)) }
-        catch (error) { items.push({ rule: 'browser-capture', label: 'Browser captures', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
-      }
       try { items.push(...await this.orphanItems()) } catch { /* Ownership could not be proven; nothing is reported. */ }
     }
-    const report = this.buildReport(trigger, startedMs, items, suspended, clockNote)
-    this.recordOutcomes(report.completedAt, trigger, items)
+    const report = this.buildReport(trigger, startedMs, items)
     // An hourly run with no rule on has nothing to say and must not replace the last manual report, unless it finished
     // or gave up a delete.
     if (trigger === 'manual' || hasRule || items.some((item) => item.rule === 'worktree-deleted' && item.outcome !== 'kept')) {
@@ -479,29 +403,7 @@ export class StorageCleanupService {
     return report
   }
 
-  private get historyPath(): string { return join(this.deps.store.root, HISTORY_FILE) }
-
-  /**
-   * Appends every removal and every failed removal to `storage-cleanup-history.jsonl`, one JSON line
-   * each. The last-run report is replaced by the next run, and an hourly run that finds nothing would
-   * otherwise erase the only record of what an earlier run deleted (or half-deleted). The file keeps its
-   * newest lines once it grows past a limit, rewritten atomically. A write failure never undoes a
-   * removal that already happened.
-   */
-  private recordOutcomes(at: string, trigger: string, items: StorageCleanupItem[]): void {
-    const recorded = items.filter((item) => item.outcome === 'removed' || item.outcome === 'failed')
-    if (!recorded.length) return
-    try {
-      const path = this.historyPath
-      assertLifecyclePath(this.deps.store.root, path)
-      if (existsSync(path) && statSync(path).size > HISTORY_MAX_BYTES) {
-        atomicWriteFileSync(path, readFileSync(path, 'utf8').split('\n').filter(Boolean).slice(-HISTORY_KEEP_LINES).join('\n') + '\n')
-      }
-      appendFileSync(path, recorded.map((item) => JSON.stringify({ at, trigger, outcome: item.outcome, rule: item.rule, threadId: item.threadId, projectId: item.projectId, label: item.label, bytes: item.bytes, ...(item.files !== undefined ? { files: item.files } : {}), ...(item.bytesApproximate ? { bytesApproximate: true } : {}), reason: item.reason })).join('\n') + '\n')
-    } catch { /* The report still lists the outcomes. */ }
-  }
-
-  private buildReport(trigger: StorageCleanupReport['trigger'], startedMs: number, allItems: StorageCleanupItem[], suspended?: string, clockNote?: string): StorageCleanupReport {
+  private buildReport(trigger: StorageCleanupReport['trigger'], startedMs: number, allItems: StorageCleanupItem[]): StorageCleanupReport {
     const items = distinctRows(allItems, (row) => row.outcome)
     const rank = { failed: 0, removed: 1, kept: 2 } as const
     const sorted = [...items].sort((a, b) => rank[a.outcome] - rank[b.outcome])
@@ -515,8 +417,6 @@ export class StorageCleanupService {
       bytesRecovered: removed.reduce((sum, item) => sum + item.bytes, 0),
       bytesApproximate,
       ...(bytesApproximate && approximateRemoved.every((item) => item.bytesLowerBound) ? { bytesLowerBound: true } : {}),
-      ...(clockNote ? { clockNote } : {}),
-      ...(suspended ? { suspended } : {}),
       counts: { removed: removed.length, kept: items.filter((item) => item.outcome === 'kept').length, failed: items.filter((item) => item.outcome === 'failed').length },
       items: sorted.slice(0, REPORT_ENTRY_LIMIT),
       omittedCount: Math.max(0, sorted.length - REPORT_ENTRY_LIMIT)
@@ -946,171 +846,6 @@ export class StorageCleanupService {
       else if ('remove' in verdict) items.push(await this.sweep(record, verdict, undefined, mounts, journal))
       await yieldToLoop()
     }
-    return items
-  }
-
-  // ---- Browser captures ----
-
-  /** `path` is a real directory (not a link or junction) and resolves to exactly `expectedReal`. */
-  private isRealDirectoryAt(path: string, expectedReal: string): boolean {
-    const folded = (value: string): string => process.platform === 'win32' ? value.toLowerCase() : value
-    try {
-      const stat = lstatSync(path)
-      return !stat.isSymbolicLink() && stat.isDirectory() && folded(realpathSync.native(path)) === folded(expectedReal)
-    } catch { return false }
-  }
-
-  /**
-   * The whole chain from the capture folder down to the session folder, each level a real directory
-   * that resolves to the canonical location it had when the run began. A level swapped for a link
-   * (or moved and replaced) anywhere above the files fails here, so no deletion can be redirected.
-   */
-  private captureChainIntact(chain: CaptureChain): boolean {
-    return this.isRealDirectoryAt(chain.root, chain.rootReal)
-      && this.isRealDirectoryAt(chain.profileDir, chain.profileReal)
-      && (chain.dir === undefined || this.isRealDirectoryAt(chain.dir, chain.dirReal!))
-  }
-
-  /** Regular files in a session folder that are named like a screenshot capture and are not newer than `cutoff`. */
-  private oldCaptures(dir: string, cutoff: number): string[] {
-    const names: string[] = []
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!CAPTURE_NAME.test(entry.name)) continue
-      try {
-        const stat = lstatSync(join(dir, entry.name))
-        if (stat.isFile() && !stat.isSymbolicLink() && stat.mtimeMs <= cutoff) names.push(entry.name)
-      } catch { /* Gone already. */ }
-    }
-    return names
-  }
-
-  /** Row identity for one session: the thread's name when the session's thread is known, and always the session id. */
-  private captureBase(id: string, threadId: string | undefined): Pick<StorageCleanupItem, 'rule' | 'label' | 'threadId' | 'projectId' | 'key'> {
-    const known = threadId !== undefined && (this.deps.threads.getThread(threadId) !== undefined || this.deps.store.get(threadId) !== undefined)
-    if (!known) return { rule: 'browser-capture', label: `Browser session ${id}`, key: captureKey(id) }
-    const { label, projectId } = this.labelFor(threadId!)
-    return { rule: 'browser-capture', label: `${label}: browser session ${id}`, key: captureKey(id), threadId, ...(projectId ? { projectId } : {}) }
-  }
-
-  /**
-   * The browser capture rule. It deletes screenshot captures that were never imported: files named
-   * `art_<uuid>` or `art_<uuid>.png` directly inside `<workerArtifactRoot>/<profileId>/<sessionId>/` that are
-   * at least `captureDays` old, in sessions that are closed. A screenshot a conversation uses was copied into
-   * the profile's artifact store first, so nothing here is referenced by a thread or message; that store, its
-   * index and every other file are never touched. Downloads are not captures: the worker names them with a
-   * `.download` ending and any other extension is left alone.
-   *
-   * Nothing is followed. The capture folder is canonicalized once, and it, the profile folder and each
-   * session folder must stay real directories at their canonical locations; the whole chain is checked again
-   * right before every deletion. A level that was swapped for a link or junction ends that session's work.
-   * One session failing does not stop the others or erase what earlier sessions already deleted. `real: false`
-   * makes the same decisions and measurements without deleting, for the dry run.
-   */
-  private async captureItems(snapshot: PolicySnapshot, now: number, real: boolean, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
-    const config = this.deps.browserCaptures
-    const days = snapshot.policy.browser.captureDays
-    if (!config || days === null) return []
-    const rule = 'browser-capture' as const
-    const root = resolve(config.workerArtifactRoot), profileId = this.deps.store.profileId
-    try { lstatSync(root) } catch { return [] }
-    const everything = { rule, label: 'Browser captures', bytes: 0, outcome: 'kept' as const }
-    const folded = (value: string): string => process.platform === 'win32' ? value.toLowerCase() : value
-    let rootReal: string
-    try {
-      // Both sides are canonical: a link above the profile home (a moved home, a mapped drive, a short 8.3 name) is
-      // fine, a link at or below the capture folder that leads anywhere else is not.
-      rootReal = realpathSync.native(root)
-      const expected = join(realpathSync.native(this.deps.store.profileHome), 'browser', 'worker-artifacts')
-      const stat = lstatSync(root)
-      if (stat.isSymbolicLink() || !stat.isDirectory() || folded(rootReal) !== folded(expected)) return [{ ...everything, reason: 'Outside the browser capture folder' }]
-    } catch (error) { return [{ ...everything, reason: `The browser capture folder could not be checked: ${(error as Error).message}` }] }
-    const profileDir = join(root, profileId), profileReal = join(rootReal, profileId)
-    try { lstatSync(profileDir) } catch { return [] }
-    if (!this.isRealDirectoryAt(profileDir, profileReal)) return [{ ...everything, reason: 'Outside the browser capture folder' }]
-
-    const items: StorageCleanupItem[] = []
-    const cutoff = now - days * DAY_MS
-    let sessions: Map<string, { open: boolean; threadId?: string }> | undefined
-    try {
-      for (const entry of readdirSync(profileDir, { withFileTypes: true })) {
-        if (this.stopping) break
-        const id = entry.name
-        if (!SESSION_NAME.test(id)) continue
-        if (allowed && !allowed.has(captureKey(id))) continue
-        const chain: CaptureChain = { root, rootReal, profileDir, profileReal, dir: join(profileDir, id), dirReal: join(profileReal, id) }
-        if (!this.captureChainIntact(chain)) continue
-        let base = { rule, label: `Browser session ${id}`, key: captureKey(id) } as ReturnType<StorageCleanupService['captureBase']>
-        try {
-          const old = this.oldCaptures(chain.dir!, cutoff)
-          if (!old.length) continue
-          try { sessions ??= new Map(config.sessions(cutoff)) }
-          catch (error) { items.push({ ...everything, reason: `Browser sessions could not be read, so no capture was deleted: ${(error as Error).message}` }); break }
-          const info = sessions.get(id)
-          base = this.captureBase(id, info?.threadId)
-          if (info?.open) { items.push({ ...base, bytes: 0, outcome: 'kept', reason: 'Session is not closed' }); continue }
-          // A policy saved while an earlier session was being cleaned no longer authorizes the rest.
-          if (real && this.deps.policy.digest() !== snapshot.digest) { items.push({ ...everything, reason: 'Settings changed since check' }); break }
-          items.push(...await this.removeCaptures(chain, base, old, days, cutoff, real ? snapshot.digest : undefined))
-          if (items.at(-1)?.reason === 'Settings changed since check') break
-        } catch (error) {
-          // A folder that vanished is nothing to clean; any other error is this session's failure only.
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') items.push({ ...base, bytes: 0, outcome: 'failed', reason: (error as Error).message })
-        }
-        await new Promise<void>((resolveYield) => setImmediate(resolveYield))
-      }
-    } catch (error) {
-      items.push({ ...everything, outcome: 'failed', reason: (error as Error).message })
-    }
-    if (real) for (const path of [...this.lockedAttempts.keys()]) if (!existsSync(path)) this.lockedAttempts.delete(path)
-    return items
-  }
-
-  /**
-   * Measures and deletes the old captures of one closed session, then removes the folder if nothing else
-   * is in it. `policyDigest` is given for a real run (a dry run passes none and deletes nothing).
-   */
-  private async removeCaptures(chain: CaptureChain, base: Pick<StorageCleanupItem, 'rule' | 'label' | 'threadId' | 'projectId' | 'key'>, names: string[], days: number, cutoff: number, policyDigest: string | undefined): Promise<StorageCleanupItem[]> {
-    const real = policyDigest !== undefined
-    const dir = chain.dir!
-    let bytes = 0, removed = 0, inUse = 0, estimated = false, partial = false, settingsChanged = false
-    const failures: string[] = []
-    for (const name of names) {
-      if (this.stopping) break
-      const path = join(dir, name)
-      const measurement = await this.measure(path, { mode: 'reclaim', budgetMs: MEASURE_BUDGET_MS })
-      if (real) {
-        try {
-          // The policy, the whole folder chain and the file are looked at again, in one synchronous step, right before the deletion.
-          if (this.deps.policy.digest() !== policyDigest) { settingsChanged = true; break }
-          if (!this.captureChainIntact(chain)) { failures.push('The capture folder changed while it was being cleaned'); break }
-          const stat = lstatSync(path)
-          if (!stat.isFile() || stat.mtimeMs > cutoff) continue
-          this.removeFile(path)
-          this.lockedAttempts.delete(path)
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code
-          if (code === 'ENOENT') { this.lockedAttempts.delete(path); continue }
-          if (code && IN_USE_CODES.has(code)) {
-            // EBUSY is a file in use. EPERM and EACCES can also be a lasting permission problem, so after a few
-            // runs in a row the file is reported as failed instead of promising another try.
-            const tries = (this.lockedAttempts.get(path) ?? 0) + 1
-            if (MAYBE_PERMANENT_CODES.has(code) && tries >= MAX_IN_USE_TRIES) failures.push(`${name} could not be deleted after ${MAX_IN_USE_TRIES} tries: ${(error as Error).message}`)
-            else { this.lockedAttempts.set(path, tries); inUse += 1 }
-          } else failures.push((error as Error).message)
-          continue
-        }
-      }
-      removed += 1; bytes += measurement.bytes
-      estimated = estimated || measurement.estimated; partial = partial || measurement.partial
-    }
-    const items: StorageCleanupItem[] = []
-    if (removed) {
-      if (real && this.captureChainIntact(chain)) { try { rmdirSync(dir) } catch { /* Other files remain, or it is gone. */ } }
-      items.push({ ...base, bytes, files: removed, ...approximate({ estimated, partial }), outcome: 'removed', reason: `${plural(removed, 'capture')} older than ${plural(days, 'day')}` })
-    }
-    if (inUse) items.push({ ...base, bytes: 0, outcome: 'kept', reason: `${plural(inUse, 'capture')} in use; tried again on the next run` })
-    if (failures.length) items.push({ ...base, bytes: 0, outcome: 'failed', reason: failures[0]! })
-    if (settingsChanged) items.push({ ...base, bytes: 0, outcome: 'kept', reason: 'Settings changed since check' })
     return items
   }
 

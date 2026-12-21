@@ -19936,17 +19936,6 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Read-only orphan/ghost scan for `.mousse-worktrees`. Does not delete anything.
-   */
-  async scanOrphanWorktrees() {
-    const known = this.agents.list().map((agent) => ({
-      path: agent.worktreePath,
-      branch: agent.branch
-    }))
-    return this.worktrees.scanOrphanWorktrees(known)
-  }
-
-  /**
    * Records a chat agent's result and reports it; nothing is merged into its thread. The worker's files are checkpointed
    * in its own worktree, and its base and result are pinned under `refs/mousse/agents/<id>/`. The main agent brings
    * the work in with Git.

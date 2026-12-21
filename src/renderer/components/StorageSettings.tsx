@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorDiagnostic, knownAppError, normalizeAppError, parseErrorInfo, type AppErrorShape } from '../../shared/errors'
-import { STORAGE_POLICY_DEFAULTS, storagePolicyHasRule, type StoragePolicy, type WorktreeFolderStatus } from '../../shared/storage'
+import { storagePolicyHasRule, type StoragePolicy, type WorktreeFolderStatus } from '../../shared/storage'
 import { parseStoragePolicy, parseStoragePolicyReply } from '../../shared/storageReply'
-import { setStorageReviewPending } from '../lib/storageReview'
-import { RecommendedRulesNotice } from './storage/RecommendedRules'
 import { StorageCleanupSection } from './storage/StorageCleanupSection'
 import { StoragePolicyRows } from './storage/StoragePolicyRows'
 import { StorageUsageSection } from './storage/StorageUsageSection'
@@ -15,8 +13,6 @@ import '../styles/storage.css'
 /** `branches` and `onBranches`: Settings → Storage → Branches, saved with the rest of the settings. */
 export function StorageSettings({ branches, onBranches }: { branches?: BranchNamingSettings; onBranches?: (next: BranchNamingSettings) => void | Promise<void> } = {}) {
   const [policy, setPolicy] = useState<StoragePolicy>()
-  const [storagePaused, setStoragePaused] = useState(false)
-  const [reviewRecommended, setReviewRecommended] = useState(false)
   const [worktreeFolder, setWorktreeFolder] = useState<WorktreeFolderStatus>()
   const [folderRefusal, setFolderRefusal] = useState('')
   const [busy, setBusy] = useState(false)
@@ -34,9 +30,6 @@ export function StorageSettings({ branches, onBranches }: { branches?: BranchNam
       const reply = parseStoragePolicyReply(stored)
       if (!mounted.current) return
       setPolicy(reply.policy)
-      setStoragePaused(reply.clockSuspended)
-      setReviewRecommended(reply.reviewRecommended)
-      setStorageReviewPending(reply.reviewRecommended)
     }).finally(() => { if (inFlight.current === request) inFlight.current = null })
     inFlight.current = request
     return request
@@ -84,7 +77,6 @@ export function StorageSettings({ branches, onBranches }: { branches?: BranchNam
       if (mounted.current) setBusy(false)
     }
   }
-  // Saving also lifts a clock pause on the time-based rules, so Resume is the same call with the same values.
   const savePolicy = (next: StoragePolicy) => void run(async () => {
     setPolicy(next)
     const saved = await window.mousse.storage.configure(next)
@@ -110,23 +102,17 @@ export function StorageSettings({ branches, onBranches }: { branches?: BranchNam
     if (mounted.current) setWorktreeFolder(status)
   })
 
-  // Dismissing leaves every rule as it is; turning the recommended rules on is an ordinary save.
-  const dismissReview = () => void run(async () => { await window.mousse.storage.reviewDismiss() })
-  // Only the rules this page shows count: threads no longer wait in a trash, and a deleted thread's worktree always goes with it.
-  const hasRule = Boolean(policy && storagePolicyHasRule(policy, { schemaVersion: 1, graceDays: 30, automaticPurge: false }))
+  const hasRule = Boolean(policy && storagePolicyHasRule(policy))
 
   // Space first, then the cleanup that frees it; the rules that clean up on their own follow.
   return <section className="settings-section storage-settings">
-    {reviewRecommended && policy && <RecommendedRulesNotice busy={busy} onTurnOn={() => savePolicy(STORAGE_POLICY_DEFAULTS)} onDismiss={dismissReview} />}
     <StorageUsageSection refreshKey={usageKey} />
     <StorageCleanupSection hasRule={hasRule} onDone={() => { setUsageKey((key) => key + 1); void reload().catch(showRefreshError) }} />
 
     <StoragePolicyRows
       policy={policy}
-      storagePaused={storagePaused}
       busy={busy}
       onPolicy={savePolicy}
-      onResumeStorage={() => { if (policy) savePolicy(policy) }}
       worktreeFolder={<WorktreeFolderRow status={worktreeFolder} busy={busy} refusal={folderRefusal} onChoose={chooseWorktreeFolder} onReset={resetWorktreeFolder} />}
       branches={onBranches && <BranchNamingGroup value={branches} onChange={onBranches} />}
     />

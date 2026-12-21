@@ -1,6 +1,6 @@
-import { access, readdir, stat } from 'fs/promises'
+import { access } from 'fs/promises'
 import { GIT_NULL_DEVICE } from '../git/gitNullDevice'
-import { basename, join, resolve, sep } from 'path'
+import { basename, join, resolve } from 'path'
 import { guardedGit, HOOK_EVENTS, type RepositoryGit } from '../git/repoPrograms'
 import { RepositoryContext } from './RepositoryContext'
 import { WorktreeIdentity } from './WorktreeIdentity'
@@ -21,34 +21,6 @@ export interface WorktreeInfo {
   baseSha?: string
 }
 
-export interface GhostWorktreeEntry {
-  path: string
-  name: string
-  reason: string
-}
-
-export interface OrphanWorktreeReport {
-  /** Absolute base directory scanned (`.mousse-worktrees`). */
-  basePath: string
-  /** Directories that look like Mousse agent worktrees and match known agent records. */
-  knownAgentDirs: string[]
-  /**
-   * Directories under the base path that are not registered git worktrees and are not
-   * known agent paths — e.g. typo / progress-only folders. Reported only; never auto-deleted.
-   */
-  ghostDirectories: GhostWorktreeEntry[]
-  /** Git worktree paths under the base that do not match any known agent record. */
-  staleGitWorktrees: Array<{ path: string; branch?: string }>
-  /** Known agent paths that still exist on disk (recoverable). */
-  recoverableKnown: WorktreeInfo[]
-}
-
-/**
- * Matches directories created by createWorktree: `agent-` + first 8 chars of agentId.
- * Agent ids are normally UUIDs (hex), but tests and tooling may use other prefixes.
- */
-const AGENT_DIR_PATTERN = /^agent-[0-9a-z][0-9a-z_-]{2,63}$/i
-
 export class WorktreeManager {
   private repoRoot: string
   private worktreesBase: string
@@ -58,11 +30,6 @@ export class WorktreeManager {
     if (!repoRoot?.trim()) throw new Error('WorktreeManager requires an explicit repository path.')
     this.repoRoot = resolve(repoRoot)
     this.worktreesBase = join(this.repoRoot, '.mousse-worktrees')
-  }
-
-  /** Git for the repository; no program the repository configures runs. */
-  private get git(): RepositoryGit {
-    return this.repository?.git ?? guardedGit(this.repoRoot)
   }
 
   async init(): Promise<void> {
@@ -156,105 +123,6 @@ export class WorktreeManager {
     return repository.git.raw(['show-ref', '--verify', `refs/heads/${worktreeInfo.branch}`])
       .then(() => exists(worktreeInfo.path))
       .catch(() => false)
-  }
-
-  /**
-   * Read-only scan for orphan / ghost entries under `.mousse-worktrees`.
-   * Never deletes.
-   */
-  async scanOrphanWorktrees(known: WorktreeInfo[] = []): Promise<OrphanWorktreeReport> {
-    const basePath = this.worktreesBase
-    const knownNormalized = known.map((entry) => ({
-      path: resolve(entry.path),
-      branch: entry.branch
-    }))
-    const knownPathSet = new Set(knownNormalized.map((entry) => entry.path))
-
-    const ghostDirectories: GhostWorktreeEntry[] = []
-    const knownAgentDirs: string[] = []
-    const recoverableKnown: WorktreeInfo[] = []
-
-    if (await exists(basePath)) {
-      for (const name of await readdir(basePath)) {
-        const full = resolve(basePath, name)
-        let isDir = false
-        try {
-          isDir = (await stat(full)).isDirectory()
-        } catch {
-          continue
-        }
-        if (!isDir) continue
-
-        if (knownPathSet.has(full)) {
-          knownAgentDirs.push(full)
-          const match = knownNormalized.find((entry) => entry.path === full)
-          if (match) recoverableKnown.push(match)
-          continue
-        }
-
-        const isAgentNamed = AGENT_DIR_PATTERN.test(name)
-        const looksLikeGitWorktree = await exists(join(full, '.git'))
-        if (!looksLikeGitWorktree) {
-          ghostDirectories.push({
-            path: full,
-            name,
-            reason: isAgentNamed
-              ? 'Agent-named directory without a Git worktree metadata file (possible typo or progress-only folder)'
-              : 'Non-Git directory under .mousse-worktrees (not an agent worktree)'
-          })
-        } else if (!isAgentNamed) {
-          ghostDirectories.push({
-            path: full,
-            name,
-            reason: 'Git checkout under .mousse-worktrees with a non-agent directory name'
-          })
-        }
-      }
-    }
-
-    const staleGitWorktrees: Array<{ path: string; branch?: string }> = []
-    await this.getRepository()
-    const listed = await this.listGitWorktreesUnderBase()
-    for (const entry of listed) {
-      const resolved = resolve(entry.path)
-      if (knownPathSet.has(resolved)) continue
-      // Primary worktree (repo root) is never an orphan agent tree.
-      if (resolve(entry.path) === resolve(this.repoRoot)) continue
-      if (!resolved.startsWith(resolve(this.worktreesBase) + sep) && resolved !== resolve(this.worktreesBase)) continue
-      staleGitWorktrees.push(entry)
-    }
-
-    return {
-      basePath,
-      knownAgentDirs,
-      ghostDirectories,
-      staleGitWorktrees,
-      recoverableKnown
-    }
-  }
-
-  private async listGitWorktreesUnderBase(): Promise<Array<{ path: string; branch?: string }>> {
-    try {
-      const raw = await this.git.raw(['worktree', 'list', '--porcelain'])
-      const entries: Array<{ path: string; branch?: string }> = []
-      let current: { path?: string; branch?: string } = {}
-      for (const line of raw.split(/\r?\n/)) {
-        if (line.startsWith('worktree ')) {
-          if (current.path) entries.push({ path: current.path, branch: current.branch })
-          current = { path: line.slice('worktree '.length).trim() }
-        } else if (line.startsWith('branch ')) {
-          const ref = line.slice('branch '.length).trim()
-          current.branch = ref.replace(/^refs\/heads\//, '')
-        } else if (line === '') {
-          if (current.path) entries.push({ path: current.path, branch: current.branch })
-          current = {}
-        }
-      }
-      if (current.path) entries.push({ path: current.path, branch: current.branch })
-      return entries
-    } catch {
-      return []
-    }
   }
 }
 

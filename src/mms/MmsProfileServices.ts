@@ -205,7 +205,6 @@ import type { WorkScope } from './execution/workScope'
 import { canonicalPathSync, pathsOverlap, pathWithin } from './lifecycle/canonicalPath'
 import { readThreadWorkspaceRecord } from './workspace/ThreadWorkspaceManager'
 import { ResourceLifecycleCoordinator } from './lifecycle/ResourceLifecycleCoordinator'
-import { returnTrashedThreadsToArchive } from './lifecycle/trashToArchive'
 import { ThreadDeleter, type DeleteOptions, type DeletedThread } from './lifecycle/threadDelete'
 import { removeThreadOwnData } from './lifecycle/threadOwnData'
 import { cancelPreparedReceiptRefReleases } from './actions/ReceiptRefReleaseService'
@@ -215,7 +214,6 @@ import { worktreeListFor, type WorktreeList, type WorktreeRecord } from './workt
 import { finishSweepsAsync } from './worktree/worktreeSave'
 import { StorageUsageService } from './lifecycle/StorageUsageService'
 import { StoragePolicyStore } from './lifecycle/StoragePolicyStore'
-import { StorageSweepClock } from './lifecycle/sweepClock'
 import { threadDescendants, threadHasPendingWork } from './lifecycle/threadIdle'
 import { listPendingQueue } from './queue/ThreadMessageQueue'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
@@ -2221,15 +2219,13 @@ export class MmsProfileServices {
     })
     this.pullRequestWatch.on('read', (event: PullRequestWatchRead) => threadEvents.onRead(event))
     this.pullRequestWatch.on('updated', (event: PullRequestWatchUpdate) => threadEvents.onUpdated(event))
-    const storageClock = new StorageSweepClock(this.threads.lifecycleStore.root)
-    this.storagePolicy = new StoragePolicyStore(this.threads.lifecycleStore, storageClock, () =>
+    this.storagePolicy = new StoragePolicyStore(this.threads.lifecycleStore, () =>
       this.storageCleanup.scheduleAfterPolicyChange()
     )
     this.storageCleanup = new StorageCleanupService({
       store: this.threads.lifecycleStore,
       threads: this.threads,
       policy: this.storagePolicy,
-      clock: storageClock,
       idle: (threadId) => this.threadPendingWork(threadId),
       otherWork: (path, exceptThreadId) => this.otherWorkIn(path, exceptThreadId),
       worktreeList: this.worktreeList,
@@ -3316,20 +3312,9 @@ export class MmsProfileServices {
     return null
   }
 
-  /** The one-time move of the old trash to Archived (see `returnTrashedThreadsToArchive`). */
-  returnTrashToArchive(): ReturnType<typeof returnTrashedThreadsToArchive> {
-    return returnTrashedThreadsToArchive({
-      store: this.threads.lifecycleStore,
-      // A committed incognito delete only goes forward: it is never brought back to Archived.
-      stays: (taskId) => this.threadDeletes.committed(taskId),
-      restore: (taskId) => this.restoreThread(taskId),
-      archive: (taskId) => this.archiveIfStartedByPerson(taskId)
-    })
-  }
-
   /**
    * Finishes in the background every delete a stop cut short, and puts what an older version left in its trash back in
-   * Archived (`ThreadDeleter.finishPending`); run at start, after the move above is done.
+   * Archived (`ThreadDeleter.finishPending`); run at start.
    */
   finishCutShortDeletes(skip?: ReadonlySet<string>): ReturnType<ThreadDeleter['finishPending']> {
     return this.threadDeletes.finishPending(skip)
@@ -3417,21 +3402,17 @@ export class MmsProfileServices {
 
   /**
    * What a crash or a stop left of the trash: interrupted trash and restore moves finish, the old trash comes back
-   * archived, and every delete still in the trash is finished in the background (`ThreadDeleter.finishPending`).
+   * archived, and every delete a stop cut short is finished in the background (`ThreadDeleter.finishPending`).
    */
   private async recoverLifecycleAtStart(): Promise<void> {
     await startupPhase('init.lifecycleRecovery', () => this.lifecycle.recoverAll())
-    // After the trash operations a crash left are finished: once, what was in the old trash comes back, archived.
-    // Only then is a thread still in the trash a delete that was cut short, and it is finished.
+    // After the trash operations a crash left are finished.
     try {
-      const returned = await startupPhase('init.trashToArchive', () => this.returnTrashToArchive())
-      if (returned.failed.length) console.warn('some threads in the trash could not be moved to Archived; trying again at the next start', { failed: returned.failed })
-      // While the move is still bringing threads back, those are left to it; everything else is finished now.
-      const { finishing, returned: back } = await startupPhase('init.finishCutShortDeletes', () => this.finishCutShortDeletes(new Set(returned.waiting)))
+      const { finishing, returned: back } = await startupPhase('init.finishCutShortDeletes', () => this.finishCutShortDeletes())
       if (finishing.length) console.warn('deletes a stop cut short are finished now', { threads: finishing.length })
       if (back.length) console.warn('threads an older version left in its trash are back in Archived', { threads: back.length })
     } catch (error) {
-      console.warn('threads in the trash could not be moved to Archived or finished', { error: error instanceof Error ? error.message : String(error) })
+      console.warn('threads in the trash could not be finished or moved to Archived', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -4048,11 +4029,7 @@ export class MmsProfileServices {
         data: { type: 'projects.updated', data: { projects: this.projects.listProjects() } }
       }))
     })
-    // A profile with no storage policy gets one now: what it had before for a profile in use, the recommended rules for a new one.
-    try { startupPhase('start.storagePolicy', () => this.storagePolicy.initialize(() => this.threads.lifecycleStore.list().length > 0 || this.threads.listAllThreads().length > 0)) }
-    catch { /* The policy is read again by every run; one that cannot be written is reported there. */ }
-    // The storage service is the only scheduler; it runs the trash sweep inside its own run. The daemon starts it
-    // once the lifecycle pass is done.
+    // The storage service is the only scheduler. The daemon starts it once the lifecycle pass is done.
     startupPhase('start.storage', () => { if (!this.deferStartupWork) this.storageCleanup.start(); this.storageUsage.start() })
     if (!this.deferStartupWork) void this.checkWorktreeList(() => this.startupWorkStopped)
 

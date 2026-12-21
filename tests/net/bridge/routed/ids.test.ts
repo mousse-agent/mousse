@@ -150,9 +150,7 @@ describe('the walker', () => {
       await read('runs.list', { threadId: id })
       await read('orchestrator.pendingQuestions', { threadId: id })
       await read('threads.approvalRules', { threadId: id })
-      await read('threads.inventory', { threadId: id })
     }
-    await read('threads.inventory', { node: t.node })
     await read('projects.list', {})
     await read('threads.rename', { threadId: t.qualified(parent.id), name: 'Parent renamed' })
     await read('threads.archive', { threadId: t.qualified(child.id), archived: false })
