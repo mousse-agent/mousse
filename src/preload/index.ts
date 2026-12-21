@@ -355,7 +355,7 @@ const api = {
   },
   lanAccess: {
     openLocalNetworkSettings: (): Promise<boolean> => invoke('lanAccess:openLocalNetworkSettings'),
-    restartService: (): Promise<{ ok: boolean; previousPid?: number; nextPid?: number }> => invoke('lanAccess:restartService')
+    restartService: (): Promise<{ ok: boolean }> => invoke('lanAccess:restartService')
   },
   startupAppearance: readStartupAppearanceArgument(process.argv),
   /** This computer's home folder, for showing paths as `~/…`. */

@@ -1,7 +1,7 @@
 import { COMPUTER_ERROR_CODES, isComputerUnreached } from '../../shared/bridge/computerErrors'
 import { HARNESS_ERROR_CODES } from '../../shared/harness/types'
 import { PROVIDER_INSTANCE_ERROR_CODES } from '../../shared/providerInstances'
-import { SERVICE_ANSWERED_LATE, SERVICE_STOPPED_ANSWERING } from '../../shared/errors'
+import { SERVICE_ANSWERED_LATE, SERVICE_RECONNECTING, SERVICE_RECONNECTING_CODE, SERVICE_STOPPED_ANSWERING } from '../../shared/errors'
 import { SIZE_ERROR_CODES } from '../../shared/imageLimits'
 
 /**
@@ -54,18 +54,24 @@ export function isServiceBusy(error: unknown): boolean {
 
 // What the connection to the background service says when it dropped before the call was answered.
 const CONNECTION_LOST_LINES = new Set(['Connection closed', 'Connection closed before hello', 'Not connected'])
+// What main says when a call never left because the window's connection was being opened again and the service did
+// not answer its handshake (a call main passes on as it failed: a queue action, say).
+const RECONNECTING_LINES = new Set(['Hello timeout', 'Window MMS session is not connected'])
 
 /**
  * Plain words for a call that failed in transit, not because the service refused it: the connection to the
  * background service dropped (`service_connection_lost`, `Connection closed`) or no answer came in time
- * (`service_timeout`, `Request timeout: <method>`). Undefined for any other failure.
+ * (`service_timeout`, `Request timeout: <method>`), or it never left while the window reconnected
+ * (`service_reconnecting`, `Hello timeout`). Undefined for any other failure.
  */
 export function serviceFailureLine(error: unknown): string | undefined {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
   if (code === 'service_connection_lost') return SERVICE_STOPPED_ANSWERING
+  if (code === SERVICE_RECONNECTING_CODE) return SERVICE_RECONNECTING
   if (code === 'service_timeout') return SERVICE_ANSWERED_LATE
   const line = ipcErrorLine(error)
   if (CONNECTION_LOST_LINES.has(line)) return SERVICE_STOPPED_ANSWERING
+  if (RECONNECTING_LINES.has(line)) return SERVICE_RECONNECTING
   if (line.startsWith('Request timeout: ')) return SERVICE_ANSWERED_LATE
   return undefined
 }
@@ -122,7 +128,8 @@ const PLAIN_CODES = new Set<string>([
   ...COMPUTER_ERROR_CODES,
   ...SIZE_ERROR_CODES,
   'permission_mode_above_ceiling',
-  'workflow_not_available_remotely'
+  'workflow_not_available_remotely',
+  SERVICE_RECONNECTING_CODE
 ])
 
 /**

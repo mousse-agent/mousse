@@ -653,10 +653,8 @@ function startGuiApp(): void {
             nativeBrowser,
             repoRoot,
             requestAppRestart: () => coordinatedRestart(),
-            requestServiceRestart: async () => {
-              if (!guiMms) throw new Error('Background service controller is unavailable')
-              return guiMms.restartService('requested-local-network-restart')
-            },
+            requestServiceRestart: () =>
+              coordinatedRestart({ stopService: true, stopReason: 'requested-local-network-restart' }),
             systemAudio: {
               session: session.defaultSession,
               isPillFrame: frame => pillWindow?.ownsRendererFrame(frame) === true
@@ -799,7 +797,7 @@ function startGuiApp(): void {
   /**
    * Disconnect GUI client only — daemon keeps running.
    */
-  async function coordinatedShutdown(): Promise<void> {
+  async function coordinatedShutdown(opts?: { stopService?: boolean; stopReason?: string }): Promise<void> {
     if (shutdownPromise) return shutdownPromise
     isQuitting = true
     pillShortcuts.update({})
@@ -816,8 +814,11 @@ function startGuiApp(): void {
         }
         desktopUpdater?.dispose()
         await browserHosts.stop()
-        if (stopServiceOnQuit) await stopServiceForQuit(guiMms, mousseHome)
-        else if (guiMms) await guiMms.stop()
+        if (opts?.stopService || stopServiceOnQuit) {
+          await stopServiceForQuit(guiMms, mousseHome, { reason: opts?.stopReason ?? 'gui-quit' })
+        } else if (guiMms) {
+          await guiMms.stop()
+        }
       } catch (err) {
         console.error('guiMms.stop failed during shutdown:', err)
       }
@@ -836,9 +837,8 @@ function startGuiApp(): void {
     app.quit()
   }
 
-  async function coordinatedRestart(): Promise<void> {
-    // App restart disconnects UI client only; daemon is not stopped.
-    await coordinatedShutdown()
+  async function coordinatedRestart(opts?: { stopService?: boolean; stopReason?: string }): Promise<void> {
+    await coordinatedShutdown(opts)
     app.relaunch({ args: process.argv.slice(1).filter((arg) => !arg.startsWith('--pill=')) })
     app.quit()
   }

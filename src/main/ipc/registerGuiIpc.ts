@@ -265,7 +265,7 @@ export interface GuiIpcServices {
   nativeBrowser?: NativeBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
-  requestServiceRestart?: () => Promise<{ previousPid?: number; nextPid?: number }>
+  requestServiceRestart?: () => Promise<void>
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
@@ -2636,8 +2636,7 @@ export function registerGuiIpc(
         ...(attachments && typeof attachments === 'object' && Object.keys(attachments).length ? { attachments: attachments as UserQuestionAttachments } : {})
       }, threadId)),
     describe: (error) => {
-      // This app's link to the service is down for now (it reconnects): nothing was sent.
-      if (error instanceof Error && error.message === 'Not connected') return { code: 'service_connection_lost', message: error.message }
+      // This app's link to the service is down for now (it reconnects): nothing was sent (`service_reconnecting`).
       const known = guiChatRequestError(error)
       return { code: known.code, message: known.message }
     },
@@ -4008,8 +4007,8 @@ export function registerGuiIpc(
   })
   registerHandler('lanAccess:restartService', async () => {
     if (!services.requestServiceRestart) return { ok: false }
-    const result = await services.requestServiceRestart()
-    return { ok: true, ...result }
+    await services.requestServiceRestart()
+    return { ok: true }
   })
 
   // ── Settings/providers are daemon-owned (above). Electron-local: files/git/browser/window.

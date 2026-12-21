@@ -1,7 +1,8 @@
 /**
  * macOS Local Network privacy denial detection: only declare `local_network_denied` when
  * (1) a real non-tunnel LAN interface failed, (2) the error is EHOSTUNREACH, and (3) Mousse already has real off-LAN
- * reachability (no third-party probe, no SSH/VPN/LAN routes). Checks are single-flight and cooldown-limited.
+ * reachability (no third-party probe, no hostnames that could resolve privately, no SSH/VPN/LAN routes). Checks are
+ * single-flight and cooldown-limited, and changed link sets arriving during cooldown are re-evaluated after it.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { isOffLanHost, LAN_ACCESS_COOLDOWN_MS, LanAccessMonitor } from '../../src/mms/netEngine/lanAccess'
@@ -14,7 +15,9 @@ describe('isOffLanHost', () => {
   it.each([
     ['public IPv4 endpoint', '93.184.216.34:8443', true],
     ['public relay URI', 'relay://93.184.216.34:8443', true],
-    ['public hostname', 'relay.mousse.work:443', true],
+    ['public IPv6 relay URI', 'relay://[2606:2800:220:1:248:1893:25c8:1946]:443', true],
+    ['arbitrary hostname (unverified DNS)', 'relay.mousse.work:443', false],
+    ['local DNS hostname with trailing dot', 'relay://relay.home.arpa.:8443', false],
     ['RFC1918 192.168/16', 'relay://192.168.0.9:8443', false],
     ['RFC1918 10/8', '10.0.0.5:8443', false],
     ['RFC1918 172.16/12', '172.16.1.2:8443', false],
@@ -105,17 +108,26 @@ describe('LanAccessMonitor', () => {
     expect(probe).toHaveBeenCalledTimes(2)
   })
 
-  it('runs single-flight with a cooldown across rapid link flaps', async () => {
+  it('runs single-flight and re-evaluates a changed blocked link set once cooldown expires', async () => {
     let now = 5_000
+    let scheduled: (() => void) | undefined
     let resolveFirst!: (value: boolean) => void
+    let reachable = false
     const probe = vi.fn()
       .mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolveFirst = resolve }))
-      .mockResolvedValue(true)
+      .mockImplementation(() => reachable)
     const monitor = new LanAccessMonitor({
       platform: 'darwin',
       offLanReachable: probe,
       now: () => now,
       cooldownMs: LAN_ACCESS_COOLDOWN_MS,
+      schedule: (fn) => {
+        scheduled = fn
+        return 1 as unknown as ReturnType<typeof setTimeout>
+      },
+      cancel: () => {
+        scheduled = undefined
+      },
       changed: () => undefined
     })
 
@@ -125,20 +137,32 @@ describe('LanAccessMonitor', () => {
     await flush()
     expect(probe).toHaveBeenCalledTimes(1)
 
-    resolveFirst(true)
+    resolveFirst(false)
     await flush()
-    expect(monitor.state().state).toBe('blocked')
+    expect(monitor.state()).toEqual({ state: 'ok' })
 
-    // Within cooldown: no extra check.
-    now += LAN_ACCESS_COOLDOWN_MS - 1
-    monitor.update([{ link: 'en1', code: 'EHOSTUNREACH' }])
+    // Reachability returns and a changed set of blocked links arrives during cooldown.
+    reachable = true
+    now += LAN_ACCESS_COOLDOWN_MS - 500
+    monitor.update([
+      { link: 'en1', code: 'EHOSTUNREACH' },
+      { link: 'en2', code: 'EHOSTUNREACH' }
+    ])
     await flush()
+    // Still inside cooldown: not checked yet, but deferred instead of discarded.
     expect(probe).toHaveBeenCalledTimes(1)
+    expect(scheduled).toBeDefined()
 
-    // After cooldown expires: next check runs.
-    now += 1
-    monitor.update([{ link: 'en1', code: 'EHOSTUNREACH' }])
+    // Once cooldown expires, the deferred update runs and detects the block without requiring another report.
+    now += 500
+    scheduled?.()
     await flush()
     expect(probe).toHaveBeenCalledTimes(2)
+    expect(monitor.state()).toEqual({
+      state: 'blocked',
+      reason: 'local_network_denied',
+      interfaces: ['en1', 'en2'],
+      errno: 'EHOSTUNREACH'
+    })
   })
 })

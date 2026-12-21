@@ -12,9 +12,10 @@ import type { GuiMmsController } from './GuiMmsController'
 export async function stopServiceForQuit(
   controller: Pick<GuiMmsController, 'spawnedServiceToken' | 'stopForQuit'> | null,
   homeDir: string | null,
-  opts: { log?: (message: string) => void } = {}
+  opts: { log?: (message: string) => void; reason?: string } = {}
 ): Promise<void> {
   const log = opts.log ?? ((message: string) => console.error(message))
+  const reason = opts.reason ?? 'gui-quit'
   // Read before the client lets go of the service it started.
   const spawnedToken = controller?.spawnedServiceToken ?? null
   const disconnected = controller?.stopForQuit().catch((error: unknown) => {
@@ -24,11 +25,11 @@ export async function stopServiceForQuit(
     if (homeDir) {
       const home = canonicalizeHome(homeDir)
       // The service that holds the home now, ready or still starting.
-      const target = await sendDaemonStop(home, { reason: 'gui-quit' })
+      const target = await sendDaemonStop(home, { reason })
       // The service this run started may not hold the home yet. Its token was chosen here, so its
       // stop is waiting for it when it does; a service started by anything else is left alone.
       if (spawnedToken && !(target.kind === 'running' && target.token === spawnedToken)) {
-        requestDaemonShutdown(home, spawnedToken, 'gui-quit')
+        requestDaemonShutdown(home, spawnedToken, reason)
       } else if (target.kind === 'unreadable') {
         log('Background service could not be asked to stop: its owner cannot be read')
       }
