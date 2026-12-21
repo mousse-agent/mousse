@@ -398,16 +398,17 @@ export function presenceRow(presence: BotPresence): { tone: BotRowTone; text: st
 /**
  * What the header says under a bot's name, from its presence: what it does now, with how many more things run ("Typing…",
  * "Working on Price check +1", "Managing Flat hunt", "Starting soon · Train times", "Waiting on Build logs"), or what it
- * waits on you for ("Asked: Which flat?"), in its sidebar row's tone (`typing` in green). Nothing while it is free with
- * nothing to say, paused (the line above the composer says so, with Resume) or waiting for the internet (the chat's live
- * bubble says so): the header never says either twice.
+ * waits on you for ("Asked: Which flat?"), in its sidebar row's tone (`typing` in green). A line about you has no "+N": it
+ * names none of what runs (the jobs button counts that). Nothing while it is free with nothing to say, paused (the line
+ * above the composer says so, with Resume) or waiting for the internet (the chat's live bubble says so): the header never
+ * says either twice.
  */
 export function presenceHeader(presence: BotPresence): { tone: BotRowTone | 'typing'; text: string } | undefined {
   const { state, line, more } = presence
   if (!line || state === 'paused' || presenceWaitsForInternet(presence)) return undefined
+  if (state === 'needs_you' || state === 'stuck') return { tone: 'needs', text: line }
   const text = more ? `${line} +${more}` : line
   if (state === 'typing') return { tone: 'typing', text }
-  if (state === 'needs_you' || state === 'stuck') return { tone: 'needs', text }
   return { tone: state === 'working' ? 'working' : 'idle', text }
 }
 
