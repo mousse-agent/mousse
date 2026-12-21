@@ -157,6 +157,7 @@ function conversation(
       if (!current(view) || page.groupId !== groupId || page.channelId !== channelId)
         throw offline()
       if (
+        page.maxRead !== undefined ||
         state().groups.some(
           (g) =>
             g.groupId === groupId && g.channels.some((c) => c.channelId === channelId && c.unread)
@@ -168,9 +169,15 @@ function conversation(
               ? g
               : {
                   ...g,
-                  channels: g.channels.map((c) =>
-                    c.channelId === channelId ? { ...c, unread: 0 } : c
-                  )
+                  channels: g.channels.map((c) => {
+                    if (c.channelId !== channelId) return c
+                    const maxRead =
+                      page.maxRead !== undefined &&
+                      (c.maxRead === undefined || BigInt(page.maxRead) > BigInt(c.maxRead))
+                        ? page.maxRead
+                        : c.maxRead
+                    return { ...c, unread: 0, ...(maxRead !== undefined ? { maxRead } : {}) }
+                  })
                 }
           )
         })
@@ -450,6 +457,28 @@ export function profileGroups(profile: string) {
       }
       if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
       state().bumpTransferSignal()
+    } else if (event.reason === 'read') {
+      // Read-position sync updates `maxRead` monotonically without pausing live updates.
+      const prevGroups = state().groups
+      let updated = false
+      let hadUnread = false
+      const groups = prevGroups.map((g) => {
+        if (g.groupId !== event.groupId) return g
+        return {
+          ...g,
+          channels: g.channels.map((c) => {
+            if (c.channelId !== event.channelId) return c
+            if (c.maxRead !== undefined && BigInt(event.maxRead) <= BigInt(c.maxRead)) return c
+            updated = true
+            if (c.unread > 0) hadUnread = true
+            return { ...c, maxRead: event.maxRead }
+          })
+        }
+      })
+      if (updated) {
+        useGroupsStore.setState({ groups })
+        if (hadUnread) void state().refresh()
+      }
     } else if (event.reason === 'revision') void state().refresh()
     else if (event.error === 'unwatched') {
       clearWatchRetry()
@@ -604,7 +633,10 @@ export function profileGroups(profile: string) {
           useGroupsStore.setState({
             creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null
           })
-        } else await state().connect(profile, port)
+        } else {
+          if (hadHosted) await call('groups.hosted.clear', {}).catch(() => undefined)
+          await state().connect(profile, port)
+        }
       } else if (!state().connected && next) void discover()
     } finally {
       rereading = false

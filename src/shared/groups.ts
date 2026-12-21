@@ -3,6 +3,8 @@ export type ChannelSummary = {
   name: string
   isGeneral: boolean
   unread: number
+  /** Highest sequence read by this member on any device (when server negotiated read-sync). */
+  maxRead?: string
 }
 export type GroupSummary = {
   groupId: string
@@ -15,6 +17,11 @@ export type GroupSummary = {
   channels: ChannelSummary[]
   // Listed by MMS for a Group hosted by Mousse Plus. Its edits follow the hosted provider, not the chat client.
   hosted?: true
+  // Read-only discovered hosted Space row from /v1/spaces/list before enrolling on this device.
+  discovered?: true
+  spaceId?: string
+  owned?: boolean
+  epoch?: number
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
@@ -38,6 +45,8 @@ export type GroupPage = Channel & {
   head: string
   /** Retention removed messages up to this sequence. Absent when none were removed (or from an older client). */
   floor?: string
+  /** Highest synced sequence read by this member (when server negotiated read-sync). */
+  maxRead?: string
   messages: {
     messageId: string
     sequence: string
@@ -327,18 +336,21 @@ export type GroupWatchInput = Group & { channelIds: string[] }
  * The channels the watch covers, each with the head it was watched from: every later message is pushed. A Group
  * already watched keeps the channels it was first watched with. A window reads up to these heads after the reply.
  */
-export type GroupWatchReply = Group & { channels: { channelId: string; head: string }[] }
-/** A change the window reads again: a new message (`groups.open` with `after`), or the Group's details. */
+export type GroupWatchReply = Group & {
+  channels: { channelId: string; head: string; maxRead?: string }[]
+}
+/** A change the window reads again: a new message (`groups.open` with `after`), read position update, or the Group's details. */
 export type GroupWatchEvent =
   | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string })
+  | (Channel & { reason: 'read'; maxRead: string })
   | (Group & { reason: 'revision'; revision: string })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
 /** What the profile's chat Group client advertised: only these may be offered in the UI. */
 export type GroupCapabilities = { capabilities: GroupCapability[] }
 
-/** One of this member's devices in a Group on a private server. */
-export type GroupDevice = { deviceId: string; current: boolean; revoked: boolean }
+/** One of this member's devices in a Group (private server or hosted). */
+export type GroupDevice = { deviceId: string; current: boolean; revoked: boolean; addedAt?: number }
 /** A device of this member asking to be added, shown with its comparison code. */
 export type DeviceRequest = { requestId: string; comparison: string; expires: number }
 export type DeviceList = Group & {
@@ -561,6 +573,8 @@ export type HostedGroupsState = {
   recoveryScope: string
   displayName: string
 }
+/** Result of reconciling read-only hosted Group discovery from Plus. */
+export type HostedSyncResult = { synced: boolean; active: number; pruned: number; stale?: boolean }
 /** Profile methods behind the hosted creation adapter. Keys and request IDs stay in the profile process. */
 export type HostedGroupCalls = {
   'groups.hosted.state': [{ usage?: boolean }, HostedGroupsState]
@@ -568,6 +582,8 @@ export type HostedGroupCalls = {
   'groups.hosted.create': [GroupCreateRequest, CreationResult]
   'groups.hosted.status': [{ operationId: string }, CreationResult]
   'groups.hosted.cancel': [{ operationId: string }, CancelCreation]
+  'groups.hosted.sync': [Record<string, never>, HostedSyncResult]
+  'groups.hosted.clear': [Record<string, never>, { cleared: number }]
 }
 export type HostedGroupMethod = keyof HostedGroupCalls
 export const HOSTED_GROUP_METHODS = [
@@ -575,5 +591,7 @@ export const HOSTED_GROUP_METHODS = [
   'groups.hosted.prepare',
   'groups.hosted.create',
   'groups.hosted.status',
-  'groups.hosted.cancel'
+  'groups.hosted.cancel',
+  'groups.hosted.sync',
+  'groups.hosted.clear'
 ] as const satisfies readonly HostedGroupMethod[]

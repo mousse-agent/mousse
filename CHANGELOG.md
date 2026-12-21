@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Browser observations now include bounded visible page text (leaving out passwords and form values), distinguish pending navigations and failed captures, refuse blind clicks when the model cannot see images, and deliver browser pictures to Gemini Helium on Antigravity.
+- Hosted Group chats stay connected while idle instead of dropping and reconnecting behind proxies.
 - Bots no longer say "Waiting for internet" when your computer is only busy, and when the internet is really gone they show it once and carry on by themselves when it is back.
 - Antigravity artifacts and files agents hand over now show as openable chips under the reply on any device, and home-relative file paths (`~/...`) open from chat on this computer.
 - Stopping a thread no longer freezes Mousse for a few seconds when the computer is busy.
@@ -20,6 +20,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
 - Bots and threads remember how you left the side panel, including its width and whether it was open. Threads also remember when you hide the info card.
+- Browser observations now include bounded visible page text (leaving out passwords and form values), distinguish pending navigations and failed captures, refuse blind clicks when the model cannot see images, and deliver browser pictures to Gemini Helium on Antigravity.
 - Group channels hide the Refresh messages button while live updates are connected, showing it with Retry only when reconnecting or unavailable.
 - A message from your phone waits for an approval card restored after a restart, then runs after you answer it.
 - Clicking the reply count on a finished turn's Worked for line now opens only the hidden replies, keeping tool calls and thoughts collapsed, and agents are guided not to bury answers before trailing tool calls.

@@ -461,6 +461,7 @@ export class MmsProfileServices {
   readonly groupBotBindings: BotBindings
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
+  private managedHosted?: ManagedHosted
   private bridgeService?: BridgeProfileService
   private speechRelayInstance?: SpeechRelay
   private browserHostInstance?: BrowserHostTransport
@@ -1986,14 +1987,21 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     this.groupBotBindings = new BotBindings(join(this.homeDir, 'groups', 'bot-bindings.json'))
     this.startGroupBotBridge()
-    const managedHosted = new ManagedHosted(
+    this.managedHosted = new ManagedHosted(
       join(this.homeDir, 'groups', 'managed.json'),
       spacesTransport,
       this.groups,
       this.homeDir,
       () => readIssuers(spacesTransport)
     )
-    this.platform.onDispose(() => managedHosted.dispose())
+    const managedHosted = this.managedHosted
+    const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
+      void managedHosted.onLinkChanged(gen, linked, account)
+    })
+    this.platform.onDispose(() => {
+      offLinkChange()
+      managedHosted.dispose()
+    })
     // Hosted Groups are created only through the chat Group client (D3d).
     this.hostedGroups = new HostedGroups(
       this.profileId,

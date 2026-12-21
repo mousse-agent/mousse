@@ -624,3 +624,76 @@ it('does not insert an unverified Group when openReceipt fails on groups.channel
   await bgRefresh
   expect(state().refreshing).toBe(false)
 })
+
+it('lists discovered-only hosted Groups, enrolls on open, and surfaces terminal access_denied without retry loop', async () => {
+  const discoveredId = 'd'.repeat(32)
+  const enrolledId = 'e'.repeat(32)
+  const genId = 'f'.repeat(32)
+  const memberId = 'b'.repeat(32)
+  const discoveredRow = {
+    groupId: discoveredId,
+    spaceId: '2'.repeat(32),
+    name: 'Remote Atlas',
+    discovered: true as const,
+    owned: false,
+    epoch: 1,
+    channels: []
+  }
+  const enrolledSummary = {
+    groupId: enrolledId,
+    name: 'Remote Atlas',
+    revision: '1',
+    myMemberId: memberId,
+    role: 'member' as const,
+    membersCanAddChannels: false,
+    membersCanInvite: false,
+    channels: [{ channelId: genId, name: 'general', isGeneral: true, unread: 0 }]
+  }
+  const api = atlas()
+  let enrolled = false
+  let denyOpen = false
+  api['groups.list'] = async () => ({ groups: [enrolled ? enrolledSummary : (discoveredRow as never)] })
+  api['groups.info'] = async (input) => {
+    if (input.groupId === discoveredId && denyOpen) throw Object.assign(new Error('denied'), { code: 'access_denied' })
+    if (input.groupId === discoveredId) enrolled = true
+    return {
+      ...enrolledSummary,
+      retentionDays: 0,
+      members: [{ memberId, name: 'Ana', role: 'member' }],
+      bots: []
+    }
+  }
+  api['groups.channels.info'] = async (input) => ({
+    groupId: input.groupId,
+    channelId: genId,
+    name: 'general',
+    isGeneral: true,
+    unread: 0,
+    revision: '1',
+    memberIds: [memberId],
+    botIds: [],
+    canManage: false,
+    adminsOnly: false,
+    muted: false
+  })
+
+  // Terminal denial: no retry loop, actionable message.
+  denyOpen = true
+  state().activate('disc-deny')
+  await state().connect('disc-deny', api)
+  expect(state().groups.map((g) => g.groupId)).toEqual([discoveredId])
+  await state().open(discoveredId)
+  expect(state().view).toBeNull()
+  expect(state().channelError?.retryable).toBe(false)
+  expect(state().channelError?.message).toContain('Mousse ID')
+  expect(state().channelRetrying).toBe(false)
+
+  // Successful enroll-on-open transitions to the enrolled handle and opens #general.
+  denyOpen = false
+  state().activate('disc-ok')
+  await state().connect('disc-ok', api)
+  await state().open(discoveredId)
+  expect(state().view?.group.groupId).toBe(enrolledId)
+  expect(state().view?.channel.channelId).toBe(genId)
+  expect(state().channelError).toBeNull()
+})

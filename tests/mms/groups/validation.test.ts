@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validInput, validReply } from '../../../src/mms/groups/validation'
+import { validHostedInput, validInput, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
 import type { GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
@@ -121,5 +121,92 @@ describe('Groups v1 validation', () => {
       })
     ).toBe(false)
     expect(validReply('groups.open', channel, { ...page, groupId: memberId })).toBe(false)
+  })
+})
+
+describe('Multi-device & read-sync validation', () => {
+  it('accepts optional addedAt on devices, optional maxRead, read watch events, discovered rows, and hosted sync/clear', () => {
+    // Devices with and without addedAt.
+    const deviceList = {
+      groupId,
+      group: 'f'.repeat(32),
+      memberId,
+      devices: [
+        { deviceId: '1'.repeat(32), current: true, revoked: false, addedAt: 1_700_000_000_000 },
+        { deviceId: '2'.repeat(32), current: false, revoked: false }
+      ],
+      requests: []
+    }
+    expect(validReply('groups.devices', { groupId, action: 'list' }, deviceList)).toBe(true)
+    expect(
+      validReply('groups.devices', { groupId, action: 'list' }, {
+        ...deviceList,
+        devices: [{ deviceId: '1'.repeat(32), current: true, revoked: false, addedAt: -1 }]
+      })
+    ).toBe(false)
+
+    // Optional maxRead on summary, channel info, open page, and watch ack.
+    const generalRead = { ...general, maxRead: '5' }
+    expect(validReply('groups.list', {}, { groups: [{ ...summary, channels: [generalRead] }] })).toBe(true)
+    expect(
+      validReply('groups.channels.info', channel, {
+        ...generalRead,
+        groupId,
+        revision: '2',
+        memberIds: [memberId],
+        botIds: [],
+        canManage: false,
+        adminsOnly: false,
+        muted: false
+      })
+    ).toBe(true)
+    expect(
+      validReply('groups.open', channel, { ...channel, head: '10', maxRead: '5', messages: [] })
+    ).toBe(false) // empty page still must match head === 0 when no floor/after
+    expect(
+      validReply('groups.open', { ...channel, after: '10' }, { ...channel, head: '10', maxRead: '5', messages: [] })
+    ).toBe(true)
+    expect(
+      validWatchAck(
+        { groupId, channelIds: [channelId] },
+        { groupId, channels: [{ channelId, head: '10', maxRead: '5' }], watchId: '1' }
+      )
+    ).toBe(true)
+
+    // Read watch event.
+    expect(
+      watchEvent({ ev: 'groups.changed', groupId, channelId, reason: 'read', maxRead: '5', watchId: '1' })
+    ).toEqual({ event: { groupId, channelId, reason: 'read', maxRead: '5' }, watchId: '1' })
+    expect(
+      watchEvent({ ev: 'groups.changed', groupId, channelId, reason: 'read', maxRead: -1 })
+    ).toBeNull()
+
+    // Discovered-only list row + enrolled handle acceptance on groups.info.
+    const discovered = {
+      groupId,
+      spaceId: 'f'.repeat(32),
+      name: 'Atlas',
+      discovered: true,
+      owned: true,
+      epoch: 1,
+      channels: []
+    }
+    expect(validReply('groups.list', {}, { groups: [discovered] })).toBe(true)
+    expect(validReply('groups.list', {}, { groups: [{ ...discovered, channels: [general] }] })).toBe(false)
+    const enrolledInfo = {
+      ...summary,
+      groupId: 'f'.repeat(32),
+      retentionDays: 0,
+      members: [{ memberId, name: 'Ana', role: 'member' }],
+      bots: []
+    }
+    expect(validReply('groups.info', { groupId }, enrolledInfo)).toBe(false)
+    expect(validReply('groups.info', { groupId }, enrolledInfo, true)).toBe(true)
+
+    // Hosted sync/clear inputs.
+    expect(validHostedInput('groups.hosted.sync', {})).toBe(true)
+    expect(validHostedInput('groups.hosted.sync', { extra: true })).toBe(false)
+    expect(validHostedInput('groups.hosted.clear', {})).toBe(true)
+    expect(validHostedInput('groups.hosted.clear', { extra: true })).toBe(false)
   })
 })

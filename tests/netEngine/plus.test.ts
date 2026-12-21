@@ -575,3 +575,37 @@ describe('choosing the Mousse ID picture', () => {
     }
   })
 })
+
+describe('EnginePlus linkGeneration', () => {
+  it('bumps monotonically on attach, unlink, and direct account switch without firing unlinked on attach', async () => {
+    const events: Array<{ gen: number; linked: boolean; account?: string }> = []
+    const h = helper({ 'plus.status': { ...LINKED, linked_account: 'ada@example.com' } })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    const startGen = plus.generation()
+    expect(startGen).toBeGreaterThan(0)
+    const off = plus.onLinkChange((gen, linked, account) => events.push({ gen, linked, account }))
+
+    // Direct account switch while staying linked.
+    h.emit({ ev: 'plus.status', ...LINKED, linked_account: 'bob@example.com' })
+    expect(plus.generation()).toBe(startGen + 1)
+    expect(events.at(-1)).toEqual({ gen: startGen + 1, linked: true, account: 'bob@example.com' })
+
+    // Same account status does not bump.
+    h.emit({ ev: 'plus.status', ...LINKED, linked_account: 'bob@example.com' })
+    expect(plus.generation()).toBe(startGen + 1)
+
+    // Unlink event bumps and notifies linked=false.
+    h.emit({ ev: 'plus.link', state: 'unlinked' })
+    expect(plus.generation()).toBe(startGen + 2)
+    expect(events.at(-1)).toEqual({ gen: startGen + 2, linked: false, account: undefined })
+
+    // Helper restart bumps generation immediately without prematurely notifying linked=false.
+    const countBeforeAttach = events.length
+    plus.attach(h.stub)
+    expect(plus.generation()).toBe(startGen + 3)
+    expect(events).toHaveLength(countBeforeAttach)
+    off()
+  })
+})

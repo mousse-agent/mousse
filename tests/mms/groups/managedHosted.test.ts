@@ -1060,4 +1060,166 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       warn.mockRestore()
     }
   })
+
+  it('syncs active spaces across paged /v1/spaces/list, stops on cursor cycles, discards stale linkGeneration, and clears on unlink/account switch', async () => {
+    const spaceA = 'a'.repeat(32)
+    const spaceB = 'b'.repeat(32)
+    const spaceC = 'c'.repeat(32)
+    const syncedInputs: Record<string, unknown>[] = []
+    let cleared = 0
+    let gen = 1
+    let linked = true
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-sync-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.hosted.sync') {
+            syncedInputs.push(req.input)
+            return out({ re: req.id, result: { active: (req.input.spaces as unknown[]).length, pruned: 0 } })
+          }
+          if (req.op === 'groups.hosted.clear') {
+            cleared++
+            return out({ re: req.id, result: { cleared: 1 } })
+          }
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    let pageCalls = 0
+    let cycle = false
+    let hold = false
+    let heldResolve: ((reply: { status: number; body: Uint8Array }) => void) | undefined
+    const transport = {
+      available: async () => true,
+      linked: () => linked,
+      account: () => 'acc',
+      features: () => ['plus-spaces-resolve', 'plus-spaces-issuers'] as const,
+      linkGeneration: () => gen,
+      post: async (route: SpacesRoute, body: Uint8Array) => {
+        if (route !== 'list') throw new SpacesTransportError('unsupported')
+        const decoded = decodeCbor(body) as CborMap
+        pageCalls++
+        if (hold) {
+          return new Promise<{ status: number; body: Uint8Array }>((resolve) => {
+            heldResolve = resolve
+          })
+        }
+        if (cycle) {
+          // Always return cursor = spaceA to trigger cycle detection.
+          return {
+            status: 200,
+            body: encodeCbor(
+              new Map<number, CborValue>([
+                [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
+                [2, Buffer.from(spaceA, 'hex')]
+              ])
+            )
+          }
+        }
+        if (!decoded.has(1)) {
+          return {
+            status: 200,
+            body: encodeCbor(
+              new Map<number, CborValue>([
+                [
+                  1,
+                  [
+                    new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']]),
+                    new Map<number, CborValue>([[1, Buffer.from(spaceB, 'hex')], [2, 'reserved'], [3, 'owner']])
+                  ]
+                ],
+                [2, Buffer.from(spaceA, 'hex')]
+              ])
+            )
+          }
+        }
+        return {
+          status: 200,
+          body: encodeCbor(
+            new Map<number, CborValue>([
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceC, 'hex')], [2, 'active'], [3, 'member']])]]
+            ])
+          )
+        }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+      generation: 1,
+      issuers: [ISSUER]
+    }))
+    try {
+      // 1. Full paged scan: filters to active only (spaceA + spaceC), complete = true.
+      expect(await managed.sync()).toEqual({ synced: true, active: 2, pruned: 0 })
+      expect(pageCalls).toBe(2)
+      expect(syncedInputs[0]).toEqual({
+        complete: true,
+        spaces: [
+          { spaceId: spaceA, state: 'active', epoch: 0, owned: true },
+          { spaceId: spaceC, state: 'active', epoch: 0, owned: false }
+        ]
+      })
+
+      // 2. Cursor cycle guard: stops and sends complete = false.
+      cycle = true
+      await managed.sync()
+      expect(syncedInputs[1]).toMatchObject({ complete: false })
+
+      // 3. Stale linkGeneration discards result without calling groups.hosted.sync.
+      cycle = false
+      const syncsBefore = syncedInputs.length
+      hold = true
+      heldResolve = undefined
+      const pending = managed.sync()
+      await vi.waitFor(() => expect(heldResolve).toBeTypeOf('function'))
+      const finish = heldResolve!
+      gen++
+      finish({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []]])) })
+      expect(await pending).toMatchObject({ synced: false, stale: true })
+      expect(syncedInputs).toHaveLength(syncsBefore)
+      hold = false
+      heldResolve = undefined
+
+      // 4. Account switch clears before syncing; unlink clears without syncing.
+      await managed.onLinkChanged(gen, true, 'account-a')
+      expect(cleared).toBe(0)
+      await managed.onLinkChanged(++gen, true, 'account-b')
+      expect(cleared).toBe(1)
+      linked = false
+      await managed.onLinkChanged(++gen, false, undefined)
+      expect(cleared).toBe(2)
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('maps terminal Plus denial codes in pass broker to access_denied instead of pass_required', async () => {
+    const { groups, managed } = setup(() => ({
+      events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }],
+      error: 'pass_required'
+    }))
+    groups.setPassBroker(async () => {
+      throw new SpacesTransportError('unlinked')
+    })
+    await expect(groups.call('groups.info', { groupId: GROUP })).rejects.toMatchObject({ code: 'access_denied' })
+    managed.dispose()
+  })
 })
