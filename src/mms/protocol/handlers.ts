@@ -3523,19 +3523,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(page.later ? { later: page.later } : {})
       }
     }
-    case 'thread.changesSince': {
-      // What changed in a thread's visible messages since a reader's `seq` (from `thread.snapshot`): an index range in
-      // its database. A thread still on JSON files has no sequence; its reader starts again from a snapshot.
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'seq', 'epoch'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      const seq = asBoundedInt(p.seq, 'seq', { min: 0, max: Number.MAX_SAFE_INTEGER })
-      const epoch = asOptionalBoundedInt(p.epoch, 'epoch', { min: 0, max: Number.MAX_SAFE_INTEGER })
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const changes = await ctx.mms.threads.readMessageChanges(threadId, seq, epoch)
-      ctx.mms.orchestrator.maskThreadMessages(threadId, changes.messages)
-      return { ...changes, messages: changes.messages.map(withoutImageBytes) }
-    }
     case 'thread.messageImage': {
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId', 'queueItemId', 'index'])

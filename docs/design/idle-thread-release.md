@@ -55,7 +55,7 @@ So a loaded thread holds about its stored size: transcript rows plus model conte
 **Policy.**
 
 - Release a thread idle for 10 minutes (`IDLE_RELEASE_MS`), checked by a sweep every 60 s (`unref`'d timer).
-- Every `getOrCreateSession` updates its last use. So do snapshot, `changesSince` and context-gauge reads of a loaded thread.
+- Every `getOrCreateSession` updates its last use. So do snapshot and context-gauge reads of a loaded thread.
 - Keep at most 8 idle loaded threads. Past that, release the least recently used one after 60 s idle.
 - The thread database cache gets a byte cap (48 MB of payload) besides its 64 entries. Built: the cap passes over threads a loaded session holds (their text is the session's, so dropping them frees little and the next save would read them again on the event loop). A use moves a thread to the front, not only its load.
 - Built: the numbers are constants at the top of `src/mms/orchestrator/ThreadResidency.ts` (`IDLE_RELEASE_MS`, `MAX_IDLE_LOADED`, `LRU_MIN_IDLE_MS`, `IDLE_SWEEP_MS`) and `MAX_CACHED_BYTES` in `threadDbStore.ts`.
@@ -103,7 +103,7 @@ A new `ThreadResidency` (in `src/mms/orchestrator/ThreadResidency.ts`) owns last
 ## 5. What windows see
 
 - **Nothing changes.** Release and reload emit no events and do not change `ThreadListVersion`, `threads.updated` or `threads.touched`.
-- **Opening a thread.** `thread.snapshot` and `thread.messages` already serve a thread with no session from its database (`readMessagePage`, `seq` and `epoch` for `changesSince`). A released thread opens exactly like one never loaded since start. Because disk equals memory at release, the messages are the same.
+- **Opening a thread.** `thread.snapshot` and `thread.messages` already serve a thread with no session from its database (`readMessagePage`). A released thread opens exactly like one never loaded since start. Because disk equals memory at release, the messages are the same.
 - **Status.** `isTurnActive`, `isActiveTurnRunning` and `getTurnState` read only loaded sessions and `turnStates`, so a released thread still shows Done or its error. Activity comes from the `ThreadRuntime`, which stays while it shows anything but Idle (or a Done not yet seen), so `activity.snapshot` loses only Idle entries, which a window already reads as Idle.
 - **Runtimes.** After each sweep, `ThreadRuntimeManager.releaseIdleRuntimes` drops a thread's runtime unused (`getOrHydrate`, an activity, a terminal) for `IDLE_RELEASE_MS`, or at once when the thread is archived, unless `runtimeHoldReason` or the orchestrator keeps it: a loaded session (it shares the registries), a running turn, an activity other than Idle (Done is kept only while unseen; a personal bot's chat is never shown Done), delegated or provider background work, a busy agent, a task in progress, a terminal, a pending question, a failed connection, a window showing it, or a reload reading it. Agents and tasks are saved on every change, so the next use hydrates the same state from disk. Archiving drops the runtime at once when nothing holds it. Startup hydrates only threads with agents, tasks, queued messages or sessions, not every started thread. Before this, every runtime stayed until delete: 261 held with 4 threads loaded.
 - **Cost of the first action after a release:** the reload, measured at about 12 ms for a 220-message thread and 65 ms for 1,100 messages (about 55 µs per message, most of it in the read worker with `ensureSessionLoaded`). A provider process would have been closed by its own idle timer anyway.

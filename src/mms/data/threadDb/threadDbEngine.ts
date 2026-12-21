@@ -71,7 +71,6 @@ export interface MessagePage {
   later?: { after: string; count: number }
   missing?: true
 }
-export interface MessageChanges { info: DbInfo; reset: boolean; messages: Array<{ ord: number; payload: string }>; removed: string[] }
 
 
 const SCHEMA = `
@@ -99,7 +98,7 @@ CREATE TABLE removed(rid INTEGER NOT NULL, coll TEXT NOT NULL, changed_seq INTEG
 CREATE INDEX removed_changed ON removed(changed_seq);
 `
 
-/** Removal records kept for `changesSince`; older ones are dropped and a reader that far behind starts over. */
+/** Removal records kept for `changes`; older ones are dropped and a reader that far behind loads the thread again. */
 const REMOVED_KEEP = 20_000
 
 export class ThreadDbError extends Error {
@@ -582,33 +581,6 @@ export class ThreadDbEngine {
     } finally {
       if (db.isTransaction) db.exec('COMMIT')
     }
-  }
-
-  /**
-   * The visible transcript messages that changed since `since`, the ids that have no visible message any more
-   * (removed or hidden since), and the new sequence. A reader applies `removed` first, then `messages`.
-   */
-  messageChanges(dir: string, since: number, epoch?: number): MessageChanges {
-    const changes = this.changes(dir, since, epoch)
-    if (changes.reset) return { info: changes.info, reset: true, messages: [], removed: [] }
-    const connection = this.open(dir)
-    const transcript = changes.rows.filter((row) => row.coll === 'm')
-    const messages: Array<{ ord: number; payload: string }> = []
-    const gone = new Set<string>()
-    for (const row of transcript) {
-      const value = JSON.parse(row.payload) as { id?: unknown; hidden?: unknown }
-      if (value.hidden === true) {
-        if (typeof value.id === 'string') gone.add(value.id)
-      } else {
-        messages.push({ ord: row.ord, payload: row.payload })
-      }
-    }
-    const removedIds = this.statement(connection, "SELECT DISTINCT msg_id FROM removed WHERE coll = 'm' AND changed_seq > ? AND msg_id IS NOT NULL").all(since) as Array<{ msg_id: string }>
-    for (const row of removedIds) gone.add(row.msg_id)
-    // Net of what is there now: an id removed and written again, or hidden in one row and shown in another, stays.
-    const visible = this.statement(connection, "SELECT 1 FROM items WHERE coll = 'm' AND hidden = 0 AND msg_id = ? LIMIT 1")
-    const removed = [...gone].filter((id) => !visible.get(id))
-    return { info: changes.info, reset: false, messages, removed }
   }
 
   /**
