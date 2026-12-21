@@ -155,6 +155,9 @@ const PLUS_CREATE_CODES: Record<string, string> = {
 }
 const DISCOVERY_PAGE_LIMIT = 64
 const DISCOVERY_MAX_PAGES = 32
+const SYNC_RETRY_BASE_MS = 30_000
+const SYNC_RETRY_MAX_MS = 600_000
+const SYNC_DEBOUNCE_MS = 10_000
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -237,6 +240,11 @@ export class ManagedHosted {
   }
 
   private timer?: NodeJS.Timeout
+  private syncTimer?: NodeJS.Timeout
+  private syncBackoff = 0
+  private syncInFlight?: Promise<HostedSyncResult>
+  private syncInFlightGen?: number
+  private syncLastAttemptAt = 0
   private disposed = false
   /** The wait before the next try after a failed scheduled fetch: 30 s, doubling, at most 10 minutes. */
   private backoff = 0
@@ -244,6 +252,8 @@ export class ManagedHosted {
     this.disposed = true
     clearTimeout(this.timer)
     this.timer = undefined
+    clearTimeout(this.syncTimer)
+    this.syncTimer = undefined
   }
 
   /**
@@ -360,9 +370,43 @@ export class ManagedHosted {
       throw new SpacesTransportError('stale_generation')
   }
 
+  private clearSyncRetry() {
+    clearTimeout(this.syncTimer)
+    this.syncTimer = undefined
+    this.syncBackoff = 0
+  }
+
+  private scheduleSyncRetry(gen: number) {
+    clearTimeout(this.syncTimer)
+    this.syncTimer = undefined
+    if (this.disposed || !this.transport.linked() || this.currentGen() !== gen) return
+    this.syncBackoff = Math.min(
+      this.syncBackoff ? this.syncBackoff * 2 : SYNC_RETRY_BASE_MS,
+      SYNC_RETRY_MAX_MS
+    )
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = undefined
+      if (this.disposed || !this.transport.linked() || this.currentGen() !== gen) return
+      void this.sync()
+    }, this.syncBackoff)
+    this.syncTimer.unref?.()
+  }
+
+  /** Debounced, single-flight discovery trigger for directory refreshes. Never throws. */
+  requestSync(): void {
+    if (this.disposed || !this.transport.linked()) return
+    const gen = this.currentGen()
+    if (this.syncInFlight && this.syncInFlightGen === gen) return
+    const now = Date.now()
+    if (this.syncLastAttemptAt && now - this.syncLastAttemptAt < SYNC_DEBOUNCE_MS) return
+    void this.sync().catch(() => undefined)
+  }
+
   /** Called by `EnginePlus.onLinkChange`: clears on unlink/account switch and syncs discovery when linked. */
   async onLinkChanged(gen: number, linked: boolean, account?: string): Promise<void> {
     if (this.disposed || this.currentGen() !== gen) return
+    this.clearSyncRetry()
+    this.syncLastAttemptAt = 0
     const prevAccount = this.lastAccount
     this.lastAccount = linked ? account : undefined
     if (!linked) {
@@ -379,20 +423,56 @@ export class ManagedHosted {
   /**
    * Read-only discovery from paged `POST /v1/spaces/list` (bounded page limit + cursor cycle guard + `linkGeneration`
    * fence). Syncs only `state === 'active'` entries to `groups.hosted.sync` without generating keys or logging in.
+   * Deduplicates concurrent calls for the same generation and retries failed/unsynced attempts with bounded backoff.
    */
-  async sync(): Promise<HostedSyncResult> {
-    if (this.disposed) return { synced: false, active: 0, pruned: 0, stale: true }
-    if (!this.transport.linked()) return { synced: false, active: 0, pruned: 0 }
+  sync(): Promise<HostedSyncResult> {
+    if (this.disposed) return Promise.resolve({ synced: false, active: 0, pruned: 0, stale: true })
+    if (!this.transport.linked()) return Promise.resolve({ synced: false, active: 0, pruned: 0 })
     const gen = this.currentGen()
+    if (this.syncInFlight && this.syncInFlightGen === gen) return this.syncInFlight
+    this.syncLastAttemptAt = Date.now()
+    const run = this.runSync(gen)
+      .then(({ result, retry }) => {
+        if (this.disposed || this.currentGen() !== gen) return result
+        if (result.synced) this.clearSyncRetry()
+        else if (retry && this.transport.linked()) this.scheduleSyncRetry(gen)
+        return result
+      })
+      .finally(() => {
+        if (this.syncInFlight === run) {
+          this.syncInFlight = undefined
+          this.syncInFlightGen = undefined
+        }
+      })
+    this.syncInFlight = run
+    this.syncInFlightGen = gen
+    return run
+  }
+
+  private async runSync(gen: number): Promise<{ result: HostedSyncResult; retry: boolean }> {
+    const stale = (): { result: HostedSyncResult; retry: boolean } => ({
+      result: { synced: false, active: 0, pruned: 0, stale: true },
+      retry: false
+    })
+    const failed = (retry: boolean): { result: HostedSyncResult; retry: boolean } => ({
+      result: { synced: false, active: 0, pruned: 0 },
+      retry
+    })
+    if (this.disposed || this.currentGen() !== gen) return stale()
+    if (!this.transport.linked()) return failed(false)
     const available = await this.availability().catch((): HostedAvailability => 'hosted_unsupported')
-    if (this.disposed || this.currentGen() !== gen)
-      return { synced: false, active: 0, pruned: 0, stale: true }
-    if (available !== 'ready') return { synced: false, active: 0, pruned: 0 }
-    const capabilities = await this.child.listed()
-    if (this.disposed || this.currentGen() !== gen)
-      return { synced: false, active: 0, pruned: 0, stale: true }
-    if (!capabilities.includes('groups.hosted.sync'))
-      return { synced: false, active: 0, pruned: 0 }
+    if (this.disposed || this.currentGen() !== gen) return stale()
+    if (available === 'hosted_not_ready') return failed(true)
+    if (available !== 'ready') return failed(false)
+    let capabilities: string[]
+    try {
+      capabilities = await this.child.listed()
+    } catch {
+      if (this.disposed || this.currentGen() !== gen) return stale()
+      return failed(true)
+    }
+    if (this.disposed || this.currentGen() !== gen) return stale()
+    if (!capabilities.includes('groups.hosted.sync')) return failed(false)
 
     type DiscoveredSpace = {
       spaceId: string
@@ -413,24 +493,21 @@ export class ManagedHosted {
         request.set(1, bytes(cursor))
       }
       request.set(2, DISCOVERY_PAGE_LIMIT)
-      const reply = await this.transport.post('list', encodeCbor(request))
-      if (this.disposed || this.currentGen() !== gen)
-        return { synced: false, active: 0, pruned: 0, stale: true }
+      let reply: SpacesReply
+      try {
+        reply = await this.transport.post('list', encodeCbor(request))
+      } catch {
+        if (this.disposed || this.currentGen() !== gen) return stale()
+        return failed(true)
+      }
+      if (this.disposed || this.currentGen() !== gen) return stale()
       const body = map(reply)
       const items = body?.get(1)
-      if (reply.status !== 200 || !body || !Array.isArray(items))
-        return { synced: false, active: 0, pruned: 0 }
+      if (reply.status !== 200 || !body || !Array.isArray(items)) return failed(true)
       // Plus sends top-level key `3: 1` (unsigned int) only when new-device enrollment (auto-bind) is enabled.
       if (page === 0 && body.get(3) !== 1) {
-        const result = await this.call('groups.hosted.sync', {
-          spaces: [],
-          complete: true
-        })
-        return {
-          synced: true,
-          active: typeof result.active === 'number' ? result.active : 0,
-          pruned: typeof result.pruned === 'number' ? result.pruned : 0
-        }
+        complete = true
+        break
       }
       for (const entry of items) {
         if (!(entry instanceof Map)) continue
@@ -467,16 +544,23 @@ export class ManagedHosted {
       cursor = nextCursor
     }
 
-    if (this.disposed || this.currentGen() !== gen)
-      return { synced: false, active: 0, pruned: 0, stale: true }
-    const result = await this.call('groups.hosted.sync', {
-      spaces: [...active.values()],
-      complete
-    })
-    return {
-      synced: true,
-      active: typeof result.active === 'number' ? result.active : active.size,
-      pruned: typeof result.pruned === 'number' ? result.pruned : 0
+    if (this.disposed || this.currentGen() !== gen) return stale()
+    try {
+      const result = await this.call('groups.hosted.sync', {
+        spaces: [...active.values()],
+        complete
+      })
+      return {
+        result: {
+          synced: true,
+          active: typeof result.active === 'number' ? result.active : active.size,
+          pruned: typeof result.pruned === 'number' ? result.pruned : 0
+        },
+        retry: false
+      }
+    } catch {
+      if (this.disposed || this.currentGen() !== gen) return stale()
+      return failed(true)
     }
   }
 
