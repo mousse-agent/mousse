@@ -18,6 +18,7 @@ const {
   getLaunchAgentPath,
   installMacosStartup,
   reloadLaunchAgent,
+  startMacosLaunchdService,
   tieLaunchAgentToBundle
 } = await import('../src/mms/startup/macos')
 
@@ -119,5 +120,82 @@ describe('a login agent installed before agents named their bundle', () => {
     expect(await tieLaunchAgentToBundle(cli, home)).toBe(false)
     expect(readFileSync(live, 'utf8')).toBe(edited)
     expect(readdirSync(join(home, 'Library', 'LaunchAgents'))).toEqual(['com.ryspa.mousse.mms.plist'])
+  })
+
+  it('upgrades an old Contents/Resources/mousse-cli plist (even with AssociatedBundleIdentifiers) to Contents/MacOS/Mousse --cli', async () => {
+    const { cli, home } = bundle(INFO)
+    const oldShimPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.ryspa.mousse.mms</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${cli}</string>
+    <string>service</string>
+    <string>run</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>MOUSSE_HOME</key>
+    <string>/Users/alice/.mousse</string>
+  </dict>
+  <key>AssociatedBundleIdentifiers</key>
+  <array>
+    <string>com.ryspa.mousse</string>
+  </array>
+</dict>
+</plist>
+`
+    installed(home, oldShimPlist)
+    expect(await tieLaunchAgentToBundle(cli, home)).toBe(true)
+    const updated = readFileSync(getLaunchAgentPath(home), 'utf8')
+    expect(updated).toBe(buildLaunchAgentPlist(cli, '/Users/alice/.mousse', 'com.ryspa.mousse'))
+    expect(updated).toContain('Contents/MacOS/Mousse</string>')
+    expect(updated).toContain('<string>--cli</string>')
+    expect(updated).not.toContain('Contents/Resources/mousse-cli')
+    expect(await tieLaunchAgentToBundle(cli, home)).toBe(false)
+  })
+})
+
+describe('starting the macOS LaunchAgent', () => {
+  it('kickstarts first, and falls back to bootstrap when the job is not loaded', async () => {
+    const calls: string[][] = []
+    const okRun = async (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args])
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    expect(await startMacosLaunchdService(okRun, 501, '/Users/alice')).toEqual({ ok: true })
+    expect(calls).toEqual([['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms']])
+
+    calls.length = 0
+    const fallbackRun = async (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args])
+      if (args[0] === 'kickstart') return { code: 113, stdout: '', stderr: 'Could not find service' }
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    expect(await startMacosLaunchdService(fallbackRun, 501, '/Users/alice')).toEqual({ ok: true })
+    expect(calls).toEqual([
+      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms'],
+      ['launchctl', 'bootstrap', 'gui/501', '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist']
+    ])
+
+    const failRun = async (_cmd: string, args: string[]) => ({
+      code: 1,
+      stdout: '',
+      stderr: args[0] === 'kickstart' ? 'not found' : 'bootstrap failed'
+    })
+    expect(await startMacosLaunchdService(failRun, 501, '/Users/alice')).toEqual({
+      ok: false,
+      detail: 'bootstrap failed'
+    })
   })
 })

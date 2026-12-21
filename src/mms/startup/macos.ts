@@ -29,11 +29,29 @@ export async function bundleIdentifier(bundle: string): Promise<string | undefin
 }
 
 /**
+ * Program and leading arguments for the macOS LaunchAgent. Inside a Mousse.app bundle, launchd runs
+ * `Contents/MacOS/Mousse --cli service run` directly instead of the unsigned `Contents/Resources/mousse-cli` shell
+ * shim, so launchd executes the signed app binary itself.
+ */
+export function launchAgentCommand(cliPath: string): string[] {
+  const bundle = appBundleOf(cliPath)
+  if (bundle && (cliPath.endsWith('/Contents/Resources/mousse-cli') || cliPath.endsWith('/Contents/MacOS/Mousse'))) {
+    return [`${bundle}/Contents/MacOS/Mousse`, '--cli', 'service', 'run']
+  }
+  return [cliPath, 'service', 'run']
+}
+
+/**
  * The login agent's plist. `bundleId` ties it to the app bundle it runs from (`AssociatedBundleIdentifiers`): macOS
  * then names Mousse for it in Login Items and in the prompts its processes cause (local network, firewall), not the
  * launcher script or the network helper (Apple TN3179).
  */
 export function buildLaunchAgentPlist(cliPath: string, homeDir: string, bundleId?: string): string {
+  const args = launchAgentCommand(cliPath)
+  return renderLaunchAgentPlist(args, homeDir, bundleId)
+}
+
+function renderLaunchAgentPlist(args: readonly string[], homeDir: string, bundleId?: string): string {
   const associated = bundleId
     ? `  <key>AssociatedBundleIdentifiers</key>
   <array>
@@ -41,6 +59,7 @@ export function buildLaunchAgentPlist(cliPath: string, homeDir: string, bundleId
   </array>
 `
     : ''
+  const programArguments = args.map((arg) => `    <string>${escapeXml(arg)}</string>`).join('\n')
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -49,9 +68,7 @@ export function buildLaunchAgentPlist(cliPath: string, homeDir: string, bundleId
   <string>${MACOS_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${escapeXml(cliPath)}</string>
-    <string>service</string>
-    <string>run</string>
+${programArguments}
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -148,11 +165,65 @@ function unescapeXml(value: string): string {
 }
 
 /**
- * A login agent installed before agents named their app bundle gains `AssociatedBundleIdentifiers`, so macOS credits
- * Mousse for it too. Only a plist this build would have written for `cliPath`, word for word, is rewritten (one edited
- * by hand, or written for another launcher, is left alone), and only the file: launchd reads it when the agent loads
- * again (`reloadLaunchAgent`, or the next login). The file is read again just before it is replaced, so an install,
- * an uninstall or an edit made meanwhile wins. Says whether it rewrote it.
+ * Whether the installed LaunchAgent runs the service of `homeDir`: its `MOUSSE_HOME` names that home, as
+ * `buildLaunchAgentPlist` writes it. `userHome` is where launchd reads `Library/LaunchAgents` from.
+ */
+export function launchdAgentRunsHome(
+  homeDir: string,
+  userHome: string = os.homedir(),
+  readFile: (filePath: string, encoding: 'utf8') => string = (filePath, encoding) =>
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    (require('node:fs') as typeof import('node:fs')).readFileSync(filePath, encoding)
+): boolean {
+  let text: string
+  try {
+    text = readFile(getLaunchAgentPath(userHome), 'utf8')
+  } catch {
+    return false
+  }
+  const raw = /<key>MOUSSE_HOME<\/key>\s*<string>([^<]*)<\/string>/u.exec(text)?.[1]
+  if (raw === undefined) return false
+  return path.posix.resolve(unescapeXml(raw)) === path.posix.resolve(homeDir)
+}
+
+/**
+ * Starts the launchd agent, as the desktop app does when no service runs and the agent runs its home: one supervised
+ * service runs instead of the app spawning a second copy that fights launchd for `mms.owner.json`. Tries `kickstart`
+ * first; if the job is not loaded yet, falls back to `bootstrap` (which starts it because `RunAtLoad` is true).
+ */
+export async function startMacosLaunchdService(
+  run: typeof runCommand = runCommand,
+  uid: number = os.userInfo().uid,
+  userHome: string = os.homedir()
+): Promise<{ ok: boolean; detail?: string }> {
+  try {
+    const target = `${getGuiDomain(uid)}/${MACOS_LABEL}`
+    const kicked = await run('launchctl', ['kickstart', target])
+    if (kicked.code === 0) return { ok: true }
+    const plistPath = getLaunchAgentPath(userHome)
+    const bootstrapped = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
+    if (bootstrapped.code === 0) return { ok: true }
+    return {
+      ok: false,
+      detail:
+        bootstrapped.stderr.trim() ||
+        kicked.stderr.trim() ||
+        `kickstart exit ${kicked.code}, bootstrap exit ${bootstrapped.code}`
+    }
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * Upgrades a login agent written by an older build:
+ * - adds `AssociatedBundleIdentifiers` so macOS credits Mousse for it, and
+ * - moves `ProgramArguments` from the unsigned `Contents/Resources/mousse-cli` shim to signed
+ *   `Contents/MacOS/Mousse --cli service run`.
+ *
+ * Only a plist this build (or its shim predecessor) would have written word for word for `cliPath` is rewritten;
+ * anything edited by hand or written for another launcher is left alone. The file is re-read just before replacing
+ * so concurrent edits win. Says whether it rewrote it.
  */
 export async function tieLaunchAgentToBundle(
   cliPath: string,
@@ -165,14 +236,23 @@ export async function tieLaunchAgentToBundle(
   } catch {
     return false
   }
-  if (text.includes('<key>AssociatedBundleIdentifiers</key>')) return false
   const home = /<key>MOUSSE_HOME<\/key>\s*<string>([^<]*)<\/string>/u.exec(text)?.[1]
-  if (home === undefined || buildLaunchAgentPlist(cliPath, unescapeXml(home)) !== text) return false
+  if (home === undefined) return false
+  const decodedHome = unescapeXml(home)
   const bundle = appBundleOf(cliPath)
   const bundleId = bundle ? await bundleIdentifier(bundle) : undefined
   if (!bundleId) return false
+  const desired = buildLaunchAgentPlist(cliPath, decodedHome, bundleId)
+  if (text === desired) return false
+  const shimPath = bundle ? `${bundle}/Contents/Resources/mousse-cli` : cliPath
+  const knownPrevious = new Set([
+    renderLaunchAgentPlist([shimPath, 'service', 'run'], decodedHome),
+    renderLaunchAgentPlist([shimPath, 'service', 'run'], decodedHome, bundleId),
+    buildLaunchAgentPlist(cliPath, decodedHome)
+  ])
+  if (!knownPrevious.has(text)) return false
   const next = `${plistPath}.${process.pid}.tmp`
-  await fs.writeFile(next, buildLaunchAgentPlist(cliPath, unescapeXml(home), bundleId), 'utf8')
+  await fs.writeFile(next, desired, 'utf8')
   const still = await fs.readFile(plistPath, 'utf8').catch(() => undefined)
   if (still !== text) {
     await fs.unlink(next).catch(() => undefined)

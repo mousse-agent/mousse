@@ -361,8 +361,10 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
   } catch (err) {
     if (err instanceof MmsOwnerBusyError) {
       log(formatOwnerBusyMessage(err.owner, err.heldUnreadable))
-      // No MMS created, or create threw before assignment — still cleanup if any.
-      await shutdown('owner-busy', 1)
+      // Under launchd (`KeepAlive.SuccessfulExit = false`), exiting 1 when another live daemon already owns the home
+      // causes launchd to respawn in a loop (runs = 1000+). Exiting 0 yields cleanly to the active owner.
+      const exitCode = process.env.XPC_SERVICE_NAME === MACOS_LABEL ? 0 : 1
+      await shutdown('owner-busy', exitCode)
       return state
     }
     // A stop during startup can make a startup step fail (the protocol server

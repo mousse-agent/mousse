@@ -304,8 +304,10 @@ describe('macOS: the signed bundle', () => {
   })
 
   it('restarts through a login agent only when the agent starts this bundle\'s CLI', () => {
+    const bin = '/Users/u/Applications/Mousse.app/Contents/MacOS/Mousse'
     const cli = '/Users/u/Applications/Mousse.app/Contents/Resources/mousse-cli'
-    const printed = (program: string, pid = 42) => `gui/501/com.example.test = {\n\tactive count = 1\n\tprogram = ${program}\n\targuments = {\n\t\t${program}\n\t\tservice\n\t\trun\n\t}\n\tpid = ${pid}\n}\n`
+    const printed = (program: string, pid = 42, extra = '') => `gui/501/com.example.test = {\n\tactive count = 1\n\tprogram = ${program}\n\targuments = {\n\t\t${program}\n${extra}\t\tservice\n\t\trun\n\t}\n\tpid = ${pid}\n}\n`
+    expect(launchdPrintMatches(printed(bin, 42, '\t\t--cli\n'), bin, 42)).toBe(true)
     expect(launchdPrintMatches(printed(cli), cli, 42)).toBe(true)
     expect(launchdPrintMatches(printed(cli), cli, 43)).toBe(false)
     expect(launchdPrintMatches(printed('/Applications/Other.app/Contents/Resources/mousse-cli'), cli)).toBe(false)

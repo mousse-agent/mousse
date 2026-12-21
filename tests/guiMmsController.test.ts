@@ -220,4 +220,37 @@ describe('GuiMmsController lifecycle', () => {
     })
     await gui2.stop()
   })
+
+  it('starts an idle home through launchdService instead of spawning a second daemon', async () => {
+    const launchdHome = mkdtempSync(join(tmpdir(), 'mousse-gui-launchd-'))
+    let launchdMms: MousseMainService | undefined
+    let launchdServer: MmsProtocolServer | undefined
+    const start = vi.fn(async () => {
+      launchdMms = await MousseMainService.create({ homeDir: launchdHome, headless: true, ownerKind: 'daemon' })
+      await launchdMms.start()
+      const launchdToken = launchdMms.getOwnerLease()!.owner.token
+      launchdServer = new MmsProtocolServer({ mms: launchdMms, ownerToken: launchdToken, version: 'test' })
+      const ep = await launchdServer.start()
+      launchdMms.getOwnerLease()?.setEndpoint(ep)
+      const { publishOwnRuntimeRecord } = await import('../src/cli/mmsRuntime')
+      publishOwnRuntimeRecord(launchdHome, { ownerToken: launchdToken, version: 'test', ownerKind: 'daemon' })
+      return { ok: true }
+    })
+    const gui = new GuiMmsController({
+      homeDir: launchdHome,
+      systemdService: null,
+      launchdService: { runsHome: (h) => h === launchdHome, start }
+    })
+    try {
+      const spawnSpy = vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<never> }, 'spawnDaemon')
+      await gui.start()
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(spawnSpy).not.toHaveBeenCalled()
+    } finally {
+      await gui.stop().catch(() => undefined)
+      await launchdServer?.stop().catch(() => undefined)
+      await launchdMms?.stop().catch(() => undefined)
+      rmSync(launchdHome, { recursive: true, force: true })
+    }
+  })
 })
