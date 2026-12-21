@@ -234,6 +234,9 @@
 .group-details .settings-item-control {
   text-transform: capitalize;
 }
+:is(.group-details, .group-picker) .settings-item.is-inactive {
+  opacity: 0.65;
+}
 .group-details .group-retention-value {
   text-transform: none;
 }

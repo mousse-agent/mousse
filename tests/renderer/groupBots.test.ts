@@ -29,7 +29,7 @@ const fresh = (id = groupId) => ({
       { memberId: me, name: 'Mina', role: 'member' },
       { memberId: jo, name: 'Jo', role: 'member' }
     ],
-    bots: [] as { botId: string; name: string; ownerMemberId: string; online: boolean }[],
+    bots: [] as { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: true }[],
     channels: []
   },
   channel: { channelId: 'c'.repeat(32) }
@@ -627,4 +627,25 @@ it('syncs multiple bot looks sequentially per profile, retries stale revisions, 
   resolveReq({ revision: '5' })
   await flush()
   expect(synced4).not.toHaveBeenCalled()
+})
+
+it('shows an inactive own bot as Inactive with Remove only', async () => {
+  const s = server()
+  view.group.bots.push({ botId, name: 'Helper', ownerMemberId: me, online: false, inactive: true })
+  await act(async () =>
+    root.render(
+      createElement(GroupBots, {
+        view: view as never,
+        localBots,
+        onChanged: vi.fn(),
+        request: s.request
+      })
+    )
+  )
+  await flush()
+  expect(host.textContent).toContain('Helper')
+  expect(host.textContent).toContain('Inactive')
+  expect(button('Set up Helper')).toBeUndefined()
+  expect(button('Who can mention Helper')).toBeUndefined()
+  expect(button('Remove Helper')).toBeTruthy()
 })

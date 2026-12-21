@@ -105,7 +105,7 @@ export function useSyncGroupBotLooks(
     if (!enabled || !profileId) return []
     const items: { botId: string; look: string; key: string }[] = []
     for (const bot of group.bots) {
-      if (bot.ownerMemberId !== group.myMemberId) continue
+      if (bot.ownerMemberId !== group.myMemberId || bot.inactive) continue
       const binding = bindings.find((b) => b.botId === bot.botId)
       const localLook = binding ? localBots.find((lb) => lb.id === binding.mousseBotId)?.look : undefined
       if (!localLook) continue

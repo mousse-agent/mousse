@@ -3701,3 +3701,57 @@ it('does not show "No groups" while refreshing or when the Groups refresh failed
   expect(host.textContent).not.toContain('No groups')
 })
 
+it('shows inactive bots as Inactive and excludes them from @mentions and adding to channels', async () => {
+  api.group.bots.push({
+    botId: 'revoked',
+    name: 'OldBot',
+    ownerMemberId: 'jo',
+    online: false,
+    inactive: true
+  })
+  const { send } = profileClient(['groups.send.mentions', 'groups.channels.create', 'groups.channels.update'])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  await settle()
+
+  // Group info shows the inactive bot (not hidden) with status Inactive, not Offline.
+  await click('Atlas')
+  const info = document.body.querySelector('aside[aria-label="Group info"]')!
+  const oldRow = [...info.querySelectorAll('.settings-item')].find((el) =>
+    el.textContent?.includes('OldBot')
+  )
+  expect(oldRow?.textContent).toContain('Inactive')
+  expect(oldRow?.textContent).not.toContain('Offline')
+  await click('Close Group info')
+
+  // Mention picker excludes the inactive bot, and sending @OldBot does not include its botId in mentions.
+  await typeMessage('@')
+  const listbox = document.body.querySelector('[role="listbox"][aria-label="Mention a bot"]')
+  expect(listbox).toBeTruthy()
+  expect(listbox?.textContent).toContain('Notes')
+  expect(listbox?.textContent).not.toContain('OldBot')
+  await composeMessage('Hi @OldBot and @Notes')
+  expect(send).toHaveBeenCalledOnce()
+  expect(send.mock.calls[0][0]).toMatchObject({
+    groupId: 'atlas',
+    channelId: 'general',
+    mentions: ['notes']
+  })
+
+  // Create channel does not offer the inactive bot.
+  await click('Add channel')
+  const createDialog = document.body.querySelector('[role="dialog"]')!
+  expect(createDialog.textContent).toContain('Notes')
+  expect(createDialog.textContent).not.toContain('OldBot')
+  await click('Close')
+
+  // Manage access on #design (which does not include OldBot) does not offer OldBot.
+  await click('Open #design')
+  await click('Channel info')
+  await click('Manage access')
+  const accessDialog = document.body.querySelector('[role="dialog"]')!
+  expect(accessDialog.textContent).toContain('Notes')
+  expect(accessDialog.textContent).not.toContain('OldBot')
+})
+
