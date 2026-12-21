@@ -1,4 +1,4 @@
-import { compareLaunched, launchedActive, launchedRecent, launchedGoing, type BotAskCard, type BotChatMessage, type BotChip, type BotLaunchedThread, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
+import { compareLaunched, launchedActive, launchedRecent, launchedGoing, waitsOnOwner, type BotAskCard, type BotChatMessage, type BotChip, type BotLaunchedThread, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
 import { guardTextCharacters } from '../../../shared/bots/personal/modelSlots'
 import { botGroupTime } from './messageGroups'
 import { askNoticeText } from '../../../shared/bots/personal/askText'
@@ -8,6 +8,7 @@ import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import type { BotPresence } from '../../../shared/bots/personal/presence'
+import { replyPreviewText } from '../../../shared/threadPreview'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -140,6 +141,46 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
     runs.push(run)
   })
   return runs
+}
+
+/** The seqs of the bot's messages that were unread when the owner came back to its chat: what came while they were away. */
+export interface BotAwaySpan { from: number; to: number }
+
+/** The "While you were away" view among the rows (`awayGroup`): its rows are `start` to `end` (exclusive); `id`, its first message's. */
+export interface BotAwayGroup { id: string; start: number; end: number }
+
+/**
+ * Whether a row is an update the owner missed (`awayGroup`): what the bot's work or wake-ups posted in `away` (a report
+ * or a notice), never a reply to the owner, unless it needs the owner (the needs-you slot has it), a schedule or a
+ * reminder they set brought it (they asked for it), it is an error, or another bot or thread sent it (their own fold).
+ */
+const awayUpdate = (row: BotChatRow, away: BotAwaySpan): boolean => row.kind === 'message' && row.message.author === 'bot' &&
+  (row.message.kind === 'run_report' || row.message.kind === 'notice') && row.message.seq >= away.from && row.message.seq <= away.to &&
+  !waitsOnOwner(row.message) && !row.message.scheduled && !row.message.error && !row.message.systemLine && !exchangeSender(row)
+
+/**
+ * What came while the owner was away, grouped into one "While you were away" view (docs/plans/bot-one-person.md, "The
+ * bot notices you"): the bot's updates in `away` (`awayUpdate`) move together to where the first of them is, each drawn
+ * as one line (`awayLine`) that opens into its message. Display only: the messages stay as they are. Fewer than two
+ * are not grouped; then the rows are as given.
+ */
+export function awayGroup(rows: BotChatRow[], away: BotAwaySpan | undefined): { rows: BotChatRow[]; group?: BotAwayGroup } {
+  if (!away) return { rows }
+  const updates = rows.filter((row) => awayUpdate(row, away))
+  if (updates.length < 2) return { rows }
+  const start = rows.indexOf(updates[0]!)
+  const grouped = new Set(updates)
+  return {
+    rows: [...rows.slice(0, start), ...updates, ...rows.slice(start).filter((row) => !grouped.has(row))],
+    group: { id: (updates[0] as Extract<BotChatRow, { kind: 'message' }>).message.id, start, end: start + updates.length }
+  }
+}
+
+/** An update's line in "While you were away": its opening line, which a report writes to stand on its own. */
+export function awayLine(message: Pick<BotChatMessage, 'text' | 'plainFrom' | 'attachments'>): string {
+  const words = (message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
+  const first = words.split('\n').map((line) => replyPreviewText(line, 140)).find(Boolean)
+  return first ?? (message.attachments?.length ? (message.attachments.length === 1 ? 'Sent a file' : `Sent ${message.attachments.length} files`) : 'An update')
 }
 
 /** One thread by its id; one bot by its id when both rows keep it, else by the name (and computer, for offered rows) each holds. */

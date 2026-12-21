@@ -151,6 +151,11 @@ export interface BotChatMessage {
   actionSentAt?: string
   /** Only delivered text reminders carry snooze replies; older services omit it. */
   reminder?: { expiresAt?: string; snoozedUntil?: string }
+  /**
+   * What a schedule or a reminder the owner set brought (its run, its report, its line): the owner asked for it, so the
+   * chat never groups it into "While you were away".
+   */
+  scheduled?: true
   seq: number
   id: string
   at: string
@@ -216,6 +221,14 @@ export interface BotChatMessage {
    */
   plainFrom?: number
 }
+
+/**
+ * How long a bot's messages are held after its owner last typed in its message box (`bots.chat.typing`): they post
+ * right after the owner's message, or once this passes with no more typing, so a closed laptop never holds a bot.
+ */
+export const BOT_TYPING_HOLD_MS = 10_000
+/** How often a window or phone says, at most, that the owner is still typing to a bot (`bots.chat.typing`). */
+export const BOT_TYPING_SIGNAL_MS = 3_000
 
 /**
  * Whether a bot's message carries something that waits on the owner: an open question, permission ask, held action or
