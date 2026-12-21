@@ -197,6 +197,94 @@ describe('bot browser human handoff waiting', () => {
     expect(f.store.activation(w2.workId)).toMatchObject({ status: 'failed' })
   })
 
+  it('prioritizes open browser ask over offlineEnd on [provider_timeout] and respects offline after early Resume', async () => {
+    let isOnline = true
+    const f = botFixture({
+      browser: {
+        closeBot: async () => undefined,
+        forgetBot: async () => undefined,
+        resumeAsk: () => ({ ok: true }),
+        cancelAsk: () => undefined
+      }
+    })
+    f.host.connectivity = { online: async () => isOnline }
+    openFixtures.push(f)
+
+    const { botId, firstActivation } = await createBot(f)
+    const chatTurn = await start(f, firstActivation, 1)
+    const wOpen = await makeWork(f, botId, firstActivation, 'Outage with open ask')
+    const wEarly = await makeWork(f, botId, firstActivation, 'Outage after early resume')
+    const wNormal = await makeWork(f, botId, firstActivation, 'Outage without ask')
+    await finish(f, chatTurn.payload, 'completed', { text: 'Started.' })
+    isOnline = false
+
+    // 1. Open ask + stale offline flag + [provider_timeout] during outage:
+    //    must park on browser_human (clearing offline), never auto-dispatch on reconnect before explicit Resume.
+    expect(f.bots.parkBrowserAsk({
+      threadId: wOpen.turn.payload.threadId,
+      runId: wOpen.turn.payload.runId,
+      tabId: 'tab-net-open',
+      askId: 'ask_net_open',
+      reason: 'Complete MFA',
+      title: 'MFA',
+      url: 'https://mfa.example.test/'
+    })).toBe(true)
+    f.store.setOffline(wOpen.workId, true)
+    await finish(f, wOpen.turn.payload, 'failed', { outcome: { error: '[provider_timeout] Timed out after 180s' } })
+    expect(f.store.activation(wOpen.workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human', offline: false })
+
+    // Internet comes back and any scheduled timers fire: still NO dispatch 2 before explicit Resume.
+    isOnline = true
+    for (const timer of f.timers.splice(0)) timer.fn()
+    await flush()
+    expect(f.store.dispatches(wOpen.workId)).toHaveLength(1)
+    expect(f.store.activation(wOpen.workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
+
+    // Explicit Resume runs exactly one continuation dispatch and posts one final report.
+    expect(f.bots.resumeBrowserAsk(botId, wOpen.workId, 'ask_net_open')).toEqual({ resumed: true })
+    await flush()
+    const d2 = await start(f, wOpen.workId, 2)
+    await finish(f, d2.payload, 'completed', { text: 'MFA work finished.' })
+    expect(f.store.activation(wOpen.workId)).toMatchObject({ status: 'done', endReason: null, offline: false })
+    expect(f.store.dispatches(wOpen.workId)).toHaveLength(2)
+    expect(chatOf(f, botId).filter((m) => m.text.includes('MFA work finished.'))).toHaveLength(1)
+
+    // 2. Early Resume happened first while offline: respect offline handling, then resume once online.
+    isOnline = false
+    expect(f.bots.parkBrowserAsk({
+      threadId: wEarly.turn.payload.threadId,
+      runId: wEarly.turn.payload.runId,
+      tabId: 'tab-net-early',
+      askId: 'ask_net_early',
+      reason: 'Confirm prompt',
+      title: 'Confirm',
+      url: 'https://confirm.example.test/'
+    })).toBe(true)
+    expect(f.bots.resumeBrowserAsk(botId, wEarly.workId, 'ask_net_early')).toEqual({ resumed: true })
+    await finish(f, wEarly.turn.payload, 'failed', { outcome: { error: '[provider_timeout] Timed out offline' } })
+    expect(f.store.activation(wEarly.workId)).toMatchObject({ status: 'running', offline: true })
+    expect(f.store.dispatches(wEarly.workId)).toHaveLength(1)
+
+    isOnline = true
+    for (const timer of f.timers.splice(0)) timer.fn()
+    await flush()
+    expect(f.store.activation(wEarly.workId)).toMatchObject({ status: 'running', offline: false })
+    expect(f.store.dispatches(wEarly.workId)).toHaveLength(2)
+    const earlyD2 = await start(f, wEarly.workId, 2)
+    await finish(f, earlyD2.payload, 'completed', { text: 'Early resume finished.' })
+    expect(f.store.activation(wEarly.workId)).toMatchObject({ status: 'done', endReason: null, offline: false })
+
+    // 3. Normal no-ask [provider_timeout] during outage still waits for internet and recovers.
+    isOnline = false
+    await finish(f, wNormal.turn.payload, 'failed', { outcome: { error: '[provider_timeout] Network down' } })
+    expect(f.store.activation(wNormal.workId)).toMatchObject({ status: 'running', offline: true })
+    isOnline = true
+    for (const timer of f.timers.splice(0)) timer.fn()
+    await flush()
+    expect(f.store.activation(wNormal.workId)).toMatchObject({ status: 'running', offline: false })
+    expect(f.store.dispatches(wNormal.workId)).toHaveLength(2)
+  })
+
   it('cancels the parked ask on Stop and ends parked work cleanly when the tab closes', async () => {
     const cancelled: Array<{ tabId: string; askId: string }> = []
     const f = botFixture({

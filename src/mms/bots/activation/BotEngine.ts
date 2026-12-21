@@ -7913,10 +7913,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const unknown = this.store.unknownCalls(row.id).some((call) => !call.acknowledged)
         if (!unknown) {
           const error = typeof run.outcome?.error === 'string' ? run.outcome.error : undefined
-          // Ended while the internet was gone: it waits and continues, never a failure.
-          if ((row.offline || (run.status === 'failed' && isConnectionFailure(error))) && await this.offlineEnd(row, main)) return
-          // The turn reached its runtime's cap on model turns: the turn ended, not the work, which goes on while it has room.
-          if (run.status === 'failed' && isProviderTurnCap(error)) return this.continueAfterTurnCap(row, main, text)
           const browserAsk = this.browserAsks.get(row.id)
           if (
             run.status === 'failed' &&
@@ -7926,13 +7922,31 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
             row.lane === 'run' &&
             WORK_WAIT_RULES.browser_human.allows(row)
           ) {
+            if (browserAsk.card.status === 'open') {
+              const parked = this.recorded(row, () => {
+                if (row.offline) this.store.setOffline(row.id, false)
+                if (!this.park(row, 'browser_human', ['running'], 'browser_human')) return undefined
+                return this.store.activation(row.id)!
+              })
+              if (parked) {
+                this.clearInternetCheck(row.id)
+                this.parkForQuestion(parked, main)
+              }
+              return
+            }
+            // Early Resume already answered the ask: respect offline handling if the connection is down.
+            if ((row.offline || isConnectionFailure(error)) && await this.offlineEnd(row, main)) return
             const parked = this.recorded(row, () => {
-              if (!this.park(row, 'browser_human', ['running'], browserAsk.card.status === 'open' ? 'browser_human' : 'browser_resumed')) return undefined
+              if (!this.park(row, 'browser_human', ['running'], 'browser_resumed')) return undefined
               return this.store.activation(row.id)!
             })
             if (parked) this.parkForQuestion(parked, main)
             return
           }
+          // Ended while the internet was gone: it waits and continues, never a failure.
+          if ((row.offline || (run.status === 'failed' && isConnectionFailure(error))) && await this.offlineEnd(row, main)) return
+          // The turn reached its runtime's cap on model turns: the turn ended, not the work, which goes on while it has room.
+          if (run.status === 'failed' && isProviderTurnCap(error)) return this.continueAfterTurnCap(row, main, text)
           return this.failActivation(row, error ?? run.status)
         }
       }
@@ -8683,7 +8697,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (input.network) this.store.setOffline(row.id, false)
       return { kind: 'sent', dispatch: this.store.dispatch(row.id, n)! }
     })
-    if (decided.kind === 'sent' && input.browserResumed && this.browserAsks.get(row.id)?.card.status === 'resumed') {
+    if (decided.kind === 'sent' && (input.browserResumed || input.network) && this.browserAsks.get(row.id)?.card.status === 'resumed') {
       this.browserAsks.delete(row.id)
     }
     if (decided.kind === 'fail') {
