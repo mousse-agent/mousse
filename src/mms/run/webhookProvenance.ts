@@ -2,7 +2,7 @@ import type { RunEngine } from './RunEngine'
 import type { DelegationStatus, RunStatus } from './types'
 import { scheduledReceiptIsWebhook } from '../scheduled/ScheduledJobStore'
 
-const CONTINUATION_SOURCES: ReadonlySet<string> = new Set(['resume', 'resume_now', 'provider-continuation'])
+const CONTINUATION_SOURCES: ReadonlySet<string> = new Set(['resume', 'resume_now', 'provider-continuation', 'restart'])
 const MAX_DEPTH = 64
 
 export interface RunTreeNode {

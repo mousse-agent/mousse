@@ -99,6 +99,26 @@ describe('FolderAccessGate', () => {
     expect(await settledSoon(held)).toBe(false)
   })
 
+  // A request's folder answers, but its Git lookup answers only after the stuck time, as on a busy computer whose
+  // main thread was held past it. Only another volume can count as not answering.
+  it.each([
+    { on: 'the system volume', folder: '/Users/me/code/app', notAnswering: null },
+    { on: 'another volume', folder: '/Volumes/Usb/code/app', notAnswering: '/Volumes/Usb/code/app' }
+  ])('a Git lookup on $on that outlasts the stuck time', async ({ folder, notAnswering }) => {
+    const lookup = deferred()
+    const gate = fakeGate({ probe: async () => undefined, commonDir: () => lookup.promise.then(() => null), stuckAfterMs: 20 })
+    const request = gate.ready([folder], { whenNotAnswering: 'fail' })
+    const settled = await settledSoon(request)
+    lookup.resolve()
+    if (notAnswering) {
+      expect(settled).toBe(true)
+      await expect(request).rejects.toMatchObject({ code: 'folder_not_answering', volume: notAnswering })
+    } else {
+      expect(settled).toBe(false)
+      await expect(request).resolves.toBeUndefined()
+    }
+  })
+
   it('a symlink on the system volume into another volume waits on that volume', async () => {
     const gate = fakeGate({
       lstat: async (path) => ({ isSymbolicLink: () => path === '/Users/me/usb' }),

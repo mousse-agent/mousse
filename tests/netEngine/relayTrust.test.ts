@@ -117,4 +117,23 @@ describe('a device’s relay row', () => {
     expect(row).toEqual({ offered: [MOUSSE, STRANGER, 'relay://203.0.113.5:443'], kinds: { [MOUSSE]: 'mousse', [STRANGER]: 'other', 'relay://203.0.113.5:443': 'other' } })
     expect(JSON.stringify(row)).not.toMatch(/mousse\.work|region/)
   })
+
+  it('keeps an automatically approved Mousse relay without an approval source, while still hiding an own relay without one', () => {
+    const peers = readPeerRelays({
+      peers: [
+        {
+          identity: MAC.toUpperCase(),
+          relay: {
+            routes: [
+              { destination: MOUSSE, relay_kind: 'mousse', from: 'manifest', approved: true, source: null },
+              { destination: OWN, relay_kind: 'own', from: 'manifest', approved: true, source: null },
+              { destination: STRANGER, relay_kind: 'other', from: 'manifest', approved: true, source: null }
+            ]
+          }
+        }
+      ]
+    })
+    const row = deviceRelay({ ...view({}), peers }, MAC, Date.now())
+    expect(row).toEqual({ allowed: [MOUSSE], kinds: { [MOUSSE]: 'mousse' } })
+  })
 })

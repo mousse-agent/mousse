@@ -765,7 +765,15 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
   // The cost order the route selector uses: the cheapest healthy route is the one in use.
   for (const check of device.routeChoice?.checks ?? []) {
     const row = routes.find(route => route.key === check.key)
-    if (check.standby || !row || row.state === 'in use' || unreachable || (device.sshParked && row.cls === 'ssh')) continue
+    if (
+      check.standby ||
+      !row ||
+      row.state === 'in use' ||
+      (device.dialledThere && device.route === 'lan' && row.key === 'local') ||
+      unreachable ||
+      (device.sshParked && row.cls === 'ssh')
+    )
+      continue
     row.state = check.failed ? 'failed' : check.ms === undefined ? 'not confirmed' : 'available'
     row.why = check.busy
       ? 'Check delayed'

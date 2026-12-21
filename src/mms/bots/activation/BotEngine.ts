@@ -11046,6 +11046,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return role === 'home' || role === 'notices' ? 'activation' : role === 'activation' || role === 'context' || role === 'subagent' ? role : undefined
   }
 
+  /**
+   * Whether the bots carry `threadId`'s work on after a restart themselves: a bot's own thread, or one a bot's open job
+   * runs on (its job's notice recovers the cut-off run). The run engine's boot leaves those to them (SPEC §12.9).
+   */
+  carriesOnAfterRestart(threadId: string): boolean {
+    if (this.roleOf(threadId) !== undefined) return true
+    try {
+      return this.store.hasOpenJobOn(threadId)
+    } catch {
+      // Unreadable: the bots may own it, so a thread turn does not carry it on.
+      return true
+    }
+  }
+
   /** The threads `botId` started from any of its threads (its chat, its work), as `BotEngineHost.launchedThreads` lists them. */
   launchedThreads(botId: string): BotLaunchedThread[] {
     if (!this.host.launchedThreads) return []

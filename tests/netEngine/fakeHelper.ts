@@ -842,6 +842,7 @@ export interface FakePlus {
 
 export class FakeHelper {
   delayNextPreferenceRead = false
+  rttMs?: number
   alive = true
   /** Every request its app sent, in order. */
   readonly requests: Array<Record<string, any>> = []
@@ -1768,6 +1769,13 @@ export class FakeHelper {
           if (this.refusedWays.has(String(message.way))) return reply({ error: 'route_not_allowed' })
           return message.activate ? reply({ error: 'timeout' }) :
             message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
+        case 'conn.rtt': {
+          if (!this.lists('direct-status') || typeof this.rttMs !== 'number')
+            return reply({ error: 'unknown_op', reason: 'conn.rtt' })
+          const conn = this.conns.get(Number(message.conn))
+          if (!conn || !conn.up) return reply({ error: 'peer_offline' })
+          return reply({ ms: this.rttMs })
+        }
         case 'dial': {
           if (this.paused) return reply({ error: 'paused', reason: this.paused })
           const target = String(message.identity)

@@ -70,6 +70,11 @@ export interface MmsStopRequest {
   token: string
   requestedAt: string
   requesterPid?: number
+  /**
+   * Why the stop was asked for (`gui-quit`, `service-stop`, `update`, ...): the daemon shuts down with it as its reason,
+   * so the next boot knows whether a person quit Mousse or it restarted (`daemonStopCauseOf`). Absent: `stop-request`.
+   */
+  reason?: string
 }
 
 export type RuntimeFileInspection =
@@ -383,11 +388,12 @@ export function resolveRuntimeStatus(homeDir: string): {
   return { running: true, record, staleRemoved: false, owner }
 }
 
-export function writeStopRequest(homeDir: string, token: string): MmsStopRequest {
+export function writeStopRequest(homeDir: string, token: string, reason?: string): MmsStopRequest {
   const request: MmsStopRequest = {
     token,
     requestedAt: new Date().toISOString(),
-    requesterPid: process.pid
+    requesterPid: process.pid,
+    ...(reason ? { reason } : {})
   }
   writeJsonAtomic(getMmsStopRequestPath(homeDir, token), request)
   return request
@@ -400,7 +406,8 @@ function parseStopRequestFile(path: string): MmsStopRequest | null {
     return {
       token: raw.token,
       requestedAt: typeof raw.requestedAt === 'string' ? raw.requestedAt : new Date().toISOString(),
-      requesterPid: typeof raw.requesterPid === 'number' ? raw.requesterPid : undefined
+      requesterPid: typeof raw.requesterPid === 'number' ? raw.requesterPid : undefined,
+      ...(typeof raw.reason === 'string' && raw.reason ? { reason: raw.reason.slice(0, 256) } : {})
     }
   } catch {
     return null

@@ -45,4 +45,32 @@ describe('files_attach from a vendor turn', () => {
     expect(reply.content).toBe('Here is the report.')
     expect(reply.handedFiles).toEqual([expect.objectContaining({ id: answer.attached[0].id, name: 'report.md', path: report, caption: 'This week', type: 'text' })])
   })
+
+  it('auto-attaches user-facing artifacts reported by the runtime at turn end without duplicating explicit files_attach calls', async () => {
+    const artifact = join(folder, 'writeup.md')
+    writeFileSync(artifact, '# Writeup v1\n')
+    const explicit = join(folder, 'explicit.md')
+    writeFileSync(explicit, '# Explicit\n')
+    let explicitResult: ToolCallResult | undefined
+    const vendor = new VendorAdapter(async ({ mcp, sink }) => {
+      sink.artifact?.({ path: artifact, caption: 'First draft' })
+      // Editing the same artifact later in the turn should attach the final version once.
+      writeFileSync(artifact, '# Writeup v2 final\n')
+      sink.artifact?.({ path: artifact, caption: 'Theory-focused write-up' })
+      // If the agent also explicitly calls files_attach for a user-facing artifact, files_attach must succeed and not duplicate.
+      sink.artifact?.({ path: explicit, caption: 'Auto caption' })
+      explicitResult = await callTool(mcp!, 'files_attach', { files: [{ path: explicit, name: 'Custom.md', caption: 'Explicit caption' }] })
+      return 'Saved both.'
+    })
+    d = await vendorDaemon([vendor])
+    await d.send('Write the write-up')
+
+    expect(explicitResult?.isError).toBeUndefined()
+    const reply = replies().at(-1)!
+    expect(reply.handedFiles).toHaveLength(2)
+    expect(reply.handedFiles).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: explicit, name: 'Custom.md', caption: 'Explicit caption' }),
+      expect.objectContaining({ path: artifact, name: 'writeup.md', caption: 'Theory-focused write-up', size: '# Writeup v2 final\n'.length })
+    ]))
+  })
 })

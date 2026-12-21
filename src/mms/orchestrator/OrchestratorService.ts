@@ -21,7 +21,7 @@ import { goalNote, type GoalTurnOutcome } from '../../shared/threadGoal'
 import { AppletStore } from '../applets/AppletStore'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
 import { checkHandedFiles } from '../handedFiles/attach'
-import type { HandedFile } from '../../shared/handedFiles'
+import { MAX_HANDED_FILES, type HandedFile } from '../../shared/handedFiles'
 import { AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
 import { appletRevisionFromEdits, readAppletSource } from '../applets/appletSource'
 import { logDebug, logWarn } from '../log/diag'
@@ -33,7 +33,7 @@ import { TaskWriterAuthority } from '../agents/TaskWriterAuthority'
 import { createAgentToolAccess } from '../agents/WorkspaceAccessPolicy'
 import type { AgentWorkspacePolicy } from '../../shared/agentEpisodes'
 import { AsyncLocalStorage } from 'async_hooks'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { atomicWriteJsonSync as writeSetupRetry } from '../data/AtomicFs'
@@ -159,6 +159,7 @@ import { WebTools } from './WebTools'
 import { stableStringify } from '../run/json'
 import { toolArgsDigest } from '../run/tools/argsDigest'
 import { closeStaleActivity, cutOffActivityOf, formatRestartNote, isOpenActivityRow, RESTART_INTERRUPTED_TEXT, RESTART_UNSENT_TEXT } from '../run/restartNote'
+import { continuingLine, RESTART_SOURCE } from '../run/restartContinuation'
 import { ThreadResidency } from './ThreadResidency'
 import { isDeepStrictEqual } from 'node:util'
 import type { ContinuationInfo, NamingOrigin, OneShotTask, ProviderTaskEnd } from '../harness/driver'
@@ -1462,7 +1463,7 @@ function launchedFilter(opts: { onlyLaunched?: readonly string[]; launchedSince?
 function restartTurnEnd(cause: RestartCause | undefined, crashed: () => boolean): Pick<TurnEnd, 'cause' | 'reason'> {
   if (cause === 'crash') return { cause: 'crash' }
   if (cause === 'storage_full') return { cause: 'crash', reason: 'disk_full' }
-  if (cause === 'requested') return { cause: 'daemon_restart' }
+  if (cause === 'requested' || cause === 'update' || cause === 'quit') return { cause: 'daemon_restart' }
   return { cause: crashed() ? 'crash' : 'daemon_restart' }
 }
 
@@ -3744,12 +3745,15 @@ export class OrchestratorService extends EventEmitter {
     this.cancelQueuedRuns(gone.map((item) => item.runId))
   }
 
-  /** Startup: goals the previous daemon left working are stopped before any queue drains (`ThreadGoals.recoverAtStartup`). */
-  private recoverGoalsOnce(): void {
+  /**
+   * Startup: goals the previous daemon left working are stopped before any queue drains (`ThreadGoals.recoverAtStartup`),
+   * except where the restart carries the thread's work on (`keepsWorking`).
+   */
+  private recoverGoalsOnce(keepsWorking: (threadId: string) => boolean = () => false): void {
     if (this.goalsRecovered || !this.threadStore) return
     this.goalsRecovered = true
     try {
-      this.goals.recoverAtStartup(this.threadStore.listAllThreads())
+      this.goals.recoverAtStartup(this.threadStore.listAllThreads().filter((thread) => !keepsWorking(thread.id)))
     } catch (error) {
       console.warn('goals cut off by a restart could not be recovered', { error: error instanceof Error ? error.message : String(error) })
     }
@@ -4161,6 +4165,7 @@ export class OrchestratorService extends EventEmitter {
     if (active === this.providerBackground.has(threadId)) return
     if (active) this.providerBackground.add(threadId)
     else this.providerBackground.delete(threadId)
+    this.recordProviderBackground(threadId)
     this.backgroundWorkChanged(threadId)
     try {
       this.runtimeManager?.setPendingBackgroundWork(threadId, active)
@@ -4177,7 +4182,22 @@ export class OrchestratorService extends EventEmitter {
   setProviderBackgroundTasks(threadId: string, tasks: ProviderBackgroundTask[]): void {
     if (tasks.length) this.providerBackgroundTasks.set(threadId, tasks.map((task) => ({ ...task, description: task.description.replace(/\s+/g, ' ').trim().slice(0, 200) })))
     else if (!this.providerBackgroundTasks.delete(threadId)) return
+    this.recordProviderBackground(threadId)
     this.backgroundWorkChanged(threadId)
+  }
+
+  /**
+   * Keeps on disk what a restart would cut off of the provider's background work for `threadId` (SPEC §12.9): the work
+   * lives in the provider's process, and the next boot tells the thread what stopped. A shutdown leaves the record as it
+   * is: the provider ending its work as the daemon stops is the cut-off it records.
+   */
+  private recordProviderBackground(threadId: string): void {
+    if (this.lifecycle.stopping) return
+    try {
+      this.runEngine.backgroundWork.record(threadId, this.providerBackground.has(threadId) ? this.providerBackgroundTasks.get(threadId) ?? [] : null)
+    } catch (error) {
+      console.warn('background work could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /**
@@ -4720,14 +4740,24 @@ export class OrchestratorService extends EventEmitter {
   /** The threads whose runs this boot cut off (`recoverRunEngineOnBoot`): the restart settles their agents and tasks too. */
   restartCutOffThreads: string[] = []
 
-  /** Boot reconciliation: runs the previous daemon left active become interrupted. */
-  recoverRunEngineOnBoot(): string[] {
+  /**
+   * Boot reconciliation: runs the previous daemon left active become interrupted, and the work a restart cut off carries
+   * on by itself unless a person quit Mousse or turned that off (SPEC §12.9, `runs.resumeAfterRestart`).
+   */
+  recoverRunEngineOnBoot(options: { carriedOnElsewhere?: (threadId: string) => boolean } = {}): string[] {
     const engine = this.runEngine
-    const { interrupted, uncertain } = engine.reconcileOnBoot({ queued: (run) => this.queueCarriesRun(run.threadId, run.runId) })
+    const boot = engine.reconcileOnBoot({
+      queued: (run) => this.queueCarriesRun(run.threadId, run.runId),
+      continueWork: this.runSettings().resumeAfterRestart,
+      ...(options.carriedOnElsewhere ? { carriedOnElsewhere: options.carriedOnElsewhere } : {})
+    })
+    const { interrupted, uncertain } = boot
     this.restartCutOffThreads = [...new Set([...interrupted, ...uncertain].map((runId) => engine.getRun(runId)?.threadId).filter((id): id is string => Boolean(id)))]
     // Before the restart transcripts: a message the provider read before the stop goes into its transcript first.
     this.recoverQueueOnBoot()
-    this.recoverGoalsOnce()
+    // A goal keeps working when the restart carries its thread's work on; otherwise it shows as stopped.
+    const notContinued = new Set(boot.notContinued)
+    this.recoverGoalsOnce((threadId) => boot.continues && !notContinued.has(threadId))
     this.writeRestartTranscripts()
     for (const runId of interrupted) {
       this.emit('run-interrupted-on-boot', { threadId: engine.getRun(runId)?.threadId, runId })
@@ -4821,6 +4851,8 @@ export class OrchestratorService extends EventEmitter {
           session.messages = saved.messages
         }
         if (movedOn) continue
+        // A turn the restart carries on shows its continuation starting instead (SPEC §12.9).
+        if (engine.restartContinuationOf(lastRun.runId)) continue
         // As after a Stop: the thread shows its last turn stopped, with Continue, until another turn runs. Like every
         // turn phase it lives in memory; the transcript line is what a later restart keeps.
         this.setTurnPhase(threadId, 'stopped', { turnId: lastRun.runId, ...(lastRun.status === 'uncertain' ? { uncertain: { runId: lastRun.runId, tools } } : {}) })
@@ -8760,6 +8792,26 @@ export class OrchestratorService extends EventEmitter {
       this.skipUnstartableTurn(entry?.payload ?? stored, entry, this.runEngine.getRun(run.runId) ?? run)
       return
     }
+    // A restart's continuation (SPEC §12.9) that another turn of its thread follows has nothing left to carry on: that
+    // turn takes the restart note. Busy with a turn that is not in its lane yet, it waits for it.
+    if (run?.source === RESTART_SOURCE) {
+      const session = this.getOrCreateSession(run.threadId)
+      // The admission a queue drain took for this very run (it went into the queue when it could not start) is its own.
+      const ownAdmission = entry?.payload.admissionHeld === true || session.admissionRunId === run.runId
+      const busy = (session.turnAdmitted && !ownAdmission) || session.activeTurn !== null || this.runEngine.getActiveRun(run.threadId) !== null
+      const followed = busy && this.runEngine.outbox.listForThread(run.threadId).some((other) =>
+        other.kind === 'turn.start' && other.effectId !== effect.effectId && (other.status === 'pending' || other.status === 'running'))
+      if (followed || session.deleted || this.runEngine.restartContinuationSuperseded(run)) {
+        this.markRun(run.runId, (engine, id) => {
+          if (engine.getRun(id)?.status === 'queued') engine.markTerminal(id, 'cancelled', { error: 'superseded' })
+        })
+        this.skipUnstartableTurn(entry?.payload ?? stored, entry, this.runEngine.getRun(run.runId) ?? run)
+        // What was queued behind it goes on now.
+        if (!session.deleted) this.scheduleQueueDrain(session)
+        return
+      }
+      if (busy) throw new EffectDeferredError(this.wakeBusyDeferMs, 'thread_busy')
+    }
     if (entry) entry.started = true
     // The in-memory payload keeps image data the durable payload omits. Without it the sender is
     // gone (another orchestrator instance), so this executor does not inherit its admission.
@@ -8931,8 +8983,9 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A `turn.start` the worker never claimed before shutdown: cancel the effect, release the
-   * admission it held and fail the sender. A queue item keeps its claim settlement to the drain's
-   * failure path (its run stays queued with the item); a direct send's run is interrupted.
+   * admission it held and fail the sender. The run stays queued: a queue item's with the item (the
+   * drain's failure path settles its claim), a direct send's for the next boot, where reconciler rule 5
+   * starts it again from the send its effect stored (SPEC §12.9).
    */
   private abandonTurnStart(runId: string, entry: TurnResult): void {
     entry.abandoned = true
@@ -8954,11 +9007,6 @@ export class OrchestratorService extends EventEmitter {
     if (session && !session.activeTurn) {
       session.turnAdmitted = false
       session.admissionRunId = undefined
-    }
-    if (!payload.queueItemId) {
-      this.markRun(runId, (engine, id) => {
-        if (engine.getRun(id)?.status === 'queued') engine.markTerminal(id, 'interrupted', { interruptedBy: 'daemon_restart' })
-      })
     }
     entry.reject(Object.assign(new Error('Profile work is shutting down'), { code: 'profile_draining' }))
   }
@@ -9527,7 +9575,7 @@ export class OrchestratorService extends EventEmitter {
         earlier = engine.getRun(run.outcome.continuationOf)
         // A continuation whose original cannot be read: the strictest mode, never the thread's own.
         if (!earlier) return 'ask'
-      } else if (run.source === 'provider-continuation') {
+      } else if (run.source === 'provider-continuation' || run.source === RESTART_SOURCE) {
         // The run whose work it carries on is the latest earlier run that bound a turn: a run refused or cancelled
         // before it started ran nothing and authorizes nothing, so it is passed over. None found: the strictest mode.
         const executed = engine.listRuns(threadId)
@@ -12218,7 +12266,7 @@ export class OrchestratorService extends EventEmitter {
       this.addSystemMessage(
         afterReset ? `Continuing run ${source.ordinal} after the usage limit reset.`
           : isProviderTurnCap(outcome?.error) ? `Continuing run ${source.ordinal}, which took the most steps one turn may take.`
-            : restarted ? `Continuing run ${source.ordinal} after a restart.`
+            : restarted ? continuingLine(source.ordinal, outcome?.restartCause)
               : `Continuing run ${source.ordinal}.`
       )
     } catch (error) {
@@ -12226,16 +12274,23 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** SPEC §12.5 step 5: the first turn after a daemon restart shows what was cut off, once. */
-  private deliverRestartNote(threadId: string, runId: string | undefined): void {
+  /**
+   * SPEC §12.5 step 5: the first turn after a daemon restart shows what was cut off, once, and returns it for the turn's
+   * prompt: a transcript row alone never reaches a runtime, so the agent is told in the message it gets.
+   */
+  private deliverRestartNote(threadId: string, runId: string | undefined): string | undefined {
     const engine = this.runEngine
-    if (!runId) return
+    if (!runId) return undefined
     try {
       const note = engine.takeRestartNote(threadId, runId)
+      if (!note) return undefined
       // The saved items of the cut-off runs, so the note also names Claude and Codex work the tool ledger never saw.
-      if (note) this.addSystemMessage(formatRestartNote({ ...note, cutOffActivity: cutOffActivityOf(this.messages, note.runIds) }))
+      const text = formatRestartNote({ ...note, cutOffActivity: cutOffActivityOf(this.messages, note.runIds) })
+      this.addSystemMessage(text)
+      return text
     } catch (error) {
       console.warn('run engine restart note failed', { runId, error: error instanceof Error ? error.message : String(error) })
+      return undefined
     }
   }
 
@@ -12452,11 +12507,13 @@ export class OrchestratorService extends EventEmitter {
    * After a turn returns or throws: a run handed to the turn must end terminal
    * unless the turn put it back on the queue (lease race / released claim keep the runId).
    */
-  private settleRunAfterTurn(runId: string | undefined, requeued: boolean, failure: unknown): void {
+  private settleRunAfterTurn(runId: string | undefined, requeued: boolean, failure: unknown, cutByShutdown = false): void {
     if (!runId) return
     this.markRun(runId, (engine, id) => {
       const run = engine.getRun(id)
       if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return
+      // A turn the profile's shutdown cut off is the next boot's to end (SPEC §12.9).
+      if (cutByShutdown && run.status !== 'queued') return
       // A paused run waits for its limit to reset; only `endPause` ends it.
       if (run.status === 'paused') return
       if (run.status === 'queued' && requeued) return
@@ -17064,7 +17121,7 @@ export class OrchestratorService extends EventEmitter {
       // A queue item that was never accepted stays on the queue and keeps its run queued.
       const requeued = turnResponse?.queued === true ||
         (opts?.queueItemId !== undefined && session.queue.some((item) => item.id === opts.queueItemId))
-      this.settleRunAfterTurn(opts?.runId, requeued, turnFailure)
+      this.settleRunAfterTurn(opts?.runId, requeued, turnFailure, !opts?.bot && (this.lifecycle.stopping || this.isShutdownAbort(opts?.externalSignal?.reason)))
       if (opts?.schedule && opts.runId && !requeued) this.reportScheduledOccurrence(session, opts.schedule, opts.runId, turnResponse)
       if (opts?.schedule) this.scheduledTurnThreads.delete(session.threadId)
       this.releaseSessionExecutionLease(session)
@@ -17489,8 +17546,9 @@ export class OrchestratorService extends EventEmitter {
         : opts?.agent
           ? agentOriginOf(opts.agent)
           : undefined
-      const source = opts?.schedule ? 'schedule' : opts?.source === 'remote' ? 'remote' : 'lease-race'
-      const internal = opts?.source === 'wake' || Boolean(opts?.subagentNotice?.length || opts?.settleNotice?.length)
+      // A restart's continuation stays one: its message is the agent's, never shown as the person's (SPEC §12.9).
+      const source = opts?.schedule ? 'schedule' : opts?.source === 'remote' ? 'remote' : opts?.source === RESTART_SOURCE ? RESTART_SOURCE : 'lease-race'
+      const internal = opts?.source === 'wake' || opts?.source === RESTART_SOURCE || Boolean(opts?.subagentNotice?.length || opts?.settleNotice?.length)
       const run = opts?.runId ? this.runEngine.getRun(opts.runId) : undefined
       const continued = run?.outcome?.continuationOf
       const approvalContinuation = run && continued && this.runEngine.approvals.listDeliveredToRun(run.runId).some((answer) => answer.runId === continued)
@@ -17915,14 +17973,17 @@ export class OrchestratorService extends EventEmitter {
 
     let runTerminalMarked = false
     // `resultText` is the turn's final reply; a delegated child run publishes it (SPEC §14.1).
+    // The reply is kept as the run's result (`thread_wait`, a parent's delegation): masked like the thread's messages,
+    // with each applet as a line, also one a stopped turn streamed whole but never published.
+    const keptResult = (resultText?: string): string | undefined => {
+      const named = resultText ? redactAppletFences(resultText) : resultText
+      const mask = named ? this.keptSecretMaskerFor?.(session.threadId) : undefined
+      return mask && named ? mask(named) : named
+    }
     const markRunTerminal = (status: 'completed' | 'interrupted' | 'failed', outcome?: { error?: string; interruptedBy?: 'user' | 'daemon_restart' | 'bot_wall'; usageLimitUntil?: string; usageLimitKind?: string }, resultText?: string): void => {
       if (runTerminalMarked) return
       runTerminalMarked = true
-      // The reply is kept as the run's result (`thread_wait`, a parent's delegation): masked like the thread's messages,
-      // with each applet as a line, also one a stopped turn streamed whole but never published.
-      const named = resultText ? redactAppletFences(resultText) : resultText
-      const mask = named ? this.keptSecretMaskerFor?.(session.threadId) : undefined
-      const kept = mask && named ? mask(named) : named
+      const kept = keptResult(resultText)
       this.markRun(engineRunId, (engine, id) => engine.markTerminal(id, status, outcome, { resultText: kept }))
       // The run's count record goes with it: no later attempt starts from fresh counts.
       this.harness.runSettled?.(engineRunId)
@@ -17931,7 +17992,7 @@ export class OrchestratorService extends EventEmitter {
     // not this turn's to run; it ends here, before any provider I/O.
     this.markRunStarting(engineRunId)
     turnBoundaryMark(session.threadId, 'starting')
-    this.deliverRestartNote(session.threadId, engineRunId)
+    const restartNote = this.deliverRestartNote(session.threadId, engineRunId)
     this.deliverContinuationNote(engineRunId)
     let conversationToolsUsed = false
     let providerProgress = false
@@ -18041,6 +18102,30 @@ export class OrchestratorService extends EventEmitter {
     const stagedApplets: AppletSubmission[] = []
     /** Files the model handed the person this turn (`files_attach`): the turn's last reply keeps them, however it ends. */
     const stagedFiles: HandedFile[] = []
+    /** User-facing artifacts written during this turn (e.g. Antigravity `ArtifactMetadata.UserFacing`): attached at turn end if not already handed via `files_attach`. */
+    const stagedArtifacts = new Map<string, { path: string; caption?: string }>()
+    let attaching: Promise<unknown> = Promise.resolve()
+    const finishHandedFiles = async (preferred?: string): Promise<void> => {
+      await attaching
+      if (!opts?.bot && stagedArtifacts.size > 0) {
+        const missing = [...stagedArtifacts.values()].filter((item) => {
+          if (!isAbsolute(item.path) && !session.projectCwd) return false
+          const target = resolve(session.projectCwd ?? '', item.path)
+          return !stagedFiles.some((file) => file.path === target || file.realPath === target)
+        })
+        const remaining = MAX_HANDED_FILES - stagedFiles.length
+        if (missing.length > 0 && remaining > 0) {
+          const { files } = await checkHandedFiles(
+            { files: missing.slice(0, remaining) },
+            { ...(session.projectCwd ? { folder: session.projectCwd } : {}), held: stagedFiles }
+          ).catch(() => ({ files: [] as HandedFile[] }))
+          const knownReal = new Set(stagedFiles.map((file) => file.realPath).filter((p): p is string => Boolean(p)))
+          stagedFiles.push(...files.filter((file) => !file.realPath || !knownReal.has(file.realPath)))
+        }
+        stagedArtifacts.clear()
+      }
+      this.keepHandedFiles(rowsAtStart, stagedFiles, preferred)
+    }
     let assistantText: string
     let aborted = false
     /** The turn ended where the person cut it with Send now (`TurnResult.noReply`): no text means no reply row. */
@@ -18279,7 +18364,7 @@ export class OrchestratorService extends EventEmitter {
       session.workspaceNoteGiven = folderNote ?? null
       // Approval decisions made while the agent could not be asked (SPEC §17.4) go in with the message that delivers
       // them: the hidden transcript row alone never reaches a runtime, whether it resumes its session or starts cold.
-      const prompted = [modelNote, goalText, workspaceNote, approvalNote, userContent].filter(Boolean).join('\n\n')
+      const prompted = [modelNote, goalText, workspaceNote, restartNote, approvalNote, userContent].filter(Boolean).join('\n\n')
       const priorMessages = session.messages.slice(0, turnPresentationStart)
       const turnStartHeadEntryId = latestModelHeadEntryId(priorMessages)
       const latestCp = this.runEngine.latestCheckpoint(session.threadId, instance.instanceId)
@@ -18384,6 +18469,10 @@ export class OrchestratorService extends EventEmitter {
           mirroredRun?.tool(event)
           // After the assembler: the call's row is open (or closed) when the delivery decides again.
           delivery.wake()
+        },
+        artifact: (item) => {
+          if (opts?.bot || turnInput.child?.readOnly) return
+          stagedArtifacts.set(item.path, item)
         },
         toolAwaiting: (callId, waiting) => {
           if (waiting) awaitingPerson.add(callId)
@@ -18495,7 +18584,6 @@ export class OrchestratorService extends EventEmitter {
       // `files_attach`: a thread's turn only (a bot's chat does not show a reply's files yet). A relative path is read from
       // the thread's folder. Calls are checked one at a time, each against what the ones before it staged, so two at once
       // never go past the reply's limit or stage the same file twice.
-      let attaching: Promise<unknown> = Promise.resolve()
       const onAttachFiles = opts?.bot ? undefined : (args: Record<string, unknown>) => {
         const checked = attaching.then(async () => {
           const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), held: stagedFiles })
@@ -18767,7 +18855,7 @@ export class OrchestratorService extends EventEmitter {
       runTerminalMarked = true
       this.harness.runSettled?.(engineRunId)
       this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
-      this.keepHandedFiles(rowsAtStart, stagedFiles)
+      await finishHandedFiles()
       const message = pausedLine(usagePause)
       this.addSystemMessage(message)
       this.setTurnPhase(session.threadId, 'paused', {
@@ -18802,7 +18890,7 @@ export class OrchestratorService extends EventEmitter {
         ? stoppedReplyText(stripActionBlocks(this.transcript.openAssistantContent() ?? '').trim(), this.transcript.closedReplies().map((reply) => stripActionBlocks(reply.content)), true)
         : undefined
       this.transcript.abandonAssistant(this.transcript.openAssistantContent() ?? '', false)
-      this.keepHandedFiles(rowsAtStart, stagedFiles)
+      await finishHandedFiles()
       const message = providerFailureText(providerError)
       const failure = retryRow ?? (this.addSystemMessage(message), this.messages.at(-1)!)
       if (failure === retryRow) {
@@ -18862,7 +18950,7 @@ export class OrchestratorService extends EventEmitter {
           this.emitMessageUpdated(updated)
         }
       }
-      this.keepHandedFiles(rowsAtStart, stagedFiles)
+      await finishHandedFiles()
       // SPEC §12.5: a profile shutdown is a restart, not a user's Stop; the next boot notes it.
       const restart = this.isShutdownAbort(turn.abort.signal.reason)
       // A bot's dispatch that ended at a wall waits for its owner; it was not stopped by a person.
@@ -18885,7 +18973,11 @@ export class OrchestratorService extends EventEmitter {
       const stoppedResult = partial && redactAppletTail(turnRows, partial)
       // The rows the turn ended on are on disk before its run is.
       await this.persistDurable()
-      markRunTerminal('interrupted', { interruptedBy: restart ? 'daemon_restart' : wall ? 'bot_wall' : 'user' }, stoppedResult)
+      // A shutdown leaves its run active: the next boot ends it and decides whether it carries on (SPEC §12.9). A bot's
+      // dispatch still ends here, as its dispatcher settles it in this process (bots recover their own work).
+      if (!restart || opts?.bot) markRunTerminal('interrupted', { interruptedBy: restart ? 'daemon_restart' : wall ? 'bot_wall' : 'user' }, stoppedResult)
+      // Its reply so far is kept as its end would keep it, for a parent or a wait that reads it once boot ends the run.
+      else this.markRun(engineRunId, (engine, id) => engine.keepResultText(id, keptResult(stoppedResult)))
       try {
         // A turn cut off by the service stopping saves where it ended and nothing more: it does not wait for its
         // repository or run Git while the service exits. The next turn's recovery takes its snapshot.
@@ -18985,7 +19077,7 @@ export class OrchestratorService extends EventEmitter {
         }
       }
     }
-    this.keepHandedFiles(rowsAtStart, stagedFiles, finalMessageId)
+    await finishHandedFiles(finalMessageId)
 
     // A bot's home thread keeps its chat reply without the name question it marked, which the chat posts as a message of
     // its own (docs/plans/what-bots-call-you.md); the turn's reply below is read with it. A reply whose applets were
@@ -19254,14 +19346,14 @@ export class OrchestratorService extends EventEmitter {
           const demoted = demoteSteerItems(disk, this.orphanedSteerIds(session, disk), { toFront: true })
           // The queue is held while the thread is paused (only the continue message of the pause goes), and while a
           // compaction runs. Read here, in the transaction the claim is written in.
-          const held = this.pausedHoldsQueue(threadId, demoted) || this.compactionHoldsQueue(threadId)
+          const held = this.pausedHoldsQueue(threadId, demoted) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId)
           const result = held ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
           claimed = result.claimed
           return result.items
         })
       } else {
         const demoted = demoteSteerItems(session.queue, this.orphanedSteerIds(session, session.queue), { toFront: true })
-        const held = this.pausedHoldsQueue(session.threadId, demoted) || this.compactionHoldsQueue(session.threadId)
+        const held = this.pausedHoldsQueue(session.threadId, demoted) || this.compactionHoldsQueue(session.threadId) || this.restartHoldsQueue(session.threadId)
         const result = held ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
         session.queue = result.items
         claimed = result.claimed
@@ -19363,7 +19455,7 @@ export class OrchestratorService extends EventEmitter {
         },
         reuseLastUser: false,
         // Internal notice turns still write their structured notice row; only synthetic CONTINUE_TEXT continuations stay hidden.
-        displayUserMessage: !(queued.internal && (isResumeSource(queued.source) || queued.source === GOAL_SOURCE)),
+        displayUserMessage: !(queued.internal && (isResumeSource(queued.source) || queued.source === GOAL_SOURCE || queued.source === RESTART_SOURCE)),
         queueItemId: queued.id,
         claimOwnerToken: claimToken,
         source: queued.source,
@@ -19383,7 +19475,9 @@ export class OrchestratorService extends EventEmitter {
             }
           : {}),
         // An agent's message drains as that agent's, whenever it runs.
-        ...(queued.origin?.kind === 'agent' ? { agent: agentOriginOf(queued.origin) } : {})
+        ...(queued.origin?.kind === 'agent' ? { agent: agentOriginOf(queued.origin) } : {}),
+        // A restart's continuation keeps the model its own start carried (the cut-off turn's).
+        ...(queued.source === RESTART_SOURCE ? this.restartContinuationModel(runId) : {})
       })
     }
     let started: Promise<OrchestratorResponse | undefined>
@@ -19444,6 +19538,24 @@ export class OrchestratorService extends EventEmitter {
     if (!paused) return false
     const next = listPendingQueue(items).find((item) => item.intent === 'normal' && item.state === 'pending')
     return !next || next.id !== paused.outcome?.pause?.resumeItemId
+  }
+
+  /** The model a restart's continuation was written with (its first `turn.start`), for when it runs from the queue. */
+  private restartContinuationModel(runId: string): { modelOverride?: ModelOverride } {
+    const payload = this.runEngine.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')?.payload as { modelOverride?: ModelOverride } | undefined
+    return payload?.modelOverride ? { modelOverride: payload.modelOverride } : {}
+  }
+
+  /**
+   * Whether a restart's continuation holds the thread's queue (SPEC §12.9): it carries on the turn the queued messages
+   * were waiting behind, so it goes first. Its turn's end, or its cancel, drains the queue.
+   */
+  private restartHoldsQueue(threadId: string): boolean {
+    try {
+      return this.runEngine.hasQueuedRestartContinuation(threadId)
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -19621,7 +19733,7 @@ export class OrchestratorService extends EventEmitter {
       )
       // A compaction another live process runs holds the queue; one a restart cut short holds nothing (its row was
       // settled as interrupted when the session loaded, and its saved hold is removed here).
-      if (!hasPendingNormal || this.pausedHoldsQueue(threadId, session.queue) || this.compactionHoldsQueue(threadId)) return
+      if (!hasPendingNormal || this.pausedHoldsQueue(threadId, session.queue) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId)) return
       // A queue a Stop held waits for the person, as it did before the restart (`heldAfterStop`). A message that only
       // waited for the lease (`waitsForLease`, held then by work in the process that stopped) was never held: it runs
       // first, as it would have once the lease was free, through the lease wait; a peer holding the lease at restart

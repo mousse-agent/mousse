@@ -33,7 +33,7 @@ import {
   MmsOwnerBusyError,
   resolveOwnerStatus
 } from '../../mms/ownership/MmsOwnerLease'
-import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause, STARTUP_FAILED_SHUTDOWN_REASON, STORAGE_FULL_SHUTDOWN_REASON } from '../daemonDiagnostics'
+import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause, type DaemonStopCause, STARTUP_FAILED_SHUTDOWN_REASON, STORAGE_FULL_SHUTDOWN_REASON } from '../daemonDiagnostics'
 import { capDaemonStartupOutput } from '../startupLog'
 import { installElectronDaemonQuit } from '../electronDaemonLifetime'
 import { resolveDaemonHostInvocation } from '../daemonHost'
@@ -158,7 +158,7 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
   /** The reason of the first shutdown request, kept until the service exists to record it on. */
   let stopReason: string | undefined
   /** The service once created, before it is on `state` (while it starts). */
-  let building: { noteStopCause(cause: 'requested' | 'crash' | 'storage_full'): void } | null = null
+  let building: { noteStopCause(cause: DaemonStopCause): void } | null = null
   const shutdown = async (reason: string, exitCode = 0): Promise<void> => {
     memoryMonitor?.stop()
     memoryMonitor = null
@@ -213,8 +213,10 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
   // sent while startup still runs is not left waiting for readiness.
   const checkStopRequest = (): void => {
     if (state.shuttingDown) return
-    if (!readStopRequest(homeDir, ownerToken)) return
-    void shutdown('stop-request')
+    const request = readStopRequest(homeDir, ownerToken)
+    if (!request) return
+    // Why it was asked for decides what the next boot carries on: nothing after a person quit Mousse.
+    void shutdown(request.reason ?? 'stop-request')
   }
 
   // A stop that arrives while startup is still running: stop what startup has
