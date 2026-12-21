@@ -31,7 +31,6 @@ let host: HTMLDivElement
 let root: Root
 let deleted: string[]
 let refuse: Record<string, string>
-let deleteReturned: ((returned: { threadId: string; name?: string; reason: string }) => void) | undefined
 
 const render = async (element: ReturnType<typeof createElement>) => { await act(async () => root.render(element)) }
 const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('button')]
@@ -52,8 +51,7 @@ beforeEach(() => {
         deleted.push(threadId)
       }),
       archive: vi.fn(async () => undefined),
-      pin: vi.fn(async () => undefined),
-      onDeleteReturned: (cb: typeof deleteReturned) => { deleteReturned = cb; return () => { deleteReturned = undefined } }
+      pin: vi.fn(async () => undefined)
     }
   }
   ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
@@ -160,23 +158,6 @@ describe('the Archived section', () => {
   })
 })
 
-describe('a delete storage cleanup could not finish', () => {
-  it('shows the thread back in Archived and says why', async () => {
-    useAppStore.setState({ projects: [], threads: [], activeThreadId: null, threadsSidebarView: 'threads', threadFeedOrder: [] })
-    await render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost)))
-    expect(deleteReturned).toBeTypeOf('function')
-    // The service lists it in Archived again, and tells every window why.
-    await act(async () => {
-      useAppStore.setState({ threads: [thread('back', { name: 'Fix login', archivedAt: at })] })
-      deleteReturned!({ threadId: 'back', name: 'Fix login', reason: '3 tries could not delete it: a file is in use' })
-    })
-    const toast = [...document.querySelectorAll<HTMLElement>('[role="status"], [role="alert"]')].find((element) => element.textContent?.includes("Couldn't delete"))
-    expect(toast?.textContent).toContain('Fix login')
-    expect(toast?.textContent).toContain('back in Archived')
-    expect(toast?.textContent).toContain('a file is in use')
-    expect(host.querySelector('[data-thread-id="back"]')).toBeTruthy()
-  })
-})
 
 describe('the words and the loop', () => {
   it('goes on after a failure and says which thread stayed', async () => {

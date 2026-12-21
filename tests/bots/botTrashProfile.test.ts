@@ -101,7 +101,7 @@ describe('deleting a bot through the real request path (archive, then the 30-day
     // Thirty days later the sweep deletes the threads for good and purges the memory, once.
     expect(await bots.sweepDeleted(Date.now() + 31 * 24 * 60 * 60_000)).toEqual(['review-bot'])
     // The delete answers once the threads are in the trash; storage cleanup removes them right after.
-    await services.storageCleanup.deletesSettled()
+    await services.deletesSettled()
     expect(services.threads.lifecycleStore.require(home).state).toBe('purged')
     expect(purged).toEqual(['review-bot'])
     expect(await bots.sweepDeleted(Date.now() + 32 * 24 * 60 * 60_000)).toEqual([])

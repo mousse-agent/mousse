@@ -184,8 +184,7 @@ import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
 import { ThreadHideService } from './lifecycle/ThreadHideService'
 import { IncognitoThreadReaper, type IncognitoRootState } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
-import { threadFolderExpired, threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
-import { isThreadExpired } from '../shared/threadExpiry'
+import { threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
 import type { BotRouterPort } from './protocol/botRouterPort'
@@ -202,14 +201,15 @@ import type { RemoteListsPort } from './protocol/remoteListsPort'
 import type { MmsOptions } from './MmsOptions'
 import { MmsProfilePlatform } from './platform/MmsProfilePlatform'
 import { OwnedWorkBarrier, type OwnedWorkEntry } from './execution/OwnedWorkBarrier'
-import { threadScope, type WorkScope } from './execution/workScope'
+import type { WorkScope } from './execution/workScope'
 import { canonicalPathSync, pathsOverlap, pathWithin } from './lifecycle/canonicalPath'
 import { readThreadWorkspaceRecord } from './workspace/ThreadWorkspaceManager'
 import { ResourceLifecycleCoordinator } from './lifecycle/ResourceLifecycleCoordinator'
-import { buildResourceInventory } from './lifecycle/ResourceInventory'
 import { returnTrashedThreadsToArchive } from './lifecycle/trashToArchive'
-import { ThreadDeleter, type DeleteOptions } from './lifecycle/threadDelete'
-import { deleteStep, timedDelete } from './lifecycle/deleteTiming'
+import { ThreadDeleter, type DeleteOptions, type DeletedThread } from './lifecycle/threadDelete'
+import { removeThreadOwnData } from './lifecycle/threadOwnData'
+import { cancelPreparedReceiptRefReleases } from './actions/ReceiptRefReleaseService'
+import { deleteStep } from './lifecycle/deleteTiming'
 import { clearCleanupMarker, StorageCleanupService } from './lifecycle/StorageCleanupService'
 import { worktreeListFor, type WorktreeList, type WorktreeRecord } from './worktree/WorktreeList'
 import { finishSweepsAsync } from './worktree/worktreeSave'
@@ -253,8 +253,8 @@ const STORAGE_LIFECYCLE_METHODS = new Set([
 ])
 
 /**
- * Requests that must not make a trash, restore or purge wait or look like other work: the lifecycle calls
- * themselves, a manual cleanup run (which purges through the same checks) and its dry run, and a
+ * Requests that must not make a delete's move wait or look like other work: the lifecycle calls themselves, a
+ * manual cleanup run and its dry run, and a
  * disk usage read, which can run for seconds and only reads. One set serves both the admission wait and
  * the idle check, so the two cannot disagree.
  */
@@ -283,12 +283,12 @@ function containsProfileBusy(error: unknown): boolean {
   return error instanceof AggregateError && error.errors.some(containsProfileBusy)
 }
 
-/** A copy a purge pass could not remove (`MmsProfileServices.releaseDeletedThreadCopies`), and why. */
+/** A copy a delete could not remove (`MmsProfileServices.releaseDeletedThreadCopies`), and why. */
 interface LeftBehind { what: string; error: unknown }
 
 /**
- * One error for what a purge pass could not remove, naming each part. It keeps the first file system code it was given,
- * so a locked or protected file is reported as one (`resource_purge_io_error`) and the pass is tried again.
+ * One error for what a delete could not remove, naming each part. It keeps the first file system code it was given; the
+ * thread's folder stays in the trash and the delete is tried again at the next start.
  */
 function leftBehindError(left: readonly LeftBehind[]): Error {
   const code = left.map(({ error }) => (error as { code?: unknown } | null)?.code).find((value): value is string => typeof value === 'string' && /^E[A-Z]+$/.test(value))
@@ -297,19 +297,18 @@ function leftBehindError(left: readonly LeftBehind[]): Error {
 }
 
 /** Why a piece of work keeps a delete from going ahead (`MmsProfileServices.deleteGuard`). */
-type DeleteBlock = 'thread' | 'launched' | 'worktree' | 'repository' | 'profile'
+type DeleteBlock = 'thread' | 'launched' | 'worktree' | 'profile'
 
 const DELETE_BLOCK_REASONS: Record<DeleteBlock, string> = {
   thread: 'work in this thread or its subagent threads is still active',
   launched: 'a thread it launched is still running',
   worktree: 'another thread is working in its worktree',
-  repository: "another thread is working in the same repository, and this delete removes the thread's worktree and Git refs",
   profile: 'profile execution is still active'
 }
 
-/** The refusal for the first piece of work that keeps a trash or purge from going ahead. */
+/** The refusal for the first piece of work that keeps a delete from going ahead. */
 function deleteBusy(blocked: Array<{ label: string; why: DeleteBlock }>): ResourceLifecycleError {
-  const order: DeleteBlock[] = ['thread', 'launched', 'worktree', 'repository', 'profile']
+  const order: DeleteBlock[] = ['thread', 'launched', 'worktree', 'profile']
   const why = order.find((reason) => blocked.some((entry) => entry.why === reason))!
   // The profile's own refusal reads as it always did.
   if (why === 'profile') return new ResourceLifecycleError('busy', 'Cannot trash thread: profile execution is still active')
@@ -325,7 +324,7 @@ function requestsBusy(prefix: string, active: Array<{ label: string; why: Delete
   const counts = new Map<string, number>()
   for (const { label } of active) counts.set(label, (counts.get(label) ?? 0) + 1)
   const list = [...counts].map(([key, count]) => `${key}=${count}`).join(', ')
-  const order: DeleteBlock[] = ['thread', 'launched', 'worktree', 'repository', 'profile']
+  const order: DeleteBlock[] = ['thread', 'launched', 'worktree', 'profile']
   const why = order.find((reason) => active.some((entry) => entry.why === reason))
   if (!why || why === 'profile') return `${prefix}: profile requests are still active (${list})`
   return `${prefix}: ${DELETE_BLOCK_REASONS[why]}; its requests are still active (${list})`
@@ -1064,10 +1063,10 @@ export class MmsProfileServices {
       trashThread: async (threadId) => {
         for (let attempt = 0; ; attempt += 1) {
           // Only requests the delete touches are waited for (`deleteGuard`).
-          await this.waitForDeleteRequests(threadId, 2_000, { keepWork: true }).catch(() => {})
+          await this.waitForDeleteRequests(threadId, 2_000).catch(() => {})
           try {
-            // Through the one delete: it is archived, then deleted for good; with unpublished work it stays in Archived.
-            return await this.deleteThreadForGood(threadId, { human: false, discard: false, internal: true })
+            // Through the one delete: it is archived, then deleted for good; its worktrees are saved as the deleted thread's.
+            return await this.deleteThreadForGood(threadId, { internal: true })
           } catch (error) {
             const busy = error instanceof Error && 'code' in error && (error as { code?: unknown }).code === 'busy'
             if (!busy || attempt >= 2) throw error
@@ -2010,29 +2009,23 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.chatNetwork.close())
     this.threadDeletes = new ThreadDeleter({
       store: this.threads.lifecycleStore,
-      purge: { preview: (taskId, options) => deleteStep('preview', () => this.lifecycle.cleanup.preview(taskId, options)), purge: (input) => deleteStep('purge', () => this.lifecycle.cleanup.purge(input)) },
       getThread: (threadId) => this.threads.getThread(threadId),
       listThreads: () => this.threads.listAllThreads(),
-      trash: (threadId, operationId, expectedGeneration, keepWork, chatOnly) => deleteStep('trash', () => this.trashThread(threadId, operationId, expectedGeneration, keepWork, chatOnly)),
-      restore: (threadId) => this.restoreThread(threadId),
       archive: (threadId) => this.archiveIfStartedByPerson(threadId),
-      stopRuns: (threadIds) => this.stopRunsForDelete(threadIds),
-      isRunning: (threadIds) => this.runningForDelete(threadIds).length > 0,
-      assertCanStop: (threadIds, options) => this.assertCanStopForDelete(threadIds, options),
-      assertRequestsSettled: (threadIds, options) => this.assertRequestsSettledBeforeStop(threadIds, options),
-      precheck: (threadId, options) => {
-        // A thread never moved has no lifecycle record yet; the trash would make the same one.
-        if (!this.threads.lifecycleStore.get(threadId)) this.threads.getThreadDir(threadId)
-        return this.lifecycle.cleanup.deletePrecheck(threadId, options)
-      },
-      // The delete's own request, and the other lifecycle calls, are not waited for (as at its admission); nor are
-      // requests of threads the delete does not touch (`deleteGuard`).
-      settle: (threadId, budgetMs, options) => this.waitForDeleteRequests(threadId, budgetMs, options).catch(() => undefined),
-      // Storage cleanup purges an admitted delete in the background; Delete answers once it is in the trash.
-      purgeLater: (threadIds) => this.storageCleanup.purgeDeleted(threadIds)
+      assertIdle: (threadIds) => this.assertDeletable(threadIds),
+      // The delete's own request, and the other lifecycle calls, are not waited for; nor are requests of threads the
+      // delete does not touch (`deleteGuard`).
+      settle: (threadId, budgetMs) => this.waitForDeleteRequests(threadId, budgetMs).catch(() => undefined),
+      moveAside: (threadId, operationId) => this.moveDeletedThreadAside(threadId, operationId),
+      restore: (threadId) => this.restoreThread(threadId),
+      handWorktrees: (threadIds, owner, options) => this.handWorktreesToDeleted(threadIds, owner, options),
+      worktreesHanded: () => this.storageCleanup.sweepDeletedSoon(),
+      removeOwnData: (taskId, location) => this.removeDeletedThreadData(taskId, location),
+      purged: (record) => this.threadPurged(record),
+      log: (message, details) => console.warn(message, details)
     })
     this.lifecycle = new ResourceLifecycleCoordinator(this.threads.lifecycleStore, {
-      assertCanTrash: (record, options) => this.assertLifecycleIdle(record.taskId, options),
+      assertCanTrash: (record) => this.assertLifecycleIdle(record.taskId),
       drain: async (record) => {
         const owned = this.lifecycleOwnedTasks(record.taskId)
         const botThreads = new Set(this.personalBots?.botThreadsAmong(owned.map((task) => task.taskId)) ?? [])
@@ -2052,12 +2045,6 @@ export class MmsProfileServices {
             'Cannot trash thread: an owned workflow is still active or waiting'
           )
         }
-        const operation = currentLifecycleOperation(record)
-        const inventory = await buildResourceInventory(this.threads.lifecycleStore, record, {
-          keepWork: operation?.keepWork === true, threadLocal: operation?.chatOnly === true
-        })
-        if (inventory.blockers.length)
-          throw new ResourceLifecycleError('ambiguous', `Resource ownership is not established: ${inventory.blockers.join('; ')}`)
         // The trash was accepted for exactly these threads (fresh operation, current generation) and
         // passed every other check: only now do the bot activations on them end and their runs stop
         // (PR 6 §4). A stale, refused or replayed trash never gets here. A stop that does not finish
@@ -2082,7 +2069,6 @@ export class MmsProfileServices {
             await new Promise((resolve) => setTimeout(resolve, 50))
           }
         }
-        if (operation?.chatOnly) return inventory
       },
       settleMutationOwnership: async (record) => {
         const owned = this.lifecycleOwnedTasks(record.taskId)
@@ -2104,56 +2090,11 @@ export class MmsProfileServices {
           try { this.personalBots?.afterTrash(owned.map((task) => task.taskId)) } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
         }
       },
-      quiesceDisk: () => deleteStep('quiesceDisk', () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() }),
-      quiesceThreadStorage: (location) => this.threads.quiesceThreadStorage(location),
-      beforePurgeRemoval: async (record) => {
-        // Every pass, the first and each resumed one, runs this after the purge became final and before anything of the
-        // threads' folders goes. Doing it again is harmless; a failure (a file another process holds) stops the pass, so
-        // the purge resumes and tries again instead of leaving a copy behind for good.
-        const left: LeftBehind[] = []
-        // What a deleted thread left outside its folder goes with every delete, also one that keeps its work (issue #3164).
-        for (const taskId of record.purge?.ownedTaskIds ?? [record.taskId]) {
-          left.push(...await this.releaseDeletedThreadCopies(taskId))
-          // Its browser's tabs close and its site data goes (kept on disk until a desktop app erases it). Archive never
-          // does this: an archived thread comes back with its sign-ins.
-          await this.browserHost.forgetSession({ kind: 'thread', threadId: taskId }, { erase: true })
-        }
-        // A delete that keeps the thread's work keeps its snapshots too: nothing is released, and no store is collected.
-        // Otherwise what a deleted thread holds in a snapshot store goes, while the receipts that name it still exist. An
-        // incognito chat's own store is deleted at once instead of waiting in the trash.
-        if (!record.purge?.keptWork) {
-          const incognito = threadFolderIncognito(record.location)
-          for (const task of this.lifecycleOwnedTasks(record.taskId)) {
-            const removeNow = incognito || threadFolderIncognito(task.location)
-            try { await releaseThreadSnapshots(task.location, undefined, { discardAuthorized: Boolean(record.purge?.discardAuthorized), ...(removeNow ? { removeNow } : {}) }) } catch (error) { left.push({ what: `${task.taskId} snapshots`, error }) }
-          }
-        }
-        if (left.length) throw leftBehindError(left)
-      },
-      projectPurged: async (record) => {
-        // A permanent delete freed space.
-        this.storageUsage.rescanSoon()
-        clearCleanupMarker(this.threads.lifecycleStore, record.taskId)
-        await this.threads.projectPurgedIndex(record)
-        this.threadRuntimes.disposeRuntime(record.taskId)
-        this.orchestrator.markThreadDeleted(record.taskId, { purged: true })
-        // The copies of web pictures its replies showed go with it (each thread of the family, also a purge finished at
-        // the next start); nothing could ask for them again.
-        void this.webPictures.drop({ kind: 'thread', id: record.taskId }).catch(() => undefined)
-      },
-      configurationChanged: () => {
-        this.config.reloadFromDisk()
-      },
-      expired: (record) => this.lifecycleRecordExpired(record)
+      quiesceDisk: () => deleteStep('quiesceDisk', () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() })
     })
     this.undoRetention = new UndoRetentionSweeper(this.threads.lifecycleStore)
     this.threadExpiry = new ThreadExpiryService({
       listThreads: () => this.threads.listAllThreads(),
-      // The ledger says an expiry purge began even once the thread's folder (with its expiry) is gone.
-      unfinished: (now) => this.threads.lifecycleStore.list()
-        .filter((record) => !record.parentTaskId && (record.state === 'trashed' || record.state === 'purge-started') &&
-          (record.purge?.expired === true || threadFolderExpired(record.location, now)))
-        .map((record) => record.taskId),
       runInProgress: (threadId) => this.lifecycleOwnedTasks(threadId).some((task) => this.orchestrator.isTurnActive(task.taskId) || this.runEngine.getActiveRun(task.taskId) !== null),
       stop: async (threadId) => { await this.orchestrator.stopThread(threadId, 'expired', { clearQueue: true }) },
       quiesce: (threadId) => {
@@ -2166,7 +2107,6 @@ export class MmsProfileServices {
         }
       },
       archive: (threadId) => this.archiveExpiredThread(threadId),
-      deleteForGood: (threadId) => this.deleteExpiredThread(threadId),
       onRunEnd: (listener) => {
         const handler = (event: ThreadEvent): void => {
           if (event.type === 'run.status' && TERMINAL_RUN_STATUSES.has((event.payload as RunRecord).status)) listener(event.threadId)
@@ -2207,8 +2147,7 @@ export class MmsProfileServices {
         }
         await this.platform.workflowRuns.cancelForThreads(new Set(family), 'deleted')
       },
-      // It goes as an expired thread goes: where it is, never archived, with its subagent threads and all it made. The
-      // purge has an expiry's authority only while the chat is still incognito (`lifecycleRecordExpired`).
+      // It goes where it is, never archived, with its subagent threads and all it made (`ThreadDeleter`).
       deleteForGood: (threadId) => this.deleteExpiredThread(threadId),
       log: (message, details) => console.warn(message, details)
     })
@@ -2289,7 +2228,6 @@ export class MmsProfileServices {
     this.storageCleanup = new StorageCleanupService({
       store: this.threads.lifecycleStore,
       threads: this.threads,
-      purge: this.lifecycle.cleanup,
       policy: this.storagePolicy,
       clock: storageClock,
       idle: (threadId) => this.threadPendingWork(threadId),
@@ -2299,16 +2237,7 @@ export class MmsProfileServices {
       codeHost: this.gitService.codeHost,
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
-      onDeletesPurged: () => this.storageUsage.rescanSoon(),
-      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
-      deletes: {
-        finish: async (only) => {
-          // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
-          await this.startupLifecycleDone
-          return timedDelete(only ? 'purge of a delete' : 'purge of the deletes left', () => this.threads.lifecycleStore.withListReading(() => this.threadDeletes.finishPending({ only })))
-        },
-        returned: (threadId, reason) => this.deleteGivenUp(threadId, reason)
-      }
+      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() }
     })
     this.storageUsage = new StorageUsageService({
       store: this.threads.lifecycleStore,
@@ -2322,10 +2251,10 @@ export class MmsProfileServices {
   }
 
   /**
-   * The trash's admission and the purge's idle check (`ResourceLifecycleHooks.assertCanTrash`): nothing of these threads
-   * runs, and no other work the delete touches (`deleteGuard`) is in flight. Work of unrelated threads goes on.
+   * The trash's admission (`ResourceLifecycleHooks.assertCanTrash`): nothing of these threads runs, and no other work the
+   * delete touches (`deleteGuard`) is in flight. Work of unrelated threads goes on.
    */
-  private assertLifecycleIdle(taskId: string, options: { keepWork?: boolean } = {}): void {
+  private assertLifecycleIdle(taskId: string): void {
     const owned = this.lifecycleOwnedTasks(taskId)
     // A bot's turns on these threads are not other work: the accepted trash stops them in its drain.
     const botThreads = new Set(this.personalBots?.botThreadsAmong(owned.map((task) => task.taskId)) ?? [])
@@ -2334,7 +2263,7 @@ export class MmsProfileServices {
     this.platform.workflowRuns.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
     let guard: ReturnType<MmsProfileServices['deleteGuard']> | undefined
     const blocks = (scope: WorkScope | null) =>
-      (guard ??= this.deleteGuard([taskId, ...owned.map((task) => task.taskId)], { removesWork: options.keepWork !== true }))(scope)
+      (guard ??= this.deleteGuard([taskId, ...owned.map((task) => task.taskId)]))(scope)
     const execution = this.lifecycleExecution().filter(({ label }) => !(label.startsWith('bot-turn:') && botThreads.has(label.slice('bot-turn:'.length))))
     const blocked = execution.flatMap((entry) => { const why = blocks(entry.scope); return why ? [{ label: entry.label, why }] : [] })
     if (blocked.length) throw deleteBusy(blocked)
@@ -2343,18 +2272,14 @@ export class MmsProfileServices {
       return why ? [{ label: entry.label, why }] : []
     })
     if (activeRequests.length) throw new ResourceLifecycleError('busy', requestsBusy('Cannot trash thread', activeRequests))
-    const root = this.threads.lifecycleStore.require(taskId)
-    const settle = () => {
-      for (const task of owned) {
-        // A bot turn on a thread this trash would stop holds that thread's execution lease. The drain
-        // stops it and then proves ownership, so admission does not refuse the trash for it.
-        if (root.state === 'active' && botThreads.has(task.taskId)) continue
-        if (existsSync(task.location)) settleThreadMutationOwnership(task.location)
-      }
+    // A thread whose delete is recorded is fenced already: the move proves its writers let go under its own operation.
+    if (this.threads.lifecycleStore.get(taskId)?.state === 'deleting') return
+    for (const task of owned) {
+      // A bot turn on a thread this trash would stop holds that thread's execution lease. The drain
+      // stops it and then proves ownership, so admission does not refuse the trash for it.
+      if (botThreads.has(task.taskId)) continue
+      if (existsSync(task.location)) settleThreadMutationOwnership(task.location)
     }
-    if (['trashed', 'purge-started'].includes(root.state) || root.state === 'purged' && root.conversationDeleted)
-      this.threads.lifecycleStore.withCleanupSettlement(taskId, settle)
-    else settle()
   }
 
   /**
@@ -2463,11 +2388,10 @@ export class MmsProfileServices {
    * Which work keeps a delete of `threadIds` from going ahead, and why (`DeleteBlock`); undefined for work it does not
    * touch. Counted: work of the profile or of unknown reach (`scope: null`); work of these threads and their subagent
    * threads; work of a thread they launched (or its subagents); and work of a thread whose folder is inside one of their
-   * own worktrees or thread folders. A delete that removes the work (`removesWork`: an expiry takes the worktree and
-   * Git refs) also counts work of a thread in the same repository or project. A person's delete keeps the worktree,
-   * branch and refs (#812/#817), so another thread's work in the same repository is not touched by it and goes on.
+   * own worktrees or thread folders. A delete keeps the worktrees, branches and refs (the worktree list saves them), so
+   * another thread's work in the same repository is not touched by it and goes on.
    */
-  private deleteGuard(threadIds: readonly string[], options: { removesWork: boolean }): (scope: WorkScope | null) => DeleteBlock | undefined {
+  private deleteGuard(threadIds: readonly string[]): (scope: WorkScope | null) => DeleteBlock | undefined {
     const family = new Set<string>()
     for (const id of threadIds) {
       family.add(id)
@@ -2494,14 +2418,12 @@ export class MmsProfileServices {
     // Folders of the family no other thread may work in: their own worktrees (never a project's own folder, which is the
     // person's and which no delete touches) and their thread folders. A shared subagent's folder is its parent's: its
     // delete removes nothing there (its inventory has no worktree), so its parent's work there does not count.
-    const owned: string[] = [], repositories = new Set<string>(), projects = new Set<string>()
+    const owned: string[] = []
     for (const id of family) {
       const own = factsOf(id)
       if (!own) continue
       if (own.location) owned.push(own.location)
       if (own.worktree && own.ownWorktree && !own.projectFolder) owned.push(own.worktree)
-      if (own.repositoryId) repositories.add(own.repositoryId)
-      if (own.projectId) projects.add(own.projectId)
     }
     return (scope) => {
       if (!scope || !scope.threadIds.length) return 'profile'
@@ -2512,7 +2434,6 @@ export class MmsProfileServices {
         // A thread not known here (another computer's, one already gone) is work of unknown reach.
         if (!other) return 'profile'
         if (other.worktree && owned.some((folder) => pathsOverlap(canonicalPathSync(other.worktree!), canonicalPathSync(folder)))) return 'worktree'
-        if (options.removesWork && ((other.repositoryId && repositories.has(other.repositoryId)) || (other.projectId && projects.has(other.projectId)))) return 'repository'
       }
       return undefined
     }
@@ -2547,11 +2468,11 @@ export class MmsProfileServices {
    * Waits up to `budgetMs` for the requests a delete of `threadId` would be refused for (`deleteGuard`): requests of the
    * profile or of unknown reach, and requests of the threads it touches. Lifecycle calls are not waited for.
    */
-  private waitForDeleteRequests(threadId: string, budgetMs: number, options: { keepWork?: boolean } = {}): Promise<void> {
+  private waitForDeleteRequests(threadId: string, budgetMs: number): Promise<void> {
     let guard: ReturnType<MmsProfileServices['deleteGuard']> | undefined
     return this.requests.waitForIdle(Math.max(1, Math.round(budgetMs)), (label, scope) =>
       !LIFECYCLE_EXEMPT_METHODS.has(label.replace(/^rpc:/, ''))
-      && (guard ??= this.deleteGuard([threadId], { removesWork: options.keepWork === false }))(scope) !== undefined)
+      && (guard ??= this.deleteGuard([threadId]))(scope) !== undefined)
   }
 
   /**
@@ -2577,7 +2498,55 @@ export class MmsProfileServices {
     })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
     await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
+    // What each agent kept of the sessions it ran the thread in, in its own folders, goes here too (issue #683).
     return left
+  }
+
+  /**
+   * What a deleted thread keeps outside its folder, removed before the folder (`ThreadDeleteDeps.removeOwnData`): an Undo
+   * release it prepared is let go, its copies go (`releaseDeletedThreadCopies`), its browser's tabs close and its site
+   * data goes, an incognito chat's or an expired thread's snapshots go with it (a person's delete keeps them, as it keeps
+   * the work), and its scheduled jobs, workflow records and scratch folders go (`removeThreadOwnData`). Each part is
+   * tried whatever the others did; what is left keeps the thread in the trash for the next try.
+   */
+  private async removeDeletedThreadData(taskId: string, location: string): Promise<void> {
+    // A release left prepared would keep its receipt reserved in the repository for good; one that can't be reached
+    // (a repository on a drive that is not there) is left reserved.
+    try { await cancelPreparedReceiptRefReleases(location) } catch (error) {
+      console.warn('a deleted thread\'s prepared Undo releases could not be let go', { threadId: taskId, error: error instanceof Error ? error.message : String(error) })
+    }
+    const left = await this.releaseDeletedThreadCopies(taskId)
+    const remove = async (what: string, work: () => unknown): Promise<void> => {
+      try { await work() } catch (error) { left.push({ what: `${taskId} ${what}`, error }) }
+    }
+    // Archive never does this: an archived thread comes back with its sign-ins.
+    await remove('browser session', () => this.browserHost.forgetSession({ kind: 'thread', threadId: taskId }, { erase: true }))
+    if (threadFolderGoesForGood(location)) {
+      await remove('snapshots', () => releaseThreadSnapshots(location, undefined, { discardAuthorized: true, ...(threadFolderIncognito(location) ? { removeNow: true } : {}) }))
+    }
+    await remove('scheduled jobs and workflow records', () => removeThreadOwnData({ profileId: this.profileId, profileHome: this.homeDir, lifecycleRoot: this.threads.lifecycleStore.root, jobs: this.scheduled }, taskId))
+    if (left.length) throw leftBehindError(left)
+  }
+
+  /** A deleted thread's data is gone (`ThreadDeleteDeps.purged`): its search rows, runtime and caches go too. */
+  private async threadPurged(record: TaskLifecycleRecord): Promise<void> {
+    this.storageUsage.rescanSoon()
+    clearCleanupMarker(this.threads.lifecycleStore, record.taskId)
+    await this.threads.projectPurgedIndex(record)
+    this.threadRuntimes.disposeRuntime(record.taskId)
+    this.orchestrator.markThreadDeleted(record.taskId, { purged: true })
+    // The copies of web pictures its replies showed go with it; nothing could ask for them again.
+    void this.webPictures.drop({ kind: 'thread', id: record.taskId }).catch(() => undefined)
+  }
+
+  /**
+   * Hands the worktrees of `threadIds` on the worktree list (their own, and their workflow agents') to the deleted thread
+   * `owner` (`ThreadDeleteDeps.handWorktrees`). `complete`: the list's start check runs first, so a worktree an older
+   * version made is on the list before its thread's records go.
+   */
+  private async handWorktreesToDeleted(threadIds: readonly string[], owner: DeletedThread, options: { complete?: boolean } = {}): Promise<void> {
+    if (options.complete) await this.worktreeList.checkAtStart()
+    for (const threadId of threadIds) await this.worktreeList.handToDeletedThread(this.profileId, threadId, owner)
   }
 
   private lifecycleOwnedTasks(taskId: string): TaskLifecycleRecord[] {
@@ -2598,7 +2567,7 @@ export class MmsProfileServices {
       let child = record
       while (child.taskId !== taskId) {
         // Independently trashed children retain their own fence and restore choice; one deleted for good holds nothing.
-        if (child.state === 'trashed' || child.state === 'purged') return false
+        if (child.state === 'trashed' || child.state === 'purged' || child.state === 'deleting') return false
         if (child.state !== 'active')
           throw new Error(
             'Owned child lifecycle operation requires recovery before moving its parent'
@@ -2638,66 +2607,43 @@ export class MmsProfileServices {
   }
 
   /**
-   * Finishes the delete of a thread an expiry started before expiry archived instead (it is in the trash or half
-   * purged), with its subagent threads (`ThreadDeleter`, with the expiry's intent and authority). Also deletes an
-   * incognito chat no window shows (`IncognitoThreadReaper`), which has that authority while it is incognito.
+   * Deletes an incognito chat no window shows (`IncognitoThreadReaper`), where it is, with its subagent threads. Its
+   * data goes in the background; it is gone from every list once this returns.
    */
   private async deleteExpiredThread(taskId: string): Promise<void> {
-    const record = await this.deleteThreadForGood(taskId, { human: false, discard: false, expiry: true })
-    if (record.state !== 'purged') throw new Error(record.blockedReason ?? `The delete stopped with the thread ${record.state}`)
+    const record = await this.deleteThreadForGood(taskId, { expiry: true })
+    if (record.state !== 'deleting' && record.state !== 'purged') throw new Error(record.blockedReason ?? `The delete stopped with the thread ${record.state}`)
     this.events.emit({ channel: 'threads:updated', data: this.threads.listAllThreads() })
   }
 
   /**
-   * The expiry that lets a purge stand in for a person's Discard has passed for this thread: its own, or for a
-   * subagent its owner's (a subagent has no expiry of its own; see `Thread.expiresAt`). An incognito chat
-   * (`Thread.incognito`) and the threads below it carry that authority for as long as they are incognito.
+   * The move of a thread whose delete is recorded (`deleting`) into the trash (`ThreadDeleteDeps.moveAside`): a move a
+   * stop cut short is finished, one already done is left as it is, and otherwise the folder moves now.
    */
-  private lifecycleRecordExpired(record: TaskLifecycleRecord): boolean {
-    const seen = new Set<string>()
-    const expired = (current: TaskLifecycleRecord | undefined): boolean => {
-      if (!current || seen.has(current.taskId)) return false
-      seen.add(current.taskId)
-      if (threadFolderGoesForGood(current.location)) return true
-      // A subagent thread that is not owned by its root follows the root's expiry all the same.
-      const root = threadFolderRoot(current.location)
-      if (root) {
-        const listed = this.threads.getThread(root)
-        if (listed) return isThreadExpired(listed) || listed.incognito === true
-        if (expired(this.threads.lifecycleStore.get(root))) return true
-      }
-      return expired(current.parentTaskId ? this.threads.lifecycleStore.get(current.parentTaskId) : undefined)
-    }
-    return expired(record)
+  private async moveDeletedThreadAside(taskId: string, operationId?: string): Promise<TaskLifecycleRecord> {
+    const last = this.threads.lifecycleStore.require(taskId).operations.at(-1)
+    if (last && !['completed', 'rejected'].includes(last.phase)) await this.lifecycle.recover(taskId)
+    else if (!(last?.kind === 'trash' && last.phase === 'completed')) await this.trashThread(taskId, operationId)
+    return this.threads.lifecycleStore.require(taskId)
   }
 
-  async trashThread(
-    taskId: string,
-    operationId?: string,
-    expectedGeneration?: number,
-    keepWork?: boolean,
-    chatOnly?: boolean
-  ): Promise<TaskLifecycleRecord> {
+  /** A move of the thread's folder into the trash (an older version's Trash, and the step of a delete). */
+  async trashThread(taskId: string, operationId?: string, expectedGeneration?: number): Promise<TaskLifecycleRecord> {
     if (!this.threads.lifecycleStore.get(taskId)) this.threads.getThreadDir(taskId)
-    // A trashed thread is not listed and cannot be written to, so its watch ends now, while its folder still resolves, and a
-    // restore does not bring it back with a backlog.
+    // A trashed thread is not listed and cannot be written to, so its watch ends now, while its folder still resolves.
     this.pullRequestWatch.onEnded(taskId, 'trashed')
-    // The trash is a step of a delete: the checkout is not retired first. A delete that keeps the work does not verify it.
-    await this.lifecycle.trash({
-      taskId,
-      operationId: this.resolveLifecycleOperationId(taskId, 'trash', operationId),
-      expectedGeneration,
-      ...(keepWork ? { keepWork: true } : {}),
-      ...(chatOnly ? { chatOnly: true } : {})
-    })
+    await this.lifecycle.trash({ taskId, operationId: this.resolveLifecycleOperationId(taskId, 'trash', operationId), expectedGeneration })
+    // What it launched on other computers is stopped there; nothing there is deleted.
+    this.orchestrator.stopRemoteLaunches([taskId], 'deleted')
     return this.threads.lifecycleStore.require(taskId)
   }
 
   /**
    * Deletes a thread and its subagent threads for good (`ThreadDeleter`): it must be archived, or be Mousse's own
-   * delete (`internal`), and only a person in the app may discard unpublished work.
+   * delete (`internal`) or an incognito chat's (`expiry`). Its worktrees are saved by storage cleanup and stay until the
+   * person forgets them.
    */
-  async deleteThreadForGood(taskId: string, options: DeleteOptions): Promise<TaskLifecycleRecord> {
+  async deleteThreadForGood(taskId: string, options: DeleteOptions = {}): Promise<TaskLifecycleRecord> {
     // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
     await this.startupLifecycleDone
     const record = await this.threadDeletes.delete(taskId, options)
@@ -2707,80 +2653,24 @@ export class MmsProfileServices {
   }
 
   /**
-   * A delete storage cleanup could not finish put its thread back in Archived: every window lists it there again and
-   * tells the person why (`threads.deleteReturned`).
-   */
-  private deleteGivenUp(threadId: string, reason: string): void {
-    const threads = this.threads.listAllThreads()
-    this.events.emit({ channel: 'threads:updated', data: threads })
-    const name = threads.find((thread) => thread.id === threadId)?.name
-    this.events.emit({ channel: 'protocol:event', data: { type: 'threads.deleteReturned', data: { threadId, ...(name ? { name } : {}), reason } } })
-  }
-
-  /** `threads.delete` before its admission: see `ThreadDeleter.stopBeforeDelete`. */
-  async stopThreadBeforeDelete(threadId: string, options: { human: boolean; discard: boolean }): Promise<void> {
-    await this.startupLifecycleDone
-    try {
-      await this.threadDeletes.stopBeforeDelete(threadId, options)
-    } catch (error) {
-      // A profile shutting down refuses the delete as its request would.
-      if (error instanceof Error && 'code' in error && error.code === 'profile_draining') throw new DomainRpcError('profile_draining', error.message)
-      throw error
-    }
-  }
-
-  /**
-   * How long a delete waits for the turns it stopped to end. A stopped turn may wait up to 20 s for its checkpoint;
-   * with the admission wait (2 s) and the retries (5 s), a delete answers well inside a request's 60 s.
+   * How long an incognito chat's delete waits for the turns it stopped to end. A stopped turn may wait up to 20 s for
+   * its checkpoint.
    */
   private deleteStopWaitMs = 20_000
 
-  /** `ThreadDeleteDeps.assertRequestsSettled`: the requests that would refuse the delete after its Stop, checked before it. */
-  private async assertRequestsSettledBeforeStop(threadIds: readonly string[], options: { keepWork?: boolean } = {}): Promise<void> {
-    const family = new Set(threadIds)
-    const blocks = this.deleteGuard(threadIds, { removesWork: options.keepWork === false })
-    // The threads' own requests (the send waiting for a turn, a window's read) end with the Stop or are waited for after it.
-    const why = (label: string, scope: WorkScope | null): DeleteBlock | undefined =>
-      LIFECYCLE_EXEMPT_METHODS.has(label.replace(/^rpc:/, '')) || (scope?.threadIds.length && scope.threadIds.every((id) => family.has(id))) ? undefined : blocks(scope)
-    try {
-      await this.requests.waitForIdle(2_000, (label, scope) => why(label, scope) !== undefined)
-    } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'profile_busy') throw error
-      const active = this.requests.entries().flatMap((entry) => { const reason = why(entry.label, entry.scope); return reason ? [{ label: entry.label, why: reason }] : [] })
-      throw new ResourceLifecycleError('busy', requestsBusy('Cannot trash thread', active))
-    }
-  }
-
   /**
-   * What refuses a delete's trash, checked before its Stop (`ThreadDeleteDeps.assertCanStop`): shutdown, the threads'
-   * own terminals, questions, agents, chats and workflows, and other execution the delete touches (`deleteGuard`): a
-   * thread they launched, another thread in their worktree, the profile's own work. Their own turns, the questions
-   * those turns asked and the sends waiting for them end with the Stop; requests are checked by `assertRequestsSettledBeforeStop`.
+   * What refuses a delete, checked before anything of it moves (`ThreadDeleteDeps.assertIdle`): shutdown, anything that
+   * runs in the threads or the threads they own (a turn, a terminal, a question, an agent, a chat, a workflow), and other
+   * execution the delete touches (`deleteGuard`): a thread they launched, another thread in their worktree, the
+   * profile's own work. A bot's turns on its own threads are not refused: the move's drain ends them.
    */
-  private assertCanStopForDelete(threadIds: readonly string[], options: { keepWork?: boolean } = {}): void {
+  private assertDeletable(threadIds: readonly string[]): void {
     this.requests.assertAccepting()
-    const owned = [...new Set(threadIds.flatMap((id) => this.threads.lifecycleStore.get(id) ? this.lifecycleOwnedTasks(id).map((task) => task.taskId) : [id]))]
-    const family = new Set([...owned, ...threadIds])
-    const stopping = new Set(this.runningForDelete([...family]))
-    for (const id of family) this.threadRuntimes.assertDeletable(id, { ignoreTurn: true, ignoreQuestions: stopping.has(id) })
-    this.platform.chats.assertLifecycleIdle(family)
-    this.platform.workflowRuns.assertLifecycleIdle(family)
-    const blocks = this.deleteGuard([...family], { removesWork: options.keepWork === false })
-    const ownWork = (scope: WorkScope | null): boolean => Boolean(scope?.threadIds.length && scope.threadIds.every((id) => family.has(id)))
-    // What the Stop ends is left out: the threads' turns and the sends waiting for them, the MCP calls those turns make,
-    // and a bot's turns there (the trash's drain ends those). Everything else the delete touches refuses it here.
-    const blocked = this.lifecycleExecution().flatMap((entry) => {
-      if (ownWork(entry.scope) && (entry.label === 'turn' || entry.label === 'send' || entry.label.startsWith('bot-turn:') || entry.label.startsWith('mcp-'))) return []
-      const why = blocks(entry.scope)
-      return why ? [{ label: entry.label, why }] : []
-    })
-    // A turn or send counted nowhere else (a send that named no thread is the profile's).
-    for (const id of [...this.orchestrator.activeTurnThreadIds(), ...this.orchestrator.sendingThreadIds()]) {
-      if (family.has(id)) continue
-      const why = blocks(threadScope(id))
-      if (why) blocked.push({ label: 'turn', why })
+    for (const id of threadIds) {
+      // A thread never moved has no lifecycle record yet; the move would make the same one.
+      if (!this.threads.lifecycleStore.get(id)) this.threads.getThreadDir(id)
+      this.assertLifecycleIdle(id)
     }
-    if (blocked.length) throw deleteBusy(blocked)
   }
 
   /**
@@ -2799,12 +2689,12 @@ export class MmsProfileServices {
 
   /**
    * Where the incognito chat `rootId` is (`IncognitoThreadReaper.rootState`), read by its id alone. It is `committed` once
-   * its delete was recorded for the whole family (`ThreadDeleter.committed`), wherever its threads are: listed, moving or
-   * in the trash. One not listed and not committed is on its way out of the trash, or in a move someone else started.
+   * its delete started (`ThreadDeleter.commit`), and gone once it is in the trash: its data is then deleted in the
+   * background (`ThreadDeleter`). One not listed and not committed is in a move someone else started.
    */
   private incognitoRootState(rootId: string): IncognitoRootState {
     const record = this.threads.lifecycleStore.get(rootId)
-    if (record?.state === 'purged') return 'gone'
+    if (record?.state === 'purged' || record?.state === 'deleting') return 'gone'
     if (this.threadDeletes.committed(rootId)) return 'committed'
     const listed = this.threads.getThread(rootId)
     if (listed) return listed.incognito === true && !listed.lineage ? 'listed' : 'gone'
@@ -2868,7 +2758,14 @@ export class MmsProfileServices {
       const record = listed ? undefined : this.threads.lifecycleStore.get(threadId)
       if (!listed && !record) return false
       const rootId = listed ? this.orchestrator.incognitoRootOf(threadId) : (threadFolderRoot(record!.location) ?? threadId)
-      return rootId !== undefined && this.incognitoRootState(rootId) === 'committed'
+      if (rootId !== undefined && this.threadDeletes.committed(rootId)) return true
+      // One its owner's recorded delete took off the list (a workflow agent: no lineage of its own) goes with that owner.
+      const seen = new Set([threadId])
+      for (let owner = record?.parentTaskId; owner && !seen.has(owner); owner = this.threads.lifecycleStore.get(owner)?.parentTaskId) {
+        if (this.threadDeletes.committed(owner)) return true
+        seen.add(owner)
+      }
+      return false
     } catch {
       return false
     }
@@ -2900,40 +2797,12 @@ export class MmsProfileServices {
   }
 
   /**
-   * A delete's Stop: the turns of these threads end, with their queued messages, and the delete waits for them to
-   * unwind (their provider gone, their lease let go). A turn still running after the wait is left to the trash, which
-   * refuses it as busy.
-   */
-  /**
-   * The threads among these whose turn or run a delete's Stop ends. A bot's turns end in the trash's drain instead
-   * (`personalBots.quiesceForTrash`), which ends its activation first.
+   * The threads among these whose turn or run an incognito chat's Stop ends. A bot's turns end in the trash's drain
+   * instead (`personalBots.quiesceForTrash`), which ends its activation first.
    */
   private runningForDelete(threadIds: readonly string[]): string[] {
     const bots = new Set(this.personalBots?.botThreadsAmong([...threadIds]) ?? [])
     return threadIds.filter((id) => !bots.has(id) && (this.orchestrator.isTurnActive(id) || this.runEngine.getActiveRun(id) !== null))
-  }
-
-  private async stopRunsForDelete(threadIds: readonly string[]): Promise<void> {
-    // What the deleted threads launched on other computers is stopped there, whether or not they run now; nothing there
-    // is deleted.
-    this.orchestrator.stopRemoteLaunches(threadIds, 'deleted')
-    const running = (): string[] => this.runningForDelete(threadIds)
-    const stopping = running()
-    if (!stopping.length) return
-    // The Stops get the same bound as the wait for the turns to end after them. A Stop that does not answer leaves the
-    // delete to the trash's own check, which refuses while a turn still runs, instead of holding the delete with no answer.
-    const stops = (async () => {
-      for (const threadId of stopping) {
-        await this.orchestrator.stopThread(threadId, 'deleted', { clearQueue: true }).catch((error: unknown) => {
-          console.warn('a delete could not stop the thread\'s turn', { threadId, error: error instanceof Error ? error.message : String(error) })
-        })
-      }
-    })()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([stops, new Promise((resolve) => { timer = setTimeout(resolve, this.deleteStopWaitMs) })])
-    clearTimeout(timer)
-    const until = Date.now() + this.deleteStopWaitMs
-    while (running().length && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50))
   }
 
   async restoreThread(
@@ -2946,9 +2815,7 @@ export class MmsProfileServices {
       operationId: this.resolveLifecycleOperationId(taskId, 'restore', operationId),
       expectedGeneration
     })
-    // Its delete is over: the consent recorded for it can never be used again.
     if (record.state === 'active') {
-      this.threadDeletes.forgetIntent(taskId)
       // Owner answers a bot relayed into it and forgotten while it was in the trash leave it now.
       this.personalBots?.forgetRelayedAnswers()
     }
@@ -3308,7 +3175,7 @@ export class MmsProfileServices {
         // for its whole turn) are not waited for (`deleteGuard`), as at that idle check.
         // Every thread the request names is the delete's; one that names none waits for every request.
         const targets = scope?.threadIds ?? []
-        const blocks = targets.length ? this.deleteGuard(targets, { removesWork: false }) : () => 'profile' as const
+        const blocks = targets.length ? this.deleteGuard(targets) : () => 'profile' as const
         const include = (active: string, activeScope: WorkScope | null) =>
           !LIFECYCLE_EXEMPT_METHODS.has(active.replace(/^rpc:/, '')) && blocks(activeScope) !== undefined
         try {
@@ -3413,7 +3280,7 @@ export class MmsProfileServices {
     void this.storageCleanup.stop()
     this.dropWorktreeUseCheck?.()
     void this.storageUsage.stop()
-    void this.lifecycle.cleanup.stop()
+    void this.threadDeletes.stop()
     this.requests.beginShutdown()
     // Ends open and late window speech waits now, even when Net never started and so never closes
     // the relay.
@@ -3461,9 +3328,17 @@ export class MmsProfileServices {
     })
   }
 
-  /** Finishes the deletes a crash or a lock cut short (see `ThreadDeleter.finishCutShort`); run at start, after the move above is done. */
-  finishCutShortDeletes(skip?: ReadonlySet<string>): ReturnType<ThreadDeleter['finishCutShort']> {
-    return this.threadDeletes.finishCutShort(skip)
+  /**
+   * Finishes in the background every delete a stop cut short, and puts what an older version left in its trash back in
+   * Archived (`ThreadDeleter.finishPending`); run at start, after the move above is done.
+   */
+  finishCutShortDeletes(skip?: ReadonlySet<string>): ReturnType<ThreadDeleter['finishPending']> {
+    return this.threadDeletes.finishPending(skip)
+  }
+
+  /** Resolves once the background deletes started so far are done (tests and shutdown). */
+  deletesSettled(): Promise<void> {
+    return this.threadDeletes.settled()
   }
 
   /** What bots call the owner changed outside a window's request (a bot's chat): every window reads the settings again. */
@@ -3542,35 +3417,23 @@ export class MmsProfileServices {
   }
 
   /**
-   * What a crash or a stop left of the trash: deletes cut short keep their work, interrupted trash and restore moves
-   * finish, the old trash comes back archived, and deletes still in the trash are finished or put back.
+   * What a crash or a stop left of the trash: interrupted trash and restore moves finish, the old trash comes back
+   * archived, and every delete still in the trash is finished in the background (`ThreadDeleter.finishPending`).
    */
   private async recoverLifecycleAtStart(): Promise<void> {
-    // A delete an older version cut short keeps the thread's work before recovery resumes it; only an expiry's goes on.
-    const keeping = startupPhase('init.keepWorkOfInterruptedDeletes', () => this.lifecycle.cleanup.keepWorkOfInterruptedDeletes())
-    if (keeping.kept.length) console.warn('deletes cut short keep their threads’ worktrees and refs', { threads: keeping.kept })
-    // One that could not be set to keep the work is left pending, untouched, and never resumed as it began; the next start tries again.
-    if (keeping.failed.length) console.warn('deletes cut short could not be set to keep their work; left pending until the next start', { failed: keeping.failed })
-    await startupPhase('init.lifecycleRecovery', () => this.lifecycle.recoverAll(keeping.skip))
+    await startupPhase('init.lifecycleRecovery', () => this.lifecycle.recoverAll())
     // After the trash operations a crash left are finished: once, what was in the old trash comes back, archived.
     // Only then is a thread still in the trash a delete that was cut short, and it is finished.
     try {
       const returned = await startupPhase('init.trashToArchive', () => this.returnTrashToArchive())
       if (returned.failed.length) console.warn('some threads in the trash could not be moved to Archived; trying again at the next start', { failed: returned.failed })
       // While the move is still bringing threads back, those are left to it; everything else is finished now.
-      const finished = await startupPhase('init.finishCutShortDeletes', () => this.finishCutShortDeletes(new Set(returned.waiting)))
-      const kept = finished.filter((entry) => entry.outcome === 'kept')
-      if (kept.length) console.warn('some threads in the trash could not be finished or put back; trying again at the next start', { kept })
-      const givenUp = finished.filter((entry) => entry.outcome === 'archived' && entry.reason)
-      if (givenUp.length) console.warn('deletes that kept being refused were given up; their threads are back in Archived', { threads: givenUp })
+      const { finishing, returned: back } = await startupPhase('init.finishCutShortDeletes', () => this.finishCutShortDeletes(new Set(returned.waiting)))
+      if (finishing.length) console.warn('deletes a stop cut short are finished now', { threads: finishing.length })
+      if (back.length) console.warn('threads an older version left in its trash are back in Archived', { threads: back.length })
     } catch (error) {
       console.warn('threads in the trash could not be moved to Archived or finished', { error: error instanceof Error ? error.message : String(error) })
     }
-    // Threads no longer wait in a trash, so its automatic emptying has nothing to do; a value saved before is turned off.
-    try {
-      const trash = this.lifecycle.cleanup.policy()
-      if (trash.automaticPurge) this.lifecycle.cleanup.configure({ ...trash, automaticPurge: false }, true)
-    } catch { /* An unreadable policy keeps the sweep off: it reads the same file and stops. */ }
   }
 
   /** Stamps the worktrees a thread works in as its own as used now, in the background. */
@@ -3592,8 +3455,10 @@ export class MmsProfileServices {
     // Deletes a stop cut short are finished against their saves, for this profile's worktrees, each under its thread's lease.
     try {
       const outcomes = await finishSweepsAsync(this.worktreeList, (record) => record.owner.kind !== 'dispatch' && record.owner.profileId === this.profileId, async (record) => {
-        const location = record.owner.kind === 'dispatch' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)?.location
-        const lease = location ? tryAcquireExecutionLease(location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : undefined
+        // Only a thread that is there has a lease to take; a deleted one runs nothing, and only the repository's is needed.
+        const task = record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)
+        if (task?.state !== 'active') return () => undefined
+        const lease = tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE })
         return lease ? () => releaseExecutionLeaseHandle(lease) : undefined
       })
       const left = outcomes.filter(({ outcome }) => !('saved' in outcome) && !('restored' in outcome))
@@ -4512,7 +4377,7 @@ export class MmsProfileServices {
       () => this.stopProjectFolderWatch?.(),
       () => this.storageCleanup.stop(),
       () => this.storageUsage.stop(),
-      () => this.lifecycle.cleanup.stop(),
+      () => this.threadDeletes.stop(),
       () => this.platform.dispose(),
       () => this.scheduledWebhookServer.stop(),
       () => this.scheduled.shutdown(),

@@ -12,8 +12,6 @@ import { withGitMutationLocks } from './GitOperationCoordinator'
 import { existsSync } from 'node:fs'
 import { gitCommonDirAsync } from '../lifecycle/canonicalPath'
 import { packMousseRefs, type PackOutcome } from './packMousseRefs'
-import { discoverOwnershipFacts } from '../lifecycle/ownershipDiscovery'
-import type { OwnershipFacts } from '../lifecycle/ResourceInventory'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 
 /** Resolves on a later turn of the event loop, after whatever is waiting to run. */
@@ -109,8 +107,8 @@ export class UndoRetentionSweeper {
           }
           catch (error) { preserved = { reason: `Kept files: ${error instanceof Error ? error.message : String(error)}` } }
         }
-        // Receipts to release wait until the whole batch has swept: ownership across profiles is then discovered once,
-        // with no thread or repository lease held, and each release uses it (`releaseReceipts`).
+        // Receipts to release wait until the whole batch has swept, so the batch's other threads are not held up by them
+        // (`releaseReceipts`).
         if (!result.suspended && !workspace.snapshotOnly && new ReceiptRefReleaseService(this.store, task.taskId).hasWork()) {
           receipts.push({ task, worktreePath: workspace.worktreePath, expired: result.expired.length, preserved })
           continue
@@ -132,14 +130,12 @@ export class UndoRetentionSweeper {
   }
 
   /**
-   * The receipt releases the batch found work for. Who claims what across every profile is discovered once, here, with
-   * no thread or repository lease held; each thread's release then takes its thread's lease and, in short holds, its
-   * repository's (`ReceiptRefReleaseService.release`). A thread that became busy meanwhile is left for a later run.
+   * The receipt releases the batch found work for. A receipt's refs are its thread's alone, so each thread's release
+   * takes only its thread's lease and, in short holds, its repository's (`ReceiptRefReleaseService.release`). A thread
+   * that became busy meanwhile is left for a later run.
    */
   private async releaseReceipts(pending: PendingRelease[]): Promise<void> {
     if (!pending.length || this.abort.signal.aborted) return
-    let discovery: OwnershipFacts | undefined
-    try { discovery = await discoverOwnershipFacts(this.store) } catch { discovery = undefined }
     for (const [index, { task, worktreePath, expired, preserved }] of pending.entries()) {
       if (index > 0) await nextTurn()
       if (this.abort.signal.aborted) return
@@ -154,9 +150,7 @@ export class UndoRetentionSweeper {
           continue
         }
         await waitForFolderAccess([task.location, worktreePath], { whenNotAnswering: 'fail', signal: this.abort.signal })
-        // A release that had to discover again hands its newer facts on, so the next thread does not discover once more
-        // from the older ones.
-        const released = await service.release(worktreePath, { signal: this.abort.signal, heldThreadLease: lease, ...(discovery ? { discovery } : {}), onDiscovery: (fresh) => { discovery = fresh } })
+        const released = await service.release(worktreePath, { signal: this.abort.signal, heldThreadLease: lease })
         const reasons = [...released.retained.map((item) => item.reason), ...(preserved.reason ? [preserved.reason] : [])]
         this.outcomes.set(task.taskId, { at: new Date().toISOString(), expired, releasedRefs: released.releasedRefs.length, oldestPendingReleaseAgeMs: released.oldestPendingReleaseAgeMs, ...(preserved.expired !== undefined ? { expiredPreservedRefs: preserved.expired } : {}), ...(reasons.length ? { reason: reasons.join('; ') } : {}) })
       } catch (error) {

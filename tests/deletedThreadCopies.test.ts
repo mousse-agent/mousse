@@ -53,7 +53,7 @@ vi.mock('../src/mms/harness/drivers/pi/profile', async (importOriginal) => ({
 }))
 
 /** Delete answers once the thread is in the trash; this waits for the purge storage cleanup then runs in the background. */
-const purgeDone = (services: MmsProfileServices): Promise<void> => services.storageCleanup.deletesSettled()
+const purgeDone = (services: MmsProfileServices): Promise<void> => services.deletesSettled()
 
 const subagentOf = (parentThreadId: string) => ({ parentThreadId, rootThreadId: parentThreadId, relationship: 'subagent' as const })
 
@@ -167,7 +167,7 @@ describe('a deleted thread leaves no copies behind', () => {
       await f.rpc.request('threads.archive', { threadId: archived.id, archived: true })
       await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
 
-      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
+      await f.rpc.request('threads.delete', { threadId: thread.id })
       await purgeDone(f.services)
 
       for (const copies of deleted) {

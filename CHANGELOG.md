@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
+- Deleting a thread is faster, and its worktrees are now saved instead of kept on disk, so they no longer fill it up.
 - Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
 - Bug reports still go through when one Mousse Plus server is down.
 - A phone's routes in Settings → Devices no longer list this computer's tunnels and relays, so removing one there can't turn them off for every device. Manage them in Reach this computer.
@@ -270,6 +270,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 - Your Mousse ID now shows its picture and username in the sidebar and in Settings.
 - You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
+- The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

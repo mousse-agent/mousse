@@ -141,8 +141,8 @@ describe('lifecycle record reads', () => {
     const admission = store.captureAdmission('task', location)
     store.assertPathAdmission(location, 'write')
 
-    rewriteFromAnotherProcess(store.recordPath('task'), { state: 'blocked' })
-    expect(store.get('task')!.state).toBe('blocked')
+    rewriteFromAnotherProcess(store.recordPath('task'), { state: 'draining' })
+    expect(store.get('task')!.state).toBe('draining')
     expect(() => store.assertPathAdmission(location, 'write')).toThrow('fenced')
     expect(() => store.assertAdmission(admission)).toThrow('fenced')
     expect(() => store.captureAdmission('task', location)).toThrow('fenced')
