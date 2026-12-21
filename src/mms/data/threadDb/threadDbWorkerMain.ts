@@ -5,7 +5,7 @@
 import v8 from 'node:v8'
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine } from './threadDbEngine'
-import { runOp, toWireError, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
+import { runOp, toWireError, WORKER_STAT_ALIVE, WORKER_STAT_COMPLETED_ID, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
 const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
 
@@ -64,6 +64,10 @@ if (data.role === 'write') {
       parentPort!.postMessage({ id: request.id, ok: false, error: toWireError(error) })
     } finally {
       engine.closeAll()
+      if (stats) {
+        Atomics.store(stats, WORKER_STAT_COMPLETED_ID, request.id)
+        Atomics.notify(stats, WORKER_STAT_COMPLETED_ID)
+      }
       noteHeap()
     }
   })

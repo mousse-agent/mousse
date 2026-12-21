@@ -296,19 +296,19 @@ export class ThreadDbEngine {
   }
 
   /**
-   * Runs WAL truncation and incremental vacuum on its own maintenance lane, so idle maintenance never
-   * head-of-line blocks writes or reads on the write worker.
+   * Runs a passive WAL checkpoint and incremental vacuum on its own maintenance lane, so idle maintenance
+   * never waits on readers or blocks concurrent writers. Full truncation runs on explicit `quiesce`/`closeAll(true)`.
    */
   checkpoint(dir: string): { busy: number; log: number; checkpointed: number; vacuumed: boolean } {
     const connection = this.open(dir)
-    const row = connection.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as
+    const row = connection.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() as
       | { busy: number; log: number; checkpointed: number }
       | undefined
     const busy = Number(row?.busy ?? 0)
     const log = Number(row?.log ?? 0)
     const checkpointed = Number(row?.checkpointed ?? 0)
     let vacuumed = false
-    if (busy === 0) {
+    if (busy === 0 && log === checkpointed) {
       const free = Number((connection.db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count)
       if (free > 256) {
         connection.db.exec('PRAGMA incremental_vacuum')
@@ -318,8 +318,8 @@ export class ThreadDbEngine {
     return { busy, log, checkpointed, vacuumed }
   }
 
-  closeAll(): void {
-    for (const dir of [...this.connections.keys()]) this.close(dir)
+  closeAll(checkpoint = this.options.checkpointOnClose !== false): void {
+    for (const dir of [...this.connections.keys()]) this.close(dir, checkpoint)
   }
 
   /** Closes the search index too (at shutdown; the read worker keeps it open between requests). */

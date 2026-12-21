@@ -86,9 +86,10 @@ export const IDLE_WORKER_STOP_MS = 2 * 60_000
 export const WORKER_STAT_OPEN = 0
 export const WORKER_STAT_HEAP_KB = 1
 export const WORKER_STAT_ALIVE = 2
+export const WORKER_STAT_COMPLETED_ID = 3
 
 export function newWorkerStats(): Int32Array {
-  return new Int32Array(new SharedArrayBuffer(3 * 4))
+  return new Int32Array(new SharedArrayBuffer(4 * 4))
 }
 
 /** A worker's stats once it stopped: nothing open, not running. */
@@ -212,6 +213,19 @@ class AsyncWorker {
     })
   }
 
+  /** Sends a request and also returns its worker request id so synchronous `quiesce` can wait on completion. */
+  callWithId(op: string, args: unknown[]): { id: number; promise: Promise<unknown> } {
+    if (this.exited) return { id: 0, promise: Promise.reject(this.exited) }
+    const id = this.nextId++
+    this.clearIdle()
+    const promise = new Promise((resolve, reject) => {
+      if (!this.pending.size) this.worker.ref()
+      this.pending.set(id, { resolve, reject })
+      this.worker.postMessage({ id, op, args })
+    })
+    return { id, promise }
+  }
+
   private armIdle(): void {
     if (!this.idle) return
     this.clearIdle()
@@ -261,7 +275,9 @@ export class ThreadDbClient {
   private reader?: AsyncWorker
   private indexer?: AsyncWorker
   private maintenance?: AsyncWorker
-  private readonly pendingCheckpoints = new Set<string>()
+  private readonly pendingCheckpoints = new Map<string, { id: number; promise: Promise<void> }>()
+  /** Directories fenced by `quiesce(dir)` until a later write targets them, dropping late idle notices. */
+  private readonly quiescedDirs = new Set<string>()
   private script?: string
   private syncPort?: MessagePort
   /**
@@ -349,10 +365,12 @@ export class ThreadDbClient {
     const write: QueuedWrite = { id: this.nextSyncId++, op, args, resolve, reject }
     if (this.closed) this.answer(write, { ok: false, error: new Error('Thread database client is closed') })
     else if (this.inlineWrite) {
+      if (op !== 'quiesce' && op !== 'closeAll' && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
       this.backgroundWrites.push(write)
       // In-process mode runs it on a later turn of the loop, as a worker would answer it, unless something takes it first.
       setImmediate(() => this.runInlineWrites(write.id))
     } else {
+      if (op !== 'quiesce' && op !== 'closeAll' && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
       this.backgroundWrites.push(write)
       this.writer!.postMessage({ id: write.id, op, args })
       this.pump()
@@ -476,6 +494,7 @@ export class ThreadDbClient {
 
   private callSyncNow<K extends Op>(op: K, ...args: Args<K>): Result<K> {
     if (this.closed) throw new Error('Thread database client is closed')
+    if (op !== 'quiesce' && op !== 'closeAll' && typeof args[0] === 'string') this.quiescedDirs.delete(args[0])
     // The background writes sent before this are answered first, so nothing is read or written around them.
     this.takeBackgroundAnswers()
     if (this.inlineWrite) return runOp(this.inlineWrite, op, args) as Result<K>
@@ -573,27 +592,27 @@ export class ThreadDbClient {
   }
 
   /**
-   * Queues idle WAL checkpoint and incremental vacuum on the dedicated maintenance worker lane,
+   * Queues an idle passive WAL checkpoint and incremental vacuum on the dedicated maintenance worker lane,
    * keeping heavy maintenance off the write worker and out of `Atomics.wait`.
    */
   scheduleCheckpoint(dir: string): Promise<void> {
-    if (this.closed || this.inlineWrite) return Promise.resolve()
-    if (this.pendingCheckpoints.has(dir)) return Promise.resolve()
-    this.pendingCheckpoints.add(dir)
+    if (this.closed || this.inlineWrite || this.quiescedDirs.has(dir)) return Promise.resolve()
+    const existing = this.pendingCheckpoints.get(dir)
+    if (existing) return existing.promise
     if (!this.maintenance) {
       const run = this.backingOff('maintenance')
-      if (run) {
-        this.pendingCheckpoints.delete(dir)
-        return Promise.resolve()
-      }
+      if (run) return Promise.resolve()
       this.maintenance = this.startIdleWorker('maintenance')
     }
-    return this.maintenance.call('checkpoint', [dir]).then(
+    const { id, promise } = this.maintenance.callWithId('checkpoint', [dir])
+    const tracked = promise.then(
       () => undefined,
       () => undefined
     ).finally(() => {
-      this.pendingCheckpoints.delete(dir)
+      if (this.pendingCheckpoints.get(dir)?.id === id) this.pendingCheckpoints.delete(dir)
     })
+    this.pendingCheckpoints.set(dir, { id, promise: tracked })
+    return tracked
   }
 
   /**
@@ -632,9 +651,23 @@ export class ThreadDbClient {
     return [this.writer && 'write', this.reader && 'read', this.indexer && 'index', this.maintenance && 'maintenance'].filter((role): role is string => Boolean(role))
   }
 
-  /** Closes the write worker's connection to a thread's database (checkpointing it) before its folder moves. */
+  /** Closes the write worker's connection (checkpointing it) and drains any active maintenance checkpoint before its folder moves. */
   quiesce(dir: string): void {
     if (this.closed) return
+    this.quiescedDirs.add(dir)
+    const pending = this.pendingCheckpoints.get(dir)
+    const maint = this.maintenance
+    if (pending && pending.id > 0 && maint) {
+      const deadline = Date.now() + this.syncTimeoutMs
+      for (;;) {
+        const done = Atomics.load(maint.stats, WORKER_STAT_COMPLETED_ID)
+        if (done >= pending.id || Atomics.load(maint.stats, WORKER_STAT_ALIVE) !== 1) break
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        Atomics.wait(maint.stats, WORKER_STAT_COMPLETED_ID, done, Math.min(remaining, 100))
+      }
+      this.pendingCheckpoints.delete(dir)
+    }
     this.callSync('quiesce', dir)
     if (this.inlineRead) this.inlineRead.quiesce(dir)
   }
@@ -679,7 +712,13 @@ export class ThreadDbClient {
     this.inlineRead?.closeEverything()
     const worker = this.indexer
     this.indexer = undefined
-    await Promise.all([worker?.retire().catch(() => undefined), ...this.retiring])
+    const maint = this.maintenance
+    this.maintenance = undefined
+    await Promise.all([
+      worker?.retire().catch(() => undefined),
+      maint?.retire().catch(() => undefined),
+      ...this.retiring
+    ])
   }
 
   async close(): Promise<void> {
@@ -687,15 +726,23 @@ export class ThreadDbClient {
     // Background saves first: each takes its answer into memory and gives its thread's lock back.
     finishAllBackgroundSaves()
     try {
-      if (this.inlineWrite) this.inlineWrite.closeAll()
-      else this.callSync('closeAll')
+      if (this.inlineWrite) this.inlineWrite.closeAll(true)
+      else this.callSync('closeAll', true)
     } catch {
       // Closing is best effort; SQLite recovers an unclosed WAL at the next open.
     }
     this.closed = true
+    const maint = this.maintenance
+    this.maintenance = undefined
     this.inlineRead?.closeEverything()
     this.fallbackRead?.closeEverything()
-    await Promise.all([this.writer?.terminate(), this.reader?.terminate(), this.indexer?.terminate(), this.maintenance?.terminate(), ...this.retiring])
+    await Promise.all([
+      maint?.retire().catch(() => undefined),
+      this.writer?.terminate(),
+      this.reader?.terminate(),
+      this.indexer?.terminate(),
+      ...this.retiring
+    ])
   }
 }
 

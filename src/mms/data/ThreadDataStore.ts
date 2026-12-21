@@ -557,11 +557,9 @@ export class ThreadDataStore extends EventEmitter {
     return this.threadDb().saveCount(this.getThreadDir(id))
   }
 
-  /** The thread database's change sequence and epoch (from memory when warm to avoid `Atomics.wait`). */
+  /** The thread database's live change sequence and epoch (synchronous; hot paths use `threadDbPositionAsync`). */
   threadDbPosition(id: string): { seq: number; epoch: number } {
     const dir = this.getThreadDir(id)
-    const cached = this.threadDb().cachedInfo(dir)
-    if (cached) return { seq: cached.seq, epoch: cached.epoch }
     const info = this.threadDb().info(dir)
     return { seq: info.seq, epoch: info.epoch }
   }
@@ -603,7 +601,7 @@ export class ThreadDataStore extends EventEmitter {
     this.stopSearchIndexSweep()
     const store = this.threadDbStore
     if (!store) return
-    try { store.client.callSync('closeAll') } catch { /* the workers may be gone */ }
+    try { store.client.callSync('closeAll', true) } catch { /* the workers may be gone */ }
     store.forgetAll()
   }
 

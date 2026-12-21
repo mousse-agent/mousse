@@ -466,17 +466,16 @@ export class ThreadDbStore {
     return data
   }
 
-  /** The thread's last known database info from memory, without hitting a worker or `Atomics.wait`. */
+  /**
+   * The thread's last known in-process database info from memory, without hitting a worker or `Atomics.wait`.
+   * May lag commits from other connections; use `infoAsync(dir)` for catch-up cursors.
+   */
   cachedInfo(dir: string): DbInfo | undefined {
     return this.entries.get(dir)?.info
   }
 
-  /** Reads the thread's database info from memory when warm, else on the read worker (never `Atomics.wait`). */
+  /** Reads the thread's live committed database info on the read worker (never `Atomics.wait`, never stale). */
   async infoAsync(dir: string): Promise<DbInfo> {
-    if (!this.inFlight.has(dir)) {
-      const cached = this.entries.get(dir)?.info
-      if (cached) return cached
-    }
     return this.client.call('info', dir)
   }
 
