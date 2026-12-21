@@ -17,7 +17,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads'
-import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine, ThreadDbError } from './threadDbEngine'
+import { ThreadDbEngine, ThreadDbError } from './threadDbEngine'
 import { finishAllBackgroundSaves } from '../backgroundSaves'
 
 export type ThreadDbOps = {
@@ -88,15 +88,13 @@ export const WORKER_STAT_HEAP_KB = 1
 /** 0 while the worker starts, 1 once it runs, `WORKER_ENDED` once it stopped. */
 export const WORKER_STAT_ALIVE = 2
 /**
- * Requests that fence off idle notices: once the write worker answered one, a notice it sent before is stale. The write
- * worker counts the ones it answered and stamps each notice with that count; the daemon counts the ones it sent.
+ * How long after a save to its database a thread's WAL is checkpointed on the maintenance worker (`PASSIVE`, debounced:
+ * each save starts it again). Well inside the write worker's idle time, so its idle close has (almost) nothing to copy.
  */
-export function isFence(op: string): boolean {
-  return op === 'quiesce' || op === 'closeAll'
-}
+export const CHECKPOINT_AFTER_SAVE_MS = 5_000
 
-/** How many times an idle database is checkpointed again after a checkpoint a reader kept from finishing. */
-export const IDLE_CHECKPOINT_RETRIES = 3
+/** Requests that write a thread's database: each one asks for a checkpoint soon after (`CHECKPOINT_AFTER_SAVE_MS`). */
+const WRITE_OPS: ReadonlySet<string> = new Set(['save', 'appendConsumed'])
 
 /** `WORKER_STAT_ALIVE` of a worker that stopped. */
 export const WORKER_ENDED = -1
@@ -130,24 +128,13 @@ export function finishRequest(state: Int32Array): void {
   Atomics.notify(state, 0)
 }
 
-interface CheckpointJob { generation: number; state: Int32Array; promise: Promise<CheckpointOutcome>; stats: Int32Array }
-
-/**
- * What a maintenance checkpoint's answer means: `ran` only when SQLite was not kept from it (`busy` 0) and every WAL frame
- * is in the database (`checkpointed` equals `log`); anything else ran in part, or not at all.
- */
-export function checkpointOutcome(result: { skipped?: boolean; busy?: number; log?: number; checkpointed?: number } | undefined): CheckpointOutcome {
-  if (result?.skipped) return 'cancelled'
-  return result?.busy === 0 && typeof result.log === 'number' && result.log === result.checkpointed ? 'ran' : 'partial'
-}
+interface CheckpointJob { state: Int32Array; promise: Promise<CheckpointOutcome>; stats: Int32Array }
 
 /** How a queued maintenance checkpoint ended. */
 export type CheckpointOutcome =
-  /** The whole WAL is in the database. */
+  /** It ran (`PASSIVE`: it copied what no reader still needs). */
   | 'ran'
-  /** It ran, but a reader kept part of the WAL from the database. */
-  | 'partial'
-  /** `quiesce` cancelled it, or a later request for the folder replaced it before it started. */
+  /** `quiesce` cancelled it before it started. */
   | 'cancelled'
   /** No maintenance worker can run it now (it is backing off after crashes, or the client is closing). */
   | 'unavailable'
@@ -338,20 +325,14 @@ export class ThreadDbClient {
   private reader?: AsyncWorker
   private indexer?: AsyncWorker
   private maintenance?: AsyncWorker
-  /** The queued or running maintenance checkpoint of each folder, and the write worker's generation it was asked for. */
   /**
-   * Every maintenance checkpoint of each folder not answered yet, queued or running, with the write worker's generation
-   * it was asked for and the stats of the worker it went to. A newer request does not hide an older one still running.
+   * Every maintenance checkpoint of each folder not answered yet, queued or running, with the stats of the worker it
+   * went to, so `quiesce` can cancel or wait for each.
    */
   private readonly pendingCheckpoints = new Map<string, Set<CheckpointJob>>()
-  /** Fences (`isFence`) sent to the current write worker; the fence a bulk `closeAll` set; the one each `quiesce` set. */
-  private sentFences = 0
-  private bulkFence = 0
-  private readonly folderFences = new Map<string, number>()
-  /** Checkpoints a reader kept from finishing, by folder, since its idle connection was last closed. */
-  private readonly idleRetries = new Map<string, number>()
-  /** Set once the write worker had to checkpoint an idle database itself (logged once). */
-  private checkpointedOnWriter = false
+  /** The checkpoint each folder gets soon after a save (`CHECKPOINT_AFTER_SAVE_MS`), not started yet. */
+  private readonly checkpointTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly checkpointAfterSaveMs: number
   private script?: string
   private syncPort?: MessagePort
   /**
@@ -378,15 +359,16 @@ export class ThreadDbClient {
   private fallbackRead?: ThreadDbEngine
   readonly mode: 'worker' | 'inline'
 
-  constructor(options: { script?: string | null; syncTimeoutMs?: number; idleWorkerStopMs?: number; crashBackoff?: { firstMs: number; maxMs: number }; writeIdleCloseMs?: number } = {}) {
+  constructor(options: { script?: string | null; syncTimeoutMs?: number; idleWorkerStopMs?: number; crashBackoff?: { firstMs: number; maxMs: number }; writeIdleCloseMs?: number; checkpointAfterSaveMs?: number } = {}) {
     this.syncTimeoutMs = options.syncTimeoutMs ?? SYNC_TIMEOUT_MS
     this.writeIdleCloseMs = options.writeIdleCloseMs
+    this.checkpointAfterSaveMs = options.checkpointAfterSaveMs ?? CHECKPOINT_AFTER_SAVE_MS
     this.idleWorkerStopMs = options.idleWorkerStopMs ?? IDLE_WORKER_STOP_MS
     this.crashBackoff = options.crashBackoff ?? WORKER_CRASH_BACKOFF
     const script = options.script === null ? undefined : options.script ?? threadDbWorkerScript()
     if (!script) {
       this.mode = 'inline'
-      this.inlineWrite = new ThreadDbEngine({ idleCloseMs: THREAD_DB_WRITE_IDLE_CLOSE_MS })
+      this.inlineWrite = new ThreadDbEngine({ idleCloseMs: 2_000 })
       this.inlineRead = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
       return
     }
@@ -413,22 +395,8 @@ export class ThreadDbClient {
       transferList: [port2],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
     })
-    // A new write worker counts its fences from zero.
-    this.sentFences = 0
-    this.bulkFence = 0
-    this.folderFences.clear()
-    const writer = this.writer
-    writer.on('message', (message: { maintenance?: string; dir?: string; generation?: number; fence?: number }) => {
-      if (this.writer !== writer || message?.maintenance !== 'checkpoint') return
-      const { dir, generation, fence } = message
-      if (typeof dir !== 'string' || typeof generation !== 'number' || typeof fence !== 'number') return
-      // Sent before a `quiesce` of its folder or a `closeAll` the worker has answered since: the folder may be moving.
-      if (fence < this.bulkFence || fence < (this.folderFences.get(dir) ?? 0)) return
-      void this.checkpointIdle(dir, generation)
-    })
     this.writer.once('exit', () => markEnded(stats))
     this.writerStats = stats
-    // After the listeners: adding a message listener refs a worker again.
     this.writer.unref()
     // The port is only read synchronously; it must not keep the process alive.
     port1.unref()
@@ -455,7 +423,7 @@ export class ThreadDbClient {
       setImmediate(() => this.runInlineWrites(write.id))
     } else {
       this.backgroundWrites.push(write)
-      this.noteSent(op, args)
+      this.checkpointSoon(op, args)
       this.writer!.postMessage({ id: write.id, op, args })
       this.pump()
     }
@@ -582,7 +550,7 @@ export class ThreadDbClient {
     this.takeBackgroundAnswers()
     if (this.inlineWrite) return runOp(this.inlineWrite, op, args) as Result<K>
     const id = this.nextSyncId++
-    this.noteSent(op, args)
+    this.checkpointSoon(op, args)
     this.writer!.postMessage({ id, op, args })
     const deadline = Date.now() + this.syncTimeoutMs
     for (;;) {
@@ -675,57 +643,32 @@ export class ThreadDbClient {
     return out
   }
 
-  /** Counts a fence sent to the write worker, and what it fences off: one folder (`quiesce`) or every one (`closeAll`). */
-  private noteSent(op: string, args: readonly unknown[]): void {
-    if (!isFence(op)) return
-    this.sentFences += 1
-    if (op === 'closeAll') {
-      this.bulkFence = this.sentFences
-      this.folderFences.clear()
-    } else if (typeof args[0] === 'string') this.folderFences.set(args[0], this.sentFences)
+  /**
+   * After a write to a thread's database, a checkpoint on the maintenance worker once no other write came for
+   * `checkpointAfterSaveMs`: the WAL is then in the database well before the write worker's idle close, which SQLite
+   * makes checkpoint what is left as the last connection closes, on the write worker.
+   */
+  private checkpointSoon(op: string, args: readonly unknown[]): void {
+    const dir = args[0]
+    if (!WRITE_OPS.has(op) || typeof dir !== 'string') return
+    const earlier = this.checkpointTimers.get(dir)
+    if (earlier) clearTimeout(earlier)
+    const timer = setTimeout(() => {
+      this.checkpointTimers.delete(dir)
+      void this.scheduleCheckpoint(dir)
+    }, this.checkpointAfterSaveMs)
+    timer.unref?.()
+    this.checkpointTimers.set(dir, timer)
   }
 
   /**
-   * An idle database the write worker reported at `generation`: checkpointed on the maintenance worker, then closed by
-   * the write worker, which SQLite would otherwise make checkpoint the whole WAL as the last connection. The write worker
-   * closes only if nothing used the connection since (the checkpoint then left nothing to copy). A checkpoint a reader
-   * kept from finishing is tried again after another idle time, a few times; then the connection closes anyway. With no
-   * maintenance worker to run it, the write worker closes and checkpoints itself. Either is logged once.
+   * Queues a passive WAL checkpoint and incremental vacuum of the folder's database on the maintenance worker, off the
+   * write worker and out of `Atomics.wait`. One queued and not started yet is shared.
    */
-  private async checkpointIdle(dir: string, generation: number): Promise<void> {
-    const outcome = await this.scheduleCheckpoint(dir, generation)
-    if (this.closed) return
-    if (outcome === 'partial') {
-      const tries = (this.idleRetries.get(dir) ?? 0) + 1
-      if (tries <= IDLE_CHECKPOINT_RETRIES) {
-        this.idleRetries.set(dir, tries)
-        this.writeInBackground('rearmIdle', dir, generation)
-        return
-      }
-      // Tried enough: the connection is not kept open for good. It closes, and SQLite checkpoints what it can as it does.
-    }
-    this.idleRetries.delete(dir)
-    if (outcome === 'cancelled') return
-    if (outcome !== 'ran' && !this.checkpointedOnWriter) {
-      this.checkpointedOnWriter = true
-      console.warn('thread database maintenance checkpoint did not run; the write worker checkpoints an idle database as it closes it', { outcome })
-    }
-    this.writeInBackground('closeIdle', dir, generation)
-  }
-
-  /**
-   * Queues a passive WAL checkpoint and incremental vacuum of the folder's database on the maintenance worker, for the
-   * write worker's `generation` of it. A request for an older generation not started yet is cancelled; one for the same
-   * generation is shared.
-   */
-  scheduleCheckpoint(dir: string, generation = 0): Promise<CheckpointOutcome> {
+  scheduleCheckpoint(dir: string): Promise<CheckpointOutcome> {
     if (this.closed || this.inlineWrite) return Promise.resolve('unavailable')
     const jobs = this.pendingCheckpoints.get(dir)
-    for (const job of jobs ?? []) {
-      if (job.generation === generation) return job.promise
-      // An older generation's checkpoint not started yet is not needed any more; one already running stays tracked.
-      Atomics.compareExchange(job.state, 0, REQUEST_QUEUED, REQUEST_CANCELLED)
-    }
+    for (const job of jobs ?? []) if (Atomics.load(job.state, 0) === REQUEST_QUEUED) return job.promise
     if (!this.maintenance) {
       if (this.backingOff('maintenance')) return Promise.resolve('unavailable')
       this.maintenance = this.startIdleWorker('maintenance')
@@ -733,11 +676,10 @@ export class ThreadDbClient {
     const worker = this.maintenance
     const { state, promise } = worker.callCancellable('checkpoint', [dir])
     const job: CheckpointJob = {
-      generation,
       state,
       stats: worker.stats,
       promise: promise.then(
-        (value) => checkpointOutcome(value as Parameters<typeof checkpointOutcome>[0]),
+        (value): CheckpointOutcome => ((value as { skipped?: boolean } | undefined)?.skipped ? 'cancelled' : 'ran'),
         (): CheckpointOutcome => 'failed'
       ).finally(() => {
         const left = this.pendingCheckpoints.get(dir)
@@ -789,16 +731,18 @@ export class ThreadDbClient {
   quiesce(dir: string): void {
     if (this.closed) return
     this.settleCheckpoint(dir)
-    this.idleRetries.delete(dir)
     this.callSync('quiesce', dir)
     if (this.inlineRead) this.inlineRead.quiesce(dir)
   }
 
   /**
-   * Cancels each of the folder's maintenance checkpoints the worker has not taken yet, and waits for each it has until it
-   * is answered or its worker stopped (`quiesce`, `quiesceAll`).
+   * Drops the folder's checkpoint due soon after a save, cancels each of its maintenance checkpoints the worker has not
+   * taken yet, and waits for each it has until it is answered or its worker stopped (`quiesce`, `quiesceAll`).
    */
   private settleCheckpoint(dir: string): void {
+    const timer = this.checkpointTimers.get(dir)
+    if (timer) clearTimeout(timer)
+    this.checkpointTimers.delete(dir)
     const jobs = this.pendingCheckpoints.get(dir)
     if (!jobs) return
     this.pendingCheckpoints.delete(dir)
@@ -823,8 +767,7 @@ export class ThreadDbClient {
    */
   quiesceAll(): void {
     if (this.closed) return
-    for (const dir of [...this.pendingCheckpoints.keys()]) this.settleCheckpoint(dir)
-    this.idleRetries.clear()
+    for (const dir of new Set([...this.pendingCheckpoints.keys(), ...this.checkpointTimers.keys()])) this.settleCheckpoint(dir)
     // Through `callSync` in every mode: the writes already admitted are made first.
     this.callSync('closeAll', true)
     this.inlineRead?.closeAll()
@@ -890,6 +833,8 @@ export class ThreadDbClient {
       // Closing is best effort; SQLite recovers an unclosed WAL at the next open.
     }
     this.closed = true
+    for (const timer of this.checkpointTimers.values()) clearTimeout(timer)
+    this.checkpointTimers.clear()
     const maint = this.maintenance
     this.maintenance = undefined
     this.inlineRead?.closeEverything()

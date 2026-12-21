@@ -108,18 +108,7 @@ export class ThreadDbError extends Error {
   }
 }
 
-interface Connection {
-  db: DatabaseSync
-  ino: number
-  statements: Map<string, StatementSync>
-  timer?: ReturnType<typeof setTimeout>
-  /**
-   * The connection's generation: a new value from one counter for this whole thread at every use (every save among
-   * them), never reused by another connection, also one opened again at the same path. A checkpoint or idle close asked
-   * for at one generation does nothing once the connection was used since or replaced (`closeIdle`).
-   */
-  generation: number
-}
+interface Connection { db: DatabaseSync; ino: number; statements: Map<string, StatementSync>; timer?: ReturnType<typeof setTimeout> }
 
 /** Flushes a file. Opened for writing: Windows flushes only a handle that may write. */
 function fsyncFile(path: string): void {
@@ -217,11 +206,11 @@ export function dataFromLoad(load: DbLoad): StoredThreadData {
 /** The most thread databases the write worker keeps open; past it, the least recently used closes. */
 export const WRITE_WORKER_MAX_OPEN = 32
 
-/** How long the write worker keeps an idle thread database open before closing it and queuing maintenance. */
+/**
+ * How long the write worker keeps an idle thread database open. Its WAL is checkpointed on the maintenance worker well
+ * before (`CHECKPOINT_AFTER_SAVE_MS`), so the checkpoint SQLite runs as the connection closes has (almost) nothing left.
+ */
 export const THREAD_DB_WRITE_IDLE_CLOSE_MS = 60_000
-
-/** The last generation handed out to a connection, by any engine of this thread (`Connection.generation`). */
-let lastGeneration = 0
 
 export class ThreadDbEngine {
   /** Open connections, least recently used first: each use moves its connection to the end. */
@@ -232,12 +221,6 @@ export class ThreadDbEngine {
     idleCloseMs: number
     checkpointOnClose?: boolean
     onOpenCount?: (count: number) => void
-    /**
-     * Called instead of closing a connection that went idle: the caller has its WAL checkpointed elsewhere first, then
-     * closes it with `closeIdle(dir, generation)`. SQLite checkpoints when the last connection to a database closes, so a
-     * connection closed before that checkpoint would copy the whole WAL into the database on this thread.
-     */
-    onIdle?: (dir: string, generation: number) => void
     /** The most connections kept open; opening one more closes the least recently used (it checkpoints as it closes). */
     maxOpen?: number
   }) {}
@@ -276,7 +259,7 @@ export class ThreadDbEngine {
         db.close()
         throw error
       }
-      connection = { db, ino: stat.ino, statements: new Map(), generation: 0 }
+      connection = { db, ino: stat.ino, statements: new Map() }
       this.connections.set(dir, connection)
       this.options.onOpenCount?.(this.connections.size)
       const max = this.options.maxOpen
@@ -288,23 +271,13 @@ export class ThreadDbEngine {
       this.connections.delete(dir)
       this.connections.set(dir, connection)
     }
-    connection.generation = ++lastGeneration
-    this.armIdle(dir, connection)
-    return connection
-  }
-
-  /** Starts the connection's idle time again: once it passes unused, `onIdle` hears of it, or it closes. */
-  private armIdle(dir: string, connection: Connection): void {
     if (connection.timer) clearTimeout(connection.timer)
-    connection.timer = undefined
-    if (this.options.idleCloseMs <= 0) return
-    const timer = setTimeout(() => {
-      connection.timer = undefined
-      if (this.options.onIdle) this.options.onIdle(dir, connection.generation)
-      else this.close(dir)
-    }, this.options.idleCloseMs)
-    timer.unref?.()
-    connection.timer = timer
+    if (this.options.idleCloseMs > 0) {
+      const timer = setTimeout(() => this.close(dir), this.options.idleCloseMs)
+      timer.unref?.()
+      connection.timer = timer
+    }
+    return connection
   }
 
   private statement(connection: Connection, sql: string): StatementSync {
@@ -332,25 +305,6 @@ export class ThreadDbEngine {
       // A checkpoint that cannot run now runs at the next open.
     }
     connection.db.close()
-  }
-
-  /**
-   * Closes a connection `onIdle` reported at `generation`, unless it was used since or is already closed. No checkpoint
-   * is asked for: the maintenance worker ran one first, so the one SQLite runs at the last close has nothing to copy.
-   */
-  closeIdle(dir: string, generation: number): boolean {
-    const connection = this.connections.get(dir)
-    if (!connection || connection.generation !== generation) return false
-    this.close(dir, false)
-    return true
-  }
-
-  /** Waits the idle time again for a connection `onIdle` reported at `generation`, unless it was used since or closed. */
-  rearmIdle(dir: string, generation: number): boolean {
-    const connection = this.connections.get(dir)
-    if (!connection || connection.generation !== generation) return false
-    this.armIdle(dir, connection)
-    return true
   }
 
   /**
