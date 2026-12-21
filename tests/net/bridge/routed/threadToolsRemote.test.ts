@@ -6,7 +6,7 @@
  * change something) and the owner's handling. Tests that need a running turn hold it at a scripted provider.
  *
  * Inputs listed before the cases:
- * - reading: events and messages (with textOffset), ids qualified; a thread the caller did not launch;
+ * - reading: events and messages (with opaque readMore.args cursors), ids qualified; a thread the caller did not launch;
  * - waiting: the run ends there, it waits on a person there, nothing to
  *   wait for; a thread link in the run's final reply, read here and sent back;
  * - messaging: a send as the agent's, its replay with the same request id, a steer into a looser run;
@@ -661,6 +661,49 @@ describe('a thread link pasted from another computer', () => {
     expect(two.refusal?.refused).toMatchObject({ code: 'invalid_arguments' })
     expect(two.body.candidates.map((entry: Loose) => entry.threadId)).toEqual([t.qualified(theirs.id), qualifyId(second, theirs.id)])
     expect(calls.methods).toEqual([])
+  }, 120_000)
+
+  it('pages remote messages with opaque readMore.args cursors and rejects stale continuation', async () => {
+    const longText = `REMOTE:${'x'.repeat(4200)}:END`
+    const theirs = await listedThere(`Paged ${++seq}`, [
+      { id: 'r0', role: 'user', content: 'Prompt', timestamp: '2026-11-16T10:00:00.000Z' },
+      { id: 'r1', role: 'assistant', content: longText, timestamp: '2026-11-16T10:00:01.000Z' },
+      { id: 'r2', role: 'assistant', content: 'Tail', timestamp: '2026-11-16T10:00:02.000Z' }
+    ])
+    const { tool } = await launcher()
+    const targetId = t.qualified(theirs.id)
+
+    const page1 = await tool('thread_read', { threadId: targetId, view: 'messages', limit: 2 })
+    expect(page1.isError, page1.text).toBeUndefined()
+    expect(page1.body.messages.map((m: Loose) => m.id)).toEqual(['r0', 'r1'])
+    expect(page1.body).toMatchObject({ complete: false, nextCursor: expect.any(String), readMore: { tool: 'thread_read', args: { threadId: targetId, view: 'messages', cursor: page1.body.nextCursor, limit: 2 } } })
+    expect(page1.body).not.toHaveProperty('nextAfterIndex')
+    const cut = page1.body.messages[1]
+    expect(cut).toMatchObject({ truncated: true, readMore: { tool: 'thread_read', args: { threadId: targetId, view: 'messages', cursor: expect.any(String), limit: 1 } } })
+    expect(cut).not.toHaveProperty('textHash')
+    expect(cut).not.toHaveProperty('nextTextOffset')
+
+    const rest = await tool('thread_read', cut.readMore.args)
+    expect(rest.isError, rest.text).toBeUndefined()
+    expect(cut.text + rest.body.messages[0].text).toBe(longText)
+
+    const recent = await tool('thread_read', { threadId: targetId, view: 'recent', turns: 1 })
+    expect(recent.isError, recent.text).toBeUndefined()
+    expect(recent.body.readMore).toMatchObject({ tool: 'thread_read', args: { threadId: targetId, view: 'messages', cursor: expect.any(String) } })
+    const fromRecent = await tool('thread_read', recent.body.readMore.args)
+    expect(fromRecent.isError, fromRecent.text).toBeUndefined()
+    expect(fromRecent.body.messages[0].index).toBe(recent.body.fromIndex)
+
+    // Mutate the remote anchor message before continuing: the cursor must be refused as stale.
+    const saved = t.owner.threads.loadThreadData(theirs.id)
+    t.owner.threads.saveThreadData(theirs.id, {
+      ...saved,
+      messages: saved.messages.map((m: Loose, i: number) => (i === 1 ? { ...m, content: 'Changed remotely' } : m))
+    })
+    const stale = await tool('thread_read', page1.body.readMore.args)
+    expect(stale.refusal).toMatchObject({ code: 'stale_cursor' })
+    const staleRow = await tool('thread_read', cut.readMore.args)
+    expect(staleRow.refusal).toMatchObject({ code: 'stale_cursor' })
   }, 120_000)
 })
 

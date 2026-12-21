@@ -211,7 +211,7 @@ export interface RemoteThreadsHost {
   /** That computer's search, or why it was not searched. */
   search(target: { node: string; computer: string; status: ComputerStatusKind }, query: string, limit: number): Promise<RemoteSearchResult>
   events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }>
-  messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }>
+  messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number; hasMore: boolean }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
   summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }>
   /** `git_status` and `git_diff` with a thread there: the Git panel's reads of its checkout, as that computer allows them. */

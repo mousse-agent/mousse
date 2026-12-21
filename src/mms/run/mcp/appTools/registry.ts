@@ -1206,7 +1206,7 @@ export class ToolRegistry {
     // A call that named a thread by address is the thread tool, before and after it fans out (`variantOf`).
     const named = given.thread !== undefined
     if (!resolved?.many) {
-      const called = this.variantOf(name, tool, args, turn, named)
+      const called = this.variantOf(name, tool, args, turn, named, caller.threadId)
       if (!('name' in called)) return called
       // A plain id another computer lists: the thread there, looked for only once the call may read threads; an id two
       // computers list stays as it is, and only its refusal for not being here names them.
@@ -1227,7 +1227,7 @@ export class ToolRegistry {
       const each = { ...site, request: { ...request, toolCallId: keyOf(target.threadId) } }
       let outcome: ToolOutcome
       try {
-        const called = this.variantOf(name, tool, targetArgs, turn, named)
+        const called = this.variantOf(name, tool, targetArgs, turn, named, caller.threadId)
         outcome = 'name' in called ? await this.callAdmitted(name, called, targetArgs, caller, each) : called
       } catch (error) {
         const refusedNow = refusalOutcome(error)
@@ -1284,10 +1284,10 @@ export class ToolRegistry {
    * Addressed threads use thread permissions. Addressed bots use the bot's send variant.
    * A queue revision is accepted only by the variant that checks it.
    */
-  private variantOf(name: string, tool: MousseTool, args: Record<string, unknown>, turn: AppToolTurn, addressed = false): MousseTool | ToolOutcome {
+  private variantOf(name: string, tool: MousseTool, args: Record<string, unknown>, turn: AppToolTurn, addressed = false, callerThreadId?: string): MousseTool | ToolOutcome {
     const kind = turn.bot ? 'bot' : turn.definition ? 'definition' : 'thread'
     const botAddressed = addressed && turn.bot && args.bot === undefined
-    const keys = toolVariants(name, args, kind).filter((key) => !(botAddressed && isBotVariant(key)))
+    const keys = toolVariants(name, args, kind, callerThreadId).filter((key) => !(botAddressed && isBotVariant(key)))
     const declared = keys.flatMap((key) => this.variants.get(key) ?? [])
     if (turn.bot && keys.length && !declared.length) return refused('unavailable', `${name} is not available here: your bot's tools are not.`)
     const running = declared.find((variant) => variant.offered?.(turn) ?? true) ?? declared[0] ?? tool
@@ -1373,7 +1373,7 @@ export class ToolRegistry {
     if ('refused' in addressed) return { refused: addressed.refused }
     const tool = this.tools.get(name)
     // A bot's own tool that this call is (`variantOf`): the gate judges it by that name, as the bot's grant does.
-    const running = tool && turn ? this.variantOf(name, tool, addressed.args, turn, named.thread !== undefined) : undefined
+    const running = tool && turn ? this.variantOf(name, tool, addressed.args, turn, named.thread !== undefined, at.threadId) : undefined
     if (running && !('name' in running)) return { refused: running }
     // Where the call reads a plain id another computer lists, as `callAddressed` finds it; the gate is never told which
     // computers list an id several do.

@@ -32,7 +32,18 @@ import { workLevelOf } from '../../../../shared/bots/personal/modelSlots'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
 import { isQualifiedId, parseQualifiedId } from '../../../../shared/threadRef'
 import { RemoteThreadRefusal, SEARCH_MS, type RemoteComputerReach, type RemoteTarget, type RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
-import { cutEnd, messageRows, nextAfterIndexOf, textOffsetProblem, type MessageRow } from './messageRows'
+import {
+  checkMessageCursor,
+  checkMessageRowAnchor,
+  cutEnd,
+  hasReadableMessage,
+  makeMessageCursor,
+  messageRows,
+  messageTextHash,
+  readMessageCursor,
+  type MessageCursorAnchor,
+  type MessageRow
+} from './messageRows'
 import { fitPage as fitBytes, makeCursor, pageEnd, readCursor } from './paging'
 import { lastCompletedAt, modelOf, pullRequestOf, recentTurns, RECENT_ANSWER_CHARS, RECENT_PROMPT_CHARS, RECENT_REMOTE_LOOKBACK, RECENT_REMOTE_MESSAGES, RECENT_STEP_CHARS, RECENT_TURNS_DEFAULT, RECENT_TURNS_MAX, SUMMARY_NEXT, type ViewRow } from './threadViews'
 import type { BotActivityContext, BotActivitySink } from '../../../bots/seams'
@@ -66,7 +77,7 @@ function botThreadWork(args: Record<string, unknown>, bot: boolean): Pick<AgentT
 const THREAD_READ_MAX_LIMIT = 500
 const THREAD_MESSAGES_DEFAULT_LIMIT = 50
 const THREAD_MESSAGES_MAX_LIMIT = 200
-/** Each message of `thread_read` view `messages` is cut to this many characters; `textOffset` reads on in it. */
+/** Each message of `thread_read` view `messages` is cut to this many characters; its `readMore.args` reads on in it. */
 export const THREAD_MESSAGE_MAX_CHARS = 4096
 /**
  * One `thread_read` response holds at most this many bytes (UTF-8 JSON), in either view: a page that would pass it holds
@@ -211,7 +222,7 @@ const LINEAGE_MAX_DEPTH = 64
 
 // A bot reads the owner's threads under the same caps and views as a thread agent (#1365): list, search, the
 // transcript and the run events. Only its defaults differ: a one-line summary of a thread unless it asks for more.
-/** The newest messages a bot's `thread_read` view "messages" returns when it names no afterIndex. */
+/** The newest messages a bot's `thread_read` view "messages" returns when it names no cursor. */
 const BOT_MESSAGES_DEFAULT = 10
 /** A finished run's final text, as `thread_wait` gives it to a bot: an agent's cap. */
 const BOT_RESULT_CHARS = THREAD_RESULT_MAX_CHARS
@@ -575,7 +586,7 @@ function resumeAt(threads: ReadonlyArray<{ id: string; updatedAt: string }>, aft
   return at >= 0 ? at : threads.length
 }
 
-const RESULT_READ_ON = 'The full text is the run\'s last answer in the thread\'s transcript: read it with thread_read view "messages", and read on in a long message with textOffset.'
+const RESULT_READ_ON = 'The full text is the run\'s last answer in the thread\'s transcript: read it with thread_read view "messages", and follow readMore.args for a truncated message.'
 
 /** Another thread's final run text, cut to `THREAD_RESULT_MAX_CHARS` with a marker; `totalChars` is set when it was cut. */
 function cutResultText(text: string): { text: string; totalChars?: number } {
@@ -600,34 +611,101 @@ function boundedEvent(event: ThreadEvent): ThreadEvent {
   return { ...out, payload: { truncated: true, bytes: Buffer.byteLength(raw, 'utf8'), preview: raw.slice(0, cutEnd(raw, THREAD_EVENT_PREVIEW_CHARS)) } }
 }
 
-/** Each message cut short with the call that reads on in it: that message alone, from where it was cut. */
-function* withReadMore(rows: Iterable<MessageRow>, threadId: unknown): Generator<MessageRow & { readMore?: { tool: string; args: Record<string, unknown> } }> {
-  for (const row of rows)
-    yield row.truncated && typeof threadId === 'string'
-      ? { ...row, readMore: { tool: 'thread_read', args: { threadId, view: 'messages', afterIndex: row.index, textOffset: row.nextTextOffset, limit: 1 } } }
-      : row
+type AgentMessageRow = Omit<MessageRow, 'textHash' | 'nextTextOffset' | 'textOffset'> & {
+  readMore?: { tool: string; args: Record<string, unknown> }
 }
 
-/** A page of `thread_read` view `messages`: the rows that fit the byte cap, and how to read on. */
-function messagesPage(envelope: Record<string, unknown>, rows: Iterable<MessageRow>, afterIndex: number): Record<string, unknown> {
-  const { taken: messages, capped } = fitPage(withReadMore(rows, envelope.threadId), envelope)
+/** Each message cut short gets readMore.args with an opaque cursor bound to that message; internal transport fields are omitted. */
+function* withReadMore(
+  rows: Iterable<MessageRow>,
+  callerThreadId: string,
+  targetId: string
+): Generator<{ shown: AgentMessageRow; raw: MessageRow }> {
+  for (const row of rows) {
+    const { textHash, nextTextOffset, textOffset: _textOffset, ...rest } = row
+    const shown: AgentMessageRow = row.truncated && typeof nextTextOffset === 'number'
+      ? {
+          ...rest,
+          readMore: {
+            tool: 'thread_read',
+            args: {
+              threadId: targetId,
+              view: 'messages',
+              cursor: makeMessageCursor(callerThreadId, targetId, {
+                index: row.index,
+                textOffset: nextTextOffset,
+                mode: 'at',
+                anchor: { index: row.index, id: row.id, textHash }
+              }),
+              limit: 1
+            }
+          }
+        }
+      : rest
+    yield { shown, raw: row }
+  }
+}
+
+interface MessagesPageOptions {
+  callerThreadId: string
+  targetId: string
+  limit?: number
+  hasMoreAfter: (last: MessageRow) => boolean
+}
+
+/** A page of `thread_read` view `messages`: the rows that fit the byte cap, and opaque continuation via readMore.args. */
+function messagesPage(envelope: Record<string, unknown>, rows: Iterable<MessageRow>, options: MessagesPageOptions): Record<string, unknown> {
+  const byRow = new Map<AgentMessageRow, MessageRow>()
+  const shownRows = function* (): Generator<AgentMessageRow> {
+    for (const entry of withReadMore(rows, options.callerThreadId, options.targetId)) {
+      byRow.set(entry.shown, entry.raw)
+      yield entry.shown
+    }
+  }
+  const { taken: messages, capped } = fitPage(shownRows(), envelope)
   const truncated = messages.some((message) => 'truncated' in message)
-  // Rows keep their transcript index and empty system rows are left out (`messageRows`): the next page starts after the last row.
-  const nextAfterIndex = nextAfterIndexOf(messages, afterIndex, typeof envelope.total === 'number' ? envelope.total : undefined)
+  const last = messages.at(-1)
+  const lastRaw = last ? byRow.get(last) : undefined
+  const hasMore = Boolean(lastRaw && (capped || options.hasMoreAfter(lastRaw)))
+  const end = pageEnd(hasMore, () =>
+    makeMessageCursor(options.callerThreadId, options.targetId, {
+      index: lastRaw!.index + 1,
+      textOffset: 0,
+      mode: 'after',
+      anchor: { index: lastRaw!.index, id: lastRaw!.id, textHash: lastRaw!.textHash }
+    })
+  )
+  const readMore = end.nextCursor
+    ? {
+        tool: 'thread_read',
+        args: {
+          threadId: options.targetId,
+          view: 'messages',
+          cursor: end.nextCursor,
+          ...(options.limit !== undefined ? { limit: options.limit } : {})
+        }
+      }
+    : undefined
   return {
     ...envelope,
     messages,
-    nextAfterIndex,
+    ...end,
+    ...(readMore ? { readMore } : {}),
     ...(capped ? { capped: true } : {}),
     ...(capped || truncated
       ? {
           hint: [
-            capped ? `This page stopped at ${THREAD_READ_MAX_BYTES / 1024} KB; continue with afterIndex ${nextAfterIndex}.` : '',
-            truncated ? 'A message marked truncated continues: pass its index as afterIndex and its nextTextOffset as textOffset.' : ''
+            capped ? `This page stopped at ${THREAD_READ_MAX_BYTES / 1024} KB; continue with readMore.args.` : '',
+            truncated ? 'A message marked truncated continues: call its readMore.args.' : ''
           ].filter(Boolean).join(' ')
         }
       : {})
   }
+}
+
+const localAnchorOf = (all: readonly ChatMessage[]) => (index: number): MessageCursorAnchor | undefined => {
+  const message = all[index]
+  return message ? { index, id: message.id, textHash: messageTextHash(modelFacingReplyText(message)) } : undefined
 }
 
 /** A thread's messages here as the short views read them. Each text is read when a view first asks for it, not for every message. */
@@ -647,19 +725,42 @@ const isRecordValue = (value: unknown): value is Record<string, unknown> => type
  * `thread_read` view `recent`: the last `turns` turns of `rows` (the newest messages of a thread of `total`), each its
  * prompt, a line per step and its final answer, cut; and where the full messages of those turns start.
  */
-function recentView(envelope: Record<string, unknown>, rows: readonly ViewRow[], total: number, turns: number): Record<string, unknown> {
+function recentView(
+  envelope: Record<string, unknown>,
+  rows: readonly ViewRow[],
+  total: number,
+  turns: number,
+  options: { callerThreadId: string; anchorOf: (index: number) => MessageCursorAnchor | undefined }
+): Record<string, unknown> {
   let recent = recentTurns(rows, turns)
   const build = (): Record<string, unknown> => {
     const cut = recent.turns.some((turn) => turn.prompt?.cut || turn.answer?.cut || turn.stepsLeftOut)
     // The oldest turn shown began before the messages read (a very long turn on another computer): say where to look.
     const begunEarlier = recent.firstIndex > 0 && !recent.turns[0]?.prompt
+    const anchor = total > 0 && typeof envelope.threadId === 'string' ? options.anchorOf(recent.firstIndex) : undefined
+    const readMore = anchor
+      ? {
+          tool: 'thread_read',
+          args: {
+            threadId: envelope.threadId,
+            view: 'messages',
+            cursor: makeMessageCursor(options.callerThreadId, envelope.threadId as string, {
+              index: anchor.index,
+              textOffset: 0,
+              mode: 'at',
+              anchor
+            })
+          }
+        }
+      : undefined
     return {
       ...envelope,
       total,
       turns: recent.turns,
       ...(total ? { fromIndex: recent.firstIndex } : {}),
+      ...(readMore ? { readMore } : {}),
       hint: total
-        ? `These are the last ${recent.turns.length} turn(s), trimmed${cut ? ' (cut: true marks a cut text)' : ''}. Read them in full with view "messages" from afterIndex ${recent.firstIndex}; earlier turns are before that index.${begunEarlier ? ' The oldest of them began earlier: its prompt is before that index.' : ''}`
+        ? `These are the last ${recent.turns.length} turn(s), trimmed${cut ? ' (cut: true marks a cut text)' : ''}.${readMore ? ' Read them in full with readMore.args; earlier turns are before that index.' : ''}${begunEarlier ? ' The oldest of them began earlier: its prompt is before that index.' : ''}`
         : 'The thread has no messages yet.'
     }
   }
@@ -1839,6 +1940,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     // A personal bot reads there as here, a summary by default.
     const view = args.view === undefined ? (ctx.turn.bot ? 'summary' : 'events') : args.view
     if (!READ_VIEWS.has(view as string)) throw new Error("view must be 'summary', 'recent', 'messages' or 'events'")
+    if (args.cursor !== undefined && view !== 'messages')
+      return refused('invalid_arguments', 'cursor is only for view "messages"; events uses afterSeq.', { data: { reason: 'invalid_cursor' } })
     const turns = boundedInt(args.turns, 'turns', 1, RECENT_TURNS_MAX, RECENT_TURNS_DEFAULT)
     const target = remoteTarget(threadId, ctx, 'thread_read')
     const remote = host.remoteThreads!
@@ -1865,12 +1968,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       })
     }
     if (view === 'recent') {
-      const viewRow = (row: MessageRow): ViewRow => ({ index: row.index, role: row.role, text: row.text, timestamp: row.timestamp, ...(row.totalChars ? { totalChars: row.totalChars } : {}) })
+      type RemoteViewRow = ViewRow & { id?: string; textHash?: string }
+      const viewRow = (row: MessageRow): RemoteViewRow => ({ index: row.index, id: row.id, role: row.role, text: row.text, textHash: row.textHash, timestamp: row.timestamp, ...(row.totalChars ? { totalChars: row.totalChars } : {}) })
       const { total } = await remote.messages(target, { afterIndex: 0, limit: 1, textOffset: 0, textMax: 1 })
       // Messages there from `from` to `to`, each only as far as a step line, page after page: a page there stops at its
       // bytes, counting from its oldest message.
-      const readSpan = async (from: number, to: number): Promise<ViewRow[]> => {
-        const out: ViewRow[] = []
+      const readSpan = async (from: number, to: number): Promise<RemoteViewRow[]> => {
+        const out: RemoteViewRow[] = []
         for (let at = from; at < to;) {
           const page = await remote.messages(target, { afterIndex: at, limit: Math.min(to - at, THREAD_MESSAGES_MAX_LIMIT), textOffset: 0, textMax: RECENT_STEP_CHARS + 1 })
           const got = page.messages.filter((row) => row.index >= at && row.index < to).map(viewRow)
@@ -1900,14 +2004,39 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       for (const { index, max } of shown) full.push(await remote.messages(target, { afterIndex: index, limit: 1, textOffset: 0, textMax: max + 1 }))
       const byIndex = new Map(full.flatMap((page) => page.messages.slice(0, 1)).map((row) => [row.index, viewRow(row)]))
       rows = rows.map((row) => byIndex.get(row.index) ?? row)
-      return remoteData(ctx, `The last turns of thread ${target.threadId} on ${target.computer}`, recentView(envelope, rows, total, turns))
+      const anchorOf = (index: number): MessageCursorAnchor | undefined => {
+        const row = byIndex.get(index) ?? rows.find((entry) => entry.index === index)
+        return row?.id && row.textHash ? { index: row.index, id: row.id, textHash: row.textHash } : undefined
+      }
+      return remoteData(ctx, `The last turns of thread ${target.threadId} on ${target.computer}`, recentView(envelope, rows, total, turns, { callerThreadId: ctx.caller.threadId, anchorOf }))
     }
     if (view === 'messages') {
-      const afterIndex = boundedInt(args.afterIndex, 'afterIndex', 0, Number.MAX_SAFE_INTEGER, 0)
+      const cursor = readMessageCursor(ctx.caller.threadId, target.threadId, args.cursor)
+      if ('refused' in cursor) return cursor.refused
       const limit = boundedInt(args.limit, 'limit', 1, THREAD_MESSAGES_MAX_LIMIT, THREAD_MESSAGES_DEFAULT_LIMIT)
-      const textOffset = boundedInt(args.textOffset, 'textOffset', 0, Number.MAX_SAFE_INTEGER, 0)
+      const pos = cursor.position
+      if (pos && (pos.mode === 'after' || pos.textOffset > 0)) {
+        const check = await remote.messages(target, { afterIndex: pos.anchor.index, limit: 1, textOffset: 0, textMax: 1 })
+        const stale = checkMessageRowAnchor(check.messages[0], pos, target.threadId)
+        if (stale) return stale
+      }
+      const afterIndex = pos ? pos.index : 0
+      const textOffset = pos ? pos.textOffset : 0
       const page = await remote.messages(target, { afterIndex, limit, textOffset, textMax: THREAD_MESSAGE_MAX_CHARS })
-      return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} says`, messagesPage({ ...envelope, total: page.total }, page.messages, afterIndex))
+      if (pos && pos.mode === 'at') {
+        const stale = checkMessageRowAnchor(page.messages[0], pos, target.threadId, undefined, false)
+        if (stale) return stale
+      }
+      return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} says`, messagesPage(
+        { ...envelope, total: page.total },
+        page.messages,
+        {
+          callerThreadId: ctx.caller.threadId,
+          targetId: target.threadId,
+          ...(args.limit !== undefined ? { limit } : {}),
+          hasMoreAfter: () => page.hasMore
+        }
+      ))
     }
     const afterSeq = boundedInt(args.afterSeq, 'afterSeq', 0, Number.MAX_SAFE_INTEGER, 0)
     const limit = boundedInt(args.limit, 'limit', 1, THREAD_READ_MAX_LIMIT, THREAD_READ_DEFAULT_LIMIT)
@@ -2441,16 +2570,52 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       ...listedFlags(meta)
     }
   }
+  /** Shared local/bot/bot-chat `messages` page with opaque identity-checked continuation. */
+  const localMessagesPage = (
+    all: readonly ChatMessage[],
+    envelope: Record<string, unknown>,
+    args: Record<string, unknown>,
+    options: { callerThreadId: string; targetId: string; defaultLimit?: number; restartHint?: string }
+  ): { page: Record<string, unknown> } | { refused: ToolOutcome } => {
+    const cursor = readMessageCursor(options.callerThreadId, options.targetId, args.cursor)
+    if ('refused' in cursor) return cursor
+    const limit = boundedInt(
+      args.limit,
+      'limit',
+      1,
+      THREAD_MESSAGES_MAX_LIMIT,
+      cursor.position ? THREAD_MESSAGES_DEFAULT_LIMIT : (options.defaultLimit ?? THREAD_MESSAGES_DEFAULT_LIMIT)
+    )
+    const pos = cursor.position
+    if (pos) {
+      const stale = checkMessageCursor(all, pos, options.targetId, options.restartHint)
+      if (stale) return { refused: stale }
+    }
+    const afterIndex = pos ? pos.index : options.defaultLimit !== undefined ? Math.max(0, all.length - limit) : 0
+    const textOffset = pos ? pos.textOffset : 0
+    // Built one at a time, so a page that reaches the byte cap stops reading the transcript there.
+    const rows = messageRows(all, { afterIndex, limit, textOffset, maxChars: THREAD_MESSAGE_MAX_CHARS })
+    return {
+      page: messagesPage({ ...envelope, total: all.length }, rows, {
+        callerThreadId: options.callerThreadId,
+        targetId: options.targetId,
+        ...(args.limit !== undefined ? { limit } : {}),
+        hasMoreAfter: (last) => hasReadableMessage(all, last.index + 1)
+      })
+    }
+  }
   /**
    * `thread_read` for a personal bot: `summary` (default), what the thread is, with one line of its last reply; `recent`, its
    * last turns, trimmed; `messages`, the transcript; or `events`, its run events, both with an agent's pages and caps (#1365). Messages are the newest ones
-   * unless it pages from `afterIndex`. A subagent's thread is read too when the bot reaches the thread at the top of its
+   * unless it continues from a `cursor`. A subagent's thread is read too when the bot reaches the thread at the top of its
    * chain. Framed as data from that thread. The registry has already decided it may reach the thread (`botThreadScope`).
    */
   const botRead = (threadId: string, args: Record<string, unknown>, callerThreadId: string): ToolOutcome => {
     requireBotReach(host, engine, callerThreadId, threadId, { read: true })
     const view = args.view === undefined ? 'summary' : args.view
     if (view !== 'summary' && view !== 'recent' && view !== 'messages' && view !== 'events') throw new Error("view must be 'summary', 'recent', 'messages' or 'events'")
+    if (args.cursor !== undefined && view !== 'messages')
+      return refused('invalid_arguments', 'cursor is only for view "messages"; events uses afterSeq.', { data: { reason: 'invalid_cursor' } })
     const turns = boundedInt(args.turns, 'turns', 1, RECENT_TURNS_MAX, RECENT_TURNS_DEFAULT)
     const meta = host.threadMeta?.(threadId)
     if (!meta || !host.threadMessages) return notAvailable('thread_read')
@@ -2482,14 +2647,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         hint: `${SUMMARY_NEXT} Its run events (runs, tool calls, why a run failed) are view "events".`
       })
     }
-    if (view === 'recent') return botData(`The last turns of thread «${title}»`, recentView({ threadId, link: linkOf(threadId), title, view }, rowsOf(all), all.length, turns))
-    const limit = boundedInt(args.limit, 'limit', 1, THREAD_MESSAGES_MAX_LIMIT, args.afterIndex === undefined ? BOT_MESSAGES_DEFAULT : THREAD_MESSAGES_DEFAULT_LIMIT)
-    const afterIndex = args.afterIndex === undefined ? Math.max(0, all.length - limit) : boundedInt(args.afterIndex, 'afterIndex', 0, Number.MAX_SAFE_INTEGER, 0)
-    const textOffset = boundedInt(args.textOffset, 'textOffset', 0, Number.MAX_SAFE_INTEGER, 0)
-    const problem = textOffsetProblem(all, afterIndex, textOffset)
-    if (problem) throw new Error(problem)
-    const rows = messageRows(all, { afterIndex, limit, textOffset, maxChars: THREAD_MESSAGE_MAX_CHARS })
-    return botData(`Messages of thread «${title}»`, messagesPage({ threadId, link: linkOf(threadId), title, view, total: all.length }, rows, afterIndex))
+    if (view === 'recent') return botData(`The last turns of thread «${title}»`, recentView({ threadId, link: linkOf(threadId), title, view }, rowsOf(all), all.length, turns, { callerThreadId, anchorOf: localAnchorOf(all) }))
+    const result = localMessagesPage(all, { threadId, link: linkOf(threadId), title, view }, args, {
+      callerThreadId,
+      targetId: threadId,
+      defaultLimit: BOT_MESSAGES_DEFAULT
+    })
+    if ('refused' in result) return result.refused
+    return botData(`Messages of thread «${title}»`, result.page)
   }
   /** A change to another thread's queue is held to the same rules as a steer or a Stop there: not into another agent's subagent, and not into an archived thread. */
   const guardOtherThreadQueue = (threadId: string, ctx: ToolCallContext, tool: string, takesWork: boolean): void => {
@@ -2519,16 +2684,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   return [
     {
       name: 'thread_read',
-      description: `Read a thread or a personal bot's chat (pass "bot:<name>", "bot:<id>" or "mousse://bot/<id>" as threadId). To catch up on one, start small: view "summary" is what it is (title, project, model, status, when its last turn completed, its pull request, how many messages), none of its content; view "recent" is its last turns (turns: default ${RECENT_TURNS_DEFAULT}, up to ${RECENT_TURNS_MAX}), each its prompt, a line per step and its final answer, trimmed. view "events" (default for threads): run events (runs, attempts, delegations, tool calls) of any thread. Page with afterSeq. view "messages" (default for bot chats): the full transcript; page with afterIndex. Each message holds at most ${THREAD_MESSAGE_MAX_CHARS} characters: one marked truncated continues when you pass its index as afterIndex and its nextTextOffset as textOffset. A response holds at most ${THREAD_READ_MAX_BYTES / 1024} KB: a page that reaches it has fewer items and capped: true, and nextAfterSeq or nextAfterIndex continues it. A run's final text is cut to ${THREAD_RESULT_MAX_CHARS} characters; read it in full in the messages. A personal bot reads its owner\'s threads, and the subagents below them, with the same views, pages and caps; "summary" is its default and adds one line of the thread's last reply, and its "messages" without afterIndex are the newest ones. ${REMOTE_REACH} It is read there, with the same pages and limits, and the ids in it are named the way this computer names them.`,
+      description: `Read a thread or a personal bot's chat (pass "bot:<name>", "bot:<id>" or "mousse://bot/<id>" as threadId). To catch up on one, start small: view "summary" is what it is (title, project, model, status, when its last turn completed, its pull request, how many messages), none of its content; view "recent" is its last turns (turns: default ${RECENT_TURNS_DEFAULT}, up to ${RECENT_TURNS_MAX}), each its prompt, a line per step and its final answer, trimmed, with readMore.args to read them in full. view "events" (default for threads): run events (runs, attempts, delegations, tool calls) of any thread; page with afterSeq. view "messages" (default for bot chats): the full transcript; page with cursor from readMore.args (or nextCursor). Each message holds at most ${THREAD_MESSAGE_MAX_CHARS} characters: one marked truncated carries readMore.args to read the rest of it. A response holds at most ${THREAD_READ_MAX_BYTES / 1024} KB: a page that has more messages carries nextCursor, complete: false, and readMore.args (and capped: true when stopped by size). A run's final text is cut to ${THREAD_RESULT_MAX_CHARS} characters; read it in full in the messages. A personal bot reads its owner\'s threads, and the subagents below them, with the same views, pages and caps; "summary" is its default and adds one line of the thread's last reply, and its "messages" without cursor are the newest ones. ${REMOTE_REACH} It is read there, with the same pages and limits, and the ids in it are named the way this computer names them.`,
       inputSchema: {
         type: 'object',
         properties: {
           threadId: { type: 'string', description: `Defaults to your thread. Its id, its link (mousse://thread/…), or a personal bot chat ("bot:<name>", "bot:<id>", "mousse://bot/<id>"). A plain id pasted from another of your computers is read on the computer that lists it. ${THREAD_TAG_GUIDANCE}` },
-          view: { type: 'string', enum: ['summary', 'recent', 'messages', 'events', 'delegations'], description: 'Defaults to events (summary for a personal bot). delegations: the work your thread delegated, with its status; no threadId.' },
+          view: { type: 'string', enum: ['summary', 'recent', 'messages', 'events', 'delegations'], description: 'Defaults to events (summary for a personal bot). delegations: the work your thread delegated, with its status (your own thread only: omit threadId or pass your own).' },
           turns: { type: 'integer', minimum: 1, maximum: RECENT_TURNS_MAX, description: `recent: how many of the last turns (default ${RECENT_TURNS_DEFAULT}).` },
           afterSeq: { type: 'integer', minimum: 0, description: 'events: return events after this sequence number.' },
-          afterIndex: { type: 'integer', minimum: 0, description: 'messages: return the messages after this many (nextAfterIndex of the previous page).' },
-          textOffset: { type: 'integer', minimum: 0, description: 'messages: start the first message returned (the one at afterIndex) at this character, to read on in a message marked truncated (its nextTextOffset).' },
+          cursor: { type: 'string', description: 'messages: opaque cursor from readMore.args (or nextCursor) of a previous page or truncated message. Do not construct or modify it.' },
           limit: { type: 'integer', minimum: 1, maximum: THREAD_READ_MAX_LIMIT, description: `events: up to ${THREAD_READ_MAX_LIMIT} (default ${THREAD_READ_DEFAULT_LIMIT}); messages: up to ${THREAD_MESSAGES_MAX_LIMIT} (default ${THREAD_MESSAGES_DEFAULT_LIMIT}).` }
         }
       },
@@ -2539,7 +2703,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       handler: (args, ctx) => {
         // The caller's own delegations are `list_delegations`' (`toolVariant`): this runs only where that tool does not.
         if (args.view === 'delegations')
-          throw new Error(args.threadId === undefined ? 'view "delegations" lists the work an agent\'s thread delegated; it is not available here.' : 'view "delegations" reads your own thread: leave out threadId.')
+          throw new Error(args.threadId === undefined || args.threadId === ctx.caller.threadId
+            ? 'view "delegations" lists the work an agent\'s thread delegated; it is not available here.'
+            : 'view "delegations" reads your own thread: leave out threadId or pass your own threadId.')
+        if (args.afterIndex !== undefined || args.textOffset !== undefined) {
+          return refused('invalid_arguments', 'afterIndex and textOffset are no longer used on thread_read: omit cursor for the first page, or pass cursor from readMore.args (or nextCursor).', {
+            data: { reason: 'unsupported_paging_arg' }
+          })
+        }
         const threadId = args.threadId === undefined ? ctx.caller.threadId : args.threadId
         if (typeof threadId !== 'string' || !threadId) throw new Error('threadId must be a non-empty string')
         const scope = ctx.scope ?? 'own'
@@ -2557,6 +2728,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (view !== 'summary' && view !== 'recent' && view !== 'messages') {
             throw new Error("view for a bot chat must be 'summary', 'recent' or 'messages'")
           }
+          if (args.cursor !== undefined && view !== 'messages')
+            return refused('invalid_arguments', 'cursor is only for view "messages".', { data: { reason: 'invalid_cursor' } })
           const botRef = `bot:${chat.botId}`
           const botLink = `mousse://bot/${chat.botId}`
           const all: ChatMessage[] = chat.messages.map((m) => ({
@@ -2579,21 +2752,19 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           }
           if (view === 'recent') {
             const turns = boundedInt(args.turns, 'turns', 1, RECENT_TURNS_MAX, RECENT_TURNS_DEFAULT)
-            return json(recentView({ ...envelope, title: oneLine(chat.name) }, rowsOf(all), all.length, turns))
+            return json(recentView({ ...envelope, title: oneLine(chat.name) }, rowsOf(all), all.length, turns, { callerThreadId: ctx.caller.threadId, anchorOf: localAnchorOf(all) }))
           }
-          const afterIndex = boundedInt(args.afterIndex, 'afterIndex', 0, Number.MAX_SAFE_INTEGER, 0)
-          const limit = boundedInt(args.limit, 'limit', 1, THREAD_MESSAGES_MAX_LIMIT, THREAD_MESSAGES_DEFAULT_LIMIT)
-          const textOffset = boundedInt(args.textOffset, 'textOffset', 0, Number.MAX_SAFE_INTEGER, 0)
-          const problem = textOffsetProblem(all, afterIndex, textOffset)
-          if (problem) throw new Error(problem)
-          const rows = messageRows(all, { afterIndex, limit, textOffset, maxChars: THREAD_MESSAGE_MAX_CHARS })
-          return json(messagesPage({ ...envelope, total: all.length }, rows, afterIndex))
+          const result = localMessagesPage(all, envelope, args, { callerThreadId: ctx.caller.threadId, targetId: botRef })
+          if ('refused' in result) return result.refused
+          return json(result.page)
         }
         if (isQualifiedId(threadId)) return readOnComputer(threadId, args, ctx)
         // A personal bot ("use your threads"): a one-line summary by default, the transcript only when it asks, capped.
         if (ctx.turn.bot) return botRead(threadId, args, ctx.caller.threadId)
         const view = args.view === undefined ? 'events' : args.view
         if (!READ_VIEWS.has(view as string)) throw new Error("view must be 'summary', 'recent', 'messages' or 'events'")
+        if (args.cursor !== undefined && view !== 'messages')
+          return refused('invalid_arguments', 'cursor is only for view "messages"; events uses afterSeq.', { data: { reason: 'invalid_cursor' } })
         // A bot's threads are its chat: only the bot's own turn reads them.
         if (threadId !== ctx.caller.threadId) assertNotBotThread(host, threadId, 'thread_read')
         // The whole record is the caller's own, or any thread that exists; a relative the caller reaches only through its
@@ -2606,22 +2777,17 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (!meta || !host.threadMessages) return notAvailable(`thread_read ${view}`)
           const all = host.threadMessages(threadId)
           const envelope = { threadId, link: linkOf(threadId), view, scope }
-          if (view === 'recent') return json(recentView({ ...envelope, title: oneLine(meta.name) }, rowsOf(all), all.length, turns))
+          if (view === 'recent') return json(recentView({ ...envelope, title: oneLine(meta.name) }, rowsOf(all), all.length, turns, { callerThreadId: ctx.caller.threadId, anchorOf: localAnchorOf(all) }))
           const { waitingOnSubagents, ...about } = localSummary(meta, all.length)
           return json({ ...envelope, ...about, ...(waitingOnSubagents ? { waitingOnSubagents: true } : {}), hint: SUMMARY_NEXT })
         }
         if (view === 'messages') {
           if (!full) throw new McpToolError('mousse_scope_denied', `Thread ${threadId} is not available to this credential.`)
           if (!host.threadMessages) return notAvailable('thread_read messages')
-          const afterIndex = boundedInt(args.afterIndex, 'afterIndex', 0, Number.MAX_SAFE_INTEGER, 0)
-          const limit = boundedInt(args.limit, 'limit', 1, THREAD_MESSAGES_MAX_LIMIT, THREAD_MESSAGES_DEFAULT_LIMIT)
-          const textOffset = boundedInt(args.textOffset, 'textOffset', 0, Number.MAX_SAFE_INTEGER, 0)
           const all = host.threadMessages(threadId)
-          const problem = textOffsetProblem(all, afterIndex, textOffset)
-          if (problem) throw new Error(problem)
-          // Built one at a time, so a page that reaches the byte cap stops reading the transcript there.
-          const rows = messageRows(all, { afterIndex, limit, textOffset, maxChars: THREAD_MESSAGE_MAX_CHARS })
-          return json(messagesPage({ threadId, link: linkOf(threadId), view, scope, total: all.length }, rows, afterIndex))
+          const result = localMessagesPage(all, { threadId, link: linkOf(threadId), view, scope }, args, { callerThreadId: ctx.caller.threadId, targetId: threadId })
+          if ('refused' in result) return result.refused
+          return json(result.page)
         }
         const afterSeq = boundedInt(args.afterSeq, 'afterSeq', 0, Number.MAX_SAFE_INTEGER, 0)
         const limit = boundedInt(args.limit, 'limit', 1, THREAD_READ_MAX_LIMIT, THREAD_READ_DEFAULT_LIMIT)
