@@ -32,7 +32,7 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     const drain = () => new Promise<string>((onSettled) => {
       ;(w.d.orch as any).scheduleQueueDrain(session, { onSettled })
     })
-    const noticeTurns = () => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.startsWith('<mousse_notice kind="subagent_result"'))
+    const noticeTurns = () => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.includes('<mousse_notice kind="subagent_result"'))
     return { ...w, row, item, drain, noticeTurns }
   }
 
@@ -124,13 +124,17 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     release()
     await stopping
     await drained
-    expect(w.d.engine.getRun(run.runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
+    // A shutdown leaves the run it cut off to the next boot (SPEC §12.9).
+    expect(w.d.engine.getRun(run.runId)!.status).toBe('running')
     expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: effect.effectId })
     const home = dirname(w.d.engine.store.db.directory)
     await w.d.stop()
 
     const restarted = phase6Daemon(home, [w.adapter], { pid: 2, orchestratorBoot: true })
     try {
+      expect(restarted.engine.getRun(run.runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
+      // Delivering the notice again carries the cut-off turn on: no continuation of its own.
+      expect(restarted.boot.continued).toEqual([])
       expect(restarted.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'pending' })
       const { store, outbox, tools } = restarted.engine
       const reconciler = new Reconciler({ store, outbox, tools, capabilitiesFor: (id) => restarted.orch.capabilitiesForThread(id) })

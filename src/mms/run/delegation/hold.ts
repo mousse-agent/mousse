@@ -235,6 +235,8 @@ const RESULT_SOURCES: ReadonlySet<string> = new Set([
   // The continue turn after a usage-limit pause is how a paused subagent finishes its task.
   'resume',
   'resume_now',
+  // So is the turn that carries on the work a restart cut off (SPEC §12.9).
+  'restart',
   ...FOLLOW_UP_SOURCES
   // Not sources, consistent with `FOLLOW_UP_SOURCES`: `cli-steer` and `protocol-steer` are steers a
   // client sent to a live turn (they join it and have no run of their own to answer), and

@@ -59,8 +59,7 @@ export function TakeawayBar({ parentThreadId, subagent }: { parentThreadId: stri
     setBusy(true)
     setError(null)
     try {
-      const result = await removeTakeaway({ threadId: parentThreadId, transferId: pending.transferId }, subagent.childThreadId, (request) => window.mousse.subagents.cancelTakeaway(request))
-      if (!result.cancelled && result.code === 'delivering') setError(result.message)
+      await removeTakeaway({ threadId: parentThreadId, transferId: pending.transferId }, subagent.childThreadId, (request) => window.mousse.subagents.cancelTakeaway(request))
     } catch (caught) {
       setError(caught instanceof Error && caught.message ? caught.message : "Couldn't remove the takeaway.")
     } finally {

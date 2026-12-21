@@ -1011,5 +1011,34 @@ CREATE INDEX queue_messages_in_flight ON queue_messages(state) WHERE state IN ('
     sql: `
 CREATE INDEX IF NOT EXISTS effects_run ON effects(run_id);
 `
+  },
+  {
+    // Restarts carry on the work they cut off (SPEC §12.9).
+    // - `daemon_epochs.end_cause` also takes `update` (an update restart) and `quit` (a person quit Mousse); SQLite cannot
+    //   change a column's CHECK, so the table is rebuilt with its rows.
+    // - `provider_background_work`: a provider's own background work per thread (Claude's background agents and shells,
+    //   Antigravity's tasks) that outlives the thread's turn. It lives in the provider's process and dies with the
+    //   daemon, so the next boot reads what was running from here and tells the thread. `tasks` is the provider's own
+    //   list (JSON `ProviderBackgroundTask[]`), empty when it names none.
+    version: 40,
+    sql: `
+CREATE TABLE daemon_epochs_next(
+  epoch         INTEGER PRIMARY KEY AUTOINCREMENT,
+  pid           INTEGER NOT NULL,
+  started_at    TEXT NOT NULL,
+  heartbeat_at  TEXT NOT NULL,
+  ended_at      TEXT,
+  end_cause     TEXT CHECK(end_cause IS NULL OR end_cause IN ('live','requested','update','quit','crash','storage_full'))
+) STRICT;
+INSERT INTO daemon_epochs_next(epoch, pid, started_at, heartbeat_at, ended_at, end_cause)
+  SELECT epoch, pid, started_at, heartbeat_at, ended_at, end_cause FROM daemon_epochs;
+DROP TABLE daemon_epochs;
+ALTER TABLE daemon_epochs_next RENAME TO daemon_epochs;
+CREATE TABLE provider_background_work(
+  thread_id   TEXT PRIMARY KEY,
+  tasks       TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+) STRICT;
+`
   }
 ]

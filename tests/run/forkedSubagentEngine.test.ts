@@ -4,10 +4,12 @@
  *
  * Inputs: who started the fork (a person, an agent); the parent's fork run (finished, stopped by a person, running);
  * whether the parent is itself a subagent; the turn that meets a takeaway (sent, continued, a wake); a takeaway
- * replaced, removed before, while, or after a turn takes it; a takeaway from a thread that is not a subagent.
+ * replaced, removed before, while, or after a turn takes it; a turn that took it stopped or failed; a takeaway from a
+ * thread that is not a subagent.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { DIRECT_FORK_DELEGATION_PREFIX, subagentForkOf } from '../../src/mms/run/delegation/forkedSubagent'
+import { buildSubagentView } from '../../src/mms/run/delegation/subagentView'
 import { transferModeOf } from '../../src/mms/run/delegation/sources'
 import type { DelegationFork } from '../../src/mms/run/RunEngine'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -152,6 +154,13 @@ describe('forked subagents in the run engine (issue #3456)', () => {
     // A continue or a wake leaves it; the next sent message takes it, once.
     expect(f.engine.claimPendingTransfers({ threadId: 'parent', attemptId: 'a-continue', mode: 'continue' })).toEqual([])
     expect(f.engine.claimPendingTransfers({ threadId: 'parent', attemptId: 'a-wake', mode: 'join' })).toEqual([])
+    // The parent's row says it waits until a turn takes it, and again when that turn ends without it (stopped, failed).
+    const waiting = () => buildSubagentView({ delegations: f!.engine.delegations, inbox: f!.engine.inbox, store: f!.store, thread: (id) => ({ name: id }), hasPendingQuestion: () => false }, 'parent')[0]!.pendingTakeaway
+    expect(waiting()).toMatchObject({ transferId: attached.transfer.transferId, text: 'Use a bounded LRU' })
+    f.engine.claimPendingTransfers({ threadId: 'parent', attemptId: 'a-stopped', mode: 'submit' })
+    expect(waiting()).toBeUndefined()
+    f.engine.transfers.releaseClaimsForAttempt('a-stopped')
+    expect(waiting()).toMatchObject({ transferId: attached.transfer.transferId })
     const claimed = f.engine.claimPendingTransfers({ threadId: 'parent', attemptId: 'a-send', mode: 'submit' })
     expect(claimed.map((entry) => entry.transferId)).toEqual([attached.transfer.transferId])
     expect(await f.engine.cancelTakeaway({ parentThreadId: 'parent', transferId: attached.transfer.transferId })).toEqual({ cancelled: false, code: 'delivering' })
