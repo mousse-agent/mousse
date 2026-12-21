@@ -378,6 +378,93 @@ describe('phase1b.ssh-add-app', () => {
     })
   }, 180_000)
 
+  /** The SSH routes A's rows for B show, by route id. */
+  const shownSsh = (a: Computer) =>
+    a.mms.netEngine
+      .peerRows()
+      .filter((row) => row.endpoint === b.endpoint && !['removed', 'replaced'].includes(row.state) && row.ssh?.routeId)
+      .map((row) => row.ssh!.routeId)
+  /** The SSH routes A's helper keeps for B, by route id (what it dials and what a route check may try). */
+  const keptSsh = (a: Computer) =>
+    fabric.network.knownFor(a.endpoint, b.endpoint).ssh.map((entry) => String(entry.route_id))
+
+  it('adds a computer its helper keeps no record of over SSH in full, so the SSH route a row shows is one it keeps', async () => {
+    const a = await make(`a${++made}`)
+    // A and B let each other in with no ceremony, and A's helper keeps no peer record of B: as for two computers the
+    // Mousse ID account lists.
+    await fabric.fixtureGrant(a, b.endpoint, 'b')
+    await fabric.fixtureGrant(b, a.endpoint, 'a')
+    fabric.network.forget(a.endpoint, b.endpoint)
+    const { resolved } = await begin(a)
+    const went = await connect(a, resolved.routeId, { selector: bSelector() })
+    expect(shownSsh(a)).toEqual([resolved.routeId])
+    expect(keptSsh(a)).toEqual([resolved.routeId])
+    expect(went, lastError).toBe(true)
+    await eventually(() => expect(sshRow(a)!.state).toBe('connected'), 30_000)
+  }, 120_000)
+
+  it('adds a computer that removed this one over SSH in full, so it lets this one in again', async () => {
+    const a = await make(`a${++made}`)
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(b, a)
+    // B removes A: A's row for B stays, and reads that B removed its access once a dial is refused.
+    await b.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    await eventually(() => {
+      void a.mms.netEngine.dial(ownerOnCaller).catch(() => undefined)
+      expect(a.mms.netEngine.status().devices.find((device) => device.node === ownerOnCaller)?.notAccepted).toBe(true)
+    }, 30_000)
+    const { resolved } = await begin(a)
+    expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
+    expect(await grantsAt(b.endpoint, a.endpoint)).toHaveLength(1)
+    // The new row proves that computer and retires the old one, whose removal closes that computer's connections: A
+    // dials again, as its helper does.
+    await eventually(() => {
+      void a.mms.netEngine.dial(sshRow(a)!.localId).catch(() => undefined)
+      expect(sshRow(a)!.state).toBe('connected')
+    }, 30_000)
+    expect(rowFor(a, b)?.localId).toBe(sshRow(a)!.localId)
+  }, 120_000)
+
+  it('gives the helper back a row’s SSH route it lost, when networking starts', async () => {
+    const a = await make(`a${++made}`)
+    const { resolved } = await begin(a)
+    expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
+    await eventually(() => expect(sshRow(a)!.state).toBe('connected'), 30_000)
+    // The helper keeps B's record but not its SSH route, as an earlier build could leave it.
+    fabric.network.knownFor(a.endpoint, b.endpoint).ssh = []
+    await fabric.restartHelper(a)
+    await eventually(() => expect(keptSsh(a)).toEqual([resolved.routeId]), 30_000)
+  }, 120_000)
+
+  it('says a route check failed because the helper keeps no such SSH route, not just that it failed', async () => {
+    const a = await make(`a${++made}`)
+    // Paired over the LAN, so the SSH route is not the one in use and is checked.
+    const { callerOnOwner: node } = await fabric.pair(a, b)
+    const { resolved } = await begin(a)
+    const address = 'tcp://192.168.70.250:47100'
+    await a.dispatch('netEngine.address.add', { node, address }, true)
+    expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
+    // The helper no longer keeps B's SSH route, as an earlier build could leave it. A route removed afterwards makes
+    // the next status check every route again.
+    fabric.network.knownFor(a.endpoint, b.endpoint).ssh = []
+    await a.dispatch('netEngine.route.remove', { node, destination: address }, true)
+    const checks = () => a.mms.netEngine.status().devices.find((device) => device.node === node)?.routeChoice?.checks
+    await eventually(() => expect(checks()).toContainEqual({ key: 'ssh', failed: true, missing: true }), 30_000)
+  }, 120_000)
+
+  it('refuses Add over SSH on a paired computer that doesn’t allow SSH, and keeps no SSH route', async () => {
+    const a = await make(`a${++made}`)
+    await fabric.pair(a, b)
+    const { resolved } = await begin(a)
+    // B's access for A leaves SSH out (its Routes there): a try over SSH is refused.
+    a.fake!.refusedWays.add('ssh')
+    expect(await connect(a, resolved.routeId, { selector: bSelector() })).toBe(false)
+    expect(lastError).toMatch(
+      /^b computer doesn’t allow SSH from this computer\. To turn it on, open Settings → Devices on b computer, pick a\d+ computer, then Allow a way in\./
+    )
+    expect(shownSsh(a)).toEqual([])
+    expect(keptSsh(a)).toEqual([])
+  }, 120_000)
+
   it('never starts a daemon from net-engine ssh', async () => {
     const asked: Array<{ disableAutoStart?: boolean }> = []
     const stdin = new PassThrough()

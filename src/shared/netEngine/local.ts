@@ -388,7 +388,10 @@ export interface NetEngineDevice {
   /** Keys match the selectable route rows. Absence means this pairing cannot initiate a route. */
   routeChoice?: {
     preferred?: string
-    /** `refused`: it failed because the other computer doesn't let this one in over that way (`route_not_allowed`). */
+    /**
+     * `refused`: it failed because the other computer doesn't let this one in over that way (`route_not_allowed`).
+     * `missing`: it failed because this computer's helper keeps no such route for it (`bad_route`).
+     */
     checks: Array<{
       key: string
       ms?: number
@@ -397,6 +400,7 @@ export interface NetEngineDevice {
       standby?: boolean
       notFound?: boolean
       refused?: boolean
+      missing?: boolean
     }>
   }
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
@@ -666,6 +670,17 @@ export const isNetEngineWay = (value: unknown): value is NetEngineWay =>
 export const GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
 export type GrantWay = (typeof GRANT_WAYS)[number]
 export const isGrantWay = (value: unknown): value is GrantWay => (GRANT_WAYS as readonly unknown[]).includes(value)
+
+/** Each way as a device's Routes card names it, on both of its lists and in what an add says when it is refused. */
+export const WAY_WORDS: Readonly<Record<GrantWay, string>> = Object.freeze({
+  lan: 'Same network',
+  tailnet: 'Tailscale',
+  public: 'Internet',
+  quic: 'Direct QUIC',
+  tunnel: 'Tunnel',
+  ssh: 'SSH',
+  relay: 'Relay'
+})
 
 /** `ways` read as a grant's ways: known ones only, each once, in `GRANT_WAYS` order; undefined when none is left. */
 export function grantWays(ways: unknown): GrantWay[] | undefined {

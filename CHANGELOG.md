@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Adding a route to a device now tries it first. If the other computer doesn't allow that way, or nothing answers, nothing is saved and the add line says why and how to fix it. A way the other computer turns off later says so and can no longer be picked.
 - A device's Routes card now shows two short lists, one for how this computer reaches it and one for how it may connect here, and you add or remove a route from a menu instead of flipping switches.
 - Group bots whose device was removed or unlinked now appear as Inactive and cannot be mentioned or added to channels.
 - A bot holds its updates while you type and sends them after your message, and what it sent while you were away shows in one "While you were away" view.
@@ -309,6 +310,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
 - A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
+- Adding an SSH route to a computer your Mousse ID lists, or to one that removed this computer, now works, and an SSH route this computer lost is set up again when networking starts.
+- A route this computer never set up now says to add it again, instead of "Couldn't connect from here".
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

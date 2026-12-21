@@ -410,7 +410,8 @@ export class SshAdd {
     const attempt = (): void => {
       const helper = this.port.helper()
       if (!helper || !waiting()) return
-      void helper.dial(identity).catch((error) => {
+      // For this row: another row may serve the same computer (one that only uses this one, say).
+      void helper.dial(identity, node).catch((error) => {
         if (!waiting()) return
         const why = helperWhy(error) ?? (error instanceof NetError ? reasonOf(error) : undefined)
         if (isSshParked(why)) {

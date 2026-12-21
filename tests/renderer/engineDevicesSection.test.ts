@@ -705,6 +705,34 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.address.add')).toEqual([])
   })
 
+  it('keeps an address the other computer refused out, with why under the add line and the form open', async () => {
+    const refusal = 'Studio doesn’t allow Tailscale from this computer. To turn it on, open Settings → Devices on Studio, pick Desk, then Allow a way in.'
+    let refuse!: (error: Error) => void
+    daemon(
+      { devices: [device({ node: 'n1', route: 'lan', online: true, routeAddress: 'tcp://192.168.1.20:47100', addresses: ['tcp://192.168.1.20:47100'] })] },
+      { 'netEngine.address.add': () => new Promise((_resolve, reject) => { refuse = reject }) }
+    )
+    await mount()
+    await click(button('Add address'))
+    await click(menuItem('Tailscale'))
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Tailscale address"]')!
+    await type(input, '100.101.7.9')
+    await click(button('Add'))
+    // The address is tried before it is kept, which takes a moment.
+    expect(button('Checking…')?.disabled).toBe(true)
+    await act(async () => refuse(new Error(refusal)))
+    await flush()
+    const adding = document.querySelector('form[aria-label="Add address"]')!.parentElement!
+    expect(adding.querySelector('[role="alert"]')?.textContent).toBe(refusal)
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Tailscale address"]')?.value).toBe('100.101.7.9')
+    expect(button('Add')?.disabled).toBe(false)
+    expect(document.querySelector('[aria-label="Routes to Studio"]')?.textContent).not.toContain('100.101.7.9 ·')
+    expect(document.querySelectorAll('[aria-label="Routes to Studio"] [data-route-state]')).toHaveLength(1)
+    // Typing again clears it.
+    await type(input, '100.101.7.10')
+    expect(adding.querySelector('[role="alert"]')).toBeNull()
+  })
+
   it('shows its routes, the one in use first, adds a Tailscale fallback that the add allows, and removes a route', async () => {
     const d = daemon({
       features: ['grant-revoke-local'],
@@ -729,7 +757,7 @@ describe('Settings → Devices, new networking', () => {
     await click(button('Add address'))
     await click(menuItem('Tailscale'))
     await type(document.querySelector<HTMLInputElement>('input[aria-label="Tailscale address"]')!, '100.101.7.9')
-    expect(button('Add')!.title).toBe('Adding it allows it.')
+    expect(button('Add')!.title).toBe('Adding it allows it. It is tried first, and kept only if Studio answers on it.')
     await click(button('Add'))
     // The port comes from the address it already has; the owner's add is the route's approval.
     expect(d.called('netEngine.address.add')).toEqual([{ node: 'n1', address: '100.101.7.9:47100' }])
@@ -1981,7 +2009,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(host.textContent).not.toContain('Couldn’t connect from here')
   })
 
-  it('says plainly when the other computer doesn’t allow a way, for a route check and for a direct path', async () => {
+  it('says plainly a way the other computer turned off is off there, offers no Use for it, and says so for a direct path', async () => {
+    const tailnet = 'tcp://100.101.7.2:47100'
     daemon({
       devices: [
         device({
@@ -1992,16 +2021,44 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
           via: 'relay.example.net:443',
           viaDestination: DESTINATION,
           transport: 'relay',
+          addresses: [tailnet],
           relay: { allowed: [DESTINATION] },
-          routeChoice: { checks: [{ key: 'local', failed: true, refused: true }] },
+          routeChoice: { checks: [{ key: 'local', failed: true, refused: true }, { key: tailnet, failed: true, refused: true }] },
           directMisses: [{ kind: 'direct', why: 'route_not_allowed', reason: 'the grant does not allow this way in', at: 1 }]
         })
       ]
     })
     await mount()
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network.*Studio doesn’t allow this way/))
+    expect(routeRows()).toContainEqual('Same network · Looked for automatically · Turned off on Studio')
+    expect(routeRows()).toContainEqual('Tailscale · 100.101.7.2:47100 · Turned off on Studio')
+    const line = document.querySelector(`[data-route-key="${tailnet}"] .engine-route-where`)
+    expect(line?.getAttribute('title')).toBe(
+      'Studio doesn’t let this computer in over Tailscale. To use this route, open Settings → Devices on Studio, pick this computer, then Allow a way in.'
+    )
+    await click(button('Actions for Tailscale 100.101.7.2:47100'))
+    expect(menuItem('Use this route')).toBeUndefined()
+    expect(menuItem('Remove route')).toBeTruthy()
     expect(directNote()).toMatch(/^Couldn't reach directly: it doesn’t allow this way$/)
     expect(host.textContent).not.toContain('route_not_allowed')
+  })
+
+  it('says an SSH route the helper never stored needs adding again, not that it could not connect', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'lan',
+          ssh: 'me@studio.local',
+          sshRoute: 'ssh://mousse-r1',
+          routeChoice: { checks: [{ key: 'ssh', failed: true, missing: true }] }
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows()).toContainEqual(expect.stringMatching(/me@studio\.local.*Not set up here\. Add it over SSH again/))
+    expect(host.textContent).not.toContain('Couldn’t connect from here')
   })
 
   it('shows the transport of a connection only the other computer made', async () => {

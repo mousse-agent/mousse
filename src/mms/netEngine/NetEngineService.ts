@@ -32,7 +32,8 @@ import {
   type NetEngineReach,
   type NetEnginePlusAddress,
   type NetEngineStatus,
-  type NetEngineWayReadiness
+  type NetEngineWayReadiness,
+  WAY_WORDS
 } from '../../shared/netEngine/local'
 import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
 import {
@@ -126,7 +127,7 @@ import {
 } from './relays'
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { automatic, loopbackClass, readJoinHints } from './routes'
+import { automatic, loopbackClass, ownerRoutes, readJoinHints } from './routes'
 import { DeviceRegistry, isServingState, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
@@ -1284,6 +1285,32 @@ export class NetEngineService implements EngineDirectoryPort {
     this.changed()
   }
 
+  /**
+   * Sends each serving row's SSH route back to the helper (`peer.addresses.set`, with the row's addresses) when the
+   * helper keeps a record of that computer without the route. A row with no record there is left as it is.
+   */
+  private async resendSshRoutes(helper: EngineHelper): Promise<void> {
+    const started = this.started
+    if (!started) return
+    const listed = await helper.request('peers.list')
+    const kept = new Map<string, string[]>()
+    for (const peer of Array.isArray(listed.peers) ? (listed.peers as Array<Record<string, unknown>>) : [])
+      if (typeof peer?.identity === 'string' && Array.isArray(peer.addresses))
+        kept.set(peer.identity.toLowerCase(), strings(peer.addresses))
+    for (const row of started.peers.all()) {
+      const ssh = row.ssh
+      // A row still waiting on its SSH add stores the route when that add answers.
+      if (!isServingState(row.state) || row.state === 'ssh_requested' || !ssh?.routeId || !ssh.selector || ssh.removed)
+        continue
+      const addresses = kept.get(row.endpoint.toLowerCase())
+      if (!addresses || addresses.includes(`ssh://mousse-${ssh.routeId}`)) continue
+      if (this.helper !== helper) return
+      await helper
+        .request('peer.addresses.set', { identity: row.endpoint, routes: ownerRoutes(row, row.addresses ?? []) })
+        .catch(() => undefined)
+    }
+  }
+
   /** Drops from each pairing's stored addresses and approved routes the ones the helper keeps a tombstone for. */
   private dropRemoved(answer: unknown): void {
     const started = this.started
@@ -1647,7 +1674,8 @@ export class NetEngineService implements EngineDirectoryPort {
       : undefined
     const known = profile?.identity ? started.peers.serving(profile.identity as NodeId) : undefined
     const paired = profile?.identity ? started.peers.byEndpoint(profile.identity) : known
-    if (paired && paired.state === 'connected' && paired.source !== 'ssh') {
+    // A computer that removed this one's access is not paired any more: the full add asks it to let this one in again.
+    if (paired && paired.state === 'connected' && paired.source !== 'ssh' && started.pairing.accepted(paired.localId)) {
       const ssh = {
         requestId: paired.receipt ?? '',
         routeId: choice.routeId,
@@ -1657,8 +1685,24 @@ export class NetEngineService implements EngineDirectoryPort {
         user: choice.user,
         shell: choice.shell ?? this.sshAdd().shellFor(choice.routeId)
       }
+      // The row shows the SSH route only once the helper stores it. A computer the helper keeps no record of (one the
+      // account lists, or one that only uses this one) is added over SSH in full: its prepare lets this computer in
+      // there and pins it here with that route.
+      try {
+        await this.setAddresses({ ...paired, ssh }, paired.addresses ?? [])
+      } catch (error) {
+        if (helperCode(error) !== 'no_peer') throw error
+        return this.sshAdd().connect(choice)
+      }
+      // Tried before the row keeps it: when that computer doesn't let this one in over SSH, or SSH doesn't reach it,
+      // the helper gets back the routes it had, and the add form says why.
+      const refused = await this.tryNewRoute(paired, { way: 'direct', address: `ssh://mousse-${ssh.routeId}` }, 'ssh')
+      if (refused) {
+        await this.sendAddresses(paired, paired.addresses ?? []).catch(() => undefined)
+        throw refused
+      }
       started.peers.update(paired.localId, { ssh })
-      await this.setAddresses({ ...paired, ssh }, paired.addresses ?? [])
+      this.changed()
       return started.peers.get(paired.localId)!
     }
     return this.sshAdd().connect(choice)
@@ -1920,6 +1964,9 @@ export class NetEngineService implements EngineDirectoryPort {
    * finds. Every owner kind of §1.3 but `ssh` (Add over SSH sets that up): `host:port` or `tcp://` (LAN, tailnet,
    * internet or a name), a tunnel's `https://` or `wss://` URL, or a tunnel client's loopback `ws://`. The owner's
    * entry is its approval. A 1.0 helper takes private-range addresses only (1a §5.3).
+   *
+   * A new address is tried before the row keeps it (`tryNewRoute`): one the other computer doesn't let this one in
+   * over, or one that doesn't reach it, is taken back from the helper and refused with the reason.
    */
   async addAddress(node: NodeId, address: string): Promise<void> {
     const started = this.require()
@@ -1937,7 +1984,50 @@ export class NetEngineService implements EngineDirectoryPort {
         { details: { reason: 'bad_address' } }
       )
     const addresses = storedRoutes([...(row.addresses ?? []).filter((known) => storedRoute(known) !== route), route])
-    await this.setAddresses(row, addresses)
+    // Direct QUIC is no address to try (the helper checks its relay); an address the row has was tried when added.
+    if (route === QUIC_ROUTE || (row.addresses ?? []).some((known) => storedRoute(known) === route))
+      return this.setAddresses(row, addresses)
+    await this.sendAddresses(row, addresses)
+    const parsed = parseRoute(route)
+    const cls = parsed ? routeClass(parsed) : 'public'
+    const refused = await this.tryNewRoute(row, addressTarget(route), cls === 'forbidden' ? 'public' : cls)
+    // Read again: a route removed while it was tried stays removed.
+    const current = started.peers.serving(node)
+    if (refused) {
+      await this.sendAddresses(current ?? row, (current ?? row).addresses ?? []).catch(() => undefined)
+      throw refused
+    }
+    if (!current) return
+    started.peers.setAddresses(
+      current.localId,
+      storedRoutes([...(current.addresses ?? []).filter((known) => storedRoute(known) !== route), route])
+    )
+    this.changed()
+  }
+
+  /**
+   * Tries a route the helper was just given, before the row keeps it: `path.try` without activate, a probe on a
+   * connection of its own that leaves the one in use alone. Undefined when the other computer answered on it; else why
+   * it can't be used, as the add form says it. A helper busy measuring other routes is asked again a few times; a
+   * helper without `path.try` checks nothing.
+   */
+  private async tryNewRoute(row: EnginePeerRow, target: RouteTarget, way: GrantWay): Promise<NetError | undefined> {
+    const helper = this.helper
+    if (!helper) return new NetError('peer_offline', 'Turn networking on first.')
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await helper.request('path.try', { identity: row.endpoint, ...target, activate: false })
+        return undefined
+      } catch (error) {
+        const code = helperCode(error)
+        if (code === 'unknown_op') return undefined
+        if ((code === 'busy' || code === 'stale_route') && attempt < ROUTE_TRY_ATTEMPTS && this.helper === helper) {
+          await new Promise((resolve) => setTimeout(resolve, 400 * attempt))
+          continue
+        }
+        return routeRefusal(code, row.name, way, this.selfName())
+      }
+    }
   }
 
   /**
@@ -2016,6 +2106,13 @@ export class NetEngineService implements EngineDirectoryPort {
    * approval for each and drops the approvals of those no longer listed. A row added over SSH keeps its SSH route.
    */
   private async setAddresses(row: EnginePeerRow, addresses: string[]): Promise<void> {
+    await this.sendAddresses(row, addresses)
+    this.require().peers.setAddresses(row.localId, addresses)
+    this.changed()
+  }
+
+  /** `setAddresses` at the helper only: the row keeps what it had. */
+  private async sendAddresses(row: EnginePeerRow, addresses: string[]): Promise<void> {
     const started = this.require()
     // The owner changed how it is reached: a parked SSH login may be tried again.
     started.pairing.unpark(row.localId)
@@ -2033,8 +2130,6 @@ export class NetEngineService implements EngineDirectoryPort {
     } catch (error) {
       throw addressError(error)
     }
-    started.peers.setAddresses(row.localId, addresses)
-    this.changed()
   }
 
   /**
@@ -3373,6 +3468,9 @@ export class NetEngineService implements EngineDirectoryPort {
         .request('approvals.list')
         .then((answer) => this.dropRemoved(answer))
         .catch(() => undefined)
+    // A row's SSH route the helper does not keep (an earlier build kept it on the row after the helper refused it, or
+    // sent the pairing's addresses without it) goes back to the helper, so the route a row shows is one it dials.
+    if (this.helper === helper) await this.resendSshRoutes(helper).catch(() => undefined)
     // Its relays, and what each pairing's relays need (Phase 3); a helper without them says so once.
     if (this.helper === helper) this.rereadRelays()
     // Which devices are cut off for their version, as this helper recorded them (kept across its restarts).
@@ -3454,9 +3552,7 @@ export class NetEngineService implements EngineDirectoryPort {
     for (const address of storedRoutes([...(device.addresses ?? []), ...(device.approvedAddresses ?? [])])) {
       // QUIC hole punching needs a relay rendezvous, not an address dial.
       if (address === QUIC_ROUTE) continue
-      const parsed = parseRoute(address)
-      const way = parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct'
-      targets.set(address, { way, address })
+      targets.set(address, addressTarget(address))
     }
     if (device.sshRoute) targets.set('ssh', { way: 'direct', address: device.sshRoute })
     for (const destination of device.relay?.allowed ?? []) targets.set(destination, { way: 'relay', destination })
@@ -3499,6 +3595,8 @@ export class NetEngineService implements EngineDirectoryPort {
             check.failed = true
             // Its grant here leaves that way out (its Routes on that computer).
             if (code === 'route_not_allowed') check.refused = true
+            // The helper keeps no such route for that computer: it was never stored there.
+            if (code === 'bad_route') check.missing = true
           }
         }
         if (current()) this.changed()
@@ -4029,30 +4127,6 @@ export function engineOn(home: string): boolean {
   }
 }
 
-/** An SSH route entry as `peer.addresses.set` takes it (§3.4 step 5). */
-export interface SshRouteEntry {
-  route_id: string
-  selector: string
-  shell: string
-}
-
-/**
- * The owner's routes as `peer.addresses.set` takes them: the addresses as text, then the row's SSH route as
- * `{route_id, selector, shell}` when it was added over SSH.
- */
-export function ownerRoutes(
-  row: Pick<EnginePeerRow, 'ssh'>,
-  addresses: readonly string[]
-): Array<string | SshRouteEntry> {
-  const ssh = row.ssh
-  return [
-    ...addresses,
-    ...(ssh?.routeId && ssh.selector
-      ? [{ route_id: ssh.routeId, selector: ssh.selector, shell: ssh.shell ?? 'sh' }]
-      : [])
-  ]
-}
-
 /** A helper's refusal of the owner's addresses, as the row's dialog says it. */
 function addressError(error: unknown): unknown {
   const code = helperCode(error)
@@ -4148,6 +4222,55 @@ function reachError(error: unknown): unknown {
 
 
 type RouteTarget = { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string }
+
+/**
+ * An address as `path.try` dials it: over the same network when it is a private one, else directly. The helper takes
+ * only an address's canonical form (`wss://host:443/mousse-net/1`, never the stored `wss://host/mousse-net/1` a tunnel's
+ * `https://` link becomes), so that is what it gets.
+ */
+function addressTarget(address: string): RouteTarget {
+  const parsed = parseRoute(address)
+  return { way: parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct', address: parsed?.canonical ?? address }
+}
+
+/** How many times a route just added is tried while the helper says it is busy measuring others. */
+const ROUTE_TRY_ATTEMPTS = 4
+
+/**
+ * Why a route just added can't be used, from the helper's `path.try` refusal (its `reason_of` words), in plain words
+ * with what to do. `self` is this computer's name as the other computer lists it.
+ */
+function routeRefusal(code: string | undefined, name: string, way: GrantWay, self: string): NetError {
+  const details = { details: { reason: code ?? 'error' } }
+  const unreachable = (message: string) => new NetError('route_unreachable', message, details)
+  switch (code) {
+    case 'route_not_allowed':
+      return new NetError(
+        'forbidden',
+        `${name} doesn’t allow ${WAY_WORDS[way]} from this computer. To turn it on, open Settings → Devices on ${name}, pick ${self}, then Allow a way in.`,
+        details
+      )
+    case 'pin_mismatch':
+    case 'peer_certificate':
+      return unreachable(`Another computer answered at this address, not ${name}. Check the address.`)
+    case 'not_authorized':
+      return unreachable(`${name} no longer lets this computer in.`)
+    case 'unsupported_version':
+      return new NetError('update_needed', `${name} or this computer needs a Mousse update before they can connect.`, details)
+    case 'paused':
+      return unreachable('Networking is paused. Turn it back on, then add the route again.')
+    case 'busy':
+    case 'stale_route':
+      return unreachable('Couldn’t check this route right now. Try again in a moment.')
+    default:
+      return unreachable(
+        way === 'ssh'
+          ? `Couldn’t reach ${name} over SSH. Check that you can sign in to it, then try again.`
+          : `Couldn’t reach ${name} at this address. Check the address, and that ${name} is on.`
+      )
+  }
+}
+
 interface RouteCheck {
   failures: number
   identity: string

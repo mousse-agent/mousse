@@ -15,6 +15,7 @@ import {
   type WayHere
 } from './engineRows'
 import { SshAddSteps } from './SshAddSteps'
+import { useDaemonCall } from '../devices/useDaemonCall'
 
 type Adding = 'tailnet' | 'ssh' | 'address'
 
@@ -37,8 +38,10 @@ const STATE_CLASS: Partial<Record<DeviceRoute['state'], string>> = {
  * network, Tailscale, internet and Direct QUIC, tunnel and SSH, relay). Each line has its kind, its address with any
  * note, and its state; the cheapest route that works is the one in use, and the others are dimmed. A line's menu uses
  * it (pins the route selector to it), copies its address or removes it. Add address adds a kind (Tailscale, a port
- * forward or tunnel, SSH, Direct QUIC); the helper's refusal (Direct QUIC needs a relay route) shows as the section's
- * error. A device this computer doesn't dial lists only how it is connected, under "Connected over".
+ * forward or tunnel, SSH, Direct QUIC). An address is tried before it is kept: one the other computer doesn't let this
+ * one in over, or one nothing answers on, is not added, and the add line says why under it. The helper's refusal of
+ * Direct QUIC (it needs a relay route) shows as the section's error. A route the other computer turned off later says
+ * so and offers no Use. A device this computer doesn't dial lists only how it is connected, under "Connected over".
  *
  * "It may connect here over", for a device that uses this computer (a phone, a computer let in): the ways its grant
  * allows, which the helper enforces, each with this computer's own address for that way, or "Not set up here".
@@ -62,6 +65,8 @@ export function RoutesPanel({
 }) {
   const [adding, setAdding] = useState<Adding>()
   const [text, setText] = useState('')
+  // An address is tried before it is kept, which takes a few seconds; its refusal shows under the add line.
+  const adder = useDaemonCall()
   const routes = deviceRoutes(device)
   const phone = device.deviceKind === 'phone'
   const choice = phone ? undefined : device.routeChoice
@@ -87,14 +92,19 @@ export function RoutesPanel({
   const open = (kind: Adding) => {
     setAdding(kind)
     setText('')
+    adder.setError('')
   }
-  const cancel = () => setAdding(undefined)
+  const cancel = () => {
+    setAdding(undefined)
+    adder.setError('')
+  }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const address = withPort(text.trim(), device)
-    if (await action('netEngine.address.add', { node: device.node, address })) {
+    if (await adder.call('netEngine.address.add', { node: device.node, address })) {
       setText('')
       setAdding(undefined)
+      onChanged()
     }
   }
 
@@ -111,7 +121,8 @@ export function RoutesPanel({
     ].filter(Boolean).join(' · ')
     const copy = copyText(route, device)
     const items: RowMenuItem[] = []
-    if (choice?.preferred !== route.key && choice?.checks.some(check => check.key === route.key))
+    // A route the other computer turned off can't be used from here, so nothing offers it.
+    if (!route.off && choice?.preferred !== route.key && choice?.checks.some(check => check.key === route.key))
       items.push({ label: 'Use this route', action: 'engine-route-use', onSelect: () => choose(route.key) })
     if (chosen) items.push({ label: 'Choose automatically', action: 'engine-route-automatic', onSelect: () => choose('automatic') })
     if (copy)
@@ -127,7 +138,7 @@ export function RoutesPanel({
         kind={ROUTE_KIND[route.cls]}
         where={where}
         whereTitle={[route.full, route.reason].filter(Boolean).join('\n') || undefined}
-        state={STATE_WORDS[route.state]}
+        state={route.off ? undefined : STATE_WORDS[route.state]}
         stateClass={STATE_CLASS[route.state]}
         menu={items.length ? (
           <RowMenu label={`Actions for ${ROUTE_KIND[route.cls]} ${route.address ?? ''}`.trim()} disabled={busy} items={items} />
@@ -169,43 +180,61 @@ export function RoutesPanel({
       </div>
     </div>
   ) : adding ? (
-    <form className="engine-route-line engine-route-form" onSubmit={(event) => void submit(event)} aria-label="Add address">
-      <span className="engine-route-lead" aria-hidden="true"><Plus size={14} /></span>
-      <span className="engine-route-kind">{adding === 'tailnet' ? 'Tailscale' : 'Address'}</span>
-      <input
-        className="settings-input"
-        value={text}
-        autoFocus
-        list={adding === 'tailnet' && tailnetOffered.length ? `tailnet-${device.node}` : undefined}
-        placeholder={adding === 'tailnet' ? '100.101.7.2:47100' : '203.0.113.7:47100 or https://…'}
-        aria-label={adding === 'tailnet' ? 'Tailscale address' : 'Address'}
-        title={
-          adding === 'tailnet'
-            ? `${device.name}'s Tailscale address, as Tailscale shows it.`
-            : `Your router's public address for ${device.name}, or its tunnel's https:// address.`
-        }
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
-          event.preventDefault()
-          event.stopPropagation()
-          cancel()
-        }}
-      />
-      {adding === 'tailnet' && !!tailnetOffered.length && (
-        <datalist id={`tailnet-${device.node}`}>
-          {tailnetOffered.map((route) => (
-            <option key={route} value={routeText(route)} />
-          ))}
-        </datalist>
+    <div className="engine-route-adding">
+      <form className="engine-route-line engine-route-form" onSubmit={(event) => void submit(event)} aria-label="Add address">
+        <span className="engine-route-lead" aria-hidden="true"><Plus size={14} /></span>
+        <span className="engine-route-kind">{adding === 'tailnet' ? 'Tailscale' : 'Address'}</span>
+        <input
+          className="settings-input"
+          value={text}
+          autoFocus
+          list={adding === 'tailnet' && tailnetOffered.length ? `tailnet-${device.node}` : undefined}
+          placeholder={adding === 'tailnet' ? '100.101.7.2:47100' : '203.0.113.7:47100 or https://…'}
+          aria-label={adding === 'tailnet' ? 'Tailscale address' : 'Address'}
+          title={
+            adding === 'tailnet'
+              ? `${device.name}'s Tailscale address, as Tailscale shows it.`
+              : `Your router's public address for ${device.name}, or its tunnel's https:// address.`
+          }
+          readOnly={adder.busy}
+          aria-invalid={adder.error ? true : undefined}
+          aria-describedby={adder.error ? `route-add-error-${device.node}` : undefined}
+          onChange={(event) => {
+            setText(event.target.value)
+            adder.setError('')
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return
+            event.preventDefault()
+            event.stopPropagation()
+            cancel()
+          }}
+        />
+        {adding === 'tailnet' && !!tailnetOffered.length && (
+          <datalist id={`tailnet-${device.node}`}>
+            {tailnetOffered.map((route) => (
+              <option key={route} value={routeText(route)} />
+            ))}
+          </datalist>
+        )}
+        <span className="engine-route-form-actions">
+          <button
+            type="submit"
+            className="settings-btn"
+            disabled={busy || adder.busy || !text.trim()}
+            title={`Adding it allows it. It is tried first, and kept only if ${device.name} answers on it.`}
+          >
+            {adder.busy ? 'Checking…' : 'Add'}
+          </button>
+          <CancelButton onClick={cancel} />
+        </span>
+      </form>
+      {adder.error && (
+        <p id={`route-add-error-${device.node}`} role="alert" className="chat-error engine-route-add-error">
+          {adder.error}
+        </p>
       )}
-      <span className="engine-route-form-actions">
-        <button type="submit" className="settings-btn" disabled={busy || !text.trim()} title="Adding it allows it.">
-          Add
-        </button>
-        <CancelButton onClick={cancel} />
-      </span>
-    </form>
+    </div>
   ) : (
     <AddLine label="Add address" menuLabel={`Add an address for ${device.name}`} items={kinds} disabled={busy} />
   )
