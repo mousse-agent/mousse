@@ -340,7 +340,8 @@ export class PullRequestThreadService {
         } else {
           lease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(topLevel, { requireMutationCapability: true }))
           const commonDir = resolve(primary, await git(primary, ['rev-parse', '--git-common-dir']))
-          const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: workspace.worktreePath, commonDir })
+          const untouched = async (): Promise<string | undefined> => await withDrivers(workspace.untrusted !== true, workspace.worktreePath, () => this.startOnly(primary, workspace, made)).catch(() => false) ? undefined : 'The worktree holds more than the start wrote.'
+          const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: workspace.worktreePath, commonDir, untouched })
           if (!('released' in released)) {
             removed = false
             console.warn('a failed pull request thread start kept its worktree', { path: workspace.worktreePath, reason: 'kept' in released ? released.kept : 'its save holds what was written there' })

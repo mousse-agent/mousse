@@ -853,8 +853,9 @@ export class StorageCleanupService {
         if (!current || current.state.kind !== record.state.kind || !samePath(current.path, record.path)) return kept('Worktree changed since check')
         const changed = settingsChanged()
         if (changed) return kept(changed)
-        // A manual run evaluates every worktree before it removes the first, so the thread may have been used since.
-        if ((this.now() - await worktreeLastUsed(current)) / DAY_MS < verdict.days) return kept('Thread was used since check')
+        // A manual run evaluates every worktree before it removes the first, so the thread may have been used since. One
+        // due at once has no age to compare, and no Git status runs in it (a dispatch's, where no filter may run).
+        if (!due && (this.now() - await worktreeLastUsed(current)) / DAY_MS < verdict.days) return kept('Thread was used since check')
         const busy = this.listedInUse(current)
         if (busy) return kept(busy)
         // Dependency folders go first, so the delete frees space before the save writes anything.

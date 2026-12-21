@@ -869,11 +869,11 @@ export class ThreadWorkspaceManager {
 
   /**
    * Releases an unclaimed worktree under the thread's lease, when it is untouched (no change, no untracked or ignored
-   * file). It leaves the way every worktree does, saved then deleted through the worktree list, but now rather than at
-   * storage cleanup's next run (`releaseUnusedWorktreeAsync`): the thread gets a new worktree next, and a save that holds
-   * nothing, its record and the branch made for it would otherwise be left for a checkout nobody used. The empty save and
-   * the record go, and the branch while it is still at its commit. A file written into it after the check is kept in
-   * its save on the list, with the branch and pin. The durable release intent lets a restart finish dropping the branch
+   * file, checked again once it is saved). It leaves the way every worktree does, saved then deleted through the worktree
+   * list, but now rather than at storage cleanup's next run (`releaseUnusedWorktreeAsync`): the thread gets a new worktree
+   * next, and a save of nothing, its record and the branch made for it would otherwise be left for a checkout nobody
+   * used. That save and the record go, and the branch while it is still at its commit. A file written into it while it
+   * was deleted is kept in its save on the list, with the branch and pin. The durable release intent lets a restart finish dropping the branch
    * and pin after the files went.
    */
   async releasePrepared(heldThreadLease: ThreadLeaseHandle, eligible: () => boolean = () => true, signal?: AbortSignal): Promise<'released' | 'kept' | 'none'> {
@@ -905,7 +905,11 @@ export class ThreadWorkspaceManager {
     const lease = await acquireWorkspaceRepositoryLease(await resolveRepositoryIdentityAsync(repository.gitTopLevel, { requireMutationCapability: true }), undefined)
     try {
       // Checked again under both leases, and right before the folder is renamed aside.
-      const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: metadata.worktreePath, commonDir: repository.gitCommonDirectory, stillDue: () => eligible() ? undefined : 'The draft is in use.' }).catch((error: unknown) => ({ kept: error instanceof Error ? error.message : String(error) }))
+      const untouched = async (): Promise<string | undefined> => {
+        const status = await tryGit(metadata!.worktreePath, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'])
+        return status.ok && status.stdout === '' ? undefined : 'The prepared worktree was written to.'
+      }
+      const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: metadata.worktreePath, commonDir: repository.gitCommonDirectory, untouched, stillDue: () => eligible() ? undefined : 'The draft is in use.' }).catch((error: unknown) => ({ kept: error instanceof Error ? error.message : String(error) }))
       if ('kept' in released) {
         if (await pathExists(metadata.worktreePath)) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled' })
         return 'kept'

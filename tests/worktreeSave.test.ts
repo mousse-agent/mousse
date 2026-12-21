@@ -156,9 +156,10 @@ describe('with the fixture as the Mousse home', () => {
   afterEach(() => { if (previous === undefined) delete process.env.MOUSSE_HOME; else process.env.MOUSSE_HOME = previous })
 
   test.each([
-    ['found lost by the start-up check', true],
-    ['deleted while the service runs', false]
-  ])('a worktree deleted outside Mousse (%s) is rebuilt for the next turn from the thread\'s latest turn snapshot', async (_name, checked) => {
+    ['found lost by the start-up check', 'checked'],
+    ['deleted while the service runs', 'running'],
+    ['with no record: an older version retired it, or it was deleted before the list', 'unlisted']
+  ] as const)('a worktree deleted outside Mousse (%s) is rebuilt for the next turn from the thread\'s latest turn snapshot', async (_name, how) => {
     const f = await fixture()
     process.env.MOUSSE_HOME = f.home
     const { thread, made } = await threadWorktree(f, 'lost-thread')
@@ -168,8 +169,9 @@ describe('with the fixture as the Mousse home', () => {
     git(f.repo, ['update-ref', made.retainedRef, snapshot.sha])
     rmSync(made.worktreePath, { recursive: true, force: true })
     const list = worktreeListFor(f.home)
-    if (checked) await list.check()
-    expect((await list.atPath(made.worktreePath))!.state.kind).toBe(checked ? 'lost' : 'live')
+    if (how === 'checked') await list.check()
+    if (how === 'unlisted') await list.forget((await list.atPath(made.worktreePath))!.id)
+    expect((await list.atPath(made.worktreePath))?.state.kind).toBe(how === 'checked' ? 'lost' : how === 'running' ? 'live' : undefined)
 
     const context = await new WorkspaceResolver(thread, 'lost-thread', f.repo, 'worktree').resolve('agent', 'main')
     expect(context.workspacePath).toBe(made.worktreePath)
