@@ -171,6 +171,7 @@ export function LetDeviceInDialog({
           <CloudflareSetup
             connection={engine?.cloudflare}
             reach={engine?.reach}
+            ready={ready}
             onMake={() => makeFor('tunnel')}
           />
         )}

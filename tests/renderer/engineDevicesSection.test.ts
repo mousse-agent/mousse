@@ -1434,6 +1434,7 @@ describe('routes (1b §1.3, §1.5)', () => {
 
   it('takes the address of a tunnel the person runs in the dialog and makes a link over it', async () => {
     let tunnel: Record<string, unknown> = { way: 'tunnel', state: 'unavailable', reason: 'not_configured', routes: [] }
+    let down = false
     const d = daemon(
       {
         features: ['route-readiness'],
@@ -1441,8 +1442,15 @@ describe('routes (1b §1.3, §1.5)', () => {
         cloudflare: { state: 'off' }
       },
       {
-        'netEngine.routes.available': () => ({ ways: [tunnel] }),
-        'netEngine.routes.config': () => ({})
+        'netEngine.routes.available': () => {
+          if (down) throw new Error('Turn networking on first.')
+          return { ways: [tunnel] }
+        },
+        // The first tunnel needs new listeners: the helper restarts.
+        'netEngine.routes.config': () => {
+          down = true
+          return { restarted: true }
+        }
       }
     )
     await mount()
@@ -1450,21 +1458,32 @@ describe('routes (1b §1.3, §1.5)', () => {
     await click(radio('Cloudflare Tunnel')!.querySelector<HTMLButtonElement>('button')!)
     await click(radio('Use my own tunnel'))
     const dialog = () => document.querySelector('[role="dialog"]')
-    const address = dialog()!.querySelector<HTMLInputElement>('input[aria-label="Tunnel address"]')!
+    const address = () => dialog()!.querySelector<HTMLInputElement>('input[aria-label="Tunnel address"]')
     expect(dialog()!.textContent).toContain('Point it at http://127.0.0.1:47101')
     expect(button('Make link')!.disabled).toBe(true)
 
-    // Saved, but the tunnel doesn't answer yet: the dialog says so and makes nothing.
-    await type(address, ' https://mousse.example.net ')
-    tunnel = { way: 'tunnel', state: 'unavailable', reason: 'origin_unavailable', routes: [] }
+    await type(address()!, ' https://mousse.example.net ')
     await click(button('Make link'))
     expect(d.called('netEngine.routes.config')).toEqual([{ tunnels: ['https://mousse.example.net'] }])
+    expect(dialog()!.textContent).toContain('Restarting networking…')
+
+    // While the helper restarts, the step and what was typed stay, and nothing shows an error.
+    await d.change({ helper: { state: 'starting' }, reach: undefined, cloudflare: undefined })
+    expect(address()!.value).toBe(' https://mousse.example.net ')
+    expect(dialog()!.textContent).toContain('Point it at http://127.0.0.1:47101')
+    expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+
+    // Back up, the helper doesn't carry the tunnel yet: the dialog says why and makes nothing.
+    down = false
+    tunnel = { way: 'tunnel', state: 'unavailable', reason: 'origin_unavailable', routes: [] }
+    const saved = { lan: true, tailnet: false, public: [], tunnels: ['wss://mousse.example.net:443/mousse-net/1'], wsPort: 47101 }
+    await d.change({ helper: { state: 'running' }, reach: saved, cloudflare: { state: 'off' } })
     expect(dialog()!.textContent).toContain('Tunnel isn’t answering')
+    expect(address()!.value).toBe('https://mousse.example.net')
     expect(d.called('netEngine.invite')).toEqual([])
 
-    // Once the helper carries it, Make link makes the link without saving the same address again.
-    await d.change({ reach: { lan: true, tailnet: false, public: [], tunnels: ['wss://mousse.example.net/mousse-net/1'], wsPort: 47101 } })
-    tunnel = { way: 'tunnel', state: 'ready', routes: ['wss://mousse.example.net/mousse-net/1'] }
+    // Once it does, Make link makes the link without saving the same address again.
+    tunnel = { way: 'tunnel', state: 'ready', routes: ['wss://mousse.example.net:443/mousse-net/1'] }
     await click(button('Make link'))
     expect(d.called('netEngine.routes.config')).toHaveLength(1)
     expect(d.called('netEngine.cloudflare.connect')).toEqual([])
