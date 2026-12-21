@@ -71,6 +71,7 @@ import { maxConnectionEventBytes, MMS_TRANSCRIPT_NEWEST_MESSAGES, PROTOCOL_CONNE
 import { APPEND_TRACKED_MESSAGES, appendBetween, appendKey, keyInThread, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT, RecentMap, streamedText, type StreamedText } from './messageAppend'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../run/delegation/subagentEvents'
 import type { ThreadEvent } from '../run/types'
+import { COMPUTER_USE_DRIVER_EVENT } from '../../shared/computerUse'
 
 /** `threads.touched`: at most one per thread in this long, and touches due together wait this long to share an event. */
 export const TOUCH_INTERVAL_MS = 3_000
@@ -885,6 +886,13 @@ export class MmsProtocolServer {
     if (computerSetup) {
       onEmitter(computerSetup, 'changed', (payload: { threadId: string }) => {
         emitToSubscribers(this.ring.push('computerUse.setupRequest.changed', { threadId: payload.threadId }, payload.threadId))
+      })
+    }
+    // Cua Driver's install or update started, ended or failed: nothing travels; a window reads `computerUse.status`.
+    const computerDriver = typeof services.orchestrator.computerUse === 'function' ? services.orchestrator.computerUse() : undefined
+    if (computerDriver) {
+      onEmitter(computerDriver, 'changed', () => {
+        emitToSubscribers(this.ring.push(COMPUTER_USE_DRIVER_EVENT, {}, undefined))
       })
     }
     if (services.secretsChanged) {

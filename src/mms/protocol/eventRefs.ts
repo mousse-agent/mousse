@@ -74,6 +74,7 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'pty.created': KEYS,
   'secrets.shares.changed': KEYS,
   'computerUse.setupRequest.changed': KEYS,
+  'computerUse.driver.changed': KEYS,
   // ---------------------------------------------------------------- bots
   'bots.message': BOT_EVENT_REFS['bots.message'],
   'bots.changed': BOT_EVENT_REFS['bots.changed'],

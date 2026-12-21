@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { ComputerUseStatus } from '../../../shared/computerUse'
+import { CUA_DRIVER_VERSION, type ComputerUseStatus } from '../../../shared/computerUse'
 import { normalizeAgentAccessSettings, type MousseSettings, type MousseSettingsUpdate } from '../../../shared/settings'
-import { Copy, Monitor, RefreshCw } from '../../lib/icons'
+import { ArrowUp, Copy, Monitor, RefreshCw, RotateCcw } from '../../lib/icons'
 import { Turning } from '../../lib/turning'
 import { showToast } from '../ui/Toast'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
@@ -9,15 +9,28 @@ import '../../styles/computerUse.css'
 import { errorMessage } from '../../lib/errorText'
 
 /** Why Mousse finds or installs Cua Driver instead of shipping it, for the status row's tooltip. */
-export const CUA_DRIVER_WHY = 'Cua Driver (MIT) is found or installed, not bundled: it is about 65 MB per platform, updates often, and on macOS its own signed app keeps the Accessibility and Screen Recording grants. Mousse runs it with its usage telemetry off.'
+export const CUA_DRIVER_WHY = 'Cua Driver (MIT) is found or installed, not bundled: it is about 65 MB per platform, and on macOS its own signed app keeps the Accessibility and Screen Recording grants. Each Mousse uses one version of it and updates it along with Mousse. Mousse runs it with its usage telemetry off.'
 
 /** The status word, in plain words. */
 export function driverStateText(status: ComputerUseStatus | null): string {
   if (!status) return 'Checking…'
   if (status.state === 'installing') return 'Installing…'
+  if (status.update === 'waiting') return 'Update waiting'
+  if (status.update === 'running') return 'Updating…'
   if (status.state === 'found') return 'Installed'
   if (status.state === 'broken') return "Didn't start"
   return 'Not installed'
+}
+
+/**
+ * How the found driver differs from the version this Mousse uses, in a few words; nothing when it is that version or
+ * is being updated to it.
+ */
+export function driverPinText(status: ComputerUseStatus): string | undefined {
+  if (status.state !== 'found' || !status.pin || status.pin === 'same' || status.update === 'waiting' || status.update === 'running') return undefined
+  const pinned = `v${status.pinnedVersion ?? CUA_DRIVER_VERSION}`
+  if (status.source !== 'chosen' && status.pin === 'newer') return `newer than ${pinned}`
+  return `Mousse uses ${pinned}`
 }
 
 /** Where the driver came from, in a few words. */
@@ -53,7 +66,7 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
   const access = normalizeAgentAccessSettings(settings.agentAccess)
   const client = useClient()
   const [status, setStatus] = useState<ComputerUseStatus | null>(null)
-  const [busy, setBusy] = useState<'check' | 'install' | null>(null)
+  const [busy, setBusy] = useState<'check' | 'install' | 'update' | null>(null)
 
   const load = useCallback(async (refresh: boolean) => {
     if (!client) return
@@ -66,6 +79,8 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
 
   // Looks again whenever the chosen driver changes.
   useEffect(() => { void load(true) }, [load, access.computerDriver])
+  // Mousse's own update of the driver started, ended or failed.
+  useEffect(() => window.mousse?.computerUse?.onDriverChanged?.(() => void load(false)), [load])
 
   // Always the whole setting: a partial write must not drop the approvals switch or the computer list.
   const save = (next: Partial<typeof access>) => onUpdate({ agentAccess: { ...access, ...next } })
@@ -91,6 +106,22 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
       setBusy(null)
     }
   }
+  // Update (an older driver while computer use is off) and Retry (after an update failed): the pinned version.
+  const update = async () => {
+    if (!client) return
+    setBusy('update')
+    setStatus((current) => (current ? { ...current, update: 'running', updateError: undefined } : current))
+    try {
+      const next = await client.install()
+      setStatus(next)
+      if (next.pin === 'same') showToast({ key: 'computer-use', message: `Cua Driver updated to v${next.version}.` })
+    } catch (error) {
+      showToast({ key: 'computer-use', tone: 'error', message: "Couldn't update Cua Driver.", detail: errorMessage(error) })
+      await load(true)
+    } finally {
+      setBusy(null)
+    }
+  }
   const choose = async () => {
     const path = await window.mousse?.computerUse?.chooseDriver()
     if (path) await save({ computerDriver: path })
@@ -106,10 +137,17 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
   }
 
   const state = status?.state
-  const tone = state === 'found' ? 'ok' : state === 'broken' ? 'bad' : state === 'missing' ? 'warn' : 'muted'
+  const updating = status?.update === 'waiting' || status?.update === 'running' || busy === 'update'
+  const tone = updating ? 'muted' : state === 'found' ? 'ok' : state === 'broken' ? 'bad' : state === 'missing' ? 'warn' : 'muted'
   const needsInstall = state === 'missing' || state === 'broken'
   const installing = state === 'installing' || busy === 'install'
   const source = status ? sourceText(status) : undefined
+  const pinned = `v${status?.pinnedVersion ?? CUA_DRIVER_VERSION}`
+  const pinText = status ? driverPinText(status) : undefined
+  // An older driver Mousse found by itself that is not updating: computer use is off, or its update was tried already.
+  const canUpdate = state === 'found' && status?.source !== 'chosen' && status?.pin === 'older' && !updating
+  const updateError = status?.update === 'failed' ? `Couldn't update to ${pinned}: ${status.updateError ?? 'the installer failed.'}` : undefined
+  const busyAny = busy !== null || installing || updating
 
   return (
     <section id="computer" className="settings-section">
@@ -120,19 +158,34 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
           className="cu-driver-row"
           description={
             <span className="cu-status" data-testid="computer-driver-status" aria-live="polite">
-              <span className={`cu-state cu-state-${tone}`}>{installing ? 'Installing…' : driverStateText(status)}</span>
-              {status?.version && <span className="cu-pill">v{status.version}</span>}
-              {source && state === 'found' && <span className="cu-quiet">{source}</span>}
+              <span className={`cu-state cu-state-${tone}`} title={status?.update === 'waiting' ? 'It updates once no agent is using it.' : undefined}>
+                {installing ? 'Installing…' : busy === 'update' && !status?.update ? 'Updating…' : driverStateText(status)}
+              </span>
+              {status?.version && <span className="cu-pill">{updating ? `v${status.version} → ${pinned}` : `v${status.version}`}</span>}
+              {pinText && <span className="cu-quiet" title={status?.source === 'chosen' ? 'The driver you chose is used as it is.' : 'Mousse never goes back to an older version.'}>{pinText}</span>}
+              {!pinText && !updating && source && state === 'found' && <span className="cu-quiet">{source}</span>}
             </span>
           }
           control={
             <span className="cu-actions">
+              {(canUpdate || status?.update === 'failed') && status?.installable && (
+                <button
+                  type="button"
+                  className="settings-icon-btn cu-icon-btn cu-icon-accent"
+                  title={status?.update === 'failed' ? `Try the update to ${pinned} again` : `Update to ${pinned}`}
+                  aria-label={status?.update === 'failed' ? `Try the update to ${pinned} again` : `Update to ${pinned}`}
+                  disabled={busyAny}
+                  onClick={() => void update()}
+                >
+                  {status?.update === 'failed' ? <RotateCcw size={15} /> : <ArrowUp size={15} />}
+                </button>
+              )}
               <button
                 type="button"
                 className="settings-icon-btn cu-icon-btn"
                 title="Check again"
                 aria-label="Check again"
-                disabled={busy !== null || installing}
+                disabled={busyAny}
                 onClick={() => void check()}
               >
                 {busy === 'check' ? <Turning className="icon-spin"><RefreshCw size={15} /></Turning> : <RefreshCw size={15} />}
@@ -145,10 +198,11 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
             </span>
           }
         />
-        <div className={`cu-panel${status?.path || status?.error || (needsInstall && status?.installCommand) ? ' open' : ''}`} aria-hidden={!(status?.path || status?.error)}>
+        <div className={`cu-panel${status?.path || status?.error || updateError || (needsInstall && status?.installCommand) ? ' open' : ''}`} aria-hidden={!(status?.path || status?.error || updateError)}>
           <div className="cu-panel-inner">
             {status?.path && <code className="cu-path" title={status.path}>{status.path}</code>}
             {status?.error && <p className="cu-error settings-status-bad">{status.error}</p>}
+            {updateError && !status?.error && <p className="cu-error settings-status-bad" role="alert">{updateError}</p>}
             {needsInstall && status?.installCommand && !installing && (
               <p className="cu-command">
                 <span className="cu-quiet">Or run</span>
