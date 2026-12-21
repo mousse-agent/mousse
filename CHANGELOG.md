@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
+- Worktrees unused for 14 days (subagents after 1 day) are now saved and removed to free space, and come back with their files when you use the thread.
 - A bot's header now names the work it is doing, not work held for hours, and its work list shows each task's status in full with tooltips beside the list.
 - A bot's automation run that was cut off and left waiting for you now ends when the automation runs again, so it no longer sits held for hours.
 - When a thread a bot started asks you several questions at once, the bot can show them as one card in its chat, and one Send passes all your answers to the thread as yours.
@@ -265,6 +265,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 - Your Mousse ID now shows its picture and username in the sidebar and in Settings.
+- You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

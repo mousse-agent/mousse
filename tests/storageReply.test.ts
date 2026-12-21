@@ -141,7 +141,7 @@ describe('what a damaged or newer reply cannot make the page show', () => {
   })
 
   it('refuses a policy or trash policy from a newer version instead of showing it as version 1', () => {
-    const policy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: false }, browser: { captureDays: null } }
+    const policy = { schemaVersion: 1, worktrees: { removeDays: 30 }, browser: { captureDays: null } }
     expect(() => parseStoragePolicy({ ...policy, schemaVersion: 2 })).toThrow(/version/)
     expect(() => parseStoragePolicy({ ...policy, schemaVersion: undefined })).toThrow(/version/)
     const reply = { trash: { schemaVersion: 1, graceDays: 30, automaticPurge: false }, trashSweepStatus: { suspended: false }, policy, clockSuspended: false }
@@ -153,7 +153,7 @@ describe('what a damaged or newer reply cannot make the page show', () => {
 })
 
 describe('policy reply validation', () => {
-  const policy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: false, trimDays: 3, subagentDays: null }, browser: { captureDays: null } }
+  const policy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: 3, subagentDays: null }, browser: { captureDays: null } }
 
   it('accepts stored policies and the clock flags', () => {
     expect(parseStoragePolicy(policy)).toEqual(policy)
@@ -163,11 +163,11 @@ describe('policy reply validation', () => {
   })
 
   it.each([
-    ['0 days', { ...policy, worktrees: { ...policy.worktrees, inactiveDays: 0 } }],
-    ['4000 days', { ...policy, worktrees: { ...policy.worktrees, inactiveDays: 4000 } }],
+    ['0 days', { ...policy, worktrees: { ...policy.worktrees, removeDays: 0 } }],
+    ['4000 days', { ...policy, worktrees: { ...policy.worktrees, removeDays: 4000 } }],
     ['0 trim days', { ...policy, worktrees: { ...policy.worktrees, trimDays: 0 } }],
     ['text days', { ...policy, browser: { captureDays: '30' } }],
-    ['a flag as a number', { ...policy, worktrees: { ...policy.worktrees, removeMerged: 1 } }],
+    ['an old policy with a flag as a number', { ...policy, worktrees: { inactiveDays: null, removeMerged: 1 } }],
     ['no worktree rules', { ...policy, worktrees: undefined }]
   ])('rejects a policy with %s', (_label, value) => {
     expect(() => parseStoragePolicy(value)).toThrow(StorageReplyError)
