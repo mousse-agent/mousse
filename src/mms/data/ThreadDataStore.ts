@@ -11,8 +11,7 @@ import {
   statSync,
   writeFileSync
 } from 'fs'
-import { basename, join } from 'path'
-import { createHash } from 'crypto'
+import { basename, join, resolve } from 'path'
 import { cacheSignature } from './FileSignature'
 import { EventEmitter } from 'events'
 import { v4 as uuidv4, v5 as uuidv5, validate as uuidValidate, version as uuidVersion } from 'uuid'
@@ -303,16 +302,42 @@ function workStretch(): object {
 const STANDALONE_INDEX_WRITE_MS = 1_000
 
 /**
- * Which file `threads-index.json` is now. Every writer replaces it by rename, so a write by anyone gives it a new
- * inode (or new bytes where the file system has no inodes). Only one daemon owns an installation (the owner lease),
- * so the writers it can meet are other stores of the same profile in this process; their writes are synchronous, so
- * checking this and renaming in one turn cannot interleave with them.
+ * The standalone index's writer: its entries as last read or written, the entry edits not yet written, the debounce
+ * timer and the flush on its way. One per `threads-index.json` in this process, shared by every store on that folder
+ * (`acquireStandaloneIndexWriter`), so a flush is never stale against a write another store made: they bump one
+ * generation. Another process never writes the file meanwhile: one daemon owns an installation (the owner lease in
+ * `MousseMainService.create`).
  */
-function standaloneIndexIdentity(path: string): string {
-  const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
-  if (!stat) return '-'
-  if (stat.ino) return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
-  return `bytes:${createHash('sha256').update(readFileSync(path)).digest('hex')}`
+interface StandaloneIndexWriter {
+  entries: Thread[] | null
+  stamp: string | undefined
+  /** Thread id to the version of its newest unwritten edit; a flush clears only the versions it wrote. */
+  readonly pending: Map<string, number>
+  entrySeq: number
+  timer?: ReturnType<typeof setTimeout>
+  writeInFlight: Promise<void> | null
+  dirty: boolean
+  gen: number
+  users: number
+}
+
+const standaloneIndexWriters = new Map<string, StandaloneIndexWriter>()
+
+function acquireStandaloneIndexWriter(indexPath: string): StandaloneIndexWriter {
+  const key = resolve(indexPath)
+  let writer = standaloneIndexWriters.get(key)
+  if (!writer) {
+    writer = { entries: null, stamp: undefined, pending: new Map(), entrySeq: 0, writeInFlight: null, dirty: false, gen: 0, users: 0 }
+    standaloneIndexWriters.set(key, writer)
+  }
+  writer.users += 1
+  return writer
+}
+
+function releaseStandaloneIndexWriter(indexPath: string, writer: StandaloneIndexWriter): void {
+  writer.users -= 1
+  const key = resolve(indexPath)
+  if (writer.users <= 0 && standaloneIndexWriters.get(key) === writer) standaloneIndexWriters.delete(key)
 }
 /** Ids `getThread` found nowhere, kept while the lists are as they were; dropped whole past this many. */
 const MISSING_THREADS_MAX = 1_000
@@ -416,6 +441,7 @@ export class ThreadDataStore extends EventEmitter {
 
   constructor(private projectManager: ProjectManager, private readonly homeDir = getMousseHomeDir(), options: { profileId?: string } = {}) {
     super()
+    this.indexWriter = acquireStandaloneIndexWriter(join(homeDir, 'threads-index.json'))
     this.storageLayout = new ThreadStorageLayout(homeDir)
     this.lifecycleStore = new ResourceLifecycleStore({ profileId: options.profileId ?? 'default', profileHome: homeDir })
     registerThreadLifecycleGate(homeDir, this.lifecycleStore)
@@ -605,6 +631,10 @@ export class ThreadDataStore extends EventEmitter {
   closeThreadStorage(): void {
     this.flushMetaTouches()
     this.flushStandaloneIndex()
+    if (!this.indexWriterReleased) {
+      this.indexWriterReleased = true
+      releaseStandaloneIndexWriter(this.standaloneIndexPath(), this.indexWriter)
+    }
     this.stopSearchIndexSweep()
     const store = this.threadDbStore
     if (!store) return
@@ -2724,47 +2754,39 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * The standalone index as this store has it: the file as last read or written, with the entry changes this store
-   * made since (`standaloneIndexPending`), which are written within STANDALONE_INDEX_WRITE_MS. A change to which threads
-   * it holds (a create, a trash, a restore) is written at once, so a crash can lose a second of list metadata but never
-   * a thread. Another process's write shows as a new stamp on the file, checked at most once per stretch of work; the
-   * file is then read again with this store's unwritten changes kept.
+   * The standalone index as the folder's writer has it (`StandaloneIndexWriter`, shared by every store of the folder in
+   * this process): the file as last read or written, with the entry changes made since (`pending`), which are written
+   * within STANDALONE_INDEX_WRITE_MS. A change to which threads it holds (a create, a trash, a restore) is written at
+   * once, so a crash can lose a second of list metadata but never a thread. A write from outside shows as a new stamp
+   * on the file, checked at most once per stretch of work; the file is then read again with the unwritten changes kept.
    */
-  private standaloneIndex: Thread[] | null = null
-  private standaloneIndexStamp: string | undefined
-  // Maps each thread id with unwritten metadata edits to a monotonic edit version so in-flight
-  // async flushes only clear the edits they actually committed and never drop newer ones.
-  private readonly standaloneIndexPending = new Map<string, number>()
-  private standaloneIndexEntrySeq = 0
-  private standaloneIndexTimer?: ReturnType<typeof setTimeout>
-  private standaloneIndexWriteInFlight: Promise<void> | null = null
-  private standaloneIndexDirty = false
-  private standaloneIndexGen = 0
+  private readonly indexWriter: StandaloneIndexWriter
+  private indexWriterReleased = false
 
   /** The index entries, every thread's, visible or not; never to be changed by the caller. `now`: compare with the file now. */
   private standaloneIndexEntries(now = false): Thread[] {
     const path = this.standaloneIndexPath()
     const fresh = this.checkedThisStretch()
-    if (this.standaloneIndex) {
-      if (!now && fresh.has(STANDALONE_INDEX_KEY)) return this.standaloneIndex
+    if (this.indexWriter.entries) {
+      if (!now && fresh.has(STANDALONE_INDEX_KEY)) return this.indexWriter.entries
       const stamp = this.stamp(path)
-      if (stamp !== undefined && stamp === this.standaloneIndexStamp) {
+      if (stamp !== undefined && stamp === this.indexWriter.stamp) {
         fresh.add(STANDALONE_INDEX_KEY)
-        return this.standaloneIndex
+        return this.indexWriter.entries
       }
     }
     const stamp = this.stamp(path)
     let entries = this.readJsonFile<Thread[]>(path, [])
-    const kept = this.standaloneIndex
-    if (kept && this.standaloneIndexPending.size && Array.isArray(entries)) {
-      const mine = new Map(kept.filter((entry) => this.standaloneIndexPending.has(entry.id)).map((entry) => [entry.id, entry]))
+    const kept = this.indexWriter.entries
+    if (kept && this.indexWriter.pending.size && Array.isArray(entries)) {
+      const mine = new Map(kept.filter((entry) => this.indexWriter.pending.has(entry.id)).map((entry) => [entry.id, entry]))
       entries = entries.map((entry) => mine.get(entry.id) ?? entry)
       // An entry another process removed meanwhile stays removed.
       const listed = new Set(entries.map((entry) => entry.id))
-      for (const id of [...this.standaloneIndexPending.keys()]) if (!listed.has(id)) this.standaloneIndexPending.delete(id)
+      for (const id of [...this.indexWriter.pending.keys()]) if (!listed.has(id)) this.indexWriter.pending.delete(id)
     }
-    this.standaloneIndex = entries
-    this.standaloneIndexStamp = stamp
+    this.indexWriter.entries = entries
+    this.indexWriter.stamp = stamp
     if (stamp !== undefined) fresh.add(STANDALONE_INDEX_KEY)
     return entries
   }
@@ -2784,17 +2806,17 @@ export class ThreadDataStore extends EventEmitter {
 
   /** Writes the index now, as `change` makes it from the file as it is now, with this store's unwritten changes. */
   private writeStandaloneIndexNow(change: (entries: Thread[]) => Thread[]): void {
-    if (this.standaloneIndexTimer) clearTimeout(this.standaloneIndexTimer)
-    this.standaloneIndexTimer = undefined
+    if (this.indexWriter.timer) clearTimeout(this.indexWriter.timer)
+    this.indexWriter.timer = undefined
     const next = change(this.standaloneIndexEntries(true))
     mkdirSync(this.homeDir, { recursive: true })
     // Bumping the generation cancels any in-flight async flush before its synchronous rename check.
-    this.standaloneIndexGen += 1
+    this.indexWriter.gen += 1
     this.writeJsonAtomic(this.standaloneIndexPath(), next)
-    this.standaloneIndex = next
-    this.standaloneIndexPending.clear()
-    this.standaloneIndexDirty = false
-    this.standaloneIndexStamp = this.stamp(this.standaloneIndexPath())
+    this.indexWriter.entries = next
+    this.indexWriter.pending.clear()
+    this.indexWriter.dirty = false
+    this.indexWriter.stamp = this.stamp(this.standaloneIndexPath())
   }
 
   private addToStandaloneIndex(meta: ThreadMeta): void {
@@ -2807,14 +2829,14 @@ export class ThreadDataStore extends EventEmitter {
     const idx = entries.findIndex((t) => t.id === thread.id)
     if (idx < 0) return
     entries[idx] = { ...thread }
-    this.standaloneIndexEntrySeq += 1
-    this.standaloneIndexPending.set(thread.id, this.standaloneIndexEntrySeq)
-    if (this.standaloneIndexTimer) return
-    this.standaloneIndexTimer = setTimeout(() => {
-      this.standaloneIndexTimer = undefined
+    this.indexWriter.entrySeq += 1
+    this.indexWriter.pending.set(thread.id, this.indexWriter.entrySeq)
+    if (this.indexWriter.timer) return
+    this.indexWriter.timer = setTimeout(() => {
+      this.indexWriter.timer = undefined
       void this.flushStandaloneIndexAsync()
     }, STANDALONE_INDEX_WRITE_MS)
-    this.standaloneIndexTimer.unref?.()
+    this.indexWriter.timer.unref?.()
   }
 
   /**
@@ -2824,13 +2846,13 @@ export class ThreadDataStore extends EventEmitter {
    * Pending edit versions stay set until committed, so concurrent metadata edits are never dropped.
    */
   flushStandaloneIndexAsync(): Promise<void> {
-    if (this.standaloneIndexTimer) clearTimeout(this.standaloneIndexTimer)
-    this.standaloneIndexTimer = undefined
-    if (this.standaloneIndexWriteInFlight) {
-      this.standaloneIndexDirty = true
-      return this.standaloneIndexWriteInFlight
+    if (this.indexWriter.timer) clearTimeout(this.indexWriter.timer)
+    this.indexWriter.timer = undefined
+    if (this.indexWriter.writeInFlight) {
+      this.indexWriter.dirty = true
+      return this.indexWriter.writeInFlight
     }
-    if (!this.standaloneIndexPending.size && !this.standaloneIndexDirty) {
+    if (!this.indexWriter.pending.size && !this.indexWriter.dirty) {
       return Promise.resolve()
     }
     let snapshot: Thread[]
@@ -2841,38 +2863,24 @@ export class ThreadDataStore extends EventEmitter {
       this.scheduleStandaloneIndexFlush()
       return Promise.resolve()
     }
-    const flushedVersions = new Map(this.standaloneIndexPending)
-    this.standaloneIndexDirty = false
-    this.standaloneIndexGen += 1
-    const gen = this.standaloneIndexGen
+    const flushedVersions = new Map(this.indexWriter.pending)
+    this.indexWriter.dirty = false
+    this.indexWriter.gen += 1
+    const gen = this.indexWriter.gen
     const indexPath = this.standaloneIndexPath()
-    // The file the snapshot was merged from, read in this same turn. Another store of this profile (or anything
-    // else) replacing it meanwhile gives it a new identity, and the flush then stands down instead of overwriting.
-    const base = standaloneIndexIdentity(indexPath)
     const recorded = this.groupSignatures.get('')
     const inSync = recorded !== undefined && recorded === this.groupSignature()
     let failed = false
-    let replacedMeanwhile = false
     const run = atomicWriteJsonAsync(indexPath, snapshot, {
-      shouldCommit: () => {
-        if (gen !== this.standaloneIndexGen) return false
-        if (standaloneIndexIdentity(indexPath) === base) return true
-        replacedMeanwhile = true
-        return false
-      }
+      shouldCommit: () => gen === this.indexWriter.gen
     }).then(
       () => {
-        if (gen !== this.standaloneIndexGen) return
-        if (replacedMeanwhile) {
-          // Nothing was written. The edits stay pending, and the next flush reads the newer file and keeps them on it.
-          this.scheduleStandaloneIndexFlush()
-          return
-        }
-        // Never overwrite `this.standaloneIndex` with `snapshot`: newer in-memory edits may have arrived mid-flight.
+        if (gen !== this.indexWriter.gen) return
+        // Never overwrite `this.indexWriter.entries` with `snapshot`: newer in-memory edits may have arrived mid-flight.
         for (const [id, version] of flushedVersions) {
-          if (this.standaloneIndexPending.get(id) === version) this.standaloneIndexPending.delete(id)
+          if (this.indexWriter.pending.get(id) === version) this.indexWriter.pending.delete(id)
         }
-        this.standaloneIndexStamp = this.stamp(indexPath)
+        this.indexWriter.stamp = this.stamp(indexPath)
         this.noteListWrite()
         if (inSync) {
           const signature = this.groupSignature()
@@ -2883,35 +2891,35 @@ export class ThreadDataStore extends EventEmitter {
       (error) => {
         failed = true
         console.warn('thread list index write failed; trying again', { error: error instanceof Error ? error.message : String(error) })
-        if (gen === this.standaloneIndexGen) {
-          this.standaloneIndexDirty = true
+        if (gen === this.indexWriter.gen) {
+          this.indexWriter.dirty = true
           this.scheduleStandaloneIndexFlush()
         }
       }
     ).finally(() => {
-      if (this.standaloneIndexWriteInFlight === run) this.standaloneIndexWriteInFlight = null
-      if (!failed && !replacedMeanwhile && (this.standaloneIndexDirty || this.standaloneIndexPending.size)) {
+      if (this.indexWriter.writeInFlight === run) this.indexWriter.writeInFlight = null
+      if (!failed && (this.indexWriter.dirty || this.indexWriter.pending.size)) {
         void this.flushStandaloneIndexAsync()
       }
     })
-    this.standaloneIndexWriteInFlight = run
+    this.indexWriter.writeInFlight = run
     return run
   }
 
   private scheduleStandaloneIndexFlush(): void {
-    if (this.standaloneIndexTimer) return
-    this.standaloneIndexTimer = setTimeout(() => {
-      this.standaloneIndexTimer = undefined
+    if (this.indexWriter.timer) return
+    this.indexWriter.timer = setTimeout(() => {
+      this.indexWriter.timer = undefined
       void this.flushStandaloneIndexAsync()
     }, STANDALONE_INDEX_WRITE_MS)
-    this.standaloneIndexTimer.unref?.()
+    this.indexWriter.timer.unref?.()
   }
 
   /** Writes the entry changes still held in memory synchronously (used at shutdown and by explicit callers). */
   flushStandaloneIndex(): void {
-    if (this.standaloneIndexTimer) clearTimeout(this.standaloneIndexTimer)
-    this.standaloneIndexTimer = undefined
-    if (!this.standaloneIndexPending.size && !this.standaloneIndexDirty) return
+    if (this.indexWriter.timer) clearTimeout(this.indexWriter.timer)
+    this.indexWriter.timer = undefined
+    if (!this.indexWriter.pending.size && !this.indexWriter.dirty) return
     try {
       this.writeStandaloneIndexNow((entries) => entries)
     } catch (error) {

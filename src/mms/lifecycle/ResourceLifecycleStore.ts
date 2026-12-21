@@ -312,6 +312,8 @@ export class ResourceLifecycleStore {
   private compatibleManifest: string | undefined
   /** Location indexes are written without fsync: the first lookup that finds no route checks every task kept its routes. */
   private locationIndexesVerified = false
+  /** Tasks the last check could not verify (record unreadable, or its gate held elsewhere): read again on the next miss. */
+  private readonly unverifiedRouteTasks = new Set<string>()
 
   constructor(options: ResourceLifecycleStoreOptions) {
     this.profileId = identity(options.profileId)
@@ -496,7 +498,7 @@ export class ResourceLifecycleStore {
     this.assertCompatibleCached()
     // The index only routes to the authoritative record. Hot writes never scan all retained tasks.
     const routed = this.findRoutedLocation(path)
-    if (routed || this.locationIndexesVerified) return routed
+    if (routed || (this.locationIndexesVerified && !this.unverifiedRouteTasks.size)) return routed
     return this.findLostRoute(path)
   }
 
@@ -522,26 +524,28 @@ export class ResourceLifecycleStore {
   }
 
   /**
-   * A lookup that found no route, the first since this store opened. Routes are written without fsync, so a power cut
+   * A lookup that found no route while some task's routes are not yet verified since this store opened. Routes are written without fsync, so a power cut
    * can drop one while its task record (fsynced) survives. Every record is read once to put back the routes it is
-   * missing, each under that task's own gate. A record that cannot be read has no route to put back and is skipped;
-   * a task whose gate another process holds is answered from its record and repaired on a later miss. Neither fails
-   * this lookup, and no registry-wide gate is taken.
+   * missing, each under that task's own gate. A record that cannot be read, or a task whose gate another process
+   * holds, is noted and read again on the next miss, so a record repaired later is found by this same store; only
+   * those are read then, not every record. Neither fails this lookup, and no registry-wide gate is taken.
    */
   private findLostRoute(path: string): TaskLifecycleRecord | undefined {
     const tasks = join(this.root, 'tasks')
     noteLifecycleRead(tasks)
     assertLifecyclePath(this.root, tasks)
-    if (!existsSync(tasks)) {
-      this.locationIndexesVerified = true
-      return undefined
-    }
+    const ids = !this.locationIndexesVerified
+      ? (existsSync(tasks) ? readdirSync(tasks).filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -5)) : [])
+      : [...this.unverifiedRouteTasks]
+    this.locationIndexesVerified = true
+    this.unverifiedRouteTasks.clear()
     const records: TaskLifecycleRecord[] = []
-    let repairedAll = true
-    for (const name of readdirSync(tasks)) {
-      if (!name.endsWith('.json')) continue
+    for (const id of ids) {
       let record: TaskLifecycleRecord | undefined
-      try { record = this.get(name.slice(0, -5)) } catch { continue }
+      try { record = this.get(id) } catch {
+        this.unverifiedRouteTasks.add(id)
+        continue
+      }
       if (!record) continue
       records.push(record)
       if (record.locations.every((location) => existsSync(this.locationIndexPath(location)))) continue
@@ -550,9 +554,8 @@ export class ResourceLifecycleStore {
           const current = this.get(record!.taskId)
           if (current) this.writeLocationIndexes(current)
         })
-      } catch { repairedAll = false }
+      } catch { this.unverifiedRouteTasks.add(id) }
     }
-    if (repairedAll) this.locationIndexesVerified = true
     const routed = this.findRoutedLocation(path)
     if (routed) return routed
     let candidate = resolve(path)

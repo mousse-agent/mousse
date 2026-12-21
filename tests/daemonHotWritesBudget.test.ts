@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const fsyncCalls = vi.hoisted(() => ({ count: 0 }))
 const asyncWriteGate = vi.hoisted(() => ({
   syncGate: null as { entered: () => void; wait: Promise<void> } | null,
-  renameGate: null as { entered: () => void; wait: Promise<void> } | null
+  renameGate: null as { entered: () => void; wait: Promise<void> } | null,
+  /** Holds the parent-directory fsync that follows the rename, for the folder named in `dir`. */
+  dirSyncGate: null as { dir: string; entered: () => void; wait: Promise<void> } | null
 }))
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -27,6 +29,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args)
       const path = String(args[0])
+      const dirGate = asyncWriteGate.dirSyncGate
+      if (dirGate && path === dirGate.dir) {
+        const origSync = handle.sync.bind(handle)
+        handle.sync = async () => {
+          if (asyncWriteGate.dirSyncGate === dirGate) {
+            asyncWriteGate.dirSyncGate = null
+            dirGate.entered()
+            await dirGate.wait
+          }
+          return origSync()
+        }
+      }
       if (asyncWriteGate.syncGate && path.includes('threads-index.json')) {
         const origSync = handle.sync.bind(handle)
         handle.sync = async () => {
@@ -70,6 +84,12 @@ import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { readTickerHeartbeat, recordTickerHeartbeat } from '../src/mms/scheduled/ScheduledJobStore'
 
+/** Waits for the index flush on its way, and any follow-up it starts, to finish. */
+async function drainIndexWrites(threads: ThreadDataStore): Promise<void> {
+  const writer = (threads as unknown as { indexWriter: { writeInFlight: Promise<void> | null } }).indexWriter
+  while (writer.writeInFlight) await writer.writeInFlight
+}
+
 describe('daemon hot writes budget', () => {
   let root: string
   let previousHome: string | undefined
@@ -78,6 +98,7 @@ describe('daemon hot writes budget', () => {
     fsyncCalls.count = 0
     asyncWriteGate.syncGate = null
     asyncWriteGate.renameGate = null
+    asyncWriteGate.dirSyncGate = null
     previousHome = process.env.MOUSSE_HOME
     root = mkdtempSync(join(tmpdir(), 'mousse-hot-writes-'))
     process.env.MOUSSE_HOME = root
@@ -132,7 +153,7 @@ describe('daemon hot writes budget', () => {
     }
     expect(fsyncCalls.count).toBe(0)
     await synced
-    await (threads as unknown as { standaloneIndexWriteInFlight: Promise<void> | null }).standaloneIndexWriteInFlight
+    await drainIndexWrites(threads)
     expect(fsyncCalls.count).toBe(0)
     const disk = JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string; archivedAt?: string }>
     expect(disk.find((entry) => entry.id === created.id)?.archivedAt).toBeTruthy()
@@ -166,6 +187,39 @@ describe('daemon hot writes budget', () => {
     const after = read()
     expect(after.map((entry) => entry.id)).toEqual(expect.arrayContaining([first.id, second.id]))
     expect(after.find((entry) => entry.id === first.id)?.archivedAt).toBeTruthy()
+  })
+
+  it('keeps a thread another store of the same profile created after a flush renamed but before it finished', async () => {
+    const projectsA = new ProjectManager(root)
+    const a = new ThreadDataStore(projectsA, root)
+    projectsA.setThreadStore(a)
+    const projectsB = new ProjectManager(root)
+    const b = new ThreadDataStore(projectsB, root)
+    projectsB.setThreadStore(b)
+    const first = a.createThread('First')
+    a.setThreadArchived(first.id, true)
+
+    let release!: () => void
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => { markEntered = resolve })
+    const wait = new Promise<void>((resolve) => { release = resolve })
+    asyncWriteGate.dirSyncGate = { dir: root, entered: markEntered, wait }
+    const inFlight = a.flushStandaloneIndexAsync()
+    await entered
+    const second = b.createThread('Second')
+    release()
+    await inFlight
+    const third = a.createThread('Third')
+
+    const read = () => JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string; archivedAt?: string }>
+    expect(read().map((entry) => entry.id)).toEqual(expect.arrayContaining([first.id, second.id, third.id]))
+    a.flushStandaloneIndex()
+    b.flushStandaloneIndex()
+    const after = read()
+    expect(after.map((entry) => entry.id)).toEqual(expect.arrayContaining([first.id, second.id, third.id]))
+    expect(after.find((entry) => entry.id === first.id)?.archivedAt).toBeTruthy()
+    a.closeThreadStorage()
+    b.closeThreadStorage()
   })
 
   it('keeps a thread created while an async standalone index flush is in flight', async () => {
@@ -247,9 +301,7 @@ describe('daemon hot writes budget', () => {
     release()
     await inFlight
     // Drain the follow-up flush triggered in `.finally()`.
-    while ((threads as unknown as { standaloneIndexWriteInFlight: Promise<void> | null }).standaloneIndexWriteInFlight) {
-      await (threads as unknown as { standaloneIndexWriteInFlight: Promise<void> | null }).standaloneIndexWriteInFlight
-    }
+    await drainIndexWrites(threads)
     await flushAsync.call(threads)
 
     const disk = JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string; archivedAt?: string }>
@@ -324,5 +376,21 @@ describe('daemon hot writes budget', () => {
     releaseB()
     expect(reopened.findByLocation(join(root, 'thread-data', 'standalone', 'task-new'))).toBeUndefined()
     expect(routeFiles('task-b')).toHaveLength(1)
+  })
+  it('finds a task whose unreadable record is repaired later, on the same store', () => {
+    const store = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
+    const dirA = join(root, 'thread-data', 'standalone', 'task-a')
+    store.initialize()
+    store.registerTask({ taskId: 'task-a', location: dirA, creating: true })
+    for (const file of routeFiles('task-a')) unlinkSync(file)
+    const recordPath = join(root, 'lifecycle', 'tasks', 'task-a.json')
+    const valid = readFileSync(recordPath)
+    writeFileSync(recordPath, '{')
+
+    const reopened = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
+    expect(reopened.findByLocation(dirA)).toBeUndefined()
+    writeFileSync(recordPath, valid)
+    expect(reopened.findByLocation(dirA)?.taskId).toBe('task-a')
+    expect(routeFiles('task-a')).toHaveLength(1)
   })
 })
