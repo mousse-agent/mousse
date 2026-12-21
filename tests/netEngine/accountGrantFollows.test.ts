@@ -100,9 +100,9 @@ describe('access under a Plus account grant', () => {
     allow(owner, caller, 9307, 'c')
     await eventually(() => expect(rowFor(owner, caller)?.grant).toBe('9307'))
     const next = rowFor(owner, caller)!.localId
-    expect(next).toBe(node)
+    expect(next).not.toBe(node)
     expect(rowFor(owner, caller)?.computerBinding).toBe('c'.repeat(64))
-    expect(policy(next)).toMatchObject(elevated)
+    expect(policy(next)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
     const engine = owner.mms.netEngine
     expect(engine.status().devices.find((d) => d.node === next)).toMatchObject({ automaticComputer: true })
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('1')
@@ -325,14 +325,15 @@ describe('account-computer row stability across reconcileGrants', () => {
   })
 
   it.each([
-    ['signedOut flag', true, undefined, undefined],
-    ['account.status signed_out', false, { state: 'signed_out' }, undefined],
-    ['active list excluding endpoint', false, { state: 'active' }, [{ identity: 'other', kind: 'computer' }]]
-  ])('prunes the account-only row on authoritative removal (%s)', async (_, signedOut, status, members) => {
+    ['signedOut flag', true, true, undefined, undefined],
+    ['account.status signed_out', true, false, { state: 'signed_out' }, undefined],
+    ['startup recovery with account.status signed_out', false, false, { state: 'signed_out' }, undefined],
+    ['active list excluding endpoint', true, false, { state: 'active' }, [{ identity: 'other', kind: 'computer' }]]
+  ])('prunes the account-only row on authoritative removal (%s)', async (_, accountsOnly, signedOut, status, members) => {
     const s = setup()
     try {
       const helper = s.use(s.makeHelper({ grants: [], status, members }))
-      await s.pairing.reconcileGrants(helper, true, signedOut)
+      await s.pairing.reconcileGrants(helper, accountsOnly, signedOut)
       expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
       expect(s.policies.has(s.row.localId)).toBe(false)
       expect(s.tornDown).toEqual([s.row.localId])
@@ -341,7 +342,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     }
   })
 
-  it('updates computerBinding in place on an active list while keeping localId and policy', async ({
+  it('replaces the row with a fresh node id and default policy when the binding changes', async ({
     onTestFinished
   }) => {
     const s = setup()
@@ -363,11 +364,14 @@ describe('account-computer row stability across reconcileGrants', () => {
       })
     )
     await s.pairing.reconcileGrants(helper, true, false)
-    expect(s.peers.byEndpoint(ENDPOINT)).toMatchObject({
-      localId: s.row.localId,
+    const next = s.peers.byEndpoint(ENDPOINT)!
+    expect(next).toMatchObject({
       grant: '42',
       computerBinding: BINDING_B
     })
-    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(next.localId).not.toBe(s.row.localId)
+    expect(s.policies.has(s.row.localId)).toBe(false)
+    expect(s.policies.get(next.localId)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
+    expect(s.tornDown).toEqual([s.row.localId])
   })
 })

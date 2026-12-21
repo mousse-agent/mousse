@@ -1897,7 +1897,7 @@ export class EnginePairing {
 
   private async projectGrants(helper: EngineHelper, accountsOnly: boolean, signedOut: boolean): Promise<void> {
     if (this.port.helper() !== helper) return
-    const maybeRemoved = accountsOnly && this.port.peers.all().some((row) => row.source === 'account')
+    const maybeRemoved = this.port.peers.all().some((row) => row.source === 'account')
     const accountStatus = maybeRemoved && !signedOut
       ? await helper.request('account.status').catch(() => undefined)
       : undefined
@@ -1931,26 +1931,21 @@ export class EnginePairing {
       if (!isServingState(row.state) || !row.grant) continue
       const removedAccount = row.source === 'account' && (unlinked ||
         (!accountIdentities.has(row.endpoint) && present && !present.has(row.endpoint)))
-      if (removedAccount) {
+      // Keep the row and its policy when the helper has not confirmed removal yet.
+      // A changed binding (account, Plus endpoint id, or agreement key) replaces the row with default access.
+      const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
+      const rebound = Boolean(row.computerBinding && nextBinding && nextBinding !== row.computerBinding)
+      if (removedAccount || rebound) {
         this.port.teardown(row.localId)
         this.port.resetPolicy?.(row)
         this.port.peers.prune(row.localId)
-        this.port.changed()
-        continue
-      }
-      // Keep the row and its policy when the helper has not confirmed removal yet.
-      // A binding change on an active list updates computerBinding in place.
-      const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
-      if (row.computerBinding && nextBinding && nextBinding !== row.computerBinding &&
-          (!present || present.has(row.endpoint))) {
-        this.port.peers.update(row.localId, { computerBinding: nextBinding })
         this.port.changed()
       }
     }
     for (const grant of grants) {
       const computerBinding = automatic.get(grant.identity)
       if (grant.computer_binding !== undefined && (!computerBinding || grant.computer_binding !== computerBinding)) continue
-      if ((accountsOnly && grant.source !== 'account') || (signedOut && grant.source === 'account')) continue
+      if ((accountsOnly && grant.source !== 'account') || (unlinked && grant.source === 'account')) continue
       // A grant an SSH add made belongs to its request, never to an owed row; a removed request's goes.
       const request = typeof grant.receipt === 'string' ? this.port.sshRequest?.(grant.receipt) : undefined
       if (request === 'removed')
