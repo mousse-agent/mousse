@@ -155,7 +155,7 @@ async function commitSave(git: ReturnType<typeof repositoryGit>, input: { tree: 
 }
 
 /** Drops a save's ref, only while it still names `commit`. */
-async function dropSave(commonDir: string, save: WorktreeSave): Promise<void> {
+export async function dropSave(commonDir: string, save: WorktreeSave): Promise<void> {
   await repositoryGit(commonDir)(['update-ref', '-d', save.ref, save.commit]).catch(() => undefined)
 }
 

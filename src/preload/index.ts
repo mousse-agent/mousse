@@ -1149,9 +1149,12 @@ const api = {
   storage: {
     policy: (): Promise<{ policy: import('../shared/storage').StoragePolicy }> => storageInvoke('storage:policy'),
     configure: (policy: import('../shared/storage').StoragePolicy): Promise<{ policy: import('../shared/storage').StoragePolicy }> => storageInvoke('storage:configure', policy),
-    cleanupPlan: (): Promise<{ plan: import('../shared/storage').StorageCleanupPlanItem[]; token: import('../shared/storage').StorageCleanupPlanToken }> => storageInvoke('storage:cleanupPlan'),
-    cleanupRun: (token?: import('../shared/storage').StorageCleanupPlanToken): Promise<{ report: import('../shared/storage').StorageCleanupReport }> => storageInvoke('storage:cleanupRun', token),
-    cleanupLastReport: (): Promise<{ report: import('../shared/storage').StorageCleanupReport | null }> => storageInvoke('storage:cleanupLastReport'),
+    /** "Clean up now": runs the cleanup rules, then answers the list of worktrees. */
+    cleanupRun: (): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:cleanupRun'),
+    /** The list of worktrees by state, and folders Mousse did not make. Each action answers the list as it is after. */
+    worktrees: (): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:worktrees'),
+    /** A row's action. `keepReady` for Keep ready; `confirm`, the row's own, for Forget and Remove. */
+    worktreeAction: (action: import('../shared/storage').StorageWorktreeAction, id: string, options?: { keepReady?: boolean; confirm?: string }): Promise<{ list: import('../shared/storage').StorageWorktreeList; notice?: string }> => storageInvoke('storage:worktreeAction', action, id, options),
     usage: (options?: { refresh?: boolean }): Promise<import('../shared/storage').StorageUsageSnapshot> => storageInvoke('storage:usage', options),
     /** Empties this computer's browser cache; sign-ins, cookies and site data stay. */
     clearBrowserCache: (): Promise<{ cleared: number; failed: number }> => storageInvoke('storage:clearBrowserCache'),

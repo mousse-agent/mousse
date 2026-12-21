@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { StorageSettings } from '../../../src/renderer/components/StorageSettings'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
-import { STORAGE_POLICY_DEFAULTS, type StoragePolicy } from '../../../src/shared/storage'
+import { STORAGE_POLICY_DEFAULTS, type StoragePolicy, type StorageWorktreeList, type StorageWorktreeRow } from '../../../src/shared/storage'
 // The page's own styles and theme tokens; global.css adds Tailwind, which this page does not use.
 import '../../../src/renderer/styles/themes/index.css'
 import '../../../src/renderer/styles/layout-tokens.css'
@@ -26,10 +26,9 @@ const MB = 1024 * 1024
 const daemon = {
   policy: structuredClone(STORAGE_POLICY_DEFAULTS) as StoragePolicy,
   usageMode: 'ok' as 'ok' | 'malformed',
-  report: null as unknown,
-  runMode: 'ok' as 'ok' | 'fail' | 'timeout',
-  /** How long the dry run's token stays valid. */
-  planTtl: 600_000,
+  runMode: 'ok' as 'ok' | 'fail',
+  /** The next row action fails with this message. */
+  actionFailure: '',
   /** Settings → Storage → Worktree folder, as the daemon reports it. */
   worktreeFolder: { folder: null as string | null, defaultFolder: '/Users/you/.mousse/repositories', connected: true, previous: [] as Array<{ folder: string; connected: boolean }> },
   /** The next pick is a folder on a drive the daemon refuses. */
@@ -38,6 +37,40 @@ const daemon = {
 const REFUSAL = "This drive (exFAT) can't store file permissions, which Git worktrees need. Pick a folder on an APFS, HFS+, NTFS or ext4 drive."
 /** The folder the scripted folder picker answers with. */
 const PICKED_FOLDER = '/Volumes/T7/Mousse worktrees'
+
+const HOUR = 3_600_000
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
+/** The worktree list as the daemon answers it: one or two rows in every state. */
+const worktreeList: StorageWorktreeList = {
+  rows: [
+    { id: 'live-1', group: 'live', label: 'Fix storage', threadId: 't1', projectId: 'p1', bytes: 400 * MB, lastUsedAt: ago(HOUR), reason: 'Used recently', keepReady: false, actions: ['trim', 'keepReady'] },
+    { id: 'live-2', group: 'live', label: 'Small thread', threadId: 't5', bytes: 20 * MB, lastUsedAt: ago(2 * HOUR), reason: 'Used recently', keepReady: false, actions: ['trim', 'keepReady'] },
+    { id: 'trimmed-1', group: 'trimmed', label: 'Add search', threadId: 't2', bytes: 50 * MB, lastUsedAt: ago(5 * 24 * HOUR), reason: 'Dependency folders trimmed 2026-12-16; saved and removed after 14 days unused', keepReady: false, actions: ['restore', 'keepReady'] },
+    { id: 'saved-1', group: 'saved', label: 'Landing page', threadId: 't3', lastUsedAt: ago(20 * 24 * HOUR), reason: 'Saved 2026-12-01; it comes back when the thread is used', keepReady: false, actions: ['restore', 'forget'], confirm: 'c-saved-1' },
+    { id: 'saved-2', group: 'saved', label: 'Gone thread', lastUsedAt: ago(40 * 24 * HOUR), reason: 'Saved work of deleted thread Gone thread', keepReady: false, actions: ['restore', 'forget'], confirm: 'c-saved-2' },
+    { id: 'lost-1', group: 'lost', label: 'Old idea', threadId: 't6', lastUsedAt: ago(60 * 24 * HOUR), reason: 'Its folder was deleted outside Mousse; it is rebuilt from the last turn when the thread is used', keepReady: false, actions: ['restore'] },
+    { id: 'cannot-1', group: 'cannot-save', label: 'Big assets', threadId: 't7', bytes: 900 * MB, lastUsedAt: ago(30 * 24 * HOUR), reason: 'More than 1,000 ignored files', keepReady: false, actions: ['trim', 'keepReady', 'remove'], removeLoses: 'assets (ignored) is deleted for good; the rest is saved and comes back with the thread.', confirm: 'c-cannot-1' },
+    { id: 'folder:/w/threads/stray', group: 'unclaimed', label: 'threads/stray', bytes: 30 * MB, lastUsedAt: ago(3 * 24 * HOUR), branch: 'old-branch', gitStatus: '2 changed files', reason: 'A Git worktree Mousse did not make', actions: ['trim', 'remove'], removeLoses: 'Its files are saved first and come back with Restore. Its branch stays.', confirm: 'c-folder' }
+  ],
+  totalBytes: 1400 * MB,
+  lastCheck: { at: ago(HOUR), trimmed: { count: 2, bytes: 310 * MB }, removed: { count: 1, bytes: 1200 * MB } },
+  running: false
+}
+/** What the scripted daemon does for a row's action: what the real one does, as the page sees it. */
+function worktreeAction(action: string, id: string, options?: { keepReady?: boolean; confirm?: string }): { list: StorageWorktreeList } {
+  const keepReady = options?.keepReady
+  if (daemon.actionFailure) { const message = daemon.actionFailure; daemon.actionFailure = ''; throw new Error(`Error invoking remote method 'storage:worktreeAction': Error: ${message}`) }
+  const row = worktreeList.rows.find((entry) => entry.id === id)
+  if (!row) throw new Error('This worktree is no longer listed')
+  const replace = (next: StorageWorktreeRow | undefined) => { worktreeList.rows = worktreeList.rows.flatMap((entry) => entry.id === id ? (next ? [next] : []) : [entry]) }
+  if (action === 'restore') replace({ ...row, group: 'live', bytes: 120 * MB, lastUsedAt: new Date().toISOString(), reason: row.threadId ? 'Used recently' : 'Kept ready: never trimmed or removed', keepReady: !row.threadId, actions: ['trim', 'keepReady'] })
+  // A kept-ready worktree is never trimmed, so it offers no Trim.
+  else if (action === 'keepReady') replace({ ...row, keepReady, reason: keepReady ? 'Kept ready: never trimmed or removed' : 'Used recently', actions: keepReady ? ['keepReady'] : ['trim', 'keepReady'] })
+  else if (action === 'trim') replace({ ...row, group: 'trimmed', bytes: 10 * MB, actions: ['restore', 'keepReady'] })
+  else replace(undefined)
+  worktreeList.totalBytes = worktreeList.rows.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0)
+  return { list: structuredClone(worktreeList) }
+}
 
 const names = { projects: { p1: 'Mousse', p2: 'Website' }, threads: { t1: 'Fix storage', t2: 'Add search', t3: 'Landing page', t4: 'Gone thread' } }
 const localUsage = (fresh: boolean) => daemon.usageMode === 'malformed'
@@ -68,22 +101,6 @@ const record = <A extends unknown[], R>(method: string, work: (...args: A) => R 
   return work(...args)
 }
 
-const plan = [
-  { rule: 'worktree-inactive', threadId: 't2', label: 'Add search', action: 'remove', reason: 'Inactive for 41 days', bytes: 200 * MB },
-  { rule: 'worktree-merged', label: 'Old branch', action: 'remove', reason: 'Work is merged into the default branch', bytes: 50 * MB, bytesApproximate: true },
-  { rule: 'worktree-inactive', threadId: 't1', label: 'Fix storage', action: 'keep', reason: 'Has uncommitted changes (3 files)', bytes: 0 }
-]
-const report = () => ({
-  startedAt: new Date(Date.now() - 4000).toISOString(), completedAt: new Date().toISOString(), trigger: 'manual', bytesRecovered: 250 * MB, bytesApproximate: true,
-  counts: { removed: 2, kept: 4, failed: 1 }, omittedCount: 3,
-  items: [
-    { rule: 'worktree-inactive', label: 'Fix storage', bytes: 0, outcome: 'kept', reason: 'Has ignored files (node_modules/)' },
-    { rule: 'worktree-inactive', threadId: 't2', label: 'Add search', bytes: 200 * MB, outcome: 'removed', reason: 'Inactive for 41 days' },
-    { rule: 'worktree-merged', label: 'Old branch', bytes: 50 * MB, bytesApproximate: true, outcome: 'removed', reason: 'Work is merged into the default branch' },
-    { rule: 'dispatch-worktree', label: 'Dispatch worktree d1', bytes: 0, outcome: 'failed', reason: 'Repository is busy' }
-  ]
-})
-
 Object.assign(window, {
   mousse: {
     threads: {
@@ -93,7 +110,8 @@ Object.assign(window, {
       policy: async () => ({ policy: daemon.policy }),
       configure: record('storage.configure', (next: StoragePolicy) => { daemon.policy = structuredClone(next); return { policy: daemon.policy } }),
       usage: record('storage.usage', (options?: { refresh?: boolean }) => localUsage(options?.refresh === true)),
-      cleanupLastReport: async () => ({ report: daemon.report }),
+      worktrees: record('storage.worktrees', () => ({ list: structuredClone(worktreeList) })),
+      worktreeAction: record('storage.worktreeAction', worktreeAction),
       worktreeFolder: async () => ({ status: structuredClone(daemon.worktreeFolder) }),
       chooseWorktreeFolder: record('storage.chooseWorktreeFolder', () => {
         if (daemon.refusePick) { daemon.refusePick = false; throw { code: 'invalid_worktree_folder', message: REFUSAL, errorInfo: { category: 'internal', retryable: false } } }
@@ -106,18 +124,22 @@ Object.assign(window, {
         daemon.worktreeFolder = { ...daemon.worktreeFolder, folder: null, connected: true, previous: before ? [{ folder: before, connected: true }] : [] }
         return { status: structuredClone(daemon.worktreeFolder) }
       }),
-      cleanupPlan: record('storage.cleanupPlan', () => ({ plan, token: { issuedAt: Date.now(), expiresAt: Date.now() + daemon.planTtl, policyDigest: 'digest', keys: ['worktree:t2', 'worktree:old'] } })),
-      cleanupRun: record('storage.cleanupRun', (_token?: unknown) => {
+      cleanupRun: record('storage.cleanupRun', () => {
         if (daemon.runMode === 'fail') throw Object.assign(new Error('The cleanup service stopped'), { code: 'internal' })
-        if (daemon.runMode === 'timeout') throw new Error('Request timeout: storage.cleanup.run')
-        daemon.report = report()
-        return { report: daemon.report }
+        worktreeList.lastCheck = { at: new Date().toISOString(), trimmed: { count: 1, bytes: 20 * MB }, removed: { count: 0, bytes: 0 } }
+        return { list: structuredClone(worktreeList) }
       })
     },
     platformRequest: {
       request: async (method: string, params: Record<string, unknown> = {}) => {
-        if (method.startsWith('bridge.hub.')) calls.push({ method, args: [structuredClone(params)] })
+        if (method.startsWith('bridge.hub.') || method === 'projects.setSettings') calls.push({ method, args: [structuredClone(params)] })
         switch (method) {
+          case 'projects.setSettings': {
+            // As the daemon's projects.updated event does: the store gets the project with its folders.
+            const { projectId, trimFolders } = params as { projectId: string; trimFolders: string[] }
+            useAppStore.setState({ projects: useAppStore.getState().projects.map((project) => project.id === projectId ? { ...project, trimFolders } : project) })
+            return {}
+          }
           // Net v1 on, without routed threads or the new networking: Storage still lists the other computers.
           case 'net.status': return { enabled: true, self: { node: 'nod_self', name: 'This computer' }, keystore: 'unlocked' }
           case 'net.transport.list': return { manifests: [], records: {}, settings: {} }
@@ -137,6 +159,10 @@ const scrolled: string[] = []
 Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this.id) }
 useAppStore.setState({
   profileId: 'fixture', profileReady: true, settingsOpen: true, activeThreadId: null,
+  projects: [
+    { id: 'p1', name: 'Mousse', path: '/Users/you/mousse', createdAt: '2026-10-01T00:00:00Z', order: 0 },
+    { id: 'p2', name: 'Website', path: '/Users/you/website', createdAt: '2026-10-01T00:00:00Z', order: 1, trimFolders: ['.venv'] }
+  ] as never,
   threads: [
     { id: 't1', name: 'Fix storage', projectId: 'p1', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z' },
     { id: 't2', name: 'Add search', projectId: 'p1', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-20T00:00:00Z' },
@@ -273,57 +299,95 @@ async function run() {
   policy.otherRulesKept = structuredClone(daemon.policy)
   evidence.policy = policy
 
-  // Preview cleanup with a rule on: plan first, then confirm, then the report.
+  // The worktree list: every state in its own group, each row its name, why, size and last use.
   const cleanup: Record<string, unknown> = {}
-  cleanup.beforeRun = text(tid('storage-last-run'))
+  await until(() => $$(tid('storage-worktree-row')).length > 0, 'worktree rows')
+  const groupsShown = () => $$('.storage-state-group').map((group) => ({ id: group.id, title: text(`#${group.id} .settings-group-title`), rows: $$(`#${group.id} ${tid('storage-worktree-row')}`).map((row) => row.dataset.rowId) }))
+  const rowText = (id: string) => text(`[data-row-id="${id}"]`)
+  const rowEl = (id: string) => $(`[data-row-id="${id}"]`)
+  const openMenu = async (id: string, action: string) => {
+    rowEl(id)!.querySelector<HTMLButtonElement>('.row-menu-btn')!.click()
+    ;(await until(() => $<HTMLButtonElement>(`[role="menuitem"][data-action="${action}"]`), `${action} in the menu of ${id}`)).click()
+  }
+  const actionCalls = () => callsOf('storage.worktreeAction').map((call) => call.args)
+  cleanup.groups = groupsShown()
+  cleanup.summary = text(tid('storage-cleanup-summary'))
+  cleanup.rows = { live: rowText('live-1'), saved: rowText('saved-2'), unclaimed: rowText('folder:/w/threads/stray'), cannot: rowText('cannot-1') }
+  cleanup.controls = Object.fromEntries(['live-1', 'trimmed-1', 'saved-1', 'lost-1', 'cannot-1', 'folder:/w/threads/stray'].map((id) => [id, {
+    primary: rowEl(id)!.querySelector<HTMLElement>('.storage-row-actions > [data-action]')?.dataset.action ?? null,
+    menu: Boolean(rowEl(id)!.querySelector('.row-menu-btn'))
+  }]))
+  cleanup.menu = {} as Record<string, string[]>
+  for (const id of ['live-1', 'saved-1', 'cannot-1', 'folder:/w/threads/stray']) {
+    rowEl(id)!.querySelector<HTMLButtonElement>('.row-menu-btn')!.click()
+    ;(cleanup.menu as Record<string, string[]>)[id] = (await until(() => { const items = $$('[role="menuitem"]'); return items.length ? items : null }, `menu of ${id}`)).map((item) => item.textContent ?? '')
+    press(document.body, 'Escape')
+    await until(() => !$('[role="menu"]'), 'menu closed')
+  }
+
+  // Restore acts at once: one click, no dialog, and the row moves to its new state.
+  const usageCallsBefore = callsOf('storage.usage').length
+  rowEl('saved-1')!.querySelector<HTMLButtonElement>('[data-action="restore"]')!.click()
+  await until(() => rowEl('saved-1')?.dataset.group === 'live', 'restored row is live')
+  cleanup.restore = { calls: actionCalls(), dialog: Boolean($('[role="dialog"]')), group: rowEl('saved-1')!.dataset.group }
+  await until(() => callsOf('storage.usage').length > usageCallsBefore, 'usage re-read after an action')
+
+  // Keep ready from the menu: saved by the daemon and read back.
+  await openMenu('live-1', 'keepReady')
+  await until(() => rowText('live-1').includes('Kept ready'), 'kept ready')
+  cleanup.keepReady = { call: actionCalls().at(-1), row: rowText('live-1') }
+
+  // Forget asks first, says what is lost, and does nothing until confirmed.
+  await openMenu('saved-2', 'forget')
+  await until(() => $(tid('storage-confirm')), 'forget confirm')
+  cleanup.forgetDialog = { text: text('[role="dialog"]'), button: text(tid('storage-confirm-action')), callsBefore: actionCalls().length }
+  $<HTMLButtonElement>(tid('storage-confirm-action'))!.click()
+  await until(() => !rowEl('saved-2') && !$('[role="dialog"]'), 'forgotten')
+  cleanup.forget = { call: actionCalls().at(-1), groups: groupsShown() }
+
+  // Remove asks first with what is deleted for good; closing the dialog sends nothing.
+  await openMenu('folder:/w/threads/stray', 'remove')
+  await until(() => $(tid('storage-confirm')), 'remove confirm')
+  cleanup.removeDialog = { text: text('[role="dialog"]'), button: text(tid('storage-confirm-action')) }
+  const before = actionCalls().length
+  $<HTMLButtonElement>('[role="dialog"] .modal-close, [role="dialog"] [aria-label="Close"]')!.click()
+  await until(() => !$('[role="dialog"]'), 'remove dialog closed')
+  cleanup.removeCancelled = { callsAdded: actionCalls().length - before, row: Boolean(rowEl('folder:/w/threads/stray')) }
+
+  // A refused action says which row and why, and the list stays.
+  daemon.actionFailure = 'Thread is in use'
+  rowEl('live-2')!.querySelector<HTMLButtonElement>('[data-action="trim"]')!.click()
+  await until(() => $(tid('storage-cleanup-error')), 'action error')
+  cleanup.actionError = { text: text(tid('storage-cleanup-error')), group: rowEl('live-2')!.dataset.group }
+
+  // Clean up now runs the rules and shows the new last check.
   cleanup.enabled = !$<HTMLButtonElement>(tid('storage-cleanup-button'))!.disabled
   $<HTMLButtonElement>(tid('storage-cleanup-button'))!.click()
-  await until(() => $(tid('storage-cleanup-plan')), 'plan shown')
-  cleanup.closeWhileRunning = undefined
-  cleanup.plan = { text: text(tid('storage-cleanup-plan')), summary: text(tid('storage-plan-summary')), planCalls: callsOf('storage.cleanupPlan').length, runCalls: callsOf('storage.cleanupRun').length, keptFolded: $<HTMLDetailsElement>(tid('storage-plan-kept'))!.open === false, confirm: text(tid('storage-cleanup-confirm')) }
-  $<HTMLButtonElement>(tid('storage-cleanup-cancel'))!.click()
-  await until(() => !$(tid('storage-cleanup-plan')), 'plan dismissed')
-  cleanup.afterCancel = { runCalls: callsOf('storage.cleanupRun').length, report: text(tid('storage-last-run')) }
-  $<HTMLButtonElement>(tid('storage-cleanup-button'))!.click()
-  await until(() => $(tid('storage-cleanup-confirm')), 'plan shown again')
-  const usageCallsBefore = callsOf('storage.usage').length
-  $<HTMLButtonElement>(tid('storage-cleanup-confirm'))!.click()
-  cleanup.runToken = await until(() => callsOf('storage.cleanupRun').at(-1)?.args[0], 'run token')
-  await until(() => $(tid('storage-report-list')) || $(tid('storage-last-run-sentence')), 'report shown')
-  await until(() => !$(tid('storage-cleanup-plan')), 'dialog closed after run')
-  $<HTMLDetailsElement>('.storage-last-run-list')!.open = true
-  cleanup.report = {
-    runCalls: callsOf('storage.cleanupRun').length, sentence: text(tid('storage-last-run-sentence')), omitted: text(tid('storage-report-omitted')),
-    items: $$(tid('storage-report-list') + ' li').map((item) => ({ outcome: item.dataset.outcome, text: (item.textContent ?? '').replace(/\s+/g, ' ').trim() }))
-  }
-  await until(() => callsOf('storage.usage').length > usageCallsBefore, 'usage re-read after a run')
-  cleanup.usageReread = true
-  // A failing run says so and keeps the last report.
+  await until(() => callsOf('storage.cleanupRun').length === 1 && !text(tid('storage-cleanup-summary')).includes('trimmed 2'), 'cleanup ran')
+  cleanup.run = { summary: text(tid('storage-cleanup-summary')), error: Boolean($(tid('storage-cleanup-error'))) }
   daemon.runMode = 'fail'
   $<HTMLButtonElement>(tid('storage-cleanup-button'))!.click()
-  await until(() => $(tid('storage-cleanup-confirm')), 'plan for failing run')
-  $<HTMLButtonElement>(tid('storage-cleanup-confirm'))!.click()
   await until(() => $(tid('storage-cleanup-error')), 'failure shown')
   cleanup.failure = text(tid('storage-cleanup-error'))
   daemon.runMode = 'ok'
-  // A plan that is not confirmed in time has to be checked again; the page says so before the daemon refuses it.
-  daemon.planTtl = 600
-  $<HTMLButtonElement>(tid('storage-cleanup-button'))!.click()
-  await until(() => $(tid('storage-cleanup-confirm')), 'short plan shown')
-  await until(() => $(tid('storage-plan-expired')), 'plan expired', 3000)
-  cleanup.expired = { message: text(tid('storage-plan-expired')), confirm: Boolean($(tid('storage-cleanup-confirm'))), recheck: Boolean($(tid('storage-cleanup-recheck'))) }
-  daemon.planTtl = 600_000
-  const plansBefore = callsOf('storage.cleanupPlan').length
-  $<HTMLButtonElement>(tid('storage-cleanup-recheck'))!.click()
-  await until(() => $(tid('storage-cleanup-confirm')) && !$(tid('storage-plan-expired')), 'plan checked again')
-  cleanup.rechecked = { planCallsAdded: callsOf('storage.cleanupPlan').length - plansBefore }
-  // While it runs the dialog cannot be closed, and says so. A timeout is not a failure.
-  daemon.runMode = 'timeout'
-  $<HTMLButtonElement>(tid('storage-cleanup-confirm'))!.click()
-  await until(() => $(tid('storage-cleanup-notice')), 'timeout notice')
-  cleanup.timeout = { notice: text(tid('storage-cleanup-notice')), error: Boolean($(tid('storage-cleanup-error'))), dialog: Boolean($('[role="dialog"]')) }
-  daemon.runMode = 'ok'
   evidence.cleanup = cleanup
+
+  // Extra folders to trim: saved with the chosen project; a name with a slash is never sent.
+  const extra: Record<string, unknown> = { initial: $<HTMLInputElement>(tid('storage-extra-trim-input'))!.value }
+  const input = $<HTMLInputElement>(tid('storage-extra-trim-input'))!
+  type(input, 'build/cache')
+  input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  await until(() => $(tid('storage-extra-trim-problem')), 'bad name refused')
+  extra.refused = { text: text(tid('storage-extra-trim-problem')), calls: callsOf('projects.setSettings').length }
+  type(input, '.venv, .gradle , .venv')
+  input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  await until(() => callsOf('projects.setSettings').length === 1, 'folders saved')
+  await until(() => $<HTMLInputElement>(tid('storage-extra-trim-input'))!.value === '.venv, .gradle', 'saved folders read back')
+  extra.saved = { call: callsOf('projects.setSettings')[0]!.args[0], shown: $<HTMLInputElement>(tid('storage-extra-trim-input'))!.value, problem: Boolean($(tid('storage-extra-trim-problem'))) }
+  await pick('storage-extra-trim-project', 'p2')
+  await until(() => $<HTMLInputElement>(tid('storage-extra-trim-input'))!.value === '.venv', 'other project shown')
+  extra.otherProject = $<HTMLInputElement>(tid('storage-extra-trim-input'))!.value
+  evidence.extraTrim = extra
 
   // Disk usage: Group by changes the table; the total stays the sum of its rows.
   const usage: Record<string, unknown> = {}
@@ -430,18 +494,19 @@ async function run() {
   await settled()
   evidence.usage = usage
 
-  // With every rule off, Preview cleanup has nothing to do and says so.
+  // With every rule off, Clean up now has nothing to do and says why.
   await pick('storage-remove-select', 'off')
   await until(() => valueOf('storage-remove-select') === 'off', 'remove off again')
   await pick('storage-trim-select', 'off')
   await until(() => valueOf('storage-trim-select') === 'off', 'trim off')
   await pick('storage-low-disk-select', 'off')
   await until(() => valueOf('storage-low-disk-select') === 'off', 'low disk off')
-  const planCallsBefore = callsOf('storage.cleanupPlan').length
-  evidence.noRule = { disabled: $<HTMLButtonElement>(tid('storage-cleanup-button'))!.disabled, text: text(tid('storage-cleanup-now')), policy: structuredClone(daemon.policy) }
-  $<HTMLButtonElement>(tid('storage-cleanup-button'))!.click()
+  const runCallsBefore = callsOf('storage.cleanupRun').length
+  const button = $<HTMLButtonElement>(tid('storage-cleanup-button'))!
+  evidence.noRule = { disabled: button.disabled, title: button.title, policy: structuredClone(daemon.policy) }
+  button.click()
   await sleep(100)
-  evidence.noRule = { ...(evidence.noRule as object), planCallsAdded: callsOf('storage.cleanupPlan').length - planCallsBefore }
+  evidence.noRule = { ...(evidence.noRule as object), runCallsAdded: callsOf('storage.cleanupRun').length - runCallsBefore }
 
   return { ...evidence, failures, calls: calls.map((call) => call.method) }
 }

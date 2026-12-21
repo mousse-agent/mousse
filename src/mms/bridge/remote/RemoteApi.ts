@@ -28,6 +28,10 @@ export interface RemoteChatExtras {
   spoken?: true
 }
 
+function isQueuedSend(result: unknown): boolean {
+  return (result as { status?: unknown } | null)?.status === 'queued'
+}
+
 export interface RemoteBackendPort {
   /** `queue.enqueue` params carry resolved `images` instead of staged `attachments`. */
   execute(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown>
@@ -38,10 +42,9 @@ export interface RemoteBackendPort {
   /** A page of the messages before the cursor `before`, images included; `earlier` names what is older still. */
   messagesBefore?(threadId: string, before: string, limit: number): Promise<unknown>
   /**
-   * Must bind signal to this exact admitted run and return only after its lease/turn settles.
-   * `onAccepted` is called once the message is stored on the thread, never for a turn that was
-   * refused or cancelled before that. `verifiedOwner`: the caller was verified as this profile's own user in the
-   * owner's signed roster (the dispatcher's check for every v1 caller); the run then holds `person`.
+   * Binds the signal to this turn and returns after it settles, or after saving the message in the queue.
+   * `onAccepted` runs once the input is stored in the transcript or queue. `verifiedOwner` means the caller
+   * is this profile's user in the owner's signed roster, so the run holds `person`.
    */
   run(
     threadId: string,
@@ -137,6 +140,7 @@ export class RemoteApi {
     return (Object.keys(BRIDGE_REMOTE_METHODS) as BridgeRemoteMethod[]).map((method) => ({
       method,
       ...BRIDGE_REMOTE_METHODS[method],
+      ...(method === 'orchestrator.send' ? { finishesOnCancel: isQueuedSend } : {}),
       ...(remoteLedgerMatch(method) ? { ledgerMatch: remoteLedgerMatch(method) } : {}),
       validate: (params) => {
         validateRemoteParams(method, params)
@@ -278,7 +282,7 @@ export class RemoteApi {
           },
           resolved.extras
         )
-        if (abort.signal.aborted) throw new NetError('cancelled')
+        if (abort.signal.aborted && !(accepted && isQueuedSend(result))) throw new NetError('cancelled')
         return result
       } finally {
         this.settle(resolved.keys, accepted)

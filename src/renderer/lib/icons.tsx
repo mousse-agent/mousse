@@ -156,6 +156,7 @@ import RepeatIcon from '@hugeicons/core-free-icons/RepeatIcon'
 import Robot01Icon from '@hugeicons/core-free-icons/Robot01Icon'
 import RotateCcwIcon from '@hugeicons/core-free-icons/RotateCcwIcon'
 import SaveIcon from '@hugeicons/core-free-icons/SaveIcon'
+import Scissor01Icon from '@hugeicons/core-free-icons/Scissor01Icon'
 import Search01Icon from '@hugeicons/core-free-icons/Search01Icon'
 import SentIcon from '@hugeicons/core-free-icons/SentIcon'
 import ServerStack01Icon from '@hugeicons/core-free-icons/ServerStack01Icon'
@@ -371,6 +372,7 @@ export const RotateCcw = /* @__PURE__ */ createIcon('RotateCcw', RotateCcwIcon)
 /** A plain counter-clockwise arrow (↺), without RotateCcw's dotted arc. */
 export const RotateCcwArrow = /* @__PURE__ */ createIcon('RotateCcwArrow', UndoIcon)
 export const Save = /* @__PURE__ */ createIcon('Save', SaveIcon)
+export const Scissors = /* @__PURE__ */ createIcon('Scissors', Scissor01Icon)
 export const Search = /* @__PURE__ */ createIcon('Search', Search01Icon)
 /** Stacked layers with a lens: the search that finds everything (threads, archived, bots, chats, messages). */
 export const SearchEverything = /* @__PURE__ */ createIcon('SearchEverything', [

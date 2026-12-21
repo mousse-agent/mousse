@@ -690,6 +690,8 @@ interface TurnExecutionOptions extends TurnSender {
 export interface OrchestratorSendOptions extends TurnSender {
   threadId?: string
   source?: string
+  /** An authenticated phone's message still counts as the person's when it starts from the queue. */
+  verifiedOwner?: true
   forceQueue?: boolean
   clientRequestId?: string
   /**
@@ -16734,6 +16736,7 @@ export class OrchestratorService extends EventEmitter {
       clientRequestId,
       source: opts?.source ?? 'protocol',
       prompt: text,
+      ...(opts?.verifiedOwner ? { sentByOwner: true as const } : {}),
       // The computer an authenticated routed call sent it from, recorded with the run (`run.sent_from`).
       ...(opts?.sentFrom?.node ? { sentFrom: opts.sentFrom.node } : {}),
       ...(opts?.steer && opts.steerRunId !== undefined ? { explicitSteerRunId: opts.steerRunId } : {}),
@@ -16863,6 +16866,7 @@ export class OrchestratorService extends EventEmitter {
         // A message from another computer that waits is still that computer's: blocking it removes the item.
         ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}),
         ...(opts?.localSender ? { localSender: true } : {}),
+        ...(opts?.bindDelivery ? { atFront: true, continuationOfRunId: opts.continuationOfRunId } : {}),
         ...(externalLease ? { waitsForLease: true } : {}),
         ...(steerRunId ? { steerRunId } : {})
       })
@@ -17513,6 +17517,11 @@ export class OrchestratorService extends EventEmitter {
     // A turn that cannot start now runs later, in its place: a claimed item goes back where it was
     // (never a replacement at the tail); anything else is queued with its run.
     const requeueUnstarted = (behindLease = false): OrchestratorResponse => {
+      // A phone disconnected or stopped before shutdown. Its unaccepted input must not become new work.
+      if (opts?.source === 'remote' && !queueItemId && (setupStop.signal.aborted ||
+          (opts.externalSignal?.aborted && !this.isShutdownAbort(opts.externalSignal.reason)))) {
+        return this.endTurnBeforeStart(session, opts.runId, queueItemId, claimOwnerToken)
+      }
       // An edited prompt never waits in the queue, where nothing would check its branch: it is refused instead.
       if (expectedBranchOf(input)) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
       // Nor does a bound send, which would run later on whatever the thread has then: its run ends unstarted.
@@ -17540,6 +17549,9 @@ export class OrchestratorService extends EventEmitter {
       // A restart's continuation stays one: its message is the agent's, never shown as the person's (SPEC §12.9).
       const source = opts?.schedule ? 'schedule' : opts?.source === 'remote' ? 'remote' : opts?.source === RESTART_SOURCE ? RESTART_SOURCE : 'lease-race'
       const internal = opts?.source === 'wake' || opts?.source === RESTART_SOURCE || Boolean(opts?.subagentNotice?.length || opts?.settleNotice?.length)
+      const run = opts?.runId ? this.runEngine.getRun(opts.runId) : undefined
+      const continued = run?.outcome?.continuationOf
+      const approvalContinuation = run && continued && this.runEngine.approvals.listDeliveredToRun(run.runId).some((answer) => answer.runId === continued)
       const item = this.enqueueForThread(session.threadId, input, {
         source,
         sentFrom: opts?.sentFrom,
@@ -17547,10 +17559,12 @@ export class OrchestratorService extends EventEmitter {
         runId: opts?.runId,
         permissionMode: opts?.permissionMode,
         origin,
+        ...(approvalContinuation ? { atFront: true, continuationOfRunId: continued } : {}),
         ...(internal ? { internal: true } : {}),
         ...(opts?.subagentNotice?.length ? { subagentNotice: opts.subagentNotice } : {}),
         ...(behindLease ? { waitsForLease: true } : {})
       })
+      this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
       return { message: '', actions: [], queued: true, queueItem: item }
     }
     // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
@@ -19343,7 +19357,7 @@ export class OrchestratorService extends EventEmitter {
     // continue message is the one that is never held.
     // A message another thread's agent sent is held also while a run of the thread is paused by a usage limit: only a
     // person's message ends a pause, so it waits until the pause ends on its own.
-    const heldBack = (!isResumeSource(item.source) && this.questions.listPendingForThread(session.threadId).length > 0)
+    const heldBack = (!isResumeSource(item.source) && (this.awaitsAnswer(session.threadId) || this.runEngine.approvals.continuationWaits(session.threadId)))
       || (item.origin?.kind === 'agent' && this.hasPausedRun(session.threadId))
     if (heldBack) {
       this.releaseSessionClaim(session, item.id, claimToken)
@@ -19395,6 +19409,13 @@ export class OrchestratorService extends EventEmitter {
     const startClaimed = async (runId: string, admissionHeld: boolean): Promise<OrchestratorResponse> => {
       // A turn a message from another computer starts is that computer's, whenever the queue drains it.
       if (queued.sentFrom?.node) this.recordRunSentFrom(session.threadId, runId, queued.sentFrom.node)
+      // An agent can answer a restored approval without starting a continuation. A phone message that
+      // was admitted while the card waited picks up that answer when its run is ready to start.
+      if (queued.source === 'remote' && this.runEngine.getRun(runId)?.outcome?.sentByOwner &&
+          !this.runEngine.approvals.continuationWaits(session.threadId)) {
+        const answers = this.runEngine.approvals.deliveryForSend(session.threadId)
+        if (answers.length) this.runEngine.approvals.bindDelivery(answers, runId)
+      }
       return this.startTurn(session, {
         runId,
         threadId: session.threadId,
@@ -20726,6 +20747,19 @@ export class OrchestratorService extends EventEmitter {
       if (session.turnAdmitted) {
         return { text: '', silent: false, error: `Thread already has a running turn: ${threadId}` }
       }
+      const input: OrchestratorSendRequest = {
+        content,
+        mode: opts?.mode ?? 'agent',
+        ...(opts?.images?.length ? { images: opts.images } : {}),
+        ...(opts?.spoken ? { spoken: true } : {})
+      }
+      // A card left by a restart has no turn to hold the message. Queue it through the ordinary send path.
+      // If the answer lands during admission, the queued input still waits behind its continuation.
+      if (this.awaitsAnswer(threadId) || this.runEngine.approvals.continuationWaits(threadId)) {
+        releaseExecutionLeaseHandle(lease)
+        lease = null
+        return await this.queueRemoteSend(threadId, input, signal, opts)
+      }
       session.turnAdmitted = true
       admittedSession = session
       // Transfer lease ownership to the regular turn path so every exit releases it.
@@ -20751,7 +20785,7 @@ export class OrchestratorService extends EventEmitter {
       admittedSession = null
       const result = await this.runTurnOnSession(
         session,
-        { content, mode: opts?.mode ?? 'agent', ...(opts?.images?.length ? { images: opts.images } : {}), ...(opts?.spoken ? { spoken: true } : {}) },
+        input,
         false,
         true,
         {
@@ -20774,6 +20808,7 @@ export class OrchestratorService extends EventEmitter {
         }
       )
 
+      if (result.queued) return { text: '', silent: true, status: 'queued', runId, queueItemId: result.queueItem?.id }
       if (wasAborted || signal.aborted) {
         return { text: '', silent: true, aborted: true }
       }
@@ -20796,6 +20831,48 @@ export class OrchestratorService extends EventEmitter {
         admittedSession.abortRequested = false
       }
     }
+  }
+
+  private async queueRemoteSend(
+    threadId: string,
+    input: OrchestratorSendRequest,
+    signal: AbortSignal,
+    opts?: RemoteTurnOptions
+  ): Promise<BackgroundWorkflowTurnResult> {
+    signal.throwIfAborted()
+    const stopGeneration = currentStopGeneration(this.runEngine.store, threadId)
+    let runId: string | undefined
+    let sent: OrchestratorResponse
+    try {
+      const prepared = input.content.startsWith('/')
+        ? await this.workflowChat?.prepare(threadId, input, 'remote', this.workflowPermissionMode(threadId))
+        : undefined
+      sent = await this.send(prepared?.workflowInvocationId ? prepared : input, false, {
+        threadId,
+        source: 'remote',
+        sentFrom: opts?.sentFrom,
+        verifiedOwner: opts?.verifiedOwner,
+        modelOverride: opts?.modelOverride,
+        forceQueue: true,
+        awaitMode: 'ack',
+        bindCheck: () => signal.throwIfAborted(),
+        onAdmitted: (id) => {
+          runId = id
+          signal.throwIfAborted()
+          if (stopGeneration !== currentStopGeneration(this.runEngine.store, threadId)) {
+            throw new DOMException('Thread stopped before the message was queued', 'AbortError')
+          }
+        }
+      })
+    } catch (error) {
+      if (runId) this.cancelOrphanedAdmission(runId, 'The phone message could not be queued.', { refused: true })
+      throw error
+    }
+    this.notifyUserInputAccepted(threadId, opts?.onUserInputAccepted)
+    if (!this.lifecycle.stopping && stopGeneration === currentStopGeneration(this.runEngine.store, threadId)) {
+      this.drainAfterAnswer(threadId)
+    }
+    return { text: '', silent: true, status: 'queued', runId: sent.runId, queueItemId: sent.queueItem?.id }
   }
 
   private resolveScheduledWorkflowThread(ingress: ScheduledJobIngress): string {

@@ -78,8 +78,6 @@ export type StorageCleanupRule =
 
 export interface StorageCleanupItem {
   rule: StorageCleanupRule
-  /** What a confirmed plan names this item by (`worktree:<record>`, `worktree-trim:<record>`). */
-  key?: string
   threadId?: string
   projectId?: string
   label: string
@@ -110,34 +108,66 @@ export interface StorageCleanupReport {
 
 export const REPORT_ENTRY_LIMIT = 200
 
-/** How long a plan can be confirmed. After that the person checks again. */
-export const STORAGE_PLAN_TTL_MS = 10 * 60_000
+// ---- The Storage page's list of worktrees ----
 
 /**
- * What the person confirmed: the time of the dry run, the policy it used, and exactly which items it
- * would remove. A run given this token removes only items that are in it and still eligible.
+ * The groups of the Storage page's list. `live`: in use or used recently. `trimmed`: its dependency folders were deleted.
+ * `saved`: its folder is gone and its save brings it back (also a deleted thread's saved work). `lost`: its folder was
+ * deleted outside Mousse. `cannot-save`: it would be removed but a save cannot hold it. `unclaimed`: a folder in Mousse's
+ * worktree folders that Mousse did not make.
  */
-export interface StorageCleanupPlanToken {
-  issuedAt: number
-  expiresAt: number
-  policyDigest: string
-  keys: string[]
-}
+export type StorageWorktreeGroup = 'live' | 'trimmed' | 'saved' | 'lost' | 'cannot-save' | 'unclaimed'
 
-/** One line of a dry run: what a run would do with an item right now, and why. Nothing has been changed. */
-export interface StorageCleanupPlanItem {
-  rule: StorageCleanupRule
-  /** What a confirmed plan names this item by; only a removal has one. */
-  key?: string
+export const STORAGE_WORKTREE_GROUPS: readonly StorageWorktreeGroup[] = ['live', 'trimmed', 'saved', 'lost', 'cannot-save', 'unclaimed']
+
+/** What a row offers: bring it back, trim it, keep it ready, forget its save (confirmed), remove it (confirmed). */
+export type StorageWorktreeAction = 'restore' | 'trim' | 'keepReady' | 'forget' | 'remove'
+
+export const STORAGE_WORKTREE_ACTIONS: readonly StorageWorktreeAction[] = ['restore', 'trim', 'keepReady', 'forget', 'remove']
+
+/** One row of the list: a worktree on the worktree list, or a folder Mousse did not make. Ids are opaque to the page. */
+export interface StorageWorktreeRow {
+  id: string
+  group: StorageWorktreeGroup
+  /** The thread or owner's name, or where a folder Mousse did not make is. */
+  label: string
   threadId?: string
   projectId?: string
-  label: string
-  action: 'remove' | 'keep'
-  reason: string
-  /** Space a removal would free (0 for a kept item), measured the way a run measures it. */
-  bytes: number
+  /** The space its folder holds; absent when it has no folder or was not measured yet. */
+  bytes?: number
   bytesApproximate?: true
-  bytesLowerBound?: true
+  /** When it was last used (a worktree), or last changed (a folder Mousse did not make). */
+  lastUsedAt?: string
+  /** One line: why it is kept, saved, or cannot be saved. */
+  reason: string
+  keepReady?: boolean
+  actions: StorageWorktreeAction[]
+  /** A folder Mousse did not make: its branch and what Git says of its files. */
+  branch?: string
+  gitStatus?: string
+  /** What Remove deletes for good, said in its confirmation. */
+  removeLoses?: string
+  /**
+   * What a confirmed Forget or Remove acts on, as listed (the folder and the ignored folders left out, or the save). The
+   * page sends it back with the action, which is refused when it no longer matches. Opaque to the page.
+   */
+  confirm?: string
+}
+
+/** What the last cleanup run did, for the page's header. */
+export interface StorageLastCheck {
+  at: string
+  trimmed: { count: number; bytes: number }
+  removed: { count: number; bytes: number }
+}
+
+export interface StorageWorktreeList {
+  rows: StorageWorktreeRow[]
+  /** The space every listed folder holds. */
+  totalBytes: number
+  lastCheck?: StorageLastCheck
+  /** A cleanup run is going on now. */
+  running: boolean
 }
 
 // ---- Disk usage ----
@@ -324,18 +354,6 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   if (bytes < 1024 ** 3) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-}
-
-/** One plain sentence for the last-run summary. An approximate figure says so. */
-export function summarizeCleanupReport(report: StorageCleanupReport): string {
-  const { removed, kept, failed } = report.counts
-  if (removed + kept + failed === 0) return 'Nothing needed cleanup.'
-  const counts = `Removed ${removed}, kept ${kept}, failed ${failed}.`
-  if (removed === 0 || report.bytesRecovered === 0) return `${counts} No space recovered.`
-  const size = formatBytes(report.bytesRecovered)
-  if (report.bytesLowerBound) return `${counts} At least ${size} recovered.`
-  if (report.bytesApproximate) return `${counts} About ${size} recovered.`
-  return `${counts} ${size} recovered.`
 }
 
 /**

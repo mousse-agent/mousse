@@ -7,6 +7,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Threads, subagents and background work cut off by an update, a restart or a crash now carry on by themselves, with a note that Mousse restarted. After you quit Mousse they wait for Continue. You can turn this off in Settings.
+- Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
+- You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
+- Group channels hide the Refresh messages button while live updates are connected, showing it with Retry only when reconnecting or unavailable.
+- A message from your phone waits for an approval card restored after a restart, then runs after you answer it.
+- Clicking the reply count on a finished turn's Worked for line now opens only the hidden replies, keeping tool calls and thoughts collapsed, and agents are guided not to bury answers before trailing tool calls.
 - Disk usage now counts the built-in browser's data, with a button that clears its cache and keeps your sign-ins, and shows what Other is made of.
 - When a drive holding worktrees has less than 10 GB free, Mousse trims dependency folders from the worktrees used longest ago until there is room again.
 - A finished dispatch's worktree is now saved and removed right away, and a thread whose worktree folder is missing comes back from its latest turn.
@@ -278,6 +283,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your Mousse ID now shows its picture and username in the sidebar and in Settings.
 - You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
 - The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
+- A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
