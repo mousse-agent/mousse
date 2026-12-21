@@ -824,7 +824,7 @@ export class StorageCleanupService {
   }
 
   /** Sizes and last-used times measured for the page, by path, kept a few minutes so the page opens fast again. */
-  private readonly pageMeasures = new Map<string, { at: number; bytes: number; approximate: boolean; lastUsed?: number; cannot?: string | null; overLimit?: string[] }>()
+  private readonly pageMeasures = new Map<string, { at: number; bytes: number; approximate: boolean; lastUsed?: number; cannot?: string | null; overLimit?: string[]; trimmable?: number }>()
 
   private async pageMeasure(path: string, deadline: number): Promise<{ bytes: number; approximate: boolean } | undefined> {
     const cached = this.pageMeasures.get(path)
@@ -883,13 +883,14 @@ export class StorageCleanupService {
     if (!record.keepReady && removeDays !== null && ageDays >= removeDays) {
       if (cached && cached.cannot === undefined) {
         const trimmable = await checkTrimFolders(record.path, await readMountPoints(), this.extraTrimFolders(record)).then((check) => check.folders.map(({ folder }) => folder), () => [] as string[])
+        cached.trimmable = trimmable.length
         cached.cannot = await saveProblemAsync(record.path, trimmable).catch((error: Error) => error.message) ?? null
         if (cached.cannot) cached.overLimit = await overLimitFolders(record.path, trimmable).catch(() => undefined)
       }
       if (cached?.cannot) {
         const overLimit = cached.overLimit ?? []
         return {
-          ...base, ...size, ...used, group: 'cannot-save', reason: cached.cannot, actions: [...trim, 'keepReady', ...(overLimit.length ? ['remove' as const] : [])],
+          ...base, ...size, ...used, group: 'cannot-save', reason: cached.cannot, actions: [...(cached.trimmable ? trim : []), 'keepReady', ...(overLimit.length ? ['remove' as const] : [])],
           ...(overLimit.length ? { removeLoses: `${overLimit.slice(0, 3).join(', ')}${overLimit.length > 3 ? ` and ${overLimit.length - 3} more` : ''} (ignored) ${overLimit.length === 1 ? 'is' : 'are'} deleted for good; the rest is saved and comes back with the thread.` } : {})
         }
       }
@@ -910,6 +911,8 @@ export class StorageCleanupService {
     const sized = await this.pageMeasure(folder.path, deadline)
     const git = Boolean(facts.worktree || facts.repository)
     const overLimit = facts.worktree ? await overLimitFolders(folder.path).catch(() => undefined) : undefined
+    // Trim is offered only where there is something on the drop list to trim.
+    const trimmable = git && (await checkTrimFolders(folder.path, await readMountPoints()).catch(() => undefined))?.folders.length
     const removeLoses = facts.worktree
       ? `Its files are saved first and come back with Restore${overLimit?.length ? `, except ${overLimit.slice(0, 3).join(', ')} (ignored), deleted for good` : ''}. Its branch stays.`
       : facts.repository ? 'The folder and its own Git repository are deleted for good, with any commit that is only there.'
@@ -920,7 +923,7 @@ export class StorageCleanupService {
       ...(facts.lastChangeAt ? { lastUsedAt: new Date(facts.lastChangeAt).toISOString() } : {}),
       ...(facts.branch !== undefined ? { branch: facts.branch } : {}), ...(facts.status ? { gitStatus: facts.status } : {}),
       reason: facts.worktree ? 'A Git worktree Mousse did not make' : facts.repository ? 'A Git repository Mousse did not make' : 'A folder Mousse did not make',
-      actions: git ? ['trim', 'remove'] : ['remove'], removeLoses
+      actions: trimmable ? ['trim', 'remove'] : ['remove'], removeLoses
     }
   }
 
@@ -949,7 +952,9 @@ export class StorageCleanupService {
     try { policy = this.deps.policy.policy() } catch { policy = undefined }
     const records = list ? await list.list() : []
     const rows: StorageWorktreeRow[] = []
-    for (const record of records.filter((entry) => entry.owner.profileId === this.deps.store.profileId).sort((a, b) => a.path.localeCompare(b.path))) {
+    for (const listed of records.filter((entry) => entry.owner.profileId === this.deps.store.profileId).sort((a, b) => a.path.localeCompare(b.path))) {
+      // A folder deleted outside Mousse since the start-up check shows as lost, as that check would show it.
+      const record = (listed.state.kind === 'live' || listed.state.kind === 'trimmed') && list ? await list.observe(listed.id).catch(() => listed) ?? listed : listed
       try { rows.push(await this.pageRow(record, policy, deadline)) }
       catch (error) { rows.push({ id: record.id, group: 'live', ...this.pageLabel(record), reason: (error as Error).message, actions: [] }) }
       await yieldToLoop()

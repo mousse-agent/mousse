@@ -149,7 +149,7 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
       const plainRow = rowOf(before, (row) => row.id === `folder:${plain}`)!
       expect(plainRow).toMatchObject({ group: 'unclaimed', actions: ['remove'], removeLoses: 'The folder and everything in it are deleted for good.' })
       const manualRow = rowOf(before, (row) => row.id === `folder:${manual}`)!
-      expect(manualRow).toMatchObject({ group: 'unclaimed', branch: 'manual-branch', gitStatus: '1 changed file', actions: ['trim', 'remove'] })
+      expect(manualRow).toMatchObject({ group: 'unclaimed', branch: 'manual-branch', gitStatus: '1 changed file', actions: ['remove'] })
 
       // A path the page did not list is refused, whatever it names.
       await expect(gui.request('storage.worktrees.remove', { id: `folder:${f.repo}` })).rejects.toThrow('This folder is no longer listed')
