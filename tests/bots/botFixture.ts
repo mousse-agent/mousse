@@ -26,6 +26,7 @@ import type { BotDepth, BotModelPick } from '../../src/shared/bots/personal/defi
 import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import type { ProviderSelection } from '../../src/shared/harness/types'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import type { BotInternet } from '../../src/mms/bots/activation/connectivity'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
@@ -114,7 +115,7 @@ function migratedDatabases(): Array<[file: string, bytes: Buffer]> {
   return migrated
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
@@ -328,6 +329,44 @@ export function payloadOf(f: BotFixture, activationId: string, n = 1): BotTurnPa
   const effect = f.outbox.listForRun(dispatch.runId).find((entry) => entry.kind === 'turn.start')!
   if (!isBotTurnPayload(effect.payload)) throw new Error('not a bot payload')
   return effect.payload
+}
+
+/**
+ * An internet monitor the test decides for (`BotInternet`; its own rules are `createBotInternet`'s, tested on their own).
+ * `check` waits for `answer`, or answers false at once while `gone`; `back` brings the internet back as the monitor's one
+ * event does. A provider whose instance id starts with `local` runs on this computer.
+ */
+export function scriptedInternet(): BotInternet & { gone: boolean; checks: number; heardFrom: Array<string | undefined>; answer(online: boolean): Promise<void>; back(): Promise<void> } {
+  const listeners = new Set<() => void>()
+  const waiting: Array<(online: boolean) => void> = []
+  const net = {
+    gone: false,
+    checks: 0,
+    heardFrom: [] as Array<string | undefined>,
+    remote: (instanceId: string | undefined) => !instanceId?.startsWith('local'),
+    heard: (instanceId: string | undefined) => { net.heardFrom.push(instanceId) },
+    offline: () => net.gone,
+    check: () => {
+      net.checks += 1
+      return net.gone ? Promise.resolve(false) : new Promise<boolean>((resolve) => { waiting.push(resolve) })
+    },
+    answer: async (online: boolean) => {
+      if (!online) net.gone = true
+      for (const resolve of waiting.splice(0)) resolve(online)
+      await flush(12)
+    },
+    back: async () => {
+      net.gone = false
+      for (const listener of [...listeners]) listener()
+      await flush(12)
+    },
+    onBack: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    close: () => { listeners.clear() }
+  }
+  return net
 }
 
 /** `prepare` as the executor calls it (after `refresh`), and the run starts. */

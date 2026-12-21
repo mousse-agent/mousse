@@ -82,7 +82,7 @@ import { answeredAsJournalRow, answeredAsPreamble } from './bots/answeredAs'
 import { wakeEventLabel } from '../shared/bots/personal/wakes'
 import { botThreadReach } from './run/mcp/appTools/thread'
 import { openPersonalBots } from './bots/activation/open'
-import { botApiHost, createBotConnectivity } from './bots/activation/connectivity'
+import { botApiHost, createBotInternet, type BotInternet } from './bots/activation/connectivity'
 import { createBotActivitySink } from './bots/activity/BotActivitySink'
 import { isStepMessage } from './bots/activity/statusLine'
 import { publishedApplets } from './bots/chat/replyApplets'
@@ -665,6 +665,8 @@ export class MmsProfileServices {
     try { return this.botStore?.isHomeThread(threadId) ?? false } catch { return false }
   }
   private readonly botStore: BotStore | null
+  /** The bot service's one internet monitor (`createBotInternet`): every bot turn's, chat and work alike. */
+  private botInternet: BotInternet | null = null
   /** The daily purge of deleted bots past their 30 days, also while the schedulers are off. */
   private botSweepTimer: ReturnType<typeof setInterval> | null = null
   private usageInvalidatedUnsubscribe?: () => void
@@ -1194,8 +1196,9 @@ export class MmsProfileServices {
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       instructions: (bot) => botInstructions({ ...bot, homeFolder: homedir() }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
-      // No internet: a bot waits instead of failing (a DNS lookup and a connection, never a model call).
-      connectivity: createBotConnectivity({
+      // No internet: a bot waits instead of failing. One monitor decides for every bot turn, from what their providers
+      // send and, only when nothing got through, a DNS lookup and a connection (never a model call).
+      internet: this.botInternet = createBotInternet({
         apiHost: (instanceId) => {
           const driver = this.providerInstances.get(instanceId)?.driver
           const provider = driver === 'pi' ? instanceId.split(':')[1] : undefined
@@ -4434,6 +4437,7 @@ export class MmsProfileServices {
         this.orchestrator.setBotAppTools(null)
       }],
       ['personal bots close', () => this.personalBots?.close()],
+      ['bot internet monitor close', () => this.botInternet?.close()],
       ['bots database close', () => this.botStore?.close()],
       ['automations database close', () => this.automationRuns?.close()],
       ['run engine database close', () => this.runEngine.store.db.close()],

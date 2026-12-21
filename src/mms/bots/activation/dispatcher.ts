@@ -60,6 +60,11 @@ export interface PreparedBotTurn {
   /** The runtime produced model text, thinking or a tool call: its prompt reached the model. */
   modelOutput?(): void
   /**
+   * Called on each event of model text, thinking or a tool call: data came from the provider, which the internet monitor
+   * hears (`BotInternet.heard`). Must be cheap and must not throw.
+   */
+  received?(): void
+  /**
    * The turn's runtime reported token usage (`TurnSink.usage`): one request, or the whole turn where the runtime sums
    * them. A main turn keeps it as a measurement in `bots.db` (`bot_turn_usage`); every turn (a consult's and a
    * subagent's too) adds what its runtime records none of itself to its activation's counts and spend. It never changes

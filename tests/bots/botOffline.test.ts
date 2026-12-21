@@ -1,20 +1,28 @@
 /**
- * No internet (docs/bots.md): a bot activation waits instead of failing. Before a dispatch is
- * sent, when a live dispatch makes no progress, and when its provider can't be reached, the engine
- * checks the internet (an injected fake here). While it waits the bot says "Waiting for internet"
- * with one notice row; the wait is not charged, never counts as a failure and never raises a
- * budget ask; when the internet is back the activation sends or continues its dispatch. A waiting
- * run survives a restart, and a schedule keeps at most one waiting run.
+ * No internet (docs/bots.md): one monitor decides for every bot turn whether the internet is gone (a scripted monitor
+ * here; its own rules are tested in botConnectivity.test.ts). No turn checks the internet itself.
+ *
+ * Inputs:
+ * - What suggests the internet is gone: a run that fails to reach its provider (`[provider_unavailable]`,
+ *   `[provider_timeout]`), the monitor already finding it gone before a dispatch is sent, a live dispatch that makes no
+ *   call for a minute.
+ * - The monitor's answer: there (the failure is the provider's), gone (the turn waits).
+ * - Lane: the chat, work. Provider: over the internet, or on this computer.
+ * - Actors: the monitor's one "back" event, a restart while waiting, the owner's Stop while the monitor decides.
+ *
+ * A turn waiting for the internet posts nothing: it shows only as the bot's live state ("Waiting for internet").
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BOT_OFFLINE_POLL_MS, BOT_OFFLINE_STALL_MS, BOT_OFFLINE_WATCH_MS, BotEngine } from '../../src/mms/bots/activation/BotEngine'
-import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { BOT_OFFLINE_STALL_MS, BOT_OFFLINE_WATCH_MS, BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { botFixture, chatOf, createBot, finish, flush, PI, scriptedInternet, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
-/** `next` answers the next checks before `online` does; `fresh` counts the checks that asked for a fresh round. */
-const net = { online: true, checks: 0, fresh: 0, next: [] as boolean[] }
+let net: ReturnType<typeof scriptedInternet>
 let timers: Array<{ fn: () => void; ms: number; cleared: boolean }>
+
+const UNAVAILABLE = '[provider_unavailable] The provider is temporarily unavailable. Please try again. (3 retries)'
+const TIMEOUT = '[provider_timeout] The provider response timed out. Please try again.'
 
 /** Fires the newest live timer of `ms`, then lets what follows run. */
 async function fire(ms: number): Promise<void> {
@@ -25,32 +33,133 @@ async function fire(ms: number): Promise<void> {
   await flush(12)
 }
 
+/** The owner writes to the bot: the chat turn their message starts. */
+async function ask(text = 'Top science news', key = 'm1'): Promise<{ id: string }> {
+  await f.bots.service.chatSend({ botId, text, clientRequestId: key })
+  await flush(12)
+  return f.store.activationByKey(`chat:${key}`)!
+}
+
+/** What the chat shows of the internet: messages that say so, and the bot's live state. */
+function internetShown(): { posted: string[]; stateText: string; waiting?: string } {
+  const summary = f.bots.service.get(botId).summary
+  return {
+    posted: chatOf(f, botId).filter((message) => /internet/i.test(message.text ?? '') || message.id.endsWith('_offline')).map((message) => message.text ?? message.id),
+    stateText: summary.stateText,
+    ...(summary.waiting ? { waiting: summary.waiting } : {})
+  }
+}
+
 beforeEach(async () => {
-  f = botFixture()
+  net = scriptedInternet()
+  f = botFixture({ internet: net })
   timers = []
   f.host.setTimer = (fn, ms) => {
     const timer = { fn, ms, cleared: false }
     timers.push(timer)
     return { clear: () => { timer.cleared = true } }
   }
-  net.online = true
-  net.checks = 0
-  net.fresh = 0
-  net.next = []
   botId = (await createBot(f, { name: 'Noobesh', reply: 'Hello.' })).botId
-  f.host.connectivity = {
-    online: async ({ fresh }) => {
-      net.checks += 1
-      if (fresh) net.fresh += 1
-      return net.next.shift() ?? net.online
-    },
-    lastProbes: () => [{ host: 'api.anthropic.com', outcome: net.online ? 'ok' : 'ENOTFOUND' }]
-  }
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
   f.close()
+})
+
+describe('a run that could not reach its provider asks the monitor', () => {
+  it.each([UNAVAILABLE, TIMEOUT])('with the internet there, %s is the provider\'s failure, never "Waiting for internet"', async (error) => {
+    const activation = await ask()
+    const { payload, prepared } = await start(f, activation.id)
+    // What the turn streams reaches the monitor, as its provider's.
+    prepared.received?.()
+    expect(net.heardFrom).toEqual([PI.instanceId])
+    await finish(f, payload, 'failed', { outcome: { error } })
+    expect(net.checks).toBe(1)
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: false })
+    await net.answer(true)
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'failed', offline: false })
+    expect(internetShown()).toMatchObject({ posted: [] })
+    expect(internetShown().waiting).toBeUndefined()
+  })
+
+  it('with the internet gone, the chat turn waits with one live line and no message, and carries on when it is back', async () => {
+    const activation = await ask()
+    const { payload } = await start(f, activation.id)
+    await finish(f, payload, 'failed', { outcome: { error: UNAVAILABLE } })
+    await net.answer(false)
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: true })
+    expect(internetShown()).toEqual({ posted: [], stateText: 'Waiting for internet', waiting: 'internet' })
+    expect(f.bots.service.get(botId).summary.chat).toMatchObject({ activationId: activation.id, offline: true })
+    expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
+    await net.back()
+    expect(f.store.dispatch(activation.id, 2)!.prompt.text).toMatch(/internet connection dropped/)
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: false })
+    expect(internetShown().posted).toEqual([])
+  })
+
+  it('a Stop while the monitor decides ends the turn; the late answer changes nothing', async () => {
+    const activation = await ask()
+    const { payload } = await start(f, activation.id)
+    await finish(f, payload, 'failed', { outcome: { error: UNAVAILABLE } })
+    await f.bots.stop(activation.id)
+    await net.answer(false)
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'cancelled', offline: false })
+    expect(internetShown().posted).toEqual([])
+  })
+})
+
+describe('while the monitor finds the internet gone', () => {
+  it('nothing is sent, the chat and work alike wait, and one "back" event carries both on', async () => {
+    await f.bots.reconcileOnStartup()
+    net.gone = true
+    const chat = await ask()
+    const work = f.bots.runScheduledOccurrence({ botId, scheduleId: 'inbox', prompt: 'Inbox.', occurrenceAt: new Date(f.clock.now).toISOString() })
+    if (work.kind !== 'started') throw new Error(`the schedule did not run: ${JSON.stringify(work)}`)
+    await flush(12)
+    for (const id of [chat.id, work.activationId]) {
+      expect(f.store.activation(id)).toMatchObject({ status: 'running', offline: true })
+      expect(f.store.dispatch(id, 1)!.runId).toBeNull()
+    }
+    expect(net.checks).toBe(0)
+    expect(internetShown()).toEqual({ posted: [], stateText: 'Waiting for internet', waiting: 'internet' })
+    await net.back()
+    for (const id of [chat.id, work.activationId]) {
+      expect(f.store.activation(id)).toMatchObject({ status: 'running', offline: false })
+      expect(f.store.dispatch(id, 1)!.runId).not.toBeNull()
+    }
+  })
+
+  it('a turn on a model on this computer is sent anyway', async () => {
+    f.candidates = [{ instanceId: 'local:ollama', model: 'llama' }]
+    net.gone = true
+    const activation = await ask()
+    await flush(12)
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: false, selection: { instanceId: 'local:ollama' } })
+    expect(f.store.dispatch(activation.id, 1)!.runId).not.toBeNull()
+  })
+})
+
+describe('a live turn that makes no call', () => {
+  it('runs on while the monitor finds the internet there, and is ended to wait once it finds it gone', async () => {
+    const activation = await ask()
+    const { payload } = await start(f, activation.id)
+    f.clock.now += BOT_OFFLINE_STALL_MS
+    await fire(BOT_OFFLINE_WATCH_MS)
+    // Stalled: it asked the monitor, which has not found the internet gone.
+    expect(net.checks).toBe(1)
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: false })
+    await net.answer(false)
+    f.clock.now += BOT_OFFLINE_WATCH_MS
+    await fire(BOT_OFFLINE_WATCH_MS)
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: true })
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    // Charged only up to its last call (it made none).
+    expect(f.store.dispatch(activation.id, 1)).toMatchObject({ usedMs: 0 })
+    expect(internetShown().posted).toEqual([])
+    await net.back()
+    expect(f.store.dispatch(activation.id, 2)!.prompt.text).toMatch(/internet connection dropped/)
+  })
 })
 
 describe('a restart while waiting', () => {
@@ -62,19 +171,16 @@ describe('a restart while waiting', () => {
   }
 
   it('a dispatch ended for the internet continues after the restart, never as an automatic restart', async () => {
-    const activation = await f.bots.activate({ botId, input: 'Top science news', clientRequestId: 'r1' })
+    const activation = await ask()
     const { payload } = await start(f, activation.id)
-    net.online = false
+    net.gone = true
     f.clock.now += BOT_OFFLINE_STALL_MS
-    await fire(BOT_OFFLINE_WATCH_MS)
-    f.clock.now += BOT_OFFLINE_WATCH_MS
     await fire(BOT_OFFLINE_WATCH_MS)
     await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
     await restart()
     expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: true, autoRestarts: 0 })
     expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
-    net.online = true
-    await fire(BOT_OFFLINE_POLL_MS)
+    await net.back()
     expect(f.store.dispatch(activation.id, 2)!.prompt.text).toMatch(/internet connection dropped/)
     expect(f.store.activation(activation.id)).toMatchObject({ autoRestarts: 0 })
   })
