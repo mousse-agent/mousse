@@ -1,5 +1,6 @@
 import {
   STORAGE_POLICY_MAX_DAYS,
+  STORAGE_LOW_DISK_GB_DEFAULT,
   STORAGE_REMOVE_DAYS_DEFAULT,
   STORAGE_TRIM_DEFAULTS,
   STORAGE_USAGE_KINDS,
@@ -189,7 +190,9 @@ export function parseStoragePolicy(value: unknown): StoragePolicy {
       removeDays: removeDaysOf(worktrees),
       // A policy saved before the trim rules existed has the defaults.
       trimDays: worktrees.trimDays === undefined ? STORAGE_TRIM_DEFAULTS.trimDays : days(worktrees.trimDays, 'trimDays'),
-      subagentDays: worktrees.subagentDays === undefined ? STORAGE_TRIM_DEFAULTS.subagentDays : days(worktrees.subagentDays, 'subagentDays')
+      subagentDays: worktrees.subagentDays === undefined ? STORAGE_TRIM_DEFAULTS.subagentDays : days(worktrees.subagentDays, 'subagentDays'),
+      // A policy saved before the low disk rule existed has it on at its default.
+      lowDiskFreeGb: worktrees.lowDiskFreeGb === undefined ? STORAGE_LOW_DISK_GB_DEFAULT : days(worktrees.lowDiskFreeGb, 'lowDiskFreeGb')
     }
   }
 }

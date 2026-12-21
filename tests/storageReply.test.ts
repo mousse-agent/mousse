@@ -113,7 +113,7 @@ describe('what a damaged or newer reply cannot make the page show', () => {
 })
 
 describe('policy reply validation', () => {
-  const policy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: 3, subagentDays: null } }
+  const policy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: 3, subagentDays: null, lowDiskFreeGb: 10 } }
 
   it('accepts a stored policy, and one an older daemon sends with its browser rule', () => {
     expect(parseStoragePolicy(policy)).toEqual(policy)

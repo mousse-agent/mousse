@@ -36,7 +36,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(report.failures).toEqual([])
 
     // The saved values reach the controls, and every rule is a title and one short line.
-    expect(report.initial).toMatchObject({ remove: '14', trim: '3', subagents: '1', groups: [true, true, true], machineSelect: true, measuredAt: 'Measured 5m ago', order: ['storage-usage', 'storage-cleanup', 'storage-worktrees'] })
+    expect(report.initial).toMatchObject({ remove: '14', trim: '3', subagents: '1', lowDisk: '10', groups: [true, true, true], machineSelect: true, measuredAt: 'Measured 5m ago', order: ['storage-usage', 'storage-cleanup', 'storage-worktrees'] })
     for (const row of report.initial.ruleRows) {
       expect(row.text, row.id).not.toContain('Never deletes')
     }
@@ -69,7 +69,8 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(policy.remove7).toBe(7)
     expect(policy.trim7).toBe(7)
     expect(policy.subagentsOff).toBeNull()
-    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { removeDays: 7, trimDays: 7, subagentDays: null } })
+    expect(policy.lowDisk20).toBe(20)
+    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { removeDays: 7, trimDays: 7, subagentDays: null, lowDiskFreeGb: 20 } })
 
     // The worktree list: one group per state, in order, empty ones left out; largest first, saved ones by last use.
     const cleanup = report.cleanup
@@ -175,7 +176,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(report.links.remoteThread).toEqual({ select: 'nod_laptop:r1', dialog: false })
 
     // With every rule off, Clean up now says why it is disabled and asks for nothing.
-    expect(report.noRule).toEqual({ disabled: true, title: CLEANUP_COPY.noRule, policy: { schemaVersion: 1, worktrees: { removeDays: null, trimDays: null, subagentDays: null } }, runCallsAdded: 0 })
+    expect(report.noRule).toEqual({ disabled: true, title: CLEANUP_COPY.noRule, policy: { schemaVersion: 1, worktrees: { removeDays: null, trimDays: null, subagentDays: null, lowDiskFreeGb: null } }, runCallsAdded: 0 })
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited?.catch(() => undefined) }
     if (dirname(directory) !== temporaryRoot || !basename(directory).startsWith('mousse-storage-settings-')) throw new Error('Refusing cleanup outside owned storage settings fixture directory')

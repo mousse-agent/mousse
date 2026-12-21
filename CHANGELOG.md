@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
+- When a drive holding worktrees has less than 10 GB free, Mousse trims dependency folders from the worktrees used longest ago until there is room again.
 - A finished dispatch's worktree is now saved and removed right away, and a thread whose worktree folder is missing comes back from its latest turn.
 - Settings → Storage no longer shows the browser captures rule, the paused cleanup notice or the recommended rules notice, which no longer did anything.
 - Picking Browser in a bot's side panel now shows one new tab instead of two.

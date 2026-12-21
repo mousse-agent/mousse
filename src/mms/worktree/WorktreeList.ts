@@ -320,7 +320,12 @@ export class WorktreeList {
     return handed
   }
 
-  /** The person keeps the worktree ready (Settings → Storage), or no longer does: a kept one is never trimmed or removed. */
+  /** The record as held now, without waiting: for a check that must not await (right before a rename). Undefined before the list is read. */
+  peek(id: string): WorktreeRecord | undefined {
+    return this.byId.get(id)
+  }
+
+  /** Marks the worktree "Keep ready" (never trimmed or removed), or clears it. */
   async setKeepReady(id: string, keepReady: boolean): Promise<WorktreeRecord | undefined> {
     await this.ready()
     await this.update(id, (current) => current.keepReady === keepReady ? undefined : { ...current, keepReady })

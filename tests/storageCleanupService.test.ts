@@ -50,6 +50,7 @@ interface FixtureOptions {
   codeHost?: { cachedDefaultBranch(cwd: string): string | undefined }
   thread?: Record<string, unknown>
   measure?: typeof measureTree
+  freeSpace?: (path: string) => Promise<number | undefined>
 }
 
 function fixture(options: FixtureOptions = {}) {
@@ -80,7 +81,7 @@ function fixture(options: FixtureOptions = {}) {
   const thread = { id: 'task', name: 'Task one', projectId: 'project-1', createdAt: OLD.toISOString(), ...options.thread }
   const service = new StorageCleanupService({
     store, threads: { getThread: (id) => id === 'task' && options.listed !== false ? thread as never : undefined }, policy,
-    idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure
+    idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure, freeSpace: options.freeSpace
   })
   const f = { root, home, location, repo, repositoryId, worktree, branch, sha, store, coordinator, clockState, policy, service, thread, now, list, admin }
   age(f)
@@ -97,7 +98,7 @@ function setPolicy(f: Fixture, patch: { worktrees?: Partial<StoragePolicy['workt
   const policy: StoragePolicy = {
     schemaVersion: 1,
     // Trimming is off unless a test turns it on, so the removal rule's tests see only their own rows.
-    worktrees: { removeDays: null, trimDays: null, subagentDays: null, ...patch.worktrees }
+    worktrees: { removeDays: null, trimDays: null, subagentDays: null, lowDiskFreeGb: null, ...patch.worktrees }
   }
   return f.policy.configure(policy, true)
 }
@@ -389,5 +390,98 @@ describe('trim rule', () => {
     expect(existsSync(worktree)).toBe(!removed)
     expect(existsSync(join(f.worktree, 'node_modules'))).toBe(true)
     expect(report.items.filter((entry) => entry.rule === 'worktree-unused' || entry.rule === 'worktree-trim').map((entry) => [entry.rule, entry.threadId, entry.outcome])).toEqual(removed ? [['worktree-unused', 'sub', 'removed']] : [])
+  }, 60_000)
+})
+
+describe('low disk', () => {
+  // The inputs: free space below the setting or not (a faked reading that grows by 3 GB for each worktree whose
+  // node_modules is gone); how recently each worktree was used (the order, and under an hour); in use in another profile;
+  // kept ready. Trimming itself (what a folder is) is tested in dependencyTrim.test.ts.
+  const GB = 1024 ** 3
+  /** Another thread of the profile with a worktree of its own, a node_modules in it, last used at `usedAt`. */
+  async function another(f: Fixture, id: string, usedAt: number): Promise<string> {
+    const location = join(f.home, 'thread-data', id); mkdirSync(location, { recursive: true })
+    writeFileSync(join(location, 'meta.json'), JSON.stringify({ id, name: id }))
+    f.store.registerTask({ taskId: id, location })
+    const worktree = join(f.home, 'repositories', f.repositoryId, 'worktrees', 'threads', id, 'main'), branch = `mousse/thread/${id}/main`
+    git(f.repo, ['worktree', 'add', '-q', '-b', branch, worktree])
+    writeFileSync(join(location, 'workspace.json'), JSON.stringify({ schemaVersion: 1, threadId: id, worktreePath: worktree, branch, repositoryId: f.repositoryId, retainedRef: `refs/mousse/threads/${id}/main`, baseSha: f.sha, headSha: f.sha, lifecycle: 'ready' }))
+    await f.list.register({ path: worktree, repositoryId: f.repositoryId, branch, owner: { kind: 'thread', profileId: 'test', threadId: id } }, usedAt)
+    modules(worktree)
+    const admin = git(worktree, ['rev-parse', '--path-format=absolute', '--git-dir'])
+    for (const file of [join(admin, 'index'), join(admin, 'logs', 'HEAD')]) utimesSync(file, new Date(usedAt), new Date(usedAt))
+    return worktree
+  }
+  const modules = (worktree: string) => { mkdirSync(join(worktree, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(worktree, 'node_modules', 'pkg', 'index.js'), 'x') }
+  const trimmed = (worktree: string) => !existsSync(join(worktree, 'node_modules'))
+  function lowDisk(startGb: number) {
+    const worktrees: string[] = []
+    const reads: string[] = []
+    const freeSpace = async (path: string) => { reads.push(path); return (startGb + 3 * worktrees.filter(trimmed).length) * GB }
+    const f = fixture({ freeSpace })
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
+    modules(f.worktree); worktrees.push(f.worktree)
+    setPolicy(f, { worktrees: { lowDiskFreeGb: 10 } })
+    return { f, worktrees, reads }
+  }
+
+  it('trims the least recently used worktrees until the drive has the setting free, then stops', async () => {
+    const { f, worktrees } = lowDisk(5)
+    const hour = 3_600_000
+    // Last used 90 days ago (the fixture's thread), 5 hours, 3 days and 2 days ago, made in that order.
+    worktrees.push(await another(f, 'five-hours', Date.now() - 5 * hour), await another(f, 'three-days', Date.now() - 72 * hour), await another(f, 'two-days', Date.now() - 48 * hour))
+    const report = (await f.service.checkLowDisk())!
+    expect(worktrees.map(trimmed)).toEqual([true, false, true, false])
+    expect(report.items.map((entry) => [entry.threadId, entry.outcome, entry.reason])).toEqual([
+      ['task', 'removed', 'Trimmed because the drive had less than 10 GB free: node_modules'],
+      ['three-days', 'removed', 'Trimmed because the drive had less than 10 GB free: node_modules']
+    ])
+    // Trimmed only: nothing was saved or removed.
+    expect(worktrees.every((worktree) => existsSync(join(worktree, 'a.txt')))).toBe(true)
+    expect((await f.list.atPath(f.worktree))!.state.kind).toBe('trimmed')
+  }, 60_000)
+
+  it('skips a worktree in use in any profile, one kept ready and one used in the last hour, and then lets the drive be', async () => {
+    const { f, worktrees, reads } = lowDisk(1)
+    const busy = await another(f, 'busy', Date.now() - 48 * 3_600_000)
+    const kept = await another(f, 'kept', Date.now() - 48 * 3_600_000)
+    const recent = await another(f, 'recent', Date.now() - 30 * 60_000)
+    worktrees.push(busy, kept, recent)
+    f.list.addUseCheck('another-profile', (record) => record.path === busy ? 'A terminal is open in this worktree' : undefined)
+    await f.list.setKeepReady((await f.list.atPath(kept))!.id, true)
+    const report = (await f.service.checkLowDisk())!
+    expect(worktrees.map(trimmed)).toEqual([true, false, false, false])
+    expect(report.items.map((entry) => entry.threadId)).toEqual(['task'])
+    // Still low with nothing left to trim: the next looks neither walk the worktrees nor report anything.
+    expect((await f.service.checkLowDisk())!.items).toEqual([])
+    const readsBefore = reads.length
+    expect((await f.service.checkLowDisk())!.items).toEqual([])
+    expect(reads.length).toBe(readsBefore)
+  }, 60_000)
+
+  it('does nothing but read free space once when the drive has room', async () => {
+    const { f, worktrees, reads } = lowDisk(50)
+    worktrees.push(await another(f, 'old', Date.now() - 72 * 3_600_000))
+    const report = (await f.service.checkLowDisk())!
+    expect(report.items).toEqual([])
+    expect(worktrees.map(trimmed)).toEqual([false, false])
+    // One read for the one volume both worktrees are on.
+    expect(reads).toHaveLength(1)
+    expect(worktrees).toContain(reads[0])
+  }, 60_000)
+
+  it('reports a worktree that cannot be looked at and goes on to trim the next one', async () => {
+    const { f, worktrees } = lowDisk(5)
+    // Used longest ago, but its thread's lifecycle record cannot be read.
+    const broken = await another(f, 'broken', OLD.getTime() - 86_400_000)
+    writeFileSync(f.store.recordPath('broken'), '{ not json')
+    worktrees.push(broken)
+    const report = (await f.service.checkLowDisk())!
+    // The report lists removed rows first; the broken worktree came first in the pass.
+    expect(report.items.map((entry) => [entry.threadId, entry.outcome, entry.reason])).toEqual([
+      ['task', 'removed', 'Trimmed because the drive had less than 10 GB free: node_modules'],
+      ['broken', 'kept', expect.stringContaining('Lifecycle source unreadable')]
+    ])
+    expect(worktrees.map(trimmed)).toEqual([true, false])
   }, 60_000)
 })

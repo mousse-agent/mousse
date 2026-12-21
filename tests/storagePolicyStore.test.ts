@@ -15,7 +15,7 @@ function fixture(onConfigured?: () => void) {
 }
 const valid = (worktrees: Partial<StoragePolicy['worktrees']> = {}): StoragePolicy => ({
   schemaVersion: 1,
-  worktrees: { removeDays: 14, trimDays: 3, subagentDays: 1, ...worktrees }
+  worktrees: { removeDays: 14, trimDays: 3, subagentDays: 1, lowDiskFreeGb: 10, ...worktrees }
 })
 
 describe('StoragePolicyStore', () => {
@@ -62,7 +62,7 @@ describe('StoragePolicyStore', () => {
   it('reads a policy saved before the trim rules existed with trimming on at its defaults, and keeps a trim rule turned off', () => {
     const f = fixture(); mkdirSync(f.store.root, { recursive: true })
     writeFileSync(join(f.store.root, 'storage-policy.json'), JSON.stringify({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false }, browser: { captureDays: null } }))
-    expect(f.policy.policy().worktrees).toEqual({ removeDays: null, trimDays: 3, subagentDays: 1 })
+    expect(f.policy.policy().worktrees).toEqual({ removeDays: null, trimDays: 3, subagentDays: 1, lowDiskFreeGb: 10 })
     expect(f.policy.configure(valid({ trimDays: null, subagentDays: 7 }), true).worktrees).toMatchObject({ trimDays: null, subagentDays: 7 })
     expect(new StoragePolicyStore(f.store).policy().worktrees).toMatchObject({ trimDays: null, subagentDays: 7 })
   })
