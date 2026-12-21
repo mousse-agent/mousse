@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Picking Browser in a bot's side panel now shows one new tab instead of two.
 - Deleting a thread is faster, and its worktrees are now saved instead of kept on disk, so they no longer fill it up.
 - Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
 - Bug reports still go through when one Mousse Plus server is down.
@@ -27,6 +28,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
 - Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.
 - A bot's browser tabs now show even when the thread right panel is closed.
+- Opening a new browser tab from your phone no longer crashes the desktop app while the phone controls the browser.
 - Hosted Mousse Groups now receive new messages live without a manual refresh, and if live updates drop they quietly reconnect and check for new messages in the background.
 - Group chats now use the same message box as personal bot chats, with emoji, dictation, keyboard shortcuts, and the `@` bot picker built in. Attachments stay hidden until Groups support files.
 - Group chats now open a bot picker when you type `@`, send resolved bot mentions when the Group engine supports them, and show a plain notice instead of silently ignoring `@Name` when it does not or when the bot is not in the channel.
@@ -270,6 +272,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 - Your Mousse ID now shows its picture and username in the sidebar and in Settings.
 - You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
+- The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

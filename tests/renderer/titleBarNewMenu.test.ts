@@ -92,6 +92,29 @@ describe('a plain click', () => {
     expect(useChatsStore.getState().newChatOpen).toBe(false)
   })
 
+  it('keeps the project picker open for a double-click or a drag out of the dialog, and closes on a standalone backdrop click', () => {
+    act(() => useAppStore.setState({ projects: [project] }))
+    act(() => pencil().click())
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="New thread"]')
+    const backdrop = dialog()!.parentElement!
+    const input = dialog()!.querySelector<HTMLInputElement>('[role="combobox"]')!
+
+    // Second click of a double-click on the pencil lands on the newly mounted backdrop with detail 2.
+    pointer(backdrop, 'pointerdown')
+    act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })) })
+    expect(dialog()).not.toBeNull()
+
+    // Dragging from the search input to the backdrop dispatches a backdrop click with detail 1.
+    pointer(input, 'pointerdown')
+    act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+    expect(dialog()).not.toBeNull()
+
+    // A deliberate standalone backdrop click still closes it.
+    pointer(backdrop, 'pointerdown')
+    act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+    expect(dialog()).toBeNull()
+  })
+
   it('still starts a thread while the menu is open, and closes it', () => {
     tabTo(pencil())
     expect(menu()).not.toBeNull()

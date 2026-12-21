@@ -50,7 +50,15 @@ app.whenReady().then(async () => {
   }
 
   const html = 'data:text/html,' + encodeURIComponent('<input id="draft"><div style="height:3000px"></div>')
+  // A phone can move its browser hold to a new tab before the first navigation.
+  tabs.setPageSize(a, { width: 390, height: 700, scale: 2 })
+  tabs.setPageSize(b, { width: 390, height: 700, scale: 2 })
+  tabs.setPageSize(b, null)
   await Promise.all([first.loadURL(html), second.loadURL(html)])
+  assert.equal(await first.executeJavaScript('screen.width'), 390)
+  assert.notEqual(await second.executeJavaScript('screen.width'), 390)
+  tabs.setPageSize(a, null)
+  assert.equal(await first.executeJavaScript('screen.width'), await second.executeJavaScript('screen.width'))
   const checkColor = async (id: string, channel: number) => {
     // X11 can deliver the previous compositor frame immediately after a DOM edit.
     const deadline = performance.now() + 1500

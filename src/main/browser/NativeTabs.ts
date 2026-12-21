@@ -59,6 +59,7 @@ type Tab = {
   focusRead?: { version: number; at: string; moves: number }
   /** Phone viewport emulation while a phone holds control (`setPageSize`), absent for the desktop layout. */
   pageSize?: BrowserHostPageSize
+  readyForEmulation: boolean
 }
 
 /** What the registry tells its host. Each callback names a tab that is still listed, except `closed`. */
@@ -471,6 +472,16 @@ export class NativeTabs {
     }
     page.on('did-start-loading', changed)
     page.on('did-stop-loading', changed)
+    page.on('dom-ready', () => {
+      const tab = this.tabs.get(id)
+      if (!tab) return
+      tab.readyForEmulation = true
+      if (tab.pageSize) this.applyPageSize(tab)
+    })
+    page.on('render-process-gone', () => {
+      const tab = this.tabs.get(id)
+      if (tab && page.isCrashed()) tab.readyForEmulation = false
+    })
     page.on('did-start-navigation', (details) => {
       if (details.isMainFrame) bumpDocument()
     })
@@ -537,6 +548,7 @@ export class NativeTabs {
       owner,
       documentVersion: 1,
       locked: false,
+      readyForEmulation: false,
       usedAt: Date.now(),
       ...(openerId ? { openerId } : {}),
       ...(downloadDir ? { downloadDir } : {})
@@ -595,7 +607,8 @@ export class NativeTabs {
   private applyPageSize(tab: Tab): void {
     const next = tab.pageSize
     const contents = tab.view.webContents
-    if (!contents.isDestroyed()) {
+    // Electron's emulation calls dereference the renderer's view, which a fresh tab does not have yet.
+    if (tab.readyForEmulation && !contents.isDestroyed() && !contents.isCrashed()) {
       if (next) {
         const screenPosition = next.width < 768 ? 'mobile' : 'desktop'
         const scale = tab.mount.kind === 'hidden'
