@@ -21,8 +21,7 @@ import { qualifyId } from '../../../src/shared/threadRef'
 import { accessPreset } from '../../../src/shared/net/accessPresets'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../src/shared/bots/personal/manifest'
 import type { ProviderUsage } from '../../../src/shared/providerAuth'
-import { keepUsage } from '../../../src/mms/protocol/usageReads'
-import { usageWatch } from '../../../src/mms/protocol/usageWatch'
+import { keepUsage, usageStore } from '../../../src/mms/usage/UsageStore'
 import { Fabric, codeOf, type Computer } from './harness'
 
 describe('setting up a bot of another computer from a window', () => {
@@ -222,7 +221,7 @@ describe('setting up a bot of another computer from a window', () => {
       { id: 'zai', instanceId: 'entry-b', label: 'Router B', models: [{ id: 'model-b', label: 'Model B' }, { id: 'model-b2', label: 'Model B2' }] }
     ] as never)
     const listed = vi.spyOn(owner.mms.providerAccess, 'usageSlots').mockReturnValue([{ id: 'entry-a', label: 'Router A', instanceId: 'entry-a' }, { id: 'entry-b', label: 'Router B', instanceId: 'entry-b' }])
-    const leased = vi.spyOn(usageWatch(owner.mms), 'watch').mockReturnValue(true)
+    const leased = vi.spyOn(usageStore(owner.mms), 'watch').mockReturnValue(true)
     const reading = (id: string, left: number): ProviderUsage => ({ id, label: id, status: 'available', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: left }] })
     bots.setOwnerSlots(keeper, { talk: { instanceId: 'entry-a', model: 'model-a' } })
     const before = viewer.events.length

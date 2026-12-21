@@ -80,32 +80,40 @@ html[data-acrylic='true'] .app .usage-rail-page {
   font-size: var(--settings-fs-small);
 }
 
-/* One row per limit window: label and share used, a bar, then when it resets. Rows sit 14px apart,
-   the parts of a row 6px apart. */
+/* Tight single-line limit rows: label, slim bar, percentage left · reset. Wraps cleanly on narrow cards. */
 .usage-windows {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: var(--space-12) 0;
+  gap: var(--space-8);
+  padding: var(--space-8) 0;
 }
 
 .usage-window {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: var(--settings-fs-row);
-}
-
-.usage-window-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-12);
+  display: grid;
+  grid-template-columns: minmax(76px, 1.05fr) minmax(56px, 1fr) auto;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: var(--settings-fs-small);
+  line-height: 1.3;
 }
 
 .usage-window-label {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.usage-window-bar .usage-bar {
+  height: 6px;
+}
+
+.usage-window-meta {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .usage-window-used {
@@ -114,8 +122,20 @@ html[data-acrylic='true'] .app .usage-rail-page {
 }
 
 .usage-window-reset {
-  font-size: var(--settings-fs-small);
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
+}
+
+@container (max-width: 340px) {
+  .usage-window {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--space-4);
+  }
+
+  .usage-window-bar {
+    grid-column: 1 / -1;
+    order: 3;
+  }
 }
 
 /* Levels (lib/subscriptionUsage.ts usageLevel): plenty above 50% left, getting low to 25%, low under 25%,
@@ -247,9 +267,26 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 }
 
 .usage-provider-read-at {
-  font-size: var(--settings-fs-small);
+  font-size: 11.5px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* Concise reason why a shown reading couldn't be refreshed. */
+.usage-provider .settings-group-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.usage-stale-reason {
+  color: color-mix(in srgb, var(--warning) 75%, var(--text-secondary));
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+html[data-theme='high-contrast'] .usage-stale-reason {
+  color: var(--warning);
 }
 
 /* The computer picker sits beside the title, before Refresh. */
@@ -270,10 +307,24 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 }
 
 /* A provider read through a CLI API proxy: the gear sits right after the title. */
+.usage-provider .settings-group-head {
+  margin-bottom: var(--space-4);
+  gap: var(--space-8);
+}
+
+.usage-provider .settings-group-head-text {
+  gap: 2px;
+}
+
 .usage-provider .settings-group-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4);
+}
+
+.usage-provider .settings-group-rows {
+  --settings-surface-x: var(--space-12);
 }
 
 .usage-settings-btn {
@@ -378,17 +429,17 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 /* A cell bar is too thin for the feathered top line; its lit edge and gloss stay. */
 .usage-bar.is-cell .usage-bar-fill::after { display: none; }
 
-/* Several accounts in one card: a summary strip of each limit across them, then a table. */
+/* Several accounts in one card: a compact summary strip of each limit across them, then a table. */
 .usage-multi {
   container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: var(--space-12);
-  padding: var(--space-12) 0;
+  gap: var(--space-8);
+  padding: var(--space-8) 0;
 }
 
 .usage-provider-active {
-  font-size: var(--settings-fs-small);
+  font-size: 11.5px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -396,17 +447,17 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 .usage-summary {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-12) var(--space-24);
-  padding: var(--space-12) var(--space-12);
+  gap: var(--space-8) var(--space-16);
+  padding: var(--space-8) var(--space-12);
   border-radius: 10px;
   background: color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 
 .usage-summary-col {
   display: flex;
-  flex: 1 1 150px;
+  flex: 1 1 140px;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-4);
   min-width: 0;
 }
 
@@ -426,30 +477,30 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 }
 
 .usage-summary-value {
-  font-size: 20px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
 }
 
 .usage-summary-value .settings-muted {
-  font-size: var(--settings-fs-small);
+  font-size: 11.5px;
   font-weight: 400;
 }
 
-/* The table: Account, then a column per limit. No row borders; rows sit about 10px apart. */
+/* The table: Account, then a column per limit. No row borders; tight rows for high density. */
 .usage-table {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   padding: 0 var(--space-4);
 }
 
 .usage-table-row {
   display: grid;
-  grid-template-columns: minmax(120px, 1.4fr) repeat(var(--usage-limit-columns), minmax(72px, 1fr));
+  grid-template-columns: minmax(112px, 1.4fr) repeat(var(--usage-limit-columns), minmax(68px, 1fr));
   align-items: center;
-  gap: var(--space-16);
+  gap: var(--space-12);
 }
 
 .usage-table-heading {
@@ -482,12 +533,12 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: hsl(var(--usage-avatar-hue) 42% 52%);
   color: #fff;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   line-height: 1;
 }
@@ -502,7 +553,7 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 .usage-table-cell {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -728,6 +779,8 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  font-size: 14px;
+  line-height: 1.25;
 }
 
 .usage-provider .settings-group-icon {
@@ -786,7 +839,7 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 .usage-skeleton-label { width: 96px; height: 10px; }
 .usage-skeleton-value { width: 48px; height: 10px; }
 .usage-skeleton-big { width: 72px; height: 18px; }
-.usage-skeleton-bar { width: 100%; height: 8px; }
+.usage-skeleton-bar { width: 100%; height: 6px; }
 .usage-skeleton-cellbar { width: 100%; height: 5px; }
 .usage-skeleton-reset { width: 120px; height: 9px; }
 .usage-skeleton-figure { width: 110px; height: 10px; }
@@ -1639,7 +1692,7 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
   container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-16);
+  gap: var(--space-12);
 }
 
 @container (min-width: 760px) {
@@ -1663,6 +1716,19 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
   background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
 }
 
+/* Limit trends keeps its own hairline frame, so its disclosure stays bare with no outer surface. */
+.usage-limits > .usage-trends-section {
+  background: transparent;
+}
+
+.usage-trends-section > .usage-section-head {
+  padding: var(--space-4) var(--space-8);
+}
+
+.usage-trends-section > .ui-collapse > .ui-collapse-clip > .usage-section-body {
+  padding: var(--space-4) 0 0;
+}
+
 .usage-limits > .usage-error,
 .usage-limits > .usage-empty,
 .usage-limits > .usage-hidden-footer {
@@ -1679,12 +1745,13 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 /* Even pace on a limit's bar: a thin tick where the share left would be by now if use were spread evenly. */
 .usage-window-bar {
   position: relative;
+  min-width: 0;
 }
 
 .usage-bar-pace {
   position: absolute;
-  top: -3px;
-  bottom: -3px;
+  top: -2px;
+  bottom: -2px;
   width: 2px;
   margin-left: -1px;
   border-radius: 1px;

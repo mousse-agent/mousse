@@ -15,7 +15,8 @@ window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEv
 
 const { BotSidePanel, useBotSidePanel, forgetBotSides } = await import('../../src/renderer/components/bots/BotSidePanel')
 const { MainViewPanel } = await import('../../src/renderer/components/MainViewPanel')
-const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
+const { usePanelTargetStore, useBotPanelTarget, currentPanelTarget } = await import('../../src/renderer/stores/panelTargetStore')
+const { useInboxStore } = await import('../../src/renderer/components/automations/inbox/inboxStore')
 const { useNativeBrowserStore } = await import('../../src/renderer/stores/nativeBrowserStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 
@@ -147,5 +148,31 @@ describe("a bot's browser in its side panel", () => {
     renderPanel({ open: true, closing: false, botTarget: null })
     await settle()
     expect(useNativeBrowserStore.getState().panelShowing).toBe(false)
+  })
+})
+
+describe("a bot's chat as the panel's target", () => {
+  const binding = { profileId: 'prf_one', botId: localBot.id, homeThreadId: HOME, remote: false, open: true, fullScreen: false }
+  let shown: ReturnType<typeof useBotPanelTarget> | undefined
+  function Target() { shown = useBotPanelTarget(); return null }
+
+  afterEach(() => {
+    usePanelTargetStore.getState().unbind(localBot.id)
+    useInboxStore.setState({ pane: 'run', openRunId: null, inbox: null })
+  })
+
+  it("keeps the bot's panel after a run's thread was opened on the Automations page and the page closed", async () => {
+    useAppStore.setState({ sidebarMode: 'chats', scheduledOpen: false })
+    usePanelTargetStore.getState().bind(binding)
+    // The inbox keeps the run it had open after its page closes.
+    useInboxStore.setState({ pane: 'run', openRunId: 'run-1', inbox: { runs: [{ id: 'run-1', threadId: 'run-thread' }] } as never })
+    act(() => root.render(createElement(Target)))
+    expect(shown?.botId).toBe(localBot.id)
+    expect(currentPanelTarget()).toMatchObject({ kind: 'bot', botId: localBot.id })
+    // While the page is on screen showing that run's thread, the panel serves the thread.
+    act(() => useAppStore.setState({ scheduledOpen: true, activeThreadId: 'run-thread' }))
+    expect(shown).toBeNull()
+    expect(currentPanelTarget()).toEqual({ kind: 'thread', threadId: 'run-thread' })
+    act(() => useAppStore.setState({ scheduledOpen: false }))
   })
 })

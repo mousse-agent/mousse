@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import type { HookCallback, Options } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
-import type { ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import type { ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { NeutralTool } from '../../src/shared/harness/tools'
@@ -51,7 +51,7 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
   const root = temp('claude-warm-files-')
   const scratch = temp('claude-warm-scratch-')
   /** A chat turn of the bot: `warm` is what `BotEngine.authorityFor` sets for the chat's own turns. */
-  const lockedTurn = (options: { warm?: string; tools?: NeutralTool[]; systemPrompt?: string; commandsRefused?: string } = {}): ClaudeLockedTurn => {
+  const lockedTurn = (options: { warm?: string; tools?: NeutralTool[]; systemPrompt?: string; commandsRefused?: string } = {}): ClaudeBotTurn => {
     const controller = new AbortController()
     const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1',
@@ -65,7 +65,6 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
     const warm = 'warm' in options ? options.warm : 'chat:activation:grant-1'
     return {
       authority: { ...authority, ...(warm ? { warm } : {}) },
-      ownerEntry: true,
       cwd: root,
       // A refused command: the sandbox can't start here, so the gate refuses it.
       commands: options.commandsRefused ? { kind: 'unavailable', refusal: options.commandsRefused } : { kind: 'open' },
@@ -76,7 +75,7 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
   }
   let head: string | null = null
   let seq = 0
-  const turn = async (locked: ClaudeLockedTurn, model = 'sonnet') => {
+  const turn = async (locked: ClaudeBotTurn, model = 'sonnet') => {
     const text = await service.chat({ threadId: 'bot-home', cwd: root, model, prompt: 'hi', locked, ...(head ? { headEntryId: head } : {}), onText: vi.fn() })
     head = `h${++seq}`
     service.commitConversation('bot-home', head)

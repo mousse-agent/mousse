@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DictationSelection } from '../src/shared/dictation'
 import { VoiceSession } from '../src/renderer/voice/VoiceSession'
+import type { SpeechAttachments } from '../src/renderer/readAloud/speechText'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
 import type { StreamingReadOptions } from '../src/renderer/readAloud/readAloudStore'
 import { VAD_FRAME_SAMPLES } from '../src/renderer/voice/vad'
@@ -70,7 +71,7 @@ class VadWorker extends EventTarget {
 
 function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> = () => null) {
   const replies = new Set<(value: VoiceReply) => void>()
-  const ends = new Set<(turnId: string, error?: string) => void>()
+  const ends = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
   const target: VoiceTarget = {
     send: vi.fn(async () => {}),
     onReply: (listener) => { replies.add(listener); return () => { replies.delete(listener) } },
@@ -85,7 +86,9 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
     tool: (turnId = 'reply', rowId = `${turnId}:tool`, toolCategory?: VoiceReply['toolCategory']) => {
       for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread', ...(toolCategory ? { toolCategory } : {}) })
     },
-    end: (turnId = 'reply', error?: string) => { for (const listener of ends) listener(turnId, error) },
+    end: (turnId = 'reply', error?: string, attachments?: SpeechAttachments) => {
+      for (const listener of ends) listener(turnId, error, attachments)
+    },
     subscriptions: () => replies.size + ends.size
   }
 }
@@ -98,6 +101,7 @@ let abortAudio: ReturnType<typeof vi.fn>
 let finishAudio: ReturnType<typeof vi.fn>
 let appendAudio: ReturnType<typeof vi.fn>
 let pauseAudio: ReturnType<typeof vi.fn>
+let setHighlightKeyAudio: ReturnType<typeof vi.fn>
 let audio: StreamingReadOptions
 let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value: number }; drain: ReturnType<typeof vi.fn>; setEnabled: (enabled: boolean) => void }
 const closePcm = vi.fn()
@@ -155,7 +159,8 @@ beforeEach(() => {
     finishAudio = vi.fn(() => resolve())
     appendAudio = vi.fn()
     pauseAudio = vi.fn()
-    return { done, append: appendAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio }
+    setHighlightKeyAudio = vi.fn()
+    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio }
   })
 })
 
@@ -327,7 +332,8 @@ it('closes after the closing reply finishes playing when voice.end targets this 
     finishAudio = vi.fn()
     appendAudio = vi.fn()
     pauseAudio = vi.fn()
-    return { done, append: appendAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio }
+    setHighlightKeyAudio = vi.fn()
+    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio }
   })
   const snapshots: string[] = []
   session = new VoiceSession({ target: chat.target, onChange: (snap) => snapshots.push(snap.state), endGraceMs: 0 })
@@ -358,6 +364,40 @@ it('closes after the closing reply finishes playing when voice.end targets this 
   expect(session.snapshot.error).toBeUndefined()
   expect(mic.stop).toHaveBeenCalledOnce()
   expect(releaseMicrophone).toHaveBeenCalledWith(7)
+})
+
+it('speaks unmentioned end-of-turn attachments on both prose and attachment-only turns, and skips mentioned ones', async () => {
+  await start()
+  // Prose turn with unmentioned file attachment appends ref before finishing.
+  chat.reply('Here is the summary.', 't1')
+  chat.end('t1', undefined, { files: 1 })
+  expect(appendAudio).toHaveBeenLastCalledWith("There's a file attached in chat for your reference.", 'synthetic')
+  expect(finishAudio).toHaveBeenCalledTimes(1)
+
+  // Attachment-only turn opens a fresh speaker and speaks the reference.
+  mocks.startStreamingSpeaker.mockClear()
+  chat.end('t2', undefined, { applets: ['Timer'] })
+  expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
+  expect(appendAudio).toHaveBeenLastCalledWith('The Timer applet is in chat for your reference.', 'synthetic')
+  expect(finishAudio).toHaveBeenCalledTimes(1)
+
+  // Already-mentioned attachment is skipped.
+  mocks.startStreamingSpeaker.mockClear()
+  chat.reply("I've attached the report file below.", 't3')
+  chat.end('t3', undefined, { files: 1 })
+  expect(appendAudio).toHaveBeenLastCalledWith("I've attached the report file below.")
+})
+
+it('switches highlight key when a new row initially arrives empty and later receives text', async () => {
+  await start()
+  chat.reply('First row.', 't1', 'r1')
+  expect(audio.highlightKey).toBe('message:r1')
+  chat.reply('', 't1', 'r2')
+  expect(setHighlightKeyAudio).not.toHaveBeenCalled()
+  chat.reply('Second row.', 't1', 'r2')
+  expect(appendAudio).toHaveBeenCalledWith('', 'tool')
+  expect(setHighlightKeyAudio).toHaveBeenCalledWith('message:r2')
+  expect(appendAudio).toHaveBeenLastCalledWith('Second row.')
 })
 
 it('still ends cleanly when a closing turn finishes with no spoken reply', async () => {

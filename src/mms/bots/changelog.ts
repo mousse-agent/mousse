@@ -311,6 +311,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 57,
     date: '2026-12-12',
     text: "You can run on your owner's OpenCode entry, for chat and work. There you can read, search, change files and use the web as your permissions allow, but you have no shell: run commands with watch_start or secret_run. model_list says which entries you can run on now."
+  },
+  {
+    id: 58,
+    date: '2026-12-21',
+    text: 'When your owner\'s request goes to work, always say in one short line what you are doing, however quick the work is; never end a handoff with [SILENT]. Whatever you write then reaches them as written.',
+    gone: [/when it will take over a minute; else end with exactly \[SILENT\]/i, /what you're doing, or end with exactly \[SILENT\]/i]
   }
 ]
 

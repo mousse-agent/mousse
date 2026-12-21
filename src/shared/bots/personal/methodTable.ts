@@ -207,10 +207,11 @@ export const BOT_METHODS = {
   // the web itself.
   // Version 2: `width` reads the picture drawn as wide as the box that shows it (`BOT_FILE_PICTURES_VERSION`).
   'bots.chat.webPicture': { level: 'use', local: chat(['botId', 'messageId', 'src', 'offset', 'width']), remote: reads(['botId', 'messageId', 'src'], ['offset', 'width'], 2), refs: BY_BOT },
+  // Version 2: `answers`, a card of a thread's questions answered together, in place of one `choice`.
   'bots.questions.answer': {
     level: 'use',
-    local: chat(['botId', 'questionId', 'choice', 'clientRequestId']),
-    remote: chats(['botId', 'questionId', 'choice', 'clientRequestId']), refs: BY_BOT
+    local: chat(['botId', 'questionId', 'choice', 'answers', 'clientRequestId']),
+    remote: chats(['botId', 'questionId', 'clientRequestId'], ['choice', 'answers'], 2), refs: BY_BOT
   },
   'bots.memory.edit': { level: 'full', local: chat(['botId', 'id', 'text']), remote: writes(['botId', 'id', 'text']), refs: BY_BOT },
   // A held action runs within the permissions the bot already has: sending it grants nothing.

@@ -35,7 +35,7 @@ import type { Options, SDKUserMessage, SpawnedProcess, SpawnOptions } from '@ant
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { systemTempDirs } from '../../src/mms/bots/grants/compile'
-import { claudeOwnStorage, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { claudeOwnStorage, type ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { lockedEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -637,30 +637,27 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     expect(run.leftBehind()).toEqual([])
   }, 120_000)
 
-  it.skipIf(!hasBinary)(`a bot on a locked entry: only Mousse's own server, the grant gate sees its calls, and nothing is on the command line or in the environment${NO_BINARY}`, async () => {
+  it.skipIf(!hasBinary)(`a bot on the owner's entry: only Mousse's own server, the grant gate sees its calls, and nothing is on the command line or in the environment${NO_BINARY}`, async () => {
     const run = await rig({
       bot: [
         { name: 'ToolSearch', input: { query: 'select:mcp__mousse__ping,mcp__mousse__secret', max_results: 5 } },
         { name: 'mcp__mousse__ping', input: {} },
         { name: 'mcp__mousse__secret', input: {} }
       ]
-    }, { locked: true })
+    })
     const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation',
       permissions: { tools: ['read'], appTools: ['ping'], mcp: [], skills: [], workspace: { roots: [run.dirs.root], access: 'read', scratch: run.dirs.scratch } },
       waiting: () => false, counters: { charge: vi.fn(() => ({ ok: true as const, count: 1 })) as never },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
-    const pids: number[] = []
-    const locked: ClaudeLockedTurn = { authority, ledger: run.ledger, cwd: run.dirs.scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.', onProcess: (pid) => pids.push(pid) }
+    const locked: ClaudeBotTurn = { authority, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.' }
     // The bridge offered the MCP relay too: a bot's turn never attaches it.
     const text = await run.service.chat({
-      threadId: 'bot-thread', cwd: run.dirs.scratch, model: 'claude-sonnet-4-5', prompt: 'PLAN:bot', permissionMode: 'full', locked,
+      threadId: 'bot-thread', cwd: run.dirs.files, model: 'claude-sonnet-4-5', prompt: 'PLAN:bot', permissionMode: 'full', locked,
       mcp: { url: `${run.mcp.url}/mcp`, token: TOKEN, relay: { url: `${run.mcp.url}/relay`, revision: 'r1' } }, onText: () => undefined
     })
     expect(text).toContain('done')
-    // Mousse's own spawn ran it, and what it was started with holds no credential.
-    expect(pids).toHaveLength(1)
     expect(run.started).toHaveLength(1)
     clean(run.started[0]!)
     console.info(`[#358 evidence] bot: command line of the running process: ${run.started[0]!.commandLine}; variables at the spawn seam: ${Object.keys(run.started[0]!.env).sort().join(',')}`)
@@ -690,7 +687,7 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
     // The owner's entry where no sandbox is proven: the command runs outside any sandbox, as the owner allowed.
-    const locked: ClaudeLockedTurn = { authority, ownerEntry: true, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'open' }, temps: [], systemPrompt: 'You are a test bot.' }
+    const locked: ClaudeBotTurn = { authority, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'open' }, temps: [], systemPrompt: 'You are a test bot.' }
     const text = await run.service.chat({ threadId: 'bot-thread', cwd: run.dirs.files, model: 'claude-sonnet-4-5', prompt: 'PLAN:shell', permissionMode: 'ask', locked, mcp: { url: `${run.mcp.url}/mcp`, token: TOKEN }, onText: () => undefined })
     expect(text).toContain('done')
     expect(run.started).toHaveLength(1)
@@ -739,7 +736,7 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
       waiting: () => false, counters: { charge: vi.fn(() => ({ ok: true as const, count: 1 })) as never },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
-    const locked: ClaudeLockedTurn = { authority, ownerEntry: true, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'held', network: 'blocked' }, temps: systemTempDirs(), systemPrompt: 'You are a test bot.' }
+    const locked: ClaudeBotTurn = { authority, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'held', network: 'blocked' }, temps: systemTempDirs(), systemPrompt: 'You are a test bot.' }
     const text = await run.service.chat({ threadId: 'bot-thread', cwd: run.dirs.files, model: 'claude-sonnet-4-5', prompt: 'PLAN:reach', permissionMode: 'ask', locked, mcp: null, onText: () => undefined })
     expect(text).toContain('done')
     const said = run.anthropic.results('reach').join('\n')

@@ -77,6 +77,18 @@ describe('bot method params', () => {
       expect(parseShownFileRef(other)).toBeUndefined()
   })
 
+  it('takes a question\'s answer from another device as one tap, or a card\'s answers together, never both', () => {
+    const base = { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', clientRequestId: 'r-q' }
+    expect(validateRemoteBotParams('bots.questions.answer', { ...base, choice: 'Yes' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.questions.answer', { ...base, answers: [{ choice: 'Yes' }, { text: '  my own\nwords ' }] })).toBeTruthy()
+    // Neither, both, none, an answer that is both a tap and words, and more answers than a card holds.
+    bad('bots.questions.answer', base)
+    bad('bots.questions.answer', { ...base, choice: 'Yes', answers: [{ choice: 'Yes' }] })
+    bad('bots.questions.answer', { ...base, answers: [] })
+    bad('bots.questions.answer', { ...base, answers: [{ choice: 'Yes', text: 'No' }] })
+    bad('bots.questions.answer', { ...base, answers: [{ choice: 'a' }, { choice: 'b' }, { choice: 'c' }, { choice: 'd' }] })
+  })
+
   it('tells an SVG by its name as a file system keeps it, and by its bytes however they are written', () => {
     for (const name of ['a.svg', 'evil.svg.', 'EVIL.SVG ', 'a.svgz..', 'x.SvG. .']) expect(isSvgName(name)).toBe(true)
     for (const name of ['x.svg.png', 'svg', 'a.png.']) expect(isSvgName(name)).toBe(false)

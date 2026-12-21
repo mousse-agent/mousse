@@ -27,7 +27,7 @@ function entry(patch: Partial<AdmissionEntry> & { decision?: OneShotRouteDecisio
   const { decision: given, hidden = false, local = false, ...rest } = patch
   const decision = 'decision' in patch ? given : { route: { id: 'acp:generic' as const, facts: GENERIC_ACP_FACTS } }
   return {
-    instanceId: 'x', label: 'Agent', enabled: true, stopped: false, signedOut: false, locked: false, checked: true,
+    instanceId: 'x', label: 'Agent', enabled: true, stopped: false, signedOut: false, checked: true,
     route: () => decision,
     model: () => ({ hidden, local }),
     identity: () => ({ ...IDENTITY }),
@@ -39,16 +39,13 @@ const MODEL: OneShotBinding = { kind: 'model', instanceId: 'x', model: 'm' }
 const LOCAL = (resident: boolean): OneShotBinding => ({ kind: 'local_thread', instanceId: 'x', model: 'm', resident })
 
 describe('admit', () => {
-  // Inputs: the entry (gone, retired, off, stopped, bot-only, signed out, unchecked), its route (none, refused,
-  // in-process, launched), the model (hidden, a local server's), the binding (a model, a local thread warm or cold)
-  // and the operation (a thread's, a bot's).
+  // Inputs: the entry (gone, retired, off, stopped, signed out, unchecked), its route (none, refused, in-process,
+  // launched), the model (hidden, a local server's) and the binding (a model, a local thread warm or cold). The
+  // operation does not change admission: no entry runs bots only.
   const rows: Array<[string, OneShotOp, OneShotBinding, AdmissionEntry | undefined, string | 'plan']> = [
     ['an entry that is gone', 'thread_title', MODEL, undefined, 'unknown_entry'],
     ['a turned-off entry', 'thread_title', MODEL, entry({ enabled: false }), 'disabled'],
     ['an entry stopped while requests ran', 'thread_title', MODEL, entry({ stopped: true }), 'stopped'],
-    ['a bot-only entry, for a thread', 'thread_title', MODEL, entry({ locked: true }), 'locked'],
-    ['a bot-only entry, for a bot\u2019s name', 'bot_name', MODEL, entry({ locked: true }), 'plan'],
-    ['a bot-only entry, for a bot\u2019s digest', 'bot_digest', MODEL, entry({ locked: true }), 'plan'],
     ['a signed-out entry', 'thread_title', MODEL, entry({ signedOut: true }), 'signed_out'],
     ['a driver with no route', 'thread_title', MODEL, entry({ decision: undefined }), 'no_route'],
     ['a refused route', 'thread_title', MODEL, entry({ decision: { refused: 'Not proven for 9.9.9.' } }), 'refused'],

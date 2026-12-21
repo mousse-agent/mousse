@@ -328,8 +328,7 @@ describe('a bot’s turn on OpenCode', () => {
 describe('the gateway holds a bot on any runtime that says it can', () => {
   it('OpenCode holds a bot through its approvals, withholds only its shell, and keeps a pick on it as picked', async () => {
     const driver = opencodeDriver()
-    expect(driver.botAuthority?.({})).toBe(true)
-    expect(driver.botApprovals?.({})).toBe(true)
+    expect(driver.caps({}).botControl).toBe('approvals')
     for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
     expect(driver.botWithheldTools?.({})).toEqual(OPENCODE_BOT_WITHHELD)
     // No command of OpenCode's own runs for a bot, so with the sandbox on its work is never held back for one.
@@ -358,11 +357,11 @@ describe('the gateway holds a bot on any runtime that says it can', () => {
 
   it('a runtime registered with bot approvals holds a bot whatever it is called; one that approves tools itself does not', () => {
     const adapter = { driver: 'acp', capabilities: { humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'none', events: 'rich', containment: 'weak', historyInjection: 'prompt', mcp: true, childPolicy: 'isolated_only' }, configured: () => true, startTurn: async () => { throw new Error('unused') } } as never
-    const holds: HarnessDriver = { ...adapterDriver(adapter, { toolControl: 'approval_only' }), botAuthority: () => true, botApprovals: () => true }
+    const holds: HarnessDriver = adapterDriver(adapter, { toolControl: 'approval_only', botControl: 'approvals' })
     let stored: unknown = { 'acp:example': { driver: 'acp', enabled: true } }
     const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
     expect(testHarness({ drivers: [holds], instances }).canHoldBot('acp:example', botPolicy)).toEqual({ ok: true })
-    const approvesItself: HarnessDriver = adapterDriver(adapter, { toolControl: 'uncontrolled' })
-    expect(testHarness({ drivers: [approvesItself], instances }).canHoldBot('acp:example', botPolicy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', reason: expect.stringMatching(/cannot hold a bot to its permissions/) } })
+    const approvesItself: HarnessDriver = adapterDriver(adapter, { toolControl: 'uncontrolled', botControl: 'none' })
+    expect(testHarness({ drivers: [approvesItself], instances }).canHoldBot('acp:example', botPolicy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: expect.arrayContaining(['botControl']), reason: 'This agent can run tools without asking Mousse.' } })
   })
 })

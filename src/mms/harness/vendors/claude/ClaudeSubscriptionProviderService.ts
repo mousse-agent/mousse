@@ -45,7 +45,7 @@ import type { McpAttachment, McpRelayAttachment } from '../../../run/mcp/MousseM
 import { TURN_TOKEN_KEY } from '../../../run/mcp/appTools/registry'
 import type { LoginSession } from '../../../providers/LoginSession'
 import { lockedEnv, withEnforced } from '../../env'
-import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeHeldCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
+import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_BOT_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeHeldCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeBotGate, claudeBotOptions, claudeBotSettingsFile, claudeOwnStorage, type ClaudeBotTurn } from '../../claude/botTurn'
 import {
   claudeExtraArgs,
   cliFingerprint,
@@ -129,7 +129,7 @@ const HARD_PARTS = ['instance', 'folder', 'instructions', 'Mousse server or its 
 const ACCOUNT_PART = HARD_PARTS.indexOf('account')
 const TURN_CREDENTIALS_PART = HARD_PARTS.indexOf('turn credentials')
 
-/** Removes the folder of a bot process's settings file (`claudeLockedSettingsFile`) once nothing reads it. Never throws. */
+/** Removes the folder of a bot process's settings file (`claudeBotSettingsFile`) once nothing reads it. Never throws. */
 function removeSettingsFolder(folder: string): void {
   try {
     rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -309,14 +309,12 @@ export type ClaudeSubscriptionChatInput = {
   /** The MCP servers and skills the user enabled in Mousse; absent attaches none. */
   integrations?: ClaudeTurnIntegrations
   /**
-   * A bot's turn (PR 6 §3): it runs under the locked profile's options (`claudeLockedOptions`:
-   * Claude Code's asking mode, no settings files, plugins or user MCP servers) with Mousse's grant
-   * gate on every call. On a locked instance it also runs in the locked environment, as one query; on the owner's own
-   * entry (`ownerEntry`) in that entry's environment, with their sign-in, where a chat turn without Bash runs on the
-   * chat's warm process (`botKeepsWarm`) and every other turn is one query. Integrations and the thread's permission
-   * mode do not apply.
+   * A bot's turn: it runs under `claudeBotOptions` (Claude Code's asking mode, no settings files,
+   * plugins or user MCP servers) with Mousse's grant gate on every call, in the owner entry's
+   * environment with their sign-in. A chat turn runs on the chat's warm process (`botKeepsWarm`)
+   * and every other turn is one query. Integrations and the thread's permission mode do not apply.
    */
-  locked?: ClaudeLockedTurn
+  locked?: ClaudeBotTurn
   /**
    * The turn is one Claude started itself, because a background task finished: it joins that turn on
    * the thread's live query and pushes no prompt.
@@ -385,8 +383,8 @@ type TurnContext = {
   restricted: boolean
   /** The thread's permission mode this turn runs in (already lowered when Claude Code refuses to bypass). */
   permissionMode: ThreadPermissionMode
-  /** A locked turn's grant gate: it decides every call, and nobody is asked. */
-  locked?: ClaudeLockedGate
+  /** A bot turn's grant gate: it decides every call, and nobody is asked. */
+  locked?: ClaudeBotGate
 }
 type Dependencies = {
   /** The entry this service runs (default the built-in `claude`): a single request's place is recorded under it. */
@@ -490,12 +488,6 @@ type Dependencies = {
    * there. A refused turn starts no Claude Code.
    */
   turnSettings?: (cwd: string) => Promise<{ settings?: SdkSettings; refuse?: string }>
-  /**
-   * A locked instance's environment for a turn in `scratch` (`lockedEnv`, PR 6 §2): built from
-   * nothing, with the instance's home; `finalEnv` still applies its key after. Absent: the instance
-   * is not locked, and a locked turn is refused.
-   */
-  lockedEnv?: (scratch: string) => NodeJS.ProcessEnv
   /** The channel the user's MCP servers reach Claude Code through at its start (default: the platform's; tests). */
   startupChannel?: ClaudeStartupChannel
   /** Whether this computer's Claude Code policy forbids added MCP servers (default `claudeMcpPolicyForbidsAdded`; tests). */
@@ -1687,9 +1679,7 @@ export class ClaudeSubscriptionProviderService {
    */
   private oneShotOptions(controller: AbortController): Options {
     // The folder is each process's place (`openOneShot`).
-    const base = this.dependencies.lockedEnv
-      ? this.housekeepingOptions('', controller)
-      : this.options('', controller, this.finalEnv({ ...claudeSignInEnvironment(this.environment()), ...this.entrypointEnv(this.environment()) }))
+    const base = this.options('', controller, this.finalEnv({ ...claudeSignInEnvironment(this.environment()), ...this.entrypointEnv(this.environment()) }))
     return {
       ...base,
       // One request on the wire: no retry of a 429 or a 5xx, and no second, non-streaming request after a failed stream
@@ -2543,24 +2533,9 @@ export class ClaudeSubscriptionProviderService {
       includePartialMessages: true
     }
   }
-  /**
-   * The options of a query that runs no turn (model discovery, usage). A locked entry's run as its
-   * turns do: in a folder of Mousse's own, with no settings files, plugins, launch arguments or MCP
-   * servers, and the locked environment; every other entry's run as the user set Claude Code up.
-   */
+  /** The options of a query that runs no turn (model discovery, usage). */
   private housekeepingOptions(cwd: string, controller: AbortController): Options {
-    const lockedEnv = this.dependencies.lockedEnv
-    if (!lockedEnv) return this.options(cwd, controller)
-    const folder = join(this.dir, 'locked')
-    mkdirSync(join(folder, 'tmp'), { recursive: true, mode: 0o700 })
-    return {
-      ...this.options(folder, controller, this.finalEnv(lockedEnv(folder))),
-      settingSources: [],
-      strictMcpConfig: true,
-      plugins: [],
-      extraArgs: {},
-      mcpServers: {}
-    }
+    return this.options(cwd, controller)
   }
   async refreshModels(cwd: string, signal?: AbortSignal): Promise<void> {
     // A refresh before the first sign-in check (or after it went stale) checks first.
@@ -2952,14 +2927,13 @@ export class ClaudeSubscriptionProviderService {
 
   /**
    * Whether a bot's turn runs on a warm process kept between its turns (`acquireLive` with `bot`), as threads do: a chat
-   * turn (the engine marks it, `BotAuthority.warm`) on the owner's own entry, where the process is the SDK's and the turn's
-   * signal ends it. A turn may be offered commands: one that runs a command marks its process to close when it ends
-   * (`ClaudeLockedGate`'s `onCommand`, before the call is let through), and the close ends everything it started
-   * (`closeBotLive`), so nothing a command started runs on into a later turn. A turn on a locked entry, whose processes
-   * the bot supervisor holds per dispatch, and every work or run turn stay one process per turn.
+   * turn (the engine marks it, `BotAuthority.warm`), where the process is the SDK's and the turn's signal ends it. A turn
+   * may be offered commands: one that runs a command marks its process to close when it ends (`ClaudeBotGate`'s
+   * `onCommand`, before the call is let through), and the close ends everything it started (`closeBotLive`), so nothing
+   * a command started runs on into a later turn. Every work or run turn stays one process per turn.
    */
-  private botKeepsWarm(turn: ClaudeLockedTurn): boolean {
-    return Boolean(this.liveConfig && turn.ownerEntry && turn.authority.warm)
+  private botKeepsWarm(turn: ClaudeBotTurn): boolean {
+    return Boolean(this.liveConfig && turn.authority.warm)
   }
   /** Closes a live process and ends everything it started. */
   private closeLiveSession(threadId: string, live: LiveSession<TurnContext>, reason: 'closed' | 'idle' | 'idle-cap' = 'closed'): void {
@@ -3668,29 +3642,27 @@ export class ClaudeSubscriptionProviderService {
     if (this.activeThreads.has(input.threadId))
       throw new Error('A Claude turn is already running for this thread')
     const locked = input.locked
-    if (locked && (input.continuation || (!locked.ownerEntry && !this.dependencies.lockedEnv)))
+    if (locked && input.continuation)
       throw new AppError({
         code: 'policy_unenforceable',
-        message: input.continuation ? 'A bot turn never continues work Claude Code started itself.' : 'This Claude Code entry is not locked, so it cannot run a bot.',
+        message: 'A bot turn never continues work Claude Code started itself.',
         errorInfo: { category: 'unavailable', retryable: false }
       })
     this.activeThreads.add(input.threadId)
-    // A locked turn takes none of the user's MCP servers or skills.
+    // A bot turn takes none of the user's MCP servers or skills.
     const integrations = locked ? undefined : input.integrations
     // No MCP credential is in Claude Code's environment, which every command it runs inherits: the servers, their
     // secrets resolved, go through a channel it reads at its start or over its input (`launch`, #358).
-    // A locked turn's environment is built from nothing (`lockedEnv`), with the instance's key last.
+    // A bot turn's environment is built from nothing (`lockedEnv`), with the owner's sign-in added.
     // The compaction threshold is set over both: Claude Code's own session holds the tool calls and
     // results that fill its context, so only its auto-compact can keep it under the threshold.
     const compaction = this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked))
     // Bot turns start with the platform allowlist. The owner's entry keeps only its sign-in,
     // including one stored in Claude settings, since the turn loads none of those settings.
     const ownerEnv = this.environment()
-    const baseEnv = locked && !locked.ownerEntry
-      ? this.dependencies.lockedEnv!(locked.cwd)
-      : locked
-        ? claudeSignInEnvironment(ownerEnv, {}, lockedEnv({ platform: process.platform, base: ownerEnv, driver: 'claude', credential: 'subscription', scratch: locked.authority.workspace?.scratch ?? locked.cwd }))
-        : ownerEnv
+    const baseEnv = locked
+      ? claudeSignInEnvironment(ownerEnv, {}, lockedEnv({ platform: process.platform, base: ownerEnv, driver: 'claude', credential: 'subscription', scratch: locked.authority.workspace?.scratch ?? locked.cwd }))
+      : ownerEnv
     const entrypoint = this.entrypointEnv(baseEnv)
     // A bot turn always defers Mousse's tools behind Claude Code's tool search (the bot's tool catalogue, docs/plans/
     // bot-context.md §15): its tool list stays names only, whatever the size of the list or Claude Code's own default.
@@ -4043,13 +4015,13 @@ export class ClaudeSubscriptionProviderService {
     const threadMode: ThreadPermissionMode = (requestedMode === 'full' && bypassDisabled) || (requestedMode === 'auto' && claudeAutoModeDisabled(this.environment(), { cwd: input.cwd }))
       ? 'accept_edits'
       : requestedMode
-    const turn: TurnContext = { input, controller, integrations, editCounter, restricted, permissionMode: threadMode, ...(lockedTurn ? { locked: new ClaudeLockedGate(lockedTurn, Boolean(input.mcp), () => { if (live?.meta.bot) live.meta.closeAfterTurn = true }) } : {}) }
+    const turn: TurnContext = { input, controller, integrations, editCounter, restricted, permissionMode: threadMode, ...(lockedTurn ? { locked: new ClaudeBotGate(lockedTurn, Boolean(input.mcp), () => { if (live?.meta.bot) live.meta.closeAfterTurn = true }) } : {}) }
     // The bot's private temporary folder is in use until this turn ends; the last of its turns to end empties it.
     const releaseBotTemp = botTemp ? holdClaudeBotTemp(botTemp.dir) : undefined
-    // The folder of the turn's settings file (`claudeLockedSettingsFile`), removed when it ends.
+    // The folder of the turn's settings file (`claudeBotSettingsFile`), removed when it ends.
     let lockedSettingsFolder: string | undefined
     try {
-      const owner = !locked || locked.ownerEntry === true
+      const owner = true
       /**
        * A turn whose sign-in check gave no answer ends before anything reaches Claude Code, refused or stopped during the
        * retry. The saved session holds what it held: its fingerprint goes back and the next turn may continue it. Mousse
@@ -4160,7 +4132,7 @@ export class ClaudeSubscriptionProviderService {
         // Not the token: a new one for the same tools is given to the running process (`renewMousseServer`).
         input.mcp ? [input.mcp.url, input.mcp.tools ?? null] : null,
         readOnlyChild,
-        botWarm ? claudeBotLaunchKey(botWarm, claudeLockedOptions(lockedTurn!, { env, mousseTools: Boolean(input.mcp) }), flags) : null,
+        botWarm ? claudeBotLaunchKey(botWarm, claudeBotOptions(lockedTurn!, { env, mousseTools: Boolean(input.mcp) }), flags) : null,
         signIn.identity ?? null,
         credentialKey ?? null
       ]
@@ -4276,25 +4248,16 @@ export class ClaudeSubscriptionProviderService {
           ...this.permissionCallbacks(turnOf)
         }
       }
-      // A locked turn: the locked profile over everything above, and nothing that would widen it.
+      // A bot turn: its options over everything above, and nothing that would widen it.
       const lockedOptions = (settingsFolder: string, sdkController: AbortController, turnOf: () => TurnContext): Options => {
         const base = buildOptions(sdkController, turnOf, false)
-        const spawnLocked = locked!.ownerEntry ? undefined : claudeLockedSpawn({
-          onProcess: locked!.onProcess,
-          onWindowsTree: (tree) => this.trackWindowsTree(tree)
-        })
-        const own = claudeLockedOptions(lockedTurn!, {
+        const own = claudeBotOptions(lockedTurn!, {
           env,
-          mousseTools: Boolean(input.mcp),
-          // On the owner's entry the process is the turn's own and the SDK's: the turn's signal ends it.
-          ...(spawnLocked ? { spawn: (options) => {
-            if (this.stopped) throw new Error('Claude provider is stopped')
-            return spawnLocked(options)
-          } } : {})
+          mousseTools: Boolean(input.mcp)
         })
         const settings = { ...(typeof base.settings === 'object' ? base.settings : {}), ...(own.settings as SdkSettings) }
-        const options: Options = { ...base, ...own, settings: claudeLockedSettingsFile(settings, settingsFolder) }
-        for (const name of CLAUDE_LOCKED_REMOVED_OPTIONS) delete options[name]
+        const options: Options = { ...base, ...own, settings: claudeBotSettingsFile(settings, settingsFolder) }
+        for (const name of CLAUDE_BOT_REMOVED_OPTIONS) delete options[name]
         // The same thread's own session resumes; nothing else is carried over.
         if (resume) options.resume = resume
         return options

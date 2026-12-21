@@ -451,7 +451,7 @@ function FileLinkAnchor({ href, path, children, ...props }: ComponentProps<"a"> 
         {...bind}
         href={href}
         onClick={(event) => { event.preventDefault(); routeLink(href); }}
-        className="an-md-link"
+        className="an-md-link an-md-file-link"
       >
         <LinkLabel href={href}>{children}</LinkLabel>
       </a>

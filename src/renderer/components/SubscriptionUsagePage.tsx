@@ -8,11 +8,11 @@ import { paceRemaining } from '../lib/usagePace'
 import { accountTrendProviders, type LimitTrend, type LimitTrendRange } from '../../shared/limitTrends'
 import { LimitTrendsReplyError, parseLimitTrends } from '../lib/limitTrends'
 import { machineStatusLabel } from '../lib/storageUsage'
-import { parseRemoteUsageLimits, remoteUsageFailure } from '../lib/remoteUsageLimits'
+import { parseRemoteUsageLimits, REMOTE_READING_BACKOFF_MS, remoteUsageFailure, remoteUsageReading } from '../lib/remoteUsageLimits'
 import { AlertTriangle, ExternalLink, RefreshCw } from '../lib/icons'
 import { useComputers } from '../lib/computers'
 import {
-  ALL_COMPUTERS, THIS_COMPUTER, planCreditsLabel, resetsLabel, totalResets, formatResetLine, orderUsageWindows, remainingNow, rememberedUsageComputer, rememberUsageComputer, resetTooltip, shortUsageNote,
+  ALL_COMPUTERS, THIS_COMPUTER, planCreditsLabel, resetsLabel, totalResets, formatResetShort, formatWindowUnknown, orderUsageWindows, remainingNow, rememberedUsageComputer, rememberUsageComputer, resetPassed, resetTooltip, shortUsageNote, staleReasonLabel,
   usageLevel, usageReadAtLabel, usageReadingTime, usageRows, usageRunningLow, usageSelection, type AccountUsage, type ComputerUsage, resetEffect, resetOutcomeText
 } from '../lib/subscriptionUsage'
 import { useAppStore } from '../stores/appStore'
@@ -37,7 +37,7 @@ import { onProviderSignInChanged } from '../lib/providerSnapshots'
 import { usageInstanceId } from '../lib/usageSections'
 import { UsageCardSkeleton, UsageCollapsibleSection, UsageListRow, UsageRefreshButton } from './UsageSections'
 import { motionAllowed } from './ui/Collapse'
-import { orderAttention, rememberedSectionOpen, rememberSectionOpen, slotSection, usageSection } from '../lib/usageSections'
+import { orderAttention, rememberedSectionOpen, rememberSectionOpen, slotSection, usageOmitted, usageSection } from '../lib/usageSections'
 import { applyAccount, applyFailure, applyPreview, applyProvider, entriesResponse, keepCached, loadingIds as entriesLoading, recentlyRead, refreshEntries, removeEntry, startEntries, type UsageEntry } from '../lib/progressiveUsage'
 import { openProvider } from '../lib/settingsNavigation'
 import '../styles/settings.css'
@@ -47,24 +47,28 @@ import '../styles/usage.css'
 export const USAGE_REFRESH_MS = 5 * 60_000
 
 /**
- * One limit window: its label and the share left on one line, a bar filled to what is left (it drains
- * as the limit is used; it and the share take their level's colour), and when it resets under the
- * bar. An unknown share leaves the bar empty; a reset that has passed reads as 100% left.
+ * One limit window as a tight single-line row: label, slim bar filled to what is left, and percentage
+ * left with its countdown. An unknown share leaves the bar empty; a passed reset reads "Unknown · reset passed".
  */
 function UsageBarRow({ entry, now }: { entry: ProviderUsageWindow; now: number }) {
   const remaining = remainingNow(entry, now)
-  const passed = remaining === 100 && entry.resetsAt !== undefined && Date.parse(entry.resetsAt) <= now
-  const reset = passed ? undefined : formatResetLine(entry.resetsAt, now)
-  const pace = paceRemaining(entry, now)
+  const expired = remaining === undefined && resetPassed(entry.resetsAt, now)
+  const reset = expired ? undefined : formatResetShort(entry.resetsAt, now)
+  const pace = remaining === undefined ? undefined : paceRemaining(entry, now)
+  const tooltip = expired ? 'Reset passed — awaiting fresh reading' : resetTooltip(entry.resetsAt, now)
   return <div className="usage-window" data-testid="usage-window" data-remaining={remaining ?? 'unknown'}>
-    <div className="usage-window-head">
-      <span className="usage-window-label">{entry.label}</span>
-      <span className="usage-window-used usage-level-text" {...(remaining === undefined ? {} : { 'data-usage-level': usageLevel(remaining) })}>{remaining === undefined ? <span className="settings-muted">Unknown</span> : <>{remaining}% <span className="settings-muted">left</span></>}</span>
-    </div>
+    <span className="usage-window-label" title={entry.label}>{entry.label}</span>
     <div className="usage-window-bar" title={pace === undefined ? undefined : paceTitle(remaining, pace)}>
-      <UsageBar remaining={remaining} label={entry.label} {...(pace === undefined ? {} : { pace })} />
+      <UsageBar remaining={remaining} label={entry.label} size="summary" {...(pace === undefined ? {} : { pace })} />
     </div>
-    {reset && <div className="usage-window-reset settings-muted" title={resetTooltip(entry.resetsAt, now)}>{reset}</div>}
+    <span className="usage-window-meta" title={tooltip}>
+      {remaining === undefined
+        ? <span className="settings-muted">{formatWindowUnknown(entry.resetsAt, now)}</span>
+        : <>
+            <span className="usage-window-used usage-level-text" data-usage-level={usageLevel(remaining)}>{remaining}% <span className="settings-muted">left</span></span>
+            {reset && <span className="usage-window-reset settings-muted">· {reset}</span>}
+          </>}
+    </span>
   </div>
 }
 
@@ -128,10 +132,12 @@ const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = f
   const refreshThis = () => onRefresh(provider.id)
   // Another computer's card names the account its limits belong to, so the same provider on two computers is told apart.
   const account = !local ? provider.signedInAs?.email ?? (provider as AccountUsage).accountLabel : undefined
+  const stale = staleReasonLabel(provider.staleReason)
   return <SettingsGroup
     // A proxy is named in the gear's tooltip, not in the title.
     title={provider.source && !provider.proxy ? `${usageProviderTitle(provider)} · ${provider.source}` : usageProviderTitle(provider)}
     icon={providerLogo(provider.id)}
+    description={stale ? <span className="usage-stale-reason" data-testid="usage-stale-reason">{stale}</span> : undefined}
     titleAction={account || provider.plan || multi || planCreditsLabel(provider.planCredits) || resetsLabel(provider.resets) || (provider.proxy && onSaveProxyKey && onClearProxyKey && local)
       ? <>
           {account && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-account">{account}</span>}
@@ -278,6 +284,7 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   const confirmReset = useCallback((provider: ProviderUsage) => void runResetRef.current(provider), [])
   const startReset = useCallback((providerId: string) => setResetFlow({ providerId, phase: 'confirm' }), [])
   const cancelReset = useCallback(() => setResetFlow(null), [])
+  const [trendsOpen, setTrendsOpen] = useState<boolean | undefined>(() => rememberedSectionOpen('trends'))
   const [otherOpen, setOtherOpen] = useState<boolean | undefined>(() => rememberedSectionOpen('other'))
   const [attentionOpen, setAttentionOpen] = useState<boolean>(() => rememberedSectionOpen('attention') ?? false)
   const readAt = usage ? usageReadingTime(usage.fetchedAt) : undefined
@@ -285,11 +292,12 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   // Each computer's hide rule applies to its own readings before accounts are matched across computers, so a reading
   // hidden here never takes a shown one from another computer down with it.
   // A provider still on its way keeps its placeholder: whether Claude has the proxy's numbers is known only once read.
-  const shownHere = (usage?.providers ?? []).filter((provider) => !hiddenClaude(provider) || !!loadingIds?.has(provider.id))
+  const shownHere = (usage?.providers ?? []).filter((provider) => !usageOmitted(provider) && (!hiddenClaude(provider) || !!loadingIds?.has(provider.id)))
   // Another computer's Claude has no proxy here: it is hidden only when that computer sent no numbers for it.
   const shownThere = (computers ? remote ?? [] : []).map((reading) => ({
     ...reading,
     providers: reading.providers.filter((provider) =>
+      !usageOmitted(provider) &&
       !(provider.id === CLAUDE_USAGE_ID && provider.windows.length === 0 && !provider.accounts?.length && !provider.signedOut && provider.status !== 'error'))
   }))
   const fromOthers = new Set<ProviderUsage>(shownThere.flatMap((reading) => reading.providers))
@@ -330,6 +338,9 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
     {...(onReconnect && !pickedOther ? { onReconnect } : {})}
     {...(onRefreshProvider && localRow(row) ? { onRefresh: refreshOne, refreshing: !!refreshingIds?.has(row.provider.id) } : {})}
   />
+  // Collapse Limit trends by default once 3+ subscription cards are shown, so accounts sit above the fold.
+  const trendsShown = trendsOpen ?? (usage !== null && subscriptions.length < 3)
+  const toggleTrends = () => { const next = !trendsShown; setTrendsOpen(next); rememberSectionOpen('trends', next) }
   const otherShown = otherOpen ?? subscriptions.length === 0
   const toggleOther = () => { const next = !otherShown; setOtherOpen(next); rememberSectionOpen('other', next) }
   const toggleAttention = () => { const next = !attentionOpen; setAttentionOpen(next); rememberSectionOpen('attention', next) }
@@ -383,7 +394,15 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
         {/* Kept while Limits shows, so coming back draws the last reading at once. */}
         {history && <div id="usage-history-panel" role="tabpanel" aria-labelledby="usage-history-tab" hidden={tab === 'limits'}>{history}</div>}
         {showLimits && <div id="usage-limits-panel" {...(history ? { role: 'tabpanel', 'aria-labelledby': 'usage-limits-tab', className: 'usage-limits' } : {})}>
-          {history && limitTrends}
+          {history && limitTrends && <UsageCollapsibleSection
+            id="usage-trends"
+            title="Limit trends"
+            className="usage-trends-section"
+            open={trendsShown}
+            onToggle={toggleTrends}
+          >
+            {limitTrends}
+          </UsageCollapsibleSection>}
           {toolbar && refreshAll && <div className="usage-limits-actions">{refreshAll}</div>}
           {failed && <p className="usage-error" role="alert" data-testid="usage-error">
             <span>
@@ -513,33 +532,66 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   const remoteKey = remoteTargets.map((other) => `${other.id}\u0000${other.name}`).join('\u0001')
   const [remoteReads, setRemoteReads] = useState<Readonly<Record<string, ComputerUsage>>>({})
   const [remoteStatus, setRemoteStatus] = useState<Readonly<Record<string, RemoteUsageStatus>>>({})
-  const [remoteTick, setRemoteTick] = useState(0)
-  useEffect(() => {
-    if (!remoteKey) return
-    const timer = setInterval(() => setRemoteTick((tick) => tick + 1), USAGE_REFRESH_MS)
-    return () => clearInterval(timer)
-  }, [remoteKey])
   useEffect(() => {
     if (!remoteKey) return
     let current = true
     const targets = remoteKey.split('\u0001').map((row) => { const [id, name] = row.split('\u0000'); return { id: id!, name: name! } })
-    setRemoteStatus((shown) => Object.fromEntries(targets.map((target) => [target.id, { ...shown[target.id], loading: true }])))
-    for (const target of targets) {
+    const timers = new Map<string, ReturnType<typeof setTimeout>>()
+    const retries = new Map<string, number>()
+    const seq = new Map<string, number>()
+    const clearTimer = (id: string) => {
+      const timer = timers.get(id)
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timers.delete(id)
+      }
+    }
+    const fetchTarget = (target: { id: string; name: string }, isRetry: boolean) => {
+      clearTimer(target.id)
+      const run = (seq.get(target.id) ?? 0) + 1
+      seq.set(target.id, run)
+      if (!isRetry) setRemoteStatus((shown) => ({ ...shown, [target.id]: { ...shown[target.id], loading: true } }))
       void Promise.resolve()
         .then(() => window.mousse.platformRequest.request('bridge.hub.usageLimits', { target: target.id }))
         .then((reply) => {
           const reading = parseRemoteUsageLimits(reply, target)
-          if (!current) return
+          if (!current || seq.get(target.id) !== run) return
           setRemoteReads((shown) => ({ ...shown, [target.id]: reading }))
           setRemoteStatus((shown) => ({ ...shown, [target.id]: {} }))
+          if (remoteUsageReading(reading)) {
+            const attempt = retries.get(target.id) ?? 0
+            if (attempt < REMOTE_READING_BACKOFF_MS.length) {
+              retries.set(target.id, attempt + 1)
+              const timer = setTimeout(() => {
+                timers.delete(target.id)
+                fetchTarget(target, true)
+              }, REMOTE_READING_BACKOFF_MS[attempt]!)
+              timers.set(target.id, timer)
+            }
+          } else {
+            retries.delete(target.id)
+          }
         })
         .catch((error: unknown) => {
-          if (!current) return
+          if (!current || seq.get(target.id) !== run) return
+          retries.delete(target.id)
           setRemoteStatus((shown) => ({ ...shown, [target.id]: { failed: remoteUsageFailure(error, target.name) } }))
         })
     }
-    return () => { current = false }
-  }, [remoteKey, remoteTick])
+    const runCycle = () => {
+      for (const id of timers.keys()) clearTimer(id)
+      retries.clear()
+      for (const target of targets) fetchTarget(target, false)
+    }
+    runCycle()
+    const interval = setInterval(runCycle, USAGE_REFRESH_MS)
+    return () => {
+      current = false
+      clearInterval(interval)
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [remoteKey])
   const shownTargets = new Set<string>(remoteTargets.map((other) => other.id))
   // A computer whose last read failed shows nothing from before: its line says why.
   const remote = Object.values(remoteReads).filter((reading) => shownTargets.has(reading.id) && !remoteStatus[reading.id]?.failed)
@@ -680,7 +732,7 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   for (const agent of historyAgents) addProvider(agent, USAGE_AGENT_LABELS[agent])
   for (const trend of trendRead?.trends ?? []) addProvider(trend.id, trend.label.split(' · ')[0]!)
   for (const provider of usage?.providers ?? []) {
-    if (!hiddenClaude(provider)) addProvider(provider.id, provider.label)
+    if (!usageOmitted(provider) && !hiddenClaude(provider)) addProvider(provider.id, provider.label)
   }
   if (providerFamily && !providers.has(providerFamily)) addProvider(providerFamily, providerFamily)
   const trendsShown = trendRead?.source === trendSource && trendRead.range === trendRange
