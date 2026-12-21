@@ -206,8 +206,8 @@ async function run() {
   // The saved values reach the controls, and the rules say what they delete and never delete.
   evidence.initial = {
     remove: valueOf('storage-remove-select'),
-    trim: valueOf('storage-trim-select'), subagents: valueOf('storage-subagents-select'),
-    ruleRows: ['storage-trim', 'storage-subagents', 'storage-remove'].map((id) => ({ id, text: text(tid(id)) })),
+    trim: valueOf('storage-trim-select'), subagents: valueOf('storage-subagents-select'), lowDisk: valueOf('storage-low-disk-select'),
+    ruleRows: ['storage-trim', 'storage-subagents', 'storage-remove', 'storage-low-disk'].map((id) => ({ id, text: text(tid(id)) })),
     worktreesNote: text('#storage-worktrees .settings-group-desc'),
     groups: ['storage-worktrees', 'storage-usage', 'storage-cleanup'].map((id) => Boolean(document.getElementById(id))),
     machineSelect: Boolean($(tid('storage-machine-select'))),
@@ -267,6 +267,9 @@ async function run() {
   await pick('storage-subagents-select', 'off')
   await until(() => valueOf('storage-subagents-select') === 'off', 'subagents off')
   policy.subagentsOff = daemon.policy.worktrees.subagentDays
+  await pick('storage-low-disk-select', '20')
+  await until(() => valueOf('storage-low-disk-select') === '20', 'low disk 20')
+  policy.lowDisk20 = daemon.policy.worktrees.lowDiskFreeGb
   policy.otherRulesKept = structuredClone(daemon.policy)
   evidence.policy = policy
 
@@ -432,6 +435,8 @@ async function run() {
   await until(() => valueOf('storage-remove-select') === 'off', 'remove off again')
   await pick('storage-trim-select', 'off')
   await until(() => valueOf('storage-trim-select') === 'off', 'trim off')
+  await pick('storage-low-disk-select', 'off')
+  await until(() => valueOf('storage-low-disk-select') === 'off', 'low disk off')
   const planCallsBefore = callsOf('storage.cleanupPlan').length
   evidence.noRule = { disabled: $<HTMLButtonElement>(tid('storage-cleanup-button'))!.disabled, text: text(tid('storage-cleanup-now')), policy: structuredClone(daemon.policy) }
   $<HTMLButtonElement>(tid('storage-cleanup-button'))!.click()

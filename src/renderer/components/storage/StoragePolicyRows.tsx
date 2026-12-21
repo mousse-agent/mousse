@@ -8,6 +8,7 @@ import { Select } from '../ui/Select'
 const PRESET_DAYS = [7, 30, 90]
 const TRIM_DAYS = [1, 3, 7]
 const REMOVE_DAYS = [7, 14, 30]
+const LOW_DISK_GB = [5, 10, 20]
 const CUSTOM = 'custom'
 
 /** The one short line under a rule's title; the details are its tooltip. */
@@ -29,7 +30,7 @@ export const CUSTOM_DAYS_BOUND = `Enter a whole number of days from 1 to ${STORA
  * A days choice: off, the presets (7, 30, 90 unless given) or a number of the person's own. A custom number is checked
  * here and only a valid one is sent, so the daemon never sees 0 or 4000 from this page.
  */
-export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, label, onChange, presets = PRESET_DAYS, allowCustom = true, initialCustom = false, initialDraft = '' }: {
+export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, label, onChange, presets = PRESET_DAYS, allowCustom = true, initialCustom = false, initialDraft = '', unit = 'days', valueLabel }: {
   id: string
   testId: string
   /** Days, or null when the rule is off. */
@@ -44,13 +45,17 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
   allowCustom?: boolean
   initialCustom?: boolean
   initialDraft?: string
+  /** What the number counts (`days` unless given), after the custom field and in the bound. */
+  unit?: string
+  /** How a number reads in the list; "After N days" unless given. */
+  valueLabel?: (value: number) => string
 }) {
   const [custom, setCustom] = useState(initialCustom)
   const [draft, setDraft] = useState(initialDraft)
   const [invalid, setInvalid] = useState(false)
   const selected = custom ? CUSTOM : value === undefined ? '' : value === null ? offValue : String(value)
   const extra = typeof value === 'number' && !presets.includes(value) ? value : undefined
-  const dayLabel = (days: number) => `After ${days} ${days === 1 ? 'day' : 'days'}`
+  const dayLabel = valueLabel ?? ((days: number) => `After ${days} ${days === 1 ? 'day' : 'days'}`)
   const choose = (next: string) => {
     setInvalid(false)
     if (next === CUSTOM) { setCustom(true); setDraft(typeof value === 'number' ? String(value) : ''); return }
@@ -97,9 +102,9 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
         onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commit() } else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); leave() } }}
         onBlur={() => { if (draft.trim() === '') leave(); else commit() }}
       />
-      <span className="settings-muted">days</span>
+      <span className="settings-muted">{unit}</span>
     </span>}
-    {invalid && <span id={`${id}-bound`} className="storage-error" role="alert" data-testid={`${testId}-bound`}>{CUSTOM_DAYS_BOUND}</span>}
+    {invalid && <span id={`${id}-bound`} className="storage-error" role="alert" data-testid={`${testId}-bound`}>{unit === 'days' ? CUSTOM_DAYS_BOUND : CUSTOM_DAYS_BOUND.replace('days', unit)}</span>}
   </>
 }
 
@@ -173,6 +178,26 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
           label={STORAGE_RULE_COPY.remove.title}
           disabled={busy}
           onChange={(days) => setWorktrees({ removeDays: days })}
+        />}
+      />
+      <SettingsRow
+        data-testid="storage-low-disk"
+        title={STORAGE_RULE_COPY.lowDisk.title}
+        anchor="storage-low-disk"
+        htmlFor="storage-low-disk-select"
+        description={<RuleLine rule="lowDisk" />}
+        control={<DaysSelect
+          id="storage-low-disk-select"
+          testId="storage-low-disk-select"
+          value={policy ? policy.worktrees.lowDiskFreeGb : undefined}
+          offLabel="Off"
+          offValue="off"
+          presets={LOW_DISK_GB}
+          unit="GB"
+          valueLabel={(gb) => `${gb} GB free`}
+          label={STORAGE_RULE_COPY.lowDisk.title}
+          disabled={busy}
+          onChange={(gb) => setWorktrees({ lowDiskFreeGb: gb })}
         />}
       />
     </SettingsGroup>
