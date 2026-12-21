@@ -5,7 +5,7 @@
 import v8 from 'node:v8'
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine } from './threadDbEngine'
-import { finishRequest, runOp, takeRequest, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
+import { finishRequest, isFence, runOp, takeRequest, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
 const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort; idleCloseMs?: number } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
 
@@ -29,14 +29,18 @@ if (stats) {
 }
 
 if (data.role === 'write') {
+  /** Fences passed: `quiesce` and `closeAll` requests answered so far, counted as the daemon counts them when it sends them. */
+  let fence = 0
   const engine = new ThreadDbEngine({
     idleCloseMs: data.idleCloseMs ?? THREAD_DB_WRITE_IDLE_CLOSE_MS,
     checkpointOnClose: false,
     onOpenCount,
     // An idle database is checkpointed by the maintenance worker before this worker closes it (`closeIdle`), so the
-    // checkpoint SQLite runs at the last close never copies the WAL here, behind other threads' saves.
-    onIdle: (dir, uses) => {
-      try { parentPort!.postMessage({ maintenance: 'checkpoint', dir, uses }) } catch { /* closing */ }
+    // checkpoint SQLite runs at the last close never copies the WAL here, behind other threads' saves. The notice
+    // carries the connection's generation and how many fences (`quiesce`, `closeAll`) this worker had passed, so the
+    // daemon drops one a later fence made stale.
+    onIdle: (dir, generation) => {
+      try { parentPort!.postMessage({ maintenance: 'checkpoint', dir, generation, fence }) } catch { /* closing */ }
     }
   })
   parentPort!.on('message', (request: { id: number; op: string; args: unknown[] }) => {
@@ -46,6 +50,7 @@ if (data.role === 'write') {
     } catch (error) {
       reply = { id: request.id, ok: false, error: toWireError(error) }
     }
+    if (isFence(request.op)) fence += 1
     // The answer first, then the doorbell: the daemon matches answers by id and only waits on the doorbell (`threadDbClient`).
     data.port.postMessage(reply)
     Atomics.add(data.flag, 0, 1)

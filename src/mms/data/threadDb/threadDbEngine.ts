@@ -114,8 +114,11 @@ interface Connection {
   ino: number
   statements: Map<string, StatementSync>
   timer?: ReturnType<typeof setTimeout>
-  /** Counts each use, so an idle close asked for after one use does not close a connection used since (`closeIdle`). */
-  uses: number
+  /**
+   * The database's generation on this connection: it moves on with every use (every save among them), so a checkpoint
+   * or idle close asked for at one generation does nothing once the connection was used since (`closeIdle`).
+   */
+  generation: number
 }
 
 /** Flushes a file. Opened for writing: Windows flushes only a handle that may write. */
@@ -224,10 +227,10 @@ export class ThreadDbEngine {
     onOpenCount?: (count: number) => void
     /**
      * Called instead of closing a connection that went idle: the caller has its WAL checkpointed elsewhere first, then
-     * closes it with `closeIdle(dir, uses)`. SQLite checkpoints when the last connection to a database closes, so a
+     * closes it with `closeIdle(dir, generation)`. SQLite checkpoints when the last connection to a database closes, so a
      * connection closed before that checkpoint would copy the whole WAL into the database on this thread.
      */
-    onIdle?: (dir: string, uses: number) => void
+    onIdle?: (dir: string, generation: number) => void
   }) {}
 
   /** Open SQLite connections held by this engine (the memory monitor's count). */
@@ -264,23 +267,27 @@ export class ThreadDbEngine {
         db.close()
         throw error
       }
-      connection = { db, ino: stat.ino, statements: new Map(), uses: 0 }
+      connection = { db, ino: stat.ino, statements: new Map(), generation: 0 }
       this.connections.set(dir, connection)
       this.options.onOpenCount?.(this.connections.size)
     }
-    connection.uses += 1
-    if (connection.timer) clearTimeout(connection.timer)
-    if (this.options.idleCloseMs > 0) {
-      const idle = connection
-      const timer = setTimeout(() => {
-        idle.timer = undefined
-        if (this.options.onIdle) this.options.onIdle(dir, idle.uses)
-        else this.close(dir)
-      }, this.options.idleCloseMs)
-      timer.unref?.()
-      connection.timer = timer
-    }
+    connection.generation += 1
+    this.armIdle(dir, connection)
     return connection
+  }
+
+  /** Starts the connection's idle time again: once it passes unused, `onIdle` hears of it, or it closes. */
+  private armIdle(dir: string, connection: Connection): void {
+    if (connection.timer) clearTimeout(connection.timer)
+    connection.timer = undefined
+    if (this.options.idleCloseMs <= 0) return
+    const timer = setTimeout(() => {
+      connection.timer = undefined
+      if (this.options.onIdle) this.options.onIdle(dir, connection.generation)
+      else this.close(dir)
+    }, this.options.idleCloseMs)
+    timer.unref?.()
+    connection.timer = timer
   }
 
   private statement(connection: Connection, sql: string): StatementSync {
@@ -311,13 +318,21 @@ export class ThreadDbEngine {
   }
 
   /**
-   * Closes a connection `onIdle` reported, unless it was used since (`uses` changed) or is already closed. No checkpoint
+   * Closes a connection `onIdle` reported at `generation`, unless it was used since or is already closed. No checkpoint
    * is asked for: the maintenance worker ran one first, so the one SQLite runs at the last close has nothing to copy.
    */
-  closeIdle(dir: string, uses: number): boolean {
+  closeIdle(dir: string, generation: number): boolean {
     const connection = this.connections.get(dir)
-    if (!connection || connection.uses !== uses) return false
+    if (!connection || connection.generation !== generation) return false
     this.close(dir, false)
+    return true
+  }
+
+  /** Waits the idle time again for a connection `onIdle` reported at `generation`, unless it was used since or closed. */
+  rearmIdle(dir: string, generation: number): boolean {
+    const connection = this.connections.get(dir)
+    if (!connection || connection.generation !== generation) return false
+    this.armIdle(dir, connection)
     return true
   }
 
