@@ -11,6 +11,8 @@ vi.mock('electron', () => ({
   }
 }))
 vi.mock('../src/cli/runCliMain', () => ({ runCliMain }))
+// The guard sets process-wide listeners; tests/cliClosedOutput.test.ts covers it in a process of its own.
+vi.mock('../src/cli/cliProcessGuard', () => ({ guardCliProcess: () => () => {} }))
 const originalExitCode = process.exitCode
 const originalArgv = process.argv
 const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)

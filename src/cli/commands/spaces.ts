@@ -6,6 +6,7 @@ import {
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
 import { bindDaemonProfile } from '../profileBinding'
 import { writeOutput } from '../output'
+import { readerMayLeave } from '../cliProcessGuard'
 import { NetError, type SpaceId, type StreamId, type UserId } from '../../shared/net'
 import type {
   SpaceLocalTail,
@@ -203,6 +204,7 @@ export async function runSpacesCommand(args: ParsedArgs): Promise<void> {
   let client: DaemonClient | undefined
   const abort = new AbortController(),
     stop = () => abort.abort()
+  let readerLeft: (() => void) | undefined
   try {
     const request = prepareSpacesCommand(args)
     // Read bearer input before daemon auto-start and keep it out of flags/history by default.
@@ -220,6 +222,8 @@ export async function runSpacesCommand(args: ParsedArgs): Promise<void> {
     await bindDaemonProfile(client, args.globals.profile)
     process.once('SIGINT', stop)
     process.once('SIGTERM', stop)
+    // Tail --follow prints until stopped: its reader leaving stops it as Ctrl+C does.
+    if (request.follow) readerLeft = readerMayLeave(stop)
     process.exitCode = await executeSpacesCommand(request, client, {
       signal: abort.signal,
       emit: (value, text) => writeOutput(args.globals.mode, value, () => text)
@@ -233,6 +237,7 @@ export async function runSpacesCommand(args: ParsedArgs): Promise<void> {
     )
     process.exitCode = failure.exitCode
   } finally {
+    readerLeft?.()
     process.removeListener('SIGINT', stop)
     process.removeListener('SIGTERM', stop)
     await client?.close()
