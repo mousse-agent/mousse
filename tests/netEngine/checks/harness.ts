@@ -41,6 +41,7 @@ import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections
 import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
+import type { GrantWay } from '../../../src/shared/netEngine/local'
 import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
@@ -885,11 +886,19 @@ export class Fabric {
           [owner, caller],
           [caller, owner]
         ] as const) {
-          const node = rowFor(host, peer)?.localId
-          const ways = host.mms.netEngine.status().devices.find((device) => device.node === node)?.inbound?.ways
-          if (node && ways && !ways.includes('relay'))
+          // The ways are read from the helper after the pairing: wait for them, and fail here if they never come.
+          let node: NodeId | undefined
+          let ways: GrantWay[] | undefined
+          await step('relay_not_ready', () =>
+            eventually(() => {
+              node = rowFor(host, peer)?.localId
+              ways = host.mms.netEngine.status().devices.find((device) => device.node === node)?.inbound?.ways
+              if (!node || !ways) throw new Error(`${host.name} has not read the ways it lets ${peer.name} in over`)
+            }, 30_000)
+          )
+          if (!ways!.includes('relay'))
             await step('relay_not_ready', () =>
-              host.dispatch('netEngine.grant.setWays', { node, ways: [...ways, 'relay'] }, true)
+              host.dispatch('netEngine.grant.setWays', { node, ways: [...ways!, 'relay'] }, true)
             )
         }
     if (REAL_HELPER)
