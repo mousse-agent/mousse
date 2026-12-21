@@ -517,6 +517,13 @@ it('reads bounded visible page text in an isolated world without inputs or passw
       }, { timeout: 5000 })
 
       const page = await mms.browserHost.readPage(thread.id, tab.id)
+      const remoteFrame = await mms.browserHost.captureFrame(thread.id, tab.id)
+      expect(remoteFrame.text).toBeUndefined()
+      expect(remoteFrame.loading).toBeUndefined()
+      const observedFrame = await mms.browserHost.captureFrame(thread.id, tab.id, { observe: true })
+      expect(observedFrame.documentVersion).toBe(page.documentVersion)
+      expect(observedFrame.text).toContain('Dashboard')
+      expect(observedFrame.loading).toBe(false)
       expect(page.text).toContain('Dashboard')
       expect(page.text).toContain('Visible summary line')
       expect(page.text).toContain('Password label')

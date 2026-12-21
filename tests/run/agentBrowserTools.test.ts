@@ -35,6 +35,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   const pageText = new Map<string, { text: string; truncated?: boolean }>()
   let captureError: { code: string; message: string } | undefined
   let captureCount = 0
+  let captureObserveFlags: Array<boolean> = []
   let readCount = 0
   let openGate: Promise<void> | undefined
   let holdInput: (() => void) | undefined
@@ -69,16 +70,16 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
         }
         case 'captureFrame': {
           captureCount += 1
+          captureObserveFlags.push(message.params.observe === true)
           const tab = tabs.find((entry) => entry.id === message.params.tabId)
           if (!tab) return fail('invalid_request', 'No such tab')
           if (captureError) return fail(captureError.code, captureError.message)
           const refused = downloads.get(tab.id)
-          const read = pageText.get(tab.id)
+          const read = message.params.observe ? pageText.get(tab.id) : undefined
           ok({ frame: {
             tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion,
             mimeType: 'image/png', data: PNG, width: 200, height: 100,
-            loading: tab.loading,
-            ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}),
+            ...(message.params.observe ? { loading: tab.loading, ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}) } : {}),
             ...(read ? { text: read.text, ...(read.truncated ? { textTruncated: true } : {}) } : {}),
             ...(refused ? { downloads: refused } : {})
           } })
@@ -136,6 +137,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   return {
     tabs, inputs, opened, cancels, closed, forgotten, downloads, pageText, lifetime, events, hostSessionId: attachedAs,
     captureCount: () => captureCount,
+    captureObserveFlags: () => captureObserveFlags,
     readCount: () => readCount,
     setCaptureError: (error?: { code: string; message: string }) => { captureError = error },
     releaseList: () => { listRelease?.(); listGate = undefined },
@@ -545,20 +547,21 @@ describe('agent browser tools', () => {
       note: expect.stringMatching(/Navigation to https:\/\/example\.org\/slow is still pending/)
     })
 
-    // Once navigation commits, stale pendingUrl is gone.
+    // Once navigation commits, stale pendingUrl is gone and observe: true was sent on agent captures.
     tab.url = 'https://example.org/slow'
     tab.pendingUrl = undefined
     tab.loading = false
     const settled = await ok('parent', 'browser_observe')
     expect(settled.tab.pendingUrl).toBeUndefined()
     expect(settled.tab.loading).toBe(false)
+    expect(host.captureObserveFlags()).toEqual([true, true])
 
-    // Each capture failure falls back to visible page text, marks actionable false, and refuses acting.
+    // Each capture failure uses typed error codes (not message matching), falls back to visible text, and refuses acting.
     const cases: Array<[string, string, string, RegExp]> = [
-      ['timeout', 'Timed out waiting for a picture', 'timeout', /Timed out/],
-      ['host_error', 'Captured frame is empty', 'empty', /empty picture/],
-      ['stale_document', 'The page changed while it was captured', 'changed', /page changed/],
-      ['host_error', 'Compositor crashed', 'failed', /Could not capture/]
+      ['timeout', 'arbitrary text', 'timeout', /Timed out/],
+      ['empty_frame', 'arbitrary text', 'empty', /empty picture/],
+      ['stale_document', 'arbitrary text', 'changed', /page changed/],
+      ['host_error', 'arbitrary text', 'failed', /Could not capture/]
     ]
     for (const [code, message, expectedStatus, expectedNote] of cases) {
       host.setCaptureError({ code, message })

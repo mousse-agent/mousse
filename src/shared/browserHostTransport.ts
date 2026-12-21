@@ -128,7 +128,7 @@ export interface BrowserHostFrame {
   focus?: BrowserHostFocus
   /** Downloads the page started: how many so far, the last one's file name, and saved/failed details when available. */
   downloads?: BrowserHostDownloads
-  /** Bounded visible page text read in an isolated world (no input/password values), when available. */
+  /** Bounded visible page text read in an isolated world (no input/password values), when requested with `observe`. */
   text?: string
   /** True when `text` was truncated at `BROWSER_HOST_MAX_PAGE_TEXT_CHARS`. */
   textTruncated?: boolean
@@ -149,8 +149,6 @@ export interface BrowserHostPageSnapshot {
   loading: boolean
   text: string
   textTruncated?: boolean
-  viewport?: BrowserHostViewport
-  focus?: BrowserHostFocus
   downloads?: BrowserHostDownloads
 }
 
@@ -190,6 +188,8 @@ export interface BrowserHostOpenTabParams {
 export interface BrowserHostCaptureFrameParams {
   threadId: string
   tabId: string
+  /** Agent observations only: wait briefly for loading content and include bounded visible text. Omitted for remote streaming. */
+  observe?: true
 }
 
 export interface BrowserHostReadPageParams {
@@ -339,6 +339,7 @@ export const BROWSER_HOST_ERROR_CODES = [
   'host_disconnected',
   'unauthorized_thread',
   'stale_document',
+  'empty_frame',
   /** Text sent for a focus generation that moved on: none of it was typed. */
   'focus_changed',
   /** A saved password whose field is not the focused password field of its own site: nothing was typed. */
@@ -793,13 +794,11 @@ export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
 
 export function parseBrowserHostPageSnapshot(value: unknown): BrowserHostPageSnapshot | null {
   if (!isPlainRecord(value)) return null
-  if (!hasOnlyKeys(value, ['tabId', 'threadId', 'documentVersion', 'url', 'pendingUrl', 'title', 'loading', 'text', 'textTruncated', 'viewport', 'focus', 'downloads'])) {
+  if (!hasOnlyKeys(value, ['tabId', 'threadId', 'documentVersion', 'url', 'pendingUrl', 'title', 'loading', 'text', 'textTruncated', 'downloads'])) {
     return null
   }
   const downloads = value.downloads === undefined ? undefined : parseDownloads(value.downloads)
-  const viewport = value.viewport === undefined ? undefined : parseViewport(value.viewport)
-  const focus = value.focus === undefined ? undefined : parseBrowserHostFocus(value.focus)
-  if (downloads === null || viewport === null || focus === null) return null
+  if (downloads === null) return null
   if (!isValidBrowserTabId(value.tabId) || !isValidLocalThreadId(value.threadId) || !isPositiveInt(value.documentVersion)) return null
   if (typeof value.url !== 'string' || value.url.length > BROWSER_HOST_MAX_URL_LENGTH || (value.url !== '' && !isWebUrl(value.url))) return null
   if (value.pendingUrl !== undefined && (typeof value.pendingUrl !== 'string' || value.pendingUrl.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(value.pendingUrl))) return null
@@ -817,8 +816,6 @@ export function parseBrowserHostPageSnapshot(value: unknown): BrowserHostPageSna
     loading: value.loading,
     text: value.text,
     ...(value.textTruncated !== undefined ? { textTruncated: value.textTruncated } : {}),
-    ...(viewport ? { viewport } : {}),
-    ...(focus ? { focus } : {}),
     ...(downloads ? { downloads } : {})
   }
 }
@@ -880,9 +877,10 @@ const OP_PARSERS: OpParsers = {
   },
   captureFrame: {
     parseParams: (raw) => {
-      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId'])) return null
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId', 'observe'])) return null
       if (!isValidLocalThreadId(raw.threadId) || !isValidBrowserTabId(raw.tabId)) return null
-      return { threadId: raw.threadId, tabId: raw.tabId }
+      if (raw.observe !== undefined && raw.observe !== true) return null
+      return { threadId: raw.threadId, tabId: raw.tabId, ...(raw.observe ? { observe: true as const } : {}) }
     },
     resultKey: 'frame',
     maxResponseBytes: BROWSER_HOST_MAX_FRAME_RESPONSE_BYTES,

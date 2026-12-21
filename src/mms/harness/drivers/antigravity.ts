@@ -111,6 +111,8 @@ export function antigravityDriver(options: {
     // ACP updates do not name the MCP server: the bearer is kept only after a turn whose tool calls all completed.
     mcpTurnBinding: 'drained_turn',
     userMcp: 'native',
+    // Verified via agy 1.6.1 ACP stdio MCP probe: gemini-helium read a synthetic PNG code verbatim with no text answer.
+    mcpImageResults: (modelId) => modelId === 'gemini-helium',
     // The agent's own `session/request_permission` flow decides (when it asks at all).
     relay: { approvals: 'runtime' },
     // Sign-in and sign-out run in Mousse, whichever executable runs.

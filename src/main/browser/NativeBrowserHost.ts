@@ -89,6 +89,19 @@ function newLease(): string {
 }
 
 const HISTORY_ACTIONS: ReadonlySet<string> = new Set<NativeBrowserHistoryAction>(['back', 'forward', 'reload'])
+
+function boundedRead<T>(work: Promise<T>, signal: AbortSignal, ms: number, fallback: T): Promise<T> {
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(ms)])
+  return new Promise<T>((resolve) => {
+    const done = () => resolve(fallback)
+    if (budget.aborted) { done(); return }
+    budget.addEventListener('abort', done, { once: true })
+    work.then(
+      (value) => { budget.removeEventListener('abort', done); resolve(value) },
+      () => { budget.removeEventListener('abort', done); resolve(fallback) }
+    )
+  })
+}
 const MOUNT_KINDS: ReadonlySet<string> = new Set<NativeBrowserMountKind>(['panel', 'pip'])
 const MAX_EDGE = 16384
 const FRAME_JPEG_QUALITIES = [80, 60, 40] as const
@@ -99,7 +112,7 @@ function encodeBoundedFrame(image: NativeImage): {
   width: number
   height: number
 } {
-  if (image.isEmpty()) throw new BrowserHostTransportError('host_error', 'Captured frame is empty')
+  if (image.isEmpty()) throw new BrowserHostTransportError('empty_frame', 'Captured frame is empty')
   let current = image
   for (let attempt = 0; attempt < 3; attempt++) {
     const { width, height } = current.getSize()
@@ -268,31 +281,34 @@ export class NativeBrowserHost {
       signal.throwIfAborted()
       return this.forget(profileId, session, erase)
     },
-    captureFrame: async ({ threadId, tabId }, { profileId, signal }) => {
-      signal.throwIfAborted()
-      const registry = this.registry
-      const owner = registry?.ownerOf(tabId)
-      if (!registry || !owner || !inScope(owner, { profileId, threadId })) {
-        throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this thread')
+    captureFrame: async ({ threadId, tabId, observe }, { profileId, signal }) => {
+      const registry = this.requireScopedTab(profileId, threadId, tabId, signal)
+      if (observe) {
+        await registry.waitForContent(tabId, signal)
+        signal.throwIfAborted()
       }
-      await registry.waitForContent?.(tabId, signal)
-      signal.throwIfAborted()
       const documentVersion = registry.documentVersion(tabId)
       const image = await registry.capture(tabId, signal)
       signal.throwIfAborted()
       const viewport = registry.viewport(tabId)
+      const pendingBefore = observe ? registry.pendingUrl(tabId) : undefined
       const [focus, read] = await Promise.all([
-        registry.focus(tabId),
-        registry.readText ? registry.readText(tabId, signal) : Promise.resolve(undefined)
+        observe && pendingBefore ? boundedRead(registry.focus(tabId), signal, 250, undefined) : registry.focus(tabId),
+        observe
+          ? (pendingBefore
+            ? boundedRead(registry.readText(tabId, AbortSignal.any([signal, AbortSignal.timeout(250)])), signal, 250, undefined)
+            : registry.readText(tabId, signal))
+          : Promise.resolve(undefined)
       ])
       signal.throwIfAborted()
-      const current = registry.ownerOf(tabId)
-      if (!current || !inScope(current, { profileId, threadId }) || registry.documentVersion(tabId) !== documentVersion) {
-        throw new BrowserHostTransportError('stale_document', 'The page changed while it was captured')
+      this.assertUnchanged(registry, profileId, threadId, tabId, documentVersion)
+      const downloads = registry.downloads(tabId)
+      if (!observe) {
+        return { tabId, threadId, documentVersion, ...encodeBoundedFrame(image), ...(viewport ? { viewport } : {}), ...(focus ? { focus } : {}),
+          ...(downloads ? { downloads } : {}) }
       }
       const info = registry.info(tabId)
-      const pendingUrl = registry.pendingUrl?.(tabId)
-      const downloads = registry.downloads(tabId)
+      const pendingUrl = registry.pendingUrl(tabId)
       return {
         tabId, threadId, documentVersion, ...encodeBoundedFrame(image),
         ...(viewport ? { viewport } : {}),
@@ -304,43 +320,18 @@ export class NativeBrowserHost {
       }
     },
     readPage: async ({ threadId, tabId }, { profileId, signal }) => {
-      signal.throwIfAborted()
-      const registry = this.registry
-      const owner = registry?.ownerOf(tabId)
-      if (!registry || !owner || !inScope(owner, { profileId, threadId })) {
-        throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this thread')
-      }
-      await registry.waitForContent?.(tabId, signal)
+      const registry = this.requireScopedTab(profileId, threadId, tabId, signal)
+      await registry.waitForContent(tabId, signal)
       signal.throwIfAborted()
       const documentVersion = registry.documentVersion(tabId)
-      const viewport = registry.viewport(tabId)
-      const pendingBefore = registry.pendingUrl?.(tabId)
-      const readBudget = pendingBefore
-        ? AbortSignal.any([signal, AbortSignal.timeout(250)])
-        : signal
-      const bounded = <T>(work: Promise<T>, fallback: T): Promise<T> =>
-        pendingBefore
-          ? new Promise<T>((resolve) => {
-              const done = () => resolve(fallback)
-              if (readBudget.aborted) { done(); return }
-              readBudget.addEventListener('abort', done, { once: true })
-              work.then(
-                (value) => { readBudget.removeEventListener('abort', done); resolve(value) },
-                () => { readBudget.removeEventListener('abort', done); resolve(fallback) }
-              )
-            })
-          : work
-      const [focus, read] = await Promise.all([
-        bounded(registry.focus(tabId), undefined),
-        bounded(registry.readText ? registry.readText(tabId, readBudget) : Promise.resolve({ text: '', truncated: false }), undefined)
-      ])
+      const pendingBefore = registry.pendingUrl(tabId)
+      const read = pendingBefore
+        ? await boundedRead(registry.readText(tabId, AbortSignal.any([signal, AbortSignal.timeout(250)])), signal, 250, undefined)
+        : await registry.readText(tabId, signal)
       signal.throwIfAborted()
-      const current = registry.ownerOf(tabId)
-      if (!current || !inScope(current, { profileId, threadId }) || registry.documentVersion(tabId) !== documentVersion) {
-        throw new BrowserHostTransportError('stale_document', 'The page changed while it was read')
-      }
+      this.assertUnchanged(registry, profileId, threadId, tabId, documentVersion)
       const info = registry.info(tabId)
-      const pendingUrl = registry.pendingUrl?.(tabId)
+      const pendingUrl = registry.pendingUrl(tabId)
       const downloads = registry.downloads(tabId)
       return {
         tabId, threadId, documentVersion,
@@ -350,8 +341,6 @@ export class NativeBrowserHost {
         loading: info.loading,
         text: read?.text ?? '',
         ...(read?.truncated ? { textTruncated: true } : {}),
-        ...(viewport ? { viewport } : {}),
-        ...(focus ? { focus } : {}),
         ...(downloads ? { downloads } : {})
       }
     },
@@ -377,6 +366,23 @@ export class NativeBrowserHost {
       const same = registry.ownerOf(tabId) !== undefined && registry.documentVersion(tabId) === currentVersion
       const downloads = registry.downloads(tabId)
       return { tabId, threadId, documentVersion: currentVersion, ...(focus && same ? { focus } : {}), ...(downloads ? { downloads } : {}) }
+    }
+  }
+
+  private requireScopedTab(profileId: string, threadId: string, tabId: string, signal: AbortSignal): NativeTabs {
+    signal.throwIfAborted()
+    const registry = this.registry
+    const owner = registry?.ownerOf(tabId)
+    if (!registry || !owner || !inScope(owner, { profileId, threadId })) {
+      throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this thread')
+    }
+    return registry
+  }
+
+  private assertUnchanged(registry: NativeTabs, profileId: string, threadId: string, tabId: string, documentVersion: number): void {
+    const current = registry.ownerOf(tabId)
+    if (!current || !inScope(current, { profileId, threadId }) || registry.documentVersion(tabId) !== documentVersion) {
+      throw new BrowserHostTransportError('stale_document', 'The page changed while it was read')
     }
   }
 

@@ -1251,15 +1251,25 @@ describe('local MMS <-> Electron main browser host transport', () => {
     })).toMatchObject({ text: 'Hello', pendingUrl: 'https://example.test/next', loading: true })
     expect(parseBrowserHostPageSnapshot({
       tabId: 'tab-1', threadId: 'thread-a', documentVersion: 1,
+      url: 'https://example.test/start', title: 'Start', loading: false, text: 'Hello',
+      viewport: { width: 100, height: 100 }
+    })).toBeNull()
+    expect(parseBrowserHostPageSnapshot({
+      tabId: 'tab-1', threadId: 'thread-a', documentVersion: 1,
       url: 'file:///etc/passwd', title: '', loading: false, text: 'no'
     })).toBeNull()
 
     const thread = mms.threads.createThread('Read page')
     const otherThread = mms.threads.createThread('Other thread')
+    const seenObserve: Array<boolean | undefined> = []
     const host = new BrowserHostClient({
       homeDir: home, endpoint, ownerToken, profileId: defaultProfileId,
       handler: makeHandler({
         listTabs: () => [makeTab('tab-read-1', thread.id, 'https://example.test/page')],
+        captureFrame: (params) => {
+          seenObserve.push(params.observe)
+          return makeFrame(params.tabId, params.threadId)
+        },
         readPage: (params) => {
           if (params.threadId !== thread.id) throw new Error('wrong thread')
           return {
@@ -1272,6 +1282,9 @@ describe('local MMS <-> Electron main browser host transport', () => {
     try {
       await host.connect()
       await mms.browserHost.whenReconciled()
+      await mms.browserHost.captureFrame(thread.id, 'tab-read-1')
+      await mms.browserHost.captureFrame(thread.id, 'tab-read-1', { observe: true })
+      expect(seenObserve).toEqual([undefined, true])
       await expect(mms.browserHost.readPage(thread.id, 'tab-read-1')).resolves.toMatchObject({
         text: 'Bounded visible text', loading: false
       })

@@ -66,6 +66,11 @@ export interface BrowserHostRequestOptions {
   timeoutMs?: number
 }
 
+export interface BrowserHostCaptureOptions extends BrowserHostRequestOptions {
+  /** Agent observations only: wait briefly for loading content and include bounded visible text. */
+  observe?: true
+}
+
 export interface BrowserHostSendInputOptions extends BrowserHostRequestOptions {
   /** For text: the focus generation it was typed for; main refuses it (`focus_changed`) once focus moved on. */
   focus?: number
@@ -509,7 +514,7 @@ export class BrowserHostTransport {
   async captureFrame(
     threadId: string,
     tabId: string,
-    options: BrowserHostRequestOptions = {}
+    options: BrowserHostCaptureOptions = {}
   ): Promise<BrowserHostFrame> {
     if (!isValidBrowserTabId(tabId)) {
       throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
@@ -520,7 +525,7 @@ export class BrowserHostTransport {
     const result = await this.dispatchRequest(
       this.requireActiveSession(),
       'captureFrame',
-      { threadId, tabId },
+      { threadId, tabId, ...(options.observe ? { observe: true as const } : {}) },
       options,
       {
         accept: (r) => 'frame' in r && r.frame.threadId === threadId && r.frame.tabId === tabId,
