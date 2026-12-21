@@ -125,7 +125,8 @@ export interface PiChild {
   events: PiRpcEvent[]
   /** Resolves with the first event matching `match` from now on (or already seen since `from`). */
   next(match: (event: PiRpcEvent) => boolean, from?: number): Promise<PiRpcEvent>
-  kill(): void
+  /** Kills Pi's tree; settles once the kill has landed. */
+  kill(): Promise<void>
 }
 
 export interface LaunchOptions {

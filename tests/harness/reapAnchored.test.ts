@@ -32,7 +32,8 @@ describe('reapProcessTree of a process Mousse started', () => {
     let exited = false
     setTimeout(() => { exited = true }, 30)
     const killTree = vi.fn()
-    const outcome = await reapProcessTree(ROOT, { platform: 'linux', graceMs: 2_000, root: { spawnedAt: SPAWNED_AT, exited: () => exited }, alive: () => true, killTree })
+    // A made-up list: the computer's real processes are never read here, so no real group can be noted and killed.
+    const outcome = await reapProcessTree(ROOT, { platform: 'linux', graceMs: 2_000, root: { spawnedAt: SPAWNED_AT, exited: () => exited }, alive: () => true, table: async () => [], killTree })
     expect(outcome).toBe('ended')
     expect(killTree).not.toHaveBeenCalled()
   })
