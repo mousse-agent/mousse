@@ -393,6 +393,29 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect((await listed({ includeModels: true }, reading.text)).models).toBeUndefined()
   })
 
+  it('reads remote bot history from the beginning and continues on the same computer', async () => {
+    const { host, text } = await world({ threads: 'read' })
+    const node = 'nod_11111111111111111111111111'
+    const threadId = `${node}:mine`
+    const rows = ['first', 'second'].map((text, index) => ({ id: `r${index}`, index, role: 'user', text, textHash: '1234567890abcdef', timestamp: NOW }))
+    ;(host as { remoteThreads?: unknown }).remoteThreads = {
+      self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (id: string) => id, homes: () => [],
+      reach: () => ({ ok: true, node, remoteThreadId: 'mine', computer: 'Other', threadId }),
+      messages: async (_target: unknown, { afterIndex }: { afterIndex: number }) => ({
+        messages: rows.slice(afterIndex, afterIndex + 1), total: rows.length, hasMore: afterIndex === 0
+      })
+    }
+    const read = async (args: Record<string, unknown>) => {
+      const out = await text('thread_read', args)
+      expect(out.error, out.text).toBe(false)
+      return JSON.parse(out.text.split('\n').slice(1, -1).join('\n'))
+    }
+    const first = await read({ threadId, view: 'messages', limit: 1 })
+    expect(first.messages[0].text).toBe('first')
+    expect(first.readMore.args.threadId).toBe(threadId)
+    expect((await read(first.readMore.args)).messages[0].text).toBe('second')
+  })
+
   it('can page from message zero even when a bot starts more than a page into the thread', async () => {
     const messages = Array.from({ length: 500 }, (_, i): ChatMessage => ({ id: `m${i}`, role: 'user', timestamp: NOW, content: `message ${i}` } as ChatMessage))
     const { text } = await world({ threads: 'read', messages })
