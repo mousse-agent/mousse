@@ -32,14 +32,13 @@ import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
 import { assertHeldThreadLease, withGitMutationLocks } from '../actions/GitOperationCoordinator'
 import { tryAcquireExecutionLease, waitAcquireExecutionLease, type ThreadLeaseHandle, heartbeatExecutionLease, releaseExecutionLeaseHandle, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner } from '../queue/ThreadExecutionLease'
-import { clearCleanupMarker, DELETED_CHAT_CLEANUP_KEY_PREFIX, readCleanupMarker } from '../lifecycle/StorageCleanupService'
+import { clearCleanupMarker, readCleanupMarker, TRASH_EMPTYING_OFF } from '../lifecycle/StorageCleanupService'
 import { WorktreeRetirementService } from '../lifecycle/WorktreeRetirementService'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { ThreadTerminalWriters } from '../terminals/threadTerminalWriter'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
 import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
 import type { Answerer } from '../run/approvalRights'
-import { buildResourceInventory } from '../lifecycle/ResourceInventory'
 import { assertLifecyclePath, isLifecycleIdentity } from '../lifecycle/ResourceLifecycleStore'
 import { ARCHIVE_BEFORE_DELETE } from '../lifecycle/threadDelete'
 /**
@@ -62,7 +61,6 @@ import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestIn
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
-import { lifecycleForReply } from '../../shared/resourceLifecycle'
 import type { ChatMessage, FileGrepResponse, FileSearchResponse, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
 import { WORKSPACE_CHANGED_MESSAGE, isProjectShellAgentId } from '../../shared/types'
 import { botTerminalOwner, type BotTerminalCreated } from '../../shared/bots/personal/terminal'
@@ -1411,7 +1409,7 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
     // Another device is never told a private thread works on a pull request.
     ...(connectionIsLocal(ctx.connection) ? {} : { hidden: (thread: Thread) => !otherComputersSee(ctx.mms.threads)(thread.id, thread) }),
     // A failed start's thread goes through the one delete; with unpublished work it stays in Archived.
-    trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { human: false, discard: false, internal: true }),
+    trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { internal: true }),
     // Like `threads.create`: a new thread starts on the model last used.
     prepareThread: (thread) => {
       const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
@@ -2073,13 +2071,6 @@ function refuseDelete(ctx: HandlerContext, threadId: string): void {
     throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
 }
 
-/**
- * Whether a person confirmed the delete, so files that may be the only copy can go with it (`discard`): a window here, or
- * a person on another of the user's devices (a phone, or another computer, whose router passes `discard` from a window only).
- */
-const deleteByPerson = (ctx: HandlerContext): boolean =>
-  ctx.connection?.clientType === 'gui' || ctx.connection?.clientType === 'bridge'
-
 export async function dispatchMethod(
   ctx: HandlerContext,
   method: string,
@@ -2112,23 +2103,10 @@ async function dispatchNamed(ctx: HandlerContext, method: string, params: unknow
 async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'git.heads') checkGitReadParams(method, params)
   if (method === 'threads.delete') {
-    // One reading of the lifecycle records for the whole delete: its checks, trash and answer list them several times.
+    // One reading of the lifecycle records for the whole delete: its checks, move and answer list them several times.
     const store = ctx.mms.threads?.lifecycleStore
     // Not named: the Git access check reads a local function by its bare name, so a `run` here would stand for every `run`.
-    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchDelete(ctx, method, params)) : dispatchDelete(ctx, method, params))
-  }
-  return dispatchAdmittedNow(ctx, method, params)
-}
-
-/**
- * Deleting an archived thread stops what still runs in it first, once nothing that would refuse the delete is found:
- * the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. A thread of
- * another computer (a qualified id) is routed to its owner, which stops it there.
- */
-async function dispatchDelete(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
-  if (isObject(params) && isLifecycleIdentity(params.threadId)) {
-    const threadId = params.threadId
-    await deleteStep('stopBeforeDelete', () => ctx.mms.stopThreadBeforeDelete?.(threadId, { human: deleteByPerson(ctx), discard: params.discard === true }))
+    return timedDelete('threads.delete', () => store?.withListReading ? store.withListReading(() => dispatchAdmittedNow(ctx, method, params)) : dispatchAdmittedNow(ctx, method, params))
   }
   return dispatchAdmittedNow(ctx, method, params)
 }
@@ -3152,17 +3130,16 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'threads.delete': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
-      // Archive first, then delete: only an archived thread is deleted, and for good. One a delete left in the trash is finished.
+      // Archive first, then delete: only an archived thread is deleted, and for good. Its worktrees are saved and can be
+      // restored from Storage. One a delete left in the trash is finished.
       try {
         refuseDelete(ctx, threadId)
         const lifecycle = await deleteStep('delete', () => ctx.mms.deleteThreadForGood(threadId, {
-          human: deleteByPerson(ctx),
-          discard: asOptionalBoolean(p.discard, 'discard') === true,
           operationId: asOptionalString(p.operationId, 256),
           expectedGeneration: lifecycleExpectedGeneration(p)
         }))
         const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
-        return { threads: listedThreadsFor(ctx, threads), version, lifecycle: lifecycleForReply(lifecycle) }
+        return { threads: listedThreadsFor(ctx, threads), version, lifecycle }
       } finally {
         // Also after a refusal: a thread put back in Archived shows there again.
         ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
@@ -7095,7 +7072,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
         // deleting, is never in Recently deleted for anyone, nor is an incognito chat.
         const lifecycles = store.list().filter((record) =>
-          !record.purge?.expired && !threadFolderGoesForGood(record.location) && (local || see(record.taskId)))
+          !threadFolderGoesForGood(record.location) && (local || see(record.taskId)))
         const taskNames: Record<string, string> = {}
         for (const record of lifecycles) {
           try {
@@ -7106,10 +7083,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           } catch { /* Missing/invalid metadata remains identified by the stable task ID. */ }
         }
         return {
-          lifecycles: lifecycles.map(lifecycleForReply),
+          lifecycles,
           taskNames,
-          trashPolicy: ctx.mms.lifecycle.cleanup.policy(),
-          trashSweepStatus: ctx.mms.lifecycle.cleanup.sweepStatus()
+          trashPolicy: TRASH_EMPTYING_OFF,
+          trashSweepStatus: { suspended: false }
         }
       }
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -7120,11 +7097,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ctx.mms.threads.getThreadDir(threadId)
       }
       const lifecycle = store.require(threadId)
-      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle) }
+      return { lifecycle }
     }
     case 'storage.policy': {
-      const cleanup = ctx.mms.lifecycle.cleanup
-      return { trash: cleanup.policy(), trashSweepStatus: cleanup.sweepStatus(), policy: ctx.mms.storagePolicy.policy(), clockSuspended: ctx.mms.storageCleanup.clockSuspended(), reviewRecommended: ctx.mms.storagePolicy.reviewPending() }
+      return { trash: TRASH_EMPTYING_OFF, trashSweepStatus: { suspended: false }, policy: ctx.mms.storagePolicy.policy(), clockSuspended: ctx.mms.storageCleanup.clockSuspended(), reviewRecommended: ctx.mms.storagePolicy.reviewPending() }
     }
     // The notice about the recommended rules is dismissed; the rules stay as they are.
     case 'storage.reviewDismiss': {
@@ -7157,8 +7133,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // After the start's lifecycle pass, which finishes and checks the same records.
       await ctx.mms.untilStartupLifecycleDone()
       const plan = p.token === undefined ? undefined : asPlanToken(p.token)
-      if (plan?.keys.some((key) => key.startsWith(DELETED_CHAT_CLEANUP_KEY_PREFIX)) && !deleteByPerson(ctx))
-        throw new DomainRpcError('forbidden', 'Confirm cleanup of deleted threads in the Mousse app.')
       return { report: await ctx.mms.storageCleanup.run('manual', plan ? { plan } : undefined) }
     }
     // Dry run: what a run would remove or keep now. Changes nothing, so it is open to any local client too.

@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Opening a new browser tab from your phone no longer crashes the desktop app while the phone controls the browser.
+- Deleting a thread is faster, and its worktrees are now saved instead of kept on disk, so they no longer fill it up.
 - Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
 - Bug reports still go through when one Mousse Plus server is down.
 - A phone's routes in Settings → Devices no longer list this computer's tunnels and relays, so removing one there can't turn them off for every device. Manage them in Reach this computer.
@@ -27,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Inline review cards at the end of a chat now leave room below them so the floating background-work pill does not cover them.
 - Typing in a bot or Group chat no longer jumps the messages on each keystroke or pops up Go to latest when you are already at the bottom.
 - A bot's browser tabs now show even when the thread right panel is closed.
+- Opening a new browser tab from your phone no longer crashes the desktop app while the phone controls the browser.
 - Hosted Mousse Groups now receive new messages live without a manual refresh, and if live updates drop they quietly reconnect and check for new messages in the background.
 - Group chats now use the same message box as personal bot chats, with emoji, dictation, keyboard shortcuts, and the `@` bot picker built in. Attachments stay hidden until Groups support files.
 - Group chats now open a bot picker when you type `@`, send resolved bot mentions when the Group engine supports them, and show a plain notice instead of silently ignoring `@Name` when it does not or when the bot is not in the channel.

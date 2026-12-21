@@ -77,14 +77,9 @@
     "tests/receiptRefRelease.test.ts",
     "tests/receiptRefReleaseBatches.test.ts",
     "tests/repositoryIdentityLease.test.ts",
-    "tests/resourceLifecycleAcceptanceInventory.test.ts",
     "tests/resourceLifecycleQualificationContext.test.ts",
     "tests/resourceLifecycleQualificationIngress.test.ts",
-    "tests/resourceLifecycleQualificationPurge.test.ts",
     "tests/resourceLifecycleQualificationRefs.test.ts",
-    "tests/resourceLifecycleStoreInventory.test.ts",
-    "tests/resourcePurgeQualification.test.ts",
-    "tests/resourcePurgeWindows.test.ts",
     "tests/run/earlyCheckoutPreparation.test.ts",
     "tests/run/mcpTurnBindingClaude.test.ts",
     "tests/run/providerBranchRatchet.test.ts",
@@ -125,8 +120,7 @@
     "tests/net/spaces/archive/daemon.test.ts",
     "tests/net/spaces/daemon.test.ts",
     "tests/platformWorkflowDaemonCrash.test.ts",
-    "tests/resourceLifecycleAcceptanceDaemon.test.ts",
-    "tests/resourceLifecycleQualificationPurgeDaemon.test.ts"
+    "tests/resourceLifecycleAcceptanceDaemon.test.ts"
   ],
   "browser": [
     "tests/chatUndoFullShell.test.ts",

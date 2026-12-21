@@ -25,14 +25,14 @@ export interface DeleteDialogCopy {
   confirm: string
 }
 
-/** Only the threads go: worktrees, their branches and uncommitted changes stay. */
-const WORKTREES_STAY = 'Worktrees stay.'
+/** The threads go; their worktrees are saved (changes included) and come back with Restore on the Storage page. */
+const WORKTREES_SAVED = { one: 'Its worktrees are saved, and you can restore them from Storage.', many: 'Their worktrees are saved, and you can restore them from Storage.' }
 
 export function deleteDialogCopy(request: DeleteRequest): DeleteDialogCopy {
   if (request.kind === 'one') {
     return {
       title: `Delete “${request.thread.name}”?`,
-      body: `Deletes this chat, its attachments and subagent chats. ${WORKTREES_STAY}`,
+      body: `Deletes this chat, its attachments and subagent chats. ${WORKTREES_SAVED.one}`,
       confirm: 'Delete'
     }
   }
@@ -41,8 +41,8 @@ export function deleteDialogCopy(request: DeleteRequest): DeleteDialogCopy {
   return {
     title: `Delete ${count} archived ${threads}?`,
     body: count === 1
-      ? 'Deletes this chat, its attachments and subagent chats. ' + WORKTREES_STAY
-      : 'Deletes these chats, their attachments and subagent chats. ' + WORKTREES_STAY,
+      ? 'Deletes this chat, its attachments and subagent chats. ' + WORKTREES_SAVED.one
+      : 'Deletes these chats, their attachments and subagent chats. ' + WORKTREES_SAVED.many,
     confirm: count === 1 ? 'Delete' : `Delete ${count}`
   }
 }

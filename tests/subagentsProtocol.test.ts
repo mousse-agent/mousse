@@ -47,10 +47,12 @@ it('a subagent whose thread was deleted is listed apart with its task outcome; i
   engine.markStarting(child.childRunId)
   engine.markRunning(child.childRunId)
   engine.markTerminal(child.childRunId, 'completed', undefined, { resultText: 'Found two bugs:\n\nthe retry loop and the cache key.' })
+  // Its delete is recorded and its folder moved aside; its data is not deleted yet.
+  f!.services.threads.lifecycleStore.update(child.childThreadId, (record) => { record.state = 'deleting' })
   await f!.services.trashThread(child.childThreadId)
   const list = () => f!.rpc.request<{ subagents: SubagentSummary[]; removed: SubagentSummary[] }>('subagents.list', { threadId: parent.id })
 
-  // In the trash: listed apart, its card still shows the start of its result.
+  // Being deleted: listed apart, its card still shows the start of its result.
   const trashed = await list()
   expect(trashed.subagents).toEqual([])
   expect(trashed.removed).toHaveLength(1)
@@ -58,8 +60,8 @@ it('a subagent whose thread was deleted is listed apart with its task outcome; i
     expect.objectContaining({ delegationId: child.delegationId, outcome: 'done', summary: 'Found two bugs: the retry loop and the cache key.' })
   ])
 
-  await f!.services.deleteThreadForGood(child.childThreadId, { human: true, discard: true })
-  await f!.services.storageCleanup.deletesSettled()
+  await f!.services.deleteThreadForGood(child.childThreadId)
+  await f!.services.deletesSettled()
   expect(f!.services.threads.lifecycleStore.require(child.childThreadId).state).toBe('purged')
 
   // Deleted for good: still listed apart with its outcome, but none of its text is left (#3212).

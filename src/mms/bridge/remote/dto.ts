@@ -199,7 +199,7 @@ export function validateRemoteParams(
       text('threadId')
       break
     case 'threads.delete':
-      // `discard`: the person confirmed it, so files that may be the only copy go with the thread.
+      // An older phone still sends `discard`; every delete now keeps the thread's worktrees as saved work, so it is ignored.
       keys(['threadId'], ['discard'])
       text('threadId')
       boolean('discard', true)
