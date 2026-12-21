@@ -309,6 +309,11 @@ export function bridgeProtocolEvent(
       if (threadId != null) broadcast('computerUse:setupRequestChanged', { threadId })
       return true
     }
+    case 'computerUse.driver.changed': {
+      // Nothing travels: a window reads `computerUse.status` itself.
+      broadcast('computerUse:driverChanged', {})
+      return true
+    }
     case 'secrets.changed': {
       broadcast('secrets:changed', {})
       return true

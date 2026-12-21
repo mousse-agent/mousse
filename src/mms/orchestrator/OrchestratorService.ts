@@ -1534,7 +1534,7 @@ export class OrchestratorService extends EventEmitter {
     this.remoteThreads?.close()
     // Before the run database closes (the profile closes it after this): a pass under way ends first.
     const heldSends = this.remoteHeldSends?.close()
-    void this.computerDriver?.close()
+    void this.computerDriver?.dispose()
     await heldSends
     await this.lifecycle.waitForIdle(timeoutMs)
     await this.stoppingEffectWorker
@@ -2694,6 +2694,15 @@ export class OrchestratorService extends EventEmitter {
       settings: () => {
         const access = this.settingsStore.get().agentAccess
         return { enabled: access.computerUse !== false, ...(access.computerDriver ? { driverPath: access.computerDriver } : {}) }
+      },
+      // An update of the driver waits until the turns that used it end, an agent definition's turn (run by the run
+      // engine) included. A lookup that fails counts as running.
+      turnActive: (threadId) => {
+        try {
+          return this.isTurnActive(threadId) || this.runEngine.getActiveRun(threadId) !== null
+        } catch {
+          return true
+        }
       }
     })
     return this.computerDriver
@@ -6068,8 +6077,8 @@ export class OrchestratorService extends EventEmitter {
           enabled: () => this.settingsStore.get().agentAccess.computerUse !== false,
           known: () => driver.known(),
           allowedFor: (threadId) => this.computerUseFor(threadId),
-          listTools: () => driver.listTools(),
-          call: (name, args, signal) => driver.call(name, args, signal),
+          listTools: (threadId) => driver.listTools(threadId),
+          call: (name, args, signal, threadId) => driver.call(name, args, signal, threadId),
           requestSetup: (input) => this.computerUseSetup().request(input)
         }
       },

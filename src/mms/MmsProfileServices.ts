@@ -4004,6 +4004,8 @@ export class MmsProfileServices {
     }
     // Reads the usage limits every 15 minutes, its first read a full interval after start.
     usageStore(this).startPolling()
+    // Cua Driver is looked at soon after start: one older than this Mousse's version is updated before it is needed.
+    this.orchestrator.computerUse().checkSoon()
     // A profile started after the daemon is ready (created, restored) runs its deferred passes now.
     if (this.daemonReady()) this.startAfterReadyWork()
   }
