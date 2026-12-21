@@ -28,6 +28,8 @@ export interface PanelStripTab {
   disabled?: boolean
   /** Unsaved edits: a dot after the name. */
   dirty?: boolean
+  /** Background agent activity on this tab: a small status dot beside its name. */
+  activity?: 'working' | 'asked'
   /** Who has the page: "You" or the bot's name. */
   owner?: string
   /** Extra classes of the tab (`is-browser`, `is-side-chat`). */
@@ -177,6 +179,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
             >
               <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />
               <span className="main-view-tab-label">{tab.label}{tab.dirty ? ' •' : ''}</span>
+              {tab.activity && <span className={`main-view-tab-activity is-${tab.activity}`} aria-hidden="true" />}
               {tab.detail && <span className="main-view-tab-detail">{tab.detail}</span>}
               {tab.owner && <span className="main-view-tab-owner">{tab.owner}</span>}
             </button>

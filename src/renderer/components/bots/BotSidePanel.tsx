@@ -487,12 +487,21 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
     // The Browser place: one strip tab per native tab for local bots, or one remote view tab for remote bots.
     if (tab.view === 'browser') return bot.lives
       ? [{ key: `panel:${tab.id}`, label: 'Browser', icon: Globe, selected: front, select: () => state.select(tab.id), close: () => state.closeTab(tab.id) }]
-      : browserThread ? (browserTabs ?? []).map((page) => ({
-      key: `browser:${page.id}`, label: nativeTabLabel(page), title: page.url || nativeTabLabel(page), icon: Globe,
-      selected: front && page.id === browser?.selectedId,
-      select: () => { state.select(tab.id); void selectNativeTab(browserThread, page.id).catch(() => {}) },
-      close: () => { void closeNativeTab(browserThread, page.id).catch(() => {}) }
-    })) : []
+      : browserThread ? (browserTabs ?? []).map((page) => {
+      const holder = browser?.controls?.[page.id]?.holder
+      const activity = holder === 'asked' ? 'asked' : holder === 'agent' ? 'working' : undefined
+      const baseTitle = page.url || nativeTabLabel(page)
+      const title = activity === 'asked'
+        ? `${baseTitle} · Waiting for you`
+        : activity === 'working' ? `${baseTitle} · ${bot.name} is using this tab` : baseTitle
+      return {
+        key: `browser:${page.id}`, label: nativeTabLabel(page), title, icon: Globe,
+        ...(activity ? { activity } : {}),
+        selected: front && page.id === browser?.selectedId,
+        select: () => { state.select(tab.id); void selectNativeTab(browserThread, page.id).catch(() => {}) },
+        close: () => { void closeNativeTab(browserThread, page.id).catch(() => {}) }
+      }
+    }) : []
     if (tab.view === 'thread') return [{
       key: `panel:${tab.id}`, label: threadTitle, icon: MessageSquare, selected: front,
       select: () => state.select(tab.id), close: () => state.closeTab(tab.id)

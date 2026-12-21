@@ -484,8 +484,10 @@ export class MmsProfileServices {
         const thread = this.threads.getThread(threadId)
         if (!thread) return null
         const botId = this.personalBots?.liveBotOfThread(threadId)
+        const homeThreadId = botId ? this.personalBots?.homeOf(threadId) : undefined
         return { id: thread.id, archivedAt: thread.archivedAt, node: thread.node, runsOn: thread.runsOn,
-          botOwned: thread.botOwned, ownerBot: botId ? { botId } : undefined }
+          botOwned: thread.botOwned, ...(thread.localOnly ? { localOnly: true as const } : {}),
+          ownerBot: botId ? { botId, ...(homeThreadId ? { homeThreadId } : {}) } : undefined }
       },
       downloadDir: (threadId, session) =>
         session.kind === 'bot'
@@ -495,7 +497,7 @@ export class MmsProfileServices {
     return this.browserHostInstance
   }
 
-  /** Bot sign-ins are shared. Agent tab access stays scoped to the opening thread. */
+  /** Shared native browser for a live bot's own threads; independent threads stay isolated. */
   get agentBrowser(): AgentBrowser {
     if (!this.agentBrowserInstance) {
       this.agentBrowserInstance = new AgentBrowser({

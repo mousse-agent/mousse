@@ -38,9 +38,15 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
     },
     closeWhere: (matches: (owner: BrowserOwner) => boolean) => {
       let count = 0
-      for (const [id, owner] of tabs) if (matches(owner)) { tabs.delete(id); count++ }
+      for (const [id, owner] of tabs) if (matches(owner)) {
+        closedThreads.push(owner.threadId)
+        tabs.delete(id)
+        count++
+      }
       return count
     },
+    close: (id: string) => { tabs.delete(id) },
+    usedAt: () => 0,
     dispose: () => undefined,
     setLocked: () => undefined,
     isLocked: () => false,
@@ -87,6 +93,62 @@ describe('a thread the service no longer lists', () => {
     host.threadRemoved(PROFILE, 't-1')
     await vi.waitFor(() => expect(erased).toEqual([browserPartition(PROFILE, { kind: 'thread' }, 't-1')]))
     expect(tabs.size).toBe(0)
+    host.dispose()
+  })
+
+  it('never closes or erases shared bot tabs on thread archive or removal; bot forget still cleans them up', async () => {
+    const { host, tabs, erased } = setup(null)
+    host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context)
+    host.threadArchived(PROFILE, 'home-1')
+    host.threadRemoved(PROFILE, 'home-1')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(tabs.size).toBe(1)
+    expect(erased).toEqual([])
+    await host.background.forgetSession({ session: { kind: 'thread', threadId: 'home-1' }, erase: true }, context)
+    expect(tabs.size).toBe(1)
+    await host.background.forgetSession({ session: { kind: 'bot', botId: 'bot-1' }, erase: true }, context)
+    expect(tabs.size).toBe(0)
+    expect(erased).toContain(browserPartition(PROFILE, { kind: 'bot', botId: 'bot-1' }, 'home-1'))
+    host.dispose()
+  })
+})
+
+describe('agent tab bounds and targets', () => {
+  it('uses the bot cap without evicting live agent or asked tabs, refusing with busy when full', () => {
+    const { host, tabs } = setup({ id: 'home-1', botOwned: true, ownerBot: { botId: 'bot-1' } })
+    const opened: string[] = []
+    for (let i = 0; i < 12; i++) {
+      const tab = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
+      opened.push(tab.id)
+      host.background.control!(PROFILE, { tabId: tab.id, epoch: 1, holder: i === 0 ? 'asked' : 'agent' })
+    }
+    expect(tabs.size).toBe(12)
+    expect(() => host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context))
+      .toThrowError(/Too many browser tabs/)
+    expect(tabs.size).toBe(12)
+    // Freeing one tab lets the next open evict only that idle hidden tab.
+    host.background.control!(PROFILE, { tabId: opened[1]!, epoch: 2, holder: 'idle' })
+    host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context)
+    expect(tabs.size).toBe(12)
+    expect(tabs.has(opened[1]!)).toBe(false)
+    expect(tabs.has(opened[0]!)).toBe(true)
+    host.dispose()
+  })
+
+  it('tracks bot run target under the home thread and keeps a newer run target when an older run clears', () => {
+    const { host } = setup({ id: 'home-1', botOwned: true, ownerBot: { botId: 'bot-1' } })
+    const b = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
+    const c = host.background.openTab({ threadId: 'home-1', session: { kind: 'bot', botId: 'bot-1' } }, context) as { id: string }
+    host.background.target!(PROFILE, 'run-1', b.id, 'home-1')
+    host.background.target!(PROFILE, 'run-2', c.id, 'home-1')
+    // Older run clearing does not wipe run-2's target on home.
+    host.background.target!(PROFILE, 'run-1', null, 'home-1')
+    const mainFrame = {}
+    const sender = { id: 1, mainFrame, on: () => undefined, once: () => undefined, send: () => undefined, isDestroyed: () => false }
+    const window = { isDestroyed: () => false, webContents: sender, on: () => undefined, once: () => undefined }
+    ;(host as unknown as { deps: { window: () => unknown } }).deps.window = () => window
+    const snap = host.state({ sender, senderFrame: mainFrame } as never, 'home-1')
+    expect(snap.agentTarget).toEqual({ profileId: PROFILE, threadId: 'home-1', tabId: c.id })
     host.dispose()
   })
 })
