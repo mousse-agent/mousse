@@ -31,7 +31,8 @@ const UNCERTAIN = new Set([
   'offline',
   'timeout',
   'service_timeout',
-  'service_connection_lost'
+  'service_connection_lost',
+  'service_reconnecting'
 ])
 const opId = () => 'bot-' + crypto.randomUUID().replaceAll('-', '')
 

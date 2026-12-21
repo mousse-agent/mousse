@@ -63,7 +63,11 @@ export type BridgeClient = Pick<
   /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
   putStaged?(stage: string, offset: number, bytes: Uint8Array | StagedBytes, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
   /** A paged routed reply read whole on the bulk lane; only an engine session has it (`EngineClient.getHeldReply`). */
-  getHeldReply?(id: string, bytes: number, options?: { signal?: AbortSignal }): Promise<Uint8Array>
+  getHeldReply?(
+    id: string,
+    bytes: number,
+    options?: { signal?: AbortSignal; deadlineMs?: number; idle?: boolean }
+  ): Promise<Uint8Array>
 }
 
 /**
@@ -389,15 +393,19 @@ export class EngineClient implements BridgeClient {
    * carry a page per call. `bytes` is the paged reply's length: a stream that says another, or carries more, is refused
    * as it comes, before more is kept. The caller checks the bytes against the paged reply's hash.
    */
-  async getHeldReply(id: string, bytes: number, options?: { signal?: AbortSignal }): Promise<Uint8Array> {
+  async getHeldReply(
+    id: string,
+    bytes: number,
+    options?: { signal?: AbortSignal; deadlineMs?: number; idle?: boolean }
+  ): Promise<Uint8Array> {
     if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > ROUTED_PAGES_CALLER_BYTES) throw new NetError('bad_request')
     const chunks: Uint8Array[] = []
     let size = -1,
       received = 0
     await this.exchange('mousse.blob', { t: 'reply', id }, [], {
-      // From the last chunk that came, as the computer counts it.
-      deadlineMs: engineLimits().blobDeadlineMs,
-      idle: true,
+      // Callers that pass a call deadline bound the whole read; streaming callers default to the idle blob timeout.
+      deadlineMs: options?.deadlineMs ?? engineLimits().blobDeadlineMs,
+      idle: options?.idle ?? true,
       signal: options?.signal,
       until: 'done',
       onMessage: (message) => {
