@@ -59,6 +59,25 @@ describe('Electron CLI completion', () => {
     await vi.waitFor(() => expect(app.exit).toHaveBeenCalledExactlyOnceWith(2))
     expect(app.quit).not.toHaveBeenCalled()
   })
+
+  it('exits nonzero when buffered output does not flush before the timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const app = { quit: vi.fn(), exit: vi.fn() }
+      const stream = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writable: true,
+        writableLength: 64,
+        write: () => true
+      }) as unknown as NodeJS.WriteStream
+      finishElectronCli(app, 0, [stream])
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(app.exit).toHaveBeenCalledExactlyOnceWith(1)
+      expect(app.quit).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('the keychain item of a signed macOS build', () => {

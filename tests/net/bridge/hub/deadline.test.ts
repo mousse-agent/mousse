@@ -238,4 +238,79 @@ describe('BridgeHub single call deadline and routed reply reads', () => {
     expect(maxInFlight).toBeGreaterThan(1)
     expect(maxInFlight).toBeLessThanOrEqual(4)
   })
+
+  it('isolates cancellation and deadline between concurrent paged calls sharing the net.info probe', async () => {
+    const pages = new ReplyPages({ now: () => Date.now() })
+    const peer = newId('node') as NodeId
+    const paged = makePaged(pages, peer, 100_000)
+    let releaseInfo!: () => void
+    const infoGate = new Promise<void>((resolve) => {
+      releaseInfo = resolve
+    })
+    let infoCalls = 0
+    const client = makeFakeClient({
+      rpc: vi.fn(async (method: string, params: unknown) => {
+        if (method === 'net.info') {
+          infoCalls += 1
+          await infoGate
+          return { routed: {} }
+        }
+        if (method === 'routed.page') {
+          const { id, index } = params as { id: string; index: number }
+          return { ok: true, result: pages.page(peer, id, index) as RoutedPage }
+        }
+        throw new Error(`unexpected rpc ${method}`)
+      }),
+      getHeldReply: vi.fn()
+    })
+
+    // First call cancels while net.info is still pending; second call stays live and completes.
+    const firstAbort = new AbortController()
+    const first = routedResult({ ok: true, paged }, client, { signal: firstAbort.signal, remainingMs: () => 5_000 })
+    const second = routedResult({ ok: true, paged }, client, { remainingMs: () => 5_000 })
+    // Third call has a short deadline and must time out before net.info resolves.
+    const short = routedResult({ ok: true, paged }, client, { remainingMs: () => 40 })
+
+    firstAbort.abort()
+    await expect(first).rejects.toMatchObject({ code: 'cancelled' })
+    const shortStarted = Date.now()
+    await expect(short).rejects.toMatchObject({ code: 'deadline_exceeded' })
+    expect(Date.now() - shortStarted).toBeLessThan(1_000)
+
+    releaseInfo()
+    await expect(second).resolves.toBe('a'.repeat(100_000))
+    expect(infoCalls).toBe(1)
+  })
+
+  it('aborts sibling pages and surfaces page_expired immediately when one page fails', async () => {
+    const pages = new ReplyPages({ now: () => Date.now() })
+    const peer = newId('node') as NodeId
+    const paged = makePaged(pages, peer, 560_000)
+    expect(paged.pages).toBeGreaterThanOrEqual(4)
+    let siblingAborted = false
+    const client = makeFakeClient({
+      rpc: vi.fn(async (method: string, params: unknown, options?: { signal?: AbortSignal }) => {
+        if (method === 'net.info') return { routed: {} }
+        if (method === 'routed.page') {
+          const { index } = params as { index: number }
+          if (index === 0) return { ok: false, error: { code: 'page_expired', message: 'gone' } }
+          return new Promise<unknown>((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () => {
+              siblingAborted = true
+              reject(new NetError('cancelled'))
+            }, { once: true })
+          })
+        }
+        throw new Error(`unexpected rpc ${method}`)
+      }),
+      getHeldReply: vi.fn()
+    })
+
+    const started = Date.now()
+    await expect(
+      routedResult({ ok: true, paged }, client, { remainingMs: () => 5_000 })
+    ).rejects.toMatchObject({ code: 'bad_request', message: 'gone', details: { reason: 'page_expired' } })
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(siblingAborted).toBe(true)
+  })
 })

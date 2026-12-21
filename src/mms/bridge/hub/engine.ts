@@ -145,7 +145,45 @@ export interface RoutedResultOptions {
   pageConcurrency?: number
 }
 
-const replyBlobSupport = new WeakMap<BridgeClient, Promise<boolean>>()
+const replyBlobKnown = new WeakMap<BridgeClient, boolean>()
+const replyBlobInFlight = new WeakMap<BridgeClient, Promise<boolean>>()
+
+function awaitProbeWithBudget(
+  probe: Promise<boolean>,
+  signal?: AbortSignal,
+  remainingMs?: () => number
+): Promise<boolean> {
+  if (signal?.aborted) return Promise.reject(new NetError('cancelled'))
+  let left: number | undefined
+  if (remainingMs) {
+    left = remainingMs()
+    if (left <= 0) return Promise.reject(new NetError('deadline_exceeded'))
+  }
+  if (!signal && left === undefined) return probe
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false
+    const cleanup = (): void => {
+      if (timer) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const done = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      fn()
+    }
+    const onAbort = (): void => done(() => reject(new NetError('cancelled')))
+    const timer =
+      left === undefined
+        ? undefined
+        : setTimeout(() => done(() => reject(new NetError('deadline_exceeded'))), left)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    probe.then(
+      (value) => done(() => resolve(value)),
+      (error) => done(() => reject(error))
+    )
+  })
+}
 
 function supportsReplyBlob(
   client: BridgeClient,
@@ -153,34 +191,33 @@ function supportsReplyBlob(
   remainingMs?: () => number
 ): Promise<boolean> {
   if (!client.getHeldReply) return Promise.resolve(false)
-  const cached = replyBlobSupport.get(client)
-  if (cached) return cached
-  let budget = 10_000
-  if (remainingMs) {
-    const left = remainingMs()
-    if (left <= 0) return Promise.reject(new NetError('deadline_exceeded'))
-    budget = Math.min(budget, left)
+  if (signal?.aborted) return Promise.reject(new NetError('cancelled'))
+  if (remainingMs && remainingMs() <= 0) return Promise.reject(new NetError('deadline_exceeded'))
+  const known = replyBlobKnown.get(client)
+  if (known !== undefined) return Promise.resolve(known)
+  let probe = replyBlobInFlight.get(client)
+  if (!probe) {
+    // Shared probe uses its own deadline and no caller's signal so cancelling
+    // or timing out one call never cancels or stalls concurrent callers.
+    probe = Promise.resolve(client.rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 10_000 }))
+      .then((info) => {
+        const value = (info as { replyBlob?: unknown } | null)?.replyBlob
+        const supported = Number.isSafeInteger(value) && (value as number) >= ROUTED_REPLY_BLOB_VERSION
+        replyBlobKnown.set(client, supported)
+        replyBlobInFlight.delete(client)
+        return supported
+      })
+      .catch((error: unknown) => {
+        replyBlobInFlight.delete(client)
+        // Older peers without `net.info` answer `forbidden`: remember false.
+        if (error instanceof NetError && error.code === 'forbidden') {
+          replyBlobKnown.set(client, false)
+        }
+        return false
+      })
+    replyBlobInFlight.set(client, probe)
   }
-  const check = Promise.resolve(
-    client.rpc('net.info', {}, { id: newId('rpc'), deadlineMs: budget, ...(signal ? { signal } : {}) })
-  )
-    .then((info) => {
-      const value = (info as { replyBlob?: unknown } | null)?.replyBlob
-      return Number.isSafeInteger(value) && (value as number) >= ROUTED_REPLY_BLOB_VERSION
-    })
-    .catch((error: unknown) => {
-      // Older peers without `net.info` answer `forbidden`: remember false.
-      if (error instanceof NetError && error.code === 'forbidden') return false
-      replyBlobSupport.delete(client)
-      if (
-        signal?.aborted ||
-        (error instanceof NetError && (error.code === 'cancelled' || error.code === 'deadline_exceeded'))
-      )
-        throw error
-      return false
-    })
-  replyBlobSupport.set(client, check)
-  return check
+  return awaitProbeWithBudget(probe, signal, remainingMs)
 }
 
 /**
@@ -215,11 +252,12 @@ export async function routedResult(
         : undefined
     reply = await readPagedReply(
       value.paged,
-      async (id, index): Promise<RoutedPage> => {
+      async (id, index, pageSignal): Promise<RoutedPage> => {
+        const effectiveSignal = pageSignal ?? signal
         const page = await client.rpc(
           routedNetMethod('page'),
           { id, index },
-          { id: newId('rpc'), deadlineMs: budget(), ...(signal ? { signal } : {}) }
+          { id: newId('rpc'), deadlineMs: budget(), ...(effectiveSignal ? { signal: effectiveSignal } : {}) }
         )
         if (!isRoutedReply(page)) throw new NetError('bad_request')
         if (!page.ok) throw refusal(page)

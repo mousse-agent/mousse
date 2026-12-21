@@ -191,48 +191,71 @@ function isTerminalReadError(error: unknown, signal?: AbortSignal): boolean {
  */
 export async function reassemblePagedReply(
   paged: RoutedPaged,
-  fetchPage: (id: string, index: number) => Promise<RoutedPage>,
+  fetchPage: (id: string, index: number, signal?: AbortSignal) => Promise<RoutedPage>,
   options?: Pick<PagedReplyOptions, 'concurrency' | 'signal'>
 ): Promise<RoutedReply> {
   const parts: Buffer[] = new Array(paged.pages)
   const limit = Math.max(1, Math.min(paged.pages || 1, Math.floor(options?.concurrency ?? DEFAULT_PAGE_CONCURRENCY)))
+  const parentSignal = options?.signal
+  const siblingController = new AbortController()
   let nextIndex = 0
   let received = 0
   let failed = false
-  let firstError: unknown
 
-  const worker = async (): Promise<void> => {
-    for (;;) {
+  return new Promise<RoutedReply>((resolve, reject) => {
+    const onParentAbort = (): void => failWith(new NetError('cancelled'))
+    const cleanup = (): void => {
+      parentSignal?.removeEventListener('abort', onParentAbort)
+    }
+    const failWith = (error: unknown): void => {
       if (failed) return
-      if (options?.signal?.aborted) {
-        failed = true
-        firstError ??= new NetError('cancelled')
-        return
-      }
-      const index = nextIndex++
-      if (index >= paged.pages) return
-      try {
-        const page = await fetchPage(paged.id, index)
+      failed = true
+      cleanup()
+      siblingController.abort(error)
+      reject(error)
+    }
+
+    if (parentSignal?.aborted) {
+      failWith(new NetError('cancelled'))
+      return
+    }
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true })
+
+    const worker = async (): Promise<void> => {
+      for (;;) {
         if (failed) return
-        if (page.index !== index) throw new NetError('bad_request', 'A page came out of order.')
-        const bytes = Buffer.from(page.data, 'base64')
-        received += bytes.length
-        if (received > paged.bytes) throw new NetError('bad_request', 'A paged reply is too long.')
-        parts[index] = bytes
-      } catch (error) {
-        if (!failed) {
-          failed = true
-          firstError = error
+        if (parentSignal?.aborted) {
+          failWith(new NetError('cancelled'))
+          return
         }
-        return
+        const index = nextIndex++
+        if (index >= paged.pages) return
+        try {
+          const page = await fetchPage(paged.id, index, siblingController.signal)
+          if (failed) return
+          if (page.index !== index) throw new NetError('bad_request', 'A page came out of order.')
+          const bytes = Buffer.from(page.data, 'base64')
+          received += bytes.length
+          if (received > paged.bytes) throw new NetError('bad_request', 'A paged reply is too long.')
+          parts[index] = bytes
+        } catch (error) {
+          failWith(error)
+          return
+        }
       }
     }
-  }
 
-  await Promise.all(Array.from({ length: limit }, worker))
-  if (failed) throw firstError
-  if (received !== paged.bytes) throw new NetError('bad_request', 'A paged reply is too short.')
-  return wholePagedReply(paged, Buffer.concat(parts))
+    void Promise.all(Array.from({ length: limit }, worker)).then(() => {
+      if (failed) return
+      cleanup()
+      try {
+        if (received !== paged.bytes) throw new NetError('bad_request', 'A paged reply is too short.')
+        resolve(wholePagedReply(paged, Buffer.concat(parts)))
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
 }
 
 /** The reply a paged reply's bytes hold, read whole (`ReplyPages.whole`) or put together from its pages: checked against its length and hash. */
@@ -259,7 +282,7 @@ export function wholePagedReply(paged: RoutedPaged, whole: Uint8Array): RoutedRe
  */
 export async function readPagedReply(
   paged: RoutedPaged,
-  fetchPage: (id: string, index: number) => Promise<RoutedPage>,
+  fetchPage: (id: string, index: number, signal?: AbortSignal) => Promise<RoutedPage>,
   readWhole?: (paged: RoutedPaged) => Promise<Uint8Array>,
   options?: PagedReplyOptions
 ): Promise<RoutedReply> {

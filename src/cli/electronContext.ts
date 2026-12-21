@@ -104,31 +104,36 @@ function needsFlush(stream: NodeJS.WriteStream | undefined): boolean {
   return Boolean(stream && !stream.destroyed && stream.writable && stream.writableLength > 0)
 }
 
-function flushStream(stream: NodeJS.WriteStream): Promise<void> {
-  if (!needsFlush(stream)) return Promise.resolve()
-  return new Promise<void>((resolve) => {
+function flushStream(stream: NodeJS.WriteStream): Promise<boolean> {
+  if (!needsFlush(stream)) return Promise.resolve(true)
+  return new Promise<boolean>((resolve) => {
     let settled = false
-    const done = (): void => {
+    const done = (flushed: boolean): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      stream.removeListener('close', done)
-      stream.removeListener('error', done)
-      resolve()
+      stream.removeListener('close', onClose)
+      stream.removeListener('error', onError)
+      resolve(flushed)
     }
-    const timer = setTimeout(done, 1000)
+    const onClose = (): void => done(true)
+    const onError = (): void => done(!needsFlush(stream))
+    const timer = setTimeout(() => done(!needsFlush(stream)), 1000)
     timer.unref?.()
-    stream.once('close', done)
-    stream.once('error', done)
+    stream.once('close', onClose)
+    stream.once('error', onError)
     try {
-      stream.write('', done)
+      stream.write('', () => done(true))
     } catch {
-      done()
+      done(!needsFlush(stream))
     }
   })
 }
 
-/** Exit immediately once buffered CLI output has flushed so lingering handles cannot keep Electron alive. */
+/**
+ * Exit immediately once buffered CLI output has flushed so lingering handles cannot keep Electron alive.
+ * If buffered output fails to flush within the safety timeout, exit nonzero instead of reporting success.
+ */
 export function finishElectronCli(
   app: { quit(): void; exit(code: number): void },
   exitCode: string | number | null | undefined = process.exitCode,
@@ -140,5 +145,8 @@ export function finishElectronCli(
     app.exit(code)
     return
   }
-  void Promise.all(pending.map(flushStream)).finally(() => app.exit(code))
+  void Promise.all(pending.map(flushStream)).then(
+    (results) => app.exit(results.every(Boolean) ? code : code || 1),
+    () => app.exit(code || 1)
+  )
 }
