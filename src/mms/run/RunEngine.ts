@@ -1206,11 +1206,17 @@ un_time_limits). */
           continuations.set(threadId, this.startRestartContinuation(threadId, null, cause, epoch))
       }
       // A restart that carries nothing on (a quit, the setting off) starts no automatic work either: a continuation an
-      // earlier boot wrote ends, wherever it waits. A person's own message that had not started is sent, as a message in
-      // the queue is.
+      // earlier boot wrote ends, wherever it waits, cut off like the turn it carried on, so its thread offers Continue.
+      // A person's own message that had not started is sent, as a message in the queue is.
       if (!continues)
-        for (const run of this.store.listNonTerminalRuns())
-          if (run.status === 'queued' && run.source === RESTART_SOURCE) this.writeTerminal(run, run.epoch, 'cancelled', { interruptedBy: 'daemon_restart' })
+        for (const run of this.store.listNonTerminalRuns()) {
+          if (run.status !== 'queued' || run.source !== RESTART_SOURCE) continue
+          this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart' })
+          interrupted.push(run.runId)
+          cutOff.push(run)
+          notContinued.add(run.threadId)
+          noteFor(run.threadId).runIds.push(run.runId)
+        }
       const strandedQueued: string[] = []
       for (const { run } of strandedQueuedRuns(this.store, this.outbox)) {
         const note = noteFor(run.threadId)
@@ -1352,17 +1358,18 @@ un_time_limits). */
   }
 
   /**
-   * Whether a restart's continuation waits to start on `threadId` in its own `turn.start` (§12.9): the thread's queue
-   * waits behind it. One that went into the queue itself (its turn could not start) takes its place there instead.
+   * Whether a restart's continuation waits to start on `threadId` outside the thread's queue (§12.9): in its own
+   * `turn.start`, or stranded by a later restart until rule 5 starts it again. The queue waits behind it. One that went
+   * into the queue itself (its turn could not start) takes its place there instead.
    */
   hasQueuedRestartContinuation(threadId: string): boolean {
-    return Boolean(this.store.db
-      .statement(
-        `SELECT 1 FROM runs r JOIN effects e ON e.run_id = r.run_id
-         WHERE r.thread_id = ? AND r.status = 'queued' AND r.source = ? AND e.kind = 'turn.start' AND e.status IN ('pending', 'running')
-         LIMIT 1`
-      )
-      .get(threadId, RESTART_SOURCE))
+    const waiting = this.store.db
+      .statement("SELECT run_id FROM runs WHERE thread_id = ? AND status = 'queued' AND source = ?")
+      .all(threadId, RESTART_SOURCE)
+      .map((row) => String(row.run_id))
+    if (!waiting.length) return false
+    const inQueue = new Set(this.queue.list(threadId).map((item) => item.runId))
+    return waiting.some((runId) => !inQueue.has(runId))
   }
 
   /** Keeps the reply a run had so far, as its end would (`run.result`): for a run a shutdown cut off, which boot ends. */

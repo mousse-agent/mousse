@@ -17537,8 +17537,9 @@ export class OrchestratorService extends EventEmitter {
         : opts?.agent
           ? agentOriginOf(opts.agent)
           : undefined
-      const source = opts?.schedule ? 'schedule' : opts?.source === 'remote' ? 'remote' : 'lease-race'
-      const internal = opts?.source === 'wake' || Boolean(opts?.subagentNotice?.length || opts?.settleNotice?.length)
+      // A restart's continuation stays one: its message is the agent's, never shown as the person's (SPEC §12.9).
+      const source = opts?.schedule ? 'schedule' : opts?.source === 'remote' ? 'remote' : opts?.source === RESTART_SOURCE ? RESTART_SOURCE : 'lease-race'
+      const internal = opts?.source === 'wake' || opts?.source === RESTART_SOURCE || Boolean(opts?.subagentNotice?.length || opts?.settleNotice?.length)
       const item = this.enqueueForThread(session.threadId, input, {
         source,
         sentFrom: opts?.sentFrom,
@@ -19406,7 +19407,7 @@ export class OrchestratorService extends EventEmitter {
         },
         reuseLastUser: false,
         // Internal notice turns still write their structured notice row; only synthetic CONTINUE_TEXT continuations stay hidden.
-        displayUserMessage: !(queued.internal && (isResumeSource(queued.source) || queued.source === GOAL_SOURCE)),
+        displayUserMessage: !(queued.internal && (isResumeSource(queued.source) || queued.source === GOAL_SOURCE || queued.source === RESTART_SOURCE)),
         queueItemId: queued.id,
         claimOwnerToken: claimToken,
         source: queued.source,
@@ -19426,7 +19427,9 @@ export class OrchestratorService extends EventEmitter {
             }
           : {}),
         // An agent's message drains as that agent's, whenever it runs.
-        ...(queued.origin?.kind === 'agent' ? { agent: agentOriginOf(queued.origin) } : {})
+        ...(queued.origin?.kind === 'agent' ? { agent: agentOriginOf(queued.origin) } : {}),
+        // A restart's continuation keeps the model its own start carried (the cut-off turn's).
+        ...(queued.source === RESTART_SOURCE ? this.restartContinuationModel(runId) : {})
       })
     }
     let started: Promise<OrchestratorResponse | undefined>
@@ -19487,6 +19490,12 @@ export class OrchestratorService extends EventEmitter {
     if (!paused) return false
     const next = listPendingQueue(items).find((item) => item.intent === 'normal' && item.state === 'pending')
     return !next || next.id !== paused.outcome?.pause?.resumeItemId
+  }
+
+  /** The model a restart's continuation was written with (its first `turn.start`), for when it runs from the queue. */
+  private restartContinuationModel(runId: string): { modelOverride?: ModelOverride } {
+    const payload = this.runEngine.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')?.payload as { modelOverride?: ModelOverride } | undefined
+    return payload?.modelOverride ? { modelOverride: payload.modelOverride } : {}
   }
 
   /**

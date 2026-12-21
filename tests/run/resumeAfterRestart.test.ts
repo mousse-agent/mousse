@@ -161,7 +161,10 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       if (sent.status !== 'accepted') throw new Error('send rejected')
       f!.outbox.enqueue({ threadId: 'u', runId: sent.runId, kind: 'turn.start', payload: { runId: sent.runId, threadId: 'u', input: 'hello' } })
       const report = restart('quit')
-      expect(f!.engine.getRun(continuation.runId)!.status).toBe('cancelled')
+      // Cut off like the turn it carried on: the thread offers Continue.
+      expect(f!.engine.getRun(continuation.runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'quit' } })
+      expect(report.notContinued).toEqual(['t'])
+      expect(f!.engine.pendingRestartTranscripts().map((run) => run.runId)).toContain(continuation.runId)
       // The person's message is theirs, not automatic work: rule 5 sends it, and only it.
       expect(report.strandedQueued).toEqual([sent.runId])
       expect(f!.reconciler.runOnce().queuedStarts).toEqual([sent.runId])
@@ -355,6 +358,8 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       await second.orch.send('after', false, { threadId: thread.id, source: 'gui' })
       expect(sources(second, thread.id)).toEqual([['gui', 'interrupted'], ['restart', 'completed'], ['gui', 'completed']])
       expect(seen.map((prompt) => prompt.split('\n\n').at(-1))).toEqual([expect.stringMatching(/^Mousse restarted for an update while you were working/), 'after'])
+      // The continuation's message is the agent's, from the queue too: never shown as the person's.
+      expect(second.orch.getMessages(thread.id).filter((message) => message.role === 'user' && !message.hidden).map((message) => message.content)).toEqual(['after'])
     })
 
     it('the provider\'s background work cut off by an update: the thread is woken and told which tasks stopped', async () => {
