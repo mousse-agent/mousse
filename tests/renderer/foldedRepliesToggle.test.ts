@@ -1,0 +1,294 @@
+// @vitest-environment jsdom
+/**
+ * Clicking the folded reply count ("· 💬 N") on a finished turn opens only the hidden text replies,
+ * leaving tools, thoughts, and settled subagent cards collapsed. "Worked for …" still opens the full
+ * trace. Single-answer contract (Read Aloud / Reply / turnAnswer) and wake-notice collapsing stay intact.
+ *
+ * Inputs covered:
+ * - finished turn with thinking, tools, pure-text hidden reply, trailing tool, final answer
+ * - mixed assistant message containing both text and inline tool call (replies-only must hide the tool)
+ * - finished turn with zero folded replies (no reply-count button rendered)
+ * - multi-wake turn: closed collapses all wakes; replies-only keeps wakes with only tools between them collapsed
+ * - steered turn (two parts): toggling replies on part 0 does not touch part 1
+ * - mode transitions: closed -> replies -> all -> replies -> closed, and closed -> all -> closed
+ * - persistence across unmount/remount via threadOpenMemory(threadId)
+ */
+import type { UIMessage } from 'ai'
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
+import { forgetThreadOpenMemory } from '../../src/renderer/chat/components/agent-elements/thread-open-memory'
+import { turnAnswer } from '../../src/renderer/chat/components/agent-elements/utils/assistant-blocks'
+import { setReplyPacing } from '../../src/renderer/lib/replyPacingSetting'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const T0 = Date.parse('2026-12-21T08:00:00.000Z')
+const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString()
+
+const user = (id: string, seconds: number, text: string): UIMessage =>
+  ({ id, role: 'user', createdAt: at(seconds), parts: [{ type: 'text', text }] }) as unknown as UIMessage
+
+const reply = (id: string, seconds: number, text: string): UIMessage =>
+  ({ id, role: 'assistant', createdAt: at(seconds), parts: [{ type: 'text', text }] }) as unknown as UIMessage
+
+const thought = (id: string, seconds: number, text: string): UIMessage =>
+  ({
+    id,
+    role: 'assistant',
+    createdAt: at(seconds),
+    parts: [{ type: 'tool-Thinking', toolCallId: `think-${id}`, state: 'output-available', input: { text }, output: text }],
+  }) as unknown as UIMessage
+
+const tool = (id: string, seconds: number, command: string): UIMessage =>
+  ({
+    id,
+    role: 'assistant',
+    createdAt: at(seconds),
+    parts: [{ type: 'tool-Bash', toolCallId: `bash-${id}`, state: 'output-available', input: { command }, output: 'ok' }],
+  }) as unknown as UIMessage
+
+const mixedReply = (id: string, seconds: number, text: string, command: string): UIMessage =>
+  ({
+    id,
+    role: 'assistant',
+    createdAt: at(seconds),
+    parts: [
+      { type: 'text', text },
+      { type: 'tool-Bash', toolCallId: `mixed-${id}`, state: 'output-available', input: { command }, output: 'ok' },
+    ],
+  }) as unknown as UIMessage
+
+const wakeNotice = (id: string, seconds: number, label: string): UIMessage =>
+  ({
+    id,
+    role: 'assistant',
+    createdAt: at(seconds),
+    parts: [{ type: 'text', text: label }],
+    metadata: {
+      subagentNotice: [
+        { event: 'wake', delegationId: `wake-${id}`, childThreadId: 'self', runStatus: 'completed', title: label, summary: label },
+      ],
+    },
+  }) as unknown as UIMessage
+
+const steer = (id: string, seconds: number, text: string): UIMessage =>
+  ({
+    id,
+    role: 'assistant',
+    createdAt: at(seconds),
+    parts: [{ type: 'text', text }],
+    metadata: { steerGroup: [user(id, seconds, text)] },
+  }) as unknown as UIMessage
+
+let host: HTMLDivElement
+let root: Root
+const realMatchMedia = window.matchMedia
+const realResizeObserver = globalThis.ResizeObserver
+const usedThreads: string[] = []
+
+beforeEach(() => {
+  // Reduced motion so Collapse opens and closes synchronously without timers.
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('prefers-reduced-motion'),
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  })) as unknown as typeof window.matchMedia
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  setReplyPacing(false)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  window.matchMedia = realMatchMedia
+  globalThis.ResizeObserver = realResizeObserver
+  setReplyPacing(true)
+  if (usedThreads.length > 0) forgetThreadOpenMemory(usedThreads.splice(0))
+})
+
+function renderList(messages: UIMessage[], threadId?: string) {
+  if (threadId) usedThreads.push(threadId)
+  act(() => {
+    root.render(createElement(MessageList, { messages, status: 'ready', threadId }))
+  })
+}
+
+const workButtons = () => [...host.querySelectorAll<HTMLButtonElement>('button.turn-work-toggle')]
+const replyButtons = () => [...host.querySelectorAll<HTMLButtonElement>('button.turn-work-replies-toggle')]
+
+describe('folded replies toggle', () => {
+  it('opens only hidden text replies on click, keeps tools and thoughts collapsed, and transitions cleanly with Worked for', () => {
+    const messages: UIMessage[] = [
+      user('u1', 0, 'Explain QUIC upload and ping Foundation'),
+      thought('th1', 1, 'THINKING_SECRET_TRACE'),
+      tool('t1', 2, 'rg quic_upload'),
+      reply('r1', 3, 'EARLY_FULL_ANSWER_BODY'),
+      tool('t2', 4, 'thread_send foundation'),
+      reply('r2', 5, 'FINAL_STATUS_CLOSER'),
+    ]
+    renderList(messages, 'thread-folded-basic')
+
+    const workBtn = workButtons()[0]!
+    const repliesBtn = replyButtons()[0]
+    expect(workBtn).toBeTruthy()
+    expect(repliesBtn, 'expected a separate button for the folded reply count').toBeTruthy()
+    expect(workBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(repliesBtn!.getAttribute('aria-expanded')).toBe('false')
+
+    // Closed: only final answer is visible.
+    expect(host.textContent).toContain('FINAL_STATUS_CLOSER')
+    expect(host.textContent).not.toContain('EARLY_FULL_ANSWER_BODY')
+    expect(host.textContent).not.toContain('rg quic_upload')
+    expect(host.textContent).not.toContain('thread_send foundation')
+
+    // Click · 💬 1 -> replies-only: early reply shows, tools and thoughts stay hidden.
+    act(() => repliesBtn!.click())
+    expect(repliesBtn!.getAttribute('aria-expanded')).toBe('true')
+    expect(workBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(host.textContent).toContain('EARLY_FULL_ANSWER_BODY')
+    expect(host.textContent).toContain('FINAL_STATUS_CLOSER')
+    expect(host.textContent).not.toContain('rg quic_upload')
+    expect(host.textContent).not.toContain('thread_send foundation')
+    expect(host.textContent).not.toContain('THINKING_SECRET_TRACE')
+
+    // Single-answer contract: Read Aloud key stays strictly on the final assistant reply.
+    const readAloudNodes = [...host.querySelectorAll<HTMLElement>('[data-mousse="assistant-message"] [data-read-aloud-key]')]
+    expect(readAloudNodes.map((el) => el.dataset.messageId)).toEqual(['r2'])
+    expect(turnAnswer(messages.slice(1) as never)).toEqual({ id: 'r2', text: 'FINAL_STATUS_CLOSER' })
+
+    // Click Worked for -> full trace: tools and thoughts appear alongside the reply.
+    act(() => workBtn.click())
+    expect(workBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(repliesBtn!.getAttribute('aria-expanded')).toBe('false')
+    expect(host.textContent).toContain('EARLY_FULL_ANSWER_BODY')
+    expect(host.textContent).toContain('THINKING_SECRET_TRACE')
+    expect(host.textContent).toContain('thread_send foundation')
+
+    // Click · 💬 1 from full trace -> narrows back to replies-only.
+    act(() => repliesBtn!.click())
+    expect(repliesBtn!.getAttribute('aria-expanded')).toBe('true')
+    expect(workBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(host.textContent).toContain('EARLY_FULL_ANSWER_BODY')
+    expect(host.textContent).not.toContain('THINKING_SECRET_TRACE')
+    expect(host.textContent).not.toContain('thread_send foundation')
+
+    // Click · 💬 1 again -> closes completely.
+    act(() => repliesBtn!.click())
+    expect(repliesBtn!.getAttribute('aria-expanded')).toBe('false')
+    expect(workBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(host.textContent).not.toContain('EARLY_FULL_ANSWER_BODY')
+    expect(host.textContent).toContain('FINAL_STATUS_CLOSER')
+  })
+
+  it('hides inline tool calls inside a mixed text+tool folded reply when only replies are open', () => {
+    const messages: UIMessage[] = [
+      user('u1', 0, 'Check and send'),
+      mixedReply('m1', 1, 'MIXED_REPLY_TEXT', 'inline_secret_cmd'),
+      reply('r2', 2, 'DONE_CLOSER'),
+    ]
+    renderList(messages, 'thread-folded-mixed')
+
+    const workBtn = workButtons()[0]!
+    const repliesBtn = replyButtons()[0]!
+    expect(repliesBtn).toBeTruthy()
+
+    // Replies-only shows the text of m1 but hides its inline tool call.
+    act(() => repliesBtn.click())
+    expect(host.textContent).toContain('MIXED_REPLY_TEXT')
+    expect(host.textContent).not.toContain('inline_secret_cmd')
+
+    // Full trace shows both the text and the inline tool call.
+    act(() => workBtn.click())
+    expect(host.textContent).toContain('MIXED_REPLY_TEXT')
+    expect(host.textContent).toContain('inline_secret_cmd')
+  })
+
+  it('renders no reply-count toggle when a turn folds only tools and no earlier replies', () => {
+    const messages: UIMessage[] = [
+      user('u1', 0, 'Run checks'),
+      tool('t1', 1, 'npm test'),
+      reply('r1', 2, 'ALL_GREEN'),
+    ]
+    renderList(messages, 'thread-folded-tools-only')
+
+    expect(workButtons()).toHaveLength(1)
+    expect(replyButtons()).toHaveLength(0)
+  })
+
+  it('keeps wake-notice collapsing intact when closed and across tool-only gaps in replies-only mode', () => {
+    const messages: UIMessage[] = [
+      user('u1', 0, 'Watch the build'),
+      wakeNotice('w1', 1, 'Wake 1'),
+      tool('t1', 2, 'check_ci_1'),
+      wakeNotice('w2', 3, 'Wake 2'),
+      reply('r1', 4, 'MID_WAKE_UPDATE'),
+      tool('t2', 5, 'check_ci_2'),
+      wakeNotice('w3', 6, 'Wake 3'),
+      reply('r2', 7, 'BUILD_PASSED'),
+    ]
+    renderList(messages, 'thread-folded-wakes')
+
+    // Closed: all 3 wake notices collapse into one grouped row.
+    const wakeGroupNames = () =>
+      [...host.querySelectorAll<HTMLElement>('details.wake-notice-group > summary .subagent-notice-name')].map((el) => el.textContent)
+    expect(wakeGroupNames()).toEqual(['3 wake-ups'])
+    expect(host.textContent).not.toContain('MID_WAKE_UPDATE')
+
+    // Replies-only: w1+w2 stay collapsed as one group (only tool t1 between them); r1 shows; tools stay hidden.
+    const repliesBtn = replyButtons()[0]!
+    act(() => repliesBtn.click())
+    expect(host.textContent).toContain('MID_WAKE_UPDATE')
+    expect(host.textContent).not.toContain('check_ci_1')
+    expect(host.textContent).not.toContain('check_ci_2')
+    expect(wakeGroupNames()).toEqual(['2 wake-ups'])
+
+    // Closing replies collapses all 3 wakes back into one group.
+    act(() => repliesBtn.click())
+    expect(wakeGroupNames()).toEqual(['3 wake-ups'])
+    expect(host.textContent).not.toContain('MID_WAKE_UPDATE')
+  })
+
+  it('toggles steered turn parts independently and preserves replies-only mode across remount', () => {
+    const messages: UIMessage[] = [
+      user('u1', 0, 'First task'),
+      tool('t0', 1, 'cmd_part0'),
+      reply('r0a', 2, 'PART0_HIDDEN_REPLY'),
+      reply('r0b', 3, 'PART0_FINAL'),
+      steer('s1', 4, 'Also check part 1'),
+      tool('t1', 5, 'cmd_part1'),
+      reply('r1a', 6, 'PART1_HIDDEN_REPLY'),
+      reply('r1b', 7, 'PART1_FINAL'),
+    ]
+    renderList(messages, 'thread-folded-steered')
+
+    const rButtons = replyButtons()
+    expect(rButtons).toHaveLength(2)
+
+    // Open replies on part 0 only.
+    act(() => rButtons[0]!.click())
+    expect(host.textContent).toContain('PART0_HIDDEN_REPLY')
+    expect(host.textContent).not.toContain('cmd_part0')
+    expect(host.textContent).not.toContain('PART1_HIDDEN_REPLY')
+    expect(host.textContent).not.toContain('cmd_part1')
+
+    // Remount with the same threadId: part 0 stays in replies-only mode.
+    act(() => root.unmount())
+    root = createRoot(host)
+    renderList(messages, 'thread-folded-steered')
+    expect(replyButtons()[0]!.getAttribute('aria-expanded')).toBe('true')
+    expect(workButtons()[0]!.getAttribute('aria-expanded')).toBe('false')
+    expect(host.textContent).toContain('PART0_HIDDEN_REPLY')
+    expect(host.textContent).not.toContain('cmd_part0')
+    expect(host.textContent).not.toContain('PART1_HIDDEN_REPLY')
+  })
+})
