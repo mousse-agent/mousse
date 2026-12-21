@@ -33,7 +33,7 @@ export interface RelayView {
   relays: Map<string, NetEngineRelay>
   /** Each pairing's relays, by its identity. */
   peers: Map<string, PeerRelayView>
-  /** Each caller's relay entry at this host (`listed`, `limit`, `no_key`), by identity. */
+  /** Each caller's relay entry at this host (`listed`, `limit`, `way_off`, `no_key`), by identity. */
   grants: Map<string, string>
 }
 

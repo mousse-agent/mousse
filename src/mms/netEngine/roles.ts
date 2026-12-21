@@ -49,9 +49,6 @@ const WIDTH: Record<string, number> = { view: 1, work: 2, owner: 3 }
 /** How much a role lets a device do at the helper; one this build does not know counts as the widest. */
 const widthOf = (role: string): number => WIDTH[role] ?? 4
 
-/** Why a device's role does not follow its level yet: the helper cannot take roles at all. */
-export const ROLES_UNSUPPORTED = 'not_supported'
-
 export interface EngineRolesPort {
   peers: EnginePeerStore
   helper(): EngineHelper | undefined
@@ -87,7 +84,7 @@ export class EngineRoles {
     return this.failed.has(node)
   }
 
-  /** Why `node`'s role is pending (`ROLES_UNSUPPORTED`, or the helper's code); undefined when it is not. */
+  /** Why `node`'s role is pending (the helper's code); undefined when it is not. */
   reason(node: NodeId): string | undefined {
     return this.failed.get(node)
   }
@@ -225,7 +222,7 @@ export class EngineRoles {
   private async narrowing(node: NodeId, want: string): Promise<{ grant: number } | undefined> {
     const helper = this.port.helper()
     const row = this.port.peers.serving(node)
-    if (this.stopped || !helper?.has('grant-roles') || !row?.grant) return undefined
+    if (this.stopped || !helper || !row?.grant) return undefined
     const grant = Number(row.grant)
     const held = await this.held(helper, grant).catch(() => undefined)
     return held && widthOf(want) < widthOf(held.role) ? { grant } : undefined
@@ -245,13 +242,11 @@ export class EngineRoles {
 
   /**
    * Moves `grant` to `want`. Every narrowing first ends what this computer serves the device (its running calls
-   * too), not only one from `owner`. No helper, or one that cannot take roles below `owner`, leaves it pending.
+   * too), not only one from `owner`. No helper leaves it pending.
    */
   private async move(node: NodeId, grant: number, want: string): Promise<boolean> {
     const helper = this.port.helper()
     if (!helper) return this.fail(node, 'helper_down')
-    // A helper without roles makes every grant `owner`: right only for Full control.
-    if (!helper.has('grant-roles')) return want === OWNER_ROLE ? this.settled(node) : this.fail(node, ROLES_UNSUPPORTED)
     for (let attempt = 1; ; attempt++) {
       let held: { role: string; revision: number } | undefined
       try {

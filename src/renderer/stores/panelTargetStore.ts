@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react'
+import { useCallback } from 'react'
 import { create } from 'zustand'
-import { profilePreferenceKey } from '../lib/profilePreferences'
+import { savedMainAreaWidth } from '../lib/panelSplit'
 import { useAppStore } from './appStore'
 import { botThreadShownNow, useShownBotThread } from '../lib/botThread'
 import { inboxShowsThread, useInboxShowsThread, useInboxStore } from '../components/automations/inbox/inboxStore'
@@ -112,33 +112,18 @@ export function useBotPanelTarget(): BotPanelBinding | null {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// A bot target remembers its own panel width per profile (the key Agent settings used before, so a width set there
-// carries over); a thread keeps the app's `mainAreaWidth`.
+// Each bot remembers its own panel width in the profile workspace (`appStore.botPanelById`); a thread keeps
+// its own `mainAreaWidth`.
 
-const BOT_WIDTH_KEY = 'mousse:bot-about-width'
 export const DEFAULT_BOT_PANEL_WIDTH = 380
 
-const widthKey = (profileId: string) => (profileId ? profilePreferenceKey(profileId, BOT_WIDTH_KEY) : BOT_WIDTH_KEY)
-
-function readBotWidth(profileId: string): number | null {
-  const stored = Number.parseInt(window.localStorage.getItem(widthKey(profileId)) ?? '', 10)
-  return Number.isFinite(stored) && stored > 0 ? stored : null
-}
-
-/** The bot target's width (null: the bot default) and its setter, which saves it. */
-export function useBotPanelWidth(profileId: string): [number | null, (width: number | null) => void] {
-  const [width, setWidth] = useState(() => readBotWidth(profileId))
-  const [forProfile, setForProfile] = useState(profileId)
-  if (forProfile !== profileId) {
-    setForProfile(profileId)
-    setWidth(readBotWidth(profileId))
-  }
+/** The bot target's width (null: the bot default) and its setter, stored per profile and bot in `appStore`. */
+export function useBotPanelWidth(botId: string | null): [number | null, (width: number | null) => void] {
+  const width = useAppStore((s) => (botId ? s.botPanelById[botId]?.width ?? null : null))
+  const setBotPanel = useAppStore((s) => s.setBotPanel)
   const update = useCallback((next: number | null) => {
-    const value = next === null ? null : Math.round(next)
-    setWidth(value)
-    const key = widthKey(profileId)
-    if (value === null) window.localStorage.removeItem(key)
-    else window.localStorage.setItem(key, String(value))
-  }, [profileId])
+    if (!botId) return
+    setBotPanel(botId, { width: savedMainAreaWidth(next) })
+  }, [botId, setBotPanel])
   return [width ?? DEFAULT_BOT_PANEL_WIDTH, update]
 }

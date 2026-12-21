@@ -60,6 +60,39 @@ export interface FakeReach {
 const STREAM_CREDIT = 256 * 1024
 /** A role name (wire.md §7): 1 to 32 bytes of `[a-z0-9-]`. */
 const ROLE = /^[a-z0-9-]{1,32}$/
+/** The ways a grant may let its caller in over, in the helper's order. */
+export const FAKE_GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
+/** The ways an invitation may name (`invite.create {way}`). */
+const INVITE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'relay']
+/** `ways` as `grant.add` and `grant.set_ways` take it: known ways, each once, at least one. */
+const grantWaysOk = (ways: unknown): ways is string[] =>
+  Array.isArray(ways) &&
+  ways.length > 0 &&
+  new Set(ways).size === ways.length &&
+  ways.every((way) => (FAKE_GRANT_WAYS as readonly unknown[]).includes(way))
+/** The way a connection came over, as a grant names it. */
+const wayOfRoute = (route: Conn['route']): string =>
+  !route ? 'lan' : route.kind === 'quic' ? 'quic' : route.kind === 'relay' || route.class.startsWith('relay') ? 'relay' : route.class
+/**
+ * What every helper this app runs with does, whatever its minor: the real helper speaks 1.2 only and lists none of
+ * these. The app never checks for them; the fake answers their operations at any minor.
+ */
+const ALWAYS_LISTED = new Set([
+  'grant-roles',
+  'invite-way',
+  'confirmed-link',
+  'route-readiness',
+  'join-probe',
+  'grant-revoke-local',
+  'grant-add-connected',
+  'version-refusals',
+  'pair-with-ip',
+  'pair-with-ip-names',
+  'direct-status',
+  'path-choice',
+  'path-callback',
+  'managed-tunnel'
+])
 
 /** A Send link invitation at its host (kind 2): the code it shows and the tries left (design 1b §5.1). */
 export interface FakeLinkInvite extends TicketFields {
@@ -70,6 +103,8 @@ export interface FakeLinkInvite extends TicketFields {
   ended?: string
   /** The role fixed in the invitation (§8.1); absent: `owner`. */
   role?: string
+  /** The way its device may come in over. */
+  way?: string
 }
 
 /** A joiner's flow record for one ticket, as the helper keeps it on disk (§5.4). */
@@ -174,9 +209,16 @@ export class FakeNetwork {
   /** The role each peer record says its helper holds at that peer, by `"<from> <to>"`. */
   private readonly peerRoles = new Map<string, string>()
   /** Open invitations by ticket, with their host. */
-  readonly invitations = new Map<string, { host: string; invitation: string; routes: string[]; role?: string }>()
+  readonly invitations = new Map<
+    string,
+    { host: string; invitation: string; routes: string[]; role?: string; way?: string }
+  >()
   /** Each grant's role and revision (§8), by grant number; absent: `owner` at revision 1. */
   readonly roles = new Map<string, { role: string; revision: number }>()
+  /** Each grant's ways, by grant number; absent: every way (a grant this fake made without naming them). */
+  readonly grantWays = new Map<string, string[]>()
+  /** Every `grant.add` and `grant.set_ways` request, by the host's identity, in order. */
+  readonly grantRequests: Array<{ host: string; op: string; fields: Record<string, unknown> }> = []
   /** By helper identity: this many more `grant.set_role` saves fail (`store_failed`) before one goes through. */
   readonly setRoleFailing = new Map<string, number>()
   /** Whether a stream the dialler opens is handed to the app with its grant's role (§8.4); false plays older ones. */
@@ -336,7 +378,8 @@ export class FakeNetwork {
     host: string,
     caller: string,
     grant?: number | string,
-    role?: string
+    role?: string,
+    ways?: string[]
   ): { grant: number | string; already: boolean } {
     let held = this.grants.get(host)
     if (!held) this.grants.set(host, (held = new Map()))
@@ -345,6 +388,7 @@ export class FakeNetwork {
     const given = grant ?? this.nextGrant++
     held.set(caller, given)
     if (role && role !== 'owner') this.roles.set(String(given), { role, revision: 1 })
+    if (ways) this.grantWays.set(String(given), [...ways])
     // As `PAIRED`: the caller records the role it was given, and keeps it until its app says another.
     this.peer(caller, host, role ?? 'owner')
     return { grant: given, already: false }
@@ -357,7 +401,8 @@ export class FakeNetwork {
   grantConnected(
     host: FakeHelper,
     conn: Conn,
-    role?: string
+    role?: string,
+    ways?: string[]
   ): { grant: number | string; already: boolean } | undefined {
     if (!conn.up || !this.conns.has(conn)) return undefined
     const peer = conn.a === host ? conn.b.identity : conn.a.identity
@@ -373,6 +418,8 @@ export class FakeNetwork {
     const given = this.nextGrant++
     held.set(peer, given)
     if (role && role !== 'owner') this.roles.set(String(given), { role, revision: 1 })
+    // Unnamed: the way this connection came over.
+    this.grantWays.set(String(given), ways ?? [wayOfRoute(conn.route)])
     return { grant: given, already: false }
   }
 
@@ -421,6 +468,30 @@ export class FakeNetwork {
     return this.roles.get(String(grant)) ?? { role: 'owner', revision: 1 }
   }
 
+  /** A grant's ways, in the helper's order. */
+  waysOf(grant: number | string): string[] {
+    return this.grantWays.get(String(grant)) ?? [...FAKE_GRANT_WAYS]
+  }
+
+  /**
+   * `grant.set_ways` at `host`: the grant keeps its number and role and takes `ways` at the next revision; the
+   * caller's connections over a way turned off close (`route_not_allowed`), the others stay.
+   */
+  setWays(host: string, grant: number, expected: number, ways: string[]): Record<string, unknown> {
+    const found = this.grantsAt(host).find((item) => Number(item.grant) === grant)
+    if (!found) return { error: 'no_grant', reason: 'no such grant' }
+    if (found.revision !== expected) return { error: 'revision_conflict', reason: 'stale revision' }
+    const next = FAKE_GRANT_WAYS.filter((way) => ways.includes(way))
+    if (this.waysOf(grant).join() === next.join()) return { grant, ways: next, revision: found.revision, changed: false }
+    const revision = found.revision + 1
+    this.roles.set(String(found.grant), { role: found.role, revision })
+    this.grantWays.set(String(found.grant), next)
+    for (const conn of [...this.conns])
+      if (conn.a.identity === found.caller && conn.b.identity === host && !next.includes(wayOfRoute(conn.route)))
+        this.down(conn, 'route_not_allowed')
+    return { grant, ways: next, revision, changed: true }
+  }
+
   /**
    * `grant.set_role` at `host`: the grant keeps its number and takes `role` at the next revision, and every connection
    * between `host` and its caller closes (`cancelled`), as the helper's edit does (§8.3).
@@ -454,6 +525,7 @@ export class FakeNetwork {
         held!.delete(caller)
         this.receipts.delete(String(given))
         this.roles.delete(String(given))
+        this.grantWays.delete(String(given))
         for (const conn of [...this.conns])
           if (
             (conn.a.identity === caller && conn.b.identity === host) ||
@@ -477,6 +549,7 @@ export class FakeNetwork {
         held!.delete(caller)
         this.receipts.delete(String(given))
         this.roles.delete(String(given))
+        this.grantWays.delete(String(given))
         for (const conn of [...this.conns])
           if (conn.a.identity === caller && conn.b.identity === host) this.down(conn, 'grant_revoked')
         return caller
@@ -510,9 +583,13 @@ export class FakeNetwork {
   }
 
   /** A new helper for `identity` (replacing a killed one). */
+  /** Told of each helper as it is made (a start, a restart), before its app says hello: a test holds its ops then. */
+  onHelper?: (helper: FakeHelper) => void
+
   helper(identity: string, profile?: string): FakeHelper {
     const helper = new FakeHelper(this, identity, profile)
     this.helpers.set(identity, helper)
+    this.onHelper?.(helper)
     return helper
   }
 
@@ -771,6 +848,8 @@ export class FakeHelper {
   readonly requests: Array<Record<string, any>> = []
   /** Ops whose request this helper takes up only after this many ms (a slow answer). */
   readonly slow = new Map<string, number>()
+  /** Ways (`path.try {way}`) the other computer refuses this one, as its grant's ways leave them out. */
+  readonly refusedWays = new Set<string>()
   /** Requests held, by op, until a test lets them through (`hold`). */
   private readonly gates = new Map<string, Array<Record<string, any>>>()
   /**
@@ -811,7 +890,7 @@ export class FakeHelper {
   private readonly probes = new Map<string, () => void>()
   /** It speaks 1.2 and lists `feature` in its hello. */
   private lists(feature: string): boolean {
-    return (this.network.minor >= 2 || feature === 'grant-roles') && this.network.features.includes(feature)
+    return ALWAYS_LISTED.has(feature) || (this.network.minor >= 2 && this.network.features.includes(feature))
   }
   /** A list row's `version_refusal` for `identity`, with `version-refusals`. */
   private versionRefusal(identity: string): Record<string, unknown> {
@@ -1249,7 +1328,7 @@ export class FakeHelper {
   }
 
   /** `invite.create {kind: "link"}`: a kind-2 ticket, its code and three tries. */
-  private linkInvite(reply: (fields: Record<string, unknown>) => void, role?: string): void {
+  private linkInvite(reply: (fields: Record<string, unknown>) => void, role?: string, way?: string): void {
     const fields: TicketFields = {
       version: 1,
       kind: 2,
@@ -1266,7 +1345,8 @@ export class FakeHelper {
       hash: ticketHash(ticket),
       code: newCode(),
       attemptsLeft: 3,
-      ...(role ? { role } : {})
+      ...(role ? { role } : {}),
+      ...(way ? { way } : {})
     }
     this.network.links.set(invite.invitation, invite)
     reply({
@@ -1466,7 +1546,13 @@ export class FakeHelper {
     reply: (fields: Record<string, unknown>) => void,
     candidates?: string[]
   ): void {
-    const { grant, already } = this.network.grant(host.identity, this.identity, undefined, invite.role)
+    const { grant, already } = this.network.grant(
+      host.identity,
+      this.identity,
+      undefined,
+      invite.role,
+      invite.way ? [invite.way] : undefined
+    )
     // The enrollment receipt names the invitation, as the helper's `grants.list` says.
     if (!already) this.network.receipts.set(String(grant), invite.invitation)
     invite.ended = 'used'
@@ -1569,11 +1655,7 @@ export class FakeHelper {
                   ...(reach.tunnels.length ? { ws_port: (port ?? 47000) + 1 } : {})
                 }
               : {}),
-            ...(minor >= 2
-              ? { features: [...this.network.features] }
-              : this.lists('grant-roles')
-                ? { features: ['grant-roles'] }
-                : {}),
+            ...(minor >= 2 ? { features: [...this.network.features] } : {}),
             ...(this.lists('front') && this.network.fronts.has(this.identity)
               ? { front: this.network.fronts.get(this.identity) }
               : {})
@@ -1684,6 +1766,7 @@ export class FakeHelper {
           }
           return reply({ preference: null })
         case 'path.try':
+          if (this.refusedWays.has(String(message.way))) return reply({ error: 'route_not_allowed' })
           return message.activate ? reply({ error: 'timeout' }) :
             message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
         case 'conn.rtt': {
@@ -1815,12 +1898,13 @@ export class FakeHelper {
           return reply({ approvals: entries })
         }
         case 'invite.create': {
-          if (message.way !== undefined && !this.lists('invite-way'))
-            return reply({ error: 'bad_request', reason: 'unknown field way' })
-          if (message.role !== undefined && (!this.lists('grant-roles') || !ROLE.test(String(message.role))))
+          // Every invitation names the one way its device may come in over.
+          if (!INVITE_WAYS.includes(String(message.way)))
+            return reply({ error: 'bad_request', reason: 'an invitation needs its way' })
+          if (message.role !== undefined && !ROLE.test(String(message.role)))
             return reply({ error: 'bad_request', reason: 'role' })
           const role = typeof message.role === 'string' ? message.role : undefined
-          if (message.kind === 'link') return this.linkInvite(reply, role)
+          if (message.kind === 'link') return this.linkInvite(reply, role, String(message.way))
           if (message.kind === 'direct') {
             if (!this.lists('pair-with-ip')) return reply({ error: 'unsupported', reason: 'needs wire minor 4' })
             if (message.way !== 'lan' && message.way !== 'tailnet')
@@ -1854,7 +1938,13 @@ export class FakeHelper {
           const invitation = randomBytes(16).toString('hex')
           const routes = this.network.routes.get(this.identity) ?? []
           const uri = ticketOf(this.identity, invitation, routes)
-          this.network.invitations.set(uri, { host: this.identity, invitation, routes, ...(role ? { role } : {}) })
+          this.network.invitations.set(uri, {
+            host: this.identity,
+            invitation,
+            routes,
+            way: String(message.way),
+            ...(role ? { role } : {})
+          })
           // As `host.tick`: an open kind-1 invitation ends at its expiry, with any request on it.
           setTimeout(() => {
             if (!this.alive || !this.network.invitations.has(uri)) return
@@ -2056,12 +2146,21 @@ export class FakeHelper {
             return waiting.answer({ error: 'declined', reason: 'the host declined' })
           }
           let role = typeof message.role === 'string' ? message.role : undefined
+          // The invitation's grant lets its device in over the invitation's way.
+          let way: string | undefined
           for (const [uri, open] of this.network.invitations)
             if (open.invitation === waiting.invitation) {
               role ??= open.role
+              way = open.way
               this.network.invitations.delete(uri)
             }
-          const { grant, already } = this.network.grant(this.identity, waiting.joiner.identity, undefined, role)
+          const { grant, already } = this.network.grant(
+            this.identity,
+            waiting.joiner.identity,
+            undefined,
+            role,
+            way ? [way] : undefined
+          )
           if (!already) this.network.receipts.set(String(grant), waiting.invitation)
           reply()
           this.event({
@@ -2075,16 +2174,34 @@ export class FakeHelper {
           return waiting.answer({})
         }
         case 'grant.add': {
-          if (message.role !== undefined && (!this.lists('grant-roles') || !ROLE.test(String(message.role))))
+          this.network.grantRequests.push({ host: this.identity, op: 'grant.add', fields: { ...message } })
+          if (message.role !== undefined && !ROLE.test(String(message.role)))
             return reply({ error: 'bad_request', reason: 'role' })
+          if (!grantWaysOk(message.ways)) return reply({ error: 'bad_request', reason: 'ways' })
           const role = typeof message.role === 'string' ? message.role : undefined
-          const added = this.network.grant(this.identity, String(message.identity), undefined, role)
+          const added = this.network.grant(this.identity, String(message.identity), undefined, role, message.ways)
           if (!added.already && typeof message.receipt === 'string')
             this.network.receipts.set(String(added.grant), message.receipt)
-          return reply({ ...added, ...(this.lists('grant-roles') ? { role: this.network.roleOf(added.grant).role } : {}) })
+          return reply({
+            ...added,
+            role: this.network.roleOf(added.grant).role,
+            ways: this.network.waysOf(added.grant)
+          })
+        }
+        case 'grant.set_ways': {
+          this.network.grantRequests.push({ host: this.identity, op: 'grant.set_ways', fields: { ...message } })
+          const fields = Object.keys(message).filter((key) => key !== 'op' && key !== 'id')
+          if (
+            fields.some((key) => !['grant', 'expected_revision', 'ways'].includes(key)) ||
+            !Number.isSafeInteger(message.grant) ||
+            !Number.isSafeInteger(message.expected_revision) ||
+            !grantWaysOk(message.ways)
+          )
+            return reply({ error: 'bad_request', reason: 'fields' })
+          if (this.paused) return reply({ error: 'paused', reason: this.paused })
+          return reply(this.network.setWays(this.identity, message.grant, message.expected_revision, message.ways))
         }
         case 'grant.set_role': {
-          if (!this.lists('grant-roles')) return reply({ error: 'unknown_op', reason: 'grant.set_role' })
           const fields = Object.keys(message).filter((key) => key !== 'op' && key !== 'id')
           if (
             fields.some((key) => !['grant', 'expected_revision', 'role'].includes(key)) ||
@@ -2108,25 +2225,26 @@ export class FakeHelper {
           const fields = Object.keys(message).filter((key) => key !== 'op' && key !== 'id')
           const name = message.name
           if (
-            fields.length !== 3 ||
+            fields.some((key) => !['conn', 'name', 'role', 'ways'].includes(key)) ||
             !Number.isSafeInteger(message.conn) ||
             typeof name !== 'string' ||
             !name ||
             Buffer.byteLength(name) > 128 ||
             typeof message.role !== 'string' ||
-            !ROLE.test(message.role)
+            !ROLE.test(message.role) ||
+            (message.ways !== undefined && !grantWaysOk(message.ways))
           )
             return reply({ error: 'bad_request', reason: 'fields' })
           if (this.paused) return reply({ error: 'paused', reason: this.paused })
           const conn = this.conns.get(Number(message.conn))
-          const added = conn && this.network.grantConnected(this, conn, message.role)
+          const added = conn && this.network.grantConnected(this, conn, message.role, message.ways)
           if (!added) return reply({ error: 'no_conn', reason: 'not live' })
           const failing = this.network.storeFailing.get(this.identity) ?? 0
           if (failing > 0) {
             this.network.storeFailing.set(this.identity, failing - 1)
             return reply({ error: 'store_failed', reason: 'disk' })
           }
-          return reply({ ...added, role: this.network.roleOf(added.grant).role })
+          return reply({ ...added, role: this.network.roleOf(added.grant).role, ways: this.network.waysOf(added.grant) })
         }
         case 'grants.list':
           return reply({
@@ -2139,7 +2257,8 @@ export class FakeHelper {
               identity: caller,
               name: '',
               role,
-              ...(this.lists('grant-roles') ? { revision } : {}),
+              revision,
+              ways: this.network.waysOf(grant),
               expires_at: null,
               receipt: this.network.receipts.get(String(grant)) ?? null,
               computer_binding: this.network.computerBindings.get(String(grant)),

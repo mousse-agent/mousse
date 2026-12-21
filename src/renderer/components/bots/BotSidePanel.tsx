@@ -106,29 +106,25 @@ const pickerOnly = (id: number): SideState => ({ open: false, tabs: [{ id, view:
 /** The bot's terminals still open, each a tab again (another bot's chat, or this chat opened anew, closed the tabs). */
 const terminalTabs = (botId: string, nextId: { current: number }): BotSideTab[] =>
   botTerminalsOf(botId).map((terminal) => ({ id: nextId.current++, view: 'terminal', terminal: terminal.id }))
-/**
- * Each profile's panel state per bot, in memory only (never saved): a chat shown again opens its panel as it was left,
- * open or closed, on the tab chosen. Only what still exists comes back: terminals still running, the side thread still
- * open; extension panels are reconciled with the open sessions afterwards.
- */
-const savedSides = new Map<string, SideState>()
 const sideKey = (profileId: string, botId: string) => `${profileId}\n${botId}`
-/** Forgets every bot's panel state (tests start fresh). */
-export function forgetBotSides(): void { savedSides.clear() }
-/** A chat opens its panel as it was left in this profile, else closed, on its terminals when it has any, else empty. */
-const opening = (profileId: string, botId: string, nextId: { current: number }): SideState => {
-  const saved = savedSides.get(sideKey(profileId, botId))
-  if (saved) {
+/** Forgets every bot's saved panel state (tests start fresh). */
+export function forgetBotSides(): void { useAppStore.setState({ botPanelById: {} }) }
+/** A chat opens its panel from the profile workspace (`appStore.botPanelById`), reconciling live terminals and side threads. */
+const opening = (botId: string, nextId: { current: number }): SideState => {
+  const saved = useAppStore.getState().botPanelById[botId]
+  if (saved?.tabs?.length) {
     const terminals = new Set(botTerminalsOf(botId).map((terminal) => terminal.id))
     const sideThread = Boolean(useSideThreadStore.getState().botThreadByBot[botId])
     const tabs = saved.tabs.filter((tab) => (tab.view !== 'terminal' || terminals.has(tab.terminal!)) && (tab.view !== 'thread' || sideThread))
     const kept = new Set(tabs.flatMap((tab) => (tab.terminal ? [tab.terminal] : [])))
     nextId.current = Math.max(nextId.current, ...saved.tabs.map((tab) => tab.id + 1))
     const all = [...tabs, ...terminalTabs(botId, nextId).filter((tab) => !kept.has(tab.terminal!))]
-    if (all.length) return { open: saved.open, tabs: all, active: all.some((tab) => tab.id === saved.active) ? saved.active : all[0]!.id }
+    if (all.length) return { open: saved.open, tabs: all, active: all.some((tab) => tab.id === saved.active) ? saved.active! : all[0]!.id }
   }
   const tabs = terminalTabs(botId, nextId)
-  return tabs.length ? { open: false, tabs, active: tabs[0]!.id } : pickerOnly(nextId.current++)
+  if (tabs.length) return { open: Boolean(saved?.open), tabs, active: tabs[0]!.id }
+  const empty = pickerOnly(nextId.current++)
+  return saved?.open ? { ...empty, open: true } : empty
 }
 const activeView = (state: SideState) => state.tabs.find((tab) => tab.id === state.active)?.view ?? null
 
@@ -169,20 +165,20 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
   const nextId = useRef(1)
   const [side, setSide] = useState<SideState>(() => {
     const view: BotSideView | null = aboutOpen ? 'settings' : null
-    if (view === null) return opening(profileId, botId, nextId)
+    if (view === null) return opening(botId, nextId)
     return { open: true, tabs: [...terminalTabs(botId, nextId), { id: 0, view }], active: 0 }
   })
   const current = useRef(side)
   current.current = side
 
-  // The store follows the tab in front of an open panel: Agent settings is `aboutOpen`.
+  // Persist full ordered live tabs, selection, and open state in `appStore.botPanelById`; serialization strips transient sessions.
   const apply = useCallback((next: SideState) => {
     current.current = next
     setSide(next)
-    savedSides.set(sideKey(profileId, botId), next)
+    useAppStore.getState().setBotPanel(botId, { open: next.open, tabs: next.tabs, active: next.active })
     const view = next.open ? activeView(next) : null
     if (useBotsStore.getState().aboutOpen !== (view === 'settings')) useBotsStore.setState({ aboutOpen: view === 'settings' })
-  }, [botId, profileId])
+  }, [botId])
 
   const show = useCallback((view: BotSideView) => {
     const state = current.current
@@ -271,16 +267,15 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     apply({ ...state, tabs: [...state.tabs, { id, view }] })
   }, [apply, closeTab])
 
-  // Another bot's chat, or another profile's, opens its panel as that one was left (`savedSides`).
-  const shownBot = useRef(sideKey(profileId, botId))
-  useEffect(() => {
-    const key = sideKey(profileId, botId)
-    if (shownBot.current === key) return
+  const key = sideKey(profileId, botId)
+  const shownBot = useRef(key)
+  let renderedSide = side
+  if (shownBot.current !== key) {
     shownBot.current = key
-    const reset = opening(profileId, botId, nextId)
-    current.current = reset
-    setSide(reset)
-  }, [botId, profileId])
+    renderedSide = opening(botId, nextId)
+    current.current = renderedSide
+    setSide(renderedSide)
+  }
 
   // Extension panels: each open session of the bot is a tab, those an agent summoned while another chat showed too. One
   // brought to the front (picked here, or summoned with focus) opens the panel on it; the picker in front becomes it.
@@ -332,7 +327,7 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     else if (!aboutOpen && was && state.open && activeView(state) === 'settings') closeTab(state.active)
   }, [aboutOpen, show, closeTab])
 
-  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), show, pick, select, closeTab, openTerminal, close, toggle, keep }
+  return { open: renderedSide.open, tabs: renderedSide.tabs, active: renderedSide.active, view: activeView(renderedSide), show, pick, select, closeTab, openTerminal, close, toggle, keep }
 }
 
 /** Text an extension panel offered, added to the bot's composer as an applet's is. */
@@ -487,12 +482,21 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
     // The Browser place: one strip tab per native tab for local bots, or one remote view tab for remote bots.
     if (tab.view === 'browser') return bot.lives
       ? [{ key: `panel:${tab.id}`, label: 'Browser', icon: Globe, selected: front, select: () => state.select(tab.id), close: () => state.closeTab(tab.id) }]
-      : browserThread ? (browserTabs ?? []).map((page) => ({
-      key: `browser:${page.id}`, label: nativeTabLabel(page), title: page.url || nativeTabLabel(page), icon: Globe,
-      selected: front && page.id === browser?.selectedId,
-      select: () => { state.select(tab.id); void selectNativeTab(browserThread, page.id).catch(() => {}) },
-      close: () => { void closeNativeTab(browserThread, page.id).catch(() => {}) }
-    })) : []
+      : browserThread ? (browserTabs ?? []).map((page) => {
+      const holder = browser?.controls?.[page.id]?.holder
+      const activity = holder === 'asked' ? 'asked' : holder === 'agent' ? 'working' : undefined
+      const baseTitle = page.url || nativeTabLabel(page)
+      const title = activity === 'asked'
+        ? `${baseTitle} · Waiting for you`
+        : activity === 'working' ? `${baseTitle} · ${bot.name} is using this tab` : baseTitle
+      return {
+        key: `browser:${page.id}`, label: nativeTabLabel(page), title, icon: Globe,
+        ...(activity ? { activity } : {}),
+        selected: front && page.id === browser?.selectedId,
+        select: () => { state.select(tab.id); void selectNativeTab(browserThread, page.id).catch(() => {}) },
+        close: () => { void closeNativeTab(browserThread, page.id).catch(() => {}) }
+      }
+    }) : []
     if (tab.view === 'thread') return [{
       key: `panel:${tab.id}`, label: threadTitle, icon: MessageSquare, selected: front,
       select: () => state.select(tab.id), close: () => state.closeTab(tab.id)

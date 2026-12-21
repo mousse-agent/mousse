@@ -26,6 +26,9 @@ export function isModelDeliveredMessage(message: ChatMessage): boolean {
 /**
  * Returns the immutable `ChatMessage.id` of the latest model-delivered entry (optionally strictly before
  * `beforeEntryId`), stopping hard at any `/clear` (`context_cleared`) row. Returns `null` when none exists.
+ * Skips the record of a person's answers to the agent's questions and approvals (`questionAnswers`): the agent got
+ * them as a tool result, so its session never holds that row, and an approval answered between turns (a background
+ * task's) does not read as an edit of the conversation.
  */
 export function latestModelHeadEntryId(
   messages: readonly ChatMessage[],
@@ -39,7 +42,7 @@ export function latestModelHeadEntryId(
   for (let index = end - 1; index >= 0; index -= 1) {
     const message = messages[index]!
     if (message.kind === 'context_cleared') return null
-    if (isModelDeliveredMessage(message)) return message.id
+    if (isModelDeliveredMessage(message) && !message.questionAnswers?.length) return message.id
   }
   return null
 }

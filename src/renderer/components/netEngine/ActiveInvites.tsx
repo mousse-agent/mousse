@@ -12,7 +12,7 @@ import { useAppStore } from '../../stores/appStore'
 import { bindProfile } from './PairLinkHost'
 import { RequestAllow } from './RequestAllow'
 import { clock, toMs, useNow } from './pairingParts'
-import { hasFeatures, WAY_LABEL } from './ways'
+import { WAY_LABEL } from './ways'
 
 /** Where Active invites lands, from a notification or settings search. */
 export const ACTIVE_INVITES_ANCHOR = 'active-invites'
@@ -157,7 +157,6 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
                 levels={levels}
                 onLevel={(request, fields) => setLevels((all) => ({ ...all, [request]: fields }))}
                 busy={busy}
-                showDevice={hasFeatures(status, 'pair-with-ip')}
                 onAnswer={answer}
               />
             )}

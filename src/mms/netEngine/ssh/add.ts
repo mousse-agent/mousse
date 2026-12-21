@@ -134,11 +134,7 @@ export class SshAdd {
 
   private helper(): EngineHelper {
     const helper = this.port.helper()
-    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
-    if (!helper.speaks(1))
-      throw new NetError('bad_request', 'Update Mousse to add a computer over SSH.', {
-        details: { reason: 'proto_1_0' }
-      })
+    if (!helper?.ready()) throw new NetError('peer_offline', 'Turn networking on first.')
     return helper
   }
 

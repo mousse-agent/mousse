@@ -57,7 +57,6 @@ export function engineSpacesTransport(engine: SpacesEngine): SpacesTransport {
     linked: () => engine.plus.linked(),
     linkGeneration: () => engine.plus.generation?.() ?? 0,
     onLinkChange: (listener) => engine.plus.onLinkChange?.(listener) ?? (() => undefined),
-    features: () => engine.currentHelper()?.features?.() ?? [],
     account() {
       const email = engine.plus.view().plus?.linkedAccount
       return email ? createHash('sha256').update(email).digest('hex').slice(0, 32) : undefined

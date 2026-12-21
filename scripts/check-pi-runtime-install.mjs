@@ -189,7 +189,7 @@ ${stderr}`)
   fixtures.add(grandchild)
   if (!alive(grandchild)) throw new Error('The grandchild was not running')
   // The app's own tree kill: on POSIX Pi's shell runs in its own process group.
-  killProcessTree(child.pid)
+  await killProcessTree(child.pid, { exited: () => child.exitCode !== null || child.signalCode !== null })
   const exit = await within(exited, 'Pi to exit after the tree kill')
   await until(() => !alive(grandchild), 'the grandchild to die')
   await shell
@@ -198,7 +198,7 @@ ${stderr}`)
 } catch (error) {
   receipt.ok = false
   receipt.error = error instanceof Error ? error.message : String(error)
-  if (child.exitCode === null && child.signalCode === null) killProcessTree(child.pid)
+  if (child.exitCode === null && child.signalCode === null) await killProcessTree(child.pid, { exited: () => child.exitCode !== null || child.signalCode !== null })
 } finally {
   for (const pid of fixtures) {
     try {

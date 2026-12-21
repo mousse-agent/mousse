@@ -75,7 +75,6 @@ class Child extends EventEmitter {
 type Posted = { route: SpacesRoute; body: CborMap }
 function helper(
   options: {
-    features?: string[]
     reserve?: () => never | void
     status?: () => 'missing' | 'proxy' | 'active' | void
     resolve?: (purpose: CborValue | undefined) => number
@@ -89,7 +88,6 @@ function helper(
       available: async () => true,
       linked: () => true,
       account: () => 'acct',
-      features: () => options.features ?? ['plus-spaces-resolve', 'plus-spaces-issuers'],
       async post(route: SpacesRoute, body: Uint8Array) {
         posted.push({ route, body: decodeCbor(body) as CborMap })
         if (route === 'reserve') {
@@ -413,20 +411,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).rejects.toMatchObject({ code: 'pass_required' })
   })
 
-  it('an older helper without plus-spaces-issuers fails the create at once: no HTTPS fallback', async () => {
-    const { dir, child, plus, groups } = setup(creationChild(), { features: ['plus-spaces-resolve'] })
-    const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups)
-    expect(await managed.on()).toBe(false)
-    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
-    expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
-      state: 'failed',
-      errorCode: 'hosted_unsupported'
-    })
-    expect(plus.posted).toEqual([])
-    expect(child.ops()).not.toContain('groups.create')
-  })
-
-  it('with both features and the managed ops, a new hosted create goes to the child', async () => {
+  it('with the managed ops, a new hosted create goes to the child', async () => {
     const { dir, child, plus, managed } = setup(creationChild())
     expect(await managed.on()).toBe(true)
     const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
@@ -555,17 +540,6 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(2)
     managed.dispose()
     vi.useRealTimers()
-  })
-
-  it('a passed-through helper hello keeps both Spaces features (real feature filter)', async () => {
-    const { EngineHelper } = await import('../../../src/mms/netEngine/helper/connections')
-    const { engineSpacesTransport } = await import('../../../src/mms/groups/hosted/engineTransport')
-    const channel = { onEvent: () => undefined, onClose: () => undefined } as never
-    const real = new EngineHelper(channel, { peers: {} as never, attach: async () => undefined, name: () => 'x' })
-    real.info = { proto: [1, 2], features: ['account-access', 'plus-spaces-resolve', 'plus-spaces-issuers', 'unknown-x'] }
-    const transport = engineSpacesTransport({ currentHelper: () => real as never, plus: { linked: () => true, view: () => ({}) } })
-    expect(transport.features?.()).toEqual(expect.arrayContaining(['plus-spaces-resolve', 'plus-spaces-issuers']))
-    expect(transport.features?.()).not.toContain('unknown-x')
   })
 
   it('uses reservation status to choose the pass when recovering a lost initialize', async () => {
