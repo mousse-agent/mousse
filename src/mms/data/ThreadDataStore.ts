@@ -539,8 +539,8 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * A page of a thread's visible messages, read in the read worker without loading the thread: the newest, or those
-   * just before or after a message. `undefined` when the cursor message is not in the thread. `seq`/`epoch` are
-   * where `changesSince` continues from.
+   * just before or after a message. `undefined` when the cursor message is not in the thread. `seq`/`epoch`: the
+   * database position the page was read at.
    */
   async readMessagePage(id: string, request: { before?: string; after?: string; limit: number; maxBytes: number; images?: boolean; imageBudget?: number }): Promise<MessagePageResult | undefined> {
     const page = await this.threadDb().client.call('page', this.getThreadDir(id), request)
@@ -551,21 +551,6 @@ export class ThreadDataStore extends EventEmitter {
       ...(page.later ? { later: page.later } : {}),
       seq: page.info.seq,
       epoch: page.info.epoch
-    }
-  }
-
-  /**
-   * The visible messages that changed since `seq`, oldest first, and the ids of those removed. `reset` means the
-   * reader is too far behind (or the thread was renumbered) and starts again from a page.
-   */
-  async readMessageChanges(id: string, seq: number, epoch?: number): Promise<{ seq: number; epoch: number; reset: boolean; messages: ChatMessage[]; removed: string[] }> {
-    const changes = await this.threadDb().client.call('messageChanges', this.getThreadDir(id), seq, epoch)
-    return {
-      seq: changes.info.seq,
-      epoch: changes.info.epoch,
-      reset: changes.reset,
-      messages: changes.messages.map((row) => JSON.parse(row.payload) as ChatMessage),
-      removed: changes.removed
     }
   }
 
