@@ -7,6 +7,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Threads, subagents and background work cut off by an update, a restart or a crash now carry on by themselves, with a note that Mousse restarted. After you quit Mousse they wait for Continue. You can turn this off in Settings.
+- Disk usage now counts the built-in browser's data, with a button that clears its cache and keeps your sign-ins, and shows what Other is made of.
+- When a drive holding worktrees has less than 10 GB free, Mousse trims dependency folders from the worktrees used longest ago until there is room again.
+- A finished dispatch's worktree is now saved and removed right away, and a thread whose worktree folder is missing comes back from its latest turn.
+- Settings → Storage no longer shows the browser captures rule, the paused cleanup notice or the recommended rules notice, which no longer did anything.
+- Picking Browser in a bot's side panel now shows one new tab instead of two.
 - Deleting a thread is faster, and its worktrees are now saved instead of kept on disk, so they no longer fill it up.
 - Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
 - Bug reports still go through when one Mousse Plus server is down.

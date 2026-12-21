@@ -125,7 +125,7 @@ export class WorkspaceResolver {
     }
     if (heldThreadLease && existing?.prepared && this.placement === 'project-folder') {
       if (await manager.releasePrepared(heldThreadLease, undefined, signal) === 'kept') {
-        await manager.separateRenamedPreparation(heldThreadLease)
+        await manager.forgetGonePreparation(heldThreadLease)
       }
       signal?.throwIfAborted()
       existing = undefined
@@ -153,8 +153,8 @@ export class WorkspaceResolver {
       // On a drive that is not connected: the turn waits for it (`DriveNotConnectedError`), and nothing is marked or rebuilt.
       await assertWorktreeFolderConnected(existing.worktreePath)
       const verified = await manager.verify(existing)
-      // Retired by an older version (its manifest), or saved, being saved or lost on the worktree list: brought back now.
-      if ((verified.lifecycle === 'missing' && manager.hasReconstructionManifest(existing)) || await manager.comesBackOnUse(existing)) {
+      // Saved, being saved or lost on the worktree list (also one with no record whose folder is gone): brought back now.
+      if (await manager.comesBackOnUse(existing)) {
         onStep?.('restore')
         const restored = await manager.restore(this.projectPath, signal, heldThreadLease, this.notify)
         // The worktree was rebuilt: what the turn read of it before is read again (`repositoryFacts.ts`).

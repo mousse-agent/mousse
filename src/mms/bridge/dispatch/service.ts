@@ -1,6 +1,5 @@
 import { userAction } from '../../git/gitPolicy'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import {
   NetError,
@@ -17,16 +16,7 @@ import { json } from '../../net/store/database'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 import type { ThreadDataStore } from '../../data/ThreadDataStore'
 import { WorktreeManager } from '../../worktree/WorktreeManager'
-import {
-  dispatchKeptFilesOwner,
-  registerDispatchKeptFilesFolder,
-  settleInterruptedKeeps
-} from '../../actions/keptCopies'
-import { withGitMutationLocks } from '../../actions/GitOperationCoordinator'
-import { gitAsync } from '../../actions/git'
-import { withGitAccess } from '../../git/gitPolicy'
-import { recordKeptWorktree } from '../../lifecycle/keptWorktrees'
-import { isCleanupAdminCapture } from '../../lifecycle/worktreeAdminData'
+import { worktreeListFor } from '../../worktree/WorktreeList'
 import { canonicalJson } from '../../net/sync/codec'
 import {
   createResultBundle,
@@ -53,15 +43,14 @@ export interface DispatchServiceOptions {
   db: NetDatabase
   identity: NetIdentityService
   installationHome: string
-  /**
-   * The profile's home: the owner of a dispatch's copy of its worktree's ignored files is a folder there
-   * (`dispatchKeptFilesOwner`), and a worktree left in place is listed there for Storage (`recordKeptWorktree`).
-   */
+  /** The profile's home: the worktree folder the person chose is read from its settings. */
   profileHome: string
   profileId: string
   threads: Pick<ThreadDataStore, 'ensureExecutionThread'>
   runtime: DispatchRuntime
   artifacts: DispatchArtifacts
+  /** Told when a job's worktree became due on the worktree list, so storage cleanup saves and deletes it soon. */
+  worktreeEnded?: () => void
 }
 
 /** Domain journal shares the root RPC ledger transaction; provider effects never replay. */
@@ -441,9 +430,38 @@ export class DispatchService {
         } else if (record.state === 'completed' || record.state === 'failed')
           await this.cleanup(record)
       }
-      if (rows.length < 100) return
+      if (rows.length < 100) break
       after = String(rows[rows.length - 1]!.id)
     }
+    await this.endKeptWorktrees()
+  }
+
+  /**
+   * A worktree an older version left in place when its dispatch ended (`worktreeKept`) is due now too, as every ended
+   * job's is, once: the mark leaves the record after.
+   */
+  private async endKeptWorktrees(): Promise<void> {
+    const page = this.options.db.database.prepare(
+      "SELECT id, record FROM net_dispatches WHERE phase='complete' AND record LIKE '%\"worktreeKept\"%' AND id>? ORDER BY id LIMIT 100"
+    )
+    let ended = false
+    for (let after = ''; ; ) {
+      const rows = page.all(after)
+      for (const row of rows) {
+        const record = JSON.parse(String(row.record)) as DispatchRecord & { worktreeKept?: unknown }
+        if (record.worktreeKept === undefined) continue
+        try {
+          ended = (await worktreeListFor(this.options.installationHome).endDispatch(this.options.profileId, record.id, this.options.db.clock.now())).length > 0 || ended
+          delete record.worktreeKept
+          this.save(record)
+        } catch {
+          // The next start tries again.
+        }
+      }
+      if (rows.length < 100) break
+      after = String(rows[rows.length - 1]!.id)
+    }
+    if (ended) this.options.worktreeEnded?.()
   }
   async drainCleanup(): Promise<void> {
     await Promise.all([...this.cleanups])
@@ -460,8 +478,7 @@ export class DispatchService {
     delete record.cleanupError
     delete record.cleanupReason
     this.save(record)
-    if (record.worktree && record.worktreeCleanup) await this.settleWorktreeCleanup(record)
-    else if (record.worktree && !record.worktreeKept) await this.cleanupWorktree(record, record.worktree)
+    if (record.worktree) await this.endWorktree(record)
     try {
       await removeQuarantine(await this.quarantineRoot(), record.id)
     } catch {
@@ -471,100 +488,20 @@ export class DispatchService {
     this.save(record)
   }
   /**
-   * Removes the dispatch's worktree, after keeping its ignored files (build outputs, logs), any other bytes Git cannot
-   * write back, and Git's own data of it (its settings and HEAD history) as copies the dispatch owns, which expire after
-   * its Undo window; the folder is then deleted against a recorded proof (`verifiedCleanup.ts`). Each step is recorded
-   * first (`worktreeCleanup`). A worktree whose ignored files cannot be kept stays where it is, as does what is left of
-   * one whose cleanup stopped: the record says "Kept, N ignored files" and why, and Storage lists it for deletion.
-   * One with uncommitted changes is left as it is, and nothing runs that could remove it: the record names the files
-   * (`cleanupReason`), and the next start tries the cleanup again.
-   * A cleanup a process left part way is finished here too, against its proof.
+   * The job's worktree becomes due at once on the worktree list (`WorktreeList.endDispatch`): storage cleanup saves it and
+   * deletes it, as it does a deleted thread's, and the save stays until the person forgets it. One whose ignored files are
+   * more than a save holds stays where it is, with that reason. A list that cannot be written leaves the cleanup to the
+   * next start.
    */
-  private async cleanupWorktree(record: DispatchRecord, worktree: NonNullable<DispatchRecord['worktree']>): Promise<void> {
-    const owner = dispatchKeptFilesOwner(this.options.profileHome, record.id)
-    const cleanup = await new WorktreeManager(
-      record.binding.path,
-      this.options.installationHome
-    ).cleanupValidatedAgentWorktree(worktree, {
-      safeCheckout: true,
-      keepIgnored: {
-        owner,
-        record: (step) => {
-          // The copy's ref is in the repository, which the sweep reaches through its main folder once the worktree is gone.
-          if (step.phase === 'keeping')
-            registerDispatchKeptFilesFolder(owner, record.id, worktree.repositoryRoot ?? record.binding.path)
-          record.worktreeCleanup = { ...step, owner }
-          this.save(record)
-        }
-      }
-    })
-    const reached = record.worktreeCleanup
-    delete record.worktreeCleanup
-    // A copy that was complete when the delete then failed is still the dispatch's; a later start tries the cleanup anew.
-    const copy = cleanup.copy ?? (reached?.phase === 'deleting' && reached.ref && reached.sha ? { ref: reached.ref, sha: reached.sha, files: reached.files } : undefined)
-    if (copy) record.worktreeCopy = { ref: copy.ref, sha: copy.sha, files: copy.files }
-    // What is left of a cleanup that stopped part way is at its `.deleting-` name; Storage lists it there.
-    if (cleanup.kept && cleanup.kept.code !== 'uncommitted_changes') this.keepWorktree(record, cleanup.kept.path ? { ...worktree, path: cleanup.kept.path } : worktree, cleanup.kept)
-    else if (!cleanup.success) {
+  private async endWorktree(record: DispatchRecord): Promise<void> {
+    try {
+      await worktreeListFor(this.options.installationHome).endDispatch(this.options.profileId, record.id, this.options.db.clock.now())
+    } catch (error) {
       record.cleanupError = 'worktree_cleanup_failed'
-      record.cleanupReason = cleanup.kept?.reason ?? cleanup.error ?? 'The worktree could not be removed.'
-    }
-  }
-
-  /**
-   * A cleanup the process ended in the middle of. One that reached `deleting` recorded its proof: it is finished against
-   * it (`cleanupWorktree` finds the record beside the worktree). Before that, what it kept is recorded from what the
-   * repository holds, and the worktree, if it is still there, stays; the cleanup is never started again here.
-   */
-  private async settleWorktreeCleanup(record: DispatchRecord): Promise<void> {
-    const worktree = record.worktree!,
-      step = record.worktreeCleanup!
-    if (step.phase === 'deleting') {
-      delete record.worktreeCleanup
-      await this.cleanupWorktree(record, worktree)
+      record.cleanupReason = `The worktree could not be handed to storage cleanup: ${error instanceof Error ? error.message : String(error)}`
       return
     }
-    const present = existsSync(worktree.path)
-    let kept = step.phase === 'removing' && step.ref && step.sha ? { ref: step.ref, sha: step.sha } : undefined
-    if (!kept && present) {
-      kept = await withGitAccess('dispatch.recover', 'owned', () =>
-        withGitMutationLocks(step.owner, worktree.path, 'worktree-cleanup-settle', async () => {
-          // The copy of Git's own data of the worktree is the owner's too, and is not the copy of its ignored files.
-          for (const ref of await settleInterruptedKeeps(step.owner, worktree.path)) {
-            if (!(await isCleanupAdminCapture(worktree.path, ref)))
-              return { ref, sha: await gitAsync(worktree.path, ['rev-parse', '--verify', `${ref}^{commit}`]) }
-          }
-          return undefined
-        })
-      ).catch(() => undefined)
-    }
-    delete record.worktreeCleanup
-    if (kept) record.worktreeCopy = { ref: kept.ref, sha: kept.sha, files: step.files }
-    if (present)
-      this.keepWorktree(record, worktree, {
-        ignoredFiles: step.files,
-        reason: step.files
-          ? `Kept, ${step.files} ignored ${step.files === 1 ? 'file' : 'files'}: its cleanup stopped part way${kept ? ', after they were kept' : ''}, and is not repeated.`
-          : 'Kept: its cleanup stopped part way, and is not repeated.'
-      })
-  }
-
-  private keepWorktree(
-    record: DispatchRecord,
-    worktree: NonNullable<DispatchRecord['worktree']>,
-    kept: { ignoredFiles: number; reason: string }
-  ): void {
-    record.worktreeKept = { ignoredFiles: kept.ignoredFiles, reason: kept.reason }
-    recordKeptWorktree(this.options.profileHome, {
-      dispatchId: record.id,
-      ...(record.threadId ? { threadId: record.threadId } : {}),
-      path: worktree.path,
-      branch: worktree.branch,
-      repositoryRoot: worktree.repositoryRoot ?? record.binding.path,
-      ignoredFiles: kept.ignoredFiles,
-      reason: kept.reason,
-      keptAt: new Date(this.options.db.clock.now()).toISOString()
-    })
+    try { this.options.worktreeEnded?.() } catch { /* Storage cleanup's next run finds it anyway. */ }
   }
 
   private async quarantineRoot(): Promise<string> {

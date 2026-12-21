@@ -12,7 +12,8 @@ import {
   type BrowserHostPageSize,
   type BrowserHostViewport
 } from '../../shared/browserHostTransport'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { browserPartition } from '../../shared/browserPartition'
 import { rmSync, statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ensureDownloadDir, pickDownloadPath, safeDownloadFilename } from './downloads'
@@ -344,15 +345,7 @@ function guardSession(session: Session): void {
   })
 }
 
-/**
- * The session partition of a bot's browser (shared by its threads) or a thread's own, in one profile. Its sign-ins and
- * site data live there; erasing it (`clearStorageData`, `clearCache`) is how a deleted bot or thread leaves nothing.
- */
-export function browserPartition(profileId: string, session: BrowserSession, threadId: string): string {
-  const id = session.kind === 'bot' ? session.botId : threadId
-  const key = JSON.stringify([profileId, session.kind, id])
-  return 'persist:browser-' + createHash('sha256').update(key).digest('hex')
-}
+export { browserPartition }
 
 function partition(owner: BrowserOwner): string {
   return browserPartition(owner.profileId, owner.session, owner.threadId)

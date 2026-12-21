@@ -169,7 +169,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: STORAGE_RULE_COPY.trim.title, section: 'storage', anchor: 'storage-trim', keywords: ['cleanup', 'node_modules', 'dependencies', 'free space'] },
   { title: STORAGE_RULE_COPY.subagents.title, section: 'storage', anchor: 'storage-subagents', keywords: ['cleanup', 'node_modules', 'agents'] },
   { title: STORAGE_RULE_COPY.remove.title, section: 'storage', anchor: 'storage-remove', keywords: ['cleanup', 'retention', 'inactive', 'merged'] },
-  { title: STORAGE_RULE_COPY.captures.title, section: 'storage', anchor: 'storage-captures', keywords: ['browser data', 'screenshots'] },
+  { title: 'Trim worktrees when a drive is low', section: 'storage', anchor: 'storage-low-disk', keywords: ['cleanup', 'disk', 'space', 'free', 'low'] },
 
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },

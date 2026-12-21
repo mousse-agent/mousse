@@ -84,7 +84,6 @@ export function settlesItself(operationType: string): boolean {
   return operationType === 'undo-ref-release' || operationType === PRESERVED_EXPIRY_OPERATION || (KEEP_COPY_OPERATIONS as readonly string[]).includes(operationType)
 }
 
-export interface TrashRetentionPolicy { schemaVersion: 1; graceDays: number; automaticPurge: boolean }
 export interface LifecycleAdmission {
   profileId: string
   taskId: string

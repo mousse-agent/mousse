@@ -43,6 +43,11 @@ describe('usage reply validation', () => {
     expect(parseUsageSnapshot(usage()).names.threads.t1).toBe('Fix storage')
   })
 
+  it('keeps a known part of a kind, and counts an unknown one under its kind', () => {
+    const parsed = parseUsageSnapshot({ ...usage(), entries: [{ kind: 'browser', part: 'cache', bytes: 10, files: 1 }, { kind: 'other', part: 'newer-part', bytes: 20, files: 1 }] })
+    expect(parsed.entries).toEqual([{ kind: 'browser', part: 'cache', bytes: 10, files: 1 }, { kind: 'other', bytes: 20, files: 1 }])
+  })
+
   it.each([
     ['not an object', 'text'],
     ['null', null],
@@ -140,33 +145,27 @@ describe('what a damaged or newer reply cannot make the page show', () => {
     expect(groups.map((group) => group.label)).toContain('Unnamed project')
   })
 
-  it('refuses a policy or trash policy from a newer version instead of showing it as version 1', () => {
-    const policy = { schemaVersion: 1, worktrees: { removeDays: 30 }, browser: { captureDays: null } }
+  it('refuses a policy from a newer version instead of showing it as version 1', () => {
+    const policy = { schemaVersion: 1, worktrees: { removeDays: 30 } }
     expect(() => parseStoragePolicy({ ...policy, schemaVersion: 2 })).toThrow(/version/)
     expect(() => parseStoragePolicy({ ...policy, schemaVersion: undefined })).toThrow(/version/)
-    const reply = { trash: { schemaVersion: 1, graceDays: 30, automaticPurge: false }, trashSweepStatus: { suspended: false }, policy, clockSuspended: false }
-    expect(() => parseStoragePolicyReply({ ...reply, trash: { ...reply.trash, schemaVersion: 2 } })).toThrow(/version/)
-    expect(parseStoragePolicyReply(reply).reviewRecommended).toBe(false)
-    expect(parseStoragePolicyReply({ ...reply, reviewRecommended: true }).reviewRecommended).toBe(true)
-    expect(() => parseStoragePolicyReply({ ...reply, reviewRecommended: 'yes' })).toThrow(StorageReplyError)
+    expect(() => parseStoragePolicyReply({ policy: { ...policy, schemaVersion: 2 } })).toThrow(/version/)
   })
 })
 
 describe('policy reply validation', () => {
-  const policy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: 3, subagentDays: null }, browser: { captureDays: null } }
+  const policy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: 3, subagentDays: null, lowDiskFreeGb: 10 } }
 
-  it('accepts stored policies and the clock flags', () => {
+  it('accepts a stored policy, and one an older daemon sends with its browser rule', () => {
     expect(parseStoragePolicy(policy)).toEqual(policy)
-    const reply = parseStoragePolicyReply({ trash: { schemaVersion: 1, graceDays: 30, automaticPurge: false }, trashSweepStatus: { suspended: true, reason: 'Clock moved' }, policy, clockSuspended: false })
-    expect(reply.trashSweepStatus).toEqual({ suspended: true, reason: 'Clock moved' })
-    expect(reply.policy).toEqual(policy)
+    expect(parseStoragePolicyReply({ policy: { ...policy, browser: { captureDays: 30 } }, clockSuspended: false }).policy).toEqual(policy)
   })
 
   it.each([
     ['0 days', { ...policy, worktrees: { ...policy.worktrees, removeDays: 0 } }],
     ['4000 days', { ...policy, worktrees: { ...policy.worktrees, removeDays: 4000 } }],
     ['0 trim days', { ...policy, worktrees: { ...policy.worktrees, trimDays: 0 } }],
-    ['text days', { ...policy, browser: { captureDays: '30' } }],
+    ['text days', { ...policy, worktrees: { ...policy.worktrees, subagentDays: '3' } }],
     ['an old policy with a flag as a number', { ...policy, worktrees: { inactiveDays: null, removeMerged: 1 } }],
     ['no worktree rules', { ...policy, worktrees: undefined }]
   ])('rejects a policy with %s', (_label, value) => {
