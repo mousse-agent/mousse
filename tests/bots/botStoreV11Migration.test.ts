@@ -49,7 +49,9 @@ describe('bots.db v10 → v11', () => {
     expect(store.db.userVersion()).toBe(BOTS_DB_VERSION)
     for (const [table, rows] of Object.entries(before)) {
       const columns = Object.keys(rows[0]!).join(',')
-      expect(store.all(`SELECT ${columns} FROM ${table}`)).toEqual(rows)
+      // v25 drops reminders (the needs-you slot): a question's or a held action's nudge count is reset to 0, on purpose.
+      const expected = table === 'bot_questions' || table === 'bot_actions' ? rows.map((row) => ('nudges' in row ? { ...row, nudges: 0 } : row)) : rows
+      expect(store.all(`SELECT ${columns} FROM ${table}`)).toEqual(expected)
     }
     expect(store.get('SELECT work_id FROM bot_reminders')).toEqual({ work_id: null })
     const schema = (s: BotStore) => s.all("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")
