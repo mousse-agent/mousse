@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getThreadDbWorkerBuildOptions } from '../scripts/build-cli.mjs'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
@@ -268,6 +268,8 @@ describe('thread.db maintenance lane and quiesce', () => {
   it('a checkpoint quiesce gave up waiting for never runs on the database that replaced the folder', async () => {
     const dir = join(out, 'abandoned-checkpoint')
     mkdirSync(dir, { recursive: true })
+    // Only quiesce's own wait runs out here: the timer that ends an unanswered checkpoint's worker never fires.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const client = new ThreadDbClient({ script: workerScript, syncTimeoutMs: 300 })
     try {
       const maintenance = await startedMaintenance(client, join(out, 'abandoned-checkpoint-spare'))
@@ -301,6 +303,7 @@ describe('thread.db maintenance lane and quiesce', () => {
       expect(await outcome).toBe('cancelled')
       expect(statSync(join(dir, 'thread.db')).mtimeMs).toBe(replaced.mtimeMs)
     } finally {
+      vi.useRealTimers()
       await client.close()
     }
   })
@@ -538,4 +541,172 @@ describe('thread.db maintenance lane and quiesce', () => {
       await client.close()
     }
   })
+
+  const hasVisibleOrderIndex = (dir: string): boolean => {
+    const db = new DatabaseSync(join(dir, 'thread.db'), { readOnly: true })
+    try {
+      return db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'items_visible_order'").get() !== undefined
+    } finally {
+      db.close()
+    }
+  }
+  /** A database from before `items_visible_order`, which the next save or read adds as it opens it. */
+  function createWithoutIndex(dir: string): void {
+    mkdirSync(dir, { recursive: true })
+    const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 0 })
+    engine.create(dir)
+    engine.closeAll()
+    const db = new DatabaseSync(join(dir, 'thread.db'))
+    db.exec('DROP INDEX items_visible_order')
+    db.close()
+  }
+
+  it('a maintenance checkpoint never changes the schema', async () => {
+    const dir = join(out, 'checkpoint-no-ddl')
+    createWithoutIndex(dir)
+    const client = new ThreadDbClient({ script: workerScript })
+    try {
+      expect(await client.scheduleCheckpoint(dir)).toBe('ran')
+      expect(hasVisibleOrderIndex(dir)).toBe(false)
+    } finally {
+      await client.close()
+    }
+  })
+
+  // The database is replaced between the checkpoint's own checks (Windows refuses to move one that is open).
+  it.skipIf(process.platform === 'win32')('a database that takes the folder\'s place while a checkpoint opens is left as it was', () => {
+    const dir = join(out, 'checkpoint-swapped')
+    const next = join(out, 'checkpoint-swapped-next')
+    createWithoutIndex(dir)
+    createWithoutIndex(next)
+    const replacement = readFileSync(join(next, 'thread.db'))
+    const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
+    let swapped = false
+    const swap = (): boolean => {
+      if (!swapped) {
+        renameSync(join(dir, 'thread.db'), join(out, 'checkpoint-swapped-moved.db'))
+        renameSync(join(next, 'thread.db'), join(dir, 'thread.db'))
+        swapped = true
+      }
+      return false
+    }
+    expect(engine.checkpoint(dir, statSync(join(dir, 'thread.db')).ino, swap)).toEqual({ skipped: true })
+    engine.closeAll()
+    expect(swapped).toBe(true)
+    expect(readFileSync(join(dir, 'thread.db')).equals(replacement)).toBe(true)
+  })
+
+  it('a checkpoint of a folder whose database is gone creates nothing', () => {
+    const dir = join(out, 'checkpoint-missing')
+    mkdirSync(dir, { recursive: true })
+    const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
+    expect(engine.checkpoint(dir, 1)).toEqual({ skipped: true })
+    expect(existsSync(join(dir, 'thread.db'))).toBe(false)
+  })
+
+  // The names SQLite needs help with: past 260 characters (Windows), characters a `file:` URI gives a meaning, and a
+  // folder on a network share (the runner's own administrative share).
+  const paths: Array<[string, () => string]> = [
+    ['a path over 260 characters', () => join(out, 'a'.repeat(120), 'b'.repeat(120), 'c'.repeat(60))],
+    ['a folder named with % and #', () => join(out, 'half %41 #1')],
+    ...(process.platform === 'win32' ? [['a network share', () => `\\\\localhost\\${out.replace(':', '$')}\\shared`] as [string, () => string]] : [])
+  ]
+  it.each(paths)('a maintenance checkpoint reaches a database in %s', async (_name, folder) => {
+    const dir = folder()
+    mkdirSync(dir, { recursive: true })
+    const client = new ThreadDbClient({ script: workerScript })
+    try {
+      client.callSync('create', dir)
+      new ThreadDbStore(client).save(dir, { messages: [{ id: 'm1', role: 'user', content: 'x'.repeat(60_000), timestamp: 't' } as ChatMessage] })
+      const before = size(join(dir, 'thread.db'))
+      expect(await client.scheduleCheckpoint(dir)).toBe('ran')
+      expect(size(join(dir, 'thread.db'))).toBeGreaterThan(before + 40_000)
+    } finally {
+      await client.close()
+    }
+  })
+
+  // Each reader holds an older snapshot, so its database's WAL cannot be emptied while it stays. Waiting for one takes
+  // the whole 5 s lock timeout. Two of the databases are still open at shutdown, two were closed by the cap.
+  it('shutdown never waits for a reader, and still empties the WALs no reader holds', () => {
+    const dirs = Array.from({ length: 4 }, (_, i) => join(out, `shutdown-pinned-${i}`))
+    const pinned = [dirs[0]!, dirs[2]!]
+    const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 60_000, checkpointOnClose: false, maxOpen: 2 })
+    const append = (dir: string, id: string) => engine.appendConsumed(dir, { msgId: id, transcript: [{ id, role: 'user', content: 'x'.repeat(20_000), timestamp: 't' }] })
+    const readers: DatabaseSync[] = []
+    try {
+      for (const dir of dirs) {
+        mkdirSync(dir, { recursive: true })
+        engine.create(dir)
+        append(dir, 'm1')
+        const reader = new DatabaseSync(join(dir, 'thread.db'), { readOnly: true })
+        readers.push(reader)
+        if (pinned.includes(dir)) reader.exec('BEGIN')
+        reader.prepare('SELECT count(*) FROM items').get()
+        append(dir, 'm2')
+      }
+      const started = performance.now()
+      engine.closeAll(true)
+      expect(performance.now() - started).toBeLessThan(2_500)
+      expect(dirs.map((dir) => size(join(dir, 'thread.db-wal')) > 0)).toEqual([true, false, true, false])
+    } finally {
+      for (const reader of readers) reader.close()
+      engine.closeAll(true)
+    }
+    for (const dir of dirs) {
+      const db = new DatabaseSync(join(dir, 'thread.db'), { readOnly: true })
+      expect(db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm'").get()?.n).toBe(2)
+      db.close()
+    }
+  }, 60_000)
+
+  it('a long line of checkpoints that cannot run is answered to its end', async () => {
+    const dir = join(out, 'long-line')
+    mkdirSync(dir, { recursive: true })
+    const client = new ThreadDbClient({ script: workerScript })
+    try {
+      client.callSync('create', dir)
+      const first = client.scheduleCheckpoint(dir)
+      let answered = 0
+      for (let i = 0; i < 12_000; i++) void client.scheduleCheckpoint(join(out, `gone-${i}`)).then(() => { answered += 1 })
+      expect(await first).toBe('ran')
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(answered).toBe(12_000)
+    } finally {
+      await client.close()
+    }
+  }, 30_000)
+
+  it('a checkpoint the maintenance worker never answers times out, and the next one runs on a new worker', async () => {
+    const dirs = [join(out, 'unanswered-a'), join(out, 'unanswered-b')]
+    const hung = join(out, 'maintenance-hung')
+    const script = join(out, 'maintenanceHangsOnce.mjs')
+    // It hangs at its first start only, and not for good, so a client that waits for it still closes.
+    writeFileSync(script, [
+      "import { existsSync, writeFileSync } from 'node:fs'",
+      "import { workerData } from 'node:worker_threads'",
+      `if (workerData.role === 'maintenance' && !existsSync(${JSON.stringify(hung)})) {`,
+      `  writeFileSync(${JSON.stringify(hung)}, '')`,
+      '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000)',
+      '}',
+      `await import(${JSON.stringify(pathToFileURL(workerScript).href)})`
+    ].join('\n'))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const client = new ThreadDbClient({ script })
+    try {
+      for (const dir of dirs) {
+        mkdirSync(dir, { recursive: true })
+        client.callSync('create', dir)
+      }
+      const [first, second] = dirs.map((dir) => client.scheduleCheckpoint(dir))
+      while (!existsSync(hung)) await new Promise((resolve) => setImmediate(resolve))
+      vi.advanceTimersByTime(120_000)
+      const waiting = new Promise((resolve) => setImmediate(() => resolve('still waiting')))
+      expect(await Promise.race([first, waiting])).toBe('failed')
+      expect(await second).toBe('ran')
+    } finally {
+      vi.useRealTimers()
+      await client.close()
+    }
+  }, 30_000)
 })
