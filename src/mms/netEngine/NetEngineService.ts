@@ -4252,7 +4252,7 @@ function routeRefusal(code: string | undefined, name: string, way: GrantWay, sel
     case 'not_authorized':
       return unreachable(`${name} no longer lets this computer in.`)
     case 'unsupported_version':
-      return new NetError('update_needed', `${name} and this computer need the same Mousse update to connect.`, details)
+      return new NetError('update_needed', `${name} or this computer needs a Mousse update before they can connect.`, details)
     case 'paused':
       return unreachable('Networking is paused. Turn it back on, then add the route again.')
     case 'busy':

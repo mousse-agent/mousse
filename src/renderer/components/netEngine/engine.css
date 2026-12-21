@@ -763,6 +763,12 @@
   padding: var(--space-8) 0 var(--space-8) calc(var(--engine-route-lead) + var(--space-12));
 }
 
+/* Why an address was not added (refused or unreachable), under its add line. */
+.engine-route-add-error {
+  margin: 0;
+  padding: var(--space-4) var(--space-8) var(--space-4) calc(var(--engine-route-lead) + var(--space-12));
+}
+
 .engine-routes-note {
   display: flex;
   align-items: center;
