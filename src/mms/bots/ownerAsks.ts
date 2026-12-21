@@ -149,7 +149,7 @@ export class OwnerAsks {
       const first = this.nextOrdinal(botId, messageId)
       return texts.map((text, index) => {
         const label = text.trim().replace(/\s+/g, ' ')
-        if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error('Give each ask one short line.')
+        if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error(`Give each ask one non-empty line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (got ${label.length}).`)
         return this.insertAsk(botId, messageId, first + index, activationId, `ask_${randomUUID()}`, label, source, memory, limit)
       })
     })

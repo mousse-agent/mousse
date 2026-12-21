@@ -26,7 +26,7 @@ import { THREAD_TAG_GUIDANCE, threadLink } from '../../../../shared/threadLink'
 import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { RESTART_CHOICE_MESSAGE } from '../../../../shared/bots/personal/questions'
-import { isDirectReviewWork } from '../../delegation/forkedSubagent'
+import { isDirectForkDelegation, isDirectReviewWork } from '../../delegation/forkedSubagent'
 import { BOT_WORK_LEVELS } from '../../../../shared/bots/personal/definition'
 import { workLevelOf } from '../../../../shared/bots/personal/modelSlots'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
@@ -45,7 +45,7 @@ import {
   type MessageRow
 } from './messageRows'
 import { fitPage as fitBytes, makeCursor, pageEnd, readCursor } from './paging'
-import { lastCompletedAt, modelOf, pullRequestOf, recentTurns, RECENT_ANSWER_CHARS, RECENT_PROMPT_CHARS, RECENT_REMOTE_LOOKBACK, RECENT_REMOTE_MESSAGES, RECENT_STEP_CHARS, RECENT_TURNS_DEFAULT, RECENT_TURNS_MAX, SUMMARY_NEXT, type ViewRow } from './threadViews'
+import { archiveBlockerHint, archiveBlockersSummary, lastCompletedAt, modelOf, pullRequestOf, recentTurns, RECENT_ANSWER_CHARS, RECENT_PROMPT_CHARS, RECENT_REMOTE_LOOKBACK, RECENT_REMOTE_MESSAGES, RECENT_STEP_CHARS, RECENT_TURNS_DEFAULT, RECENT_TURNS_MAX, SUMMARY_NEXT, type ViewRow } from './threadViews'
 import type { BotActivityContext, BotActivitySink } from '../../../bots/seams'
 import type { OwnerAskTarget } from '../../../bots/ownerAsks'
 import {
@@ -180,11 +180,20 @@ const NO_PROJECT_NOTE = 'It is in No project: it works in a folder of its own.'
  * `thread_archive` of another thread refused (`AgentArchiveResult`): what the archive would stop there, line by line,
  * and how to go on; `who` is the person the agent works for ("the user", a bot's "your owner").
  */
-function archiveRefusal(threadId: string, result: Extract<AgentArchiveResult, { status: 'rejected' }>, who: string): McpToolError {
-  const details = { conflict: result.reason, threadId }
-  if (!result.blockers?.length)
-    return new McpToolError('mousse_conflict', `Thread ${threadId} is still working, so it was not archived. If ${who} wants it archived anyway, stop it first with thread_stop, then archive it.`, details)
-  return new McpToolError('mousse_conflict', `Not archived. Archiving thread ${threadId} would stop:\n${archiveBlockersForAgent(result.blockers)}\nIf ${who} wants it archived anyway, stop it first with thread_stop, then archive it; or tell ${who} what is still going.`, details)
+function archiveRefusal(threadId: string, result: Extract<AgentArchiveResult, { status: 'rejected' }>, who: string, activeRunId?: string | null): McpToolError {
+  const blockers = archiveBlockersSummary(result.blockers)
+  const details = {
+    conflict: result.reason,
+    threadId,
+    ...(blockers ? { blockers } : {}),
+    ...(activeRunId ? { activeRunId } : {})
+  }
+  if (!blockers) {
+    const runPart = activeRunId ? ` (active run ${activeRunId})` : ''
+    const stopPart = activeRunId ? `thread_stop (runId "${activeRunId}")` : 'thread_stop'
+    return new McpToolError('mousse_conflict', `Thread ${threadId} is still working${runPart}, so it was not archived. If ${who} wants it archived anyway, stop it first with ${stopPart}, then archive it.`, details)
+  }
+  return new McpToolError('mousse_conflict', `Not archived. Archiving thread ${threadId} would stop:\n${archiveBlockersForAgent(blockers)}\n${archiveBlockerHint(blockers, who)}`, details)
 }
 
 /** `notify` read from a call's arguments. A personal bot's is a wake on the thread (`botNotify`), unless its ledger follows the thread (`botJob`). */
@@ -1003,6 +1012,8 @@ function acceptedRunCommand(result: AgentRunCommandResult, expectedRunId: string
     case 'rejected':
       if (result.reason === 'steer_target_not_ready')
         throw new McpToolError('mousse_conflict', `Run ${expectedRunId} has not started its turn yet, so there is nothing to steer. Steer it once it is running, or send a message instead.`, { conflict: result.reason, expectedRunId })
+      if (result.reason === 'run_input_closed')
+        throw new McpToolError('mousse_conflict', `Run ${expectedRunId} already finished its answer, so the note was not turned into new work. Read the thread again.`, { conflict: result.reason, expectedRunId })
       if (SEND_CONFLICTS[result.reason])
         throw new McpToolError('mousse_conflict', SEND_CONFLICTS[result.reason], { conflict: result.reason, expectedRunId })
       throw new McpToolError('mousse_conflict', `The command was refused: ${result.reason}.`, { conflict: result.reason, expectedRunId })
@@ -1126,8 +1137,154 @@ function remoteRunConflict(error: unknown, runId: string): McpToolError | undefi
   return sendConflict(error)
 }
 
+/** What exact notification already owns delivery to the caller for a run. */
+type WaitNotification =
+  | { kind: 'delegation'; delegationId: string }
+  | { kind: 'thread_watch'; watchId: string }
+
+function notificationHint(delivery: WaitNotification, status: string): string {
+  if (status === 'paused') {
+    return delivery.kind === 'delegation'
+      ? 'This run is paused by a usage limit and resumes automatically. Your delegation already notifies you when it ends; end your turn instead of waiting again.'
+      : 'This run is paused by a usage limit and resumes automatically. Your notify watch already tells you when it ends; end your turn instead of waiting again.'
+  }
+  return delivery.kind === 'delegation'
+    ? 'Your delegation already notifies you when this subagent finishes or asks a question. End your turn instead of waiting.'
+    : 'Your notify watch already tells you when this work waits on a person or ends. End your turn instead of waiting.'
+}
+
+/** Run id and any earlier runs it legitimately continues (pause or restart hand-off), newest first. */
+function runLineageIds(engine: RunEngine, run: RunRecord, continuedFrom?: string): string[] {
+  const ids: string[] = [run.runId]
+  const seen = new Set<string>(ids)
+  if (continuedFrom && !seen.has(continuedFrom)) {
+    ids.push(continuedFrom)
+    seen.add(continuedFrom)
+  }
+  let current: RunRecord | null = run
+  for (let hops = 0; hops < 20 && current; hops += 1) {
+    const earlierId = current.outcome?.continuationOf
+    if (!earlierId || seen.has(earlierId)) break
+    const earlier = engine.getRun(earlierId)
+    if (!earlier || earlier.threadId !== run.threadId) break
+    const handOff = handOffOf(earlier)
+    if (!handOff || !carriesOn(handOff, current)) break
+    ids.push(earlierId)
+    seen.add(earlierId)
+    current = earlier
+  }
+  return ids
+}
+
+/**
+ * Exact caller+run notification coverage on this computer:
+ * - an ordinary running delegation from `callerThreadId` to this run (or a run it legitimately continues); direct
+ *   user-started reviews (`delegation:direct-fork:...`) answer the person, never the parent;
+ * - an active, unexpired, unheld settle watch for `callerThreadId` targeting `targetThreadId` and that exact run.
+ */
+function localNotificationFor(
+  engine: RunEngine,
+  host: AppToolHost,
+  callerThreadId: string,
+  targetThreadId: string,
+  run: RunRecord,
+  continuedFrom?: string
+): WaitNotification | null {
+  const candidates = runLineageIds(engine, run, continuedFrom)
+  const delegation = engine.delegations.listForChildThread(targetThreadId).find((entry) =>
+    entry.parentThreadId === callerThreadId &&
+    entry.status === 'running' &&
+    !isDirectForkDelegation(entry.delegationId) &&
+    candidates.includes(entry.childRunId)
+  )
+  if (delegation) return { kind: 'delegation', delegationId: delegation.delegationId }
+  if (host.activeSettleWatch) {
+    for (const candidate of candidates) {
+      const watch = host.activeSettleWatch({ watcherThreadId: callerThreadId, targetThreadId, runId: candidate })
+      if (watch) return { kind: 'thread_watch', watchId: watch.watchId }
+    }
+  }
+  return null
+}
+
+/** Exact caller+run notification coverage for a remote thread (qualified id). */
+function remoteNotificationFor(
+  engine: RunEngine,
+  host: AppToolHost,
+  callerThreadId: string,
+  target: Pick<RemoteTarget, 'node' | 'remoteThreadId'>,
+  runId: string,
+  continuedFrom?: string
+): WaitNotification | null {
+  const candidates = continuedFrom && continuedFrom !== runId ? [runId, continuedFrom] : [runId]
+  const remoteSubagent = engine.remoteSubagents.listOpen().find((entry) =>
+    entry.node === target.node &&
+    entry.remoteThreadId === target.remoteThreadId &&
+    entry.remoteRunId !== null &&
+    candidates.includes(entry.remoteRunId)
+  )
+  if (remoteSubagent) {
+    const delegation = engine.delegations.get(remoteSubagent.delegationId)
+    if (delegation && delegation.parentThreadId === callerThreadId && delegation.status === 'running' && !isDirectForkDelegation(delegation.delegationId))
+      return { kind: 'delegation', delegationId: delegation.delegationId }
+  }
+  if (host.activeSettleWatch) {
+    for (const candidate of candidates) {
+      const watch = host.activeSettleWatch({ watcherThreadId: callerThreadId, targetThreadId: target.remoteThreadId, targetNode: target.node, runId: candidate })
+      if (watch) return { kind: 'thread_watch', watchId: watch.watchId }
+    }
+  }
+  return null
+}
+
+function localRegisteredView(
+  threadId: string,
+  run: RunRecord,
+  delivery: WaitNotification,
+  scope: ToolScope,
+  continuedFrom?: string
+): Record<string, unknown> {
+  const fullView = resultTextVisible(scope)
+  const outcome = run.outcome
+  const pause = run.status === 'paused' ? outcome?.pause : undefined
+  const reported = {
+    runId: run.runId,
+    status: run.status,
+    ...(continuedFrom ? { continuedFrom } : {}),
+    ...(fullView && outcome?.error ? { error: outcome.error.slice(0, THREAD_WAIT_ERROR_MAX_CHARS) } : {}),
+    ...(outcome?.interruptedBy ? { interruptedBy: outcome.interruptedBy } : {})
+  }
+  return {
+    status: run.status,
+    threadId,
+    run: reported,
+    ...(pause ? { pause: { reason: pause.reason, until: pause.until, estimated: pause.estimated } } : {}),
+    notificationRegistered: true,
+    nextAction: 'end_turn',
+    delivery,
+    hint: notificationHint(delivery, run.status)
+  }
+}
+
+function remoteRegisteredView(threadId: string, computer: string, result: RemoteWaitResult, delivery: WaitNotification): Record<string, unknown> {
+  const status = result.run?.status ?? 'running'
+  return {
+    status,
+    threadId,
+    computer,
+    ...(result.run ? { run: result.run } : {}),
+    ...(result.continuedFrom ? { continuedFrom: result.continuedFrom } : {}),
+    ...(status === 'paused' && result.run?.pause ? { pause: result.run.pause } : {}),
+    ...(result.pending ? { pending: result.pending } : {}),
+    notificationRegistered: true,
+    nextAction: 'end_turn',
+    delivery,
+    hint: notificationHint(delivery, status)
+  }
+}
+
 /** What `thread_wait` returns for a thread on another computer, in the words it uses on one computer. */
-function remoteWaitView(threadId: string, computer: string, result: RemoteWaitResult): Record<string, unknown> {
+function remoteWaitView(threadId: string, computer: string, result: RemoteWaitResult, covered?: WaitNotification | null): Record<string, unknown> {
   const base = { threadId, computer, ...(result.run ? { run: result.run } : {}), ...(result.continuedFrom ? { continuedFrom: result.continuedFrom } : {}) }
   switch (result.status) {
     case 'finished':
@@ -1143,7 +1300,10 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
         ...base,
         needsInput: true,
         requests: result.needsInput?.requests ?? 1,
-        hint: `The run waits on a person on ${computer}: a question, an approval or an MCP request. No agent answers it from here; tell the user it waits for them there.`
+        ...(covered ? { notificationRegistered: true, delivery: covered } : {}),
+        hint: covered
+          ? `The run waits on a person on ${computer}: a question, an approval or an MCP request. No agent answers it from here; tell the user it waits for them there. Your ${covered.kind === 'delegation' ? 'delegation' : 'notify watch'} will tell you when it ends, so end your turn.`
+          : `The run waits on a person on ${computer}: a question, an approval or an MCP request. No agent answers it from here; tell the user it waits for them there.`
       }
     case 'idle':
       return { status: 'idle', ...base }
@@ -1151,13 +1311,15 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
       const pause = result.run?.status === 'paused' ? result.run.pause : undefined
       if (pause) {
         const retryAfterMs = Math.min(THREAD_WAIT_MAX_MS, Math.max(1_000, Date.parse(pause.until) - Date.now()))
-        return { status: 'paused', ...base, pause, retryAfterMs, hint: `A usage limit paused the run; it resumes by itself. Ask again after ${Math.ceil(retryAfterMs / 1000)} s (not sooner), or end it with thread_stop.` }
+        return { status: 'paused', ...base, pause, retryAfterMs, hint: `A usage limit paused the run; it resumes by itself. Ask again after ${Math.ceil(retryAfterMs / 1000)} s (not sooner) only if this turn needs the answer, or end it with thread_stop.` }
       }
       return {
         status: 'timeout',
         ...base,
         ...(result.pending ? { pending: result.pending } : {}),
-        hint: result.pending === 'queued_message' ? 'A message waits in its queue there and starts a run soon; call thread_wait again.' : 'The run is still going; call thread_wait again.'
+        hint: result.pending === 'queued_message'
+          ? 'A message waits in its queue there and starts a run soon. Call thread_wait again only if this turn cannot continue without the answer; otherwise end your turn (for future work, send with notify).'
+          : 'The wait timed out and the run is still going. Call thread_wait again only if this turn cannot continue without the answer; otherwise end your turn (for future work, send with notify).'
       }
     }
   }
@@ -1379,11 +1541,25 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * and prompts, for a caller that manages the thread; a count otherwise) and who answers them. The caller's own
    * subagent is answered with `request_answer`; any other thread's requests are the user's.
    */
-  const needsInputView = (threadId: string, run: Record<string, unknown>, requests: ReadonlyArray<{ requestId: string; questions: unknown }>, manage: boolean, callerThreadId: string): Record<string, unknown> => {
+  const needsInputView = (
+    threadId: string,
+    run: Record<string, unknown>,
+    requests: ReadonlyArray<{ requestId: string; questions: unknown }>,
+    manage: boolean,
+    callerThreadId: string,
+    covered?: WaitNotification | null
+  ): Record<string, unknown> => {
     const lineage = engine.delegations.getLineage(threadId)
     const own = lineage?.relationship === 'subagent' && lineage.parentThreadId === callerThreadId
     const title = titleOf(threadId)
     const first = requests[0].requestId
+    const hint = own
+      ? covered
+        ? `Your subagent "${title ?? threadId}" waits for an answer. Answer it with request_answer (requestId ${first}), or ask the user; once answered, end your turn and Mousse will send its result.`
+        : `Your subagent "${title ?? threadId}" waits for an answer. Answer it with request_answer (requestId ${first}), or ask the user; call thread_wait again only if this turn needs the answer.`
+      : covered
+        ? 'The run waits on a person: a question or an approval. Tell the user it waits for them; your notify watch will tell you when it ends, so end your turn.'
+        : 'The run waits on a person: a question or an approval. Tell the user it waits for them; call thread_wait again only if this turn cannot continue without the answer.'
     return {
       status: 'needs_input',
       threadId,
@@ -1391,9 +1567,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       needsInput: true,
       requests: requests.length,
       ...(manage || own ? { pendingRequests: requests.map(({ requestId, questions }) => ({ requestId, questions })) } : {}),
-      hint: own
-        ? `Your subagent "${title ?? threadId}" waits for an answer. Answer it with request_answer (requestId ${first}), or ask the user; then wait again.`
-        : 'The run waits on a person: a question or an approval. Tell the user it waits for them; call thread_wait again once it is answered.'
+      ...(covered ? { notificationRegistered: true, delivery: covered } : {}),
+      hint
     }
   }
   /**
@@ -2050,8 +2225,40 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const timeoutMs = boundedInt(args.timeoutMs, 'timeoutMs', 1, THREAD_WAIT_MAX_MS, THREAD_WAIT_DEFAULT_MS)
     const target = remoteTarget(threadId, ctx, 'thread_wait')
     if (ctx.signal.aborted) return json({ status: 'caller_ended', threadId: target.threadId })
-    const result = await host.remoteThreads!.wait(target, { ...(typeof args.runId === 'string' ? { runId: args.runId } : {}), timeoutMs, signal: ctx.signal })
+    const mayNotify = !ctx.turn.bot && hostingTurn(ctx.turn) === ctx.turn
+    const requestedRunId = typeof args.runId === 'string' ? args.runId : undefined
+    const coveredBefore = mayNotify && requestedRunId
+      ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, requestedRunId)
+      : null
+    const startedAt = Date.now()
+    let result = await host.remoteThreads!.wait(target, {
+      ...(requestedRunId ? { runId: requestedRunId } : {}),
+      timeoutMs: coveredBefore ? 1 : timeoutMs,
+      signal: ctx.signal
+    })
     if (result.callerEnded) return json({ status: 'caller_ended', threadId: target.threadId })
+    if (coveredBefore && result.status === 'timeout') {
+      const checkedRunId = result.run?.runId
+      const coveredNow = mayNotify && checkedRunId
+        ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, checkedRunId, result.continuedFrom)
+        : null
+      if (coveredNow)
+        return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteRegisteredView(target.threadId, target.computer, result, coveredNow))
+      const remainingMs = timeoutMs - (Date.now() - startedAt)
+      if (remainingMs > 0) {
+        result = await host.remoteThreads!.wait(target, {
+          ...(checkedRunId ? { runId: checkedRunId } : requestedRunId ? { runId: requestedRunId } : {}),
+          timeoutMs: remainingMs,
+          signal: ctx.signal
+        })
+        if (result.callerEnded) return json({ status: 'caller_ended', threadId: target.threadId })
+      }
+    }
+    if (result.status === 'timeout' && mayNotify && result.run?.runId) {
+      const coveredAfter = remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom)
+      if (coveredAfter)
+        return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteRegisteredView(target.threadId, target.computer, result, coveredAfter))
+    }
     if (result.status === 'finished' && result.run) {
       const owner = ownerAskTools(ctx)
       const status = result.run.status === 'completed' ? 'done' : result.run.status === 'failed' ? 'failed' : 'stopped'
@@ -2060,7 +2267,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const stoppedBy = jobStopCauseOf({ status: result.run.status, outcome: { interruptedBy: text(result.run.interruptedBy), restartCause: text(result.run.restartCause) } })
       owner?.policy.remoteEnded(owner.botId, threadId, result.continuedFrom ?? result.run.runId, status, stoppedBy)
     }
-    return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteWaitView(target.threadId, target.computer, result))
+    const needsInputCovered = result.status === 'needs_input' && mayNotify && result.run?.runId
+      ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom)
+      : null
+    return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteWaitView(target.threadId, target.computer, result, needsInputCovered))
   })
   /**
    * `thread_send` to a thread this thread launched on another computer: a message marked as this agent's, keyed by the
@@ -2329,7 +2539,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const runId = args.runId as string | undefined
     if (threadId === ctx.caller.threadId) throw new Error(OWN_THREAD_SEND)
     if (isQualifiedId(threadId)) {
-      if (!runId) throw new McpToolError('mousse_conflict', 'A note to a thread on another computer joins its running turn: pass the runId you read.', { conflict: 'run_needed' })
+      if (!runId) throw new McpToolError('mousse_conflict', 'A note to a thread on another computer must target its running turn: pass the runId you read (thread_read view "summary" or thread_list). Do not send a note as new work.', { conflict: 'run_needed' })
       return steerOnComputer(threadId, { ...args, text: content }, ctx)
     }
     const mirror = mirrorOf(threadId)
@@ -2347,11 +2557,28 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       // joins the one running now.
       if (interrupt) throw new McpToolError('mousse_scope_denied', 'interrupt is for a note to a thread of your family (your tree).')
       const joins = runId ?? (ctx.turn.bot ? engine.getActiveRun(threadId)?.runId : undefined)
-      if (!joins && ctx.turn.bot) throw new McpToolError('mousse_conflict', `Thread ${threadId} is not running a turn, so a note has nothing to join. Send it as a message (leave intent out): that starts a turn.`, { conflict: 'thread_idle' })
-      if (!joins) throw new McpToolError('mousse_conflict', `Thread ${threadId} is outside your family, so a note joins its running turn: pass the runId you read (thread_list, thread_read). To give it work, send intent "work".`, { conflict: 'run_needed' })
+      if (!joins) {
+        const target = host.threadMeta?.(threadId)
+        const readable = Boolean(ctx.turn.bot) || Boolean(
+          target &&
+          !isBotThread(host, threadId, target) &&
+          (!isLocalOnlyThread(target, target.lineage?.rootThreadId ? host.listThreads?.() ?? [] : undefined) || host.threadMeta?.(ctx.caller.threadId)?.localOnly === true)
+        )
+        if (!readable)
+          throw new McpToolError('mousse_conflict', `Thread ${threadId} is outside your family, so a note must target its running turn with runId (thread_list, thread_read).`, { conflict: 'run_needed' })
+        const active = engine.getActiveRun(threadId)
+        if (active?.status === 'paused')
+          throw new McpToolError('mousse_conflict', `Thread ${threadId} is outside your family, and its current run ${active.runId} is paused by a usage limit, so a note has no live turn to join. Do not send a note as new work.`, { conflict: 'run_needed', activeRunId: active.runId, status: 'paused' })
+        if (active)
+          throw new McpToolError('mousse_conflict', `Thread ${threadId} is outside your family, so a note must target its running turn with runId. Current active run: ${active.runId}. Retry with runId: "${active.runId}" if that is the turn you intend.`, { conflict: 'run_needed', activeRunId: active.runId, status: 'active' })
+        throw new McpToolError('mousse_conflict', `Thread ${threadId} is currently idle (no active run), so a note has no running turn to join. Do not send a note as new work.`, { conflict: ctx.turn.bot ? 'thread_idle' : 'run_needed', activeRunId: null, status: 'idle' })
+      }
       if (!host.steerRun) return notAvailable('thread_send with a note')
-      const result = await steerAsAgent(threadId, joins, content, args, ctx)
-      return json({ threadId, intent: 'note', delivery: (result.followUp ? 'queued' : 'presented') satisfies SendDelivery, ...result })
+      // Never turn a note into new work: joinOnly refuses once the target run's answer is complete.
+      const result = await steerAsAgent(threadId, joins, content, args, ctx, undefined, false, false, true)
+      if (result.followUp)
+        throw new McpToolError('mousse_conflict', `Run ${joins} already finished its answer, so the note was not turned into new work. Read the thread again.`, { conflict: 'run_input_closed', expectedRunId: joins })
+      return json({ threadId, intent: 'note', delivery: 'presented' satisfies SendDelivery, ...result })
     }
     // A steer an older build accepted for this request (its `thread_steer` key) joined its run already: a retry replays it.
     const steered = engine.store.getReceipt(`thread_steer:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
@@ -2389,13 +2616,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       if (active && host.steerRun && host.steerStrategyOf?.(threadId) === 'interrupt_restart') {
         let result: Awaited<ReturnType<typeof steerAsAgent>> | undefined
         try {
-          result = await steerAsAgent(threadId, active.runId, content, args, ctx, undefined, true, ownerSteer)
+          result = await steerAsAgent(threadId, active.runId, content, args, ctx, undefined, true, ownerSteer, true)
         } catch (error) {
           // Not asked to interrupt: a turn that just ended or can't take it now gets the note as any note, below.
           const conflict = error instanceof McpToolError ? error.details?.conflict : undefined
           if (interrupt || typeof conflict !== 'string' || !BOT_JOIN_FALLS_BACK.has(conflict)) throw error
         }
-        if (result) return json({ threadId, intent: 'note', delivery: (result.followUp ? 'queued' : 'presented') satisfies SendDelivery, ...(result.followUp || !interrupt ? {} : { interrupted: true }), ...result })
+        if (result && !result.followUp) return json({ threadId, intent: 'note', delivery: 'presented' satisfies SendDelivery, ...(!interrupt ? {} : { interrupted: true }), ...result })
+        if (result?.followUp && interrupt)
+          throw new McpToolError('mousse_conflict', `Run ${active.runId} already finished its answer, so the note was not turned into new work. Read the thread again.`, { conflict: 'run_input_closed', expectedRunId: active.runId })
       }
     }
     const payload: AgentNotePayload = {
@@ -2555,6 +2784,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   const localSummary = (meta: Thread, messages: number) => {
     const { status, activeRunId, waitingOnSubagents } = standingOf(meta.id, subagentDescendantsIn(host.listThreads?.() ?? [])(meta.id))
     const { currentRun: run, holdReasons } = runDetailsOf(meta.id)
+    const archiveBlockers = archiveBlockersSummary(host.archiveBlockers?.(meta.id))
     return {
       title: oneLine(meta.name),
       project: projectName(meta.projectId),
@@ -2563,6 +2793,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       waitingOnSubagents,
       ...(run ? { currentRun: run } : {}),
       ...(holdReasons ? { holdReasons } : {}),
+      ...(archiveBlockers ? { archiveBlockers } : {}),
       model: modelOf(meta.modelOverride),
       lastCompletedAt: lastCompletedAt(engine.listRuns(meta.id, { limit: 20 })),
       pullRequest: pullRequestOf(meta.pullRequest),
@@ -3248,7 +3479,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_wait',
-      description: `Wait for a run of another thread to finish, for at most timeoutMs (default ${THREAD_WAIT_DEFAULT_MS}, up to ${THREAD_WAIT_MAX_MS}). Pass the runId thread_send returned; without one, the run that is active now. Returns status finished (with the run's outcome, and its final text where you may read it, cut to ${THREAD_RESULT_MAX_CHARS} characters with resultTruncated when longer), timeout (the run is still going: call again; the wait never interrupts it), paused (a usage limit paused the run and it was still paused when the wait ran out: it resumes by itself, and the result says when to ask again; a wait that is running when it resumes follows it into the run that continues it), idle (no run to wait for), needs_input (the run waits on a question or an approval: it returns at once with the requests and who answers them; your own subagent's you answer with request_answer) or caller_ended (your own run ended). Use it only when this turn cannot continue without the answer; to hear about the result later, send with notify instead and end your turn. ${REMOTE_REACH} There the wait runs on that computer; status needs_input (needsInput: true) says the run waits on a person there (a question, an approval or an MCP request), which no agent answers from here. ${SUBAGENT_STATUS}`,
+      description: `Wait for a run of another thread to finish, for at most timeoutMs (default ${THREAD_WAIT_DEFAULT_MS}, up to ${THREAD_WAIT_MAX_MS}). Pass the runId thread_send returned; without one, the run that is active now. Completed results and open input requests are returned first. If pending work is already covered by an exact active delegation or notify watch for your thread and that run, it returns immediately with notificationRegistered: true and nextAction: "end_turn" instead of blocking. Otherwise returns status finished (with the run's outcome, and its final text where you may read it, cut to ${THREAD_RESULT_MAX_CHARS} characters with resultTruncated when longer), timeout (the wait ended while the run is still going; the wait never interrupts it: wait again only if this turn cannot continue without the answer), paused (a usage limit paused the run and it was still paused when the wait ran out: it resumes by itself, and the result says when to ask again; a wait that is running when it resumes follows it into the run that continues it), idle (no run to wait for), needs_input (the run waits on a question or an approval: it returns at once with the requests and who answers them; your own subagent's you answer with request_answer) or caller_ended (your own run ended). Use it only when this turn cannot continue without the answer; to hear about the result later, send with notify instead and end your turn. ${REMOTE_REACH} There the wait runs on that computer; status needs_input (needsInput: true) says the run waits on a person there (a question, an approval or an MCP request), which no agent answers from here. ${SUBAGENT_STATUS}`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -3325,19 +3556,39 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         ctx.signal.addEventListener('abort', onAbort, { once: true })
         try {
           if (ctx.signal.aborted) return json({ status: 'caller_ended', threadId })
+          const mayNotify = !bot && hostingTurn(ctx.turn) === ctx.turn
           let run: RunRecord | null
           if (target) {
             run = engine.getRun(target)
             if (!run || run.threadId !== threadId) throw new McpToolError('mousse_conflict', `Run ${target} is not a run of thread ${threadId}.`, { conflict: 'run_not_found', expectedRunId: target })
           } else {
             run = engine.getActiveRun(threadId) ?? engine.store.getPausedRun(threadId)
-            if (!run) return json({ status: 'idle', threadId })
+            if (!run) {
+              // With no active/paused run, return immediately if a queued run is already covered by an exact
+              // notification for this caller (for example a remote subagent stand-in or queued follow-up).
+              if (mayNotify) {
+                for (const queued of engine.store.listQueuedRuns(threadId)) {
+                  const covered = localNotificationFor(engine, host, ctx.caller.threadId, threadId, queued)
+                  if (covered) return json(localRegisteredView(threadId, queued, covered, scope))
+                }
+              }
+              return json({ status: 'idle', threadId })
+            }
             target = run.runId
           }
-          // A paused run is waited on like a running one: the pause ends by itself (the run resumes, and the wait
-          // follows it), or the wait times out and says when to ask again. It is never answered at once.
-          if (answered(run) || (seenTerminal.has(run.runId) && answered(engine.getRun(run.runId) ?? run))) settle({ kind: 'finished' })
+          // Resolve completed results (following pause/restart continuations) and open input requests first.
+          // A paused run without notification coverage is waited on like a running one: it resumes by itself, or the
+          // wait times out and says when to ask again.
+          let current = engine.getRun(target) ?? run
+          const isFinished = answered(current) || (seenTerminal.has(current.runId) && answered(engine.getRun(current.runId) ?? current))
+          if (isFinished) settle({ kind: 'finished' })
           else if (waiting()) settle({ kind: 'needs_input' })
+          else if (mayNotify) {
+            current = engine.getRun(target) ?? current
+            const covered = localNotificationFor(engine, host, ctx.caller.threadId, threadId, current, continuedFrom)
+            if (covered && !seenTerminal.has(current.runId)) return json(localRegisteredView(threadId, current, covered, scope, continuedFrom))
+            if (covered && seenTerminal.has(current.runId) && answered(engine.getRun(current.runId) ?? current)) settle({ kind: 'finished' })
+          }
           let end = await ended
           // A request answered before its view was built: the wait goes on (never a timeout that did not happen),
           // first checking what may have ended it meanwhile.
@@ -3369,6 +3620,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             ...(fullView && outcome?.error ? { error: outcome.error.slice(0, THREAD_WAIT_ERROR_MAX_CHARS) } : {}),
             ...(outcome?.interruptedBy ? { interruptedBy: outcome.interruptedBy } : {})
           }
+          if (end.kind === 'timeout' && mayNotify && !TERMINAL_RUN_STATUSES.has(now.status)) {
+            const covered = localNotificationFor(engine, host, ctx.caller.threadId, threadId, now, continuedFrom)
+            if (covered) return json(localRegisteredView(threadId, now, covered, scope, continuedFrom))
+          }
           if (end.kind === 'timeout' && now.status === 'paused') {
             const pause = now.outcome?.pause
             const retryAfterMs = pause ? Math.min(THREAD_WAIT_MAX_MS, Math.max(1_000, Date.parse(pause.until) - Date.now())) : THREAD_WAIT_DEFAULT_MS
@@ -3378,19 +3633,30 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
               run: reported,
               ...(pause ? { pause: { reason: pause.reason, until: pause.until, estimated: pause.estimated } } : {}),
               retryAfterMs,
-              hint: `A usage limit paused the run; it resumes by itself. Ask again after ${Math.ceil(retryAfterMs / 1000)} s (not sooner), or end it with thread_stop.`
+              hint: `A usage limit paused the run; it resumes by itself. Ask again after ${Math.ceil(retryAfterMs / 1000)} s (not sooner) only if this turn needs the answer, or end it with thread_stop.`
             })
           }
-          if (end.kind === 'needs_input') return json(needsInputView(threadId, reported, pendingRequests?.(threadId) ?? [], scope === 'manage', ctx.caller.threadId))
-          if (end.kind === 'timeout') return json({ status: 'timeout', threadId, run: reported, hint: 'The run is still going; call thread_wait again.' })
+          if (end.kind === 'needs_input') {
+            const covered = mayNotify ? localNotificationFor(engine, host, ctx.caller.threadId, threadId, now, continuedFrom) : null
+            return json(needsInputView(threadId, reported, pendingRequests?.(threadId) ?? [], scope === 'manage', ctx.caller.threadId, covered))
+          }
+          if (end.kind === 'timeout') {
+            return json({
+              status: 'timeout',
+              threadId,
+              run: reported,
+              hint: 'The wait timed out and the run is still going. Call thread_wait again only if this turn cannot continue without the answer; otherwise end your turn (for future work, send with notify).'
+            })
+          }
           // The text of this run only, never the latest message of the thread.
           const resultText = fullView ? readRunResultText(engine.store, threadId, now.runId) : undefined
           // The caller's own subagent: the result read here is acknowledged as task_status does, so its notice is not
           // handed over again.
           // A native helper's call is not the thread's own turn: it never acknowledges the thread's notices (§2.7).
           if (resultText !== undefined && !bot && hostingTurn(ctx.turn) === ctx.turn) {
+            const lineage = runLineageIds(engine, now, continuedFrom)
             const task = engine.delegations.listForChildThread(threadId)
-              .find((entry) => entry.parentThreadId === ctx.caller.threadId && (entry.childRunId === now.runId || entry.childRunId === continuedFrom))
+              .find((entry) => entry.parentThreadId === ctx.caller.threadId && lineage.includes(entry.childRunId))
             if (task) engine.acknowledgeDelegation(task.delegationId)
           }
           // A personal bot: the run's final text, capped and framed as data from that thread.
@@ -3508,7 +3774,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // A subagent that runs on another computer is changed there first; that computer's refusal comes back with its code.
           return onComputer(async () => {
             const result = await host.setThreadArchived!(threadId, archived, { actor, clientRequestId: toolRequestId(args, ctx) })
-            if (result.status === 'rejected') throw archiveRefusal(threadId, result, 'the user')
+            if (result.status === 'rejected') throw archiveRefusal(threadId, result, 'the user', engine.getActiveRun(threadId)?.runId ?? null)
             if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId, computer: result.computer, message: result.message })
             if (result.changed) showAction(host, threadId, actor, archived ? 'archived this thread' : 'unarchived this thread')
             const there = result.there
@@ -3530,7 +3796,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (!host.archiveOwnThreadAfterTurn) return notAvailable('thread_archive')
           const result = host.archiveOwnThreadAfterTurn({ actor: actorOf(ctx) })
           if (result.status === 'rejected' && result.reason === 'busy')
-            throw new McpToolError('mousse_conflict', `Not archived. Archiving would stop:\n${archiveBlockersForAgent(result.blockers)}\nStop them first (background_stop, reminder_cancel), or tell the user what is still going.`, { conflict: 'thread_busy' })
+            throw new McpToolError('mousse_conflict', `Not archived. Archiving would stop:\n${archiveBlockersForAgent(result.blockers)}\nStop them first (background_stop, reminder_cancel), or tell the user what is still going.`, { conflict: 'thread_busy', threadId: ctx.caller.threadId, blockers: result.blockers })
           if (result.status === 'rejected')
             throw new McpToolError('mousse_scope_denied', 'Not archived. This turn is not the thread\'s running turn.', { conflict: result.reason })
           const own = ctx.caller.threadId
@@ -3553,7 +3819,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         assertNotBotThread(host, threadId, 'thread_archive')
         const actor = actorOf(ctx)
         const result = await host.setThreadArchived(threadId, archived, { actor, clientRequestId: toolRequestId(args, ctx) })
-        if (result.status === 'rejected') throw archiveRefusal(threadId, result, 'your owner')
+        if (result.status === 'rejected') throw archiveRefusal(threadId, result, 'your owner', engine.getActiveRun(threadId)?.runId ?? null)
         if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId, computer: result.computer, message: result.message })
         const title = titleOf(threadId)
         if (result.changed) {

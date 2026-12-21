@@ -45,7 +45,7 @@ describe('bots.memory.edit', () => {
     fx.store.forget('ada', { id: 'm2', by: 'owner_ui' })
     await expect(edit('m2', 'Anything.')).rejects.toMatchObject({ code: 'not_found' })
     await expect(edit('m9', 'Anything.')).rejects.toMatchObject({ code: 'not_found' })
-    await expect(edit('m3', 'x'.repeat(401))).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining('under 400 characters') })
+    await expect(edit('m3', 'x'.repeat(401))).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining('at most 400 characters') })
     await expect(edit('m3', 'wifi password = hunter2')).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(edit('j1', 'Anything.')).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(edit('m3', '   ')).rejects.toMatchObject({ code: 'invalid_params' })

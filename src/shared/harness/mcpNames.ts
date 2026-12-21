@@ -12,6 +12,56 @@ export const ANTIGRAVITY_MOUSSE_TOOL_PREFIX = `mcp_${MOUSSE_MCP_SERVER_NAME}_`
 /** Tool-name prefix Antigravity (`agy acp`) gives the MCP relay's tools. */
 export const ANTIGRAVITY_RELAY_TOOL_PREFIX = `mcp_${MOUSSE_RELAY_SERVER_NAME}_`
 
+/** Exact server names attached to an ACP session (`mousse` / `mousse-relay`, or thread-scoped for Antigravity). */
+export interface AcpMcpServerNames {
+  mousse: string
+  relay: string
+}
+
+export const DEFAULT_ACP_MCP_SERVER_NAMES: Readonly<AcpMcpServerNames> = Object.freeze({
+  mousse: MOUSSE_MCP_SERVER_NAME,
+  relay: MOUSSE_RELAY_SERVER_NAME
+})
+
+/**
+ * Antigravity's name of a Mousse or relayed tool when the thread's servers carry a 12-hex thread suffix
+ * (`mousse_<12 hex>` and `mousse-relay_<12 hex>`). Group 1 is a relayed tool, group 2 a Mousse tool.
+ * Permission checks use {@link acpMcpToolOf} with the session's exact server names instead.
+ */
+const ANTIGRAVITY_SCOPED_TOOL = /^mcp_mousse(?:-relay_[0-9a-f]{12}_([A-Za-z0-9_]+)|_[0-9a-f]{12}_([a-z][a-z0-9_]*))$/
+
+/**
+ * Whether `toolName` is an exact MCP call on one of the session's attached `serverNames`:
+ * `mcp__<server>__<tool>` or `mcp_<server>_<tool>`. Never accepts bare names when scoped or arbitrary suffixes.
+ */
+export function acpMcpToolOf(
+  toolName: string,
+  serverNames: AcpMcpServerNames
+): { server: 'mousse' | 'relay'; tool: string } | undefined {
+  const name = toolName.trim()
+  const relayClaude = `mcp__${serverNames.relay}__`
+  const mousseClaude = `mcp__${serverNames.mousse}__`
+  const relayAgy = `mcp_${serverNames.relay}_`
+  const mousseAgy = `mcp_${serverNames.mousse}_`
+  if (name.startsWith(relayClaude)) {
+    const tool = name.slice(relayClaude.length)
+    return /^[A-Za-z0-9_]+$/.test(tool) ? { server: 'relay', tool } : undefined
+  }
+  if (name.startsWith(mousseClaude)) {
+    const tool = name.slice(mousseClaude.length)
+    return /^[a-z][a-z0-9_]*$/.test(tool) ? { server: 'mousse', tool } : undefined
+  }
+  if (name.startsWith(relayAgy)) {
+    const tool = name.slice(relayAgy.length)
+    return /^[A-Za-z0-9_]+$/.test(tool) ? { server: 'relay', tool } : undefined
+  }
+  if (name.startsWith(mousseAgy)) {
+    const tool = name.slice(mousseAgy.length)
+    return /^[a-z][a-z0-9_]*$/.test(tool) ? { server: 'mousse', tool } : undefined
+  }
+  return undefined
+}
+
 /**
  * OpenCode's name of a Mousse tool. OpenCode names an MCP tool `<server>_<tool>` (2.0: `tool/runtime.ts`
  * `effectiveName`, `tool/mcp.ts` `namespace`), and Mousse gives each thread its own servers, `mousse_<12 hex>` and
@@ -21,8 +71,8 @@ const OPENCODE_TOOL = /^mousse_[0-9a-f]{12}_(?:relay_([A-Za-z0-9_]+)|([a-z][a-z0
 
 /**
  * Which server Mousse serves a call's tool name belongs to, and the tool's own name there, however the runtime names
- * an MCP call: `mcp__mousse__question_ask` (Claude, Codex, Cursor), `mcp_mousse_question_ask` (Antigravity),
- * `mousse_<12 hex>_question_ask` (OpenCode, see `OPENCODE_TOOL`), and the forms
+ * an MCP call: `mcp__mousse__question_ask` (Claude, Codex, Cursor), `mcp_mousse_<12 hex>_question_ask` or
+ * `mcp_mousse_question_ask` (Antigravity), `mousse_<12 hex>_question_ask` (OpenCode, see `OPENCODE_TOOL`), and the forms
  * some ACP agents use, `mousse__question_ask`, `mousse.question_ask`, `mousse/question_ask`, `mousse: question_ask` or
  * `question_ask (mousse MCP Server)`. The server's name is matched exactly (lower case, as Mousse names it). A Mousse
  * tool's name must be snake case, as Mousse's tools are, so a title such as `Mousse.md` is no Mousse call; a relayed
@@ -34,6 +84,9 @@ export function mousseServerToolOf(toolName: string): { server: 'mousse' | 'rela
   const name = toolName.trim()
   if (name.startsWith(CLAUDE_RELAY_TOOL_PREFIX)) return { server: 'relay', tool: name.slice(CLAUDE_RELAY_TOOL_PREFIX.length), exact: true }
   if (name.startsWith(CLAUDE_MOUSSE_TOOL_PREFIX)) return { server: 'mousse', tool: name.slice(CLAUDE_MOUSSE_TOOL_PREFIX.length), exact: true }
+  // Match scoped Antigravity names before bare prefixes so a hex suffix starting with a-f is not read as part of the tool name.
+  const agyScoped = ANTIGRAVITY_SCOPED_TOOL.exec(name)
+  if (agyScoped) return agyScoped[1] !== undefined ? { server: 'relay', tool: agyScoped[1], exact: true } : { server: 'mousse', tool: agyScoped[2]!, exact: true }
   if (name.startsWith(ANTIGRAVITY_RELAY_TOOL_PREFIX)) {
     const tool = name.slice(ANTIGRAVITY_RELAY_TOOL_PREFIX.length)
     if (/^[A-Za-z0-9_]+$/.test(tool)) return { server: 'relay', tool, exact: true }

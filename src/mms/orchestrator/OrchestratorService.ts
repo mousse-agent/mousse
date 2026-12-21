@@ -5761,6 +5761,7 @@ export class OrchestratorService extends EventEmitter {
       ...this.skillsForTurn(registered, turnSkills),
       // Whether the model sees images in tool results: a bot's MCP results carry them only then, and `preview_applet`
       // takes a screenshot for any turn only then.
+      ...(input.model ? { model: input.model } : {}),
       toolImages: this.harness.catalog.toolImages(input.instanceId, input.model),
       ...(this.threadCatalogueTurn(registered, input) ? { threadCatalogue: true as const } : {}),
       // A Pi connection takes its tools per turn: a bot's catalogue turn there hides its catalogued tools.
@@ -6141,6 +6142,10 @@ export class OrchestratorService extends EventEmitter {
         if (!this.settleNotices) throw new Error('Mousse cannot watch threads without the run engine.')
         return { watchId: this.settleNotices.watch(input).watchId }
       },
+      activeSettleWatch: (input) => {
+        const watch = this.settleNotices?.activeWatchFor(input)
+        return watch ? { watchId: watch.watchId } : null
+      },
       createThread: (input, options) => this.createThreadAsAgent(input, options),
       createRemoteThread: (input, options) => this.createRemoteThreadAsAgent(input, options),
       ...(this.remoteThreads ? { remoteThreads: this.remoteThreadsHost(this.remoteThreads) } : {}),
@@ -6149,6 +6154,7 @@ export class OrchestratorService extends EventEmitter {
       stopRun: (threadId, runId, options) => this.stopRunAsAgent(threadId, runId, options),
       setThreadArchived: (threadId, archived, options) => this.setThreadArchivedAsAgent(threadId, archived, options),
       archiveOwnThreadAfterTurn: (options) => this.archiveOwnThreadAfterTurn(options),
+      archiveBlockers: (threadId, options) => this.archiveBlockers(threadId, options),
       setThreadHidden: (threadId, hidden, options) => this.setThreadHiddenAsAgent(threadId, hidden, options),
       updateSubagentAccess: (threadId, _access, options) => this.liftSubagentReadOnly(threadId, options),
       steerRun: (threadId, runId, text, options) => this.steerRunAsAgent(threadId, runId, text, options),

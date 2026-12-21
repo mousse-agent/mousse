@@ -23,7 +23,7 @@ import { initializeAgent, sessionCapability, type AcpAgentInfo } from './capabil
 import { ACP_TERMINAL_METHODS, closeAcpConnection, type AcpClientHandlers, type AcpConnection, type AcpConnectionFactory, type AcpPurpose } from './connection'
 import { answerFormElicitation } from './elicitation'
 import { LoadGate } from './loadGate'
-import { sessionMcpServers } from './mcp'
+import { antigravityMcpServerNames, DEFAULT_ACP_MCP_SERVER_NAMES, sessionMcpServers, type AcpMcpServerNames } from './mcp'
 import { mousseServerToolOf } from '../../run/mcp/attachment'
 import type { McpAttachment } from '../../run/mcp/MousseMcpServer'
 import { parseThinkingSuffixFromModelId } from '../../../shared/modelVariants'
@@ -269,6 +269,8 @@ export interface AcpProcess extends AcpConnection {
   mcpToken?: string | null
   /** The MCP relay the session was opened with, `url|revision` (null: none). */
   relayKey?: string | null
+  /** Exact Mousse and relay MCP server names attached to the open session (undefined when no MCP server is attached). */
+  mcpServerNames?: AcpMcpServerNames
   /** Provider instance whose turn opened the session. */
   instanceId?: string
   /** Hash of the session instructions the session was given (`orchestrationInstructions`). */
@@ -1286,6 +1288,7 @@ export class AcpSessions {
           const answer = answerBotPermission(active.turnBot, request, classify, {
             cwd: active.cwd!,
             mcp: active.botMcp,
+            mcpServerNames: active.mcpServerNames,
             toolName: active.botToolName?.(request.toolCall.toolCallId),
             onRefused: (reason) => (process.botRefusals ??= []).push(`${request.toolCall.title ?? 'Tool'}: ${reason}`)
           })
@@ -1298,6 +1301,7 @@ export class AcpSessions {
           if (scope.aborted() || active.sessionId !== request.sessionId) return { outcome: { outcome: 'cancelled' } }
           const process = active
           const answer = answerReadOnlyChildPermission(request, classify, {
+            mcpServerNames: active.mcpServerNames,
             toolName: active.botToolName?.(request.toolCall.toolCallId),
             onRefused: (reason) => (process.botRefusals ??= []).push(`${request.toolCall.title ?? 'Tool'}: ${reason}`)
           })
@@ -1626,6 +1630,10 @@ export class AcpSessions {
       this.sessions.delete(active.threadId)
       this.forgetConversation(active.threadId)
     }
+  }
+
+  private mcpServerNames(threadId: string): AcpMcpServerNames {
+    return this.options.quirks.threadScopedMcp ? antigravityMcpServerNames(threadId) : DEFAULT_ACP_MCP_SERVER_NAMES
   }
 
   /**
@@ -2229,9 +2237,11 @@ export class AcpSessions {
         for (;;) {
           await this.initialize(current, quirks.clientFs === true)
           input.signal?.throwIfAborted()
-          const mcpServers = sessionMcpServers(input.mcp, { http: current.mcpHttp === true && quirks.mcp !== 'stdio' })
+          const mcpServerNames = this.mcpServerNames(input.threadId)
+          const mcpServers = sessionMcpServers(input.mcp, { http: current.mcpHttp === true && quirks.mcp !== 'stdio', names: mcpServerNames })
           current.mcpToken = mcpToken
           current.relayKey = relayKey
+          current.mcpServerNames = input.mcp ? mcpServerNames : undefined
           session = undefined
           if (saved?.cwd === input.cwd && headNow !== null && saved.headEntryId === headNow) {
             const reopenedId = saved.sessionId

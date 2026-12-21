@@ -2,7 +2,7 @@ import type { Tool } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
 import type { BotLane } from '../../../../shared/bots/personal/definition'
 import {
-  BOT_ITEM_CLOSED, BOT_ITEM_LIST_LIMIT, BOT_ITEM_STATES, MAX_BOT_ITEM_LIST_LIMIT, MAX_BOT_ITEM_TEXT_CHARS, itemLine, type BotItemState, type BotItemTool
+  BOT_ITEM_CLOSED, BOT_ITEM_LIST_LIMIT, BOT_ITEM_STATES, MAX_BOT_ITEM_LINK_CHARS, MAX_BOT_ITEM_LINKS, MAX_BOT_ITEM_LIST_LIMIT, MAX_BOT_ITEM_NOTE_CHARS, MAX_BOT_ITEM_TEXT_CHARS, itemLine, type BotItemState, type BotItemTool
 } from '../../../../shared/bots/personal/items'
 import { BotJournalError, type BotMemoryStore } from '../../../bots/memory/BotMemoryStore'
 import { listBotItems, saveBotItem } from '../../../bots/memory/items'
@@ -37,11 +37,11 @@ export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
     parameters: Type.Object({
       id: Type.Optional(Type.String({ description: 'The item to change (i12).' })),
       ask: Type.Optional(Type.String({ description: 'The saved ask for the item you want to update.' })),
-      text: Type.Optional(Type.String({ description: `What was asked or promised: one line under ${MAX_BOT_ITEM_TEXT_CHARS} characters, absolute dates. Needed to add one.` })),
+      text: Type.Optional(Type.String({ description: `What was asked or promised: one line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters, absolute dates. Needed to add one.` })),
       state: Type.Optional(Type.Union(BOT_ITEM_STATES.map((state) => Type.Literal(state)), { description: 'Its stage: todo (default), investigating, building, in_dev (built, awaits review), approved, waiting (on your owner), done (merged or shipped), dropped.' })),
-      note: Type.Optional(Type.String({ description: 'Where it is now, one line: "built, in the dev app, not shipped". Empty clears it.' })),
-      links: Type.Optional(Type.Array(Type.String(), { description: 'Links to add: a thread, a pull request, a page, a file.' })),
-      source: Type.Optional(Type.String({ description: 'The chat row a separate promise comes from, if it has one (j123).' }))
+      note: Type.Optional(Type.String({ description: `Where it is now, one line of at most ${MAX_BOT_ITEM_NOTE_CHARS} characters: "built, in the dev app, not shipped". Empty clears it.` })),
+      links: Type.Optional(Type.Array(Type.String(), { description: `Links to add (at most ${MAX_BOT_ITEM_LINKS} total per item, each at most ${MAX_BOT_ITEM_LINK_CHARS} characters): a thread, a pull request, a page, a file.` })),
+      source: Type.Optional(Type.String({ description: 'The chat row a separate promise comes from, if it has one (j123; owner_msg, bot_msg, ask or run_report).' }))
     })
   },
   item_list: {
@@ -117,13 +117,29 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
   return [
     // Fully loaded on Claude Code too: an ask is listed in the turn it is made, and a model that must search first often doesn't.
     tool('item_save', true, (args) => `${str(args.id) ? `Update ${str(args.id)}` : 'Note to do'}${str(args.text) ? ` · ${str(args.text)!.slice(0, 60)}` : ''}`, (args, activation, store, host) => {
+      if (args.id !== undefined && (typeof args.id !== 'string' || !args.id.trim()))
+        return refused('invalid_arguments', 'id must be an item ref string like i12.')
+      if (args.ask !== undefined && (typeof args.ask !== 'string' || !args.ask.trim()))
+        return refused('invalid_arguments', 'ask must be a saved ask id string.')
+      if (args.text !== undefined && typeof args.text !== 'string')
+        return refused('invalid_arguments', 'text must be a string.')
+      if (args.text !== undefined && !str(args.text))
+        return refused('invalid_arguments', str(args.id)
+          ? 'An item text cannot be empty; omit text to keep the current wording.'
+          : 'A new item needs its text: what was asked or promised, in one line.')
+      if (args.note !== undefined && typeof args.note !== 'string')
+        return refused('invalid_arguments', 'note must be a string (empty clears it).')
+      if (args.source !== undefined && (typeof args.source !== 'string' || !args.source.trim()))
+        return refused('invalid_arguments', 'source must be a chat row ref string like j123.')
       if (args.links !== undefined && (!Array.isArray(args.links) || args.links.some((link) => typeof link !== 'string')))
-        return error('links must be a list of links.')
-      if (args.state !== undefined && !STATES.includes(args.state as string)) return error(`state is one of ${STATES.join(', ')}.`)
+        return refused('invalid_arguments', `links must be a list of strings (at most ${MAX_BOT_ITEM_LINKS} total per item, each at most ${MAX_BOT_ITEM_LINK_CHARS} characters).`)
+      if (args.state !== undefined && (typeof args.state !== 'string' || !STATES.includes(args.state)))
+        return refused('invalid_arguments', `state is one of ${STATES.join(', ')}.`)
       let id = str(args.id)
+      const sourceRef = str(args.source)
       if (host.ownerAsks) {
         try {
-          id = host.ownerAsks.item(activation.botId, activation.activationId, { id, ask: str(args.ask), source: str(args.source), state: str(args.state) })
+          id = host.ownerAsks.item(activation.botId, activation.activationId, { id, ask: str(args.ask), source: sourceRef, state: str(args.state) })
         } catch (failure) {
           return refused('invalid_arguments', failure instanceof Error ? failure.message : String(failure))
         }
@@ -135,12 +151,12 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         ...(args.state !== undefined ? { state: args.state as BotItemState } : {}),
         ...(typeof args.note === 'string' ? { note: args.note } : {}),
         ...(Array.isArray(args.links) ? { links: args.links as string[] } : {}),
-        ...(str(args.source) ? { source: str(args.source)! } : {}),
+        ...(sourceRef !== undefined ? { source: sourceRef } : {}),
         lane: activation.lane,
         activationId: activation.activationId,
         inConversation: activation.inConversation
       })
-      if ('error' in result) return refused('invalid_arguments', result.reason)
+      if ('error' in result) return refused('invalid_arguments', result.reason, { data: { error: result.error } })
       const zone = store.zone()
       return json({
         id: result.item.id,
@@ -153,8 +169,9 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
     }),
     // And so is the list: a status answer reads it first.
     tool('item_list', true, () => 'Check the list', (args, activation, store, host) => {
+      if (args.state !== undefined && (typeof args.state !== 'string' || !LIST_STATES.includes(args.state)))
+        return refused('invalid_arguments', `state is one of ${LIST_STATES.join(', ')}.`)
       const state = str(args.state)
-      if (state && !LIST_STATES.includes(state)) return error(`state is one of ${LIST_STATES.join(', ')}.`)
       const listing = listBotItems(store, activation.botId, {
         ...(state ? { state: state as 'open' } : {}),
         ...(str(args.query) ? { query: str(args.query)!.slice(0, 200) } : {}),
@@ -179,7 +196,8 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
     // And so is saving the asks, which thread_create and its ask may take next.
     tool('asks_save', true, () => 'Save asks', (args, activation, store, host) => {
       if (!host.ownerAsks) return refused('unavailable', 'Saved asks are unavailable.')
-      if (!Array.isArray(args.asks) || args.asks.some((ask) => typeof ask !== 'string')) return error('Give a list of asks.')
+      if (!Array.isArray(args.asks) || args.asks.some((ask) => typeof ask !== 'string'))
+        return refused('invalid_arguments', `Give a list of ask strings (each one line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters).`)
       try {
         return json({ asks: host.ownerAsks.save(activation.botId, activation.activationId, args.asks as string[], store) })
       } catch (failure) {

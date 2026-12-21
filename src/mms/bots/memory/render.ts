@@ -4,7 +4,9 @@ import {
   estimateTokens,
   memoryGauge,
   memoryRef,
-  type BotMemoryEntry
+  type BotMemoryCapacity,
+  type BotMemoryEntry,
+  type BotMemoryKindCapacity
 } from '../../../shared/bots/personal/memory'
 
 /**
@@ -141,6 +143,23 @@ export function memoryLine(entry: Pick<BotMemoryEntry, 'id' | 'version' | 'text'
 /** Estimated tokens a kind's active entries use against its cap. */
 export function usedTokens(entries: readonly Pick<BotMemoryEntry, 'text'>[]): number {
   return entries.reduce((sum, entry) => sum + estimateTokens(entry.text ?? ''), 0)
+}
+
+function kindCapacity(used: number, cap: number): BotMemoryKindCapacity {
+  return { used, cap, remaining: Math.max(0, cap - used) }
+}
+
+/** Numeric used/cap/remaining estimated tokens per kind, from the same token accounting as the gauges. */
+export function memoryCapacity(active: readonly Pick<BotMemoryEntry, 'kind' | 'text'>[]): BotMemoryCapacity {
+  const ownerUsed = usedTokens(active.filter((entry) => entry.kind === 'owner'))
+  const noteUsed = usedTokens(active.filter((entry) => entry.kind === 'note'))
+  const runNoteUsed = usedTokens(active.filter((entry) => entry.kind === 'run_note'))
+  return {
+    owner: kindCapacity(ownerUsed, BOT_MEMORY_CAPS.owner),
+    note: kindCapacity(noteUsed, BOT_MEMORY_CAPS.note),
+    run_note: kindCapacity(runNoteUsed, BOT_MEMORY_CAPS.run_note),
+    core: kindCapacity(ownerUsed + noteUsed, BOT_CORE_MEMORY_TOKENS)
+  }
 }
 
 /** "core 1,241/2,000 (owner 597/600)": owner entries have their own cap inside core, so the bot sees when it is near full. */

@@ -5,10 +5,13 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { QueuedMessage, Thread } from '../../src/shared/types'
-import type { AgentRunCommandResult, AgentSendResult, McpCallRequest } from '../../src/mms/run/mcp/appTools'
+import type { AgentArchiveResult, AgentRunCommandResult, AgentSendResult, McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import { AGENT_MESSAGE_END, agentMessage, agentMessageText } from '../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
 import { THREAD_RESULT_MAX_CHARS } from '../../src/mms/run/mcp/appTools/thread'
+import { SettleNotices } from '../../src/mms/orchestrator/settleNotices'
+import { DIRECT_FORK_DELEGATION_PREFIX } from '../../src/mms/run/delegation/forkedSubagent'
+import { qualifyId } from '../../src/shared/threadRef'
 import type { RunPause } from '../../src/mms/run/types'
 import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -227,17 +230,44 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect(JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId }, { toolCallId: 'mcp:stop-2' })).text)).not.toHaveProperty('held')
     })
 
-    it('a steer that came after the run finished its answer says it runs as the next turn, to the caller and in the thread', async () => {
-      const { call, result, answers, host, targetRun } = await world()
+    it('a note to a run whose answer already closed is refused instead of turning into new work', async () => {
+      const { call, denied, result, answers, host, targetRun } = await world()
+      answers.steer = async () => ({ status: 'rejected', reason: 'run_input_closed' })
+      const closed = await denied(call('thread_send', { intent: 'note', threadId: 'target', runId: targetRun.runId, content: 'x' }))
+      expect(closed).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_input_closed', expectedRunId: targetRun.runId } })
+      expect(host.steerRun).toHaveBeenLastCalledWith('target', targetRun.runId, 'x', expect.objectContaining({ joinOnly: true }))
+      // Even if a transport returned followUp, a note is never queued as a new turn.
       answers.steer = async () => ({ status: 'accepted', runId: targetRun.runId, sequence: 12, replayed: false, followUp: true })
-      expect(await result(call('thread_send', { intent: 'note', threadId: 'target', runId: targetRun.runId, content: 'x' }))).toMatchObject({ runId: targetRun.runId, followUp: true, delivery: 'queued' })
-      expect(host.showAgentAction).toHaveBeenLastCalledWith({ threadId: 'target' }, expect.anything(), expect.stringMatching(/runs after run .* had just finished/))
+      const followUp = await denied(call('thread_send', { intent: 'note', threadId: 'target', runId: targetRun.runId, content: 'x2' }))
+      expect(followUp).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_input_closed', expectedRunId: targetRun.runId } })
       // A steer the turn takes is a note presented to it.
       answers.steer = async () => ({ status: 'accepted', runId: targetRun.runId, sequence: 13, replayed: false })
       const joined = await result(call('thread_send', { intent: 'note', threadId: 'target', runId: targetRun.runId, content: 'y' }))
       expect(joined).not.toHaveProperty('followUp')
       expect(joined).toMatchObject({ intent: 'note', delivery: 'presented' })
       expect(host.showAgentAction).toHaveBeenLastCalledWith({ threadId: 'target' }, expect.anything(), `steered run ${targetRun.runId}`)
+    })
+
+    it('thread_archive refusal returns structured blockers and hints only the matching stop tools', async () => {
+      let archiveResult: AgentArchiveResult = { status: 'rejected', reason: 'thread_busy', blockers: [{ kind: 'command', label: 'npm run dev', itemId: 'bg-1' }] }
+      const { call, denied, targetRun } = await world({
+        setThreadArchived: vi.fn(async () => archiveResult)
+      })
+      const busy = await denied(call('thread_archive', { threadId: 'target' }))
+      expect(busy).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'thread_busy', threadId: 'target', blockers: archiveResult.blockers } })
+      expect(busy!.message).toContain('background_stop')
+      expect(busy!.message).not.toContain('thread_stop')
+
+      archiveResult = { status: 'rejected', reason: 'thread_busy', blockers: [{ kind: 'question', label: 'A question waits for you' }] }
+      const waiting = await denied(call('thread_archive', { threadId: 'target' }))
+      expect(waiting).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'thread_busy', threadId: 'target', blockers: archiveResult.blockers } })
+      expect(waiting!.message).not.toContain('thread_stop')
+      expect(waiting!.message).not.toContain('background_stop')
+
+      archiveResult = { status: 'rejected', reason: 'thread_running' }
+      const running = await denied(call('thread_archive', { threadId: 'target' }))
+      expect(running).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'thread_running', threadId: 'target', activeRunId: targetRun.runId } })
+      expect(running!.message).toContain(targetRun.runId)
     })
 
     it('a queued thread_send uses the same key on retry by thread ID or address', async () => {
@@ -535,17 +565,366 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect(waited).toMatchObject({ status: 'finished', resultText: 'ended in the gap' })
     })
 
-    it('times out with a call-again hint, never interrupts the run, and leaves no listener behind', async () => {
+    it('times out with a conditional hint, never interrupts the run, and leaves no listener behind', async () => {
       const { call, result, fx, targetRun } = await world()
       const listeners = (fx.store as unknown as { eventListeners: Set<unknown> }).eventListeners
       const before = listeners.size
       const started = Date.now()
       const waited = await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId, timeoutMs: 30 }))
       expect(Date.now() - started).toBeGreaterThanOrEqual(25)
-      expect(waited).toEqual({ status: 'timeout', threadId: 'target', run: { runId: targetRun.runId, status: 'running' }, hint: 'The run is still going; call thread_wait again.' })
+      expect(waited).toMatchObject({ status: 'timeout', threadId: 'target', run: { runId: targetRun.runId, status: 'running' } })
+      expect(waited.hint).toMatch(/only if this turn cannot continue without the answer/i)
+      expect(waited.hint).toMatch(/notify/i)
       expect(fx.engine.getRun(targetRun.runId)).toMatchObject({ status: 'running' })
       expect(fx.engine.getRun(targetRun.runId)?.outcome?.stopRequested).toBeUndefined()
       expect(listeners.size).toBe(before)
+    })
+
+    describe('notification-aware waits (DESIGN.md)', () => {
+      // Inputs: delivery (ordinary delegation, direct user-started review, title follow-up, local/remote settle watch,
+      // remote subagent); caller (parent/watcher, sibling, native helper); target run (running, queued w/ and w/o runId,
+      // paused, restart/pause continuation waited from origin or continuation, completed, needs_input); watch state
+      // (active, wrong caller, wrong run, expired, sender stopped after subscribe, subagent watcher, ended).
+      const realNotices = (targetFx: DelegationFixture, extra: { stopGeneration?: (threadId: string) => number; isSubagent?: (threadId: string) => boolean; now?: () => Date } = {}) =>
+        new SettleNotices({
+          engine: targetFx.engine,
+          target: {
+            getRun: (runId) => targetFx.engine.getRun(runId),
+            continuationOf: (threadId, runId) => targetFx.engine.listRuns(threadId, { limit: 20 }).find((r) => r.outcome?.continuationOf === runId),
+            queueRun: () => undefined,
+            queueItemForRun: () => undefined,
+            queueItem: () => undefined,
+            activeRun: (threadId) => targetFx.engine.getActiveRun(threadId)
+          },
+          titleOf: (threadId) => threadId,
+          threadLive: () => true,
+          waitingForPerson: () => false,
+          resultText: () => undefined,
+          stopGeneration: extra.stopGeneration ?? (() => 0),
+          isSubagent: extra.isSubagent ?? (() => false),
+          deliver: () => undefined,
+          delivered: () => false,
+          ...(extra.now ? { now: extra.now } : {})
+        })
+
+      it('returns notificationRegistered and nextAction=end_turn immediately for an ordinary running delegation (with or without runId), and ignores siblings, wrong runs, and helpers', async () => {
+        const { call, registry, request, result, fx, callerRun, turns, threads } = await world()
+        const child = await fx.delegate(callerRun.runId, 'del-notify')
+        threads.set(child.childThreadId, thread(child.childThreadId))
+        const otherCaller = await fx.runningRun('sibling')
+        threads.set('sibling', thread('sibling'))
+        turns.register(appTurn({ threadId: 'sibling', runId: otherCaller.runId }))
+        const unrelatedChildRun = await mcpRunning(fx, child.childThreadId)
+
+        // Parent waiting with explicit runId returns immediately.
+        expect(await result(call('thread_wait', { threadId: child.childThreadId, runId: child.childRunId, timeoutMs: 20_000 }))).toMatchObject({
+          status: 'running',
+          threadId: child.childThreadId,
+          run: { runId: child.childRunId, status: 'running' },
+          notificationRegistered: true,
+          nextAction: 'end_turn',
+          delivery: { kind: 'delegation', delegationId: child.delegationId }
+        })
+        // Sibling thread is NOT covered by parent's delegation.
+        expect(await result(registry.call('thread_wait', { threadId: child.childThreadId, runId: child.childRunId, timeoutMs: 25 }, request({ threadId: 'sibling', runId: otherCaller.runId })))).toMatchObject({ status: 'timeout' })
+        // Parent waiting on a different run of the same child is NOT covered.
+        expect(await result(call('thread_wait', { threadId: child.childThreadId, runId: unrelatedChildRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
+        // Native helper is NOT told to end the turn for the hosting thread's delegation.
+        const byHelper: McpCallRequest = { ...request({ threadId: 'caller', runId: callerRun.runId }), helper: { kind: 'unattributed' } }
+        expect(await result(registry.call('thread_wait', { threadId: child.childThreadId, runId: child.childRunId, timeoutMs: 25 }, byHelper))).toMatchObject({ status: 'timeout' })
+      })
+
+      it('does not short-circuit a queued child only when uncovered; returns immediately for a covered queued run with or without runId', async () => {
+        const { call, result, fx, callerRun, threads } = await world()
+        const queued = await fx.engine.dispatch({ kind: 'send', threadId: 'child-q', clientRequestId: 'q-del-1', source: 'mcp' })
+        if (queued.status !== 'accepted') throw new Error('dispatch failed')
+        threads.set('child-q', thread('child-q'))
+        fx.engine.delegations.createLineage({ threadId: 'child-q', parentThreadId: 'caller', parentRunId: callerRun.runId, relationship: 'subagent' })
+        const delegation = fx.engine.delegations.create({
+          parentRunId: callerRun.runId,
+          parentThreadId: 'caller',
+          childThreadId: 'child-q',
+          childRunId: queued.runId,
+          prompt: 'q-1',
+          wake: 'always'
+        })
+        for (const args of [{ threadId: 'child-q', runId: queued.runId, timeoutMs: 20_000 }, { threadId: 'child-q', timeoutMs: 20_000 }]) {
+          expect(await result(call('thread_wait', args))).toMatchObject({
+            status: 'queued',
+            threadId: 'child-q',
+            run: { runId: queued.runId, status: 'queued' },
+            notificationRegistered: true,
+            nextAction: 'end_turn',
+            delivery: { kind: 'delegation', delegationId: delegation.delegationId }
+          })
+        }
+      })
+
+      it('does not short-circuit a user-started direct review, but does short-circuit a subsequent ordinary follow-up on the same reviewer thread', async () => {
+        const { call, result, fx, callerRun, threads } = await world()
+        const reviewRun = await mcpRunning(fx, 'reviewer')
+        threads.set('reviewer', thread('reviewer'))
+        fx.engine.delegations.createLineage({ threadId: 'reviewer', parentThreadId: 'caller', parentRunId: callerRun.runId, relationship: 'subagent' })
+        fx.engine.delegations.create({
+          delegationId: `${DIRECT_FORK_DELEGATION_PREFIX}rev-1`,
+          parentRunId: callerRun.runId,
+          parentThreadId: 'caller',
+          childThreadId: 'reviewer',
+          childRunId: reviewRun.runId,
+          prompt: 'rev-1',
+          wake: 'always'
+        })
+        // Direct review answers the person, not the parent: wait does not short-circuit.
+        expect(await result(call('thread_wait', { threadId: 'reviewer', runId: reviewRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
+
+        // Ordinary follow-up delegation on the same reviewer thread reports to the parent: returns immediately.
+        const followUpRun = await mcpRunning(fx, 'reviewer')
+        const followUp = fx.engine.delegations.create({
+          parentRunId: callerRun.runId,
+          parentThreadId: 'caller',
+          childThreadId: 'reviewer',
+          childRunId: followUpRun.runId,
+          prompt: 'fu-1',
+          wake: 'always'
+        })
+        expect(await result(call('thread_wait', { threadId: 'reviewer', runId: followUpRun.runId, timeoutMs: 20_000 }))).toMatchObject({
+          status: 'running',
+          run: { runId: followUpRun.runId, status: 'running' },
+          notificationRegistered: true,
+          nextAction: 'end_turn',
+          delivery: { kind: 'delegation', delegationId: followUp.delegationId }
+        })
+      })
+
+      it('resolves completed results (with ack) and open input requests before checking notification coverage', async () => {
+        let open = true
+        const { call, result, fx, callerRun, threads } = await world({
+          pendingRequests: (threadId) => (open && threadId === 'asked-child' ? [{ requestId: 'q-cov', questions: [] }] : [])
+        })
+        const childRun = await mcpRunning(fx, 'asked-child')
+        threads.set('asked-child', thread('asked-child'))
+        fx.engine.delegations.createLineage({ threadId: 'asked-child', parentThreadId: 'caller', parentRunId: callerRun.runId, relationship: 'subagent' })
+        const askedDel = fx.engine.delegations.create({
+          parentRunId: callerRun.runId,
+          parentThreadId: 'caller',
+          childThreadId: 'asked-child',
+          childRunId: childRun.runId,
+          prompt: 'asked',
+          wake: 'always'
+        })
+        const inputWait = await result(call('thread_wait', { threadId: 'asked-child', runId: childRun.runId, timeoutMs: 20_000 }))
+        expect(inputWait).toMatchObject({
+          status: 'needs_input',
+          needsInput: true,
+          requests: 1,
+          notificationRegistered: true,
+          delivery: { kind: 'delegation', delegationId: askedDel.delegationId }
+        })
+        expect(inputWait.nextAction).toBeUndefined()
+        expect(inputWait.hint).toMatch(/once answered, end your turn/i)
+
+        // Completed run resolves as finished and acknowledges delegation.
+        open = false
+        fx.finish(childRun.runId, 'done after input')
+        expect(await result(call('thread_wait', { threadId: 'asked-child', runId: childRun.runId, timeoutMs: 20_000 }))).toMatchObject({ status: 'finished', resultText: 'done after input' })
+        expect(fx.engine.delegations.get(askedDel.delegationId)!.status).toBe('acknowledged')
+      })
+
+      it('short-circuits a covered paused run with pause metadata, and follows restart continuations from either run id', async () => {
+        const { call, result, fx, callerRun, threads } = await world()
+        const pausedChild = await fx.delegate(callerRun.runId, 'del-paused')
+        threads.set(pausedChild.childThreadId, thread(pausedChild.childThreadId))
+        fx.engine.pauseRun({ runId: pausedChild.childRunId, pause: PAUSE })
+        expect(await result(call('thread_wait', { threadId: pausedChild.childThreadId, runId: pausedChild.childRunId, timeoutMs: 20_000 }))).toMatchObject({
+          status: 'paused',
+          run: { runId: pausedChild.childRunId, status: 'paused' },
+          pause: { reason: 'usage_limit', until: PAUSE.until },
+          notificationRegistered: true,
+          nextAction: 'end_turn',
+          delivery: { kind: 'delegation', delegationId: pausedChild.delegationId }
+        })
+
+        // Restart continuation: original run interrupted by daemon_restart, continuation live.
+        const origin = await fx.delegate(callerRun.runId, 'del-restart')
+        threads.set(origin.childThreadId, thread(origin.childThreadId))
+        fx.engine.markTerminal(origin.childRunId, 'interrupted', { interruptedBy: 'daemon_restart', restartCause: 'update' })
+        const resumed = await mcpRunning(fx, origin.childThreadId, { source: 'restart', continuationOfRunId: origin.childRunId })
+        for (const args of [{ threadId: origin.childThreadId, runId: origin.childRunId, timeoutMs: 20_000 }, { threadId: origin.childThreadId, runId: resumed.runId, timeoutMs: 20_000 }]) {
+          expect(await result(call('thread_wait', args))).toMatchObject({
+            status: 'running',
+            notificationRegistered: true,
+            nextAction: 'end_turn',
+            delivery: { kind: 'delegation', delegationId: origin.delegationId }
+          })
+        }
+      })
+
+      it('honors real ThreadWatches via SettleNotices: active matches, wrong caller/run, expired, stopped sender, subagent watcher, and ended do not', async () => {
+        let nowMs = Date.parse(NOW)
+        let stopGen = 0
+        let callerIsSubagent = false
+        let notices: SettleNotices | undefined
+        const { call, result, fx, callerRun, targetRun } = await world({
+          activeSettleWatch: (input) => {
+            const watch = notices?.activeWatchFor(input)
+            return watch ? { watchId: watch.watchId } : null
+          }
+        })
+        notices = realNotices(fx, {
+          now: () => new Date(nowMs),
+          stopGeneration: (id) => (id === 'caller' ? stopGen : 0),
+          isSubagent: (id) => (id === 'caller' ? callerIsSubagent : false)
+        })
+        const { watch } = notices.watches.create({
+          messageKey: 'send-1',
+          watcherThreadId: 'caller',
+          watcherRunId: callerRun.runId,
+          watcherStopGeneration: 0,
+          targetThreadId: 'target',
+          runId: targetRun.runId,
+          ttlMs: 60_000
+        })
+        // Active, unexpired, unheld watch matches exact caller+target+runId.
+        expect(await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId, timeoutMs: 20_000 }))).toMatchObject({
+          status: 'running',
+          threadId: 'target',
+          run: { runId: targetRun.runId, status: 'running' },
+          notificationRegistered: true,
+          nextAction: 'end_turn',
+          delivery: { kind: 'thread_watch', watchId: watch.watchId }
+        })
+        // Wrong run id does not match.
+        const otherRun = await mcpRunning(fx, 'target')
+        expect(await result(call('thread_wait', { threadId: 'target', runId: otherRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
+        // Sender stopped after subscribing -> held notice -> does not short-circuit.
+        stopGen = 1
+        expect(await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
+        stopGen = 0
+        // Subagent watcher -> held notice -> does not short-circuit.
+        callerIsSubagent = true
+        expect(await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
+        callerIsSubagent = false
+        // Expired watch does not short-circuit.
+        nowMs += 60_001
+        expect(await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
+        nowMs -= 60_001
+        // Ended watch does not short-circuit.
+        notices.watches.markEnded(watch.watchId, 'completed', targetRun.runId)
+        expect(await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
+      })
+
+      it('remote thread_wait probes covered watches/subagents non-blockingly, resolving finished/needs_input first and ending turn when still running', async () => {
+        const node = 'nod_11111111111111111111111111'
+        const remoteThreadId = 'far-t1'
+        const qualified = qualifyId(node, remoteThreadId)
+        const remoteRunId = 'far-run-1'
+        let notices: SettleNotices | undefined
+        const waitMock = vi.fn()
+        const { call, result, fx, callerRun } = await world({
+          activeSettleWatch: (input) => {
+            const watch = notices?.activeWatchFor(input)
+            return watch ? { watchId: watch.watchId } : null
+          },
+          remoteThreads: {
+            reach: () => ({ ok: true, node, computer: 'Mac mini', remoteThreadId, threadId: qualified }),
+            computerFor: () => { throw new Error('unused') },
+            list: async () => { throw new Error('unused') },
+            search: async () => { throw new Error('unused') },
+            events: async () => { throw new Error('unused') },
+            messages: async () => { throw new Error('unused') },
+            summary: async () => { throw new Error('unused') },
+            wait: waitMock,
+            send: async () => { throw new Error('unused') },
+            steer: async () => { throw new Error('unused') },
+            interrupt: async () => { throw new Error('unused') },
+            archive: async () => { throw new Error('unused') }
+          }
+        })
+        notices = realNotices(fx)
+        const { watch } = notices.watches.create({
+          messageKey: 'remote-send-1',
+          watcherThreadId: 'caller',
+          watcherRunId: callerRun.runId,
+          watcherStopGeneration: 0,
+          targetNode: node,
+          targetThreadId: remoteThreadId,
+          runId: remoteRunId,
+          ttlMs: 60_000
+        })
+
+        // Running remotely: probes with timeoutMs 1 and returns notificationRegistered immediately.
+        waitMock.mockResolvedValueOnce({ status: 'timeout', run: { runId: remoteRunId, status: 'running' } })
+        expect(await result(call('thread_wait', { threadId: qualified, runId: remoteRunId, timeoutMs: 30_000 }))).toMatchObject({
+          status: 'running',
+          threadId: qualified,
+          computer: 'Mac mini',
+          notificationRegistered: true,
+          nextAction: 'end_turn',
+          delivery: { kind: 'thread_watch', watchId: watch.watchId }
+        })
+        expect(waitMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ runId: remoteRunId, timeoutMs: 1 }))
+
+        // Completed remotely: resolves finished first instead of returning notificationRegistered.
+        waitMock.mockResolvedValueOnce({ status: 'finished', run: { runId: remoteRunId, status: 'completed' }, resultText: 'remote done' })
+        expect(await result(call('thread_wait', { threadId: qualified, runId: remoteRunId, timeoutMs: 30_000 }))).toMatchObject({
+          status: 'finished',
+          resultText: 'remote done'
+        })
+
+        // Needs input remotely: resolves needs_input first with notification coverage metadata.
+        waitMock.mockResolvedValueOnce({ status: 'needs_input', run: { runId: remoteRunId, status: 'running' }, needsInput: { requests: 1 } })
+        const remoteInput = await result(call('thread_wait', { threadId: qualified, runId: remoteRunId, timeoutMs: 30_000 }))
+        expect(remoteInput).toMatchObject({
+          status: 'needs_input',
+          needsInput: true,
+          notificationRegistered: true,
+          delivery: { kind: 'thread_watch', watchId: watch.watchId }
+        })
+        expect(remoteInput.nextAction).toBeUndefined()
+
+        // Remote watch ends before timeout fallback: conditional hint, no unconditional call-again.
+        notices.watches.markEnded(watch.watchId, 'completed', remoteRunId)
+        waitMock.mockResolvedValueOnce({ status: 'timeout', pending: 'queued_message' })
+        const uncovered = await result(call('thread_wait', { threadId: qualified, runId: remoteRunId, timeoutMs: 30 }))
+        expect(uncovered).toMatchObject({ status: 'timeout', pending: 'queued_message' })
+        expect(uncovered.hint).toMatch(/only if this turn cannot continue without the answer/i)
+
+        // Remote subagent delegation covers its far thread/run id too.
+        const standIn = await fx.engine.dispatch({ kind: 'send', threadId: 'remote-standin', clientRequestId: 'rs-1', source: 'mcp' })
+        if (standIn.status !== 'accepted') throw new Error('dispatch failed')
+        fx.engine.delegations.createLineage({ threadId: 'remote-standin', parentThreadId: 'caller', parentRunId: callerRun.runId, relationship: 'subagent' })
+        const rsDel = fx.engine.delegations.create({
+          parentRunId: callerRun.runId,
+          parentThreadId: 'caller',
+          childThreadId: 'remote-standin',
+          childRunId: standIn.runId,
+          prompt: 'rs',
+          wake: 'always'
+        })
+        fx.engine.remoteSubagents.create({
+          delegationId: rsDel.delegationId,
+          childThreadId: 'remote-standin',
+          childRunId: standIn.runId,
+          node,
+          prompt: 'rs',
+          permissionMode: 'full',
+          worktree: false,
+          projectId: 'p1',
+          instanceId: null,
+          model: null,
+          remoteThreadId,
+          deadlineAt: null
+        })
+        const rsRunId = 'far-sub-run-1'
+        fx.engine.remoteSubagents.update(rsDel.delegationId, { remoteRunId: rsRunId })
+        waitMock.mockResolvedValueOnce({ status: 'timeout', run: { runId: rsRunId, status: 'running' } })
+        expect(await result(call('thread_wait', { threadId: qualified, runId: rsRunId, timeoutMs: 30_000 }))).toMatchObject({
+          status: 'running',
+          notificationRegistered: true,
+          nextAction: 'end_turn',
+          delivery: { kind: 'delegation', delegationId: rsDel.delegationId }
+        })
+      })
     })
 
     it('ends when the caller\'s own run ends (its signal aborts), and removes its listener', async () => {

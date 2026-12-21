@@ -9697,7 +9697,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (records.every((record) => !this.subagentRunning(record))) return { subagents: this.readSubagents(row.id, records) }
       if (main.controller.signal.aborted || request.signal?.aborted) return { refused: SUBAGENT_TURN_ENDED_TEXT }
       const left = until - this.now()
-      if (left <= 0) return { subagents: this.readSubagents(row.id, records), note: 'Some are still running. Wait again, or carry on and read them later.' }
+      if (left <= 0) return { subagents: this.readSubagents(row.id, records), note: 'Some are still running. Wait again only if you need their results before reporting; stop any you no longer need (one still running when you report is stopped).' }
       await this.subagentChange(row.id, left, [main.controller.signal, request.signal])
     }
   }

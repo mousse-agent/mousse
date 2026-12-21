@@ -126,8 +126,21 @@ function botAllowing(allowed: string, policy: BotSandboxPolicy = { kind: 'open',
   return { bot, checked }
 }
 
+const BOT_MOUSSE = 'mousse_214d19c86ebe'
+const BOT_RELAY = 'mousse-relay_214d19c86ebe'
+const REVIEW_MOUSSE = 'mousse_3391465e077a'
+const REVIEW_RELAY = 'mousse-relay_3391465e077a'
+const OTHER_MOUSSE = 'mousse_e17fe68a2c46'
+const OTHER_RELAY = 'mousse-relay_e17fe68a2c46'
+
 /** One bot turn on Antigravity's caps through the ACP adapter and the real session core. */
-async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, bot: Pick<BotAuthority, 'check' | 'sandbox'>, cwd: string, withMcp = false) {
+async function botTurn(
+  agent: Pick<ReturnType<typeof agentSending>, 'connect'>,
+  bot: Pick<BotAuthority, 'check' | 'sandbox'>,
+  cwd: string,
+  mcp: false | 'mousse' | 'relay' = false,
+  threadScopedMcp = true
+) {
   const saved = new Map<string, SavedAcpSession>()
   const questions = new UserQuestionService()
   const asked = vi.spyOn(questions, 'requestAnswers')
@@ -136,7 +149,7 @@ async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, 
     defaultInstanceId: 'antigravity',
     questions,
     connect: agent.connect,
-    quirks: { ...NO_QUIRKS, clientFs: true },
+    quirks: { ...NO_QUIRKS, clientFs: true, ...(threadScopedMcp ? { threadScopedMcp: true } : {}) },
     classifyOption: keepOption,
     store: { saved: (id) => saved.get(id), setSaved: (id, value) => (value ? saved.set(id, value) : saved.delete(id)), models: () => [], setModels: () => {} },
     launchGeneration: () => 0,
@@ -150,12 +163,19 @@ async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, 
   const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
   const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
   const input = { threadId: 'bot-thread', instanceId: 'antigravity', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd, permissionMode: 'ask', signal: new AbortController().signal } as unknown as TurnInput
-  const result = await adapter.startTurn(input, sink, hold.ctl, { bot, ...(withMcp ? { bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test' } } } : {}), context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const bridge = mcp === false
+    ? undefined
+    : { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test', ...(mcp === 'relay' ? { relay: { url: 'http://127.0.0.1:1/mcp/relay', revision: 'rev-1' } } : {}) } }
+  const result = await adapter.startTurn(input, sink, hold.ctl, { bot, ...(bridge ? { bridge } : {}), context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
   return { result, asked }
 }
 
 /** One read-only subagent turn on Antigravity's caps, in Full access, through the ACP adapter and the real session core. */
-async function readOnlyChildTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, cwd: string) {
+async function readOnlyChildTurn(
+  agent: Pick<ReturnType<typeof agentSending>, 'connect'>,
+  cwd: string,
+  mcp: false | 'mousse' | 'relay' = 'mousse'
+) {
   const saved = new Map<string, SavedAcpSession>()
   const questions = new UserQuestionService()
   const asked = vi.spyOn(questions, 'requestAnswers')
@@ -164,7 +184,7 @@ async function readOnlyChildTurn(agent: Pick<ReturnType<typeof agentSending>, 'c
     defaultInstanceId: 'antigravity',
     questions,
     connect: agent.connect,
-    quirks: { ...NO_QUIRKS, clientFs: true },
+    quirks: { ...NO_QUIRKS, clientFs: true, threadScopedMcp: true },
     classifyOption: keepOption,
     store: { saved: (id) => saved.get(id), setSaved: (id, value) => (value ? saved.set(id, value) : saved.delete(id)), models: () => [], setModels: () => {} },
     launchGeneration: () => 0,
@@ -178,7 +198,10 @@ async function readOnlyChildTurn(agent: Pick<ReturnType<typeof agentSending>, 'c
   const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
   const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
   const input = { threadId: 'review-thread', instanceId: 'antigravity', llmProvider: '', model: 'default', mode: 'agent', prompt: 'review', cwd, permissionMode: 'full', child: { readOnly: true }, signal: new AbortController().signal } as unknown as TurnInput
-  const result = await adapter.startTurn(input, sink, hold.ctl, { bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test' } }, context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const bridge = mcp === false
+    ? undefined
+    : { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test', ...(mcp === 'relay' ? { relay: { url: 'http://127.0.0.1:1/mcp/relay', revision: 'rev-1' } } : {}) } }
+  const result = await adapter.startTurn(input, sink, hold.ctl, { ...(bridge ? { bridge } : {}), context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
   return { result, asked }
 }
 
@@ -229,16 +252,51 @@ describe('a bot on Antigravity', () => {
     expect(stopping.prompts[1]).toContain(botSandboxRefusal(unavailable, 'Studio'))
   })
 
-  it('recognizes the attached Mousse server from the tool name, never from its display title', async () => {
+  it('recognizes only the exact attached thread-scoped Mousse and relay server names, never titles, bare names, or other suffixes', async () => {
     const cwd = tempDir()
-    const agent = agentSending([
+    const { bot } = botAllowing(cwd)
+
+    // Without relay attached: only this thread's exact Mousse server is allowed.
+    const mousseOnly = agentSending([
+      { kind: 'other', name: `mcp_${BOT_MOUSSE}_get_memory` },
+      { kind: 'other', title: `Run mcp_${BOT_MOUSSE}_get_memory` },
       { kind: 'other', name: 'mcp_mousse_get_memory' },
-      { kind: 'other', title: 'Run mcp_mousse_get_memory' },
+      { kind: 'other', name: `mcp_${OTHER_MOUSSE}_get_memory` },
+      { kind: 'other', name: 'mcp_mousse_deadbeef_get_memory' },
+      { kind: 'other', name: `mcp_${BOT_MOUSSE}x_get_memory` },
+      { kind: 'other', name: `mcp_${BOT_RELAY}_github__send` },
       { kind: 'other', name: 'mcp_mousse-relay_github__send' }
     ])
-    const { bot } = botAllowing(cwd)
-    await botTurn(agent, bot, cwd, true)
-    expect(agent.outcomes).toEqual(['yes', 'no', 'no'])
+    await botTurn(mousseOnly, bot, cwd, 'mousse')
+    expect(mousseOnly.outcomes).toEqual(['yes', 'no', 'no', 'no', 'no', 'no', 'no', 'no'])
+
+    // With relay attached: both exact thread-scoped servers are allowed; bare, other-thread and arbitrary suffixes remain refused.
+    const withRelay = agentSending([
+      { kind: 'other', name: `mcp_${BOT_MOUSSE}_get_memory` },
+      { kind: 'other', name: `mcp_${BOT_RELAY}_github__send` },
+      { kind: 'other', name: 'mcp_mousse-relay_github__send' },
+      { kind: 'other', name: `mcp_${OTHER_RELAY}_github__send` },
+      { kind: 'other', name: 'mcp_mousse-relay_deadbeef_github__send' },
+      { kind: 'other', name: `mcp_${BOT_RELAY}x_github__send` }
+    ])
+    await botTurn(withRelay, bot, cwd, 'relay')
+    expect(withRelay.outcomes).toEqual(['yes', 'yes', 'no', 'no', 'no', 'no'])
+
+    // Without MCP attached: even the thread's own server name is refused.
+    const noMcp = agentSending([
+      { kind: 'other', name: `mcp_${BOT_MOUSSE}_get_memory` },
+      { kind: 'execute', name: 'call_mcp_tool', title: 'MCP Tool thread_read', rawInput: { ServerName: BOT_MOUSSE, ToolName: 'thread_read', Arguments: {} } }
+    ])
+    await botTurn(noMcp, bot, cwd, false)
+    expect(noMcp.outcomes).toEqual(['no', 'no'])
+
+    // Non-scoped ACP keeps bare server names and refuses thread-scoped ones.
+    const nonScoped = agentSending([
+      { kind: 'other', name: 'mcp_mousse_get_memory' },
+      { kind: 'other', name: `mcp_${BOT_MOUSSE}_get_memory` }
+    ])
+    await botTurn(nonScoped, bot, cwd, 'mousse', false)
+    expect(nonScoped.outcomes).toEqual(['yes', 'no'])
   })
 
   it("runs a call of the attached Mousse server through Antigravity's call_mcp_tool, whatever kind it reports", async () => {
@@ -248,16 +306,21 @@ describe('a bot on Antigravity', () => {
     // work with thread_create, and that call was refused the same way: the chat could reach no Mousse tool at all.
     const call = (ServerName: string, ToolName: string, kind = 'execute', name = 'call_mcp_tool'): Ask => ({ kind, name, title: `MCP Tool ${ToolName}`, rawInput: { ServerName, ToolName, Arguments: {} } })
     const agent = agentSending([
+      call(BOT_MOUSSE, 'thread_create'),
+      call(BOT_MOUSSE, 'thread_read'),
+      call(BOT_MOUSSE, 'tool_catalogue', 'other'),
+      call(BOT_RELAY, 'github__send'),
       call('mousse', 'thread_create'),
-      call('mousse', 'thread_read'),
-      call('mousse', 'tool_catalogue', 'other'),
       call('mousse-relay', 'github__send'),
+      call(OTHER_MOUSSE, 'thread_create'),
+      call('mousse_deadbeef', 'thread_create'),
+      call(`${BOT_MOUSSE}_extra`, 'thread_create'),
       call('elsewhere', 'thread_create'),
-      call('mousse', 'Not_A_Tool'),
+      call(BOT_MOUSSE, 'Not_A_Tool'),
       // Only agy's MCP call carries its server in its arguments: a command that says the same is still a command, and
       // so is one the runtime names nothing at all.
-      call('mousse', 'thread_create', 'execute', 'run_command'),
-      { kind: 'execute', title: 'MCP Tool thread_create', rawInput: { ServerName: 'mousse', ToolName: 'thread_create', Arguments: {} } }
+      call(BOT_MOUSSE, 'thread_create', 'execute', 'run_command'),
+      { kind: 'execute', title: 'MCP Tool thread_create', rawInput: { ServerName: BOT_MOUSSE, ToolName: 'thread_create', Arguments: {} } }
     ])
     const { bot, checked } = botAllowing(cwd)
     const noCommands: Pick<BotAuthority, 'check' | 'sandbox'> = {
@@ -268,11 +331,22 @@ describe('a bot on Antigravity', () => {
         return { ok: false, refused: { text: 'Your work already has this; the chat does not use it.', askId: '' } }
       }
     }
-    await botTurn(agent, noCommands, cwd, true)
+    await botTurn(agent, noCommands, cwd, 'mousse')
     // The Mousse server checks each call against the bot's grant itself; the relay was not attached, so its call is refused.
-    expect(agent.outcomes).toEqual(['yes', 'yes', 'yes', 'no', 'no', 'no', 'no', 'no'])
+    expect(agent.outcomes).toEqual(['yes', 'yes', 'yes', 'no', 'no', 'no', 'no', 'no', 'no', 'no', 'no', 'no', 'no'])
     // Both commands were checked as commands, by the bot's command policy.
     expect(checked.map((asked) => asked.kind === 'builtin' ? asked.tool : asked.kind)).toEqual(['shell', 'shell'])
+
+    // With relay attached, only the exact thread-scoped relay ServerName is accepted.
+    const relayAgent = agentSending([
+      call(BOT_RELAY, 'github__send'),
+      call('mousse-relay', 'github__send'),
+      call(OTHER_RELAY, 'github__send'),
+      call('mousse-relay_deadbeef', 'github__send'),
+      call(`${BOT_RELAY}_extra`, 'github__send')
+    ])
+    await botTurn(relayAgent, bot, cwd, 'relay')
+    expect(relayAgent.outcomes).toEqual(['yes', 'no', 'no', 'no', 'no'])
   })
 
   it("writes a file the bot may change without asking, and refuses one it may not", async () => {
@@ -324,28 +398,53 @@ describe('a read-only subagent on Antigravity', () => {
     expect(readFileSync(file, 'utf8')).toBe('notes')
   })
 
-  it("calls Mousse's tools that only read, and no tool that writes, no relayed tool and no other server's", async () => {
+  it("calls only this thread's Mousse tools that only read, and no tool that writes, no relayed tool, no bare/other-thread/suffixed server, and no other server's", async () => {
     const cwd = tempDir()
     const agent = agentSending([
+      mcpCall(REVIEW_MOUSSE, 'thread_read'),
+      mcpCall(REVIEW_MOUSSE, 'git_diff'),
+      mcpCall(REVIEW_MOUSSE, 'thread_send'),
+      mcpCall(REVIEW_MOUSSE, 'queue_enqueue'),
+      mcpCall(REVIEW_RELAY, 'github__send'),
       mcpCall('mousse', 'thread_read'),
-      mcpCall('mousse', 'git_diff'),
-      mcpCall('mousse', 'thread_send'),
-      mcpCall('mousse', 'queue_enqueue'),
-      mcpCall('mousse-relay', 'github__send'),
-      mcpCall('elsewhere', 'thread_read'),
-      { kind: 'other', name: 'mcp_mousse_thread_list' },
-      { kind: 'read', name: 'mcp_mousse-relay_github__read' },
-      // A relayed tool named as one of Mousse's read-only tools is still another server's.
       mcpCall('mousse-relay', 'thread_read'),
-      { kind: 'other', name: 'mcp_mousse-relay_thread_read' },
+      mcpCall(OTHER_MOUSSE, 'thread_read'),
+      mcpCall('mousse_deadbeef', 'thread_read'),
+      mcpCall(`${REVIEW_MOUSSE}_extra`, 'thread_read'),
+      mcpCall('elsewhere', 'thread_read'),
+      { kind: 'other', name: `mcp_${REVIEW_MOUSSE}_thread_list` },
+      { kind: 'other', name: `mcp__${REVIEW_MOUSSE}__thread_list` },
+      { kind: 'read', name: `mcp_${REVIEW_RELAY}_github__read` },
+      // A relayed tool named as one of Mousse's read-only tools is still another server's.
+      mcpCall(REVIEW_RELAY, 'thread_read'),
+      { kind: 'other', name: `mcp_${REVIEW_RELAY}_thread_read` },
+      // Bare, other-thread, 8-hex, and arbitrary-suffix server names are refused even when they claim read.
+      { kind: 'read', name: 'mcp_mousse_thread_list' },
+      { kind: 'read', name: 'mcp__mousse__thread_list' },
+      { kind: 'read', name: `mcp_${OTHER_MOUSSE}_thread_list` },
+      { kind: 'read', name: 'mcp_mousse_deadbeef_thread_list' },
+      { kind: 'read', name: `mcp_${REVIEW_MOUSSE}x_thread_list` },
       // Another server's tool that says it reads is still another server's, in either spelling.
       { kind: 'read', name: 'mcp_other_read' },
       { kind: 'fetch', name: 'mcp__other__search' },
       // A name on Mousse's server that is no Mousse tool.
-      { kind: 'read', name: 'mcp_mousse_Not_A_Tool' }
+      { kind: 'read', name: `mcp_${REVIEW_MOUSSE}_Not_A_Tool` }
     ])
-    await readOnlyChildTurn(agent, cwd)
-    expect(agent.outcomes).toEqual(['yes', 'yes', 'no', 'no', 'no', 'no', 'yes', 'no', 'no', 'no', 'no', 'no', 'no'])
+    await readOnlyChildTurn(agent, cwd, 'relay')
+    expect(agent.outcomes).toEqual([
+      'yes', 'yes', 'no', 'no', 'no', 'no', 'no', 'no', 'no', 'no', 'no',
+      'yes', 'yes', 'no', 'no', 'no',
+      'no', 'no', 'no', 'no', 'no',
+      'no', 'no', 'no'
+    ])
+
+    // Without MCP attached: even the thread's own read-only tool is refused.
+    const noMcp = agentSending([
+      mcpCall(REVIEW_MOUSSE, 'thread_read'),
+      { kind: 'read', name: `mcp_${REVIEW_MOUSSE}_thread_list` }
+    ])
+    await readOnlyChildTurn(noMcp, cwd, false)
+    expect(noMcp.outcomes).toEqual(['no', 'no'])
   })
 
   it('is refused a client file write, and the file is not made', async () => {

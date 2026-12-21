@@ -28,7 +28,7 @@ describe('thread_read summary and recent for an agent', () => {
     fx = undefined
   })
 
-  const world = async () => {
+  const world = async (archiveBlockers?: (threadId: string) => Array<{ kind: 'command' | 'turn'; label: string; itemId?: string }>) => {
     fx = delegationFixture()
     const callerRun = await fx.runningRun('caller')
     const otherCallerRun = await fx.runningRun('other-caller')
@@ -66,7 +66,8 @@ describe('thread_read summary and recent for an agent', () => {
         return undefined
       },
       threadActivity: () => ({ queuedCount: 0, pendingQuestions: [] }),
-      botRole: (id) => (id === 'bot-chat' ? 'activation' : undefined)
+      botRole: (id) => (id === 'bot-chat' ? 'activation' : undefined),
+      ...(archiveBlockers ? { archiveBlockers } : {})
     })
     fake.delegation.listDelegations = () => [{ delegationId: 'd-1', status: 'running' }]
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
@@ -212,5 +213,13 @@ describe('thread_read summary and recent for an agent', () => {
     expect(byLink).toEqual(omitted)
     expect(explicit.delegations).toEqual([{ delegationId: 'd-1', status: 'running' }])
     expect((await read({ view: 'delegations', threadId: 'target' })).error).toContain('leave out threadId or pass your own threadId')
+  })
+
+  it('includes archiveBlockers in summary when present and omits it when empty', async () => {
+    let blockers: Array<{ kind: 'command' | 'turn'; label: string; itemId?: string }> = [{ kind: 'command', label: 'npm run dev', itemId: 'bg-1' }]
+    const { read } = await world((id) => (id === 'target' ? blockers : []))
+    expect((await read({ threadId: 'target', view: 'summary' })).body?.archiveBlockers).toEqual(blockers)
+    blockers = []
+    expect((await read({ threadId: 'target', view: 'summary' })).body).not.toHaveProperty('archiveBlockers')
   })
 })

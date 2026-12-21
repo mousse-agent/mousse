@@ -39,9 +39,9 @@ export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = Object.freeze({ ..
 /**
  * Client fs with the workspace check, `session/resume` for saved sessions, its exact protocol
  * version, the `model` option with the account's listed models only, its own steer from 1.5.0,
- * and background commands/subagents with out-of-turn reactive wakeups.
+ * background commands/subagents with out-of-turn reactive wakeups, and thread-scoped MCP server names.
  */
-export const ANTIGRAVITY_QUIRKS: AcpQuirks = Object.freeze({ clientFs: true, preferResume: true, strictProtocol: true, modelConfigId: 'model', nativeSteerFrom: ANTIGRAVITY_NATIVE_STEER_FROM, backgroundWork: true, verificationNotice: true, errorNotice: true })
+export const ANTIGRAVITY_QUIRKS: AcpQuirks = Object.freeze({ clientFs: true, preferResume: true, strictProtocol: true, modelConfigId: 'model', nativeSteerFrom: ANTIGRAVITY_NATIVE_STEER_FROM, backgroundWork: true, verificationNotice: true, errorNotice: true, threadScopedMcp: true })
 
 /** The method `authenticate` signs in with, eagerly, before the first `session/new`. */
 export const ANTIGRAVITY_AUTH_METHOD = 'oauth-personal'

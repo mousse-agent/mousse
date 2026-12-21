@@ -632,6 +632,11 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   watchSettle?(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode?: string }): { watchId: string }
   /**
+   * The active, unexpired, unheld settle watch covering this exact caller thread, target thread (and node for remote)
+   * and run id, if any (`thread_wait` skips blocking when delivery is already owned).
+   */
+  activeSettleWatch?(input: { watcherThreadId: string; targetThreadId: string; targetNode?: string; runId: string }): { watchId: string } | null
+  /**
    * Creates a thread for `actor` (`thread_create`): in the project's folder or its own worktree, on the model
    * asked for or the caller's, with a permission mode no wider than the caller's, recorded as launched by the
    * caller's thread (never nested under it), and optionally with a first message sent as the caller's. The
@@ -680,6 +685,8 @@ export interface AppToolHost extends DelegationToolsHost {
   setThreadArchived?(threadId: string, archived: boolean, options: { actor: AgentActor; clientRequestId: string }): Promise<AgentArchiveResult>
   /** Archives the caller's own thread once its running turn ends well (`thread_archive` from a thread's agent). */
   archiveOwnThreadAfterTurn?(options: { actor: AgentActor }): AgentArchiveOwnResult
+  /** What archiving `threadId` would stop right now (`OrchestratorService.archiveBlockers`), for `thread_read` view `summary`. */
+  archiveBlockers?(threadId: string, options?: { exceptRunId?: string }): ArchiveBlocker[]
   /**
    * Hides a thread the calling bot started from its owner's sidebar, or shows it there again (`thread_update hidden`).
    * `changed` is false when it already was so.

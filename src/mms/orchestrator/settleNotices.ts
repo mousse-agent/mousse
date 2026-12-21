@@ -139,6 +139,23 @@ export class SettleNotices {
   }
 
   /**
+   * The active, unexpired, unheld watch for this exact watcher thread, target thread (and node for remote) and run id.
+   * Returns null when no watch matches, it has expired, or its notice would be held (stopped sender or subagent watcher).
+   */
+  activeWatchFor(input: {
+    watcherThreadId: string
+    targetThreadId: string
+    targetNode?: string | null
+    runId: string
+  }): ThreadWatchRecord | null {
+    const watch = this.watches.findActiveForWatcherAndRun(input)
+    if (!watch) return null
+    if (Date.parse(watch.expiresAt) <= this.now().getTime()) return null
+    if (this.held(watch, 'ended')) return null
+    return watch
+  }
+
+  /**
    * Watches the message `messageKey` an agent just sent (once: a retry of the same send keeps its watch). The message is
    * read at once, so a run that ended before the watch existed is still told.
    */
