@@ -1,5 +1,6 @@
 import makeMulticastDns from 'multicast-dns'
 import { isIP } from 'node:net'
+import { readFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { engineLimits } from '../limits'
 import { advertisedAddresses, FOUND_MAX, type FrontMdns } from './front'
@@ -208,23 +209,44 @@ export interface Link {
   addresses: { v4: string[]; v6: string[] }
 }
 
-const TUNNEL_INTERFACE = /^(?:utun|ppp|tun|tap)/iu
+const TUNNEL_INTERFACE = /^(?:utun|ppp|tun|tap|wg|ipsec|gif|stf|awdl|llw)/iu
+export const IFF_POINTOPOINT = 0x10
+export const IFF_NOARP = 0x80
 
-/** True for a real LAN IPv4 interface: not a tunnel/VPN link and not CGNAT/Tailnet `100.64.0.0/10`. */
-function isLanMdnsLink(name: string, v4: string): boolean {
+/** Reads Linux interface flags from `/sys/class/net/<name>/flags`, or undefined off Linux / when unreadable. */
+function defaultInterfaceFlags(name: string): number | undefined {
+  if (process.platform !== 'linux') return undefined
+  if (!/^[A-Za-z0-9_.:-]+$/u.test(name)) return undefined
+  try {
+    const raw = readFileSync(`/sys/class/net/${name}/flags`, 'utf8').trim()
+    const parsed = Number.parseInt(raw, 16)
+    return Number.isFinite(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** True for a real LAN IPv4 interface: not a tunnel/VPN/point-to-point link and not CGNAT/Tailnet `100.64.0.0/10`. */
+function isLanMdnsLink(name: string, v4: string, netmask: string, flags?: number): boolean {
   if (TUNNEL_INTERFACE.test(name)) return false
+  if (netmask === '255.255.255.255') return false
+  if (flags !== undefined && (flags & (IFF_POINTOPOINT | IFF_NOARP)) !== 0) return false
   const num = v4Number(v4)
   if (num === undefined) return false
   return ((num & 0xffc00000) >>> 0) !== 0x64400000
 }
 
-/** The networks mDNS runs on: real LAN interfaces off loopback with a non-Tailnet IPv4 address. */
+/** The networks mDNS runs on: real LAN interfaces off loopback with a non-Tailnet, non-point-to-point IPv4 address. */
 export function eligibleLinks(
-  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
+  flagsFor: (name: string) => number | undefined = defaultInterfaceFlags
 ): Link[] {
   const links: Link[] = []
   for (const [name, list] of Object.entries(interfaces)) {
-    const v4 = (list ?? []).filter((one) => !one.internal && one.family === 'IPv4' && isLanMdnsLink(name, one.address))
+    const flags = flagsFor(name)
+    const v4 = (list ?? []).filter(
+      (one) => !one.internal && one.family === 'IPv4' && isLanMdnsLink(name, one.address, one.netmask, flags)
+    )
     if (v4.length === 0) continue
     const v6 = (list ?? [])
       .filter((one) => !one.internal && one.family === 'IPv6' && !/^fe80:/iu.test(one.address))

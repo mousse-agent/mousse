@@ -25,19 +25,18 @@ async function mountWith(status: LanFirewallStatus, openSettings = vi.fn().mockR
 async function mountMac(
   lanAccess: NetEngineStatus['lanAccess'],
   openLocalNetworkSettings = vi.fn().mockResolvedValue(true),
-  restart = vi.fn().mockResolvedValue(undefined)
+  restartService = vi.fn().mockResolvedValue({ ok: true, previousPid: 100, nextPid: 200 })
 ) {
   ;(window as unknown as { mousse?: unknown }).mousse = {
     platform: 'darwin',
-    lanAccess: { openLocalNetworkSettings },
-    app: { restart }
+    lanAccess: { openLocalNetworkSettings, restartService }
   }
   await act(async () => {
     root.render(createElement(LanAccessNotice, {
       status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], workOnThreads: true, lanAccess }
     }))
   })
-  return { openLocalNetworkSettings, restart }
+  return { openLocalNetworkSettings, restartService }
 }
 
 beforeEach(() => {
@@ -84,19 +83,19 @@ describe('LanFirewallNotice', () => {
     expect(host.textContent).toBe('')
   })
 
-  it('warns on macOS when Local Network is blocked and offers settings and restart actions', async () => {
-    const { openLocalNetworkSettings, restart } = await mountMac({
+  it('warns on macOS when Local Network may be blocked and offers settings and service restart actions', async () => {
+    const { openLocalNetworkSettings, restartService } = await mountMac({
       state: 'blocked',
       reason: 'local_network_denied',
       interfaces: ['en1'],
       errno: 'EHOSTUNREACH'
     })
-    expect(host.textContent).toContain('Local Network access is blocked')
+    expect(host.textContent).toContain('Local Network access may be blocked')
     expect(host.textContent).toContain('System Settings')
-    expect(host.textContent).toContain('restart Mousse')
+    expect(host.textContent).toContain('restart the service')
     const buttons = [...host.querySelectorAll('button')]
     const openBtn = buttons.find((b) => b.textContent?.includes('Open Local Network settings'))
-    const restartBtn = buttons.find((b) => b.textContent?.includes('Restart Mousse'))
+    const restartBtn = buttons.find((b) => b.textContent?.includes('Restart service'))
     expect(openBtn).toBeTruthy()
     expect(restartBtn).toBeTruthy()
     await act(async () => {
@@ -104,7 +103,7 @@ describe('LanFirewallNotice', () => {
       restartBtn?.click()
     })
     expect(openLocalNetworkSettings).toHaveBeenCalledTimes(1)
-    expect(restart).toHaveBeenCalledTimes(1)
+    expect(restartService).toHaveBeenCalledTimes(1)
   })
 
   it('renders nothing on macOS when Local Network is ok or absent', async () => {

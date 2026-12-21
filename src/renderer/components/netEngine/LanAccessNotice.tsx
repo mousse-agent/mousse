@@ -38,30 +38,30 @@ function MacLocalNetworkNotice({ lanAccess }: { lanAccess: NetEngineStatus['lanA
     }
   }
 
-  const restartApp = async () => {
+  const restartService = async () => {
     setRestarting(true)
     try {
-      await window.mousse.app.restart()
+      await window.mousse.lanAccess.restartService()
     } catch {
       setRestarting(false)
     }
   }
 
   const guidance = openFailed
-    ? 'Open System Settings › Privacy & Security › Local Network, turn on Mousse (or turn it off and back on), then restart Mousse.'
-    : 'Turn on Mousse in System Settings › Privacy & Security › Local Network, then restart Mousse. If it is already on, turn it off and back on first.'
+    ? 'Open System Settings › Privacy & Security › Local Network, turn on Mousse (or turn it off and back on), then restart the service.'
+    : 'Turn on Mousse in System Settings › Privacy & Security › Local Network, then restart the service. If it is already on, turn it off and back on first.'
 
   return (
     <SettingsRow
-      title={<span role="status" className="settings-status-warn">Local Network access is blocked</span>}
+      title={<span role="status" className="settings-status-warn">Local Network access may be blocked</span>}
       description={guidance}
       control={
         <span style={{ display: 'inline-flex', gap: 8 }}>
           <button type="button" className="settings-btn" disabled={opening} onClick={() => void openSettings()}>
             Open Local Network settings
           </button>
-          <button type="button" className="settings-btn" disabled={restarting} onClick={() => void restartApp()}>
-            Restart Mousse
+          <button type="button" className="settings-btn" disabled={restarting} onClick={() => void restartService()}>
+            Restart service
           </button>
         </span>
       }

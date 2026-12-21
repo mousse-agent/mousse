@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   eligibleLinks,
   gather,
+  IFF_NOARP,
+  IFF_POINTOPOINT,
   makeFrontMdns,
   records,
   resolved,
@@ -251,20 +253,34 @@ describe('eligibleLinks', () => {
     cidr: `${address}/24`
   })
 
-  it('keeps real LAN interfaces and skips tunnels and 100.64.0.0/10', () => {
-    const links = eligibleLinks({
-      lo0: [v4('127.0.0.1', '255.0.0.0', true)],
-      en1: [v4('192.168.0.59')],
-      utun2: [v4('100.89.27.27', '255.255.255.255')],
-      utun3: [v4('192.168.99.2')],
-      ppp0: [v4('10.8.0.2')],
-      tun0: [v4('10.9.0.2')],
-      tap0: [v4('10.10.0.2')],
-      cgnatLow: [v4('100.64.0.1', '255.192.0.0')],
-      cgnatHigh: [v4('100.127.255.254', '255.192.0.0')],
-      belowCgnat: [v4('100.63.255.254')],
-      aboveCgnat: [v4('100.128.0.1')]
-    })
+  it('keeps real LAN interfaces and skips tunnels, wg*, /32 links, point-to-point/NOARP flags, and 100.64.0.0/10', () => {
+    const links = eligibleLinks(
+      {
+        lo0: [v4('127.0.0.1', '255.0.0.0', true)],
+        en1: [v4('192.168.0.59')],
+        utun2: [v4('100.89.27.27', '255.255.255.255')],
+        utun3: [v4('192.168.99.2')],
+        ppp0: [v4('10.8.0.2')],
+        tun0: [v4('10.9.0.2')],
+        tap0: [v4('10.10.0.2')],
+        wg0: [v4('10.200.0.2')],
+        ipsec0: [v4('10.30.0.2')],
+        awdl0: [v4('169.254.1.2')],
+        llw0: [v4('169.254.2.2')],
+        slash32: [v4('192.168.88.2', '255.255.255.255')],
+        p2pFlag: [v4('192.168.77.2')],
+        noArpFlag: [v4('192.168.66.2')],
+        cgnatLow: [v4('100.64.0.1', '255.192.0.0')],
+        cgnatHigh: [v4('100.127.255.254', '255.192.0.0')],
+        belowCgnat: [v4('100.63.255.254')],
+        aboveCgnat: [v4('100.128.0.1')]
+      },
+      (name) => {
+        if (name === 'p2pFlag') return IFF_POINTOPOINT
+        if (name === 'noArpFlag') return IFF_NOARP
+        return 0
+      }
+    )
     expect(links.map((link) => link.name)).toEqual(['en1', 'belowCgnat', 'aboveCgnat'])
   })
 })

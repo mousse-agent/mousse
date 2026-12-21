@@ -32,6 +32,8 @@ function daemon(
   options: {
     damaged?: boolean
     shareable?: Array<{ route: string; label: string; cls: string }>
+    /** `netEngine.phoneBots.set` fails with this. */
+    phoneBotsFail?: string
   } = {}
 ) {
   const state: { status: NetEngineStatus; profiles: Profile[] } = {
@@ -74,6 +76,9 @@ function daemon(
           ],
           shareable: options.shareable ?? []
         }
+      case 'netEngine.phoneBots.set':
+        if (options.phoneBotsFail) throw new Error(options.phoneBotsFail)
+        return state.status
       case 'netEngine.join':
         // The join waits for the code until the test ends.
         return new Promise(() => undefined)
@@ -212,7 +217,11 @@ const ALSO_LET = () =>
   )
 
 describe('Let a device in while networking starts', () => {
-  it.each([true, false])('offers bot access after the QR pairing identifies a phone and saves %s', async (enabled) => {
+  // One click answers the phone's bot question: no switch with a separate Save.
+  it.each([
+    ['Allow', true],
+    ['Don’t allow', false]
+  ] as const)('asks bot access once the QR pairing identifies a phone, and %s saves it at once', async (answer, yes) => {
     const d = daemon()
     const update = await dialog(d, 'in')
     const approval = { request: 'one', invitation: 'inv1', name: 'Phone', device: '1234' }
@@ -220,13 +229,24 @@ describe('Let a device in while networking starts', () => {
     await click(button('Allow'))
     const joined: NetEngineDevice = { node: 'joined', name: 'Phone', shortId: '1234', state: 'connected', direction: 'in', online: false }
     await update({ approvals: [], devices: [joined] })
-    expect(button('Use my bots on this phone')).toBeUndefined()
+    expect(text()).not.toContain('Let this phone use your bots?')
     await update({ devices: [{ ...joined, deviceKind: 'phone', phoneBotsPending: true, phoneInvitation: 'inv1' }] })
-    const toggle = button('Use my bots on this phone')
-    expect(toggle?.getAttribute('aria-checked')).toBe('true')
-    if (!enabled) await click(toggle)
-    await click(button('Save'))
-    expect(d.called('netEngine.phoneBots.set')).toEqual([{ node: 'joined', yes: enabled }])
+    expect(text()).toContain('Let this phone use your bots?')
+    expect(button('Save')).toBeUndefined()
+    await click(button(answer))
+    expect(d.called('netEngine.phoneBots.set')).toEqual([{ node: 'joined', yes }])
+  })
+
+  it('keeps the bot question, with why, when its answer is not saved', async () => {
+    const d = daemon({}, { phoneBotsFail: 'Bots are unavailable on this computer.' })
+    const update = await dialog(d, 'in')
+    await update({ approvals: [{ request: 'one', invitation: 'inv1', name: 'Phone', device: '1234' }] })
+    await click(button('Allow'))
+    const joined: NetEngineDevice = { node: 'joined', name: 'Phone', shortId: '1234', state: 'connected', direction: 'in', online: false, deviceKind: 'phone', phoneBotsPending: true, phoneInvitation: 'inv1' }
+    await update({ approvals: [], devices: [joined] })
+    await click(button('Allow'))
+    expect(document.querySelector('[aria-label="Bot access"] [role="alert"]')?.textContent).toBe('Bots are unavailable on this computer.')
+    expect(button('Allow')?.disabled).toBe(false)
   })
 })
 

@@ -1,35 +1,48 @@
-import { connect } from 'node:net'
+import { isIP } from 'node:net'
 import type { LanAccessState } from '../../shared/netEngine/local'
+import { classifyIp } from '../../shared/netEngine/routes'
 
 export interface BlockedLanLink {
   link: string
   code: string
 }
 
-const PROBE_TIMEOUT_MS = 2_000
+export const LAN_ACCESS_COOLDOWN_MS = 10_000
+
+const LOCAL_HOST_SUFFIX = /\.(?:local|internal|lan|home\.arpa|ts\.net)$/iu
+
+/** Strips an optional URL scheme, path, IPv6 brackets, and port from a relay/route host or endpoint. */
+function bareHost(value: string): string | undefined {
+  let text = value.trim()
+  if (!text) return undefined
+  if (text.includes('://')) {
+    try {
+      return new URL(text).hostname.replace(/^\[|\]$/g, '').toLowerCase() || undefined
+    } catch {
+      return undefined
+    }
+  }
+  if (text.startsWith('[')) {
+    const end = text.indexOf(']')
+    return end > 1 ? text.slice(1, end).toLowerCase() : undefined
+  }
+  const colon = text.lastIndexOf(':')
+  if (colon > 0 && text.indexOf(':') === colon) text = text.slice(0, colon)
+  return text.toLowerCase() || undefined
+}
 
 /**
- * Default non-LAN reachability check: one bounded TCP connect to a public endpoint (configured Plus origin or
- * 1.1.1.1:443). Sends no application bytes and closes on connect, so an offline machine returns false promptly.
+ * True only when `hostOrEndpoint` points off the local network and off Tailscale/VPN ranges:
+ * - IP literals must classify as `public` (never `lan`, `tailnet`, or `forbidden`).
+ * - Hostnames must not be `localhost` or local/mesh suffixes (`*.local`, `*.internal`, `*.lan`, `*.home.arpa`, `*.ts.net`).
  */
-export function probeNonLanReachable(target?: { host: string; port: number }): Promise<boolean> {
-  const host = target?.host || '1.1.1.1'
-  const port = target?.port || 443
-  return new Promise<boolean>((resolve) => {
-    let done = false
-    const finish = (ok: boolean) => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      socket.destroy()
-      resolve(ok)
-    }
-    const socket = connect({ host, port })
-    const timer = setTimeout(() => finish(false), PROBE_TIMEOUT_MS)
-    timer.unref?.()
-    socket.once('connect', () => finish(true))
-    socket.once('error', () => finish(false))
-  })
+export function isOffLanHost(hostOrEndpoint: string | undefined): boolean {
+  if (!hostOrEndpoint) return false
+  const host = bareHost(hostOrEndpoint)
+  if (!host) return false
+  if (host === 'localhost' || LOCAL_HOST_SUFFIX.test(host)) return false
+  if (isIP(host)) return classifyIp(host) === 'public'
+  return true
 }
 
 /**
@@ -38,23 +51,35 @@ export function probeNonLanReachable(target?: { host: string; port: number }): P
  * Declares `local_network_denied` only when all three hold:
  * 1. At least one real non-tunnel LAN interface reported a send failure (`frontMdns.eligibleLinks`).
  * 2. The failure code is `EHOSTUNREACH` (macOS privacy rejection, not `ENETUNREACH` / no route).
- * 3. A non-LAN reachability check succeeds, so an offline machine never false-alarms.
+ * 3. Mousse already has real off-LAN reachability (for example connected Mousse Plus, a registered public relay, or a
+ *    connected peer over an off-LAN relay). No third-party probe is sent.
+ *
+ * Checks are single-flight and rate-limited by `cooldownMs` so rapid link flaps never fan out concurrent checks.
  */
 export class LanAccessMonitor {
   private current: LanAccessState = { state: 'ok' }
   private seq = 0
+  private inFlight = false
+  private pending: readonly BlockedLanLink[] | undefined
+  private lastCheckAt: number | undefined
   private readonly platform: NodeJS.Platform
-  private readonly nonLanReachable: () => Promise<boolean>
+  private readonly offLanReachable: () => boolean | Promise<boolean>
   private readonly changed: () => void
+  private readonly now: () => number
+  private readonly cooldownMs: number
 
   constructor(options: {
     platform?: NodeJS.Platform
-    nonLanReachable?: () => Promise<boolean>
+    offLanReachable?: () => boolean | Promise<boolean>
     changed: () => void
+    now?: () => number
+    cooldownMs?: number
   }) {
     this.platform = options.platform ?? process.platform
-    this.nonLanReachable = options.nonLanReachable ?? (() => probeNonLanReachable())
+    this.offLanReachable = options.offLanReachable ?? (() => false)
     this.changed = options.changed
+    this.now = options.now ?? (() => Date.now())
+    this.cooldownMs = options.cooldownMs ?? LAN_ACCESS_COOLDOWN_MS
   }
 
   state(): LanAccessState {
@@ -63,6 +88,8 @@ export class LanAccessMonitor {
 
   reset(): void {
     this.seq += 1
+    this.pending = undefined
+    this.lastCheckAt = undefined
     this.set({ state: 'ok' })
   }
 
@@ -72,21 +99,51 @@ export class LanAccessMonitor {
       this.reset()
       return
     }
+    if (this.inFlight) {
+      this.pending = denied
+      return
+    }
+    const now = this.now()
+    if (this.lastCheckAt !== undefined && now - this.lastCheckAt < this.cooldownMs) {
+      return
+    }
+    this.runCheck(denied, now)
+  }
+
+  private runCheck(denied: readonly BlockedLanLink[], startedAt: number): void {
     const interfaces = [...new Set(denied.map((entry) => entry.link))].sort()
     const checkSeq = ++this.seq
-    void this.nonLanReachable()
+    this.inFlight = true
+    this.lastCheckAt = startedAt
+    let outcome: Promise<boolean>
+    try {
+      outcome = Promise.resolve(this.offLanReachable())
+    } catch {
+      outcome = Promise.resolve(false)
+    }
+    void outcome
       .catch(() => false)
       .then((reachable) => {
-        if (checkSeq !== this.seq) return
-        if (reachable) {
-          this.set({
-            state: 'blocked',
-            reason: 'local_network_denied',
-            interfaces,
-            errno: 'EHOSTUNREACH'
-          })
-        } else {
-          this.set({ state: 'ok' })
+        this.inFlight = false
+        if (checkSeq === this.seq) {
+          if (reachable) {
+            this.set({
+              state: 'blocked',
+              reason: 'local_network_denied',
+              interfaces,
+              errno: 'EHOSTUNREACH'
+            })
+          } else {
+            this.set({ state: 'ok' })
+          }
+        }
+        const next = this.pending
+        this.pending = undefined
+        if (next && next.length > 0 && checkSeq === this.seq) {
+          const now = this.now()
+          if (this.lastCheckAt === undefined || now - this.lastCheckAt >= this.cooldownMs) {
+            this.runCheck(next, now)
+          }
         }
       })
   }

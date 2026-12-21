@@ -79,7 +79,7 @@ import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { EngineGrantWays } from './grantWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
-import { LanAccessMonitor, probeNonLanReachable } from './lanAccess'
+import { isOffLanHost, LanAccessMonitor } from './lanAccess'
 import {
   findNetHelper,
   helperEnv,
@@ -336,10 +336,7 @@ export class NetEngineService implements EngineDirectoryPort {
   })
   /** Structured macOS Local Network privacy denial state, owned here and pushed to windows via `status()`. */
   readonly lanAccess = new LanAccessMonitor({
-    nonLanReachable: async () => {
-      if (this.hasLiveNonLanConnection()) return true
-      return probeNonLanReachable()
-    },
+    offLanReachable: () => this.hasOffLanReachability(),
     changed: () => this.changed()
   })
   /**
@@ -3323,6 +3320,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.autoAllowed.clear()
     this.dropRefusals()
     this.grantWays.reset()
+    this.lanAccess.reset()
     helper.onEvent((event) => {
       started.pairing.event(event)
       if (event.ev === 'account' || (event.ev === 'plus.link' && event.state === 'unlinked') ||
@@ -3352,6 +3350,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.direct.clear()
       this.dropRefusals()
       this.grantWays.reset()
+    this.lanAccess.reset()
       started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)
     })
@@ -3423,12 +3422,33 @@ export class NetEngineService implements EngineDirectoryPort {
    * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
    * does not list `front` listens by itself, as before.
    */
-  private hasLiveNonLanConnection(): boolean {
+  /**
+   * True only when Mousse already has real off-LAN connectivity (connected Mousse Plus, a registered public own relay,
+   * or a live peer session over a Mousse/public relay or public route). Excludes LAN, SSH (may be on the same Wi-Fi),
+   * Tailnet/VPN, and tunnel routes, and makes no third-party network probes.
+   */
+  private hasOffLanReachability(): boolean {
+    if (this.helper && this.plus.view().plus?.state === 'connected') return true
+    if (this.relayView) {
+      for (const relay of this.relayView.relays.values()) {
+        if (relay.state === 'registered' && isOffLanHost(relay.endpoint)) return true
+      }
+    }
     const started = this.started
     if (!started) return false
     for (const row of started.peers.all()) {
       const route = started.sessions.route(row.localId)
-      if (route && route.class !== 'lan') return true
+      if (!route) continue
+      if (route.kind === 'quic') {
+        if (route.class === 'public') return true
+        continue
+      }
+      if (route.relayKind === 'mousse' || route.destination?.startsWith('mousse-relay:')) return true
+      if (route.class === 'relay' || route.class === 'relay_bulk') {
+        if (isOffLanHost(route.destination)) return true
+      } else if (route.class === 'public' && isOffLanHost(route.address)) {
+        return true
+      }
     }
     return false
   }
@@ -3455,7 +3475,6 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     front.watch(helper)
     helper.channel.onClose(() => {
-      if (this.helper === helper) this.lanAccess.reset()
       void front.close()
     })
     return front
@@ -3484,7 +3503,9 @@ export class NetEngineService implements EngineDirectoryPort {
       if (address === QUIC_ROUTE) continue
       const parsed = parseRoute(address)
       const way = parsed && routeClass(parsed) === 'lan' ? 'lan' : 'direct'
-      targets.set(address, { way, address })
+      // The helper tries only an address's canonical form: a tunnel added by its https:// link is stored without its
+      // port (wss://host/mousse-net/1), and dialled as wss://host:443/mousse-net/1.
+      targets.set(address, { way, address: parsed?.canonical ?? address })
     }
     if (device.sshRoute) targets.set('ssh', { way: 'direct', address: device.sshRoute })
     for (const destination of device.relay?.allowed ?? []) targets.set(destination, { way: 'relay', destination })

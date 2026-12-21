@@ -580,6 +580,24 @@ export class GuiMmsController extends EventEmitter {
     return this.stop()
   }
 
+  /**
+   * Stops the running background service with a `requested` stop cause (so eligible turns resume under #3613),
+   * waits for it to exit, and starts/reconnects to a fresh service process and LAN front worker.
+   */
+  async restartService(reason = 'requested-restart'): Promise<{ previousPid?: number; nextPid?: number }> {
+    const owner = resolveOwnerStatus(this.homeDir)
+    const previousPid = owner.owned && owner.record ? owner.record.pid : undefined
+    if (owner.owned && owner.record) {
+      const token = owner.record.token
+      writeStopRequest(this.homeDir, token, reason)
+      const leaveBy = Date.now() + EXITING_SERVICE_WAIT_MS
+      await this.waitForServiceToLeave(token, leaveBy)
+      clearStopRequest(this.homeDir, token)
+    }
+    const record = await this.ensureDaemonReady()
+    return { previousPid, nextPid: record.pid }
+  }
+
   /** The installer did not start: the controller may connect (and start the service) again. */
   resumeAfterInstall(): void {
     if (this.held === 'install') this.held = null

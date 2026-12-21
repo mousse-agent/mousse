@@ -265,6 +265,7 @@ export interface GuiIpcServices {
   nativeBrowser?: NativeBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
+  requestServiceRestart?: () => Promise<{ previousPid?: number; nextPid?: number }>
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
@@ -4004,6 +4005,11 @@ export function registerGuiIpc(
     } catch {
       return false
     }
+  })
+  registerHandler('lanAccess:restartService', async () => {
+    if (!services.requestServiceRestart) return { ok: false }
+    const result = await services.requestServiceRestart()
+    return { ok: true, ...result }
   })
 
   // ── Settings/providers are daemon-owned (above). Electron-local: files/git/browser/window.
