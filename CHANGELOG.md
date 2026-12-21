@@ -308,6 +308,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 - Adding an SSH route to a computer your Mousse ID lists now works, and an SSH route this computer lost is set up again when networking starts.
+- A route this computer never set up now says to add it again, instead of "Couldn't connect from here".
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

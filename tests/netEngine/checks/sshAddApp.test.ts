@@ -414,6 +414,22 @@ describe('phase1b.ssh-add-app', () => {
     await eventually(() => expect(keptSsh(a)).toEqual([resolved.routeId]), 30_000)
   }, 120_000)
 
+  it('says a route check failed because the helper keeps no such SSH route, not just that it failed', async () => {
+    const a = await make(`a${++made}`)
+    // Paired over the LAN, so the SSH route is not the one in use and is checked.
+    const { callerOnOwner: node } = await fabric.pair(a, b)
+    const { resolved } = await begin(a)
+    const address = 'tcp://192.168.70.250:47100'
+    await a.dispatch('netEngine.address.add', { node, address }, true)
+    expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
+    // The helper no longer keeps B's SSH route, as an earlier build could leave it. A route removed afterwards makes
+    // the next status check every route again.
+    fabric.network.knownFor(a.endpoint, b.endpoint).ssh = []
+    await a.dispatch('netEngine.route.remove', { node, destination: address }, true)
+    const checks = () => a.mms.netEngine.status().devices.find((device) => device.node === node)?.routeChoice?.checks
+    await eventually(() => expect(checks()).toContainEqual({ key: 'ssh', failed: true, missing: true }), 30_000)
+  }, 120_000)
+
   it('never starts a daemon from net-engine ssh', async () => {
     const asked: Array<{ disableAutoStart?: boolean }> = []
     const stdin = new PassThrough()

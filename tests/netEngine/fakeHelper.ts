@@ -1767,6 +1767,10 @@ export class FakeHelper {
           return reply({ preference: null })
         case 'path.try': {
           if (this.refusedWays.has(String(message.way))) return reply({ error: 'route_not_allowed' })
+          // As the helper: an SSH route it never stored for that peer is not one of its routes.
+          const sshId = /^ssh:\/\/mousse-(.+)$/.exec(String(message.address ?? ''))?.[1]
+          if (sshId && !this.network.knownFor(this.identity, String(message.identity)).ssh.some((entry) => entry.route_id === sshId))
+            return reply({ error: 'bad_route', reason: 'route is not approved for this peer' })
           return message.activate ? reply({ error: 'timeout' }) :
             message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
         }

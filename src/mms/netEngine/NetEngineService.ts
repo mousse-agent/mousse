@@ -3537,6 +3537,8 @@ export class NetEngineService implements EngineDirectoryPort {
             check.failed = true
             // Its grant here leaves that way out (its Routes on that computer).
             if (code === 'route_not_allowed') check.refused = true
+            // The helper keeps no such route for that computer: it was never stored there.
+            if (code === 'bad_route') check.missing = true
           }
         }
         if (current()) this.changed()
