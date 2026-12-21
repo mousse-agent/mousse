@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ChatMessage, Thread } from '../../src/shared/types'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
-import { THREAD_MESSAGE_MAX_CHARS } from '../../src/mms/run/mcp/appTools/thread'
+import { THREAD_MESSAGE_MAX_CHARS, THREAD_READ_MAX_BYTES } from '../../src/mms/run/mcp/appTools/thread'
 import { RECENT_ANSWER_CHARS } from '../../src/mms/run/mcp/appTools/threadViews'
 
 const NOW = '2026-11-16T10:00:00.000Z'
@@ -84,6 +84,17 @@ describe('thread_read summary and recent for an agent', () => {
     }
     return { read, transcripts, botChats, completedAt: fx.engine.getRun(targetRun.runId)!.completedAt }
   }
+
+  it('fits the continuation in the byte limit and resumes at the first omitted message', async () => {
+    const { read, transcripts } = await world()
+    const rows = Array.from({ length: 40 }, (_, i) => message(i, 'assistant', '字'.repeat(1324)))
+    transcripts.set('target', rows)
+    const first = (await read({ threadId: 'target', view: 'messages', limit: 40 })).body!
+    expect(first.capped).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(THREAD_READ_MAX_BYTES)
+    const second = (await read(first.readMore.args)).body!
+    expect(second.messages[0].id).toBe(rows[first.messages.length].id)
+  })
 
   // Who may read what, by view: the short views are held to the transcript's own rules.
   it.each([

@@ -57,7 +57,7 @@ describe('thread_create kinds', () => {
     const workspace = properties.workspace
     expect(workspace?.type).toBe('string')
     expect(workspace?.anyOf).toBeUndefined()
-    expect(workspace?.enum).toEqual(['isolated', 'shared', 'project', 'new_worktree', 'existing_worktree'])
+    expect(workspace?.enum).toEqual(['isolated', 'shared', 'project', 'new_worktree'])
     expect(String(workspace?.description)).toMatch(/kind subagent:.*isolated.*shared/i)
     expect(String(workspace?.description)).toMatch(/kind thread:.*project.*new_worktree/i)
     const wake = properties.wake

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppToolTurns, ToolRegistry, type McpTurnBinding } from '../../src/mms/run/mcp/appTools'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import type { Socket } from 'node:net'
-import { BOUNDARY_NOTICE_HEADER, COMPACT_TOOLS_LIST_BUDGET_BYTES, MCP_ERROR_CODES, MousseMcpServer, compactListedTool, compactListedTools, type McpToolBoundary } from '../../src/mms/run/mcp/MousseMcpServer'
+import { BOUNDARY_NOTICE_HEADER, COMPACT_TOOLS_LIST_BUDGET_BYTES, MCP_ERROR_CODES, MousseMcpServer, compactListedTools, type McpToolBoundary } from '../../src/mms/run/mcp/MousseMcpServer'
 import { runStdioBridge } from '../../src/mms/run/mcp/stdioBridge'
 import { PassThrough } from 'node:stream'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
@@ -356,7 +356,7 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
       }
 
       // Exercise compaction directly on the real catalogue even if the fixture alone sits under 64 KiB.
-      const compacted = codexTools.map((tool) => compactListedTool(tool)) as ListedEntry[]
+      const compacted = compactListedTools(codexTools, codexBytes - 1) as ListedEntry[]
       expect(payloadBytes(compacted)).toBeLessThan(codexBytes)
       expect(findTool(compacted, 'thread_send').inputSchema.properties?.clientRequestId?.description).toBeUndefined()
 
@@ -364,7 +364,7 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
         const workspace = findTool(listed, 'thread_create').inputSchema.properties?.workspace
         expect(workspace?.type).toBe('string')
         expect(workspace?.anyOf).toBeUndefined()
-        expect(workspace?.enum).toEqual(expect.arrayContaining(['isolated', 'shared', 'project', 'new_worktree', 'existing_worktree']))
+        expect(workspace?.enum).toEqual(expect.arrayContaining(['isolated', 'shared', 'project', 'new_worktree']))
         expect(workspace?.description).toContain('isolated')
         expect(workspace?.description).toContain('shared')
         expect(workspace?.description).toContain('project')

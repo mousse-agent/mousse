@@ -23,7 +23,7 @@ export const COMPACT_TOOLS_LIST_BUDGET_BYTES = 64 * 1024
  * (pagination, view selection, run identity, blocking/delivery semantics, and kind-specific choices).
  */
 const ESSENTIAL_CONSTRAINT_FIELDS = new Set([
-  'view', 'cursor', 'afterIndex', 'textOffset', 'afterSeq', 'turns', 'limit',
+  'view', 'cursor', 'afterSeq', 'turns', 'limit',
   'runId', 'expectedRunId', 'expectedRevision', 'threadId', 'subagent', 'delegationId', 'computer', 'projectId',
   'wait', 'intent', 'notify', 'userRequestedThread', 'on', 'timeoutMs', 'interrupt', 'attention',
   'kind', 'workspace', 'readOnly', 'fork', 'maxMinutes', 'effort', 'scope'
@@ -36,8 +36,6 @@ interface CompactProfile {
   essentialPropertyDescription: number
   /** Max chars for other property descriptions (0 omits them). */
   propertyDescription: number
-  /** Strip `additionalProperties: false` when tighter tiers need to reclaim schema bytes. */
-  dropClosedObjects?: boolean
 }
 
 /** Ordered from richest to tightest; `compactListedTools` picks the first profile that fits the byte budget. */
@@ -45,14 +43,13 @@ const COMPACT_PROFILES: readonly CompactProfile[] = [
   { toolDescription: 200, essentialPropertyDescription: 280, propertyDescription: 120 },
   { toolDescription: 140, essentialPropertyDescription: 220, propertyDescription: 80 },
   { toolDescription: 100, essentialPropertyDescription: 180, propertyDescription: 48 },
-  { toolDescription: 72, essentialPropertyDescription: 160, propertyDescription: 0, dropClosedObjects: true },
-  { toolDescription: 40, essentialPropertyDescription: 120, propertyDescription: 0, dropClosedObjects: true },
-  { toolDescription: 0, essentialPropertyDescription: 90, propertyDescription: 0, dropClosedObjects: true },
-  { toolDescription: 0, essentialPropertyDescription: 48, propertyDescription: 0, dropClosedObjects: true },
-  { toolDescription: 0, essentialPropertyDescription: 0, propertyDescription: 0, dropClosedObjects: true }
+  { toolDescription: 72, essentialPropertyDescription: 160, propertyDescription: 0 },
+  { toolDescription: 40, essentialPropertyDescription: 120, propertyDescription: 0 },
+  { toolDescription: 0, essentialPropertyDescription: 90, propertyDescription: 0 },
+  { toolDescription: 0, essentialPropertyDescription: 48, propertyDescription: 0 },
+  { toolDescription: 0, essentialPropertyDescription: 0, propertyDescription: 0 }
 ]
 
-const DEFAULT_COMPACT_PROFILE = COMPACT_PROFILES[0]
 
 function compactText(text: string, maxChars: number): string {
   if (maxChars <= 0) return ''
@@ -103,25 +100,13 @@ function compactSchemaNode(node: unknown, depth: number, profile: CompactProfile
   const record = node as Record<string, unknown>
   // Collapse TypeBox literal unions (`anyOf: [{ const: 'a', type: 'string' }, ...]`) into a compact string enum
   // when no explicit `enum` is already present.
-  if (record.enum === undefined && isStringLiteralUnion(record.anyOf)) {
-    const out: Record<string, unknown> = {
-      type: 'string',
-      enum: record.anyOf.map((entry) => entry.const)
-    }
-    for (const [key, value] of Object.entries(record)) {
-      if (key === 'anyOf' || key === 'type' || (key === 'additionalProperties' && value === false && profile.dropClosedObjects)) continue
-      if (key === 'description' && typeof value === 'string') {
-        const compacted = compactDescription(value, depth, profile, propertyName)
-        if (compacted !== undefined) out[key] = compacted
-        continue
-      }
-      out[key] = compactSchemaNode(value, depth + 1, profile)
-    }
-    return out
-  }
   const out: Record<string, unknown> = {}
+  if (record.enum === undefined && isStringLiteralUnion(record.anyOf)) {
+    out.type = 'string'
+    out.enum = record.anyOf.map((entry) => entry.const)
+  }
   for (const [key, value] of Object.entries(record)) {
-    if (key === 'additionalProperties' && value === false && profile.dropClosedObjects) continue
+    if (key === 'anyOf' && out.enum && record.enum === undefined) continue
     if (key === 'description' && typeof value === 'string') {
       const compacted = compactDescription(value, depth, profile, propertyName)
       if (compacted !== undefined) out[key] = compacted
@@ -150,28 +135,18 @@ function compactWithProfile<T extends ListableTool>(tool: T, profile: CompactPro
   }
 }
 
-/**
- * Compacts one Mousse tool's `tools/list` entry using the richest compact profile so runtimes with
- * a tight eager MCP schema budget keep essential field constraints, parameter names, types, enums
- * and `required` fields intact while collapsing TypeBox string-literal unions.
- */
-export function compactListedTool<T extends ListableTool>(tool: T): T {
-  return compactWithProfile(tool, DEFAULT_COMPACT_PROFILE)
-}
-
 /** Default check for runtimes whose eager MCP tool budget needs compact Mousse schemas. */
 export function isCompactSchemaProvider(provider: string): boolean {
   return provider === ANTIGRAVITY_INSTANCE_ID || provider.startsWith(`${ANTIGRAVITY_INSTANCE_ID}:`)
 }
 
 /** One Mousse tool as `tools/list` gives it; an `alwaysLoad` tool says so in its `_meta`. */
-export function listedTool(tool: ListableTool, options?: { compact?: boolean }) {
-  const effective = options?.compact ? compactListedTool(tool) : tool
+function listedTool(tool: ListableTool) {
   return {
-    name: effective.name,
-    description: effective.description,
-    inputSchema: effective.inputSchema as { type: 'object'; properties?: Record<string, object> },
-    ...(effective.alwaysLoad ? { _meta: { [ALWAYS_LOAD_META]: true } } : {})
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema as { type: 'object'; properties?: Record<string, object> },
+    ...(tool.alwaysLoad ? { _meta: { [ALWAYS_LOAD_META]: true } } : {})
   }
 }
 

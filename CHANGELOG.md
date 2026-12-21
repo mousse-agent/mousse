@@ -12,7 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots now reply in one message: a question sits inside the reply, a job's report is no longer followed by a second reply, and bots ask fewer questions.
 - Hosted Group chats stay connected while idle instead of dropping and reconnecting behind proxies.
 - Bots no longer say "Waiting for internet" when your computer is only busy, and when the internet is really gone they show it once and carry on by themselves when it is back.
-- Antigravity artifacts and files agents hand over now show as openable chips under the reply on any device, and home-relative file paths (`~/...`) open from chat on this computer.
+- Files agents explicitly hand over now show as openable chips under the reply on any device, and home-relative file paths (`~/...`) open from chat on this computer.
 - Stopping a thread no longer freezes Mousse for a few seconds when the computer is busy.
 - Threads, subagents and background work cut off by an update, a restart or a crash now carry on by themselves, with a note that Mousse restarted. After you quit Mousse they wait for Continue. You can turn this off in Settings.
 - Devices already connected over your local network are no longer probed every minute in the background.
