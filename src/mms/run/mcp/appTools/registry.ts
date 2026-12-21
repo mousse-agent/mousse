@@ -1501,6 +1501,7 @@ export class ToolRegistry {
       outcome = quick
         ? await quick.run({ tool: name, readOnly: true, signal: ctx.signal, call: (signal) => this.runHandler(tool, args, { ...ctx, signal }, turn.toolAccess) })
         : await this.runHandler(tool, args, ctx, turn.toolAccess)
+      if (outcome.timedOut) trace.timedOut = true
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
       this.diagnostics.noteError(trace, error)

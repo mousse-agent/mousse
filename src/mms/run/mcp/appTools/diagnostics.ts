@@ -251,6 +251,7 @@ function classify(input: { outcome?: ToolOutcome; error?: unknown; signal?: Abor
     }
     return { outcome: 'error', code: 'error' }
   }
+  if (timedOut && !outcome?.isError) return { outcome: 'timeout', code: 'timeout' }
   if (!outcome || !outcome.isError) return { outcome: 'ok' }
   const refusal = readRefusal(outcome.text)
   if (refusal) {

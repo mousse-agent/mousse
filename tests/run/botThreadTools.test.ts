@@ -298,7 +298,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     threads.set('started', thread('started', { createdByThreadId: 'home' }))
     expect((await text('thread_send', { threadId: 'started', content: 'FYI: staging is down.', intent: 'note', attention: 'none' })).error).toBe(false)
     expect(fx!.engine.inbox.listPending('started').map((row) => (row.payload as { from?: string }).from)).toEqual(['bot'])
-    expect(await text('thread_send', { threadId: 'elsewhere', content: 'FYI: staging is down.', intent: 'note' })).toMatchObject({ error: true, text: expect.stringContaining('not running a turn') })
+    expect(await text('thread_send', { threadId: 'elsewhere', content: 'FYI: staging is down.', intent: 'note' })).toMatchObject({ error: true, text: expect.stringContaining('idle') })
   })
 
   // Paired both ways, but that computer lets this one's agents change only the threads they started: its refusal

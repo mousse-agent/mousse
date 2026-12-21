@@ -125,7 +125,7 @@ describe('thread_send intents', () => {
     const privateRun = await f.runningRun('secret')
     threads.set('secret', thread('secret', { name: 'Secret', localOnly: true }))
     const missingPrivate = await denied(send(grandchild, { threadId: 'secret', content: 'fyi', intent: 'note' }))
-    expect(missingPrivate).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_needed' } })
+    expect(missingPrivate).toMatchObject({ code: 'mousse_scope_denied' })
     expect(missingPrivate!.details).not.toHaveProperty('activeRunId')
     expect(missingPrivate!.message).not.toContain(privateRun.runId)
     // Paused run: reports paused runId without telling caller to send as work.

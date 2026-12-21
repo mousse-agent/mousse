@@ -224,6 +224,8 @@ export interface ToolImage {
 }
 
 export interface ToolOutcome {
+  /** A wait expired normally. Diagnostics count it separately from a failed invocation. */
+  timedOut?: true
   text: string
   isError?: boolean
   /**

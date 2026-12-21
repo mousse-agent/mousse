@@ -11878,7 +11878,14 @@ export class OrchestratorService extends EventEmitter {
     const row = this.subagentView(parentThreadId).find((subagent) => subagent.childThreadId === delegation.childThreadId)
     const pending = this.questions.listPendingForThread(delegation.childThreadId)
     const workspaceResult = delegation.result ? this.delegationResultReport(delegation) : undefined
+    const computer = row?.computer ? this.remoteTaskStatus(delegationId, row.computer) : undefined
+    const covered = options?.acknowledge !== false && delegation.status === 'running' && !isDirectForkDelegation(delegationId)
     return {
+      ...(covered ? {
+        notificationRegistered: true,
+        delivery: { kind: 'delegation', delegationId },
+        ...(!pending.length && !computer?.waitingForAnswer ? { nextAction: 'end_turn' } : {})
+      } : {}),
       delegationId,
       childThreadId: delegation.childThreadId,
       title: this.titleOf(delegation.childThreadId) ?? null,
@@ -11901,7 +11908,7 @@ export class OrchestratorService extends EventEmitter {
             hint: `It waits for an answer. Answer it with request_answer (requestId ${pending[0].requestId}), or ask the user.`
           }
         : {}),
-      ...(row?.computer ? { computer: this.remoteTaskStatus(delegationId, row.computer) } : {}),
+      ...(computer ? { computer } : {}),
       ...(delegation.result ? { result: delegation.result } : {}),
       ...(workspaceResult ? { workspaceResult, workspaceResultText: formatSubagentResultReport(workspaceResult) } : {})
     }

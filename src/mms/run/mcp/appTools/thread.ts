@@ -2227,17 +2227,16 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (ctx.signal.aborted) return json({ status: 'caller_ended', threadId: target.threadId })
     const mayNotify = !ctx.turn.bot && hostingTurn(ctx.turn) === ctx.turn
     const requestedRunId = typeof args.runId === 'string' ? args.runId : undefined
-    const coveredBefore = mayNotify && requestedRunId
-      ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, requestedRunId)
-      : null
+    // Without a run id the other computer must identify the current run before we can match a watch.
+    const probe = mayNotify && (!requestedRunId || remoteNotificationFor(engine, host, ctx.caller.threadId, target, requestedRunId))
     const startedAt = Date.now()
     let result = await host.remoteThreads!.wait(target, {
       ...(requestedRunId ? { runId: requestedRunId } : {}),
-      timeoutMs: coveredBefore ? 1 : timeoutMs,
+      timeoutMs: probe ? 0 : timeoutMs,
       signal: ctx.signal
     })
     if (result.callerEnded) return json({ status: 'caller_ended', threadId: target.threadId })
-    if (coveredBefore && result.status === 'timeout') {
+    if (probe && result.status === 'timeout') {
       const checkedRunId = result.run?.runId
       const coveredNow = mayNotify && checkedRunId
         ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, checkedRunId, result.continuedFrom)
@@ -2270,7 +2269,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const needsInputCovered = result.status === 'needs_input' && mayNotify && result.run?.runId
       ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom)
       : null
-    return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteWaitView(target.threadId, target.computer, result, needsInputCovered))
+    const reply = remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteWaitView(target.threadId, target.computer, result, needsInputCovered))
+    return result.status === 'timeout' ? { ...reply, timedOut: true } : reply
   })
   /**
    * `thread_send` to a thread this thread launched on another computer: a message marked as this agent's, keyed by the
@@ -2566,7 +2566,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         )
         if (!readable)
           throw new McpToolError('mousse_conflict', `Thread ${threadId} is outside your family, so a note must target its running turn with runId (thread_list, thread_read).`, { conflict: 'run_needed' })
-        const active = engine.getActiveRun(threadId)
+        const active = engine.getActiveRun(threadId) ?? engine.store.getPausedRun(threadId)
         if (active?.status === 'paused')
           throw new McpToolError('mousse_conflict', `Thread ${threadId} is outside your family, and its current run ${active.runId} is paused by a usage limit, so a note has no live turn to join. Do not send a note as new work.`, { conflict: 'run_needed', activeRunId: active.runId, status: 'paused' })
         if (active)
@@ -3627,26 +3627,26 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (end.kind === 'timeout' && now.status === 'paused') {
             const pause = now.outcome?.pause
             const retryAfterMs = pause ? Math.min(THREAD_WAIT_MAX_MS, Math.max(1_000, Date.parse(pause.until) - Date.now())) : THREAD_WAIT_DEFAULT_MS
-            return json({
+            return { timedOut: true, ...json({
               status: 'paused',
               threadId,
               run: reported,
               ...(pause ? { pause: { reason: pause.reason, until: pause.until, estimated: pause.estimated } } : {}),
               retryAfterMs,
               hint: `A usage limit paused the run; it resumes by itself. Ask again after ${Math.ceil(retryAfterMs / 1000)} s (not sooner) only if this turn needs the answer, or end it with thread_stop.`
-            })
+            }) }
           }
           if (end.kind === 'needs_input') {
             const covered = mayNotify ? localNotificationFor(engine, host, ctx.caller.threadId, threadId, now, continuedFrom) : null
             return json(needsInputView(threadId, reported, pendingRequests?.(threadId) ?? [], scope === 'manage', ctx.caller.threadId, covered))
           }
           if (end.kind === 'timeout') {
-            return json({
+            return { timedOut: true, ...json({
               status: 'timeout',
               threadId,
               run: reported,
               hint: 'The wait timed out and the run is still going. Call thread_wait again only if this turn cannot continue without the answer; otherwise end your turn (for future work, send with notify).'
-            })
+            }) }
           }
           // The text of this run only, never the latest message of the thread.
           const resultText = fullView ? readRunResultText(engine.store, threadId, now.runId) : undefined

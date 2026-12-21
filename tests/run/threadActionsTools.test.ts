@@ -566,13 +566,14 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
     })
 
     it('times out with a conditional hint, never interrupts the run, and leaves no listener behind', async () => {
-      const { call, result, fx, targetRun } = await world()
+      const { call, result, registry, fx, targetRun } = await world()
       const listeners = (fx.store as unknown as { eventListeners: Set<unknown> }).eventListeners
       const before = listeners.size
       const started = Date.now()
       const waited = await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId, timeoutMs: 30 }))
       expect(Date.now() - started).toBeGreaterThanOrEqual(25)
       expect(waited).toMatchObject({ status: 'timeout', threadId: 'target', run: { runId: targetRun.runId, status: 'running' } })
+      expect(registry.diagnosticsSnapshot().timeouts).toBe(1)
       expect(waited.hint).toMatch(/only if this turn cannot continue without the answer/i)
       expect(waited.hint).toMatch(/notify/i)
       expect(fx.engine.getRun(targetRun.runId)).toMatchObject({ status: 'running' })
@@ -614,7 +615,10 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
         const otherCaller = await fx.runningRun('sibling')
         threads.set('sibling', thread('sibling'))
         turns.register(appTurn({ threadId: 'sibling', runId: otherCaller.runId }))
-        const unrelatedChildRun = await mcpRunning(fx, child.childThreadId)
+        fx.engine.markStarting(child.childRunId)
+        fx.engine.markRunning(child.childRunId)
+        const unrelatedChildRun = await fx.engine.dispatch({ kind: 'send', threadId: child.childThreadId, clientRequestId: 'next', source: 'mcp' })
+        if (unrelatedChildRun.status !== 'accepted') throw new Error('dispatch failed')
 
         // Parent waiting with explicit runId returns immediately.
         expect(await result(call('thread_wait', { threadId: child.childThreadId, runId: child.childRunId, timeoutMs: 20_000 }))).toMatchObject({
@@ -678,6 +682,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
         expect(await result(call('thread_wait', { threadId: 'reviewer', runId: reviewRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
 
         // Ordinary follow-up delegation on the same reviewer thread reports to the parent: returns immediately.
+        fx.finish(reviewRun.runId)
         const followUpRun = await mcpRunning(fx, 'reviewer')
         const followUp = fx.engine.delegations.create({
           parentRunId: callerRun.runId,
@@ -734,8 +739,10 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
         const { call, result, fx, callerRun, threads } = await world()
         const pausedChild = await fx.delegate(callerRun.runId, 'del-paused')
         threads.set(pausedChild.childThreadId, thread(pausedChild.childThreadId))
+        fx.engine.markStarting(pausedChild.childRunId)
+        fx.engine.markRunning(pausedChild.childRunId)
         fx.engine.pauseRun({ runId: pausedChild.childRunId, pause: PAUSE })
-        expect(await result(call('thread_wait', { threadId: pausedChild.childThreadId, runId: pausedChild.childRunId, timeoutMs: 20_000 }))).toMatchObject({
+        expect(await result(call('thread_wait', { threadId: pausedChild.childThreadId, runId: pausedChild.childRunId, timeoutMs: 100 }))).toMatchObject({
           status: 'paused',
           run: { runId: pausedChild.childRunId, status: 'paused' },
           pause: { reason: 'usage_limit', until: PAUSE.until },
@@ -747,9 +754,15 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
         // Restart continuation: original run interrupted by daemon_restart, continuation live.
         const origin = await fx.delegate(callerRun.runId, 'del-restart')
         threads.set(origin.childThreadId, thread(origin.childThreadId))
-        fx.engine.markTerminal(origin.childRunId, 'interrupted', { interruptedBy: 'daemon_restart', restartCause: 'update' })
+        fx.engine.markStarting(origin.childRunId)
+        // Boot interrupts the run while keeping its delegation open for the continuation.
+        const cut = fx.engine.markRunning(origin.childRunId)
+        fx.engine.store.casRunStatus({
+          runId: cut.runId, expectedEpoch: cut.epoch, status: 'interrupted',
+          patch: { outcome: { interruptedBy: 'daemon_restart', restartCause: 'update' } }
+        })
         const resumed = await mcpRunning(fx, origin.childThreadId, { source: 'restart', continuationOfRunId: origin.childRunId })
-        for (const args of [{ threadId: origin.childThreadId, runId: origin.childRunId, timeoutMs: 20_000 }, { threadId: origin.childThreadId, runId: resumed.runId, timeoutMs: 20_000 }]) {
+        for (const args of [{ threadId: origin.childThreadId, runId: origin.childRunId, timeoutMs: 100 }, { threadId: origin.childThreadId, runId: resumed.runId, timeoutMs: 100 }]) {
           expect(await result(call('thread_wait', args))).toMatchObject({
             status: 'running',
             notificationRegistered: true,
@@ -794,7 +807,8 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
           delivery: { kind: 'thread_watch', watchId: watch.watchId }
         })
         // Wrong run id does not match.
-        const otherRun = await mcpRunning(fx, 'target')
+        const otherRun = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'next', source: 'mcp' })
+        if (otherRun.status !== 'accepted') throw new Error('dispatch failed')
         expect(await result(call('thread_wait', { threadId: 'target', runId: otherRun.runId, timeoutMs: 25 }))).toMatchObject({ status: 'timeout' })
         // Sender stopped after subscribing -> held notice -> does not short-circuit.
         stopGen = 1
@@ -852,7 +866,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
           ttlMs: 60_000
         })
 
-        // Running remotely: probes with timeoutMs 1 and returns notificationRegistered immediately.
+        // Running remotely: probes without blocking and returns notificationRegistered immediately.
         waitMock.mockResolvedValueOnce({ status: 'timeout', run: { runId: remoteRunId, status: 'running' } })
         expect(await result(call('thread_wait', { threadId: qualified, runId: remoteRunId, timeoutMs: 30_000 }))).toMatchObject({
           status: 'running',
@@ -862,7 +876,12 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
           nextAction: 'end_turn',
           delivery: { kind: 'thread_watch', watchId: watch.watchId }
         })
-        expect(waitMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ runId: remoteRunId, timeoutMs: 1 }))
+        expect(waitMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ runId: remoteRunId, timeoutMs: 0 }))
+        waitMock.mockResolvedValueOnce({ status: 'timeout', run: { runId: remoteRunId, status: 'running' } })
+        expect(await result(call('thread_wait', { threadId: qualified }))).toMatchObject({
+          notificationRegistered: true, nextAction: 'end_turn'
+        })
+        expect(waitMock).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ timeoutMs: 0 }))
 
         // Completed remotely: resolves finished first instead of returning notificationRegistered.
         waitMock.mockResolvedValueOnce({ status: 'finished', run: { runId: remoteRunId, status: 'completed' }, resultText: 'remote done' })

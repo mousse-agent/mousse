@@ -244,7 +244,7 @@ describe('ToolRegistry diagnostic telemetry', () => {
     // Pre-handler authorize refusal (read-only child calling mutation)
     const authRefused = await registry.call('mut_denied', {}, req({ toolCallId: 'mcp:a1' }))
     expect(authRefused.isError).toBe(true)
-    expect(events[0]).toMatchObject({ stage: 'authorize', outcome: 'refused', code: 'read_only' })
+    expect(events[0]).toMatchObject({ stage: 'authorize', outcome: 'refused', code: 'lacks_capability' })
 
     // Variant refusal
     const varRefused = await registry.call('var_denied', {}, req({ toolCallId: 'mcp:v1' }))

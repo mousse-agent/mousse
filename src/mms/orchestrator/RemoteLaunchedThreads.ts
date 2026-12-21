@@ -540,8 +540,9 @@ export class RemoteLaunchedThreads {
     let last: RunWaitReply | undefined
     for (;;) {
       if (request.signal?.aborted) return { ...(last ?? { status: 'timeout' }), callerEnded: true }
-      const left = until - this.now()
-      if (left <= 0) return { ...(last ?? {}), status: 'timeout' }
+      // A zero-duration request takes exactly one remote snapshot.
+      const left = Math.max(0, until - this.now())
+      if (last && left === 0) return { ...last, status: 'timeout' }
       let reply: RunWaitReply
       try {
         const result = await this.call(target, 'runs.wait', {
