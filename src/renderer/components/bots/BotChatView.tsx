@@ -677,9 +677,11 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       onSendCard={(answers) => store().answerQuestion(bot.id, question.questionId, answers)}
       onOther={() => onReply(row, questions.length > 1 ? question.questionId : undefined)} />)}
     {message.browserAsk && (message.browserAsk.status === 'open' && !away
-      ? <div className="bot-question-replies" role="group" aria-label="Browser request">
-          <button type="button" className="bot-ask-btn" onClick={() => showBotOwnBrowser(bot.id, message.browserAsk!.threadId, message.browserAsk!.tabId)}>Open tab</button>
-          <button type="button" className="bot-ask-btn is-primary" onClick={() => { void store().resumeBrowserAsk(bot.id, message.browserAsk!.workId, message.browserAsk!.askId) }}>Resume</button>
+      ? <div className="bot-ask-replies bot-question-replies">
+          <div className="bot-ask-buttons" role="group" aria-label="Browser request">
+            <button type="button" onClick={() => showBotOwnBrowser(bot.id, message.browserAsk!.threadId, message.browserAsk!.tabId)}>Open tab</button>
+            <button type="button" className="is-primary" onClick={() => { void store().resumeBrowserAsk(bot.id, message.browserAsk!.workId, message.browserAsk!.askId) }}>Resume</button>
+          </div>
         </div>
       : message.browserAsk.status !== 'open'
         ? <p className="bot-question-settled" role="note">{message.browserAsk.status === 'resumed' ? 'Resumed' : message.browserAsk.status === 'stopped' ? 'Stopped' : 'Tab closed'}</p>
