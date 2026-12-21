@@ -44,8 +44,15 @@ export type LiveWorktreeOwner =
  */
 export interface DeletedThreadOwner { kind: 'deleted-thread'; profileId: string; threadId: string; name: string; previous: Exclude<LiveWorktreeOwner, { kind: 'dispatch' }> }
 
+/**
+ * A folder Mousse did not make that the person removed from Settings → Storage (`StorageCleanupService.removeFolder`): a
+ * Git worktree is taken on the list so its work is saved before its folder goes. `threadId` is the record's own made-up
+ * id (no thread is behind it) and `name` the folder's name.
+ */
+export interface FolderOwner { kind: 'folder'; profileId: string; threadId: string; name: string }
+
 /** Who a worktree belongs to. */
-export type WorktreeOwner = LiveWorktreeOwner | DeletedThreadOwner
+export type WorktreeOwner = LiveWorktreeOwner | DeletedThreadOwner | FolderOwner
 
 /**
  * A worktree's save (`worktreeSave.ts`): one commit under `refs/mousse/saved/<record id>` holding its files, on top of the
@@ -149,6 +156,7 @@ const isoTime = (value: unknown): string | undefined =>
 function ownerKey(owner: WorktreeOwner): string {
   if (owner.kind === 'dispatch') return `dispatch:${owner.profileId}:${owner.jobId}`
   if (owner.kind === 'deleted-thread') return `deleted:${owner.profileId}:${owner.threadId}`
+  if (owner.kind === 'folder') return `folder:${owner.profileId}:${owner.threadId}`
   return `thread:${owner.profileId}:${owner.threadId}`
 }
 
@@ -162,7 +170,8 @@ function validOwner(value: unknown): value is WorktreeOwner {
     case 'subagent': return text(owner.threadId) && text(owner.parentThreadId)
     case 'dispatch': return text(owner.jobId) && (owner.endedAt === undefined || isoTime(owner.endedAt) !== undefined)
     case 'workflow': return text(owner.threadId) && text(owner.agentId)
-    case 'deleted-thread': return text(owner.threadId) && typeof owner.name === 'string' && validOwner(owner.previous) && (owner.previous as WorktreeOwner).kind !== 'dispatch' && (owner.previous as WorktreeOwner).kind !== 'deleted-thread'
+    case 'deleted-thread': return text(owner.threadId) && typeof owner.name === 'string' && validOwner(owner.previous) && (owner.previous as WorktreeOwner).kind !== 'dispatch' && (owner.previous as WorktreeOwner).kind !== 'deleted-thread' && (owner.previous as WorktreeOwner).kind !== 'folder'
+    case 'folder': return text(owner.threadId) && typeof owner.name === 'string'
     default: return false
   }
 }
@@ -302,7 +311,7 @@ export class WorktreeList {
     const handed: WorktreeRecord[] = []
     for (const record of await this.ownedByThread(profileId, threadId)) {
       await this.update(record.id, (current) => {
-        if (current.owner.kind === 'dispatch' || current.owner.kind === 'deleted-thread' || current.owner.profileId !== profileId || current.owner.threadId !== threadId) return undefined
+        if (current.owner.kind === 'dispatch' || current.owner.kind === 'deleted-thread' || current.owner.kind === 'folder' || current.owner.profileId !== profileId || current.owner.threadId !== threadId) return undefined
         const next: WorktreeRecord = { ...current, owner: { kind: 'deleted-thread', profileId, threadId: deleted.threadId, name: deleted.name, previous: current.owner } }
         handed.push(next)
         return next
@@ -361,7 +370,7 @@ export class WorktreeList {
 
   /**
    * Takes the record of a worktree off the list once it is gone with no work left to bring back: a worktree nobody
-   * claimed whose save held nothing (`releaseUnusedWorktreeAsync`).
+   * claimed whose save held nothing (`releaseUnusedWorktreeAsync`), or a save the person forgot on the Storage page.
    */
   async forget(id: string): Promise<void> {
     await this.ready()
@@ -394,6 +403,11 @@ export class WorktreeList {
       catch (error) { return (error as Error).message }
     }
     return undefined
+  }
+
+  /** Why any live profile uses the folder at `path` that no record names (a folder Mousse did not make), or undefined. */
+  pathInUse(path: string): string | undefined {
+    return this.inUse({ schemaVersion: 1, id: '', path, repositoryId: '', branch: '', owner: { kind: 'folder', profileId: '', threadId: '', name: '' }, lastUsedAt: new Date(0).toISOString(), keepReady: false, state: { kind: 'live' } })
   }
 
   /** The worktree at `path` is on `branch` now (Mousse renamed the branch it made). */

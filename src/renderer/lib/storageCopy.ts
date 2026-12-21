@@ -1,5 +1,3 @@
-import type { StorageCleanupRule } from '../../shared/storage'
-
 /**
  * The words next to each cleanup rule. A rule row shows its title, one short line and its control; what it
  * deletes and never deletes is in the tooltip. Kept in one place so the page and its tests read the same text.
@@ -56,32 +54,22 @@ export const WORKTREE_GROUP_DESCRIPTION = 'A removed worktree is saved first and
 /** Its tooltip: what counts as a local file, and how to remove such a worktree. */
 export const WORKTREE_GROUP_TOOLTIP = 'Before a worktree is removed, its uncommitted and untracked files, its staged state and small ignored files (such as .env) are saved in Git, and dependency folders are trimmed. A worktree in use in any profile is kept, and so is one with a merge or rebase in progress, conflicts, another repository inside it, or more ignored files than can be saved. Branches are never deleted.'
 
+/** The words of the Cleanup list on the Storage page. */
 export const CLEANUP_COPY = {
-  idle: 'Runs the rules below now. Nothing is deleted until you confirm what would be removed.',
   noRule: 'Turn on a cleanup rule to use this.',
-  dispatchWarning: 'A dispatch worktree is deleted for good, with its ignored files.',
-  worktreeNote: 'A removed worktree is restored the next time you use its thread.',
-  onlyListed: 'Only the items listed here are removed. Anything else that becomes eligible waits for the next run.',
-  expired: 'This check is out of date. Check again to see what would be removed now.'
+  empty: 'No worktrees yet.',
+  stillRunning: 'Cleanup is still running. The list updates when it finishes.',
+  forgetTitle: 'Forget this saved work?',
+  forget: 'Its saved files are deleted for good and cannot be restored. Branches and commits stay.',
+  removeTitle: 'Remove this folder?'
 }
 
-/** Short names for the report and the dry run: which rule acted. */
-export const STORAGE_RULE_LABELS: Record<StorageCleanupRule, string> = {
-  'worktree-deleted': 'Deleted thread',
-  'worktree-unused': 'Saved worktree',
-  'worktree-inactive': 'Inactive worktree',
-  'worktree-merged': 'Merged worktree',
-  'worktree-trim': 'Dependency folders',
-  'worktree-orphan': 'Unused worktree',
-  'dispatch-worktree': 'Dispatch worktree',
-  'browser-capture': 'Browser capture',
-  trash: 'Trash'
-}
-
-/** The name of the rule in front of an item. A kept worktree is just a worktree: the rule that looked at it did not act. */
-export function ruleLabel(rule: StorageCleanupRule, outcome: 'removed' | 'kept' | 'failed' | 'keep' | 'remove'): string {
-  if ((rule === 'worktree-unused' || rule === 'worktree-inactive' || rule === 'worktree-merged' || rule === 'worktree-trim') && (outcome === 'kept' || outcome === 'keep')) return 'Worktree'
-  return STORAGE_RULE_LABELS[rule]
+/** Settings → Storage → Extra folders to trim. */
+export const EXTRA_TRIM_COPY = {
+  title: 'Extra folders to trim',
+  line: "Folder names trimmed in this project's worktrees, when Git ignores the whole folder.",
+  placeholder: '.venv, .gradle',
+  invalid: 'Enter up to 16 folder names, separated by commas, without slashes.'
 }
 
 /** Where each kind's size is cleaned up, for "selecting a kind jumps to that kind's cleanup rule". */

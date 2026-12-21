@@ -338,12 +338,16 @@ export class ProjectManager {
     return project
   }
 
-  setSettings(id: string, { repositories, ...defaults }: ProjectSettingsChange): Project {
+  setSettings(id: string, { repositories, trimFolders, ...defaults }: ProjectSettingsChange): Project {
     const project = this.getProject(id)
     if (!project) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
     this.saveProjectChanges(this.localCheckouts(project), (entry) => {
       if (Object.keys(defaults).length) entry.threadDefaults = { ...entry.threadDefaults, ...defaults }
       if (repositories !== undefined) entry.repositories = repositories
+      if (trimFolders !== undefined) {
+        if (trimFolders.length) entry.trimFolders = trimFolders
+        else delete entry.trimFolders
+      }
     })
     return project
   }

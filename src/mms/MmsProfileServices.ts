@@ -254,14 +254,14 @@ const STORAGE_LIFECYCLE_METHODS = new Set([
 
 /**
  * Requests that must not make a delete's move wait or look like other work: the lifecycle calls themselves, a
- * manual cleanup run and its dry run, and a
+ * manual cleanup run and the Storage page's list of worktrees, and a
  * disk usage read, which can run for seconds and only reads. One set serves both the admission wait and
  * the idle check, so the two cannot disagree.
  */
 const LIFECYCLE_EXEMPT_METHODS = new Set([
   ...STORAGE_LIFECYCLE_METHODS,
   'storage.cleanup.run',
-  'storage.cleanup.plan',
+  'storage.worktrees',
   'storage.usage',
   // Deleting a bot archives its threads once its runs stopped; its own request is not other work.
   'bots.delete'
@@ -2235,7 +2235,14 @@ export class MmsProfileServices {
       codeHost: this.gitService.codeHost,
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
-      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() }
+      onSpaceChanged: () => this.storageUsage.rescanSoon(),
+      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
+      // A project's own folder names to trim (Settings → Storage), for the worktree's thread.
+      extraTrimFolders: (record) => {
+        const threadId = record.owner.kind === 'deleted-thread' ? record.owner.previous.threadId : record.owner.kind === 'dispatch' || record.owner.kind === 'folder' ? undefined : record.owner.threadId
+        const projectId = threadId ? this.threads.getThread(threadId)?.projectId : undefined
+        return (projectId ? this.projects.getProject(projectId)?.trimFolders : undefined) ?? []
+      }
     })
     this.storageUsage = new StorageUsageService({
       store: this.threads.lifecycleStore,

@@ -2875,11 +2875,18 @@ export function registerGuiIpc(
   )
   registerStorageHandler('storage:policy', async () => guiMms.request('storage.policy', {}))
   registerStorageHandler('storage:configure', async (_e, policy: unknown) => guiMms.request('storage.configure', { policy }))
-  // The dry run measures what a run would remove, so it can take as long as the scan phase of a run.
-  registerStorageHandler('storage:cleanupPlan', async () => guiMms.request('storage.cleanup.plan', {}, 5 * 60_000))
-  // A run may purge large trees; it must not hit the 60 s default.
-  registerStorageHandler('storage:cleanupRun', async (_e, token?: unknown) => guiMms.request('storage.cleanup.run', token === undefined ? {} : { token }, 15 * 60_000))
-  registerStorageHandler('storage:cleanupLastReport', async () => guiMms.request('storage.cleanup.lastReport', {}))
+  // A run may save and delete large trees; it must not hit the 60 s default.
+  registerStorageHandler('storage:cleanupRun', async () => guiMms.request('storage.cleanup.run', {}, 15 * 60_000))
+  // The list measures sizes within its own budget; an action may bring a worktree back or delete a large folder.
+  registerStorageHandler('storage:worktrees', async () => guiMms.request('storage.worktrees', {}, 2 * 60_000))
+  registerStorageHandler('storage:worktreeAction', async (_e, action: unknown, id: unknown, options?: unknown) => {
+    if (!['restore', 'trim', 'keepReady', 'forget', 'remove'].includes(action as string) || typeof id !== 'string') throw new Error('Unknown worktree action')
+    const { keepReady, confirm } = (options && typeof options === 'object' ? options : {}) as { keepReady?: unknown; confirm?: unknown }
+    const params = action === 'keepReady' ? { id, keepReady: keepReady === true }
+      : action === 'forget' || action === 'remove' ? { id, confirm: typeof confirm === 'string' ? confirm : '' }
+      : { id }
+    return guiMms.request(`storage.worktrees.${action as string}`, params, 15 * 60_000)
+  })
   // Settings → Storage → Worktree folder. The folder is picked here, with the system's folder picker, and checked by the daemon.
   registerStorageHandler('storage:worktreeFolder', async () => guiMms.request('storage.worktreeFolder', {}))
   registerStorageHandler('storage:chooseWorktreeFolder', async (event) => {
