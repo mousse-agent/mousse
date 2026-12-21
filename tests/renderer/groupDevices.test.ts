@@ -230,3 +230,16 @@ it('stays hidden when the client does not list devices for this Group', async ()
   })
   expect(document.body.textContent).toBe('')
 })
+
+it('shows addedAt date when present and omits it gracefully for older servers', async () => {
+  const addedAt = Date.UTC(2026, 5, 15)
+  await render(async () => ({
+    ...listed([]),
+    devices: [
+      { deviceId: 'd'.repeat(32), current: true, revoked: false, addedAt },
+      { deviceId: '1'.repeat(32), current: false, revoked: false }
+    ]
+  }))
+  expect(document.body.textContent).toContain('Added ' + new Date(addedAt).toLocaleDateString())
+  expect(button('Remove device 11111111')).toBeTruthy()
+})

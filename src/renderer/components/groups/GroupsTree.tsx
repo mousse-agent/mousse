@@ -11,8 +11,8 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
   const button = (event.target as HTMLElement).closest('button')
   const branch = button?.closest('section')
   if (!button || !branch) return
-  const toggle = branch.querySelector<HTMLButtonElement>('button[aria-expanded]')!
-  const open = toggle.getAttribute('aria-expanded') === 'true'
+  const toggle = branch.querySelector<HTMLButtonElement>('button[aria-expanded]')
+  const open = toggle?.getAttribute('aria-expanded') === 'true'
   const buttons = [
     ...event.currentTarget.querySelectorAll('button:not(:disabled)')
   ] as HTMLButtonElement[]
@@ -25,10 +25,12 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
       buttons[index - 1]?.focus()
       break
     case 'ArrowLeft':
+      if (!toggle) return
       if (button === toggle && open) toggle.click()
       else toggle.focus()
       break
     case 'ArrowRight':
+      if (!toggle) return
       if (!open) toggle.click()
       else branch.querySelector<HTMLButtonElement>('[data-channel]')?.focus()
       break
