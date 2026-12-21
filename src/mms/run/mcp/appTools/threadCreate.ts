@@ -102,6 +102,34 @@ function propertiesOf(schema: JsonSchema | undefined): Record<string, JsonSchema
   return ((schema as { properties?: Record<string, JsonSchema> } | undefined)?.properties ?? {})
 }
 
+/** Extracts string enum values from either `enum` or a TypeBox string-literal `anyOf` union. */
+function stringEnumValues(schema: JsonSchema): string[] | null {
+  if (Array.isArray(schema.enum) && schema.enum.length > 0 && schema.enum.every((value) => typeof value === 'string')) {
+    return schema.enum as string[]
+  }
+  if (
+    Array.isArray(schema.anyOf) &&
+    schema.anyOf.length > 0 &&
+    schema.anyOf.every(
+      (entry) =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        typeof (entry as { const?: unknown }).const === 'string' &&
+        (entry as { type?: unknown }).type === 'string'
+    )
+  ) {
+    return schema.anyOf.map((entry) => (entry as { const: string }).const)
+  }
+  return null
+}
+
+/** Normalizes a string-literal `anyOf` union into `{ type: 'string', enum }` without dropping sibling fields. */
+function normalizedEnumSchema(schema: JsonSchema, values: string[], description: string): JsonSchema {
+  const { anyOf: _anyOf, ...rest } = schema
+  return { ...rest, type: 'string', enum: [...new Set(values)], description }
+}
+
 /** One kind's arguments and the other's: one each kind takes alike is listed once, and what differs is said per kind. */
 function mergedProperties(subagent: Record<string, JsonSchema>, thread: Record<string, JsonSchema>): Record<string, JsonSchema> {
   const merged: Record<string, JsonSchema> = {}
@@ -109,11 +137,23 @@ function mergedProperties(subagent: Record<string, JsonSchema>, thread: Record<s
     if (key === 'clientRequestId') continue
     const [a, b] = [subagent[key], thread[key]]
     const said = (schema: JsonSchema, kind: string) => (typeof schema.description === 'string' && schema.description ? `kind ${kind}: ${schema.description}` : `kind ${kind} only.`)
-    if (!a || !b) merged[key] = { ...(a ?? b), description: said(a ?? b, a ? 'subagent' : 'thread') }
-    else if (JSON.stringify(a) === JSON.stringify(b)) merged[key] = a
-    else {
-      const enums = [...new Set([...((a.enum as unknown[]) ?? []), ...((b.enum as unknown[]) ?? [])])]
-      merged[key] = { ...a, ...(enums.length ? { enum: enums } : {}), description: `${said(a, 'subagent')} ${said(b, 'thread')}` }
+    if (!a || !b) {
+      const single = a ?? b
+      const singleEnum = stringEnumValues(single)
+      const description = said(single, a ? 'subagent' : 'thread')
+      merged[key] = singleEnum ? normalizedEnumSchema(single, singleEnum, description) : { ...single, description }
+    } else if (JSON.stringify(a) === JSON.stringify(b)) {
+      merged[key] = a
+    } else {
+      const enumA = stringEnumValues(a)
+      const enumB = stringEnumValues(b)
+      const description = `${said(a, 'subagent')} ${said(b, 'thread')}`
+      if (enumA && enumB) {
+        merged[key] = normalizedEnumSchema(a, [...enumA, ...enumB], description)
+      } else {
+        const enums = [...new Set([...((a.enum as unknown[]) ?? []), ...((b.enum as unknown[]) ?? [])])]
+        merged[key] = { ...a, ...(enums.length ? { enum: enums } : {}), description }
+      }
     }
   }
   return merged

@@ -15,27 +15,69 @@ import { RELAY_BOT_INSTRUCTIONS, RELAY_INSTRUCTIONS, type RelayHandler } from '.
 /** The `tools/list` `_meta` key that keeps a tool out of Claude Code's tool search (`MousseTool.alwaysLoad`). */
 export const ALWAYS_LOAD_META = 'anthropic/alwaysLoad'
 
-/** Max top-level tool description length when compacting `tools/list` for tight-budget runtimes (Antigravity). */
-const COMPACT_DESCRIPTION_CHARS = 120
-/** Max nested property description length kept when compacting schemas. */
-const COMPACT_PROPERTY_DESCRIPTION_CHARS = 50
+/** Antigravity `agy` drops larger MCP tools once cumulative schema bytes pass ~64 KiB. */
+export const COMPACT_TOOLS_LIST_BUDGET_BYTES = 64 * 1024
 
-function compactText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text
-  const sentence = /^.{15,}?[.!?](?=\s|$)/.exec(text)
-  if (sentence && sentence[0].length <= maxChars) return sentence[0]
-  return `${text.slice(0, maxChars - 1).trimEnd()}…`
+/**
+ * Fields whose descriptions carry operational constraints that cause wrong calls when deleted
+ * (pagination, view selection, run identity, blocking/delivery semantics, and kind-specific choices).
+ */
+const ESSENTIAL_CONSTRAINT_FIELDS = new Set([
+  'view', 'cursor', 'afterIndex', 'textOffset', 'afterSeq', 'turns', 'limit',
+  'runId', 'expectedRunId', 'expectedRevision', 'threadId', 'subagent', 'delegationId', 'computer', 'projectId',
+  'wait', 'intent', 'notify', 'userRequestedThread', 'on', 'timeoutMs', 'interrupt', 'attention',
+  'kind', 'workspace', 'readOnly', 'fork', 'maxMinutes', 'effort', 'scope'
+])
+
+interface CompactProfile {
+  /** Max chars for top-level tool description (0 clears it). */
+  toolDescription: number
+  /** Max chars for essential constraint property descriptions (0 omits them). */
+  essentialPropertyDescription: number
+  /** Max chars for other property descriptions (0 omits them). */
+  propertyDescription: number
+  /** Strip `additionalProperties: false` when tighter tiers need to reclaim schema bytes. */
+  dropClosedObjects?: boolean
 }
 
-function compactSchemaNode(node: unknown, depth: number): unknown {
-  if (!node || typeof node !== 'object') return node
-  if (Array.isArray(node)) return node.map((item) => compactSchemaNode(item, depth + 1))
-  const record = node as Record<string, unknown>
-  // Collapse TypeBox literal unions (`anyOf: [{ const: 'a', type: 'string' }, ...]`) into a compact string enum.
-  if (
-    Array.isArray(record.anyOf) &&
-    record.anyOf.length > 0 &&
-    record.anyOf.every(
+/** Ordered from richest to tightest; `compactListedTools` picks the first profile that fits the byte budget. */
+const COMPACT_PROFILES: readonly CompactProfile[] = [
+  { toolDescription: 200, essentialPropertyDescription: 280, propertyDescription: 120 },
+  { toolDescription: 140, essentialPropertyDescription: 220, propertyDescription: 80 },
+  { toolDescription: 100, essentialPropertyDescription: 180, propertyDescription: 48 },
+  { toolDescription: 72, essentialPropertyDescription: 160, propertyDescription: 0, dropClosedObjects: true },
+  { toolDescription: 40, essentialPropertyDescription: 120, propertyDescription: 0, dropClosedObjects: true },
+  { toolDescription: 0, essentialPropertyDescription: 90, propertyDescription: 0, dropClosedObjects: true },
+  { toolDescription: 0, essentialPropertyDescription: 48, propertyDescription: 0, dropClosedObjects: true },
+  { toolDescription: 0, essentialPropertyDescription: 0, propertyDescription: 0, dropClosedObjects: true }
+]
+
+const DEFAULT_COMPACT_PROFILE = COMPACT_PROFILES[0]
+
+function compactText(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  const normalized = text.replace(/\s+/g, ' ').trim()
+  if (normalized.length <= maxChars) return normalized
+  // Keep as many complete sentences as fit when the last boundary uses most of the budget.
+  const truncated = normalized.slice(0, maxChars)
+  let lastSentenceEnd = -1
+  for (const match of truncated.matchAll(/[.!?](?=\s|$)/g)) {
+    if (match.index !== undefined && match.index + 1 >= Math.floor(maxChars * 0.7)) {
+      lastSentenceEnd = match.index + 1
+    }
+  }
+  if (lastSentenceEnd > 0) return normalized.slice(0, lastSentenceEnd).trimEnd()
+  const slice = normalized.slice(0, maxChars - 1)
+  const lastSpace = slice.lastIndexOf(' ')
+  const cut = lastSpace >= Math.floor((maxChars - 1) * 0.6) ? slice.slice(0, lastSpace) : slice
+  return `${cut.trimEnd()}…`
+}
+
+function isStringLiteralUnion(anyOf: unknown): anyOf is Array<{ const: string; type: string }> {
+  return (
+    Array.isArray(anyOf) &&
+    anyOf.length > 0 &&
+    anyOf.every(
       (entry) =>
         Boolean(entry) &&
         typeof entry === 'object' &&
@@ -43,43 +85,78 @@ function compactSchemaNode(node: unknown, depth: number): unknown {
         typeof (entry as { const?: unknown }).const === 'string' &&
         (entry as { type?: unknown }).type === 'string'
     )
-  ) {
+  )
+}
+
+function compactDescription(description: string, depth: number, profile: CompactProfile, propertyName?: string): string | undefined {
+  if (depth === 0) return profile.toolDescription > 0 ? compactText(description, profile.toolDescription) : undefined
+  if (propertyName === 'clientRequestId' && /retry the same call/i.test(description)) return undefined
+  const maxChars = propertyName && ESSENTIAL_CONSTRAINT_FIELDS.has(propertyName)
+    ? profile.essentialPropertyDescription
+    : profile.propertyDescription
+  return maxChars > 0 ? compactText(description, maxChars) : undefined
+}
+
+function compactSchemaNode(node: unknown, depth: number, profile: CompactProfile, propertyName?: string): unknown {
+  if (!node || typeof node !== 'object') return node
+  if (Array.isArray(node)) return node.map((item) => compactSchemaNode(item, depth + 1, profile))
+  const record = node as Record<string, unknown>
+  // Collapse TypeBox literal unions (`anyOf: [{ const: 'a', type: 'string' }, ...]`) into a compact string enum
+  // when no explicit `enum` is already present.
+  if (record.enum === undefined && isStringLiteralUnion(record.anyOf)) {
     const out: Record<string, unknown> = {
       type: 'string',
-      enum: record.anyOf.map((entry) => (entry as { const: string }).const)
+      enum: record.anyOf.map((entry) => entry.const)
     }
-    if (typeof record.description === 'string') {
-      if (depth === 0) out.description = compactText(record.description, COMPACT_DESCRIPTION_CHARS)
-      else if (record.description.length <= COMPACT_PROPERTY_DESCRIPTION_CHARS && !/retry the same call/i.test(record.description)) {
-        out.description = record.description
+    for (const [key, value] of Object.entries(record)) {
+      if (key === 'anyOf' || key === 'type' || (key === 'additionalProperties' && value === false && profile.dropClosedObjects)) continue
+      if (key === 'description' && typeof value === 'string') {
+        const compacted = compactDescription(value, depth, profile, propertyName)
+        if (compacted !== undefined) out[key] = compacted
+        continue
       }
+      out[key] = compactSchemaNode(value, depth + 1, profile)
     }
     return out
   }
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(record)) {
+    if (key === 'additionalProperties' && value === false && profile.dropClosedObjects) continue
     if (key === 'description' && typeof value === 'string') {
-      if (depth >= 1 && (value.length > COMPACT_PROPERTY_DESCRIPTION_CHARS || /retry the same call/i.test(value))) continue
-      out[key] = depth === 0 ? compactText(value, COMPACT_DESCRIPTION_CHARS) : value
+      const compacted = compactDescription(value, depth, profile, propertyName)
+      if (compacted !== undefined) out[key] = compacted
       continue
     }
-    out[key] = compactSchemaNode(value, depth + 1)
+    if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const nextProps: Record<string, unknown> = {}
+      for (const [propName, propSchema] of Object.entries(value as Record<string, unknown>)) {
+        nextProps[propName] = compactSchemaNode(propSchema, depth + 1, profile, propName)
+      }
+      out[key] = nextProps
+      continue
+    }
+    out[key] = compactSchemaNode(value, depth + 1, profile)
   }
   return out
 }
 
-/**
- * Compacts a Mousse tool's `tools/list` entry so runtimes with a tight eager MCP schema budget
- * (Antigravity `agy` drops larger tools once cumulative MCP schema bytes pass ~64 KiB) keep core
- * tools like `delegate_task` instead of silently omitting them. Parameter names, types, enums and
- * `required` fields stay intact; full prose already lives in `mousseOrchestrationInstructions`.
- */
-export function compactListedTool<T extends Pick<MousseTool, 'name' | 'description' | 'inputSchema' | 'alwaysLoad'>>(tool: T): T {
+type ListableTool = Pick<MousseTool, 'name' | 'description' | 'inputSchema' | 'alwaysLoad'>
+
+function compactWithProfile<T extends ListableTool>(tool: T, profile: CompactProfile): T {
   return {
     ...tool,
-    description: compactText(tool.description, COMPACT_DESCRIPTION_CHARS),
-    inputSchema: compactSchemaNode(tool.inputSchema, 0) as JsonSchema
+    description: profile.toolDescription > 0 ? compactText(tool.description, profile.toolDescription) : '',
+    inputSchema: compactSchemaNode(tool.inputSchema, 0, profile) as JsonSchema
   }
+}
+
+/**
+ * Compacts one Mousse tool's `tools/list` entry using the richest compact profile so runtimes with
+ * a tight eager MCP schema budget keep essential field constraints, parameter names, types, enums
+ * and `required` fields intact while collapsing TypeBox string-literal unions.
+ */
+export function compactListedTool<T extends ListableTool>(tool: T): T {
+  return compactWithProfile(tool, DEFAULT_COMPACT_PROFILE)
 }
 
 /** Default check for runtimes whose eager MCP tool budget needs compact Mousse schemas. */
@@ -88,7 +165,7 @@ export function isCompactSchemaProvider(provider: string): boolean {
 }
 
 /** One Mousse tool as `tools/list` gives it; an `alwaysLoad` tool says so in its `_meta`. */
-export function listedTool(tool: Pick<MousseTool, 'name' | 'description' | 'inputSchema' | 'alwaysLoad'>, options?: { compact?: boolean }) {
+export function listedTool(tool: ListableTool, options?: { compact?: boolean }) {
   const effective = options?.compact ? compactListedTool(tool) : tool
   return {
     name: effective.name,
@@ -96,6 +173,28 @@ export function listedTool(tool: Pick<MousseTool, 'name' | 'description' | 'inpu
     inputSchema: effective.inputSchema as { type: 'object'; properties?: Record<string, object> },
     ...(effective.alwaysLoad ? { _meta: { [ALWAYS_LOAD_META]: true } } : {})
   }
+}
+
+function listedToolsBytes(tools: readonly ReturnType<typeof listedTool>[]): number {
+  return Buffer.byteLength(JSON.stringify({ tools }), 'utf8')
+}
+
+/**
+ * Renders a full `tools/list` catalogue within `budgetBytes` (default 64 KiB for Antigravity).
+ * Leaves the listing untouched when it already fits; otherwise steps through `COMPACT_PROFILES`,
+ * trimming tool prose and non-essential field descriptions before touching essential field constraints
+ * and never dropping a tool.
+ */
+export function compactListedTools(tools: readonly ListableTool[], budgetBytes: number = COMPACT_TOOLS_LIST_BUDGET_BYTES) {
+  const full = tools.map((tool) => listedTool(tool))
+  if (listedToolsBytes(full) <= budgetBytes) return full
+  let best = full
+  for (const profile of COMPACT_PROFILES) {
+    const rendered = tools.map((tool) => listedTool(compactWithProfile(tool, profile)))
+    best = rendered
+    if (listedToolsBytes(rendered) <= budgetBytes) return rendered
+  }
+  return best
 }
 
 /** The MCP relay (`mousse-relay`) a turn attaches: its URL on the same listener, and the catalogue revision. */
@@ -339,8 +438,9 @@ export class MousseMcpServer implements McpAttachmentProvider {
       // A bot's thread tools follow the run the credential acts for now (`ToolListing.botTurnTools`).
       const current = credentials.current(resolved.tokenHash) ?? resolved
       const compact = (this.options.compactToolSchemas ?? isCompactSchemaProvider)(current.provider)
+      const tools = registry.listForThread(resolved.threadId, current.runId)
       return {
-        tools: registry.listForThread(resolved.threadId, current.runId).map((tool) => listedTool(tool, { compact }))
+        tools: compact ? compactListedTools(tools) : tools.map((tool) => listedTool(tool))
       }
     })
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
