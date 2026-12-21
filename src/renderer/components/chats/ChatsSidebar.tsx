@@ -16,7 +16,8 @@ import { useChatsStore } from '../../stores/chatsStore'
 import { botFaceState, useBotsPolling, useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { BotHoverCard } from '../bots/BotHoverCard'
-import { botRowLine } from '../bots/botChatShape'
+import { presenceRow } from '../bots/botChatShape'
+import { summaryPresence } from '../../../shared/bots/personal/presence'
 import { formatMessageTime } from '../../chat/components/agent-elements/utils/message-time'
 import { Collapse } from '../ui/Collapse'
 import { useReplyPreviews } from '../../lib/replyPreviewSetting'
@@ -60,8 +61,9 @@ function SectionHeading({ title, open, onToggle, children }: { title: string; op
 
 /**
  * One bot in the Bots list: its face, its name and the time of its latest message, and under them what it does now in
- * coloured words (`botRowLine`). An idle bot shows its latest reply there instead, when reply previews are on, and its
- * face sleeps. Unread messages show as a count until its chat opens, and a bot marked unread here as a dot. A pinned
+ * coloured words (its presence, `presenceRow`). An idle bot shows its latest reply there instead, when reply previews are
+ * on, and its face sleeps. The bot whose chat is open shows no live line: its chat says what it does, so its row shows
+ * only its latest reply, when reply previews are on. Unread messages show as a count until its chat opens, and a bot marked unread here as a dot. A pinned
  * bot shows a pin, a muted one a bell struck through, and a hidden one (shown by Show hidden) fades with an eye struck
  * through. A right-click, or the menu key, opens its menu.
  */
@@ -69,9 +71,11 @@ function BotRow({ bot, marks, active, happyUntil, stale = false, matchSnippet, o
   // A bot of another computer that can't be reached now: its row fades and says so, and its face dozes under a moon.
   const away = Boolean(bot.lives?.offline)
   // One whose computer's list could not be read just now: faded, its state as last known.
-  const line = away ? { tone: 'idle' as const, text: 'Offline', resting: true } : stale ? { tone: 'idle' as const, text: 'Last known', resting: true } : botRowLine(bot)
+  const line = away ? { tone: 'idle' as const, text: 'Offline', resting: true } : stale ? { tone: 'idle' as const, text: 'Last known', resting: true } : presenceRow(summaryPresence(bot))
+  // Its chat is open: that chat says what it does now, once.
+  const said = away || stale || !active
   const replyPreviews = useReplyPreviews()
-  const preview = matchSnippet ?? (line.resting && replyPreviews && !away && !stale ? bot.lastReply : undefined)
+  const preview = matchSnippet ?? ((line.resting || !said) && replyPreviews && !away && !stale ? bot.lastReply : undefined)
   const time = bot.last ? formatMessageTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread
   const markedUnread = !active && !unread && Boolean(marks.unread)
@@ -90,7 +94,7 @@ function BotRow({ bot, marks, active, happyUntil, stale = false, matchSnippet, o
       </span>
       {preview
         ? <span className="bot-row-state bot-row-preview" data-tone="idle">{preview}</span>
-        : <span className="bot-row-state" data-tone={line.tone}>{line.text}</span>}
+        : said && <span className="bot-row-state" data-tone={line.tone}>{line.text}</span>}
     </span>
   </button>
 }
@@ -117,7 +121,7 @@ function botRowAction(bot: BotSummary, action: BotRowAction, checklistHidden: bo
   // About is a panel of the bot's chat: the chat opens first.
   else if (action === 'about') void useChatsStore.getState().openBot(bot.id).then(() => { if (useChatsStore.getState().activeBotId === bot.id) useBotsStore.setState({ aboutOpen: true }) })
   else if (action === 'rename' || action === 'look' || action === 'delete') useBotsStore.setState({ dialog: { kind: action, botId: bot.id }, error: null })
-  else if (action === 'pause') void (bot.state === 'paused' ? store.resume(bot.id) : store.pause(bot.id))
+  else if (action === 'pause') void (summaryPresence(bot).state === 'paused' ? store.resume(bot.id) : store.pause(bot.id))
   else if (action === 'private') void store.makePrivate(bot.id)
 }
 
@@ -127,7 +131,7 @@ function botRowAction(bot: BotSummary, action: BotRowAction, checklistHidden: bo
  * and this one (its list of devices is not shown here, so it is always offered).
  */
 function botSetupTarget(bot: BotSummary): NonNullable<BotRowMenuTarget['setup']> {
-  const paused = bot.state === 'paused'
+  const paused = summaryPresence(bot).state === 'paused'
   const builtIn = bot.builtIn ? { builtIn: true } : {}
   if (!bot.lives) return { paused, canWall: bot.reach !== undefined && bot.reach !== 'this_computer', ...builtIn }
   const off = botSetupBlock(bot)

@@ -372,9 +372,6 @@ describe('the transcript', () => {
 })
 
 describe('while it works', () => {
-  const presence = () => host.querySelector('.chat-conversation-header .bot-presence')
-  const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
-
   it('keeps its typing bubble under the owner’s newest message: one on its way, then the same one saved', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]
     fake.live.inbox = { activationId: 'act1' }
@@ -923,19 +920,19 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     ]
   })
 
-  const presence = () => host.querySelector<HTMLElement>('.chat-conversation-header .bot-presence')!
+  // The header's jobs button: the header says nothing live of its own.
+  const jobs = () => host.querySelector<HTMLElement>('.chat-conversation-header .bot-header-jobs')!
   const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
 
-  it('names its work in the header ("working · Vacuum comparison +1"), whose list has each piece with Stop; the chat stays free', async () => {
+  it('counts its work on the header’s jobs button, whose list has each piece with Stop; the chat stays free', async () => {
     await open(working)
-    // What the work running longest does, its title, and how many more; the sticker says what that work does now.
-    expect(presence().textContent).toBe('working · Vacuum comparison +1')
+    expect(jobs().getAttribute('aria-label')).toBe('Jobs, 2 running')
+    expect(host.querySelector('.chat-conversation-header .bot-header-who')!.textContent).toBe(working.name)
     expect(sticker()?.getAttribute('data-kind')).toBe('working')
     await act(async () => fake.emit.activity('inbox', { icon: 'search', text: 'searching the web', highlight: 'vacuum', live: true }, 'act_w1'))
-    expect(sticker()?.getAttribute('data-kind')).toBe('search')
     // No strip above the composer: the list opens from the header.
     expect(document.querySelector('.bot-work')).toBeNull()
-    await click(presence())
+    await click(jobs())
     expect([...document.querySelectorAll('.bot-work-line')].map((line) => line.textContent)).toEqual(['Vacuum comparisonsearching the web vacuum · 4 min', 'Train timesqueued'])
     // The chat is free: nothing typing, and the composer sends.
     expect(transcript().querySelector('.bot-typing')).toBeNull()
@@ -948,18 +945,17 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     const asked = { id: 'act_w3', title: 'Flat hunt', status: 'paused' as const, waitsFor: 'answer' as const, startedAt: new Date(Date.now() - 4 * 60_000).toISOString() }
     const held = { id: 'act_w4', title: 'Vacuums', status: 'paused' as const, startedAt: new Date(Date.now() - 4 * 60_000).toISOString() }
     await open({ ...working, state: 'needs_you', stateText: 'Asked: Which flat?', work: [asked, held] })
-    await click(presence())
+    await click(jobs())
     expect([...document.querySelectorAll('.bot-work-line')].map((line) => line.textContent)).toEqual(['Flat huntwaiting on you · 4 min', 'Vacuumsheld · 4 min'])
     await click(button('Stop Flat hunt'))
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'act_w3'])
   })
 
-  it('work that runs leads the header and its list ahead of work held for hours, whose tooltips sit beside the list', async () => {
+  it('work that runs leads its list ahead of work held for hours, whose tooltips sit beside the list', async () => {
     const held = { id: 'act_w5', title: 'Disk cleanup', status: 'paused' as const, startedAt: new Date(Date.now() - 30 * 60 * 60_000).toISOString(), scheduled: true as const }
     const running = { ...working.work![0]!, startedAt: new Date().toISOString() }
     await open({ ...working, work: [held, running, working.work![1]!] })
-    expect(presence().textContent).toBe('working · Vacuum comparison +2')
-    await click(presence())
+    await click(jobs())
     expect([...document.querySelectorAll('.bot-work-title')].map((title) => title.textContent)).toEqual(['Vacuum comparison', 'Disk cleanup', 'Train times'])
     expect(document.querySelector('.bot-work')!.getAttribute('data-tooltip-placement')).toBe('outside')
   })
@@ -967,7 +963,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
   it('work on a model the owner named says which in its line, with the details on hover', async () => {
     const detail = 'Opus 5.5 on Claude Code, high reasoning, for this work only'
     await open({ ...working, work: [{ ...working.work![0]!, model: { name: 'Opus 5.5', detail } }] })
-    await click(presence())
+    await click(jobs())
     const line = document.querySelector('.bot-work-line')!
     expect(line.textContent).toBe('Vacuum comparisonworking · Opus 5.5 · 4 min')
     expect(line.querySelector('[title]')!.getAttribute('title')).toBe(detail)
@@ -976,7 +972,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
   it("work with subagents running says how many in its row's details, each one's title, model and entry on hover, and keeps its Stop", async () => {
     const subagents = [{ title: 'Prices', model: 'Some Model on OpenRouter' }, { title: 'Reviews', model: 'Haiku 5.5 on Claude Code, low reasoning', lacks: ['run commands'] }]
     await open({ ...working, work: [{ ...working.work![0]!, subagents }] })
-    await click(presence())
+    await click(jobs())
     const line = document.querySelector('.bot-work-line')!
     expect(line.textContent).toBe('Vacuum comparisonworking · 2 subagents · 4 min')
     expect(line.querySelector('.bot-work-subagents')!.getAttribute('title')).toBe("Prices · Some Model on OpenRouter\nReviews · Haiku 5.5 on Claude Code, low reasoning · can't run commands there")
@@ -984,12 +980,13 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'act_w1'])
   })
 
-  it("the chat's own turn types and has Stop; the header still opens the work", async () => {
+  it("the chat's own turn types in its one bubble, with how many more run, and has Stop; the header still opens the work", async () => {
     await open({ ...working, chat: { activationId: 'act_c1' } })
-    expect(transcript().querySelector('.bot-typing')).not.toBeNull()
-    expect(presence().textContent).toBe('typing…')
+    expect(transcript().querySelectorAll('.bot-typing')).toHaveLength(1)
+    expect(transcript().querySelector('.bot-typing-more')?.textContent).toBe('+2 more')
+    expect(sticker()?.getAttribute('data-kind')).toBe('typing')
     expect(button('Stop run')).toBeDefined()
-    await click(presence())
+    await click(jobs())
     expect(document.querySelectorAll('.bot-work-line')).toHaveLength(2)
   })
 
@@ -1018,8 +1015,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         { id: 't2', name: 'Typing dots', createdAt: ago(3), updatedAt: ago(3), modelOverride: { llmProvider: 'claude-subscription', instanceId: 'claude', model: 'claude-sonnet-4', name: 'Claude Sonnet 4' } }
       ] })
       await open({ ...inbox, state: 'working', chat: { activationId: 'act_c1' }, threads: [...active, thread('t7', 'Quick check', 'running', 2)] })
-      expect(presence().textContent).toBe('typing…')
-      await click(presence())
+      await click(jobs())
       const list = document.querySelector('[aria-label="Threads it started"]')!
       const icon = (title: string) => list.querySelector(`[title="Open ${title}"] [data-provider-icon]`)?.getAttribute('data-provider-icon')
       expect(icon('Dictation')).toBe('openai')
@@ -1029,8 +1025,8 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     it('lists working threads first, then those waiting on you, each with its state, project and last update; the rest under Recent', async () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
-      expect(presence().textContent).toBe('Managing 2 threads')
-      await click(presence())
+      expect(jobs().getAttribute('aria-label')).toBe('Jobs, 2 running')
+      await click(jobs())
       expect(rows().slice(0, 2)).toEqual([['Dictation', 'working', 'working'], ['Typing dots', 'waiting on you', 'waiting']])
       expect(document.querySelector('.bot-thread-meta')!.textContent).toBe('Mousse · updated 1m ago')
       expect(recent()).toBe('Recent4')
@@ -1041,7 +1037,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
       const fold = () => document.querySelector('.bot-work-fold')!
       const more = () => document.querySelector<HTMLButtonElement>('.bot-work-more')!
-      await click(presence())
+      await click(jobs())
       expect(fold().hasAttribute('inert')).toBe(true)
       expect(more().textContent).toBe('Show more4')
       await click(more())
@@ -1052,7 +1048,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       // Unfolded, closed by a click away and opened again: folded.
       await click(more())
       await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
-      await click(presence())
+      await click(jobs())
       expect(fold().hasAttribute('inert')).toBe(true)
       // The arrow keys pass over the folded rows: from the last working row to Show more.
       await act(async () => document.querySelector<HTMLElement>('.bot-thread-line[data-tone="waiting"]')!.focus())
@@ -1064,7 +1060,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       opened.ids.length = 0
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
       // From the keyboard: the list opens on the first row.
-      await act(async () => presence().focus())
+      await act(async () => jobs().focus())
       await keydown('ArrowDown')
       expect(document.activeElement?.textContent).toContain('Dictation')
       await keydown('ArrowDown')
@@ -1073,11 +1069,11 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       expect(document.activeElement?.textContent).toContain('Dictation')
       await keydown('Escape')
       expect(document.querySelector('.bot-work')).toBeNull()
-      expect(document.activeElement).toBe(presence())
-      await click(presence())
+      expect(document.activeElement).toBe(jobs())
+      await click(jobs())
       await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
       expect(document.querySelector('.bot-work')).toBeNull()
-      await click(presence())
+      await click(jobs())
       await click(document.querySelector('.bot-thread-line[data-tone="waiting"]'))
       expect(opened.ids).toEqual(['t2'])
       // In the bot's chat pane: the sidebar stays on Chats.
@@ -1096,7 +1092,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         if (list) hiddenAtFocus.push(list.style.visibility === 'hidden')
         focus.call(this, options)
       })
-      await act(async () => presence().focus())
+      await act(async () => jobs().focus())
       await keydown('ArrowDown')
       expect(document.activeElement?.textContent).toContain('Dictation')
       expect(hiddenAtFocus).toEqual([false])
@@ -1107,11 +1103,11 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     it('Tab keeps the order beside the line: in from the line, back with Shift+Tab, and on past the list from its end', async () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
       const tab = async (shiftKey = false) => { await act(async () => { (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })) }); await act(async () => {}) }
-      await click(presence())
+      await click(jobs())
       await tab()
       expect(document.activeElement?.textContent).toContain('Dictation')
       await tab(true)
-      expect(document.activeElement).toBe(presence())
+      expect(document.activeElement).toBe(jobs())
       await tab()
       const list = document.querySelector<HTMLElement>('.bot-work')!
       const controls = [...list.querySelectorAll<HTMLElement>('button')].filter((item) => !item.closest('[inert]'))
@@ -1120,11 +1116,11 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       expect(document.querySelector('.bot-work')).toBeNull()
       // Whatever follows the line in the header, never the line itself or nothing.
       const next = document.activeElement as HTMLElement
-      expect(next).not.toBe(presence())
+      expect(next).not.toBe(jobs())
       expect(next).not.toBe(document.body)
-      expect(presence().compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(jobs().compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       // Tab in a row's right-click menu is the menu's: the list does not take focus back to the line.
-      await click(presence())
+      await click(jobs())
       const row = document.querySelector('.bot-thread-line[data-tone="working"]')!
       await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
       const item = document.querySelector<HTMLElement>('.thread-ref-menu [role="menuitem"]')!
@@ -1135,7 +1131,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     it('closes when Settings opens over the app, instead of staying above it', async () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
-      await click(presence())
+      await click(jobs())
       expect(document.querySelector('.bot-work')).not.toBeNull()
       await act(async () => { useAppStore.setState({ settingsOpen: true }) })
       expect(document.querySelector('.bot-work')).toBeNull()
@@ -1146,7 +1142,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       const writeText = vi.fn(async () => undefined)
       Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
-      await click(presence())
+      await click(jobs())
       const row = document.querySelector('.bot-thread-line[data-tone="working"]')!
       await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
       const item = () => document.querySelector<HTMLElement>('.thread-ref-menu [role="menuitem"]')
@@ -1166,7 +1162,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       const request = vi.fn(async () => ({ thread: { id: 't7', name: 'Quick check', createdAt: ago(2), updatedAt: ago(2) } }))
       ;(window as unknown as { mousse: { platformRequest: unknown } }).mousse.platformRequest = { request }
       await open({ ...inbox, state: 'working', stateText: 'Managing Quick check', threads: [{ ...thread('t7', 'Quick check', 'running', 2), hidden: true }, thread('t1', 'Dictation', 'running', 1)] })
-      await click(presence())
+      await click(jobs())
       const metas = [...document.querySelectorAll('.bot-thread-meta')].map((meta) => meta.textContent)
       expect(metas).toEqual(['Hidden · Mousse · updated 2m ago', 'Mousse · updated 1m ago'])
       // Only the hidden one has Show in sidebar, named for the thread.
@@ -1180,8 +1176,8 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     it('a free bot whose threads all ended still opens their list', async () => {
       await open({ ...inbox, threads: threads.filter((item) => item.status === 'done' || item.status === 'failed') })
-      expect(presence().textContent).toBe('free')
-      await click(presence())
+      expect(jobs().getAttribute('aria-label')).toBe('Jobs')
+      await click(jobs())
       expect(rows().map(([title]) => title)).toEqual(['Broken', 'Old run'])
       // Nothing runs, so Recent shows unfolded with no Show more.
       expect(document.querySelector('.bot-work-fold')!.hasAttribute('inert')).toBe(false)
@@ -1194,7 +1190,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       try {
         // Nothing works and nothing is recent, yet the line opens: See all is there.
         await open({ ...inbox, threads: [] })
-        await click(presence())
+        await click(jobs())
         const all = document.querySelector<HTMLButtonElement>('.bot-thread-all')!
         expect(all.textContent).toBe('See all 2 threads')
         await click(all)
@@ -1215,8 +1211,9 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       useAppStore.setState({ threads: [row('t1', 1), row('t2', 3), row('old', 600)] as never, threadsSidebarView: 'projects', sidebarMode: 'threads' })
       try {
         await open({ ...inbox, state: 'working', threads: [thread('t1', 'Dictation', 'running', 1), thread('t2', 'Typing dots', 'on_hold', 3), thread('t3', 'Old run', 'done', 30)] })
-        expect(presence().textContent).toBe('Managing Dictation')
-        await click(presence())
+        // Only the thread that works counts: the one on hold doesn't keep it busy.
+        expect(jobs().getAttribute('aria-label')).toBe('Jobs, 1 running')
+        await click(jobs())
         expect(document.querySelector('[aria-label="Threads it started"]')!.textContent).toContain('Dictation')
         expect(document.querySelector('.bot-thread-held')!.textContent).toBe('On hold1')
         expect([...document.querySelector('[aria-label="On hold"]')!.querySelectorAll('.bot-thread-title')].map((title) => title.textContent)).toEqual(['Typing dots'])
@@ -1273,14 +1270,14 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         await act(async () => useChatsStore.getState().activate('p1'))
         await act(async () => root.render(createElement(ChatWorkspace)))
         await act(async () => useChatsStore.getState().openBot(desk.id))
-        await click(presence())
+        await click(jobs())
         const all = () => document.querySelector<HTMLButtonElement>('.bot-thread-all')
         expect(all()?.textContent).toBe('See all 2 threads')
         await click(all())
         expect(useThreadFilterStore.getState().botIds).toEqual([desk.id])
 
         await act(async () => useChatsStore.getState().openBot(inbox.id))
-        await click(presence())
+        await click(jobs())
         expect(all()?.textContent).toBe('See all 2 threads')
       } finally {
         useComputersStore.setState(NO_COMPUTERS)
@@ -1325,7 +1322,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         // The Studio thread waits on the owner, but nothing there can be answered from here: no read of its requests.
         expect(pendingQuestions).not.toHaveBeenCalledWith(`${STUDIO}:s1`)
         expect(pendingQuestions).not.toHaveBeenCalledWith('nod_00000000000000000000000004:o1')
-        await click(presence())
+        await click(jobs())
         const line = (title: string) => [...document.querySelectorAll<HTMLButtonElement>('.bot-thread-line')].find((row) => row.querySelector('.bot-thread-title')?.textContent === title)!
         expect(line('On Studio').querySelector('.bot-thread-meta')!.textContent).toBe('on Studio, not reachable from here · updated 1m ago')
         expect(line('On Studio').getAttribute('aria-disabled')).toBe('true')
@@ -1337,11 +1334,11 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         expect(opened.ids).toEqual([`${LAPTOP}:l1`])
         // Once this computer reaches Studio too, its thread opens from the list as well.
         await act(async () => useComputersStore.setState({ byNode: { ...useComputersStore.getState().byNode, [STUDIO]: { node: STUDIO, name: 'Studio', online: true } as never } }))
-        await click(presence())
+        await click(jobs())
         await click(line('On Studio'))
         expect(opened.ids).toEqual([`${LAPTOP}:l1`, `${STUDIO}:s1`])
         expect(pendingQuestions).toHaveBeenCalledWith(`${STUDIO}:s1`)
-        await click(presence())
+        await click(jobs())
         expect(line('On Office').querySelector('.bot-thread-meta')!.textContent).toBe('on Office, not reachable from here · updated 4m ago')
         await click(line('On Office'))
         expect(opened.ids).toEqual([`${LAPTOP}:l1`, `${STUDIO}:s1`])

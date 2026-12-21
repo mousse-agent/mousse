@@ -8,6 +8,7 @@ import type { ComputerFailureKind } from '../../bridge/computerErrors'
 import type { BotLane, BuiltInBot } from './definition'
 import type { BotFileAsk } from './fileAccess'
 import type { BotServerAsk } from './localServers'
+import type { BotPresence } from './presence'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -250,6 +251,12 @@ export interface BotSummary {
    */
   systemEdited?: true | 'behind'
   look: BotLook
+  /**
+   * What it is doing now, decided in one place by its service (`decidePresence`): the window draws this and nothing else
+   * for status. Absent from older services; read it with `summaryPresence`.
+   */
+  presence?: BotPresence
+  /** Older status fields, kept for the phone app until it reads `presence`. Windows read `presence`. */
   state: BotState
   /** A shown open ask or question needs an answer; absent while paused, independent of errors. */
   needsOwner?: true

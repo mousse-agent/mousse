@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot's chat shows one live bubble at most, with "+2 more" when several things run, and says what the bot is doing in one place.
 - Bots now reply in one message: a question sits inside the reply, a job's report is no longer followed by a second reply, and bots ask fewer questions.
 - Hosted Group chats stay connected while idle instead of dropping and reconnecting behind proxies.
 - Bots no longer say "Waiting for internet" when your computer is only busy, and when the internet is really gone they show it once and carry on by themselves when it is back.

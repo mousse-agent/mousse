@@ -209,6 +209,8 @@ describe('work that asks', () => {
     expect(f.store.activation(flats.workId)).toMatchObject({ status: 'blocked', endReason: 'question' })
     expect(mainDispatches(flats.workId)).toHaveLength(1)
     expect(summary()).toMatchObject({ state: 'needs_you', stateText: `Asked: ${FLATS.question}` })
+    // One presence: it waits on the owner, and the chat's one live bubble is the job that runs, never the one that waits.
+    expect(summary().presence).toEqual({ state: 'needs_you', line: `Asked: ${FLATS.question}`, lead: { activationId: movers.workId, kind: 'work', line: 'Working on Movers' }, more: 0 })
   })
 })
 

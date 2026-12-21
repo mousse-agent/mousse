@@ -43,12 +43,14 @@ async function ask(text = 'Top science news', key = 'm1'): Promise<{ id: string 
 }
 
 /** What the chat shows of the internet: messages that say so, and the bot's live state. */
-function internetShown(): { posted: string[]; stateText: string; waiting?: string } {
+function internetShown(): { posted: string[]; stateText: string; waiting?: string; presence?: string } {
   const summary = f.bots.service.get(botId).summary
   return {
     posted: chatOf(f, botId).filter((message) => /internet/i.test(message.text ?? '') || message.id.endsWith('_offline')).map((message) => message.text ?? message.id),
     stateText: summary.stateText,
-    ...(summary.waiting ? { waiting: summary.waiting } : {})
+    ...(summary.waiting ? { waiting: summary.waiting } : {}),
+    // What the window draws: the state, and the live bubble's line.
+    ...(summary.presence?.state === 'offline' ? { presence: `${summary.presence.state} · ${summary.presence.lead?.line}` } : {})
   }
 }
 
@@ -91,7 +93,7 @@ describe('a run that could not reach its provider asks the monitor', () => {
     await finish(f, payload, 'failed', { outcome: { error: UNAVAILABLE } })
     await net.answer(false)
     expect(f.store.activation(activation.id)).toMatchObject({ status: 'running', offline: true })
-    expect(internetShown()).toEqual({ posted: [], stateText: 'Waiting for internet', waiting: 'internet' })
+    expect(internetShown()).toEqual({ posted: [], stateText: 'Waiting for internet', waiting: 'internet', presence: 'offline · Waiting for internet' })
     expect(f.bots.service.get(botId).summary.chat).toMatchObject({ activationId: activation.id, offline: true })
     expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
     await net.back()
@@ -126,7 +128,7 @@ describe('while the monitor finds the internet gone', () => {
     expect(net.checks).toBe(0)
     // Their provider's host is checked from now on.
     expect(net.waitingFor).toContain(PI.instanceId)
-    expect(internetShown()).toEqual({ posted: [], stateText: 'Waiting for internet', waiting: 'internet' })
+    expect(internetShown()).toEqual({ posted: [], stateText: 'Waiting for internet', waiting: 'internet', presence: 'offline · Waiting for internet' })
     await net.back()
     for (const id of [chat.id, work.activationId]) {
       expect(f.store.activation(id)).toMatchObject({ status: 'running', offline: false })
