@@ -26,11 +26,16 @@ let host: HTMLElement
 let slot: HTMLElement
 let calls: string[]
 let state: NativeBrowserState
+/** Main's push of a thread's tabs (`browser:changed`); the store follows it once per window page, so it outlives a test. */
+let push: ((next: NativeBrowserState) => void) | undefined
+/** Holds main's reply to an open until the test lets it through; absent, the reply comes at once. */
+let openReply: Promise<void> | undefined
 
 beforeEach(() => {
   useAppStore.setState({ profileId: 'prf_one', sidebarMode: 'chats' })
   useNativeBrowserStore.setState({ profileId: null, byThread: {}, panelShowing: true })
   calls = []
+  openReply = undefined
   state = { profileId: 'prf_one', threadId: HOME, tabs: [], selectedId: null }
   const page = (id: string) => ({ id, url: '', title: '', loading: false, canGoBack: false, canGoForward: false })
   // Main's side as far as the panel sees it: it answers for the thread named, and lists the tabs it keeps.
@@ -40,6 +45,9 @@ beforeEach(() => {
       const id = `tab-${state.tabs.length + 1}`
       calls.push(`open ${threadId}`)
       state = { ...state, tabs: [...state.tabs, page(id)], selectedId: id }
+      // As main does: the window hears of the new tab before the open's own reply.
+      push?.(state)
+      await openReply
       return state
     },
     select: async (threadId, id) => { calls.push(`select ${threadId} ${id}`); state = { ...state, selectedId: id }; return state },
@@ -52,7 +60,7 @@ beforeEach(() => {
     navigate: async () => {},
     history: async () => {},
     place: async () => {},
-    onState: () => () => {}
+    onState: (listener) => { push = listener; return () => {} }
   }
   ;(window as unknown as { mousse: unknown }).mousse = { nativeBrowser: api }
   host = document.createElement('div')
@@ -76,8 +84,9 @@ const text = (node: Element | null | undefined) => node?.textContent?.trim()
 const pickerRows = () => [...slot.querySelectorAll('.surface-picker .surface-menu-row')].map((row) => text(row))
 const stripTabs = () => [...slot.querySelectorAll<HTMLElement>('.main-view-tab')]
 
+let side: ReturnType<typeof useBotSidePanel> | undefined
 function Panel({ bot }: { bot: BotSummary }) {
-  const side = useBotSidePanel(bot.id)
+  side = useBotSidePanel(bot.id)
   return createElement(BotSidePanel, { bot, state: side, folder: null, file: null, onFile: () => {} })
 }
 
@@ -100,6 +109,30 @@ describe("a bot's browser in its side panel", () => {
     expect(calls.at(-1)).toBe(`close ${HOME} tab-1`)
     expect(stripTabs()).toEqual([])
     expect(pickerRows()).toContain('Browser')
+  })
+
+  it('opens one tab for one Browser picked in the open panel, whichever of main\'s push and reply the panel hears first', async () => {
+    for (const pushFirst of [true, false]) {
+      forgetBotSides()
+      calls = []
+      state = { profileId: 'prf_one', threadId: HOME, tabs: [], selectedId: null }
+      let reply = () => {}
+      openReply = pushFirst ? new Promise<void>((resolve) => { reply = resolve }) : undefined
+      act(() => root.render(createElement(Panel, { bot: localBot })))
+      await settle()
+      // Show side panel: the open panel's picker.
+      act(() => side!.toggle())
+      const browser = [...slot.querySelectorAll<HTMLButtonElement>('.surface-picker .surface-menu-row')].find((row) => text(row) === 'Browser')!
+      await act(async () => browser.click())
+      // Main's push is shown before its reply to the open arrives.
+      await settle()
+      reply()
+      await settle()
+      expect(calls.filter((call) => call.startsWith('open'))).toEqual([`open ${HOME}`])
+      expect(stripTabs().map((tab) => [text(tab.querySelector('.main-view-tab-label')), tab.classList.contains('active')]), `push first: ${pushFirst}`)
+        .toEqual([['New tab', true]])
+      act(() => root.render(createElement('div')))
+    }
   })
 
   it('shows tabs main already keeps for the home thread, after a reload of the window', async () => {
