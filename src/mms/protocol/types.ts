@@ -707,6 +707,7 @@ export type ProtocolEventType =
   | 'secrets.requests.changed'
   | 'secrets.shares.changed'
   | 'computerUse.setupRequest.changed'
+  | 'computerUse.driver.changed'
   | 'secrets.changed'
   | 'pty.data'
   | 'pty.exit'

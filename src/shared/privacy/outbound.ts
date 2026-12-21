@@ -170,8 +170,8 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     label: 'Computer use driver (Cua)',
     kind: 'contacted',
     hosts: ['cua.ai'],
-    when: 'When you install the computer use driver from Mousse.',
-    sends: 'a download request for the driver\'s official installer, which then downloads the driver.',
+    when: 'When you install the computer use driver from Mousse, and when Mousse updates the driver it found to the version this Mousse uses.',
+    sends: 'a download request for the driver\'s official installer, which then downloads that version of the driver.',
     sources: ['src/shared/computerUse.ts', 'src/mms/computerUse/ComputerUseDriver.ts']
   },
   {

@@ -35,4 +35,29 @@ describe('downloads store subscription', () => {
     expect(entries).toEqual(['dictation-model:moonshine-base:done'])
     store.resetDownloadsStore()
   })
+
+  it('shows Cua Driver while Mousse updates it, the reason when the update failed, and Retry runs it again', async () => {
+    vi.resetModules()
+    const store = await import('../src/renderer/stores/downloadsStore')
+    const { useAppStore } = await import('../src/renderer/stores/appStore')
+    useAppStore.setState({ profileReady: true })
+    const found = { state: 'found', enabled: true, installable: true, path: '/home/me/.local/bin/cua-driver', source: 'default', pinnedVersion: '0.82.1' }
+    let status: Record<string, unknown> = { ...found, version: '0.73.3', pin: 'older', update: 'waiting' }
+    let changed: () => void = () => undefined
+    const request = vi.fn(async (method: string) => (method === 'computerUse.install' ? { ...found, version: '0.82.1', pin: 'same' } : status))
+    vi.stubGlobal('window', { mousse: { platformRequest: { request }, computerUse: { onDriverChanged: (listener: () => void) => { changed = listener; return () => undefined } } } })
+    store.subscribeToDownloads()
+    const rows = () => store.useDownloadsStore.getState().entries.filter((entry) => entry.kind === 'driver').map((entry) => `${entry.phase}${entry.error ? `: ${entry.error}` : ''}`)
+    changed()
+    await vi.waitFor(() => expect(rows()).toEqual(['queued']))
+    status = { ...status, update: 'running' }
+    changed()
+    await vi.waitFor(() => expect(rows()).toEqual(['downloading']))
+    status = { ...status, update: 'failed', updateError: 'curl: (6) Could not resolve host: github.com' }
+    changed()
+    await vi.waitFor(() => expect(rows()).toEqual(['failed: curl: (6) Could not resolve host: github.com']))
+    store.downloadsActions.retry(store.useDownloadsStore.getState().entries.find((entry) => entry.kind === 'driver')!)
+    await vi.waitFor(() => expect(rows()).toEqual(['done']))
+    store.resetDownloadsStore()
+  })
 })

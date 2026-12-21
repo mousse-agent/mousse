@@ -15,20 +15,24 @@ import { subscribeToUpdates, updateActions, useUpdateStore } from './updateStore
 import type { Rollout, RolloutRow } from '../../shared/updateRollout'
 import { compareVersions } from '../../shared/net/version'
 import { followRollout, readRollout, rolloutActions, rolloutSummary, useRolloutStore } from '../lib/updateRollout'
+import { readWhenIdleAfterBinding } from '../lib/readAfterBinding'
+import type { ComputerUseStatus } from '../../shared/computerUse'
 
 /**
  * Every download Mousse runs, in one list for the downloads indicator (navigation rail and the
  * Settings nav): the app update, the local speech models, the agents Mousse installs or updates,
- * and the updates available for the agent CLIs on this computer. Each source keeps its own state in
+ * the updates available for the agent CLIs on this computer, and Cua Driver while Mousse brings it
+ * to the version it uses (or after that failed). Each source keeps its own state in
  * the main process; this store mirrors their broadcasts, so progress keeps flowing whichever
  * dialog started a download and whether or not it is still open.
  */
 
 /**
  * `computers`: the user's other computers that are online, behind this one and updatable from here, as one row. `rollout`: Update
- * everywhere under way or finished, with a row per computer, until dismissed.
+ * everywhere under way or finished, with a row per computer, until dismissed. `driver`: Cua Driver's update to the version this
+ * Mousse uses.
  */
-export type DownloadKind = 'update' | 'dictation-model' | 'voice-model' | 'agent' | 'computers' | 'rollout'
+export type DownloadKind = 'update' | 'dictation-model' | 'voice-model' | 'agent' | 'computers' | 'rollout' | 'driver'
 
 /** The local speech model kinds, each with its own IPC group. */
 type LocalModelKind = 'dictation-model' | 'voice-model'
@@ -246,6 +250,34 @@ export function applyUpdateState(entries: readonly DownloadEntry[], state: Updat
   return [next, ...without(entries, 'update')]
 }
 
+/**
+ * Cua Driver's row: while Mousse updates it to the version it uses (`waiting` for agents to finish, then `running`), or
+ * after that failed, unless that failure was dismissed. Null otherwise.
+ */
+export function driverEntry(status: ComputerUseStatus | null, dismissedError?: string): DownloadEntry | null {
+  if (!status?.update) return null
+  const base = {
+    id: 'driver', kind: 'driver' as const, sourceId: status.pinnedVersion ?? '', label: 'Cua Driver', operation: 'update' as const,
+    ...(status.version ? { fromVersion: status.version } : {}), ...(status.pinnedVersion ? { toVersion: status.pinnedVersion } : {})
+  }
+  if (status.update === 'failed') {
+    const error = status.updateError ?? 'The update failed.'
+    return error === dismissedError ? null : { ...base, phase: 'failed', error }
+  }
+  return { ...base, phase: status.update === 'waiting' ? 'queued' : 'downloading' }
+}
+
+/** Folds Cua Driver's state into the list: an update that showed and now runs the pinned version says done for a moment. */
+export function applyDriverStatus(entries: readonly DownloadEntry[], status: ComputerUseStatus | null, now: number, dismissedError?: string): DownloadEntry[] {
+  const next = driverEntry(status, dismissedError)
+  if (next) return replace(entries, next)
+  const current = entries.find((entry) => entry.id === 'driver')
+  if (!current || isSettled(current)) return entries.slice()
+  if (isActiveDownload(current) && status?.state === 'found' && (status.pin === 'same' || status.pin === 'newer'))
+    return replace(entries, { ...current, phase: 'done', fromVersion: undefined, settledAt: now })
+  return without(entries, 'driver')
+}
+
 /** Drops done and cancelled entries whose linger time is over. */
 export function pruneSettled(entries: readonly DownloadEntry[], now: number, lingerMs = DOWNLOAD_LINGER_MS): DownloadEntry[] {
   return entries.filter((entry) => !isSettled(entry) || now - (entry.settledAt as number) < lingerMs)
@@ -347,11 +379,16 @@ function summarizeOwn(entries: readonly DownloadEntry[]): DownloadsSummary {
   const has = (phase: DownloadPhase) => entries.filter((entry) => entry.phase === phase).length
   if (has('installing')) return { status: 'installing', active: 0, label: 'Installing update' }
   const failed = has('failed')
-  if (failed) return { status: 'failed', active: 0, label: failed > 1 ? `${failed} downloads failed` : 'Download failed' }
+  // Updates (agents, Cua Driver) say so; a download that failed among them makes it a download.
+  const updates = (phase: DownloadPhase) => entries.filter((entry) => entry.phase === phase).every((entry) => entry.operation === 'update')
+  if (failed) {
+    const noun = updates('failed') ? 'update' : 'download'
+    return { status: 'failed', active: 0, label: failed > 1 ? `${failed} ${noun}s failed` : `${noun === 'update' ? 'Update' : 'Download'} failed` }
+  }
   if (has('ready')) return { status: 'ready', active: 0, label: 'Restart to update' }
   const available = has('available')
   if (available) return { status: 'available', active: 0, label: available > 1 ? `${available} updates available` : 'Update available' }
-  if (has('done')) return { status: 'done', active: 0, label: 'Downloaded' }
+  if (has('done')) return { status: 'done', active: 0, label: updates('done') ? 'Updated' : 'Downloaded' }
   return { status: 'idle', active: 0, label: '' }
 }
 
@@ -495,6 +532,28 @@ export function updatableAgents(entries: readonly DownloadEntry[]): DownloadEntr
     (entry.phase === 'available' || ((entry.phase === 'failed' || entry.phase === 'cancelled') && entry.operation === 'update')))
 }
 
+/** The driver failure the person dismissed: its row stays away until another failure. */
+let dismissedDriverError: string | undefined
+let lastDriverRead = 0
+
+/** Feeds Cua Driver's state into the store (also used by tests). */
+export function receiveDriverStatus(status: ComputerUseStatus | null): void {
+  setEntries((entries) => applyDriverStatus(entries, status, Date.now(), dismissedDriverError))
+}
+
+/** Reads Cua Driver's state for the bound profile; a failed read leaves the row as it is. */
+async function readDriver(): Promise<void> {
+  const transport = window.mousse?.platformRequest
+  if (!transport || !profileBound()) return
+  const read = ++lastDriverRead
+  try {
+    const status = await transport.request<ComputerUseStatus>('computerUse.status', {})
+    if (read === lastDriverRead) receiveDriverStatus(status)
+  } catch {
+    // Read again at the next change.
+  }
+}
+
 export function receiveUpdateState(state: UpdateState): void {
   setEntries((entries) => applyUpdateState(entries, state))
 }
@@ -618,6 +677,15 @@ export function subscribeToDownloads(): void {
   // Update everywhere, read when the window is idle after opening and when the service says it changed.
   followRollout()
   useRolloutStore.subscribe(() => receiveRollout())
+  // Cua Driver's update, read when the window is idle after its profile is bound and again whenever the service says it
+  // changed or the profile changes.
+  if (window.mousse.computerUse?.onDriverChanged) {
+    readWhenIdleAfterBinding(() => void readDriver(), 4000)
+    window.mousse.computerUse.onDriverChanged(() => void readDriver())
+    useAppStore.subscribe((state, previous) => {
+      if (state.profileId !== previous.profileId && previous.profileReady) void readDriver()
+    })
+  }
   window.mousse.providers?.onOperation?.((event) => receiveProviderOperation(event))
   // Only this computer's agents: remote computers keep their own.
   if (window.mousse.providers) watchDeviceSnapshots((snapshots) => receiveProviderOffers(providerUpdateOffers(snapshots)))
@@ -638,7 +706,7 @@ export function subscribeToDownloads(): void {
 }
 
 const modelIpc = (entry: DownloadEntry): LocalModelIpc | undefined =>
-  entry.kind === 'update' || entry.kind === 'agent' || entry.kind === 'computers' || entry.kind === 'rollout' ? undefined : MODEL_SOURCES[entry.kind].ipc()
+  entry.kind === 'update' || entry.kind === 'agent' || entry.kind === 'computers' || entry.kind === 'rollout' || entry.kind === 'driver' ? undefined : MODEL_SOURCES[entry.kind].ipc()
 
 const agentInstanceId = (entry: DownloadEntry): string => entry.id.slice('agent:'.length)
 
@@ -664,6 +732,13 @@ export const downloadsActions = {
       void window.mousse.providers.instances.install(agentInstanceId(entry)).catch((cause: unknown) => {
         setEntries((entries) => replace(entries, { ...entry, phase: 'failed', error: errorText(cause) }))
       })
+      return
+    }
+    if (entry.kind === 'driver') {
+      // The same as Settings → Computer use's Retry; the row follows the driver's change events.
+      dismissedDriverError = undefined
+      setEntries((entries) => replace(entries, { ...entry, phase: 'queued', error: undefined }))
+      void window.mousse.platformRequest?.request<ComputerUseStatus>('computerUse.install', {}).then(receiveDriverStatus, () => void readDriver())
       return
     }
     const kind = entry.kind
@@ -692,6 +767,7 @@ export const downloadsActions = {
       const entry = useDownloadsStore.getState().entries.find((item) => item.id === id)
       if (entry) saveDismissal({ release: entry.sourceId, nodes: (entry.computers ?? []).map((computer) => computer.node) })
     }
+    if (id === 'driver') dismissedDriverError = useDownloadsStore.getState().entries.find((item) => item.id === id)?.error
     setEntries((entries) => without(entries, id))
   },
   /** The popover opened or closed. Closing clears every finished entry. */
@@ -714,6 +790,7 @@ export function resetDownloadsStore(): void {
   lastOffers = []
   lastRolloutRecheck = undefined
   lastPlanRead = undefined
+  dismissedDriverError = undefined
   operationWaiters.clear()
   settledOperations.clear()
   if (pruneTimer !== undefined) clearTimeout(pruneTimer)
