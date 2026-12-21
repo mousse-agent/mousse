@@ -1,8 +1,10 @@
 import {
   STORAGE_POLICY_MAX_DAYS,
+  STORAGE_LOW_DISK_GB_DEFAULT,
   STORAGE_REMOVE_DAYS_DEFAULT,
   STORAGE_TRIM_DEFAULTS,
   STORAGE_USAGE_KINDS,
+  STORAGE_USAGE_PARTS,
   type StorageCleanupItem,
   type StorageCleanupPlanItem,
   type StorageCleanupPlanToken,
@@ -10,6 +12,7 @@ import {
   type StorageCleanupRule,
   type StoragePolicy,
   type StorageUsageEntry,
+  type StorageUsagePart,
   type StorageUsageSnapshot
 } from './storage'
 
@@ -87,8 +90,11 @@ export function parseUsageSnapshot(value: unknown): StorageUsageSnapshot {
     const threadId = text(entry.threadId, 'thread id', true, 1)
     const estimated = flag(entry.estimated, 'estimated')
     const partial = flag(entry.partial, 'partial')
+    // A part this version does not know counts under its kind, as an older version reads it.
+    const part = typeof entry.part === 'string' && STORAGE_USAGE_PARTS.includes(entry.part as never) ? entry.part as StorageUsagePart : undefined
     return {
       kind: kind as StorageUsageEntry['kind'],
+      ...(part ? { part } : {}),
       ...(projectId !== undefined ? { projectId } : {}),
       ...(threadId !== undefined ? { threadId } : {}),
       bytes: count(entry.bytes, 'usage bytes'),
@@ -229,7 +235,9 @@ export function parseStoragePolicy(value: unknown): StoragePolicy {
       removeDays: removeDaysOf(worktrees),
       // A policy saved before the trim rules existed has the defaults.
       trimDays: worktrees.trimDays === undefined ? STORAGE_TRIM_DEFAULTS.trimDays : days(worktrees.trimDays, 'trimDays'),
-      subagentDays: worktrees.subagentDays === undefined ? STORAGE_TRIM_DEFAULTS.subagentDays : days(worktrees.subagentDays, 'subagentDays')
+      subagentDays: worktrees.subagentDays === undefined ? STORAGE_TRIM_DEFAULTS.subagentDays : days(worktrees.subagentDays, 'subagentDays'),
+      // A policy saved before the low disk rule existed has it on at its default.
+      lowDiskFreeGb: worktrees.lowDiskFreeGb === undefined ? STORAGE_LOW_DISK_GB_DEFAULT : days(worktrees.lowDiskFreeGb, 'lowDiskFreeGb')
     }
   }
 }

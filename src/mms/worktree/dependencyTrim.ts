@@ -212,7 +212,8 @@ export async function deleteTrimLeftovers(journal: TrimJournal): Promise<number>
 }
 
 /** What a later turn in the worktree is told: which folders went, when, and after how many days unused. */
-export interface TrimNote { trimmedAt: string; days: number; folders: string[] }
+/** `lowDiskGb`: trimmed because its drive had less than this many GB free, not for its days unused. */
+export interface TrimNote { trimmedAt: string; days: number; folders: string[]; lowDiskGb?: number }
 
 export function trimNotePath(lifecycleRoot: string, taskId: string): string {
   return join(lifecycleRoot, 'storage-cleanup', `${taskId}.trimmed.json`)
@@ -234,7 +235,8 @@ export function trimNoteText(note: TrimNote): string {
   const more = note.folders.length - names.length
   const list = more > 0 ? `${names.join(', ')} and ${more} more` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? ''
   const day = Number.isFinite(Date.parse(note.trimmedAt)) ? new Date(note.trimmedAt).toISOString().slice(0, 10) : 'an earlier day'
-  return `Storage cleanup removed ${list} from this worktree on ${day} because it was unused for ${note.days} ${note.days === 1 ? 'day' : 'days'}; reinstall dependencies before building.`
+  const why = note.lowDiskGb !== undefined ? `the drive had less than ${note.lowDiskGb} GB free` : `it was unused for ${note.days} ${note.days === 1 ? 'day' : 'days'}`
+  return `Storage cleanup removed ${list} from this worktree on ${day} because ${why}; reinstall dependencies before building.`
 }
 
 /** The note for the thread's next turn, once: it is deleted as it is read. Undefined when there is none. */
