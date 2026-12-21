@@ -283,7 +283,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
    the chat (useGrowIn), it clips what is below that height; the posted message's foot fades in as it is uncovered. */
 .bot-turn-body { display: grid; }
 .bot-turn-body > * { grid-area: 1 / 1; min-width: 0; }
-.bot-turn-body > .bot-markdown { margin: 0; }
+.bot-turn-body > .bot-markdown, .bot-turn-body > .bot-turn-reply > .bot-markdown { margin: 0; }
 .bot-bubble.is-easing, .bot-message.is-growing-in { box-sizing: border-box; overflow-y: clip; }
 .bot-message.is-growing-in > * { flex-shrink: 0; }
 .bot-message.was-live .bot-bubble-foot { animation: bot-turn-in calc(240ms * var(--ui-motion-scale, 1)) ease-out both; }
@@ -352,6 +352,19 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-question-options li + li { margin-top: 2px; }
 .bot-question-replies[data-status="moved_on"] .bot-ask-buttons button,
 .bot-question-replies[data-status="defaulted"] .bot-ask-buttons button { color: var(--text-secondary); font-weight: 400; background: color-mix(in srgb, var(--text-secondary) 7%, transparent); }
+/* A card of a thread's questions: each question's number (as the bubble's words number it), its answers, and the owner's
+   words when they pick Other…; one Send under them all. A picked answer is lit as a tap being sent is. */
+.bot-card-replies { width: min(520px, 100%); gap: 10px; }
+.bot-card-question { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; align-items: start; }
+.bot-card-number { font-size: var(--bot-meta); line-height: 28px; color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
+.bot-card-answers { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bot-card-answers > .bot-question-options { padding: 6px 12px 0; list-style: none; }
+.bot-card-input { box-sizing: border-box; width: 100%; min-height: 30px; max-height: 140px; margin: 0; padding: 6px 12px; border: 0; border-radius: 14px; resize: none; field-sizing: content; font: inherit; font-size: 12.5px; line-height: 18px; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); outline: none; }
+.bot-card-input::placeholder { color: var(--text-secondary); }
+.bot-card-input:focus-visible { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.bot-card-replies[data-status="moved_on"] .bot-ask-buttons button[aria-pressed="true"] { color: var(--surface-strong, #18151c); font-weight: 500; background: var(--accent); }
+.bot-card-send { padding-left: 22px; }
+.bot-card-replies[data-status="moved_on"] .bot-card-send button.is-primary { color: var(--surface-strong, #18151c); background: var(--accent); }
 
 /* The owner's are right-aligned bubbles; in a group, the bubbles under the first square their top corner. */
 .chat-participant-message.bot-you { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; padding-left: 14%; }
@@ -981,11 +994,13 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
    still scrolls, without a bar. */
 /* In the floating layer (usePinnedPopover places it), so --bot-meta is set here, not inherited from the conversation. */
 .bot-work { --bot-meta: 12.5px; width: min(380px, 70vw); max-height: var(--floating-max-height, calc(100vh - 130px)); overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 5px; border-radius: 10px; border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, .14)); background: var(--ui-raised, var(--surface-soft)); box-shadow: var(--ui-raised-shadow, 0 10px 32px rgba(0, 0, 0, .32)); }
-.bot-work-line { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 4px 3px 8px; font-size: var(--bot-meta); color: var(--text-secondary); }
+/* A piece of work: its title, and under it what it does and for how long, as a thread's row has its meta line, so
+   neither cuts the other short; Stop sits at the right of both. */
+.bot-work-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; row-gap: 1px; align-items: center; min-width: 0; padding: 4px 4px 4px 8px; font-size: var(--bot-meta); color: var(--text-secondary); }
 .bot-work-line svg { flex: none; }
-.bot-work-title { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
-.bot-work-doing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-work-line button { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text-secondary); opacity: .7; }
+.bot-work-title { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.bot-work-doing { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.bot-work-line button { grid-column: 2; grid-row: 1 / span 2; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text-secondary); opacity: .7; }
 .bot-work-line button:hover { opacity: 1; background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-work-list { list-style: none; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; }
 /* The list's Background work: a quiet heading above the bot's running commands. */

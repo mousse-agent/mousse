@@ -178,3 +178,36 @@ describe('the profile footer with networking off (release E2E, first run)', () =
     expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/link/r/h#v=x')
   })
 })
+
+describe('the profile footer with a Mousse ID profile (username and picture)', () => {
+  const PICTURE = 'https://plus.test/v1/avatars/7f3a.webp'
+  const shown = (scope: ParentNode) => scope.querySelector<HTMLElement>('.plus-avatar[data-plus-avatar]')
+
+  it('shows the username and the picture, and still never the email', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render()
+    expect(trigger().getAttribute('aria-label')).toBe('ada.l, Mousse profile: Work')
+    expect(trigger().querySelector('strong')?.textContent).toBe('ada.l')
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('picture')
+    expect(shown(trigger())?.querySelector('img')?.getAttribute('src')).toBe(PICTURE)
+    await openMenu()
+    const identity = document.querySelector('.profile-account-identity')!
+    expect(identity.querySelector('strong')?.textContent).toBe('ada.l')
+    expect(shown(identity)?.querySelector('img')?.getAttribute('src')).toBe(PICTURE)
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
+  })
+
+  it('shows the default swirl when the picture fails to load, or with no profile', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render()
+    await act(async () => shown(trigger())!.querySelector('img')!.dispatchEvent(new Event('error')))
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('default')
+    expect(shown(trigger())?.querySelector('img')?.getAttribute('src')).not.toBe(PICTURE)
+    plus = LINKED
+    act(() => root.unmount())
+    root = createRoot(host)
+    await render()
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('default')
+    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
+  })
+})

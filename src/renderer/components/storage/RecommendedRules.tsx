@@ -34,7 +34,7 @@ export function RecommendedRulesNotice({ busy, onTurnOn, onDismiss, initialOpen 
       footer={<button type="button" className="settings-btn" data-testid="storage-review-turn-on" disabled={busy} onClick={() => { setOpen(false); onTurnOn() }}>Turn on</button>}
     >
       <div className="settings-group-rows" data-testid="storage-review-rules">
-        {(['inactive', 'merged', 'captures'] as const).map((rule) => <SettingsRow key={rule} title={RECOMMENDED_COPY.rules[rule]} description={<RuleLine rule={rule} />} />)}
+        {(['remove', 'captures'] as const).map((rule) => <SettingsRow key={rule} title={RECOMMENDED_COPY.rules[rule]} description={<RuleLine rule={rule} />} />)}
       </div>
     </Modal>
   </section>

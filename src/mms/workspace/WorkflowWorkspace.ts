@@ -41,6 +41,8 @@ import { PROJECT_FOLDER_WORKFLOW_REASON, threadPlacement } from './threadPlaceme
 import { repoProgramEnv, withoutRepoPrograms, withoutRepoProgramsAsync } from '../git/repoPrograms'
 import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { addWorktree, worktreeCheckoutPlan } from '../worktree/worktreeCheckout'
+import { recordWorktreeMade, worktreeListFor } from '../worktree/WorktreeList'
+import { bringBackSavedAsync } from '../worktree/worktreeSave'
 import { isIdNamedMousseBranch, isMousseBranchName } from '../../shared/mousseBranches'
 import { timeGitSync } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from '../git/gitExecutable'
@@ -285,6 +287,8 @@ export async function resolveOwnedThreadWorkspace(
         existing = manager.load()!
       } finally { releaseExecutionLeaseHandle(lease) }
     }
+    // Saved, being saved or lost on the worktree list: brought back through the thread's own restore first.
+    if (await manager.comesBackOnUse(existing)) existing = await manager.restore(projectPath, signal)
     const verified = await manager.verify(existing)
     if (verified.lifecycle !== 'ready') {
       throw new DomainRpcError('thread_unavailable', `Thread workspace is stale (${verified.lifecycle})`)
@@ -682,6 +686,7 @@ export async function provisionOwnedAgentWorkspace(input: {
       branch: thread.branch, recordPath, parent: thread }
   }
   if (existing?.kind === 'git-worktree') {
+    await bringBackSavedAgentWorktree(existing.worktreePath, thread, input.signal)
     const reused = await reuseAgentWorktree(existing, thread, input.owner, input.context, input.idempotencyKey)
     if (reused) return { ...reused, recordPath, parent: thread, baseSha: existing.baseSha, baseSnapshot: existing.baseSnapshot, retainedRef: existing.retainedRef }
   } else if (existing) {
@@ -719,6 +724,28 @@ function readAgentRecord(
     throw new DomainRpcError('profile_mismatch', 'Workflow agent workspace identity does not match this invocation')
   }
   return record
+}
+
+/**
+ * A workflow agent's worktree that storage cleanup saved and deleted (`worktreeSave.ts`) comes back at its path before it
+ * is reused, under the thread's lease and the repository's, as a thread's does.
+ */
+async function bringBackSavedAgentWorktree(path: string, thread: OwnedThreadWorkspace, signal?: AbortSignal): Promise<void> {
+  const list = worktreeListFor(getMousseHomeDir())
+  const record = await list.atPath(path)
+  if (!record || (record.state.kind !== 'saved' && record.state.kind !== 'sweeping')) return
+  const threadLease = await waitAcquireExecutionLease(thread.threadDirectory, { source: 'workflow-agent-worktree', signal })
+  let repositoryLease: RepositoryLeaseHandle | undefined
+  try {
+    repositoryLease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(thread.gitTopLevel, { requireMutationCapability: true }), { signal })
+    const current = await list.get(record.id)
+    if (!current || (current.state.kind !== 'saved' && current.state.kind !== 'sweeping')) return
+    const plan = await worktreeCheckoutPlan(thread.gitTopLevel)
+    await bringBackSavedAsync({ list, record: current, add: (target) => addWorktree({ cwd: thread.workspacePath, worktreePath: path, add: target, plan }) })
+  } finally {
+    repositoryLease?.release()
+    releaseExecutionLeaseHandle(threadLease)
+  }
 }
 
 async function reuseAgentWorktree(
@@ -807,7 +834,14 @@ async function createAgentWorktree(input: {
     if (branchExists) {
       throw new DomainRpcError('unknown_effect', 'Workflow agent branch exists without its owned record')
     } else {
-      await addWorktree({ cwd: input.thread.workspacePath, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan: await worktreeCheckoutPlan(input.thread.gitTopLevel) })
+      await addWorktree({
+        cwd: input.thread.workspacePath, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan: await worktreeCheckoutPlan(input.thread.gitTopLevel),
+        // In the worktree list as soon as Git has added it.
+        afterAdd: () => recordWorktreeMade(getMousseHomeDir(), {
+          path: identity.path, repositoryId: input.thread.repositoryId, branch: identity.branch,
+          owner: { kind: 'workflow', profileId: input.context.profileId, threadId: input.context.threadId, agentId }
+        })
+      })
       // A fresh checkout holds Git's form of every file, so nothing is kept here unless something wrote into it meanwhile.
       const moved = await moveFilesToSnapshotAsync(identity.path, await git(identity.path, ['rev-parse', 'HEAD^{tree}']), threadFiles.sha, { owner: input.thread.threadDirectory, action: 'Starting the agent worktree' })
       const notice = movedFilesNotice(moved)

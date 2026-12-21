@@ -87,7 +87,7 @@ describe('messages sent one after another', () => {
   const ownerRows = () => chatOf(f, botId).filter((message) => message.author === 'owner')
   const botTexts = () => chatOf(f, botId).filter((message) => message.author === 'bot').map((message) => message.text)
 
-  it('a follow-up sent while the bot answers reaches its turn, and one reply answers both', async () => {
+  it('a follow-up sent while the bot answers reaches its turn, and its reply answers it', async () => {
     await send("wdym you can't reach the thread? It's right there and moves", 'm1')
     const [turn] = lane('chat', ['running'])
     const { payload, prepared } = await start(f, turn!.id)
@@ -99,7 +99,7 @@ describe('messages sent one after another', () => {
     const taken = prepared.steer!.take()!
     // The owner's own words, in one block that asks for an answer, then what to do with them.
     expect(taken.text.startsWith('<mousse_message from="owner" reply="required">\nmousse\n</mousse_message>\n\n')).toBe(true)
-    expect(taken.text).toContain('answer both in the one reply you are writing')
+    expect(taken.text).toContain("What you wrote since your last tool call reaches them as it stands: don't repeat it.")
     prepared.steer!.accepted(taken.token)
     await finish(f, payload, 'completed', { text: 'You were right: I told the acrylic thread in mousse to retake the screenshots.' })
     expect(f.store.activation(turn!.id)).toMatchObject({ status: 'done' })
@@ -144,7 +144,7 @@ describe('messages sent one after another', () => {
       expect(botRows(turn)).toEqual([])
       expect(f.store.activation(turn)?.status).toBe('running')
       const { payload: next, prepared } = await start(f, turn, 2)
-      expect(prepared.prompt).toContain('Your reply never reached your owner')
+      expect(prepared.prompt).toContain('nothing you wrote after their new message answered them')
       expect(prepared.prompt).toContain('what changed in the release?')
       expect(prepared.prompt).toContain('and is it merged?')
       if (draft) expect(prepared.prompt).toContain(`«${draft}»`)
@@ -166,7 +166,7 @@ describe('messages sent one after another', () => {
       expect(botRows(turn)).toEqual([])
       expect(f.store.activation(turn)?.status).toBe('running')
       const { prepared } = await start(f, turn, 2)
-      expect(prepared.prompt).toContain('Your reply never reached your owner')
+      expect(prepared.prompt).toContain('nothing you wrote after their new message answered them')
       expect(prepared.prompt).toContain('«Two fixes landed.»')
     })
   })

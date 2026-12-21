@@ -24,6 +24,9 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.plus.code',
   'netEngine.plus.refresh',
   'netEngine.plus.signOut',
+  // The Mousse ID picture: the default pictures Plus offers, and choosing one of them
+  'netEngine.plus.pictures',
+  'netEngine.plus.setPicture',
   'netEngine.removeEverywhere.plan',
   'netEngine.removeEverywhere',
   'netEngine.removeEverywhere.answer',
@@ -749,6 +752,27 @@ export type PlusState =
 export const plusLinked = (plus: PlusState | undefined): boolean =>
   plus?.state === 'connected' || plus?.state === 'degraded' || plus?.state === 'offline'
 
+/** The Mousse ID profile: the username and picture the account chose. */
+export interface NetEnginePlusProfile {
+  username?: string
+  /** The picture: one of the default swirls or an uploaded photo, as Plus serves it. Only an `https:` address is kept. */
+  avatarUrl?: string
+  /** Plus's revision of the profile; a newer one replaces an older one. */
+  revision: number
+}
+
+/**
+ * What choosing a picture that is not offered (any more) reads as: Plus no longer has it, or the daemon read no list
+ * since it or its helper started. The picker reads the list again once when it sees this.
+ */
+export const PICTURE_NOT_OFFERED = "That picture isn't offered any more. Pick another."
+
+/** One of the default pictures Plus offers (`plus.profile.defaults`): its id and where Plus serves it. */
+export interface NetEnginePlusPicture {
+  id: string
+  url: string
+}
+
 /** Mousse Plus as this computer's helper sees it (Phase 4, M16). */
 export type NetEnginePlus = PlusState & {
   /** This build has a Plus address. */
@@ -760,6 +784,11 @@ export type NetEnginePlus = PlusState & {
   link?: { userCode: string; verifyUrl: string; expiresAt: number; browserUrl?: string }
   /** The account email the last sign-in through the browser joined, when Plus named it. */
   linkedAccount?: string
+  /**
+   * The Mousse ID profile (`plus.status` `profile` and the `plus.profile` event). Absent with a Plus or helper that has
+   * no profiles, or before the first read; the window then shows the default picture and no username.
+   */
+  profile?: NetEnginePlusProfile
   /** Plus refused the last code handed back for this sign-in (`plus.link` `code_rejected`). */
   codeRejected?: boolean
   /**

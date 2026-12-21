@@ -6,15 +6,17 @@ import { readMisakiLexicon } from '../src/main/readAloud/misakiEn'
 import { phonemizeKeepingPunctuation } from '../src/renderer/readAloud/espeakPhonemes'
 import { kittenTokens } from '../src/renderer/readAloud/kittenTts'
 import { PHONON_TEXT } from '../src/renderer/readAloud/phononTts'
-import { AudioQueuePlayer, PauseGate, transitionReadAloud, trimSilence, type ReadAloudEvent, type ReadAloudStatus } from '../src/renderer/readAloud/playback'
+import { AudioQueuePlayer, PauseGate, trackAudioElementCues, transitionReadAloud, trimSilence, type ReadAloudEvent, type ReadAloudStatus } from '../src/renderer/readAloud/playback'
 import { preparePocketText } from '../src/renderer/readAloud/pocketText'
 import {
   createStreamSegmenter,
   markdownToSpeechChunks,
+  markdownToSpeechSentences,
   markdownToSpeechText,
   speechCapabilitiesFor,
   splitSpeechChunks,
   unmentionedAttachmentReferences,
+  type SpeechHighlightCue,
   type SpeechPiece,
   type SpeechPipelineOptions
 } from '../src/renderer/readAloud/speechText'
@@ -331,7 +333,7 @@ describe('streaming speaker', () => {
     expect(clause).toHaveLength(1)
 
     const long = await streamReply('Sure so the main reason it failed is the cache. More words follow here.', 1)
-    expect(long.pieces[0]).toEqual({ text: 'Sure so the main reason it failed is the cache.', pauseAfter: 0.5 })
+    expect(long.pieces[0]).toMatchObject({ text: 'Sure so the main reason it failed is the cache.', pauseAfter: 0.5 })
     const short = await streamReply('Yes. It worked fine in the end, as we hoped.', 1)
     expect(short.pieces[0]!.text).toBe('Yes.')
     expect(short.firstPieceAt).toBe('Yes. I'.length)
@@ -375,7 +377,7 @@ describe('streaming speaker', () => {
       2,
       { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI' }
     )
-    expect(provider.pieces).toEqual([{ text: 'First sentence here, with a pause. Second sentence continues the thought cleanly.', pauseAfter: 0.75 }])
+    expect(provider.pieces).toMatchObject([{ text: 'First sentence here, with a pause. Second sentence continues the thought cleanly.', pauseAfter: 0.75 }])
 
     // Growing pipe tables are held back whole until finished, never leaking early rows.
     const tableStream = await streamReply(
@@ -509,5 +511,256 @@ describe('AudioQueuePlayer & trimSilence', () => {
     // Sound that runs to the very end is not cut, so it does not fade either.
     const toEnd = new Float32Array(2400).fill(0.3)
     expect(trimSilence(toEnd, 24_000).at(-1)).toBeCloseTo(0.3)
+  })
+})
+
+describe('sentence highlight spans and playback clock', () => {
+  it('assigns null text with real spoken weight to synthetic references, aligns quoted prose, formats tiny table display text, and keeps split sentence IDs steady', () => {
+    // Mixed prose + synthetic code reference keeps both spans with real spoken weights.
+    const mixed = markdownToSpeechChunks('Yes.\n\n```ts\nconst x = 1\n```', { fastStart: false })
+    expect(mixed).toHaveLength(2)
+    expect(mixed[0]!.spans).toEqual([{ id: 1, text: 'Yes.', weight: 4 }])
+    expect(mixed[1]!.spans).toEqual([{ id: 2, text: null, weight: mixed[1]!.text.length }])
+
+    // Quoted prose splits into 2 display sentences matching 2 spoken sentences 1:1.
+    const quoted = markdownToSpeechSentences('He said “Yes.” Next sentence.')
+    expect(quoted).toHaveLength(2)
+    expect(quoted[0]!.displayText).toBe('He said "Yes."')
+    expect(quoted[1]!.displayText).toBe('Next sentence.')
+
+    // Tiny table row displayText joins raw cell values with spaces for DOM cell matching.
+    const table = markdownToSpeechSentences('| Name | Value |\n|---|---|\n| Ada | 42 |')
+    expect(table).toHaveLength(1)
+    expect(table[0]!.displayText).toBe('Ada 42')
+
+    // Single long sentence split across chunks shares one ID and full display text on every fragment.
+    const longSentence = 'This single sentence is intentionally long enough to split across multiple playback chunks, and it should keep one steady sentence identifier.'
+    const split = markdownToSpeechChunks(longSentence, { fastStart: false, maxChars: 60 })
+    expect(split.length).toBeGreaterThan(1)
+    const ids = new Set(split.flatMap((c) => c.spans?.map((s) => s.id) ?? []))
+    expect([...ids]).toEqual([1])
+    for (const chunk of split) {
+      expect(chunk.spans?.[0]?.text).toBe(longSentence)
+    }
+
+    // createStreamSegmenter projects spans proportionally when splitting a long piece.
+    const seg = createStreamSegmenter()
+    const veryLong = `${'alpha '.repeat(25)}and ${'beta '.repeat(25)}done.`
+    const segChunks = seg({
+      text: veryLong,
+      spans: [
+        { id: 10, text: 'alpha part', weight: 150 },
+        { id: 11, text: null, weight: veryLong.length - 150 }
+      ]
+    })
+    expect(segChunks.length).toBeGreaterThan(1)
+    expect(segChunks[0]!.spans?.some((s) => s.id === 10 && s.text === 'alpha part')).toBe(true)
+    expect(segChunks.at(-1)!.spans?.some((s) => s.id === 11 && s.text === null)).toBe(true)
+  })
+
+  it('keeps streaming sentence IDs monotonic across earlyOpening, repeated sentences, tool breaks, and synthetic appends', async () => {
+    streamed.pieces = []
+    streamed.route = { source: 'local', modelId: 'kokoro-82m' }
+    const speaker = startStreamingSpeaker('stream-ids', 'thread-1')!
+    speaker.append('First of all, the ')
+    await drain()
+    speaker.append('cache was stale. Yes.')
+    await drain()
+    speaker.append('', 'tool')
+    await drain()
+    speaker.append('Yes.')
+    await drain()
+    speaker.append("There's a file attached in chat for your reference.", 'synthetic')
+    speaker.finish()
+    await speaker.done
+
+    const allSpans = streamed.pieces.flatMap((piece) => piece.spans ?? [])
+    expect(allSpans.length).toBeGreaterThanOrEqual(4)
+    // Early opening clause and its completed sentence share the same ID (1).
+    expect(allSpans[0]!.id).toBe(1)
+    expect(allSpans[1]!.id).toBe(1)
+    expect(allSpans[1]!.text).toBe('First of all, the cache was stale.')
+    // Repeated "Yes." sentences after the tool boundary get distinct monotonic IDs.
+    const yesSpans = allSpans.filter((s) => s.text === 'Yes.')
+    expect(yesSpans).toHaveLength(2)
+    expect(yesSpans[1]!.id).toBeGreaterThan(yesSpans[0]!.id)
+    // Synthetic append carries text: null with actual spoken weight.
+    const synthSpan = allSpans.at(-1)!
+    expect(synthSpan.text).toBeNull()
+    expect(synthSpan.weight).toBe("There's a file attached in chat for your reference.".length)
+  })
+
+  it('packs consecutive Markdown blocks into one provider chunk with ordered spans and strips tag placeholders from displayText', () => {
+    const list = Array.from({ length: 30 }, (_, idx) => `- Item number ${idx + 1} is ready.`).join('\n')
+    const packed = markdownToSpeechChunks(list, { maxChars: 4096, fastStart: false, packAcrossBlocks: true })
+    expect(packed).toHaveLength(1)
+    expect(packed[0]!.spans).toHaveLength(30)
+    expect(packed[0]!.spans!.map((span) => span.id)).toEqual(Array.from({ length: 30 }, (_, idx) => idx + 1))
+
+    const groq = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
+    const groqSentences = markdownToSpeechSentences('[cheerful] Welcome aboard.', { capabilities: groq })
+    expect(groqSentences).toHaveLength(1)
+    expect(groqSentences[0]!.displayText).toBe('[cheerful] Welcome aboard.')
+    expect(groqSentences[0]!.displayText).not.toContain('ZZQTAG')
+
+    const supertonic = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
+    const supertonicSentences = markdownToSpeechSentences('We are <laugh> ready.', { capabilities: supertonic })
+    expect(supertonicSentences).toHaveLength(1)
+    expect(supertonicSentences[0]!.displayText).toBe('We are ready.')
+    expect(supertonicSentences[0]!.displayText).not.toContain('ZZQTAG')
+  })
+
+  it('advances AudioQueuePlayer cues across weighted prose and synthetic spans, suspends rAF on pause, and clears on dispose', () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>()
+    let rafSeq = 0
+    const cancelRaf = vi.fn((id: number) => { rafCallbacks.delete(id) })
+    const fakeContext = {
+      currentTime: 0,
+      destination: {},
+      resume: async () => undefined,
+      suspend: async () => undefined,
+      close: async () => undefined,
+      createBuffer: (_c: number, length: number, rate: number) => ({ duration: length / rate, copyToChannel: () => undefined }),
+      createBufferSource: () => ({ buffer: null, onended: null, connect: () => undefined, disconnect: () => undefined, stop: () => undefined, start: () => undefined })
+    }
+    vi.stubGlobal('AudioContext', class { constructor() { return fakeContext } })
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = ++rafSeq
+      rafCallbacks.set(id, cb)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf)
+
+    const flushFrame = (timeSec: number): void => {
+      fakeContext.currentTime = timeSec
+      const pending = [...rafCallbacks.values()]
+      rafCallbacks.clear()
+      for (const cb of pending) cb(timeSec * 1000)
+    }
+
+    try {
+      const pause = new PauseGate()
+      const cues: Array<SpeechHighlightCue | null> = []
+      const player = new AudioQueuePlayer({
+        signal: new AbortController().signal,
+        onPlaying: () => undefined,
+        voice: undefined,
+        speed: () => 1,
+        pause,
+        onLevels: () => undefined,
+        onActiveCue: (cue) => cues.push(cue)
+      })
+      const clip = new Float32Array(24_000).fill(0.2) // 1.0s clip starting at 0.01s
+      player.enqueue(clip, 24_000, 0, undefined, [
+        { id: 1, text: 'Yes.', weight: 1 },
+        { id: 2, text: null, weight: 3 }
+      ])
+      expect(rafCallbacks.size).toBe(1)
+
+      flushFrame(0.05) // inside prose [0.01, 0.26)
+      expect(cues.at(-1)).toEqual({ id: 1, text: 'Yes.' })
+
+      // Pausing stops rAF immediately and keeps the cue frozen.
+      pause.set(true)
+      expect(cancelRaf).toHaveBeenCalledTimes(1)
+      expect(rafCallbacks.size).toBe(0)
+      expect(cues.at(-1)).toEqual({ id: 1, text: 'Yes.' })
+
+      // Resuming restarts rAF and clears cue as soon as playback enters the synthetic span.
+      pause.set(false)
+      expect(rafCallbacks.size).toBe(1)
+      flushFrame(0.35) // inside synthetic [0.26, 1.01)
+      expect(cues.at(-1)).toBeNull()
+
+      // Disposing while a non-null prose cue is active clears it and cancels rAF.
+      fakeContext.currentTime = 0
+      const proseCues: Array<SpeechHighlightCue | null> = []
+      const prosePlayer = new AudioQueuePlayer({
+        signal: new AbortController().signal,
+        onPlaying: () => undefined,
+        voice: undefined,
+        speed: () => 1,
+        pause: new PauseGate(),
+        onLevels: () => undefined,
+        onActiveCue: (cue) => proseCues.push(cue)
+      })
+      prosePlayer.enqueue(clip, 24_000, 0, undefined, [{ id: 5, text: 'Still speaking.', weight: 1 }])
+      flushFrame(0.1)
+      expect(proseCues.at(-1)).toEqual({ id: 5, text: 'Still speaking.' })
+      prosePlayer.dispose()
+      expect(proseCues.at(-1)).toBeNull()
+
+      player.dispose()
+      expect(rafCallbacks.size).toBe(0)
+      expect(cues.at(-1)).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('tracks HTMLAudioElement cues before and after duration loads, freezing on pause and clearing on ended', () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>()
+    let rafSeq = 0
+    const cancelRaf = vi.fn((id: number) => { rafCallbacks.delete(id) })
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = ++rafSeq
+      rafCallbacks.set(id, cb)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf)
+
+    const listeners = new Map<string, Set<() => void>>()
+    const emit = (event: string): void => {
+      for (const fn of listeners.get(event) ?? []) fn()
+    }
+    const audio = {
+      paused: true,
+      ended: false,
+      duration: Number.NaN,
+      currentTime: 0,
+      addEventListener: (event: string, fn: () => void) => {
+        const set = listeners.get(event) ?? new Set()
+        set.add(fn)
+        listeners.set(event, set)
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        listeners.get(event)?.delete(fn)
+      }
+    } as unknown as HTMLAudioElement
+
+    try {
+      const cues: Array<SpeechHighlightCue | null> = []
+      const stop = trackAudioElementCues(audio, [
+        { id: 1, text: 'First.', weight: 1 },
+        { id: 2, text: 'Second.', weight: 1 }
+      ], (cue) => cues.push(cue))
+
+      audio.paused = false
+      emit('play')
+      // Duration unknown -> span 0 shown right away.
+      expect(cues.at(-1)).toEqual({ id: 1, text: 'First.' })
+      expect(rafCallbacks.size).toBe(1)
+
+      // Duration becomes known and playback enters second half.
+      ;(audio as { duration: number; currentTime: number }).duration = 2
+      ;(audio as { duration: number; currentTime: number }).currentTime = 1.2
+      emit('timeupdate')
+      expect(cues.at(-1)).toEqual({ id: 2, text: 'Second.' })
+
+      // Pause cancels rAF and leaves cue frozen.
+      ;(audio as { paused: boolean }).paused = true
+      emit('pause')
+      expect(rafCallbacks.size).toBe(0)
+      expect(cancelRaf).toHaveBeenCalled()
+      expect(cues.at(-1)).toEqual({ id: 2, text: 'Second.' })
+
+      // Ended clears highlight.
+      ;(audio as { ended: boolean }).ended = true
+      emit('ended')
+      expect(cues.at(-1)).toBeNull()
+      stop()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

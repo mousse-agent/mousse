@@ -954,6 +954,16 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'act_w3'])
   })
 
+  it('work that runs leads the header and its list ahead of work held for hours, whose tooltips sit beside the list', async () => {
+    const held = { id: 'act_w5', title: 'Disk cleanup', status: 'paused' as const, startedAt: new Date(Date.now() - 30 * 60 * 60_000).toISOString(), scheduled: true as const }
+    const running = { ...working.work![0]!, startedAt: new Date().toISOString() }
+    await open({ ...working, work: [held, running, working.work![1]!] })
+    expect(presence().textContent).toBe('working · Vacuum comparison +2')
+    await click(presence())
+    expect([...document.querySelectorAll('.bot-work-title')].map((title) => title.textContent)).toEqual(['Vacuum comparison', 'Disk cleanup', 'Train times'])
+    expect(document.querySelector('.bot-work')!.getAttribute('data-tooltip-placement')).toBe('outside')
+  })
+
   it('work on a model the owner named says which in its line, with the details on hover', async () => {
     const detail = 'Opus 5.5 on Claude Code, high reasoning, for this work only'
     await open({ ...working, work: [{ ...working.work![0]!, model: { name: 'Opus 5.5', detail } }] })

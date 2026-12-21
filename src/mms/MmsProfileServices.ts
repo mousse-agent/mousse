@@ -211,13 +211,15 @@ import { returnTrashedThreadsToArchive } from './lifecycle/trashToArchive'
 import { ThreadDeleter, type DeleteOptions } from './lifecycle/threadDelete'
 import { deleteStep, timedDelete } from './lifecycle/deleteTiming'
 import { clearCleanupMarker, StorageCleanupService } from './lifecycle/StorageCleanupService'
+import { worktreeListFor, type WorktreeList, type WorktreeRecord } from './worktree/WorktreeList'
+import { finishSweepsAsync } from './worktree/worktreeSave'
 import { StorageUsageService } from './lifecycle/StorageUsageService'
 import { StoragePolicyStore } from './lifecycle/StoragePolicyStore'
 import { StorageSweepClock } from './lifecycle/sweepClock'
 import { threadDescendants, threadHasPendingWork } from './lifecycle/threadIdle'
 import { listPendingQueue } from './queue/ThreadMessageQueue'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { settleThreadMutationOwnership } from './queue/ThreadExecutionLease'
+import { releaseExecutionLeaseHandle, settleThreadMutationOwnership, STORAGE_CLEANUP_LEASE_SOURCE, tryAcquireExecutionLease } from './queue/ThreadExecutionLease'
 import { currentLifecycleOperation, type TaskLifecycleRecord } from '../shared/resourceLifecycle'
 import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
@@ -602,6 +604,10 @@ export class MmsProfileServices {
   }
 
   readonly worktrees: WorktreeManager
+  /** The installation's one worktree list, the same for every profile (`WorktreeList`). */
+  readonly worktreeList: WorktreeList
+  /** Takes this profile's in-use check off the worktree list when the profile stops. */
+  private dropWorktreeUseCheck?: () => void
   readonly ptyManager: PtyManager
   readonly mcpRegistry: McpRegistry
   readonly mcpManager: McpManager
@@ -836,6 +842,9 @@ export class MmsProfileServices {
 
     const repoRoot = opts?.repoRoot ?? process.env.MOUSSE_REPO_ROOT ?? process.cwd()
     this.worktrees = new WorktreeManager(repoRoot, shared.installationHome)
+    this.worktreeList = worktreeListFor(shared.installationHome)
+    // The list is the installation's: a worktree is in use when any live profile uses it.
+    this.dropWorktreeUseCheck = this.worktreeList.addUseCheck(this.profileId, (record) => this.worktreeInUse(record))
     this.agents = new AgentRegistry()
     this.tasks = new TaskQueue()
     this.ptyManager = new PtyManager()
@@ -1589,8 +1598,13 @@ export class MmsProfileServices {
     this.ptyManager.on('exit', (p: { ptyId: string; threadId: string }) => {
       if (p.threadId && p.threadId !== '__unbound__') {
         this.threadRuntimes.unregisterPty(p.threadId, p.ptyId)
+        this.noteThreadWorktreeUsed(p.threadId)
       }
     })
+    // A turn that ends gives its thread's worktree back: its last-used stamp in the worktree list.
+    for (const event of ['turn-completed', 'turn-failed', 'turn-interrupted', 'turn-paused'] as const) {
+      this.orchestrator.on(event, (payload: { threadId?: string }) => { if (payload?.threadId) this.noteThreadWorktreeUsed(payload.threadId) })
+    }
 
     // A job whose Who is a saved agent runs it through the profile's agent library.
     this.orchestrator.setScheduledAgentRunner(this.platform.scheduledAgentRunner)
@@ -2280,6 +2294,7 @@ export class MmsProfileServices {
       clock: storageClock,
       idle: (threadId) => this.threadPendingWork(threadId),
       otherWork: (path, exceptThreadId) => this.otherWorkIn(path, exceptThreadId),
+      worktreeList: this.worktreeList,
       installationHome: shared.installationHome,
       codeHost: this.gitService.codeHost,
       // A run that freed space has made the cached numbers wrong.
@@ -3396,6 +3411,7 @@ export class MmsProfileServices {
     void this.pullRequestWatch.stop()
     this.stopProjectFolderWatch?.()
     void this.storageCleanup.stop()
+    this.dropWorktreeUseCheck?.()
     void this.storageUsage.stop()
     void this.lifecycle.cleanup.stop()
     this.requests.beginShutdown()
@@ -3557,6 +3573,46 @@ export class MmsProfileServices {
     } catch { /* An unreadable policy keeps the sweep off: it reads the same file and stops. */ }
   }
 
+  /** Stamps the worktrees a thread works in as its own as used now, in the background. */
+  private noteThreadWorktreeUsed(threadId: string): void {
+    void this.worktreeList.touchThread(this.profileId, threadId).catch((error: unknown) => {
+      console.warn('[worktrees] a worktree could not be stamped as used', { threadId, error: error instanceof Error ? error.message : String(error) })
+    })
+  }
+
+  /** The worktree list's start-up check (`WorktreeList.checkAtStart`), once for the installation; what it found is logged. */
+  private async checkWorktreeList(stopping: () => boolean): Promise<void> {
+    try {
+      const report = await this.worktreeList.checkAtStart({ stopping })
+      logInfo('startup', `worktree list: ${report.records} records, ${report.adopted} added, ${report.live} live, ${report.trimmed} trimmed, ${report.saved} saved, ${report.lost} lost, ${report.unchanged} left as they were, in ${report.ms} ms`)
+    } catch (error) {
+      console.warn('[worktrees] the worktree list could not be compared with the disk', { error: error instanceof Error ? error.message : String(error) })
+    }
+    if (stopping()) return
+    // Deletes a stop cut short are finished against their saves, for this profile's worktrees, each under its thread's lease.
+    try {
+      const outcomes = await finishSweepsAsync(this.worktreeList, (record) => record.owner.kind !== 'dispatch' && record.owner.profileId === this.profileId, async (record) => {
+        const location = record.owner.kind === 'dispatch' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)?.location
+        const lease = location ? tryAcquireExecutionLease(location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : undefined
+        return lease ? () => releaseExecutionLeaseHandle(lease) : undefined
+      })
+      const left = outcomes.filter(({ outcome }) => !('saved' in outcome) && !('restored' in outcome))
+      if (left.length) console.warn('[worktrees] some worktree deletes cut short could not be finished yet; they are tried again later', { reasons: left.map(({ outcome }) => 'kept' in outcome ? outcome.kept : 'cannot' in outcome ? outcome.cannot : '') })
+    } catch (error) {
+      console.warn('[worktrees] worktree deletes cut short could not be finished', { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /**
+   * Why this profile uses a worktree on the installation's list now: its own thread's (or subagent's, or the workflow's
+   * thread's) turns, queue, questions, terminals and commands, or another thread or terminal working in it, or a project
+   * folder inside it. Every live profile answers for the list (`WorktreeList.inUse`).
+   */
+  private worktreeInUse(record: WorktreeRecord): string | undefined {
+    const own = record.owner.kind !== 'dispatch' && record.owner.profileId === this.profileId ? record.owner.threadId : undefined
+    return (own && this.threads.getThread(own) ? this.threadPendingWork(own) : undefined) ?? this.otherWorkIn(record.path, own)
+  }
+
   /** Named agents' episodes a restart cut short end as interrupted (`AgentEpisodeStore.interruptOrphans`). */
   private interruptOrphanedEpisodes(threadId: string): void {
     const episodes = new AgentEpisodeStore(this.threads.getThreadDir(threadId))
@@ -3610,6 +3666,8 @@ export class MmsProfileServices {
     void startupBackgroundTimed('queueRecovery', () => this.orchestrator.recoverStartupQueues(), log)
     // The storage service is the only scheduler; it runs the trash sweep inside its own run.
     this.storageCleanup.start()
+    // The worktree list is compared with the disk once per start, for the whole installation, while requests are answered.
+    void startupBackgroundTimed('worktreeList', () => this.checkWorktreeList(stopping), log)
     // What ended single requests left (thread titles and the like, `oneShot/places.ts`), a minute after ready.
     // Antigravity's own leftovers (its settings folder and session files) are typed by its rules.
     this.cancelPlaceSweep = schedulePlaceSweep(this.homeDir, {
@@ -4131,6 +4189,7 @@ export class MmsProfileServices {
     // The storage service is the only scheduler; it runs the trash sweep inside its own run. The daemon starts it
     // once the lifecycle pass is done.
     startupPhase('start.storage', () => { if (!this.deferStartupWork) this.storageCleanup.start(); this.storageUsage.start() })
+    if (!this.deferStartupWork) void this.checkWorktreeList(() => this.startupWorkStopped)
 
     // Headless-safe: reclaim abandoned claims and drain pending normal work without the GUI.
     // Non-blocking; live peer ownership is never stolen.
