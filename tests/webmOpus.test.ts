@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createOpusStreamDecoder } from '../src/renderer/speechRelay/opusStream'
 import { WebmOpusReader, type OpusFrame } from '../src/renderer/speechRelay/webmOpus'
 
 // Hand-authored live WebM in the shape a phone's MediaRecorder writes: a Segment and Clusters of unknown size,
@@ -85,5 +86,65 @@ describe('reading a WebM/Opus recording while it arrives', () => {
   it('refuses what it cannot read as it comes, so the whole recording is transcribed instead', () => {
     expect(() => new WebmOpusReader().push(new Uint8Array([...text('OggS'), 0, 2, 0, 0]))).toThrow()
     expect(() => new WebmOpusReader().push(recording(0x82))).toThrow(/laced/)
+  })
+
+  describe('a size byte damaged on the way', () => {
+    // The browser's Opus decoder (WebCodecs) is not in tests: a stand-in takes the frames, so the rows show what the
+    // stream decoder does with the reader's leftovers when the last byte is in.
+    const decoded: number[] = []
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      decoded.length = 0
+    })
+    function stubDecoder(): void {
+      vi.stubGlobal('EncodedAudioChunk', class {
+        constructor(readonly init: { timestamp: number }) {}
+      })
+      vi.stubGlobal('AudioDecoder', class {
+        state = 'unconfigured'
+        configure() {
+          this.state = 'configured'
+        }
+        decode(chunk: { init: { timestamp: number } }) {
+          decoded.push(chunk.init.timestamp)
+        }
+        async flush() {}
+        close() {
+          this.state = 'closed'
+        }
+      })
+    }
+    const bytes = recording()
+    const tagsSize = bytes.findIndex((_, at) => [0x12, 0x54, 0xc3, 0x67].every((byte, index) => bytes[at + index] === byte)) + 4
+    // The last SimpleBlock is [0xa3, size, track, time, time, flags, 8, 9].
+    const lastBlockSize = bytes.length - 7
+    const damaged = (at: number, value: number) => {
+      const copy = bytes.slice()
+      copy[at] = value
+      return copy
+    }
+    const rows = [
+      // Tags (skipped) now claims more than the rest of the recording: the last cluster would be skipped unheard.
+      { damage: 'a skipped element claims more than is left', bytes: damaged(tagsSize, 0x7f), frames: 2 },
+      // The last block now claims 31 bytes: it would wait for bytes that never come.
+      { damage: 'a block claims more than is left', bytes: damaged(lastBlockSize, 0x9f), frames: 3 }
+    ]
+    for (const row of rows) {
+      it(`fails when ${row.damage}, so the whole recording is transcribed instead`, async () => {
+        stubDecoder()
+        const decoder = createOpusStreamDecoder(16_000, () => undefined)
+        for (let at = 0; at < row.bytes.length; at += 13) decoder.push(row.bytes.subarray(at, at + 13))
+        await expect(decoder.flush()).rejects.toThrow(/ends inside an element/)
+        expect(decoded).toHaveLength(row.frames)
+      })
+    }
+
+    it('finishes an undamaged recording with every frame decoded', async () => {
+      stubDecoder()
+      const decoder = createOpusStreamDecoder(16_000, () => undefined)
+      for (let at = 0; at < bytes.length; at += 13) decoder.push(bytes.subarray(at, at + 13))
+      await expect(decoder.flush()).resolves.toBeUndefined()
+      expect(decoded).toEqual(FRAMES.map((frame) => frame.timestamp))
+    })
   })
 })

@@ -116,6 +116,14 @@ export class WebmOpusReader {
     return frames
   }
 
+  /**
+   * The recording is complete. Throws when it stopped inside an element: a damaged size byte makes the reader wait
+   * for bytes, or skip bytes, that never come, and the audio after it would be lost without a word.
+   */
+  end(): void {
+    if (this.buffer.length || this.skipping) throw new Error('The recording ends inside an element')
+  }
+
   private open(id: number): void {
     if (id === ID.TrackEntry) {
       this.closeEntry()

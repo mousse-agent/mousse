@@ -396,7 +396,8 @@ async function transcribe(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneS
  * Transcribes a phone's recording while the phone still sends it, with the local dictation model, so that when the
  * phone asks for the text only its end is left. A refusal here costs nothing: when the phone asks for the text, the
  * whole recording is transcribed instead (`transcribe`), which also covers provider models, a computer chosen under
- * "Run on" and a model chosen only after a `no_model` answer.
+ * "Run on" and a model chosen only after a `no_model` answer. Settings changed while the recording arrived refuse it
+ * too (`settingsChanged`), so the whole recording is transcribed under the new ones.
  */
 async function listen(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
   if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
@@ -420,13 +421,33 @@ async function listen(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeec
       next += answer.pieces.length
       end = answer.end
     }
+    const before = settingsChanged(job, selection, deps)
+    if (before) {
+      listening.cancel()
+      return before
+    }
     const text = await listening.finish()
-    return io.signal.aborted ? cancelled() : { ok: true, text: text.trim() }
+    if (io.signal.aborted) return cancelled()
+    return settingsChanged(job, selection, deps) ?? { ok: true, text: text.trim() }
   } catch (error) {
     listening?.cancel()
     if (io.signal.aborted) return cancelled()
     return refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
   }
+}
+
+/**
+ * A refusal when the settings a `listen` job started with no longer hold once the phone asks for the text: speech
+ * service turned off, another dictation model chosen, or dictation moved to another computer under "Run on". The
+ * whole recording is then transcribed under the current settings instead.
+ */
+function settingsChanged(job: SpeechJobInput, started: LocalDictationSelection, deps: PhoneSpeechDeps): PhoneSpeechRefusal | null {
+  if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
+  const current = deps.dictationSelection()
+  if (current?.source !== 'local' || current.modelId !== started.modelId)
+    return refuse('unavailable', 'The dictation model changed while the recording arrived.')
+  if (forwardNode(job, deps)) return refuse('unavailable', 'Dictation runs on another computer.')
+  return null
 }
 
 /** Streams one clip of audio to the phone in pieces; false once the phone stopped listening. */

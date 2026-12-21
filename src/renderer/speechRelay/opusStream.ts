@@ -61,7 +61,10 @@ function lowPass(factor: number): Float32Array {
 export interface OpusStreamDecoder {
   /** The next bytes of the recording; decoded audio reaches `onSamples` as it is ready. */
   push(bytes: Uint8Array): void
-  /** Resolves once every byte pushed so far is decoded and handed on; rejects when decoding failed. */
+  /**
+   * The recording is complete: resolves once every byte is decoded and handed on; rejects when decoding failed or the
+   * recording stopped inside an element (a damaged size), so the whole recording is transcribed instead.
+   */
   flush(): Promise<void>
   close(): void
 }
@@ -129,6 +132,7 @@ export function createOpusStreamDecoder(sampleRate: number, onSamples: (samples:
     },
     async flush() {
       if (failure) throw failure
+      reader.end()
       if (decoder && decoder.state === 'configured') await decoder.flush()
       if (failure) throw failure
     },
