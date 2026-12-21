@@ -67,6 +67,12 @@ export class ThreadSession {
     this.transcriptRows = value
     this.noteTranscriptChanged()
   }
+  /**
+   * The transcript as last stored from or loaded into this session: each message's stored content by id, and the
+   * database and position it was stored at. A message whose copy here differs from its entry, or has none, is not
+   * saved yet (`OrchestratorService.isUnsavedMessage`). Undefined for a transcript not kept in `thread.db`.
+   */
+  storedTranscript?: { dbId: string; seq: number; copies: ReadonlyMap<string, unknown> }
   /** Last authoritative provider context measurement for this thread. */
   contextMeasurement: ContextMeasurement = { kind: 'unknown' }
   /** Last prompt-cache observation for this thread. */

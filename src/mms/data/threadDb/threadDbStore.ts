@@ -99,6 +99,23 @@ export interface ThreadDataChange {
   contextState?: StoredThreadData['contextState'] | null
   /** null removes every subagent session. */
   mousseAgentSessions?: StoredThreadData['mousseAgentSessions'] | null
+  /**
+   * Called once `messages` is on disk, with each message as saved and the position: the saver's copies are then what
+   * is stored, up to that position (a session's committed transcript, `OrchestratorService.isUnsavedMessage`).
+   */
+  onTranscriptSynced?: (sync: TranscriptSync) => void
+}
+
+/**
+ * A transcript as stored at a position: each message's content by id, and the database and position it was read at or
+ * saved to. A copy of a message that still matches its entry here has nothing unsaved.
+ */
+export interface TranscriptSync { dbId: string; seq: number; copies: ReadonlyMap<string, Skeleton> }
+
+function syncOf(info: DbInfo, rows: readonly Row[]): TranscriptSync {
+  const copies = new Map<string, Skeleton>()
+  for (const row of rows) if (row.id !== null) copies.set(row.id, row.skel)
+  return { dbId: info.dbId, seq: info.seq, copies }
 }
 
 export interface SaveStats { inserted: number; updated: number; deleted: number; state: number; bytes: number }
@@ -122,8 +139,6 @@ const COLLECT_INTERVAL_MS = 60 * 60_000
 export class ThreadDbStore {
   private readonly entries = new Map<string, Entry>()
   private readonly known = new WeakMap<object, Known>()
-  /** The row version (`changed_seq`) each object handed out or saved was read at or saved as, and its database. */
-  private readonly savedAt = new WeakMap<object, { dbId: string; seq: number }>()
   private readonly collectedAt = new Map<string, number>()
   /** Per thread folder, the newest sequence this process handed out or saved in full; outlives the cache. */
   private readonly observed = new Map<string, { dbId: string; seq: number }>()
@@ -452,10 +467,7 @@ export class ThreadDbStore {
       })
       const view: View = { coll, max: rows.reduce((max, row) => Math.max(max, row.rid), 0), missing: null }
       items.forEach((value, index) => {
-        if (value && typeof value === 'object') {
-          this.known.set(value, { dbId, rid: rows[index]!.rid, view })
-          this.savedAt.set(value, { dbId, seq: rows[index]!.seq })
-        }
+        if (value && typeof value === 'object') this.known.set(value, { dbId, rid: rows[index]!.rid, view })
       })
       this.known.set(items, { dbId, view })
       collections.set(coll, items)
@@ -472,11 +484,19 @@ export class ThreadDbStore {
   }
 
   /**
-   * The row version (`changed_seq`) an object this store handed out or saved was read at or last saved as, and its
-   * database; undefined for one it never handed out or saved (a copy not saved yet).
+   * The thread's transcript as memory holds it, by message id, with the position it is at: what a session loaded from
+   * it holds (`TranscriptSync`). Undefined when the thread is not in memory.
    */
-  savedVersion(item: object): { dbId: string; seq: number } | undefined {
-    return this.savedAt.get(item)
+  transcriptSync(dir: string): TranscriptSync | undefined {
+    const entry = this.entries.get(dir)
+    return entry && syncOf(entry.info, entry.collections.get(TRANSCRIPT) ?? [])
+  }
+
+  /** `transcriptSync` of the entry at `revision`; undefined once it is no longer there. */
+  transcriptSyncAt(revision: CacheRevision): TranscriptSync | undefined {
+    if (!this.isCurrent(revision)) return undefined
+    const entry = revision.entry as Entry
+    return syncOf(entry.info, entry.collections.get(TRANSCRIPT) ?? [])
   }
 
   /** The thread's database info as memory last read or saved it, with no worker call; undefined when not in memory. */
@@ -515,6 +535,7 @@ export class ThreadDbStore {
           this.collectedAt.set(dir, Date.now())
         }
         this.registerObjects(entry, plan, [])
+        this.noteTranscriptSynced(plan, entry.info)
         return (this.lastSave = { inserted: 0, updated: 0, deleted: 0, state: 0, bytes: 0 })
       }
       // Blobs no row needs any more are collected at least hourly, also when no blob-bearing row changed now
@@ -559,6 +580,7 @@ export class ThreadDbStore {
       // to the write worker as well, behind what it is writing, rather than making the loop wait for it; the save is done
       // (and its caller keeps the thread's lock) until the collection is, and fails with it, as `save` does.
       this.registerObjects(entry, plan, [])
+      this.noteTranscriptSynced(plan, entry.info)
       const stats: SaveStats = (this.lastSave = { inserted: 0, updated: 0, deleted: 0, state: 0, bytes: 0 })
       return collectDue ? this.collectInBackground(dir, stats) : Promise.resolve(stats)
     }
@@ -717,6 +739,7 @@ export class ThreadDbStore {
 
     const plan: Plan = {
       request: { baseSeq: entry.info.seq, epochBump: false, inserts: [], updates: [], deletes: [], state: [] },
+      ...(change.messages !== undefined && change.onTranscriptSynced ? { onTranscriptSynced: change.onTranscriptSynced } : {}),
       collections: new Map(),
       state: new Map(),
       stateSizes: new Map(),
@@ -951,6 +974,23 @@ export class ThreadDbStore {
   }
 
   /** After a save, each list is known to hold exactly the rows it was saved with, and each object its row. */
+  /**
+   * Tells the saver its transcript is on disk (`ThreadDataChange.onTranscriptSynced`): each message as this save worked
+   * it out (written, or already stored the same), at the position the save left the thread. A save with nothing to
+   * write tells it too: what it held is what is stored.
+   */
+  private noteTranscriptSynced(plan: Plan, info: DbInfo): void {
+    const synced = plan.onTranscriptSynced
+    const planned = plan.collections.get(TRANSCRIPT)?.planned
+    if (!synced || !planned) return
+    const copies = new Map<string, Skeleton>()
+    for (const slot of planned) {
+      const id = rowId(TRANSCRIPT, slot.item)
+      if (id !== null) copies.set(id, slot.skel)
+    }
+    synced({ dbId: info.dbId, seq: info.seq, copies })
+  }
+
   private registerObjects(entry: Entry, plan: Plan, rids: number[]): void {
     const dbId = entry.info.dbId
     for (const [coll, { planned, items }] of plan.collections) {
@@ -977,9 +1017,7 @@ export class ThreadDbStore {
       const rows: Row[] = planned.map((slot) => {
         const rid = slot.rid ?? rids[slot.tmp!]!
         // Unchanged rows keep their sequence; written ones (and moved ones) take this save's.
-        const seq = slot.seq ?? info.seq
-        if (slot.item && typeof slot.item === 'object') this.savedAt.set(slot.item, { dbId: info.dbId, seq })
-        return { rid, ord: slot.ord, id: rowId(coll, slot.item), skel: slot.skel, seq, hasBlobs: slot.hasBlobs, lost: slot.lost, size: slot.size }
+        return { rid, ord: slot.ord, id: rowId(coll, slot.item), skel: slot.skel, seq: slot.seq ?? info.seq, hasBlobs: slot.hasBlobs, lost: slot.lost, size: slot.size }
       })
       for (const survivor of survivors) {
         const moved = plan.moved.get(survivor.rid)
@@ -1000,6 +1038,7 @@ export class ThreadDbStore {
     }
     entry.info = info
     this.registerObjects(entry, plan, rids)
+    this.noteTranscriptSynced(plan, info)
     this.resize(dir, entry, entryBytes(entry))
     // A save that left nothing unseen in place means this process has seen the thread up to here.
     const unseenLeft = [...entry.collections.values()].some((rows) => rows.some((row) => row.unseen))
@@ -1024,6 +1063,8 @@ interface PlannedRow { item: unknown; rid?: number; tmp?: number; ord: number; s
 
 interface Plan {
   request: SaveRequest
+  /** `ThreadDataChange.onTranscriptSynced` of the change this plan saves. */
+  onTranscriptSynced?: (sync: TranscriptSync) => void
   collections: Map<string, { planned: PlannedRow[]; survivors: Row[]; items: unknown[] }>
   state: Map<string, Skeleton | null>
   /** The payload length of each state value the save writes. */

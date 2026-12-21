@@ -73,20 +73,20 @@ export interface MessagePage {
 }
 export interface MessageChanges { info: DbInfo; reset: boolean; messages: Array<{ ord: number; payload: string }>; removed: string[] }
 /**
- * A message a reader holds, for `transcriptAgainst`: its id, and the row version (`changed_seq`) of the database `dbId`
- * its copy was read at or saved as. `seq` null: a copy never read or saved (unsaved), which nothing replaces or removes.
+ * What a reader holds, for `transcriptAgainst`: the ids of its messages, and the database and position its copies were
+ * last stored at (`since`; null when it never stored them, which makes every held row count as changed).
  */
-export interface HeldMessage { id: string; dbId: string | null; seq: number | null }
+export interface TranscriptHeld { ids: string[]; since: { dbId: string; seq: number } | null }
 /**
  * The visible transcript as one read saw it, against what a reader holds (`transcriptAgainst`): the position of that
  * read; each visible message the reader does not hold, with the id of the nearest earlier visible message it does
- * (`after`; null when none is); each message it holds at an older version (`newer`, with the row's version); and the
- * ids of saved messages it holds that are no longer visible (`removed`).
+ * (`after`; null when none is); each message it holds whose row changed after `since` (`changed`); and the held ids
+ * with no visible message (`removed`).
  */
 export interface TranscriptAgainst {
   info: DbInfo
   missing: Array<{ after: string | null; payload: string }>
-  newer: Array<{ seq: number; payload: string }>
+  changed: Array<{ id: string; payload: string }>
   removed: string[]
 }
 
@@ -562,23 +562,20 @@ export class ThreadDbEngine {
 
   /**
    * The visible transcript against what a reader holds (`held`), read in one transaction: the position, the messages
-   * the reader does not hold, the ones it holds at an older version, and the saved ones it holds that are gone. A
-   * cursor at that position then misses nothing: every change committed up to it is held or returned. `held` null:
-   * the position alone.
+   * the reader lacks, the held ones whose rows changed since its copies were stored, and the held ids that are gone.
+   * Together with the reader's copies this is the transcript at that position. `held` null: the position alone.
    */
-  transcriptAgainst(dir: string, held: readonly HeldMessage[] | null): TranscriptAgainst {
+  transcriptAgainst(dir: string, held: TranscriptHeld | null): TranscriptAgainst {
     const connection = this.open(dir)
     const { db } = connection
     db.exec('BEGIN')
     try {
       const info = readInfo(db)
-      const out: TranscriptAgainst = { info, missing: [], newer: [], removed: [] }
+      const out: TranscriptAgainst = { info, missing: [], changed: [], removed: [] }
       if (held === null) return out
-      // The version each held id is at: a copy saved against another database counts as older than any row.
-      const versions = new Map<string, number>()
-      for (const message of held) {
-        versions.set(message.id, message.seq === null ? Number.POSITIVE_INFINITY : message.dbId === info.dbId ? message.seq : 0)
-      }
+      const ids = new Set(held.ids)
+      // Copies stored in another database (or never stored) are older than every row.
+      const since = held.since && held.since.dbId === info.dbId ? held.since.seq : -1
       const visible = this.statement(connection, "SELECT rid, msg_id, changed_seq FROM items WHERE coll = 'm' AND hidden = 0 ORDER BY ord ASC, rid ASC").all() as Array<{ rid: number; msg_id: string | null; changed_seq: number }>
       const read = this.statement(connection, 'SELECT rid, coll, ord, payload, blob_paths FROM items WHERE rid = ?')
       const payload = (rid: number): string | undefined => {
@@ -588,20 +585,19 @@ export class ThreadDbEngine {
       const present = new Set<string>()
       let after: string | null = null
       for (const row of visible) {
-        const version = row.msg_id === null ? undefined : versions.get(row.msg_id)
-        if (row.msg_id !== null) present.add(row.msg_id)
-        if (version === undefined) {
+        if (row.msg_id === null || !ids.has(row.msg_id)) {
           const text = payload(row.rid)
           if (text !== undefined) out.missing.push({ after, payload: text })
           continue
         }
+        present.add(row.msg_id)
         after = row.msg_id
-        if (Number(row.changed_seq) > version) {
+        if (Number(row.changed_seq) > since) {
           const text = payload(row.rid)
-          if (text !== undefined) out.newer.push({ seq: Number(row.changed_seq), payload: text })
+          if (text !== undefined) out.changed.push({ id: row.msg_id, payload: text })
         }
       }
-      for (const [id, version] of versions) if (version !== Number.POSITIVE_INFINITY && !present.has(id)) out.removed.push(id)
+      for (const id of ids) if (!present.has(id)) out.removed.push(id)
       return out
     } finally {
       if (db.isTransaction) db.exec('COMMIT')

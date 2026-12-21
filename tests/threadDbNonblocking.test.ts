@@ -65,13 +65,17 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
   // saw: another writer of the same database (another process; here a second store with its own cache), and the same
   // store written around the session (`mutateThreadData`, as a scheduled result is delivered). Changes: a new message,
   // an edit of one the session holds, and a removal of one it holds. The session's own copy that it changed and has
-  // not saved yet still wins over another writer's edit (its save comes next).
+  // not saved yet (a new object, or the same one changed in place) still wins over another writer's edit (its save
+  // comes next); one it saved unchanged does not.
   const m2: ChatMessage = { id: 'm2', role: 'user', content: 'second', timestamp: '2026-12-21T12:00:01.000Z' }
   const elsewhere = (store: ThreadDataStore): ThreadDataStore => {
     store.flushStandaloneIndex()
     return new ThreadDataStore(new ProjectManager())
   }
-  const commitsAroundTheSession: Array<[string, (store: ThreadDataStore, id: string, orch: OrchestratorService) => void, Record<string, string>]> = [
+  const editElsewhere = (store: ThreadDataStore, id: string): void => {
+    elsewhere(store).mutateThreadData(id, (current) => ({ messages: current.messages.map((m) => (m.id === 'm1' ? { ...m, content: 'first, edited' } : m)) }))
+  }
+  const commitsAroundTheSession: Array<[string, (store: ThreadDataStore, id: string, orch: OrchestratorService) => void | Promise<void>, Record<string, string>]> = [
     ['another store adds a message', (store, id) => {
       elsewhere(store).mutateThreadData(id, (current) => ({ messages: [...current.messages, m2] }))
     }, { m1: 'first', m2: 'second' }],
@@ -85,6 +89,27 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
       const session = orch.getOrCreateSession(id)
       session.messages = session.messages.map((m) => (m.id === 'm1' ? { ...m, content: 'first, unsaved' } : m))
       elsewhere(store).mutateThreadData(id, (current) => ({ messages: current.messages.map((m) => (m.id === 'm1' ? { ...m, content: 'first, edited' } : m)) }))
+    }, { m1: 'first, unsaved' }],
+    ['another store edits a message after the session saved an unchanged copy of it', (store, id, orch) => {
+      const session = orch.getOrCreateSession(id)
+      session.messages = session.messages.map((m) => ({ ...m }))
+      store.mutateThreadData(id, () => orch.transcriptForSave(id))
+      editElsewhere(store, id)
+    }, { m1: 'first, edited' }],
+    ['another store edits a message the session changed in place and has not saved', (store, id, orch) => {
+      orch.getOrCreateSession(id).messages[0]!.content = 'first, unsaved'
+      editElsewhere(store, id)
+    }, { m1: 'first, unsaved' }],
+    ['another store edits a message the session changed while its save was being written', async (store, id, orch) => {
+      const m1 = orch.getOrCreateSession(id).messages[0]!
+      m1.content = 'first, saving'
+      await store.mutateThreadDataInBackground(id, () => {
+        const patch = orch.transcriptForSave(id)
+        // Right after the save worked out what to write and sent it, before the write is answered.
+        void Promise.resolve().then(() => { m1.content = 'first, unsaved' })
+        return patch
+      })
+      editElsewhere(store, id)
     }, { m1: 'first, unsaved' }],
     ['another store removes a message the session holds', (store, id) => {
       elsewhere(store).mutateThreadData(id, (current) => ({ messages: current.messages.filter((m) => m.id !== 'm1') }))
@@ -122,12 +147,12 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
       const session = orch.getOrCreateSession(id)
       // An own save: the session adds m1 and the profile saves it, as `persistOrchestratorThread` does.
       session.messages = [...session.messages, { id: 'm1', role: 'user', content: 'first', timestamp: '2026-12-21T12:00:00.000Z' }]
-      store.mutateThreadData(id, () => ({ messages: orch.liveMessagesForSave(id) as ChatMessage[] }))
+      store.mutateThreadData(id, () => orch.transcriptForSave(id))
       const own = await shown(id)
       expect(own.transcript).toEqual({ m1: 'first' })
       expect(own.snapshot.seq).toBe(store.threadDbPosition(id).seq)
 
-      commit(store, id, orch)
+      await commit(store, id, orch)
       // The loaded session never saw the change.
       expect(orch.getMessages(id).map((m) => m.id)).toEqual(['m1'])
       expect((await shown(id)).transcript).toEqual(expected)
@@ -239,6 +264,28 @@ describe('thread.db non-blocking hot paths and maintenance lane', () => {
       rmSync(dir, { recursive: true, force: true })
       // It ran before quiesce returned, or was fenced off; it never reached for the removed folder.
       expect(await outcome).not.toBe('failed')
+    } finally {
+      await client.close()
+    }
+  })
+
+  // R11. Quiescing one folder fences off only that folder's queued checkpoint: another folder's still runs.
+  it('quiescing one folder leaves another folder\'s queued checkpoint to run', async () => {
+    const dirA = join(out, 'quiesce-other-a')
+    const dirB = join(out, 'quiesce-other-b')
+    const client = new ThreadDbClient({ script: workerScript })
+    try {
+      for (const dir of [dirA, dirB]) {
+        mkdirSync(dir, { recursive: true })
+        client.callSync('create', dir)
+        new ThreadDbStore(client).save(dir, { messages: [{ id: 'm1', role: 'user', content: 'data', timestamp: 't' } as ChatMessage] })
+      }
+      const a = client.scheduleCheckpoint(dirA)
+      const b = client.scheduleCheckpoint(dirB)
+      client.quiesce(dirB)
+      rmSync(dirB, { recursive: true, force: true })
+      expect(await a).toBe('ran')
+      expect(await b).not.toBe('failed')
     } finally {
       await client.close()
     }

@@ -55,7 +55,7 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import { INDEX_FILE } from './threadDb/threadIndex'
-import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
+import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange, type TranscriptSync } from './threadDb/threadDbStore'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
 import { forEachYielding } from '../startup/startupTiming'
@@ -192,6 +192,8 @@ export interface ThreadDataPatch {
   contextState?: ThreadContextState | null
   /** undefined preserves; null explicitly clears durable subagent sessions. */
   mousseAgentSessions?: MousseAgentSessionSnapshot[] | null
+  /** Called once `messages` is on disk (`ThreadDataChange.onTranscriptSynced`). */
+  onTranscriptSynced?: (sync: TranscriptSync) => void
 }
 
 /** What `readSessionSnapshot` read for a session, and where: `isSessionSnapshotCurrent` says whether it still holds. */
@@ -564,43 +566,41 @@ export class ThreadDataStore extends EventEmitter {
     return { seq: info.seq, epoch: info.epoch }
   }
 
-  /**
-   * The row version a message was read at or last saved as here, and its database, from memory; undefined for a copy
-   * never read or saved (not saved yet).
-   */
-  threadDbMessageVersion(message: ChatMessage): { dbId: string; seq: number } | undefined {
-    return this.threadDbStore?.savedVersion(message)
+  /** The thread's transcript as memory holds it, by message id, with its position (what a session loaded from it holds). */
+  threadDbTranscriptSync(id: string): TranscriptSync | undefined {
+    return this.threadDbStore?.transcriptSync(this.getThreadDir(id))
+  }
+
+  /** `threadDbTranscriptSync` as a session snapshot read it; undefined once that read is no longer current. */
+  threadDbTranscriptSyncAt(snapshot: SessionSnapshot): TranscriptSync | undefined {
+    return this.threadDbStore?.transcriptSyncAt(snapshot.revision)
   }
 
   /**
-   * The thread's visible messages as committed now, against the messages a reader holds (`held`), read in one
-   * transaction on the read worker: the position of that read; each visible message `held` lacks, with the id of the
-   * nearest earlier one it has (`after`); each it has at an older version (`newer`, with the row's version); and the ids
-   * of saved ones it has that are gone (`removed`). `held` null reads the position alone. Undefined for a thread not
-   * kept in `thread.db`.
+   * The thread's visible transcript as committed now, against what a reader holds (`held`: its message ids, and where
+   * its copies were last stored), read in one transaction on the read worker: the position of that read; each visible
+   * message the reader lacks, with the id of the nearest earlier one it holds (`after`); each held message whose row
+   * changed since (`changed`); and the held ids that are gone (`removed`). `held` null reads the position alone.
+   * Undefined for a thread not kept in `thread.db`.
    */
-  async readTranscriptAgainst(id: string, held: readonly ChatMessage[] | null): Promise<{
+  async readTranscriptAgainst(id: string, held: { ids: string[]; since: { dbId: string; seq: number } | null } | null): Promise<{
     dbId: string
     seq: number
     epoch: number
     missing: Array<{ after: string | null; message: ChatMessage }>
-    newer: Array<{ seq: number; message: ChatMessage }>
-    removed: string[]
+    changed: Map<string, ChatMessage>
+    removed: Set<string>
   } | undefined> {
     const dir = this.getThreadDir(id)
     if (!ThreadDbStore.usesDb(dir)) return undefined
-    const versions = held?.map((message) => {
-      const version = this.threadDbMessageVersion(message)
-      return { id: message.id, dbId: version?.dbId ?? null, seq: version?.seq ?? null }
-    }) ?? null
-    const read = await this.threadDb().client.call('transcriptAgainst', dir, versions)
+    const read = await this.threadDb().client.call('transcriptAgainst', dir, held)
     return {
       dbId: read.info.dbId,
       seq: read.info.seq,
       epoch: read.info.epoch,
       missing: read.missing.map((entry) => ({ after: entry.after, message: JSON.parse(entry.payload) as ChatMessage })),
-      newer: read.newer.map((entry) => ({ seq: entry.seq, message: JSON.parse(entry.payload) as ChatMessage })),
-      removed: read.removed
+      changed: new Map(read.changed.map((entry) => [entry.id, JSON.parse(entry.payload) as ChatMessage])),
+      removed: new Set(read.removed)
     }
   }
 
@@ -2191,6 +2191,7 @@ export class ThreadDataStore extends EventEmitter {
       if (patch.tasks !== undefined) change.tasks = patch.tasks
       if (patch.contextState !== undefined) change.contextState = patch.contextState
       if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
+      if (patch.messages !== undefined && patch.onTranscriptSynced) change.onTranscriptSynced = patch.onTranscriptSynced
       this.threadDb().save(threadDir, change)
       if (change.messages !== undefined) this.noteIndexChange(id, threadDir)
       this.touchAfterSave(threadDir, patch.messages ? patch.messages.length > 0 : this.threadDb().messageCount(threadDir) > 0)
@@ -2284,6 +2285,7 @@ export class ThreadDataStore extends EventEmitter {
           if (patch.tasks !== undefined) change.tasks = patch.tasks
           if (patch.contextState !== undefined) change.contextState = patch.contextState
           if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
+          if (patch.messages !== undefined && patch.onTranscriptSynced) change.onTranscriptSynced = patch.onTranscriptSynced
           messagesSaved = change.messages !== undefined
           hasMessages = patch.messages ? patch.messages.length > 0 : false
           sent = this.threadDb().saveInBackground(threadDir, change)

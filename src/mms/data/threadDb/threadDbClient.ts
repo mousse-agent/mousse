@@ -87,27 +87,36 @@ export const WORKER_STAT_OPEN = 0
 export const WORKER_STAT_HEAP_KB = 1
 /** 0 while the worker starts, 1 once it runs, `WORKER_ENDED` once it stopped. */
 export const WORKER_STAT_ALIVE = 2
-/** The last request the worker finished (answered or skipped). */
-export const WORKER_STAT_COMPLETED_ID = 3
-/** The last request the worker took up, written before it reads `WORKER_STAT_FENCE_ID`. */
-export const WORKER_STAT_CLAIMED_ID = 4
-/** Requests up to this id are skipped by the worker unless it took them up already (`ThreadDbClient.quiesce`). */
-export const WORKER_STAT_FENCE_ID = 5
 /** `WORKER_STAT_ALIVE` of a worker that stopped. */
 export const WORKER_ENDED = -1
 
 export function newWorkerStats(): Int32Array {
-  return new Int32Array(new SharedArrayBuffer(6 * 4))
+  return new Int32Array(new SharedArrayBuffer(3 * 4))
 }
 
 /**
- * Whether a worker takes up request `id` or skips it, decided against `ThreadDbClient.quiesce`'s fence. The claim is
- * written before the fence is read, and `quiesce` writes the fence before it reads the claim, so at least one sees the
- * other: a request is either skipped, or `quiesce` waits for it.
+ * A cancellable request's own state, shared with the worker that runs it: queued, then either taken by the worker (and
+ * done once it answered) or skipped because `ThreadDbClient.quiesce` cancelled it first. Each side moves it on with one
+ * compare-and-swap from queued, so exactly one of them wins, and cancelling one request touches no other.
  */
-export function claimRequest(stats: Int32Array, id: number): boolean {
-  Atomics.store(stats, WORKER_STAT_CLAIMED_ID, id)
-  return Atomics.load(stats, WORKER_STAT_FENCE_ID) < id
+export const REQUEST_QUEUED = 0
+export const REQUEST_TAKEN = 1
+export const REQUEST_CANCELLED = 2
+export const REQUEST_DONE = 3
+
+export function newRequestState(): Int32Array {
+  return new Int32Array(new SharedArrayBuffer(4))
+}
+
+/** The worker's side: takes the request unless it was cancelled first. */
+export function takeRequest(state: Int32Array): boolean {
+  return Atomics.compareExchange(state, 0, REQUEST_QUEUED, REQUEST_TAKEN) === REQUEST_QUEUED
+}
+
+/** The worker's side once a taken request is answered: wakes a `quiesce` waiting on it. */
+export function finishRequest(state: Int32Array): void {
+  Atomics.store(state, 0, REQUEST_DONE)
+  Atomics.notify(state, 0)
 }
 
 /** How a queued maintenance checkpoint ended: it ran, `quiesce` fenced it off first, or it failed (a moved folder, a worker that died). */
@@ -234,17 +243,18 @@ class AsyncWorker {
     })
   }
 
-  /** Sends a request and also returns its worker request id so synchronous `quiesce` can wait on completion. */
-  callWithId(op: string, args: unknown[]): { id: number; promise: Promise<unknown> } {
-    if (this.exited) return { id: 0, promise: Promise.reject(this.exited) }
+  /** Sends a request `quiesce` can cancel or wait for, with its own shared state (`newRequestState`). */
+  callCancellable(op: string, args: unknown[]): { state: Int32Array; promise: Promise<unknown> } {
+    const state = newRequestState()
+    if (this.exited) return { state, promise: Promise.reject(this.exited) }
     const id = this.nextId++
     this.clearIdle()
     const promise = new Promise((resolve, reject) => {
       if (!this.pending.size) this.worker.ref()
       this.pending.set(id, { resolve, reject })
-      this.worker.postMessage({ id, op, args })
+      this.worker.postMessage({ id, op, args, state })
     })
-    return { id, promise }
+    return { state, promise }
   }
 
   private armIdle(): void {
@@ -296,7 +306,7 @@ export class ThreadDbClient {
   private reader?: AsyncWorker
   private indexer?: AsyncWorker
   private maintenance?: AsyncWorker
-  private readonly pendingCheckpoints = new Map<string, { id: number; promise: Promise<CheckpointOutcome> }>()
+  private readonly pendingCheckpoints = new Map<string, { state: Int32Array; promise: Promise<CheckpointOutcome> }>()
   /** Directories fenced by `quiesce(dir)` until a later write targets them, dropping late idle notices. */
   private readonly quiescedDirs = new Set<string>()
   private script?: string
@@ -625,15 +635,15 @@ export class ThreadDbClient {
       if (run) return Promise.resolve('skipped')
       this.maintenance = this.startIdleWorker('maintenance')
     }
-    const { id, promise } = this.maintenance.callWithId('checkpoint', [dir])
+    const { state, promise } = this.maintenance.callCancellable('checkpoint', [dir])
     // A folder moved or removed first makes it fail, which is not an error here.
     const tracked = promise.then(
       (value): CheckpointOutcome => ((value as { skipped?: boolean } | undefined)?.skipped ? 'skipped' : 'ran'),
       (): CheckpointOutcome => 'failed'
     ).finally(() => {
-      if (this.pendingCheckpoints.get(dir)?.id === id) this.pendingCheckpoints.delete(dir)
+      if (this.pendingCheckpoints.get(dir)?.state === state) this.pendingCheckpoints.delete(dir)
     })
-    this.pendingCheckpoints.set(dir, { id, promise: tracked })
+    this.pendingCheckpoints.set(dir, { state, promise: tracked })
     return tracked
   }
 
@@ -678,23 +688,21 @@ export class ThreadDbClient {
     if (this.closed) return
     this.quiescedDirs.add(dir)
     const pending = this.pendingCheckpoints.get(dir)
-    const maint = this.maintenance
-    if (pending && pending.id > 0 && maint) {
-      // Fence it off first: a worker that has not taken it up (still starting, busy with another, or never started
-      // because it failed) skips it, and is not waited for.
-      if (Atomics.load(maint.stats, WORKER_STAT_FENCE_ID) < pending.id) Atomics.store(maint.stats, WORKER_STAT_FENCE_ID, pending.id)
-      if (Atomics.load(maint.stats, WORKER_STAT_CLAIMED_ID) >= pending.id) {
-        // Taken up already: it is running, or the worker is about to skip it. Either way it ends soon.
+    if (pending) {
+      this.pendingCheckpoints.delete(dir)
+      // Cancel this folder's checkpoint unless the worker took it already: one compare-and-swap decides. A worker still
+      // starting, busy with another folder, or never started (it failed) has not taken it, and is not waited for.
+      if (Atomics.compareExchange(pending.state, 0, REQUEST_QUEUED, REQUEST_CANCELLED) === REQUEST_TAKEN) {
+        // Running now: wait until it is answered, or its worker stopped.
+        const stats = this.maintenance?.stats
         const deadline = Date.now() + this.syncTimeoutMs
-        for (;;) {
-          const done = Atomics.load(maint.stats, WORKER_STAT_COMPLETED_ID)
-          if (done >= pending.id || Atomics.load(maint.stats, WORKER_STAT_ALIVE) === WORKER_ENDED) break
+        while (Atomics.load(pending.state, 0) === REQUEST_TAKEN) {
+          if (stats && Atomics.load(stats, WORKER_STAT_ALIVE) === WORKER_ENDED) break
           const remaining = deadline - Date.now()
           if (remaining <= 0) break
-          Atomics.wait(maint.stats, WORKER_STAT_COMPLETED_ID, done, Math.min(remaining, 100))
+          Atomics.wait(pending.state, 0, REQUEST_TAKEN, Math.min(remaining, 100))
         }
       }
-      this.pendingCheckpoints.delete(dir)
     }
     this.callSync('quiesce', dir)
     if (this.inlineRead) this.inlineRead.quiesce(dir)

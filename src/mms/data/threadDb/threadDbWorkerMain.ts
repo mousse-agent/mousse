@@ -5,7 +5,7 @@
 import v8 from 'node:v8'
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { THREAD_DB_WRITE_IDLE_CLOSE_MS, ThreadDbEngine } from './threadDbEngine'
-import { claimRequest, runOp, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_COMPLETED_ID, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
+import { finishRequest, runOp, takeRequest, toWireError, WORKER_ENDED, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
 const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort } | { role: 'read' | 'index' | 'maintenance' }) & { stats?: Int32Array }
 
@@ -56,10 +56,11 @@ if (data.role === 'write') {
   // these workers hold no thread database open between requests.
   const engine = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false, onOpenCount })
   process.on('exit', () => engine.closeEverything())
-  parentPort!.on('message', (request: { id: number; op: string; args: unknown[] }) => {
+  parentPort!.on('message', (request: { id: number; op: string; args: unknown[]; state?: Int32Array }) => {
+    // A cancellable request `quiesce` cancelled before this worker took it is skipped: its folder may be moving.
+    const taken = request.state === undefined || takeRequest(request.state)
     try {
-      // A request `quiesce` fenced off before this worker took it up is skipped: its folder may be moving.
-      if (stats && !claimRequest(stats, request.id)) {
+      if (!taken) {
         parentPort!.postMessage({ id: request.id, ok: true, value: { skipped: true } })
         return
       }
@@ -69,10 +70,7 @@ if (data.role === 'write') {
       parentPort!.postMessage({ id: request.id, ok: false, error: toWireError(error) })
     } finally {
       engine.closeAll()
-      if (stats) {
-        Atomics.store(stats, WORKER_STAT_COMPLETED_ID, request.id)
-        Atomics.notify(stats, WORKER_STAT_COMPLETED_ID)
-      }
+      if (taken && request.state) finishRequest(request.state)
       noteHeap()
     }
   })

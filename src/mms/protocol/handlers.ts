@@ -667,32 +667,24 @@ interface RestoreReview {
 }
 
 /**
- * A loaded session's messages brought up to one read of the database (`readTranscriptAgainst`). A message the session
- * lacks is placed after the nearest earlier message it holds (at the start when there is none, at the end when that one
- * is gone). A copy the session holds is replaced by a newer committed one, and dropped when the database no longer
- * shows it, unless the session's copy is unsaved or saved since that read (`versionOf` undefined, or at least as new).
+ * The transcript a loaded session shows: the database's at one read's position, with the session's unsaved messages
+ * over it. A message the session holds is its own copy when it is unsaved, or when its row did not change since the
+ * session last stored or loaded it (the copy is then the row); otherwise it is the row (`changed`), or gone when the
+ * database no longer shows it (`removed`). A message the session lacks is placed after the nearest earlier message it
+ * holds: at the start when there is none, at the end when that one is gone.
  */
 function withCommittedMessages(
   own: ChatMessage[],
-  committed: { dbId: string; missing: Array<{ after: string | null; message: ChatMessage }>; newer: Array<{ seq: number; message: ChatMessage }>; removed: string[]; seq: number },
-  versionOf: (message: ChatMessage) => { dbId: string; seq: number } | undefined
+  committed: { missing: Array<{ after: string | null; message: ChatMessage }>; changed: Map<string, ChatMessage>; removed: Set<string> },
+  isUnsaved: (message: ChatMessage) => boolean
 ): ChatMessage[] {
-  const { missing, newer, removed } = committed
-  if (!missing.length && !newer.length && !removed.length) return own
-  // How old the session's copy is: a copy never saved is newer than anything committed.
-  const savedSeq = (message: ChatMessage): number => {
-    const version = versionOf(message)
-    if (!version) return Number.POSITIVE_INFINITY
-    return version.dbId === committed.dbId ? version.seq : 0
-  }
-  const newerById = new Map(newer.map((entry) => [entry.message.id, entry]))
-  const gone = new Set(removed)
+  const { missing, changed, removed } = committed
+  if (!missing.length && !changed.size && !removed.size) return own
   const kept: ChatMessage[] = []
   for (const message of own) {
-    const replacement = newerById.get(message.id)
-    if (replacement && savedSeq(message) < replacement.seq) kept.push(replacement.message)
-    else if (gone.has(message.id) && savedSeq(message) <= committed.seq) continue
-    else kept.push(message)
+    const row = changed.get(message.id)
+    if (row) kept.push(isUnsaved(message) ? message : row)
+    else if (!removed.has(message.id) || isUnsaved(message)) kept.push(message)
   }
   const present = new Set(kept.map((message) => message.id))
   const first: ChatMessage[] = []
@@ -3521,17 +3513,19 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // A thread kept in thread.db is read off the event loop first, so loading its session below finds it in memory.
       await ctx.mms.threads.warmThread(threadId)
-      // The cursor comes from one read of the database: its position, and every change committed up to it that the
-      // session does not hold (another writer's, or a write that went around the session): a message it lacks, a newer
-      // copy of one it holds, one gone from the database. The session's messages are brought up to that read, so a
-      // reader catching up from `seq` misses nothing.
-      const held = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : null
+      // The transcript is the database's at one read's position, with the session's unsaved messages over it. The read
+      // returns only what differs from the session's stored copies: messages it lacks (another writer's, or a write
+      // around the session), rows changed since it last stored or loaded them, and ones gone. The cursor is that
+      // read's position, so a reader catching up from `seq` misses nothing.
+      const held = withTranscript
+        ? { ids: ctx.mms.orchestrator.getMessages(threadId).map((message) => message.id), since: ctx.mms.orchestrator.storedTranscriptPosition(threadId) }
+        : null
       const committed = await ctx.mms.threads.readTranscriptAgainst(threadId, held)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       const session = ctx.mms.orchestrator.getOrCreateSession(threadId)
       const own = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
-      if (committed) ctx.mms.orchestrator.maskThreadMessages(threadId, [...committed.missing, ...committed.newer].map((entry) => entry.message))
-      const all = committed ? withCommittedMessages(own, committed, (message) => ctx.mms.threads.threadDbMessageVersion(message)) : own
+      if (committed) ctx.mms.orchestrator.maskThreadMessages(threadId, [...committed.missing.map((entry) => entry.message), ...committed.changed.values()])
+      const all = committed ? withCommittedMessages(own, committed, (message) => ctx.mms.orchestrator.isUnsavedMessage(threadId, message)) : own
       const shown = newest ? newestPage(all, newest, ROUTED_SNAPSHOT_MESSAGE_BYTES) : { messages: all }
       const position = committed && { seq: committed.seq, epoch: committed.epoch }
       const mark = ctx.mms.orchestrator.transcriptMark(threadId)
