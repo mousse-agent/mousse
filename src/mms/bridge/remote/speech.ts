@@ -211,12 +211,22 @@ async function handlePhoneSpeech(
         context.caller.node,
         params.upload as string,
         params.index as number,
-        Buffer.from(params.data as string, 'base64')
+        Buffer.from(params.data as string, 'base64'),
+        { node: context.caller.node, computer: isComputer(context.caller.node) }
       )
     case PHONE_SPEECH_METHODS.transcribe: {
       const upload = params.upload as string
       const audio = relay.recording(context.caller.node, upload, params.parts as number)
       if (!Buffer.isBuffer(audio)) return audio
+      // A window that transcribed the recording while it arrived has only its end left to do.
+      const listened = await relay.listened(context.caller.node, upload, params.parts as number, {
+        signal: context.signal,
+        progress: (data) => context.progress(data)
+      })
+      if (listened) {
+        relay.dropUpload(context.caller.node, upload)
+        return listened
+      }
       const result = await submit('transcribe', 'dictation', { mimeType: params.mimeType }, audio)
       // Keep the recording when no window ran it or no model was chosen, so the phone can open
       // Mousse or choose a model and try again. The upload expires on its own.

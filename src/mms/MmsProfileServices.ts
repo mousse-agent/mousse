@@ -271,7 +271,7 @@ const LIFECYCLE_EXEMPT_METHODS = new Set([
 const BOT_SWEEP_EVERY_MS = 24 * 60 * 60_000
 
 /** Long-poll requests that sit open while nothing happens; they are not owned profile work. */
-const IDLE_WAIT_METHODS = new Set(['speech.host.wait'])
+const IDLE_WAIT_METHODS = new Set(['speech.host.wait', 'speech.host.audio'])
 
 function containsProfileBusy(error: unknown): boolean {
   if (
