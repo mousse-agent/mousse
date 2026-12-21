@@ -531,6 +531,14 @@ export function GroupConversation({
       input.setSelectionRange(next.length, next.length)
     })
   }
+  const showRefreshButton = status === 'gap' || status === 'error' || live !== 'on'
+  const showHistoryActions = showRefreshButton || status === 'loading'
+  const refreshLabel =
+    status === 'gap'
+      ? 'Show latest'
+      : status === 'error' || live === 'reconnecting'
+        ? 'Retry'
+        : 'Refresh messages'
   return (
     <>
       <div
@@ -569,28 +577,33 @@ export function GroupConversation({
           )
         })}
       </div>
-      <div className="group-history-actions">
-        {status === 'gap' && (
-          <span role="alert">Some messages are missing. Show the latest messages instead?</span>
-        )}
-        {status === 'error' && <span role="alert">{errorMessage}</span>}
-        {status === 'loading' && <span role="status">Loading messages…</span>}
-        {live === 'reconnecting' && status !== 'loading' && <span role="status">Reconnecting…</span>}
-        {live === 'full' && status !== 'loading' && (
-          <span role="status">Too many Groups open for live updates. Checking for new messages…</span>
-        )}
-        <button
-          className="settings-btn"
-          disabled={status === 'loading'}
-          onClick={() => {
-            if (status === 'gap') head.current = undefined
-            chat.invalidate()
-          }}
-        >
-          <RefreshCw size={13} />
-          {status === 'gap' ? 'Show latest' : status === 'error' ? 'Retry' : 'Refresh messages'}
-        </button>
-      </div>
+      {showHistoryActions && (
+        <div className="group-history-actions">
+          {status === 'gap' && (
+            <span role="alert">Some messages are missing. Show the latest messages instead?</span>
+          )}
+          {status === 'error' && <span role="alert">{errorMessage}</span>}
+          {status === 'loading' && <span role="status">Loading messages…</span>}
+          {live === 'reconnecting' && status !== 'loading' && <span role="status">Reconnecting…</span>}
+          {live === 'full' && status !== 'loading' && (
+            <span role="status">Too many Groups open for live updates. Checking for new messages…</span>
+          )}
+          {showRefreshButton && (
+            <button
+              className="settings-btn"
+              disabled={status === 'loading'}
+              onClick={() => {
+                if (status === 'gap') head.current = undefined
+                if (live === 'reconnecting') chat.reconnect()
+                chat.invalidate()
+              }}
+            >
+              <RefreshCw size={13} />
+              {refreshLabel}
+            </button>
+          )}
+        </div>
+      )}
       {!canPost ? (
         <p className="chat-composer-error">Only admins can post in this channel.</p>
       ) : (
