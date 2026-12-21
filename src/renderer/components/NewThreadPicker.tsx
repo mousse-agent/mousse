@@ -43,6 +43,7 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('')
   const [computer, setComputer] = useState(ALL_COMPUTERS)
   const inputRef = useRef<HTMLInputElement>(null)
+  const pressedOutside = useRef(false)
   const listId = useId()
 
   const lastUsed = useMemo(() => lastUsedBy(threads, (thread) => thread.projectId), [threads])
@@ -189,7 +190,20 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   const mod = platform === 'darwin' ? '⌘' : 'Ctrl+'
 
   return (
-    <div ref={coverMotion} className="ui-modal-overlay thread-search-overlay new-thread-picker-overlay" onClick={onClose} role="presentation">
+    <div
+      ref={coverMotion}
+      className="ui-modal-overlay thread-search-overlay new-thread-picker-overlay"
+      onPointerDown={(event) => { pressedOutside.current = event.target === event.currentTarget }}
+      onMouseDown={(event) => { if (event.target === event.currentTarget) event.preventDefault() }}
+      onClick={(event) => {
+        const fromOutside = pressedOutside.current
+        pressedOutside.current = false
+        // Ignore drags that began inside and the second click of a double-click on the opener.
+        if (event.target !== event.currentTarget || !fromOutside || event.detail > 1) return
+        onClose()
+      }}
+      role="presentation"
+    >
       <div
         className="ui-modal-surface thread-search-dialog new-thread-picker"
         onClick={(event) => event.stopPropagation()}
