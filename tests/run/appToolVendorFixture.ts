@@ -62,6 +62,7 @@ export interface VendorTurn {
   input: TurnInput
   host: AdapterHost
   bridge: TurnBridge
+  sink: TurnSink
   /** The bridge's server with the turn token; null when the bridge attached none. */
   mcp: Mcp | null
 }
@@ -87,7 +88,7 @@ export class VendorAdapter implements ProviderAdapter {
     const providerRef = { provider: input.llmProvider, model: input.model }
     sink.providerRef(providerRef)
     const mcp = bridge.mcp ? { ...bridge.mcp, turnToken: bridge.turnToken } : null
-    const text = await this.script({ input, host, bridge, mcp })
+    const text = await this.script({ input, host, bridge, sink, mcp })
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
     host.context.headEntryIdAfterTurn(text)
     return {

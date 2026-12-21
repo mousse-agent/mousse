@@ -18,6 +18,10 @@ export async function localLinkPath(path: string): Promise<string | null> {
   const threadId = useAppStore.getState().activeThreadId
   const thread = useAppStore.getState().threads.find((item) => item.id === threadId)
   if ((threadId && isQualifiedId(threadId)) || thread?.node) return null
+  if (/^~[\\/]/.test(path) && typeof window.mousse.fs?.listDrives === 'function') {
+    const home = await window.mousse.fs.listDrives().then((places) => places.home, () => null)
+    if (home) return joinFolder(home, path.slice(2))
+  }
   if (isAbsolutePath(path)) return normalizeFolderPath(path)
   const root = await window.mousse.app.getFilesRoot(threadId)
   return root ? joinFolder(root, path) : null
