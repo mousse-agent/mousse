@@ -941,8 +941,8 @@ function isAnthropicApi(baseUrl: string): boolean {
   }
 }
 
-/** Claude Code mixes built-in aliases into gateway discovery. Keep its policy and capability
- * checks, but require the gateway to advertise the resolved id too. Never read a saved login. */
+/** Claude Code mixes built-in aliases into gateway discovery. Compare the two lists
+ * only when discovery is enabled. Never read a saved login. */
 async function gatewayModelIds(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<Set<string> | undefined> {
   const base = env.ANTHROPIC_BASE_URL?.trim()
   const enabled = (name: string) => /^(1|true|yes|on)$/i.test(env[name]?.trim() ?? '')
@@ -2606,17 +2606,21 @@ export class ClaudeSubscriptionProviderService {
       query = await Promise.race([pending, aborted])
       controller.signal.throwIfAborted()
       const env = options.env ?? {}
-      const [supported, gateway] = await Promise.race([
-        Promise.all([query.supportedModels(), gatewayModelIds(options.settingSources ? env : claudeEffectiveEnvironment(env), controller.signal)]),
+      const [listed, gateway] = await Promise.race([
+        Promise.all([
+          query.supportedModels(),
+          // The comparison is optional. An unreachable gateway or unsupported auth cannot veto the CLI listing.
+          gatewayModelIds(options.settingSources ? env : claudeEffectiveEnvironment(env),
+            AbortSignal.any([controller.signal, AbortSignal.timeout(3000)])).catch(() => undefined)
+        ]),
         aborted
       ])
-      const listed = gateway ? supported.filter((model) => gateway.has(bareModelId(model.resolvedModel || model.value))) : supported
       controller.signal.throwIfAborted()
       // A model whose catalog route needs a newer Mousse is not offered, even when Claude Code lists it.
       const { read, gated } = this.catalogs()
       const models = claudeLiveModelsForThisMousse(listed, read, gated)
       // A listing whose every model is gated still replaces the saved one: it is empty, not unknown.
-      if (gateway || listed.length) {
+      if (listed.length) {
         const extras = models.length
           ? await Promise.race([claudeModelExtras(query, models, controller.signal), aborted]).catch((error) => {
               // Discovering optional reasoning settings can time out after the live list arrived.
@@ -2626,13 +2630,17 @@ export class ClaudeSubscriptionProviderService {
           : {}
         signal?.throwIfAborted()
         if (controller.signal.reason !== timeout) controller.signal.throwIfAborted()
-        this.settings.models = claudeModelOptions(models, extras)
-        if (gateway) delete this.settings.olderModels
         this.settings.modelRoutes = Object.fromEntries(models.flatMap((model) => (model.resolvedModel ? [[model.value, bareModelId(model.resolvedModel)]] : [])))
+        const routes = this.settings.modelRoutes
+        this.settings.models = claudeModelOptions(models, extras).map((model) => {
+          const resolved = routes[model.id]
+          if (!gateway || gateway.has(bareModelId(model.id)) || (resolved && gateway.has(resolved))) return model
+          return { ...model, label: model.label + ' (not listed by gateway)' }
+        })
         this.settings.modelsRefreshedAt = new Date().toISOString()
         this.save()
         try {
-          if (!gateway && !controller.signal.aborted) handedOver = this.startOlderCheck(query, controller, listed)
+          if (!controller.signal.aborted) handedOver = this.startOlderCheck(query, controller, listed)
         } catch {
           // The live list is saved; the older models wait for the next refresh.
         }
