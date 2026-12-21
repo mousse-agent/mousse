@@ -1,5 +1,4 @@
 import { spawn } from 'child_process'
-import { homedir } from 'os'
 import { join } from 'path'
 import { cliEntryScript, resolveCliPathForInstall } from '../cliLaunch'
 import { launchdJobUsesShim, MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
@@ -402,28 +401,14 @@ async function runForeground(homeFlag?: string): Promise<void> {
  * A macOS login agent from before agents named their app bundle names it from now on, before this service opens any
  * socket. When this service is that agent's (launchd started it from the old plist), the agent loads again from the
  * new one, which ends this process while it waits here and starts the service anew, credited to Mousse. A reload that
- * has not ended it within `RELOAD_WAIT_MS` lets it start as before (credited from the next login on). The same reload
- * runs when the plist is already new but launchd still runs the job it loaded from the old shim. Says whether it
- * reloaded.
+ * has not ended it within `RELOAD_WAIT_MS` lets it start as before (credited from the next login on).
  */
-export async function tieLaunchAgentFirst(
-  opts: {
-    cliPath?: string
-    userHome?: string
-    serviceName?: string
-    reload?: (userHome?: string) => boolean
-    waitMs?: number
-  } = {}
-): Promise<boolean> {
-  const userHome = opts.userHome ?? homedir()
-  const cliPath = opts.cliPath ?? resolveCliPathForInstall(process.argv[1])
-  const tied = await tieLaunchAgentToBundle(cliPath, userHome).catch(() => false)
-  if ((opts.serviceName ?? process.env.XPC_SERVICE_NAME) !== MACOS_LABEL) return false
-  // Also when the plist on disk is already new but launchd still runs the job it loaded from the old shim plist.
-  const needsReload = tied || (await launchdJobUsesShim(undefined, undefined, userHome).catch(() => false))
-  if (!needsReload || !(opts.reload ?? reloadLaunchAgent)(userHome)) return false
-  await new Promise((resolve) => setTimeout(resolve, opts.waitMs ?? RELOAD_WAIT_MS))
-  return true
+async function tieLaunchAgentFirst(): Promise<void> {
+  const tied = await tieLaunchAgentToBundle(resolveCliPathForInstall(process.argv[1])).catch(() => false)
+  if (process.env.XPC_SERVICE_NAME !== MACOS_LABEL) return
+  const needsReload = tied || (await launchdJobUsesShim().catch(() => false))
+  if (!needsReload || !reloadLaunchAgent()) return
+  await new Promise((resolve) => setTimeout(resolve, RELOAD_WAIT_MS))
 }
 
 const RELOAD_WAIT_MS = 10_000

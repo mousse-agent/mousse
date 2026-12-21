@@ -12,6 +12,16 @@ vi.mock('../src/mms/startup/run', async (original) => ({
   ...(await original<typeof import('../src/mms/startup/run')>()),
   runCommand: vi.fn(async () => ({ code: 0, stdout: '', stderr: '' }))
 }))
+// The real `launchctl bootout` + `bootstrap` (`reloadLaunchAgent`) runs unless a test says otherwise.
+vi.mock('../src/mms/startup/macos', async (original) => {
+  const real = await original<typeof import('../src/mms/startup/macos')>()
+  return { ...real, reloadLaunchAgent: vi.fn(real.reloadLaunchAgent) }
+})
+// `service run` stops here, where the daemon itself would begin to boot.
+vi.mock('../src/mms/git/gitSpawn', async (original) => ({
+  ...(await original<typeof import('../src/mms/git/gitSpawn')>()),
+  resumeGitSpawnWorkers: vi.fn(async () => { throw new Error('daemon boot reached') })
+}))
 
 const {
   buildLaunchAgentPlist,
@@ -23,7 +33,7 @@ const {
   tieLaunchAgentToBundle
 } = await import('../src/mms/startup/macos')
 const { runCommand } = await import('../src/mms/startup/run')
-const { tieLaunchAgentFirst } = await import('../src/cli/commands/service')
+const { runCliMain } = await import('../src/cli/runCliMain')
 
 const dirs: string[] = []
 afterEach(() => {
@@ -358,9 +368,9 @@ describe('a registered LaunchAgent that launchd will not start', () => {
   })
 })
 
-describe('the service launchd starts, while launchd still runs the old shim job', () => {
-  // `mousse-cli service run` under launchd: the plist on disk was already moved to Contents/MacOS/Mousse (so there is
-  // nothing to rewrite), but launchd still runs the job it loaded from the old Contents/Resources/mousse-cli plist.
+describe('`mousse-cli service run` under launchd, while launchd still runs the old shim job', () => {
+  // The plist on disk was already moved to Contents/MacOS/Mousse (nothing to rewrite), but launchd still runs the job it
+  // loaded from the old Contents/Resources/mousse-cli plist. The command reloads the agent before the daemon boots.
   it.each([
     { row: 'launchd runs the old shim', program: 'Contents/Resources/mousse-cli', reloads: true },
     { row: 'launchd runs the app binary', program: 'Contents/MacOS/Mousse', reloads: false }
@@ -370,21 +380,40 @@ describe('the service launchd starts, while launchd still runs the old shim job'
     const plist = buildLaunchAgentPlist(cli, '/Users/alice/.mousse', 'com.ryspa.mousse')
     writeFileSync(getLaunchAgentPath(home), plist)
     const app = cli.replace(/\/Contents\/Resources\/mousse-cli$/u, '')
-    vi.mocked(runCommand).mockImplementationOnce(async (_cmd, args) =>
+    vi.mocked(runCommand).mockImplementation(async (_cmd, args) =>
       args[0] === 'print'
         ? { code: 0, stdout: `gui/501/com.ryspa.mousse.mms = {\n\tprogram = ${app}/${program}\n}\n`, stderr: '' }
         : { code: 0, stdout: '', stderr: '' }
     )
-    const reload = vi.fn(() => true)
-    const reloaded = await tieLaunchAgentFirst({
-      cliPath: cli,
-      userHome: home,
-      serviceName: 'com.ryspa.mousse.mms',
-      reload,
-      waitMs: 0
-    })
+    const { reloadLaunchAgent: realReload } = await vi.importActual<typeof import('../src/mms/startup/macos')>('../src/mms/startup/macos')
+    vi.mocked(reloadLaunchAgent).mockClear()
+    // A reload that did not start lets the command go on at once (no 10 s wait for launchd to end it).
+    vi.mocked(reloadLaunchAgent).mockImplementation(() => false)
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const saved = { HOME: process.env.HOME, XPC: process.env.XPC_SERVICE_NAME, VERSION: process.env.MOUSSE_VERSION }
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    process.env.HOME = home
+    process.env.XPC_SERVICE_NAME = 'com.ryspa.mousse.mms'
+    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => { throw new Error(`exit ${code}`) }) as typeof process.exit)
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    let reloadCalls: number
+    try {
+      // `exit 1` with "daemon boot reached": the command went on to boot the daemon.
+      await expect(runCliMain(['service', 'run', '--home', join(home, '.mousse')])).rejects.toThrow('exit 1')
+      reloadCalls = vi.mocked(reloadLaunchAgent).mock.calls.length
+      expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('daemon boot reached')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      for (const [key, value] of [['HOME', saved.HOME], ['XPC_SERVICE_NAME', saved.XPC], ['MOUSSE_VERSION', saved.VERSION]] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      vi.mocked(runCommand).mockReset()
+      vi.mocked(runCommand).mockImplementation(async () => ({ code: 0, stdout: '', stderr: '' }))
+      vi.mocked(reloadLaunchAgent).mockImplementation(realReload)
+    }
+    // The daemon boot was reached either way; only the stale shim job is reloaded first.
     expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(plist)
-    expect(reloaded).toBe(reloads)
-    expect(reload).toHaveBeenCalledTimes(reloads ? 1 : 0)
+    expect(reloadCalls).toBe(reloads ? 1 : 0)
   })
 })
