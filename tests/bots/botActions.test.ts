@@ -28,7 +28,7 @@ import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { toolArgsDigest } from '../../src/mms/run/tools/argsDigest'
 import { appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { toolNeeds } from '../../src/mms/run/mcp/appTools/authority'
-import { botFixture, chatOf, createBot, finish, flush, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, scriptedInternet, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
 import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
 
 /** A one-pixel PNG, as a browser screenshot hands it over. */
@@ -852,6 +852,7 @@ it.each(['$ref', 'allOf', 'anyOf', 'oneOf', 'recursive', 'remote', 'broken', 'de
 })
 
 it.each(['restart', 'network'] as const)('N2 repeats a sent outcome after %s only until model output confirms delivery', async failure => {
+  const net = scriptedInternet()
   const t = await setup(true)
   await t.call()
   await finish(f, t.work.payload)
@@ -866,10 +867,11 @@ it.each(['restart', 'network'] as const)('N2 repeats a sent outcome after %s onl
     f.bots = new BotEngine(f.host)
     await f.bots.reconcileOnStartup()
   } else {
-    f.host.connectivity = { online: async () => false }
+    f.host.internet = net
+    net.gone = true
     await finish(f, next.payload, 'failed', { outcome: { error: '[provider_unavailable] The provider is temporarily unavailable. Please try again.' } })
     expect(f.store.activation(t.workId)?.status).toBe('running')
-    f.host.connectivity = { online: async () => true }
+    net.gone = false
     await (f.bots as any).resumeOnline(t.workId)
   }
   await flush()
@@ -880,9 +882,10 @@ it.each(['restart', 'network'] as const)('N2 repeats a sent outcome after %s onl
   const running = await start(f, t.workId, retry.n)
   ;(running.prepared as any).modelOutput?.()
   expect(f.store.unreadWorkActions(t.workId)).toEqual([])
-  f.host.connectivity = { online: async () => false }
+  f.host.internet = net
+  net.gone = true
   await finish(f, running.payload, 'failed', { outcome: { error: '[provider_unavailable] The provider is temporarily unavailable. Please try again.' } })
-  f.host.connectivity = { online: async () => true }
+  net.gone = false
   await (f.bots as any).resumeOnline(t.workId)
   expect(f.store.lastMainDispatch(t.workId)!.prompt.text).not.toContain('Your owner sent it')
   expect(t.calls).toEqual([t.args])

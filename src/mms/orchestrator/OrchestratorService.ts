@@ -18432,6 +18432,13 @@ export class OrchestratorService extends EventEmitter {
       // The turn's own thread and async context, whichever context the runtime calls from (`inTurn`). A late call,
       // made while a newer turn runs in the thread, would land in that turn's rows: it is dropped.
       let outputNotified = false
+      // What the model sends over the wire (its text, thinking and tool calls) tells a bot's internet monitor that data
+      // got through. A tool's result or progress is made on this computer and never does.
+      const botReceived = opts?.bot?.received
+      const heardFromProvider = (): void => {
+        if (!botReceived) return
+        try { botReceived() } catch { /* the monitor never fails a turn */ }
+      }
       const confirmBotOutput = (): void => {
         if (outputNotified || !opts?.bot?.modelOutput) return
         outputNotified = true
@@ -18452,18 +18459,22 @@ export class OrchestratorService extends EventEmitter {
       const watched = stallWatch
       const sinkCalls = this.inTurn<TurnSink>(session, turn, turnId, 'sink', {
         text: (event) => {
+          if (event.content) heardFromProvider()
           if (event.content) confirmBotOutput()
           if (event.content) turnBoundaryOutput(session.threadId, true)
           this.handleStreamingTextEvent(event)
         },
         thinking: (event) => {
+          if (event.content) heardFromProvider()
           if (event.content) confirmBotOutput()
           if (event.content) turnBoundaryOutput(session.threadId, false)
           this.handleStreamingThinkingEvent(event)
         },
         tool: (event) => {
+          const modelCall = event.phase === 'start' && (event.kind === 'mcp_tool_call' || event.kind === 'build_tool_call')
+          if (modelCall) heardFromProvider()
           turnBoundaryOutput(session.threadId, false)
-          if (event.phase === 'start' && (event.kind === 'mcp_tool_call' || event.kind === 'build_tool_call')) confirmBotOutput()
+          if (modelCall) confirmBotOutput()
           if (event.kind !== 'skill_loaded') conversationToolsUsed = true
           this.handleStreamingToolEvent(event)
           // A native helper's call is written to its mirror's log too; the hosting thread's log is unchanged.

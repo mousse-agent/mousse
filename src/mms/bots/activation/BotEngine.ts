@@ -185,7 +185,7 @@ import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chi
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkStarted } from '../seams'
 import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { BotCounterScope, BotSpendScope, type ActivationLimits } from '../store/scopes'
-import { isConnectionFailure, type BotConnectivity } from './connectivity'
+import { couldBeOffline, type BotInternet } from './connectivity'
 import { BotScheduleError, type BotScheduleBook, type BotScheduleEntry } from '../../scheduled/botJobs'
 import { isSilentOutput, MISSED_OCCURRENCES_CAP } from '../../scheduled/computeNextRun'
 import { webhookOccurrenceKey } from '../../scheduled/ScheduledJobStore'
@@ -652,11 +652,10 @@ export interface BotEngineHost {
    */
   threadsWithdrawn?(bot: { botId: string; threadIds: string[]; name: string }): void
   /**
-   * Whether the internet is there for the bot's provider (`createBotConnectivity`): checked before
-   * a dispatch is sent, while one makes no progress, and while an activation waits for it. Absent:
-   * always online, never checked.
+   * The service's one internet monitor (`createBotInternet`): it hears what every bot turn gets from its provider, and
+   * decides for all of them whether the internet is gone. Absent: always online, never checked.
    */
-  connectivity?: BotConnectivity
+  internet?: BotInternet
 }
 
 export type { BotAcknowledgement, BotSummaryV1 as BotSummary, BotThreadCheck } from '../../../shared/bots/personal/definition'
@@ -779,8 +778,6 @@ const REMINDER_LATE_MS = 2 * 60_000
 const HOUR_MS = 60 * 60_000
 /** How long a dispatch's reply waits for the executor's final message before it is posted without it. */
 const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS
-/** How long an internet check started as the owner wrote (`prefetchChatChecks`) answers their turn's own: as long as a check's round is kept (`PROBE_CACHE_MS`). */
-export const CHAT_CHECK_KEPT_MS = 5_000
 /** Most characters of notices one turn takes in, whole notices oldest first; the rest start the next turn at once. */
 export const NOTICE_BATCH_MAX_CHARS = 24_000
 /** What a running notice turn is told with the notices that came while it ran (`noticesToSteer`). */
@@ -798,20 +795,13 @@ export const OLD_MODEL_NAME_IGNORED = 'This automation had a model of its own sa
 export const USAGE_RECHECK_MS = 30 * 60_000
 /** How often deleted bots are swept for the 30-day purge. */
 const SWEEP_EVERY_MS = 24 * 60 * 60_000
-/** The chat's one notice while an activation waits for the internet. */
-export const BOT_OFFLINE_TEXT = 'Waiting for internet. I\'ll carry on when it\'s back.'
-/** How long a dispatch may go without a call before Mousse checks whether the internet is there. */
+/** How long a dispatch may go without a call before it asks the internet monitor whether the internet is there. */
 export const BOT_OFFLINE_STALL_MS = 60_000
 /**
  * How often a live dispatch is looked at: it is still working (its time so far is recorded, `checkpoint_at`), and, when
- * it made no call for a while, whether the internet is there.
+ * it made no call for a while, whether the internet monitor found the internet gone.
  */
 export const BOT_OFFLINE_WATCH_MS = 20_000
-/** Failed checks in a row, one watch apart, that end a dispatch to wait for the internet. */
-const OFFLINE_CHECKS_TO_STOP = 2
-/** The first wait before a waiting activation checks the internet again; it doubles up to the maximum. */
-export const BOT_OFFLINE_POLL_MS = 15_000
-export const BOT_OFFLINE_POLL_MAX_MS = 60_000
 /** How often a live dispatch's last working moment is written to `bots.db` at most (`checkpoint_at`). */
 export const BOT_CHECKPOINT_EVERY_MS = 1_000
 
@@ -849,12 +839,12 @@ interface LiveDispatch {
   lastProgressMono: number
   /**
    * The last moment the dispatch is known to have been working, on the monotonic clock: a call checked or finished, or
-   * a look (`watchOffline`) that found it running with the internet there. A dispatch Mousse stops is charged up to it.
+   * a look (`watchDispatch`) that found it running with the internet there. A dispatch Mousse stops is charged up to it.
    */
   workedMono: number
-  /** Failed internet checks in a row while the dispatch made no progress. */
-  offlineChecks: number
-  /** The watch for no progress (only with `connectivity`). */
+  /** Its provider is reached over the internet (`BotInternet.remote`): it waits while the internet is gone. */
+  needsInternet: boolean
+  /** The look at it, every `BOT_OFFLINE_WATCH_MS` (`watchDispatch`). */
   watch?: { clear(): void }
   /** Set when the dispatch was ended to wait for the internet: only the time it worked is charged. */
   offline?: { chargeMs: number }
@@ -953,8 +943,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly consultWaiters = new Map<string, { resolve(text: string): void }>()
   /** Consult dispatches whose executor took them: the executor's settle carries the final message. */
   private readonly executing = new Set<string>()
-  /** Each waiting activation's next internet check. */
-  private readonly offlineTimers = new Map<string, { clear(): void }>()
   /**
    * Work a usage limit stopped while the bot was under its owner's own pause (no usage pause to end): when it may try
    * again. Not kept across a restart, where it tries once at the start (`usageResumable`).
@@ -1285,8 +1273,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly subagentHeld = new Map<string, { manifest: BotManifest; selection: ProviderSelection }>()
   /** Each work's `subagent_wait` calls waiting for one of its subagents to end. */
   private readonly subagentWaiters = new Map<string, Set<() => void>>()
-  /** Per bot, the internet check started as its owner wrote (`prefetchChatChecks`), until a chat turn's first check takes it. */
-  private readonly chatChecks = new Map<string, { instanceId: string; at: number; online: Promise<boolean> }>()
+  /** Per activation, the main dispatch whose run could not reach its provider, waiting for the monitor's answer. */
+  private readonly internetAsks = new Map<string, number>()
+  /** Stops hearing the internet monitor (`BotInternet.onBack`). */
+  private internetOff: (() => void) | undefined
   /** Per work, the subagents still running when its turn reported (`settle`): its own end stopped them. */
   private readonly reportStops = new Map<string, { mainN: number; runs: Set<string> }>()
   /** The chip a report carries for the subagents it stopped, by `<activationId>:<n>` of its dispatch (`postReply`). */
@@ -1323,6 +1313,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private runnerHelperPath: string | null | undefined
 
   constructor(private readonly host: BotEngineHost) {
+    // The internet came back: everything that waited for it carries on, from this one event.
+    this.internetOff = host.internet?.onBack(() => this.internetBack())
     // An extension's MCP servers reach a bot only while it is connected to it (`BotStore`, the one owner of connections).
     host.mcp?.setExtensionConnectionChecker?.((botId, extensionId) => host.store.botExtensionConnected(botId, extensionId))
     // A message from one of the owner's own bots reads as the owner's message while Mousse's mark on it holds, checked
@@ -2441,25 +2433,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.chat.post({ id, botId, author: 'bot', kind: 'notice', text: PAUSED_HINT_TEXT, quiet: true, lane: 'chat' })
   }
 
-  /**
-   * The owner wrote: the internet check their turn makes before it is sent (`onlineBeforeSend`) starts now, on the entry
-   * Talk last ran on, beside saving the message, resolving the model and reading the context. The turn's first check
-   * takes this round when it is on that entry and under `CHAT_CHECK_KEPT_MS` old, as it would take a round the check
-   * kept; anything else checks as before, and an offline answer is still confirmed by a fresh round.
-   */
-  prefetchChatChecks(botId: string): void {
-    const connectivity = this.host.connectivity
-    if (!connectivity) return
-    try {
-      const model = this.store.registry(botId)?.model
-      const { slot } = turnModelOf(this.published(botId).main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
-      const instanceId = model?.rows?.[slot]?.instanceId ?? model?.selection.instanceId
-      if (instanceId) this.chatChecks.set(botId, { instanceId, at: this.monotonic(), online: connectivity.online({ instanceId }).catch(() => false) })
-    } catch {
-      // Only a head start: the turn checks as it always does.
-    }
-  }
-
   /** After `queueChatInTx`'s commit: the chat lane starts what waits. */
   async startQueuedChat(botId: string, activationId: string): Promise<void> {
     await this.pump(botId)
@@ -2702,7 +2675,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     for (const row of superseded) {
       this.host.progress?.finishProgress(botId, row.id, false)
-      this.clearInternetCheck(row.id)
       this.cleanup(this.store.activation(row.id) ?? row)
       this.changed({ botId, activationId: row.id })
     }
@@ -2874,15 +2846,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.moveActivation(activationId, [row.status], 'cancelled', { endReason: 'stopped' })
       this.store.closeEscalations(activationId, 'cancelled')
     })
-    this.clearInternetCheck(activationId)
     await this.stopRun(row)
     this.postChatDraft(this.store.activation(row.id) ?? row)
     // The question waiting work had asked was withdrawn with it: its bubble shows that in every window.
     this.republishWorkQuestions(row)
-    // A run waiting for the internet has no turn whose end would clean up after it. It is read again: cleanup acts on
-    // an ended activation, and the snapshot above predates the stop (its browser hears `stopped` only from this).
+    // A run waiting for the internet, or for the monitor's answer, has no turn whose end would clean up after it. It is
+    // read again: cleanup acts on an ended activation, and the snapshot above predates the stop (its browser hears
+    // `stopped` only from this).
     if (row.status !== 'running') this.cleanup(this.store.activation(activationId) ?? { ...row, status: 'cancelled' })
-    else if (row.offline && !this.live.has(activationId)) {
+    else if ((row.offline || this.internetAsks.has(activationId)) && !this.live.has(activationId)) {
       this.cleanup(this.store.activation(activationId) ?? row)
       this.dropPack(activationId)
     }
@@ -3938,7 +3910,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.quickCalls.delete(row.id)
     this.cutReplies.delete(row.id)
     this.host.progress?.finishProgress(row.botId, row.id, false)
-    this.clearInternetCheck(row.id)
     this.cleanup(row)
     this.dropPack(row.id)
     this.clearLiveChip(row)
@@ -4137,16 +4108,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const deadline = startedAt + remainingMs
     // At the end of its window the turn ends and the work goes on in a fresh turn (`endWindow`), asking nobody. The
     // timer runs on the daemon loop; the supervisor (outside it) kills what is left of the process group. A dispatch
-    // that made no progress for a while is checked first: with no internet it waits instead.
+    // that made no progress for a while ends otherwise (`stalledAtDeadline`): with the internet gone it waits instead.
     const fire = (): void => {
       const live = this.live.get(row.id)
-      if (this.host.connectivity && live?.n === dispatch.n && this.monotonic() - live.lastProgressMono >= BOT_OFFLINE_STALL_MS) {
-        void this.deadlineOffline(row.id, dispatch.n).catch((error: unknown) => {
-          console.warn('a bot dispatch\'s internet check failed at its deadline', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-          this.endWindow(row.id, dispatch.n)
-        })
-        return
-      }
+      if (this.host.internet && live?.n === dispatch.n && this.monotonic() - live.lastProgressMono >= BOT_OFFLINE_STALL_MS) return this.stalledAtDeadline(row.id, live)
       this.endWindow(row.id, dispatch.n)
     }
     const timer = (this.host.setTimer ?? defaultTimer)(fire, remainingMs)
@@ -4163,14 +4128,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const startedMono = this.monotonic()
     this.live.set(row.id, {
       controller, timer, startedMono, startedAt, checkpointMono: startedMono, n: dispatch.n, deadline, counters: counterScope, spend: spendScope, dispatchId: dispatch.clientRequestId,
-      lastProgressMono: startedMono, workedMono: startedMono, offlineChecks: 0, steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
+      lastProgressMono: startedMono, workedMono: startedMono, needsInternet: this.needsInternet(row), steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
       powers: powersOf(compiled.permissions), consultPowers: new Map(),
       held: effective, subagentStarts: new Map(), subagentsRead: new Set(),
       ...(noticeClass(row) === 'botmsg' ? { botMessageSource: { botId: row.botId, threadId: payload.threadId } } : {}),
       ...(hiddenChatActivity(row) ? { outOfSight: true as const } : {})
     })
     this.liveRuns.set(payload.runId, row.id)
-    this.watchOffline(row.id, dispatch.n)
+    this.watchDispatch(row.id, dispatch.n)
     const authority = this.authorityFor({
       row, mainN: dispatch.n, role: 'activation', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
       controller, deadline, counters: counterScope, spend: spendScope,
@@ -4253,6 +4218,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         confirmationAttempted = true
         this.confirmWorkDelivery(row.id, dispatch.n, 'output')
       },
+      ...this.heardFrom(selection.instanceId),
       usage: meter.usage,
       metrics: (metrics) => {
         meter.metrics(metrics)
@@ -4709,6 +4675,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       authority,
       runtimeCounters: accounting.runtimeCounters,
       usage: (usage) => this.observeUsage(row.id, usage, accounting),
+      ...this.heardFrom(selection.instanceId),
       scratch,
       skills: compiled.permissions.skills,
       history: 'thread',
@@ -6353,7 +6320,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const live = this.live.get(activationId)
     if (!live) return
     live.lastProgressMono = this.monotonic()
-    live.offlineChecks = 0
     this.working(activationId, live)
   }
 
@@ -6384,10 +6350,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * Until when a live dispatch was working, on the monotonic clock: its last known working moment, or, as Mousse stops
-   * (`shutdown`), now, unless it was waiting for the internet then (its calls stopped and a check found it gone).
+   * (`shutdown`), now, unless it was waiting for the internet then (it made no call for a while and the internet monitor
+   * found the internet gone).
    */
   private workedUntil(live: LiveDispatch, shutdown: boolean): number {
-    return shutdown && live.offlineChecks === 0 ? this.monotonic() : live.workedMono
+    return shutdown && !this.stalledOffline(live) ? this.monotonic() : live.workedMono
   }
 
   /**
@@ -6405,113 +6372,78 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
   }
 
-  /**
-   * Whether the internet is there for the activation's provider; always, without `connectivity`. Never throws.
-   * `fresh` probes again instead of reusing a recent result.
-   */
-  private async online(row: BotActivationRow, options: { fresh?: boolean } = {}): Promise<boolean> {
-    const connectivity = this.host.connectivity
-    if (!connectivity) return true
-    const early = row.lane === 'chat' && !options.fresh ? this.chatChecks.get(row.botId) : undefined
-    if (early) {
-      this.chatChecks.delete(row.botId)
-      if (early.instanceId === row.selection?.instanceId && this.monotonic() - early.at < CHAT_CHECK_KEPT_MS) return early.online
-    }
-    try {
-      return await connectivity.online({ ...(row.selection ? { instanceId: row.selection.instanceId } : {}), ...(options.fresh ? { fresh: true } : {}) })
-    } catch {
-      return false
-    }
+  /** Whether the activation's provider is reached over the internet: only such an activation waits for it. */
+  private needsInternet(row: BotActivationRow): boolean {
+    return this.host.internet?.remote(row.selection?.instanceId) ?? false
   }
 
-  /**
-   * The check before a dispatch is sent. One failed round may be a blip (a slow DNS answer, a
-   * result kept from a moment ago), so it is confirmed by a fresh round before the activation is
-   * shown waiting for the internet; when both fail, how each host's probe ended is logged.
-   */
-  private async onlineBeforeSend(row: BotActivationRow): Promise<boolean> {
-    if (await this.online(row)) return true
-    // An activation already waiting has just been checked by its own timer: no second round.
-    if (row.offline) return false
-    const instanceId = row.selection?.instanceId
-    const probesOf = () => {
-      try {
-        return this.host.connectivity?.lastProbes?.({ ...(instanceId ? { instanceId } : {}) }) ?? []
-      } catch {
-        return []
-      }
-    }
-    const first = probesOf()
-    if (await this.online(row, { fresh: true })) return true
-    console.warn('a bot waits for the internet: its check failed twice before sending', { activationId: row.id, first, fresh: probesOf() })
-    return false
+  /** Whether the activation waits for the internet before anything is sent: the monitor found it gone, and it needs it. */
+  private waitsForInternet(row: BotActivationRow): boolean {
+    return Boolean(this.host.internet?.offline()) && this.needsInternet(row)
+  }
+
+  /** A live dispatch that needs the internet made no call for `BOT_OFFLINE_STALL_MS`, and the monitor found it gone. */
+  private stalledOffline(live: LiveDispatch): boolean {
+    return live.needsInternet && Boolean(this.host.internet?.offline()) && this.monotonic() - live.lastProgressMono >= BOT_OFFLINE_STALL_MS
+  }
+
+  /** What a turn on `instanceId` gives the internet monitor (`PreparedBotTurn.received`): each event from its provider. */
+  private heardFrom(instanceId: string | undefined): Pick<PreparedBotTurn, 'received'> {
+    const internet = this.host.internet
+    return internet ? { received: () => internet.heard(instanceId) } : {}
   }
 
   /** Looks at the live main dispatch `n` once a watch from now (`BOT_OFFLINE_WATCH_MS`), as long as it runs. */
-  private watchOffline(activationId: string, n: number): void {
+  private watchDispatch(activationId: string, n: number): void {
     const live = this.live.get(activationId)
     if (!live || live.n !== n || live.controller.signal.aborted) return
     live.watch?.clear()
-    live.watch = (this.host.setTimer ?? defaultTimer)(() => {
-      void this.checkStalled(activationId, n).catch((error: unknown) => {
-        console.warn('a bot dispatch\'s internet check failed', { activationId, error: error instanceof Error ? error.message : String(error) })
-      })
-    }, BOT_OFFLINE_WATCH_MS)
+    live.watch = (this.host.setTimer ?? defaultTimer)(() => this.lookAtDispatch(activationId, n), BOT_OFFLINE_WATCH_MS)
   }
 
   /**
    * One look at a live dispatch. While it makes calls, or runs one long call with the internet there (a 40-minute
-   * command), it is working: the moment is recorded (`working`), so a crash under-charges it by one look at most. A
-   * dispatch that made no call for `BOT_OFFLINE_STALL_MS` is checked: two failed checks in a row end it to wait for the
-   * internet, and that time is not recorded as work. Any call in between starts the count again.
+   * command), it is working: the moment is recorded (`working`), so a crash under-charges it by one look at most. One
+   * that needs the internet and made no call for `BOT_OFFLINE_STALL_MS` asks the internet monitor; once the monitor
+   * found the internet gone it ends to wait for it, and that time is not recorded as work.
    */
-  private async checkStalled(activationId: string, n: number): Promise<void> {
+  private lookAtDispatch(activationId: string, n: number): void {
     const live = this.live.get(activationId)
     if (!live || live.n !== n || live.controller.signal.aborted) return
-    if (this.monotonic() - live.lastProgressMono < BOT_OFFLINE_STALL_MS) {
-      live.offlineChecks = 0
-      this.working(activationId, live)
-      return this.watchOffline(activationId, n)
-    }
-    const row = this.store.activation(activationId)
-    if (!row || row.status !== 'running') return
-    // Without `connectivity` the internet always counts as there.
-    const online = await this.online(row)
-    if (this.live.get(activationId) !== live || live.controller.signal.aborted) return
-    if (online || this.monotonic() - live.lastProgressMono < BOT_OFFLINE_STALL_MS) {
-      live.offlineChecks = 0
-      this.working(activationId, live)
-      return this.watchOffline(activationId, n)
-    }
-    live.offlineChecks += 1
-    if (live.offlineChecks < OFFLINE_CHECKS_TO_STOP) return this.watchOffline(activationId, n)
-    this.stopForInternet(row, live)
-  }
-
-  /** The deadline of a dispatch that made no progress: with no internet it waits; otherwise its window ends. */
-  private async deadlineOffline(activationId: string, n: number): Promise<void> {
-    const row = this.store.activation(activationId)
-    const live = this.live.get(activationId)
-    if (!row || row.status !== 'running' || !live || live.n !== n || live.controller.signal.aborted) return
-    const online = await this.online(row)
-    if (this.live.get(activationId) !== live || live.controller.signal.aborted) return
-    if (online) {
-      // A run that made no call at all in its whole window was stuck, not working: it ends failed, with no ask (the
-      // limit named is only the ask it never makes). One that worked goes on in a fresh turn.
-      if (row.lane === 'run' && live.lastProgressMono === live.startedMono) {
-        this.budgetEnd(row, { dispatchN: n, kind: 'budget', permission: { budget: { key: 'maxTurns' } }, reason: 'This bot made no progress.' }, { stuck: true })
-        return
-      }
-      this.endWindow(activationId, n)
+    if (this.stalledOffline(live)) {
+      const row = this.store.activation(activationId)
+      if (row?.status === 'running') this.stopForInternet(row, live)
       return
     }
-    this.stopForInternet(this.store.activation(activationId) ?? row, live)
+    const internet = this.host.internet
+    if (internet && live.needsInternet && this.monotonic() - live.lastProgressMono >= BOT_OFFLINE_STALL_MS) {
+      // The answer is the monitor's: a later look reads it (`stalledOffline`).
+      void internet.check(this.store.activation(activationId)?.selection?.instanceId)
+    }
+    this.working(activationId, live)
+    this.watchDispatch(activationId, n)
+  }
+
+  /**
+   * The deadline of a dispatch that made no progress for a while: with the internet gone it waits. Otherwise a run that
+   * made no call at all in its whole window was stuck, not working: it ends failed, with no ask (the limit named is
+   * only the ask it never makes). One that worked goes on in a fresh turn.
+   */
+  private stalledAtDeadline(activationId: string, live: LiveDispatch): void {
+    const row = this.store.activation(activationId)
+    if (!row || row.status !== 'running' || live.controller.signal.aborted) return
+    if (this.stalledOffline(live)) return this.stopForInternet(row, live)
+    if (row.lane === 'run' && live.lastProgressMono === live.startedMono) {
+      this.budgetEnd(row, { dispatchN: live.n, kind: 'budget', permission: { budget: { key: 'maxTurns' } }, reason: 'This bot made no progress.' }, { stuck: true })
+      return
+    }
+    this.endWindow(activationId, live.n)
   }
 
   /**
    * Ends a live dispatch to wait for the internet: only the time up to its last call is charged,
-   * the activation waits (its one notice is posted), and its run ends as at a wall. `advance`
-   * then waits for the internet and continues the turn once it is back.
+   * the activation waits, and its run ends as at a wall. `advance` then continues the turn once the
+   * monitor has the internet back.
    */
   private stopForInternet(row: BotActivationRow, live: LiveDispatch): void {
     live.watch?.clear()
@@ -6521,50 +6453,44 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * The activation waits for the internet: its `end_reason` says so and its chat gets one notice
-   * (once per activation, however often it waits). No error row, no failure, no time.
+   * The activation waits for the internet: its `end_reason` says so, which the chat shows as its live line ("Waiting for
+   * internet"). Nothing is posted: no notice, no error row, no failure, no time. Its provider's host is checked in the
+   * monitor's rounds from now on (`BotInternet.waiting`): it may be the one host that answers.
    */
   private enterOffline(row: BotActivationRow): boolean {
-    const entered = this.recorded(row, () => {
-      if (!this.store.setOffline(row.id, true)) return false
-      this.chat.post({ id: `bm_${row.id}_offline`, botId: row.botId, author: 'bot', kind: 'notice', text: BOT_OFFLINE_TEXT, activationId: row.id, lane: row.lane })
-      return true
-    }) ?? false
+    this.host.internet?.waiting(row.selection?.instanceId)
+    const entered = this.recorded(row, () => this.store.setOffline(row.id, true)) ?? false
     if (entered) this.changed({ botId: row.botId, activationId: row.id })
     return entered
   }
 
-  /** The activation waits for the internet, and checks again later. */
-  private awaitInternet(row: BotActivationRow): void {
-    if (!this.enterOffline(row)) return
-    this.armInternetCheck(row.id)
-  }
-
-  /** The next internet check of a waiting activation: after 15 s, then 30 s, then every minute. */
-  private armInternetCheck(activationId: string, attempt = 0): void {
-    if (this.offlineTimers.has(activationId)) return
-    const delay = Math.min(BOT_OFFLINE_POLL_MAX_MS, BOT_OFFLINE_POLL_MS * 2 ** attempt)
-    const timer = (this.host.setTimer ?? defaultTimer)(() => {
-      if (this.offlineTimers.get(activationId) === timer) this.offlineTimers.delete(activationId)
-      void this.checkInternet(activationId, attempt).catch((error: unknown) => {
-        console.warn('a waiting bot could not check the internet', { activationId, error: error instanceof Error ? error.message : String(error) })
-        this.armInternetCheck(activationId, attempt + 1)
+  /** The internet monitor has the internet back: every activation that waited for it carries on. */
+  private internetBack(): void {
+    if (this.closed) return
+    for (const row of this.store.activationsWith(['running'])) {
+      if (!row.offline) continue
+      void this.resumeOnline(row.id).catch((error: unknown) => {
+        console.warn('a bot could not carry on after the internet came back', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       })
-    }, delay)
-    this.offlineTimers.set(activationId, timer)
+    }
   }
 
-  private clearInternetCheck(activationId: string): void {
-    this.offlineTimers.get(activationId)?.clear()
-    this.offlineTimers.delete(activationId)
-  }
-
-  /** A waiting activation checks the internet: back, it carries on; still gone, it checks again later. */
-  private async checkInternet(activationId: string, attempt: number): Promise<void> {
-    const row = this.store.activation(activationId)
-    if (!row || row.status !== 'running' || !row.offline) return
-    if (!(await this.online(row))) return this.armInternetCheck(activationId, attempt + 1)
-    await this.resumeOnline(activationId)
+  /**
+   * At startup, an activation still marked as waiting for the internet. The monitor is new and has checked nothing, so it
+   * is asked first (`BotInternet.check`): there, the activation carries on now (`resumeOnline`); gone, it keeps waiting
+   * and the monitor's back event carries it on. False when it does not wait on the monitor (no monitor, a provider on
+   * this computer, or not marked): the startup pass moves it on as before.
+   */
+  private resumeWhenChecked(row: BotActivationRow): boolean {
+    const internet = this.host.internet
+    if (!row.offline || !internet || !this.needsInternet(row)) return false
+    internet.waiting(row.selection?.instanceId)
+    void internet.check(row.selection?.instanceId).then(async (online) => {
+      if (online && !this.closed) await this.resumeOnline(row.id)
+    }).catch((error: unknown) => {
+      console.warn('a bot waiting for the internet could not carry on after a restart', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+    })
+    return true
   }
 
   /**
@@ -6584,27 +6510,48 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * In `advance`: a main dispatch that ended while the internet was gone (Mousse ended it, or its
-   * provider could not be reached) waits for the internet instead of failing, and continues when
-   * it is back. True when handled; false when the internet is there and the failure is the
-   * provider's own (it fails as before).
+   * In `advance`: a main dispatch that ended while the internet may be gone. One Mousse ended to wait for it continues
+   * once the monitor has it back (now, when it already has). One whose provider could not be reached asks the monitor
+   * (`askInternet`), and waits for the internet only if the monitor finds it gone. True when handled; false when the
+   * activation does not need the internet, or there is no monitor: the failure is the provider's own and fails as before.
    */
-  private async offlineEnd(row: BotActivationRow, main: BotDispatchRow): Promise<boolean> {
-    if (!this.host.connectivity) return false
-    const online = await this.online(row)
-    const current = this.store.activation(row.id)
-    if (!current || current.status !== 'running') return true
-    if (online && !current.offline) return false
+  private async offlineEnd(row: BotActivationRow, main: BotDispatchRow, error: string | undefined): Promise<boolean> {
+    const internet = this.host.internet
+    if (!internet || !this.needsInternet(row)) return false
+    if (!row.offline && !internet.offline()) {
+      this.askInternet(row, main, error)
+      return true
+    }
     // The ended dispatch's own message is not posted: its turn goes on in the continuation.
     this.drained.delete(`${row.id}:${main.n}`)
     this.drainedCalls.delete(`${row.id}:${main.n}`)
-    if (online) {
-      this.clearInternetCheck(row.id)
-      await this.continueWith(row.id, ['running'], { network: true })
+    if (internet.offline()) {
+      this.enterOffline(row)
       return true
     }
-    this.awaitInternet(current)
+    await this.continueWith(row.id, ['running'], { network: true })
     return true
+  }
+
+  /**
+   * A run that could not reach its provider asks the internet monitor, once per dispatch. Gone: the activation waits for
+   * it (`enterOffline`), and carries on when the monitor has it back. There: the failure is the provider's own, and the
+   * activation fails as any other failed run does. One that moved on meanwhile (stopped, sent again) is left as it is.
+   */
+  private askInternet(row: BotActivationRow, main: BotDispatchRow, error: string | undefined): void {
+    if (this.internetAsks.get(row.id) === main.n) return
+    this.internetAsks.set(row.id, main.n)
+    void this.host.internet!.check(row.selection?.instanceId).then(async (online) => {
+      if (this.internetAsks.get(row.id) === main.n) this.internetAsks.delete(row.id)
+      if (this.closed) return
+      const current = this.store.activation(row.id)
+      if (!current || current.status !== 'running' || current.offline || this.live.has(row.id) || this.store.lastMainDispatch(row.id)?.n !== main.n) return
+      if (online) return this.failActivation(current, error ?? 'failed')
+      await this.offlineEnd(current, main, error)
+    }).catch((failure: unknown) => {
+      if (this.internetAsks.get(row.id) === main.n) this.internetAsks.delete(row.id)
+      console.warn('a bot run that could not reach its provider could not be settled', { activationId: row.id, error: failure instanceof Error ? failure.message : String(failure) })
+    })
   }
 
   // -- Walls and asks ---------------------------------------------------------------------------
@@ -7902,8 +7849,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const unknown = this.store.unknownCalls(row.id).some((call) => !call.acknowledged)
         if (!unknown) {
           const error = typeof run.outcome?.error === 'string' ? run.outcome.error : undefined
-          // Ended while the internet was gone: it waits and continues, never a failure.
-          if ((row.offline || (run.status === 'failed' && isConnectionFailure(error))) && await this.offlineEnd(row, main)) return
+          // Ended while the internet was gone, or unable to reach its provider: the internet monitor decides. Gone, it
+          // waits and continues, never a failure; there, the failure is the provider's own.
+          if ((row.offline || (run.status === 'failed' && couldBeOffline(error))) && await this.offlineEnd(row, main, error)) return
           // The turn reached its runtime's cap on model turns: the turn ended, not the work, which goes on while it has room.
           if (run.status === 'failed' && isProviderTurnCap(error)) return this.continueAfterTurnCap(row, main, text)
           return this.failActivation(row, error ?? run.status)
@@ -8790,19 +8738,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private async sendDispatch(row: BotActivationRow, dispatch: BotDispatchRow): Promise<void> {
     try {
       if (!(await this.ready(row, dispatch))) return
-      let current = this.store.activation(row.id) ?? row
-      // With no internet the dispatch is not sent: the activation waits, charged nothing, and
-      // sends it once the internet is back. A consult runs inside its live main dispatch.
-      if (dispatch.kind !== 'consult' && this.host.connectivity) {
-        const online = await this.onlineBeforeSend(current)
-        current = this.store.activation(row.id) ?? current
+      const current = this.store.activation(row.id) ?? row
+      // While the internet monitor finds the internet gone the dispatch is not sent: the activation waits, charged
+      // nothing, and sends it once the monitor has it back. No turn checks the internet itself. A consult runs inside its
+      // live main dispatch.
+      if (dispatch.kind !== 'consult') {
         if (current.status !== 'running') return
-        if (!online) return this.awaitInternet(current)
-        if (current.offline) {
-          this.clearInternetCheck(row.id)
-          this.store.setOffline(row.id, false)
-          this.changed({ botId: row.botId, activationId: row.id })
+        if (this.waitsForInternet(current)) {
+          this.enterOffline(current)
+          return
         }
+        if (current.offline && this.store.setOffline(row.id, false)) this.changed({ botId: row.botId, activationId: row.id })
       }
       await this.sendOnly(this.store.activation(row.id) ?? current, dispatch)
     } catch (error) {
@@ -9754,6 +9700,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       authority,
       runtimeCounters: accounting.runtimeCounters,
       usage: (usage) => this.observeUsage(row.id, usage, accounting),
+      ...this.heardFrom(spec.selection.instanceId),
       scratch: row.scratch ?? join(this.store.directory, 'scratch', row.id),
       skills: compiled.permissions.skills,
       history: first ? 'none' : 'thread',
@@ -10951,6 +10898,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Row 6: the dispatch intent was written, its run never was: send it again with the same request id.
     if (!run) {
       if (!this.grantHolds(row)) return void this.block(row, 'bot_grant_revoked', 'The bot\'s permissions were revoked or changed.')
+      // One that waited for the internet asks the new monitor first; it is sent once the internet is there.
+      if (this.resumeWhenChecked(row)) return
       // The same options the intent was written with (the run it continues, the owner's acknowledgement).
       await this.sendDispatch(row, main)
       return
@@ -10973,10 +10922,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       await this.sendDispatch(row, this.store.dispatch(row.id, n)!)
       return
     }
-    // A run that ended while the activation waited for the internet: it waits again, and carries
-    // on once the internet is back (`advance`); never an automatic restart or a budget wall.
+    // A run that ended while the activation waited for the internet: it waits again, and carries on once the new monitor
+    // finds the internet there (`resumeWhenChecked`, then `advance`); never an automatic restart or a budget wall.
     if (row.offline && (run.status === 'interrupted' || run.status === 'failed')) {
-      await this.advance(row.id)
+      if (!this.resumeWhenChecked(row)) await this.advance(row.id)
       return
     }
     // Rows 8 and 9: the run ended before bots.db was updated.
@@ -13300,7 +13249,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return moved
     })
     for (const row of ended) {
-      this.clearInternetCheck(row.id)
       this.usageWaits.delete(row.id)
     }
     const quiet = await this.stopAndWait(ended)
@@ -16844,8 +16792,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
     }
     this.live.clear()
-    for (const timer of this.offlineTimers.values()) timer.clear()
-    this.offlineTimers.clear()
+    // The monitor is the profile's: this engine only stops hearing it.
+    this.internetOff?.()
+    this.internetOff = undefined
+    this.internetAsks.clear()
     for (const reply of this.pendingReplies.values()) reply.timer.clear()
     this.pendingReplies.clear()
     this.closed = true
