@@ -763,22 +763,33 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', direction: 'out' }])
   })
 
-  it('updates a phone’s inbound route and removes a host tunnel from its row', async () => {
+  it('lists only a phone’s own routes, never this computer’s tunnels, Cloudflare Tunnel or relays, and no way to remove them', async () => {
     const tunnel = 'wss://phone-tunnel.example/mousse-net/1'
     const phone = device({ node: 'n1', name: 'Phone', deviceKind: 'phone', direction: 'in', online: false, state: 'offline' })
-    const reach = { lan: true, tailnet: false, public: [], tunnels: [tunnel] }
-    const d = daemon({ devices: [phone], reach })
+    const hostWide: Partial<NetEngineStatus> = {
+      reach: { lan: true, tailnet: false, public: [], tunnels: [tunnel] },
+      cloudflare: { state: 'connected', hostname: 'mousse-pc.example.com' },
+      relays: {
+        available: true,
+        list: [{ id: 'aa11', endpoint: 'relay.example.net:443', state: 'registered', callers: 3, callersMax: 256 }]
+      }
+    }
+    const d = daemon({ devices: [phone], ...hostWide })
     await mount()
     const routes = () => host.querySelector('[aria-label="Routes used by Phone"]')
-    expect(routes()?.textContent).toContain('phone-tunnel.example')
+    const leaked = /phone-tunnel\.example|mousse-pc\.example\.com|relay\.example\.net/
 
-    await d.change({ devices: [{ ...phone, state: 'connected', route: 'lan', dialledThere: true }], reach })
+    await d.change({ devices: [{ ...phone, state: 'connected', route: 'lan', dialledThere: true }], ...hostWide })
     expect(routes()?.querySelector('[data-route-state="in use"]')?.textContent).toContain('In use')
-    await click(button('Actions for Tunnel phone-tunnel.example'))
-    await click(button('Remove route'))
-    expect(d.called('netEngine.routes.removeTunnel')).toEqual([{ route: tunnel }])
-    await d.change({ devices: [phone], reach: { ...reach, tunnels: [] } })
-    expect(routes()?.textContent).not.toContain('phone-tunnel.example')
+    expect(routes()?.textContent).not.toMatch(leaked)
+    expect(routes()?.querySelector('[data-route-key^="host-"]')).toBeNull()
+    // Its own routes are not this computer's: nothing in the panel can stop the tunnel or remove a relay.
+    const actions = [...(routes()?.querySelectorAll<HTMLButtonElement>('button[aria-label^="Actions for"]') ?? [])]
+    expect(actions.map((b) => b.getAttribute('aria-label'))).toEqual([])
+    expect(routes()?.textContent).not.toContain('Add route')
+    expect(d.called('netEngine.cloudflare.stop')).toEqual([])
+    expect(d.called('netEngine.routes.removeTunnel')).toEqual([])
+    expect(d.called('netEngine.relay.remove')).toEqual([])
   })
 
   it('lists the same network on a computer used one way, and the ticket hints approved at Connect as fallbacks', async () => {

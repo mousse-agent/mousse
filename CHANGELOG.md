@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Mousse ID now says Limited or Offline instead of Connected when Plus or its relay is not fully working.
 - Bug reports still go through when one Mousse Plus server is down.
+- A phone's routes in Settings → Devices no longer list this computer's tunnels and relays, so removing one there can't turn them off for every device. Manage them in Reach this computer.
 - Worktrees unused for 14 days (subagents after 1 day) are now saved and removed to free space, and come back with their files when you use the thread.
 - A bot's header now names the work it is doing, not work held for hours, and its work list shows each task's status in full with tooltips beside the list.
 - A bot's automation run that was cut off and left waiting for you now ends when the automation runs again, so it no longer sits held for hours.
