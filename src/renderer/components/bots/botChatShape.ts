@@ -7,7 +7,7 @@ import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/person
 import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import type { TaggableBot } from '../../lib/composerBotChips'
-import type { BotPresence } from '../../../shared/bots/personal/presence'
+import { presenceWaitsForInternet, type BotPresence } from '../../../shared/bots/personal/presence'
 import { replyPreviewText } from '../../../shared/threadPreview'
 
 /**
@@ -393,6 +393,24 @@ export function presenceRow(presence: BotPresence): { tone: BotRowTone; text: st
   if (state === 'working') return { tone: 'working', text: more ? `${line} ${moreText(more)}` : line, resting: false }
   if (line) return { tone: 'idle', text: line, resting: false }
   return { tone: 'idle', text: 'Idle', resting: true }
+}
+
+/**
+ * What the header says under a bot's name, from its presence: what it does now, with how many more things run ("Typing…",
+ * "Working on Price check +1", "Managing Flat hunt", "Starting soon · Train times", "Waiting on Build logs"), or what it
+ * waits on you for ("Asked: Which flat?"), in its sidebar row's tone (`typing` in green). A line about you has no "+N": it
+ * names none of what runs (the jobs button counts that). "free", quiet, while nothing of it runs. Nothing while it is
+ * paused (the line above the composer says so, with Resume) or waiting for the internet (the chat's live bubble says
+ * so): the header never says either twice.
+ */
+export function presenceHeader(presence: BotPresence): { tone: BotRowTone | 'typing'; text: string } | undefined {
+  const { state, line, more } = presence
+  if (state === 'free' && !line) return { tone: 'idle', text: 'free' }
+  if (!line || state === 'paused' || presenceWaitsForInternet(presence)) return undefined
+  if (state === 'needs_you' || state === 'stuck') return { tone: 'needs', text: line }
+  const text = more ? `${line} +${more}` : line
+  if (state === 'typing') return { tone: 'typing', text }
+  return { tone: state === 'working' ? 'working' : 'idle', text }
 }
 
 /** How a thread the bot started looks in its list: the tint of its row (`working` blue, `waiting` amber, `done` green, `failed` red), and its label. */

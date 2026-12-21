@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
+- A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
+- A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.
 - A newly paired phone now asks once whether it may use your bots, answered with Allow or Don't allow, instead of a switch with a separate Save.
@@ -19,6 +22,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Starting networking over now keeps your saved local network and route settings, and Settings shows local network discovery as off whenever the network helper is not serving it.
 - Computers can read the Mousse relay list from the live Mousse Plus server again and reconnect over relays.
 - Resizing the side panel keeps the latest messages in view during a reply.
+- Right-click a tab in the side panel to close all its tabs.
 - A bot's chat shows one live bubble at most, with "+2 more" when several things run, and says what the bot is doing in one place.
 - Bots now reply in one message: a question sits inside the reply, a job's report is no longer followed by a second reply, and bots ask fewer questions.
 - Hosted Group chats stay connected while idle instead of dropping and reconnecting behind proxies.

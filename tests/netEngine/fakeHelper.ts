@@ -850,6 +850,8 @@ export class FakeHelper {
   readonly slow = new Map<string, number>()
   /** Ways (`path.try {way}`) the other computer refuses this one, as its grant's ways leave them out. */
   readonly refusedWays = new Set<string>()
+  /** A `path.try` probe of a route other than the same network answers this round trip instead of `busy`. */
+  probeMs?: number
   /** Requests held, by op, until a test lets them through (`hold`). */
   private readonly gates = new Map<string, Array<Record<string, any>>>()
   /**
@@ -1765,10 +1767,16 @@ export class FakeHelper {
             return reply({ error: 'no_peer' })
           }
           return reply({ preference: null })
-        case 'path.try':
+        case 'path.try': {
+          // As the helper: an address it dials is in its canonical form (an SSH route's needs no port).
+          const parsed = typeof message.address === 'string' ? parseRoute(message.address) : undefined
+          if (parsed && parsed.kind !== 'ssh' && parsed.canonical !== message.address)
+            return reply({ error: 'bad_route', reason: 'use the canonical route address' })
           if (this.refusedWays.has(String(message.way))) return reply({ error: 'route_not_allowed' })
-          return message.activate ? reply({ error: 'timeout' }) :
-            message.way === 'lan' ? reply({ ms: 4 }) : reply({ error: 'busy' })
+          if (message.activate) return reply({ error: 'timeout' })
+          if (message.way === 'lan') return reply({ ms: 4 })
+          return this.probeMs === undefined ? reply({ error: 'busy' }) : reply({ ms: this.probeMs })
+        }
         case 'conn.rtt': {
           if (!this.lists('direct-status') || typeof this.rttMs !== 'number')
             return reply({ error: 'unknown_op', reason: 'conn.rtt' })
