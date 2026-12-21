@@ -16,6 +16,7 @@ import {
   HELPER_EXIT,
   HelperExited,
   helperArgs,
+  helperDeviceScope,
   helperProfileId,
   INIT_STDIO,
   initArgs,
@@ -76,6 +77,27 @@ describe.skipIf(process.platform === 'win32')("init's exit status", () => {
     const args = readFileSync(join(folder, 'args'), 'utf8').trim().split('\n')
     expect(args.slice(-2)).toEqual(['--settings-from', join(folder, 'endpoint.lost-1')])
   })
+
+  // The device mark the helper sends to Plus is scoped to this (docs/plans/plus-device-replace.md §2.1).
+  it('passes the device scope to serve', async () => {
+    writeFileSync(join(folder, 'status'), '1')
+    const scope = helperDeviceScope({ defaultProfile: true, installationHome: '/home/a/.mousse', profileId: PROFILE })
+    await launchHelper(standIn, join(folder, 'endpoint'), false, undefined, process.env, scope).exited
+    const args = readFileSync(join(folder, 'args'), 'utf8').trim().split('\n')
+    expect(args.slice(args.indexOf('serve'))).toContain('--device-scope')
+    expect(args[args.indexOf('--device-scope') + 1]).toBe('default:/home/a/.mousse')
+  })
+})
+
+describe('the device scope', () => {
+  it('is the installation home for the default profile, so a reinstall matches and a second installation does not', () => {
+    const scope = (defaultProfile: boolean, installationHome: string, profileId: string) =>
+      helperDeviceScope({ defaultProfile, installationHome, profileId })
+    expect(scope(true, '/home/a/.mousse', 'p1')).toBe(scope(true, '/home/a/.mousse', 'p2'))
+    expect(scope(true, '/home/a/.mousse', 'p1')).not.toBe(scope(true, '/home/a/.mousse-dev', 'p1'))
+    expect(scope(false, '/home/a/.mousse', 'p1')).toBe('p1')
+    expect(scope(false, '/home/a/.mousse', 'p1')).not.toBe(scope(false, '/home/a/.mousse', 'p2'))
+  })
 })
 
 describe.skipIf(!binary)('the helper process', () => {
@@ -95,7 +117,9 @@ describe.skipIf(!binary)('the helper process', () => {
 
   it('makes an endpoint, says hello for its profile, and exits on shutdown', async () => {
     await initEndpoint(binary!, state, helperProfileId(PROFILE), true)
-    const launched = launchHelper(binary!, state, true)
+    // As the app starts it: with the device scope, which a helper older than the pin refuses.
+    const scope = helperDeviceScope({ defaultProfile: true, installationHome: folder, profileId: PROFILE })
+    const launched = launchHelper(binary!, state, true, undefined, undefined, scope)
     const { helper, said } = hello(launched, helperProfileId(PROFILE))
     const answer = await said
     expect(answer.proto).toEqual([1, 2])

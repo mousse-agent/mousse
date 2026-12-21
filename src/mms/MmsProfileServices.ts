@@ -166,6 +166,7 @@ import { BridgeProfileService } from './bridge/BridgeProfileService'
 import { PeerDirectory } from './bridge/peers'
 import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
+import { helperDeviceScope } from './netEngine/helper/process'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
 import { GroupService } from './groups/GroupService'
@@ -738,6 +739,8 @@ export class MmsProfileServices {
       installationHome: string
       personal?: boolean
       profileId?: string
+      /** This is the installation's default profile. */
+      defaultProfile?: boolean
       /** The profile's integration secrets may fall back to the daemon's environment (the Default profile only). */
       inheritProcessEnvironment?: boolean
       includeExternalCliConfigs?: boolean
@@ -1938,6 +1941,11 @@ export class MmsProfileServices {
       computer: this.computer,
       installationHome: shared.installationHome,
       profileId: this.profileId,
+      deviceScope: helperDeviceScope({
+        defaultProfile: shared.defaultProfile === true,
+        installationHome: shared.installationHome,
+        profileId: this.profileId
+      }),
       // Nothing is read until a window turns the switch on or reads the status.
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,

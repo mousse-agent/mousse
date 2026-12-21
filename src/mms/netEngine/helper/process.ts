@@ -157,6 +157,16 @@ export function helperProfileId(profileId: string): string {
     : createHash('sha256').update(profileId).digest('hex').slice(0, 32)
 }
 
+/**
+ * What the helper hashes, with this computer's machine id and OS user, into the device mark it sends when it signs in to
+ * Plus (docs/plans/plus-device-replace.md §2.1). The installation's default profile uses the installation's home, so a
+ * wipe or reinstall in the same folder (a new default profile id) is still the same device, and two installations (a dev
+ * build and a nightly) never are. Any other profile uses its id. The value never leaves the computer; only the hash does.
+ */
+export function helperDeviceScope(profile: { defaultProfile: boolean; installationHome: string; profileId: string }): string {
+  return profile.defaultProfile ? `default:${profile.installationHome}` : profile.profileId
+}
+
 /** One run of a helper: its stdio as the app channel's pipe, how it ended, and a kill. */
 export interface LaunchedHelper {
   pipe: AppPipe
@@ -324,13 +334,15 @@ export function lastLine(text: string): string {
  * Starts `serve --app --front` for `state` and wraps its stdin and stdout as the app channel's pipe. `port` fixes the
  * port it listens on from then on (without it, the port of its first start is kept). With `--front` the helper listens
  * on loopback only and this service opens every LAN-facing socket and mDNS for it (`front.ts`), so the OS names Mousse.
+ * `deviceScope` (`helperDeviceScope`) goes into the device mark the helper sends when it signs in to Plus.
  */
 export function launchHelper(
   binary: string,
   state: string,
   insecureFileKey: boolean,
   port?: number,
-  env: NodeJS.ProcessEnv = helperEnv()
+  env: NodeJS.ProcessEnv = helperEnv(),
+  deviceScope?: string
 ): LaunchedHelper {
   const child = spawn(
     binary,
@@ -342,7 +354,8 @@ export function launchHelper(
         '--front',
         '--listen-ip',
         helperListenIp(),
-        ...(port === undefined ? [] : ['--port', String(port)])
+        ...(port === undefined ? [] : ['--port', String(port)]),
+        ...(deviceScope ? ['--device-scope', deviceScope] : [])
       ],
       insecureFileKey
     ),
