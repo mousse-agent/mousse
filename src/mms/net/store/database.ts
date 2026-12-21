@@ -13,12 +13,14 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import type { Worker, WorkerOptions } from 'node:worker_threads'
 import { createHash, randomUUID } from 'node:crypto'
 import { NetError, STORE_TXN_MAX_BYTES, STORE_TXN_MAX_ROWS } from '../../../shared/net'
 import type { Clock } from '../contracts'
 import { systemClock } from '../clock'
 import { canonicalJson } from '../sync/codec'
 import { syncDirectory } from './directorySync'
+import { WAL_SIZE_LIMIT_BYTES, WalCheckpointer, type WalCheckpointStatus } from '../../data/walCheckpointer'
 
 export type StoreFault = (point: string) => void
 
@@ -43,6 +45,10 @@ export interface DatabaseOptions {
   profileDir: string
   clock?: Clock
   fault?: StoreFault
+  /** How often the WAL is checked for a background checkpoint (0 disables the timer). */
+  checkpointIntervalMs?: number
+  /** Starts the checkpoint worker; tests pass one that throws. */
+  createCheckpointWorker?: (source: string, options: WorkerOptions) => Worker
 }
 
 export function integer(value: number, minimum = 0): number {
@@ -98,13 +104,27 @@ export function assertNetSchemaBeforeMove(profileDir: string): void {
   }
 }
 
-/** One connection and one transaction boundary for every participating ledger. */
+/** Display connection's wait for a write lock another process holds. Nothing in this process can hold it then. */
+const DISPLAY_BUSY_TIMEOUT_MS = 1000
+
+/**
+ * One transaction boundary for every participating ledger, on one connection at `synchronous=FULL` that is never
+ * changed. Display-stream records commit on a second connection to the same file, always at `synchronous=NORMAL`
+ * (`displayTransaction`); SQLite keeps the level per connection, and both share the WAL.
+ */
 export class NetDatabase {
-  readonly database: DatabaseSync
   readonly path: string
   readonly directory: string
   readonly clock: Clock
   readonly fault?: StoreFault
+  private readonly checkpointer: WalCheckpointer
+  /** The ledger connection: `synchronous=FULL`, never changed. */
+  private readonly main: DatabaseSync
+  /** The display connection: `synchronous=NORMAL`, never changed. Opened on the first display transaction. */
+  private display?: DatabaseSync
+  /** A display transaction is open on the display connection. */
+  private inDisplayTransaction = false
+  private displayDeferred: Array<() => void> = []
   private depth = 0
   private rows = 0
   private bytes = 0
@@ -113,11 +133,24 @@ export class NetDatabase {
   private closed = false
   private writeFault?: 'storage_full' | 'storage_corrupt'
 
+  /** The connection SQL runs on: the display connection while a display transaction is open, else the ledger one. */
+  get database(): DatabaseSync {
+    return this.inDisplayTransaction ? this.display! : this.main
+  }
+
   constructor(options: DatabaseOptions) {
     this.clock = options.clock ?? systemClock
     this.fault = options.fault
     this.directory = netDirectory(options.profileDir)!
     this.path = join(this.directory, 'net.db')
+    this.checkpointer = new WalCheckpointer({
+      label: 'net-db',
+      databasePath: this.path,
+      now: () => this.clock.now(),
+      intervalMs: options.checkpointIntervalMs,
+      createWorker: options.createCheckpointWorker,
+      foregroundPassive: () => this.foregroundPassiveCheckpoint()
+    })
     if (existsSync(join(this.directory, 'storage-corrupt-fence')))
       fail(
         'storage_corrupt',
@@ -131,7 +164,7 @@ export class NetDatabase {
         'An established net ledger is missing or quarantined; explicit recovery is required.'
       )
     assertDatabaseFile(this.path)
-    this.database = new DatabaseSync(this.path)
+    this.main = new DatabaseSync(this.path)
     try {
       this.database.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL')
       // SQLite needs this setting before the first write transaction on an empty database.
@@ -154,7 +187,11 @@ export class NetDatabase {
         throw error
       }
       chmodSync(this.path, 0o600)
-      this.database.exec('PRAGMA journal_mode=WAL')
+      // No checkpoint inside a commit on the main thread: `WalCheckpointer` runs PASSIVE checkpoints in a worker. Once
+      // a checkpoint has copied the whole WAL back, the next commit trims the file (`journal_size_limit`).
+      this.database.exec(
+        `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=${WAL_SIZE_LIMIT_BYTES}`
+      )
       // A stage is never authority after a restart. Delete in bounded batches.
       for (;;) {
         const rows = this.database
@@ -181,6 +218,7 @@ export class NetDatabase {
         }
         syncDirectory(this.directory)
       }
+      this.checkpointer.start()
     } catch (error) {
       this.database.close()
       this.closed = true
@@ -209,10 +247,29 @@ export class NetDatabase {
     if (!this.depth) fail('forbidden', 'Transaction usage requires an active transaction.')
     return Object.freeze({ rows: this.rows, bytes: this.bytes })
   }
+  /** A ledger transaction: commits at FULL on the ledger connection, and cannot run inside a display transaction. */
   transaction<T>(work: () => T): T {
+    return this.runTransaction(work, 'ledger')
+  }
+  /**
+   * A transaction of stream-table writes only (`net_records`, `net_streams`, event ids, blob refs). It may join a
+   * display transaction; on its own, or inside a ledger transaction, it is an ordinary FULL transaction. What runs
+   * inside it is not a stream write by extension: a ledger `transaction()` there is still refused.
+   */
+  streamTransaction<T>(work: () => T): T {
+    return this.runTransaction(work, 'stream')
+  }
+  private runTransaction<T>(work: () => T, kind: 'ledger' | 'stream'): T {
     if (this.closed) fail('internal', 'Net database is closed.')
     if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
     if (this.depth) {
+      // A ledger write inside a display transaction would join the display connection's NORMAL commit, and on the
+      // ledger connection it would wait for the write lock this same thread holds: refused either way.
+      if (this.inDisplayTransaction && kind === 'ledger') {
+        const error = new NetError('internal', 'A ledger write cannot join a display transaction.')
+        this.doomed = error
+        throw error
+      }
       this.depth++
       try {
         const result = work()
@@ -251,14 +308,92 @@ export class NetDatabase {
     }
     const deferred = this.deferred
     this.deferred = []
-    for (const notify of deferred) {
+    // A display commit's observers run once the display transaction is closed, on the ledger connection.
+    if (this.inDisplayTransaction) this.displayDeferred.push(...deferred)
+    else this.notify(deferred)
+    return result
+  }
+  /**
+   * A transaction of replaceable display-stream records, committed on the display connection at `synchronous=NORMAL`
+   * so its commit does not fsync on the main thread. The ledger connection stays at FULL throughout. Only stream writes
+   * (`streamTransaction`, or a nested `displayTransaction`) may join it; a ledger `transaction()` inside fails. Inside a
+   * ledger transaction it joins that transaction at FULL. Its `afterCommit` observers run after it closes, so what they
+   * write goes to the ledger connection.
+   *
+   * Both connections are used from this one thread and never hold a write transaction at the same time: a display
+   * transaction joins an open ledger one, and a ledger one cannot start inside a display one. So neither waits on the
+   * other's lock; `busy_timeout` only covers another process.
+   */
+  displayTransaction<T>(work: () => T): T {
+    if (this.closed) fail('internal', 'Net database is closed.')
+    if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
+    if (this.depth) return this.streamTransaction(work)
+    // A write transaction a service opened on the ledger connection itself holds the write lock: the display connection
+    // would wait on this same thread for it. Refused at once instead.
+    if (this.main.isTransaction)
+      fail('forbidden', 'Display records cannot be written inside an open ledger transaction.')
+    this.openDisplayConnection()
+    this.inDisplayTransaction = true
+    this.displayDeferred = []
+    let result: T
+    try {
+      result = this.runTransaction(work, 'stream')
+    } finally {
+      this.inDisplayTransaction = false
+    }
+    const deferred = this.displayDeferred
+    this.displayDeferred = []
+    this.notify(deferred)
+    return result
+  }
+  /** The display connection, opened once: NORMAL durability, and like the ledger one no autocheckpoint. */
+  private openDisplayConnection(): void {
+    if (this.display) return
+    let display: DatabaseSync | undefined
+    try {
+      display = new DatabaseSync(this.path)
+      display.exec(
+        `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=${DISPLAY_BUSY_TIMEOUT_MS}; PRAGMA synchronous=NORMAL; ` +
+          `PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=${WAL_SIZE_LIMIT_BYTES}`
+      )
+    } catch (error) {
+      try {
+        display?.close()
+      } catch {
+        /* Never opened. */
+      }
+      throw this.translate(error)
+    }
+    this.display = display
+  }
+  private notify(observers: Array<() => void>): void {
+    for (const notify of observers) {
       try {
         notify()
       } catch {
         /* An observer cannot undo durable commit. */
       }
     }
-    return result
+  }
+  /** The WAL and its checkpoints, for diagnostics: size, worker failures, the last checkpoint. */
+  walCheckpointStatus(): WalCheckpointStatus {
+    return this.checkpointer.status()
+  }
+  /** Runs one checkpoint tick now (the timer's work), resolving when it is done. */
+  checkpointWal(): Promise<void> {
+    return this.checkpointer.tick()
+  }
+  /** PASSIVE on this connection without waiting for any lock; `undefined` inside a transaction or once closed. */
+  private foregroundPassiveCheckpoint(): { busy: number; log: number; checkpointed: number } | undefined {
+    if (this.closed || this.depth) return undefined
+    // One WAL serves both connections, so a checkpoint on the ledger connection covers display commits too.
+    this.main.exec('PRAGMA busy_timeout=0')
+    try {
+      const row = (this.main.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() ?? {}) as Record<string, unknown>
+      return { busy: Number(row.busy ?? 0), log: Number(row.log ?? 0), checkpointed: Number(row.checkpointed ?? 0) }
+    } finally {
+      this.main.exec('PRAGMA busy_timeout=5000')
+    }
   }
   charge(rows: number, bytes = 0): void {
     this.rows += rows
@@ -371,7 +506,11 @@ export class NetDatabase {
   close(): void {
     if (this.closed) return
     if (this.depth) fail('internal', 'Cannot close a database during a transaction.')
-    this.database.close()
+    this.checkpointer.stop()
+    // The display connection first, so the ledger connection is the last one and checkpoints the WAL as it closes.
+    this.display?.close()
+    this.display = undefined
+    this.main.close()
     this.closed = true
   }
   private assertSynchronous(result: unknown): void {
@@ -406,7 +545,10 @@ export class NetDatabase {
     this.writeFault = 'storage_corrupt'
     // Services composing on this connection may own their transaction boundary.
     // Fence those raw writes too, including statements prepared before the fault.
-    if (!this.closed) this.database.exec('PRAGMA query_only=ON')
+    if (!this.closed) {
+      this.main.exec('PRAGMA query_only=ON')
+      this.display?.exec('PRAGMA query_only=ON')
+    }
     const fence = join(this.directory, 'storage-corrupt-fence')
     if (existsSync(fence)) return
     try {
