@@ -7,6 +7,13 @@ import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type SpeechJo
 import { base64ToBytes, bytesToBase64, encodeWav } from '../src/renderer/speechRelay/audioEncoding'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../src/renderer/speechRelay/phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from '../src/renderer/speechRelay/startPhoneSpeechHost'
+import { SpeechRelay } from '../src/mms/speech/SpeechRelay'
+import { registerSpeechHostMethods } from '../src/mms/speech/registerSpeechHostMethods'
+import { phoneSpeechMethods } from '../src/mms/bridge/remote/speech'
+import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../src/mms/protocol/handlers'
+import type { RpcContext } from '../src/mms/net/contracts'
+import { NET_LOCAL_CAPABILITY } from '../src/shared/net/local'
 import { DEFAULT_SPEECH_PREFERENCES, type SpeechPreferences } from '../src/renderer/speech/speechPreferences'
 
 const providers = [
@@ -45,6 +52,7 @@ function fakeDeps(overrides: Partial<PhoneSpeechDeps> & { states?: Record<string
       return () => statusListeners.delete(listener)
     },
     transcribe: async () => 'hello',
+    listen: async () => ({ push: () => undefined, finish: async () => 'hello', cancel: () => undefined }),
     synthesizeLocal: async () => undefined,
     synthesizeProvider: async () => ({ audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/mpeg' }),
     warmLocal: () => undefined,
@@ -209,6 +217,51 @@ describe('phone speech jobs', () => {
       ready.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
       await runPhoneSpeechJob(request, ready.deps, io(live.signal).io)
       expect(transcribe).toHaveBeenCalledWith(expect.any(Blob), expect.anything(), expect.any(Function), live.signal)
+    })
+  })
+
+  describe('a recording transcribed while it arrives', () => {
+    it('feeds the local model each piece as the daemon hands it over and answers once the last is in', async () => {
+      const pushed: number[][] = []
+      let finished = false
+      const fake = fakeDeps({
+        states: { 'moonshine-base': { status: 'downloaded' } },
+        listen: async (_selection, onPartial) => ({
+          push: (bytes) => {
+            pushed.push([...bytes])
+            onPartial(`heard ${pushed.length}`)
+          },
+          finish: async () => ((finished = true), '  hello there  '),
+          cancel: () => undefined
+        })
+      })
+      fake.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
+      const answers = [
+        { pieces: [bytesToBase64(new Uint8Array([1, 2]))], end: false },
+        { pieces: [], end: false },
+        { pieces: [bytesToBase64(new Uint8Array([3])), bytesToBase64(new Uint8Array([4, 5]))], end: true }
+      ]
+      const asked: number[] = []
+      const { io: base, sent } = io()
+      const result = await runPhoneSpeechJob(job('listen', 'dictation'), fake.deps, {
+        ...base,
+        audio: async (from) => (asked.push(from), answers.shift()!)
+      })
+      expect(result).toEqual({ ok: true, text: 'hello there' })
+      expect(asked).toEqual([0, 1, 1])
+      expect(pushed).toEqual([[1, 2], [3], [4, 5]])
+      expect(finished).toBe(true)
+      expect(sent.at(-1)).toEqual({ type: 'partial', text: 'heard 3' })
+    })
+
+    it('leaves a provider model to the whole recording', async () => {
+      const listen = vi.fn(fakeDeps().deps.listen)
+      const fake = fakeDeps({ listen })
+      fake.deps.setDictationSelection({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' })
+      const audio = vi.fn(async () => ({ pieces: [], end: true }))
+      expect(await runPhoneSpeechJob(job('listen', 'dictation'), fake.deps, { ...io().io, audio })).toMatchObject({ ok: false, code: 'unavailable' })
+      expect(listen).not.toHaveBeenCalled()
+      expect(audio).not.toHaveBeenCalled()
     })
   })
 
@@ -390,6 +443,110 @@ describe('phone speech host loop', () => {
     expect(finish.result.ok).toBe(true)
     stop()
   })
+  /**
+   * The real relay and host methods between a phone's requests and this window's loop; only the models and the other
+   * computer are faked. The window's local model hears every byte it is handed.
+   */
+  async function phoneToWindow(overrides: Partial<PhoneSpeechDeps> = {}) {
+    const relay = new SpeechRelay({ now: () => Date.now(), setTimeout: (callback, ms) => {
+      const timer = setTimeout(callback, ms)
+      return { cancel: () => clearTimeout(timer) }
+    } })
+    const registry = new DomainHandlerRegistry()
+    registerSpeechHostMethods(registry, () => relay)
+    const window = {
+      mms: {} as HandlerContext['mms'],
+      globalSequence: () => 0,
+      connection: { id: 'window-a', clientType: 'gui', binding: { profileId: 'default', epoch: 1 }, capabilities: new Set([NET_LOCAL_CAPABILITY]) }
+    } as unknown as HandlerContext
+    const request: SpeechHostRequest = (method, params) => registry.dispatch(window, method, params ?? {}) as never
+    const phone = (method: string, params: Record<string, unknown>) =>
+      // The caller is a phone, not another computer, so "Run on" applies to it.
+      phoneSpeechMethods(relay, () => false).find((row) => row.method === method)!.handle(params, {
+        id: 'rpc_phone_1',
+        caller: { node: 'node_phone', user: 'user_a' },
+        signal: new AbortController().signal,
+        deadlineAt: Date.now() + 60_000,
+        progress: () => undefined
+      } as unknown as RpcContext)
+    const heard: number[] = []
+    const transcribe = vi.fn<PhoneSpeechDeps['transcribe']>(async () => 'whole')
+    const fake = fakeDeps({
+      states: { 'moonshine-base': { status: 'downloaded' }, 'moonshine-tiny': { status: 'downloaded' } },
+      transcribe,
+      listen: async () => ({
+        push: (bytes) => void heard.push(...bytes),
+        finish: async () => `heard ${heard.join(' ')}`,
+        cancel: () => undefined
+      }),
+      ...overrides
+    })
+    fake.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
+    const stop = startPhoneSpeechHost(request, fake.deps)
+    await vi.waitFor(() => expect(relay.hostAttached()).toBe(true))
+    const upload = (index: number, bytes: number[]) => phone('speech.upload', { upload: 'rec_12345678', index, data: Buffer.from(bytes).toString('base64') })
+    const askForText = (parts: number) => phone('speech.transcribe', { upload: 'rec_12345678', parts, mimeType: 'audio/webm;codecs=opus' })
+    const close = () => {
+      stop()
+      relay.shutdown()
+    }
+    return { fake, heard, transcribe, upload, askForText, close }
+  }
+
+  it("transcribes a phone's recording through the daemon while it arrives, leaving only its end for the request", async () => {
+    const run = await phoneToWindow()
+    try {
+      await run.upload(0, [1, 2])
+      await run.upload(1, [3])
+      // The window has the recording before the phone asks for the text.
+      await vi.waitFor(() => expect(run.heard).toEqual([1, 2, 3]))
+      await run.upload(2, [4])
+      expect(await run.askForText(3)).toEqual({ ok: true, text: 'heard 1 2 3 4' })
+      expect(run.transcribe).not.toHaveBeenCalled()
+    } finally {
+      run.close()
+    }
+  })
+
+  describe('settings changed while the recording arrives', () => {
+    // The window started on the local model Moonshine Base. When the phone asks for the text, the answer follows the
+    // settings as they are then, as if the whole recording had been sent after Stop.
+    const provider: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' }
+    const tiny: DictationSelection = { source: 'local', modelId: 'moonshine-tiny', label: 'Moonshine Tiny' }
+    const rows: Array<{ change: string; apply: (fake: ReturnType<typeof fakeDeps>) => void; answer: unknown; wholeWith?: DictationSelection }> = [
+      {
+        change: 'speech service turned off',
+        apply: (fake) => fake.setPreferences({ serveRemoteSpeech: false }),
+        answer: { ok: false, code: 'unavailable', error: expect.stringContaining('Speech service is turned off') }
+      },
+      { change: 'a provider model chosen', apply: (fake) => fake.deps.setDictationSelection(provider), answer: { ok: true, text: 'whole' }, wholeWith: provider },
+      { change: 'another local model chosen', apply: (fake) => fake.deps.setDictationSelection(tiny), answer: { ok: true, text: 'whole' }, wholeWith: tiny },
+      {
+        change: 'dictation moved to another computer under Run on',
+        apply: (fake) => fake.setPreferences({ dictationNode: 'node_desk' }),
+        answer: { ok: true, text: 'from Desk' }
+      }
+    ]
+    for (const row of rows) {
+      it(`answers under the new settings after ${row.change}`, async () => {
+        const run = await phoneToWindow({
+          route: { call: vi.fn(async () => ({ ok: false })), transcribe: vi.fn(async () => 'from Desk'), name: () => 'Desk' }
+        })
+        try {
+          await run.upload(0, [1, 2])
+          await vi.waitFor(() => expect(run.heard).toEqual([1, 2]))
+          row.apply(run.fake)
+          await run.upload(1, [3])
+          expect(await run.askForText(2)).toEqual(row.answer)
+          if (row.wholeWith) expect(run.transcribe.mock.calls.map((call) => call[1])).toEqual([row.wholeWith])
+          else expect(run.transcribe).not.toHaveBeenCalled()
+        } finally {
+          run.close()
+        }
+      })
+    }
+  })
+
   describe('when the window stops or the phone cancels', () => {
     function hostRequest(overrides: { take?: () => Promise<unknown>; progress?: () => Promise<unknown> } = {}) {
       const calls: Array<[string, any]> = []
