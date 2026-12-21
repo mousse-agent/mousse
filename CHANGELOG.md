@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Threads no longer show a false "Drive not connected" warning for folders on your main drive when the computer is busy.
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
 - Group channels hide the Refresh messages button while live updates are connected, showing it with Retry only when reconnecting or unavailable.
