@@ -7,7 +7,7 @@
  *
  * The real chat with the bridge stubbed; main's answers are built by main's own error mapping.
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { guiSendFailureAnswer } from '../../src/main/mms/requestErrors'
@@ -23,8 +23,48 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', () => ({
 }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
+/**
+ * The wait's time, passed in: `now` is the monotonic clock, and `advance` lets that much time pass, ending the waits
+ * in progress. No real time passes in these tests.
+ */
+const time = vi.hoisted(() => {
+  const state = { now: 0, pending: [] as Array<{ at: number; resolve: () => void }> }
+  return {
+    state,
+    clock: {
+      waitMs: 180_000,
+      nudgeMs: 20_000,
+      now: () => state.now,
+      delay: (ms: number) => {
+        let resolve!: () => void
+        const done = new Promise<void>((settle) => { resolve = settle })
+        const entry = { at: state.now + ms, resolve }
+        state.pending.push(entry)
+        return { done, cancel: () => { state.pending = state.pending.filter((pending) => pending !== entry) } }
+      }
+    },
+    /** The waits in progress (each a 20 s retry or the rest of the 3 minutes). */
+    waits: () => state.pending.length,
+    advance(ms: number) {
+      state.now += ms
+      const due = state.pending.filter((entry) => entry.at <= state.now)
+      state.pending = state.pending.filter((entry) => entry.at > state.now)
+      for (const entry of due) entry.resolve()
+    }
+  }
+})
+vi.mock('../../src/renderer/lib/reconnectingSend', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/renderer/lib/reconnectingSend')>()
+  return {
+    ...actual,
+    sendWhileReconnecting: (attempt: Parameters<typeof actual.sendWhileReconnecting>[0], hooks: Parameters<typeof actual.sendWhileReconnecting>[1]) =>
+      actual.sendWhileReconnecting(attempt, hooks, time.clock)
+  }
+})
+
 const PROFILE = 'prf_reconnect'
 const THREAD = 'thread-1'
+const OTHER_THREAD = 'thread-2'
 const catalog = (): LlmProviderOption[] => [{ id: 'claude-subscription', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }] }]
 const settings = (): MousseSettings => ({
   provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
@@ -36,6 +76,7 @@ const thread: Thread = {
   id: THREAD, name: 'Report', createdAt: '2026-12-21T00:00:00Z', updatedAt: '2026-12-21T00:00:00Z', startedAt: '2026-12-21T00:00:00Z', settingsRevision: 1,
   modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
 } as Thread
+const otherThread: Thread = { ...thread, id: OTHER_THREAD, name: 'Budget' } as Thread
 
 /** What main answers a send the window could not write: its connection's handshake got no answer. */
 const helloTimeout = () => guiSendFailureAnswer(Object.assign(new Error('Hello timeout'), { code: HELLO_TIMEOUT_CODE })).answer
@@ -93,12 +134,13 @@ async function start() {
   vi.resetModules()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.getState().activateProfile(PROFILE)
-  useAppStore.setState({ workspaceReady: true, threads: [thread], activeThreadId: THREAD, messages: [] })
+  useAppStore.setState({ workspaceReady: true, threads: [thread, otherThread], activeThreadId: THREAD, messages: [] })
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+  const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  await act(async () => root.render(createElement(OrchestratorChat)))
+  await act(async () => root.render(createElement(Fragment, null, createElement(OrchestratorChat), createElement(ToastHost))))
   await settle()
   return useAppStore
 }
@@ -125,6 +167,25 @@ async function reconnect(): Promise<void> {
   await settle()
 }
 
+/** Quits or reloads the window: its page is hidden for good, and only what was saved stays. */
+function quit(): void {
+  act(() => { window.dispatchEvent(new Event('pagehide')) })
+  act(() => root.unmount())
+  host.remove()
+}
+
+/** Lets `ms` of the wait pass (a 20 s retry, or the rest of the 3 minutes). */
+async function pass(ms: number): Promise<void> {
+  await act(async () => { time.advance(ms) })
+  await settle()
+}
+
+/** Opens another thread in the chat (or this one again). */
+async function open(store: Awaited<ReturnType<typeof start>>, threadId: string): Promise<void> {
+  await act(async () => { store.setState({ activeThreadId: threadId, messages: [] }) })
+  await settle()
+}
+
 const notice = () => host.querySelector('.composer-notice')
 const button = (name: string) => [...host.querySelectorAll('button')].find((entry) => entry.textContent === name)
 const shownPrompts = (store: Awaited<ReturnType<typeof start>>) =>
@@ -133,13 +194,15 @@ const shownPrompts = (store: Awaited<ReturnType<typeof start>>) =>
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   window.localStorage.clear()
+  time.state.now = 0
+  time.state.pending = []
   sends = []
   reconnectListeners = new Set()
   stubBridge()
 })
 
 afterEach(() => {
-  act(() => root.unmount())
+  try { act(() => root.unmount()) } catch { /* unmounted by the test */ }
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })
@@ -194,5 +257,156 @@ describe('a message sent while the window reconnects to the background service',
 
     await reconnect()
     expect(sends).toHaveLength(1)
+  })
+  it('ends the notice once the service takes the message sent again, while its reply still runs', async () => {
+    const store = await start()
+    await send('Write the report')
+    await answer(0, helloTimeout())
+    await reconnect()
+    expect(sends).toHaveLength(2)
+
+    // The service saved the prompt and started its turn; the send answers only when that turn ends.
+    await act(async () => { store.getState().addMessage({ id: 'msg-saved', role: 'user', content: 'Write the report', timestamp: new Date().toISOString() }) })
+    await settle()
+    expect(notice()).toBeNull()
+    expect(button('Cancel')).toBeUndefined()
+    expect(composer().value).toBe('')
+  })
+
+  it('puts the waiting message back in the composer after a reload', async () => {
+    await start()
+    await send('Write the report')
+    await answer(0, helloTimeout())
+    expect(composer().value).toBe('')
+
+    quit()
+    await start()
+    expect(composer().value).toBe('Write the report')
+  })
+
+  it('shows the notice only on its own thread, and still sends once when the window reconnects', async () => {
+    const store = await start()
+    await send('Write the report')
+    await answer(0, helloTimeout())
+    expect(notice()?.textContent).toContain('Reconnecting to Mousse')
+
+    await open(store, OTHER_THREAD)
+    expect(notice()).toBeNull()
+    await open(store, THREAD)
+    expect(notice()?.textContent).toContain('Reconnecting to Mousse')
+
+    await reconnect()
+    expect(sends).toHaveLength(2)
+    expect(sends[1].requestId).toBe(sends[0].requestId)
+  })
+
+  it('says so when it gives up while another thread is open, and the message is back in its own thread', async () => {
+    const store = await start()
+    await send('Write the report')
+    await answer(0, helloTimeout())
+    await open(store, OTHER_THREAD)
+
+    // Every 20 s it is sent again, and the window never reconnects; the last try goes at the 3 minutes.
+    for (let index = 1; time.waits() > 0; index += 1) {
+      await pass(20_000)
+      expect(sends).toHaveLength(index + 1)
+      await answer(index, helloTimeout())
+    }
+    expect(sends).toHaveLength(10)
+    expect(document.body.textContent).toContain('your message to “Report” wasn’t sent. It’s back in that thread’s composer.')
+    expect(store.getState().composerDrafts[THREAD]).toBe('Write the report')
+  })
+})
+
+describe('waiting to send again (sendWhileReconnecting)', () => {
+  const refused = () => ({ message: '', actions: [], requestAcknowledged: false as const, error: { code: 'service_reconnecting', message: 'Mousse is reconnecting' } })
+  const taken = () => ({ message: '', actions: [] })
+  async function helper() {
+    return (await import('../../src/renderer/lib/reconnectingSend')).sendWhileReconnecting
+  }
+  /** Each try as it is asked, answered by the test. */
+  function tries() {
+    const asked: Array<{ at: number; answer: (value: unknown) => void }> = []
+    return { asked, attempt: () => new Promise<never>((resolve) => { asked.push({ at: time.state.now, answer: resolve as (value: unknown) => void }) }) }
+  }
+  const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)) }
+  const hooks = (extra: Partial<Parameters<Awaited<ReturnType<typeof helper>>>[1]> = {}) => ({ waiting: () => undefined, done: () => undefined, mayResend: () => true, ...extra })
+
+  it('sends again every 20 s when no reconnect is heard', async () => {
+    const sendWhileReconnecting = await helper()
+    const { asked, attempt } = tries()
+    const sent = sendWhileReconnecting(attempt, hooks())
+    await flush()
+    asked[0].answer(refused())
+    await flush()
+    expect(asked).toHaveLength(1)
+    time.advance(19_999)
+    await flush()
+    expect(asked).toHaveLength(1)
+    time.advance(1)
+    await flush()
+    expect(asked).toHaveLength(2)
+    asked[1].answer(taken())
+    await expect(sent).resolves.toEqual(taken())
+  })
+
+  it('makes one last try at the 3 minutes, then gives up', async () => {
+    const sendWhileReconnecting = await helper()
+    const { asked, attempt } = tries()
+    const sent = sendWhileReconnecting(attempt, hooks())
+    const outcome = sent.then(() => 'sent', (error: Error) => error.message)
+    for (let index = 0; index < 20 && asked.length > index; index += 1) {
+      await flush()
+      asked[index].answer(refused())
+      await flush()
+      time.advance(20_000)
+      await flush()
+    }
+    expect(await outcome).toMatch(/Couldn’t reconnect/)
+    expect(asked.at(-1)!.at).toBe(180_000)
+    expect(asked).toHaveLength(10)
+  })
+
+  it('does not count time the computer slept, and tries again after waking before deciding', async () => {
+    const sendWhileReconnecting = await helper()
+    const { asked, attempt } = tries()
+    let settled = false
+    const sent = sendWhileReconnecting(attempt, hooks())
+    void sent.finally(() => { settled = true }).catch(() => undefined)
+    await flush()
+    asked[0].answer(refused())
+    await flush()
+    // The computer sleeps for an hour in the middle of a 20 s wait.
+    time.advance(3_600_000)
+    await flush()
+    expect(asked).toHaveLength(2)
+    asked[1].answer(refused())
+    await flush()
+    // Just awake and not reconnected yet: it still waits.
+    expect(settled).toBe(false)
+    expect(time.waits()).toBe(1)
+    await reconnect()
+    expect(asked).toHaveLength(3)
+    asked[2].answer(taken())
+    await expect(sent).resolves.toEqual(taken())
+  })
+
+  it('Cancel during a send again takes the message back only if that send did not reach the service', async () => {
+    const sendWhileReconnecting = await helper()
+    for (const [second, expected] of [[refused(), 'cancelled'], [taken(), 'sent']] as const) {
+      const { asked, attempt } = tries()
+      let cancel = () => {}
+      const sent = sendWhileReconnecting(attempt, hooks({ waiting: (stop) => { cancel = stop } }))
+        .then(() => 'sent', (error: { code?: string }) => error.code === 'send_cancelled' ? 'cancelled' : String(error.code))
+      await flush()
+      asked[0].answer(refused())
+      await flush()
+      await reconnect()
+      expect(asked).toHaveLength(2)
+      cancel()
+      asked[1].answer(second)
+      expect(await sent).toBe(expected)
+      expect(asked).toHaveLength(2)
+    }
   })
 })
