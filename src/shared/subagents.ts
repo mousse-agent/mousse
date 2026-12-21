@@ -132,7 +132,10 @@ export interface SubagentSummary {
    * finished turn, on the agent, model and level named here. Absent on a subagent that started blank.
    */
   forkedFrom?: SubagentForkOrigin
-  /** A takeaway of this subagent's that waits for its parent's next message (`subagents.attachTakeaway`). */
+  /**
+   * A takeaway of this subagent's that waits for its parent's next message (`subagents.attachTakeaway`). Absent once a
+   * turn of the parent takes it; back if that turn ends without delivering it (stopped or failed).
+   */
   pendingTakeaway?: SubagentTakeaway
 }
 
