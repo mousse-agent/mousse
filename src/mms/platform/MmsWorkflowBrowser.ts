@@ -121,10 +121,15 @@ export class MmsWorkflowBrowser {
             output: {
               tab: seen.tab,
               actionable: seen.actionable,
-              width: seen.image.width,
-              height: seen.image.height,
-              mimeType: seen.image.mimeType,
-              data: seen.image.data,
+              imageStatus: seen.imageStatus,
+              ...(seen.image ? {
+                width: seen.image.width,
+                height: seen.image.height,
+                mimeType: seen.image.mimeType,
+                data: seen.image.data
+              } : {}),
+              ...(seen.text !== undefined ? { text: seen.text } : {}),
+              ...(seen.textTruncated ? { textTruncated: true } : {}),
               ...(seen.note ? { note: seen.note } : {})
             }
           }

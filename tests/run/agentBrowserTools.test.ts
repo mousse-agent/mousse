@@ -31,7 +31,15 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   const events: string[] = []
   let listGate: Promise<void> | undefined = options.holdList ? new Promise((resolve) => { listRelease = resolve }) : undefined
   let forgetGate: Promise<void> | undefined
+  let captureGate: Promise<void> | undefined
+  let readGate: Promise<void> | undefined
   const downloads = new Map<string, import('../../src/shared/browserHostTransport').BrowserHostDownloads>()
+  const pageText = new Map<string, { text: string; truncated?: boolean }>()
+  let captureError: { code: string; message: string } | undefined
+  let captureOverride: ((tab: BrowserHostLiveTab) => Partial<import('../../src/shared/browserHostTransport').BrowserHostFrame>) | undefined
+  let captureCount = 0
+  let captureObserveFlags: Array<boolean> = []
+  let readCount = 0
   let openGate: Promise<void> | undefined
   let holdInput: (() => void) | undefined
   let held: Promise<void> | undefined
@@ -64,10 +72,41 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
           return
         }
         case 'captureFrame': {
+          captureCount += 1
+          captureObserveFlags.push(message.params.observe === true)
+          if (captureGate) await captureGate
+          const tab = tabs.find((entry) => entry.id === message.params.tabId)
+          if (!tab) return fail('invalid_request', 'No such tab')
+          if (captureError) return fail(captureError.code, captureError.message)
+          const refused = downloads.get(tab.id)
+          const read = message.params.observe ? pageText.get(tab.id) : undefined
+          ok({ frame: {
+            tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion,
+            mimeType: 'image/png', data: PNG, width: 200, height: 100,
+            ...(message.params.observe ? { url: tab.url, title: tab.title, loading: tab.loading, ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}) } : {}),
+            ...(read ? { text: read.text, ...(read.truncated ? { textTruncated: true } : {}) } : {}),
+            ...(refused ? { downloads: refused } : {}),
+            ...(message.params.observe && captureOverride ? captureOverride(tab) : {})
+          } })
+          return
+        }
+        case 'readPage': {
+          readCount += 1
+          if (readGate) await readGate
           const tab = tabs.find((entry) => entry.id === message.params.tabId)
           if (!tab) return fail('invalid_request', 'No such tab')
           const refused = downloads.get(tab.id)
-          ok({ frame: { tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion, mimeType: 'image/png', data: PNG, width: 200, height: 100, ...(refused ? { downloads: refused } : {}) } })
+          const read = pageText.get(tab.id)
+          ok({ page: {
+            tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion,
+            url: tab.url,
+            ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}),
+            title: tab.title,
+            loading: tab.loading,
+            text: read?.text ?? '',
+            ...(read?.truncated ? { textTruncated: true } : {}),
+            ...(refused ? { downloads: refused } : {})
+          } })
           return
         }
         case 'closeTab': {
@@ -101,11 +140,22 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   })
   let openRelease: (() => void) | undefined
   let forgetRelease: (() => void) | undefined
+  let captureRelease: (() => void) | undefined
+  let readRelease: (() => void) | undefined
   return {
-    tabs, inputs, opened, cancels, closed, forgotten, downloads, lifetime, events, hostSessionId: attachedAs,
+    tabs, inputs, opened, cancels, closed, forgotten, downloads, pageText, lifetime, events, hostSessionId: attachedAs,
+    captureCount: () => captureCount,
+    captureObserveFlags: () => captureObserveFlags,
+    readCount: () => readCount,
+    setCaptureError: (error?: { code: string; message: string }) => { captureError = error },
+    setCaptureOverride: (fn?: (tab: BrowserHostLiveTab) => Partial<import('../../src/shared/browserHostTransport').BrowserHostFrame>) => { captureOverride = fn },
     releaseList: () => { listRelease?.(); listGate = undefined },
     holdForget: () => { forgetGate = new Promise((resolve) => { forgetRelease = resolve }) },
     releaseForget: () => { forgetRelease?.(); forgetGate = undefined },
+    holdCapture: () => { captureGate = new Promise((resolve) => { captureRelease = resolve }) },
+    releaseCapture: () => { captureRelease?.(); captureGate = undefined },
+    holdRead: () => { readGate = new Promise((resolve) => { readRelease = resolve }) },
+    releaseRead: () => { readRelease?.(); readGate = undefined },
     holdOpen: () => { openGate = new Promise((resolve) => { openRelease = resolve }) },
     releaseOpen: () => { openRelease?.(); openGate = undefined },
     navigate: (id: string) => { tabs.find((tab) => tab.id === id)!.documentVersion += 1 },
@@ -339,11 +389,64 @@ describe('agent browser tools', () => {
     expect(host.opened[2]).toEqual({ threadId: 'bot-private', session: { kind: 'bot', botId: 'bot' }, url: 'https://private.example/' })
     expect(((await ok('bot-home', 'browser_tabs')).tabs as Array<{ id: string }>).some((t) => t.id === 'tab-3')).toBe(false)
 
-    // Per-call check on captureFrame and sendInput rejects revoked/archived callers even with the shared tab's threadId.
+    // Per-call check on captureFrame, readPage, and sendInput rejects private, unrelated, and revoked/archived callers even with the shared tab's threadId.
+    host.pageText.set('tab-2', { text: 'Shared bot page text' })
+    expect((await transport.readPage('bot-home', 'tab-2', { callerThreadId: 'bot-run-2' })).text).toBe('Shared bot page text')
+    for (const isolated of ['other', 'bot2-home', 'bot-private']) {
+      await expect(transport.readPage('bot-home', 'tab-2', { callerThreadId: isolated })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+      await expect(transport.captureFrame('bot-home', 'tab-2', { observe: true, callerThreadId: isolated })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+    }
     threads['bot-run-2'] = { id: 'bot-run-2', botOwned: true, archivedAt: '2026-12-21T00:00:00.000Z', ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } }
     await expect(transport.captureFrame('bot-home', 'tab-2', { callerThreadId: 'bot-run-2' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+    await expect(transport.readPage('bot-home', 'tab-2', { callerThreadId: 'bot-run-2' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
     await expect(transport.sendInput('bot-home', 'tab-2', 1, { kind: 'key', key: 'Enter' }, { callerThreadId: 'bot-run-2' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
     expect(host.inputs).toEqual([])
+  })
+
+  it('allows authorized bot work to read shared home tabs in text-only mode and refuses delivery when revoked mid-flight', async () => {
+    const { ok, call, start, host, transport, threads } = await setup({ toolImages: false })
+    await start('bot-home')
+    await start('bot-run-2')
+    await start('bot-private')
+    await start('other')
+    host.tabs.push({ id: 'home-tab', threadId: 'bot-home', url: 'https://bot.example/home', title: 'Home', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.pageText.set('home-tab', { text: 'Home visible text' })
+
+    const observed = await ok('bot-run-2', 'browser_observe', { tabId: 'home-tab' })
+    expect(observed).toMatchObject({ text: 'Home visible text', imageStatus: 'unavailable', actionable: false })
+    expect(refusalOf(await call('bot-private', 'browser_observe', { tabId: 'home-tab' }))?.message).toMatch(/closed/)
+    expect(refusalOf(await call('other', 'browser_observe', { tabId: 'home-tab' }))?.message).toMatch(/closed/)
+
+    // Revoking the caller while readPage or captureFrame is in flight blocks delivery of text and image bytes.
+    host.holdRead()
+    const pendingRead = transport.readPage('bot-home', 'home-tab', { callerThreadId: 'bot-run-2' })
+    await Promise.resolve()
+    threads['bot-run-2'] = { id: 'bot-run-2', botOwned: true, archivedAt: '2026-12-21T00:00:00.000Z', ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } }
+    host.releaseRead()
+    await expect(pendingRead).rejects.toMatchObject({ code: 'unauthorized_thread' })
+
+    threads['bot-run-2'] = { id: 'bot-run-2', botOwned: true, ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } }
+    host.holdCapture()
+    const pendingCapture = transport.captureFrame('bot-home', 'home-tab', { observe: true, callerThreadId: 'bot-run-2' })
+    await Promise.resolve()
+    threads['bot-run-2'] = { id: 'bot-run-2', botOwned: true, localOnly: true, ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } }
+    host.releaseCapture()
+    await expect(pendingCapture).rejects.toMatchObject({ code: 'unauthorized_thread' })
+  })
+
+  it('propagates unauthorized_thread from capture-failure readPage fallback', async () => {
+    const { call, start, host, threads } = await setup({ toolImages: true })
+    await start('bot-home')
+    await start('bot-run-2')
+    host.tabs.push({ id: 'home-tab', threadId: 'bot-home', url: 'https://bot.example/home', title: 'Home', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.setCaptureError({ code: 'empty_frame', message: 'Empty frame' })
+    host.holdRead()
+    const pending = call('bot-run-2', 'browser_observe', { tabId: 'home-tab' })
+    for (let i = 0; i < 10 && host.readCount() === 0; i++) await new Promise((r) => setTimeout(r, 10))
+    expect(host.readCount()).toBe(1)
+    threads['bot-run-2'] = { id: 'bot-run-2', botOwned: true, archivedAt: '2026-12-21T00:00:00.000Z', ownerBot: { botId: 'bot', homeThreadId: 'bot-home' } }
+    host.releaseRead()
+    expect(refusalOf(await pending)?.message).toMatch(/archived thread has no browser/i)
   })
 
   it('explicit close of a shared bot tab notifies the actual consuming run', async () => {
@@ -529,13 +632,109 @@ describe('agent browser tools', () => {
     expect(host.opened).toEqual([])
   })
 
-  it('a model without image input gets the picture\'s size but no image', async () => {
-    const { ok, start } = await setup({ toolImages: false })
+  it('a model without image input gets visible text, no picture, actionable false, and cannot blind-click', async () => {
+    const { ok, call, start, host, transport } = await setup({ toolImages: false })
     await start('parent')
-    await ok('parent', 'browser_open')
-    const seen = await ok('parent', 'browser_observe')
-    expect(seen).toMatchObject({ width: 200, height: 100, picture: expect.stringMatching(/cannot read images/) })
+    host.tabs.push({ id: 'desk', threadId: 'parent', url: 'https://example.org/', title: 'Example', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1 })
+    host.pageText.set('desk', { text: 'Welcome to Example', truncated: false })
+    const seen = await ok('parent', 'browser_observe', { tabId: 'desk' })
+    expect(seen).toMatchObject({
+      text: 'Welcome to Example',
+      imageStatus: 'unavailable',
+      actionable: false,
+      picture: expect.stringMatching(/cannot read images/),
+      note: expect.stringMatching(/pixel clicks and acting.*disabled/i)
+    })
     expect(seen.images).toBeUndefined()
+    expect(seen.width).toBeUndefined()
+    expect(host.captureCount()).toBe(0)
+    expect(host.readCount()).toBe(1)
+    expect(transport.controls.get('desk')?.current.kind).toBe('idle')
+    expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 10, y: 10 }))?.message).toMatch(/Observe the tab/)
+    expect(host.inputs).toEqual([])
+  })
+
+  it('reports pendingUrl separately while loading and distinguishes capture timeout, empty, changed and failed states', async () => {
+    const { ok, call, start, host } = await setup()
+    await start('parent')
+    await ok('parent', 'browser_open', { url: 'https://example.org/start' })
+    const tab = host.tabs[0]!
+    tab.loading = true
+    tab.pendingUrl = 'https://example.org/slow'
+    host.pageText.set(tab.id, { text: 'Still on start page', truncated: true })
+
+    const loading = await ok('parent', 'browser_observe')
+    expect(loading).toMatchObject({
+      actionable: true,
+      imageStatus: 'ok',
+      text: 'Still on start page',
+      textTruncated: true,
+      tab: { url: 'https://example.org/start', pendingUrl: 'https://example.org/slow', loading: true },
+      note: expect.stringMatching(/Navigation to https:\/\/example\.org\/slow is still pending/)
+    })
+
+    // Once navigation commits, stale pendingUrl is gone and observe: true was sent on agent captures.
+    tab.url = 'https://example.org/slow'
+    tab.pendingUrl = undefined
+    tab.loading = false
+    const settled = await ok('parent', 'browser_observe')
+    expect(settled.tab.pendingUrl).toBeUndefined()
+    expect(settled.tab.loading).toBe(false)
+    expect(host.captureObserveFlags()).toEqual([true, true])
+
+    // Each capture failure uses typed error codes (not message matching), falls back to visible text, and refuses acting.
+    const cases: Array<[string, string, string, RegExp]> = [
+      ['timeout', 'arbitrary text', 'timeout', /Timed out/],
+      ['empty_frame', 'arbitrary text', 'empty', /empty picture/],
+      ['stale_document', 'arbitrary text', 'changed', /page changed/],
+      ['host_error', 'arbitrary text', 'failed', /Could not capture/]
+    ]
+    for (const [code, message, expectedStatus, expectedNote] of cases) {
+      host.setCaptureError({ code, message })
+      const failed = await ok('parent', 'browser_observe')
+      expect(failed).toMatchObject({
+        imageStatus: expectedStatus,
+        actionable: false,
+        text: 'Still on start page',
+        textTruncated: true,
+        note: expect.stringMatching(expectedNote)
+      })
+      expect(failed.images).toBeUndefined()
+      expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 10, y: 10 }))?.message).toMatch(/Observe the tab/)
+    }
+    host.setCaptureError(undefined)
+    expect(host.inputs).toEqual([])
+  })
+
+  it('uses fresh url and title from an agent frame after navigation redirect while keeping document fences', async () => {
+    const { ok, call, start, host } = await setup()
+    await start('parent')
+    await ok('parent', 'browser_open', { url: 'https://example.org/start' })
+    const tab = host.tabs[0]!
+    tab.title = 'Start'
+    tab.loading = true
+    tab.pendingUrl = 'https://example.org/jump'
+
+    // Simulate waitForContent finishing a redirect while captureFrame runs: fresh url/title/text and bumped documentVersion.
+    host.setCaptureOverride(() => ({
+      documentVersion: tab.documentVersion + 1,
+      url: 'https://example.org/landed',
+      title: 'Landed',
+      loading: false,
+      pendingUrl: undefined,
+      text: 'Arrived at landed page'
+    }))
+    const redirected = await ok('parent', 'browser_observe')
+    expect(redirected).toMatchObject({
+      tab: { url: 'https://example.org/landed', title: 'Landed', loading: false },
+      text: 'Arrived at landed page',
+      imageStatus: 'ok',
+      actionable: false,
+      note: expect.stringMatching(/page changed/i)
+    })
+    expect(redirected.tab.pendingUrl).toBeUndefined()
+    expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 10, y: 10 }))?.message).toMatch(/Observe the tab/)
+    host.setCaptureOverride(undefined)
   })
 
   it('marks the tab asked, exposes the ask text, waits until resumed, and invalidates stale observations', async () => {

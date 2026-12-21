@@ -19,11 +19,15 @@ import {
   BROWSER_HOST_INPUT_KEYS,
   BROWSER_HOST_MAX_FRAME_BYTES,
   BROWSER_HOST_MAX_INPUT_TEXT_LENGTH,
+  BROWSER_HOST_MAX_PAGE_TEXT_CHARS,
   BROWSER_HOST_MAX_PENDING_REQUESTS,
   BROWSER_HOST_MAX_RESPONSE_BYTES,
   BROWSER_HOST_MAX_WHEEL_DELTA,
   BROWSER_HOST_METHODS,
+  parseBrowserHostFrame,
   parseBrowserHostInput,
+  parseBrowserHostLiveTab,
+  parseBrowserHostPageSnapshot,
   type BrowserHostFrame,
   type BrowserHostInput,
   type BrowserHostLiveTab,
@@ -1219,6 +1223,76 @@ describe('local MMS <-> Electron main browser host transport', () => {
       restoreGate.resolve()
       await Promise.all([restoring, capturing])
       expect(order).toEqual(['size:390x700@2', 'size:done-phone', 'size:start-null', 'size:done-null', 'capture'])
+    } finally {
+      await host.disconnect().catch(() => {})
+    }
+  })
+
+  it('validates pendingUrl, bounded page text, and enforces thread authorization on readPage', async () => {
+    const validTab = makeTab('tab-1', 'thread-a', 'https://example.test/start')
+    expect(parseBrowserHostLiveTab({ ...validTab, pendingUrl: 'https://example.test/next' })).toMatchObject({
+      pendingUrl: 'https://example.test/next'
+    })
+    expect(parseBrowserHostLiveTab({ ...validTab, pendingUrl: 'javascript:alert(1)' })).toBeNull()
+
+    const validFrame = makeFrame('tab-1', 'thread-a', 1)
+    expect(parseBrowserHostFrame({ ...validFrame, url: 'https://example.test/next', title: 'Next', text: 'Visible', textTruncated: false, loading: true, pendingUrl: 'https://example.test/pending' })).toMatchObject({
+      url: 'https://example.test/next',
+      title: 'Next',
+      text: 'Visible',
+      textTruncated: false,
+      loading: true,
+      pendingUrl: 'https://example.test/pending'
+    })
+    expect(parseBrowserHostFrame({ ...validFrame, url: 'javascript:alert(1)' })).toBeNull()
+    expect(parseBrowserHostFrame({ ...validFrame, text: 'x'.repeat(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + 1) })).toBeNull()
+
+    expect(parseBrowserHostPageSnapshot({
+      tabId: 'tab-1', threadId: 'thread-a', documentVersion: 1,
+      url: 'https://example.test/start', pendingUrl: 'https://example.test/next',
+      title: 'Start', loading: true, text: 'Hello', textTruncated: false
+    })).toMatchObject({ text: 'Hello', pendingUrl: 'https://example.test/next', loading: true })
+    expect(parseBrowserHostPageSnapshot({
+      tabId: 'tab-1', threadId: 'thread-a', documentVersion: 1,
+      url: 'https://example.test/start', title: 'Start', loading: false, text: 'Hello',
+      viewport: { width: 100, height: 100 }
+    })).toBeNull()
+    expect(parseBrowserHostPageSnapshot({
+      tabId: 'tab-1', threadId: 'thread-a', documentVersion: 1,
+      url: 'file:///etc/passwd', title: '', loading: false, text: 'no'
+    })).toBeNull()
+
+    const thread = mms.threads.createThread('Read page')
+    const otherThread = mms.threads.createThread('Other thread')
+    const seenObserve: Array<boolean | undefined> = []
+    const host = new BrowserHostClient({
+      homeDir: home, endpoint, ownerToken, profileId: defaultProfileId,
+      handler: makeHandler({
+        listTabs: () => [makeTab('tab-read-1', thread.id, 'https://example.test/page')],
+        captureFrame: (params) => {
+          seenObserve.push(params.observe)
+          return makeFrame(params.tabId, params.threadId)
+        },
+        readPage: (params) => {
+          if (params.threadId !== thread.id) throw new Error('wrong thread')
+          return {
+            tabId: params.tabId, threadId: params.threadId, documentVersion: 1,
+            url: 'https://example.test/page', title: 'Page', loading: false, text: 'Bounded visible text'
+          }
+        }
+      })
+    })
+    try {
+      await host.connect()
+      await mms.browserHost.whenReconciled()
+      await mms.browserHost.captureFrame(thread.id, 'tab-read-1')
+      await mms.browserHost.captureFrame(thread.id, 'tab-read-1', { observe: true })
+      expect(seenObserve).toEqual([undefined, true])
+      await expect(mms.browserHost.readPage(thread.id, 'tab-read-1')).resolves.toMatchObject({
+        text: 'Bounded visible text', loading: false
+      })
+      await expect(mms.browserHost.readPage(otherThread.id, 'tab-read-1')).rejects.toMatchObject({ code: 'host_error' })
+      await expect(mms.browserHost.readPage('missing-thread', 'tab-read-1')).rejects.toMatchObject({ code: 'unauthorized_thread' })
     } finally {
       await host.disconnect().catch(() => {})
     }

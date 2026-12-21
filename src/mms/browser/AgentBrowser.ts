@@ -6,6 +6,7 @@ import {
   BrowserHostTransportError,
   type BrowserHostDownloads,
   type BrowserHostFrameMimeType,
+  type BrowserHostImageStatus,
   type BrowserHostInput,
   type BrowserHostInputKey,
   type BrowserHostLiveTab
@@ -26,6 +27,8 @@ export interface AgentBrowserTab {
   id: string
   title: string
   url: string
+  /** Requested http(s) URL while a main-frame navigation is pending and differs from `url`. */
+  pendingUrl?: string
   loading: boolean
   canGoBack: boolean
   canGoForward: boolean
@@ -38,7 +41,13 @@ export interface AgentBrowserTab {
 
 export interface AgentObservation {
   tab: AgentBrowserTab
-  image: { mimeType: BrowserHostFrameMimeType; data: string; width: number; height: number }
+  image?: { mimeType: BrowserHostFrameMimeType; data: string; width: number; height: number }
+  /** Bounded visible page text read in an isolated world (no input/password values). */
+  text?: string
+  /** True when `text` was truncated at the page-text limit. */
+  textTruncated?: boolean
+  /** Status of the image capture for this observation. */
+  imageStatus: BrowserHostImageStatus
   /** The run may act on this picture with `act` until the page or its holder changes. */
   actionable: boolean
   note?: string
@@ -219,17 +228,20 @@ export class AgentBrowser {
   }
 
   /**
-   * One fresh picture of `tabId` (default: the target). With `mayAct`, a free tab is claimed first, and the picture is
-   * what the run's next actions are measured against.
+   * One fresh observation of `tabId` (default: the target): bounded visible page text, plus a picture when
+   * `maySeeImages` is not false. When `mayAct` and `maySeeImages` hold and the picture captures cleanly on the
+   * same document, a free tab is claimed first and the picture is what the run's next actions are measured against.
+   * When images are unavailable or capture fails, `actionable` is false so blind pixel clicks are refused.
    */
-  async observe(caller: AgentBrowserCaller, tabId: string | undefined, options: { mayAct: boolean; signal: AbortSignal }): Promise<AgentObservation> {
+  async observe(caller: AgentBrowserCaller, tabId: string | undefined, options: { mayAct: boolean; maySeeImages?: boolean; signal: AbortSignal }): Promise<AgentObservation> {
     const { signal } = options
+    const maySeeImages = options.maySeeImages !== false
     const run = this.run(caller)
     const tab = await this.resolve(caller, tabId, signal)
     this.live(caller, run, signal)
     run.seen.delete(tab.id)
     const control = this.host.controls.observe(tab.id, tab.documentVersion)
-    if (options.mayAct) {
+    if (options.mayAct && maySeeImages) {
       try {
         this.claim(caller, run, tab.id, control)
       } catch {
@@ -237,22 +249,102 @@ export class AgentBrowser {
       }
     }
     const epoch = control.current.epoch
-    const frame = await hostCall(() => this.host.captureFrame(tab.threadId, tab.id, { signal, callerThreadId: caller.threadId }))
+    if (!maySeeImages) {
+      let page: Awaited<ReturnType<BrowserHostTransport['readPage']>> | undefined
+      let readNote: string | undefined
+      try {
+        page = await this.host.readPage(tab.threadId, tab.id, { signal, callerThreadId: caller.threadId })
+      } catch (error) {
+        if (error instanceof BrowserHostTransportError && error.code === 'stale_document') {
+          readNote = 'The page changed while it was read. Observe it again.'
+        } else if (error instanceof BrowserHostTransportError && (error.code === 'timeout' || error.code === 'empty_frame' || error.code === 'host_error')) {
+          readNote = 'Visible page text could not be read right now. Observe it again.'
+        } else {
+          await hostCall(() => Promise.reject(error))
+        }
+      }
+      this.live(caller, run, signal)
+      return this.finishObservation(caller, tab, {
+        ...(page ? { tabPatch: { url: page.url, title: page.title, loading: page.loading, pendingUrl: page.pendingUrl }, text: page.text, textTruncated: page.textTruncated, downloads: page.downloads } : {}),
+        imageStatus: 'unavailable',
+        actionable: false,
+        notes: ['This model cannot read images in tool results, so pixel clicks and acting on this page are disabled.', readNote]
+      })
+    }
+
+    let frame: Awaited<ReturnType<BrowserHostTransport['captureFrame']>>
+    try {
+      frame = await this.host.captureFrame(tab.threadId, tab.id, { signal, observe: true, callerThreadId: caller.threadId })
+    } catch (error) {
+      const imageStatus = error instanceof BrowserHostTransportError ? captureStatusOf(error.code) : undefined
+      if (!imageStatus) await hostCall(() => Promise.reject(error))
+      let page: Awaited<ReturnType<BrowserHostTransport['readPage']>> | undefined
+      try {
+        page = await this.host.readPage(tab.threadId, tab.id, { signal, callerThreadId: caller.threadId })
+      } catch (readError) {
+        if (readError instanceof BrowserHostTransportError && readError.code === 'unauthorized_thread') {
+          await hostCall(() => Promise.reject(readError))
+        }
+      }
+      this.live(caller, run, signal)
+      return this.finishObservation(caller, tab, {
+        ...(page ? { tabPatch: { url: page.url, title: page.title, loading: page.loading, pendingUrl: page.pendingUrl }, text: page.text, textTruncated: page.textTruncated, downloads: page.downloads } : {}),
+        imageStatus: imageStatus!,
+        actionable: false,
+        notes: [captureFailureNote(imageStatus!)]
+      })
+    }
     this.live(caller, run, signal)
     const state = control.current
     const actionable = options.mayAct && state.kind === 'agent' && state.runId === caller.runId && state.epoch === epoch &&
       this.host.controls.matching(tab.id, frame.documentVersion) === control && this.runs.get(caller.runId) === run
     if (actionable) run.seen.set(tab.id, { documentVersion: frame.documentVersion, epoch, width: frame.width, height: frame.height })
-    this.setTarget(caller.threadId, tab.id)
     const held = actionable ? undefined
       : !options.mayAct ? 'This turn only reads pages.'
       : holderNote(this.holder(caller, tab.id)) ?? 'The page changed while it was captured. Observe it again.'
-    const downloadNote = this.takeDownloadNote(tab.id, frame.downloads)
-    const note = [held, downloadNote].filter(Boolean).join(' ') || undefined
-    return {
-      tab: this.describe(caller, tab),
+    const tabPatch = frame.loading !== undefined || frame.url !== undefined || frame.title !== undefined
+      ? {
+          ...(frame.url !== undefined ? { url: frame.url } : {}),
+          ...(frame.title !== undefined ? { title: frame.title } : {}),
+          ...(frame.loading !== undefined ? { loading: frame.loading, pendingUrl: frame.pendingUrl } : {})
+        }
+      : undefined
+    return this.finishObservation(caller, tab, {
+      ...(tabPatch ? { tabPatch } : {}),
       image: { mimeType: frame.mimeType, data: frame.data, width: frame.width, height: frame.height },
+      text: frame.text,
+      textTruncated: frame.textTruncated,
+      downloads: frame.downloads,
+      imageStatus: 'ok',
       actionable,
+      notes: [held]
+    })
+  }
+
+  private finishObservation(
+    caller: AgentBrowserCaller,
+    tab: BrowserHostLiveTab,
+    input: {
+      tabPatch?: Partial<Pick<BrowserHostLiveTab, 'url' | 'title' | 'loading' | 'pendingUrl'>>
+      image?: AgentObservation['image']
+      text?: string
+      textTruncated?: boolean
+      downloads?: BrowserHostDownloads
+      imageStatus: BrowserHostImageStatus
+      actionable: boolean
+      notes: Array<string | undefined>
+    }
+  ): AgentObservation {
+    this.setTarget(caller.threadId, tab.id)
+    const described = this.describe(caller, input.tabPatch ? { ...tab, ...input.tabPatch } : tab)
+    const note = [...input.notes, loadingNote(described.pendingUrl, described.loading), this.takeDownloadNote(tab.id, input.downloads)].filter(Boolean).join(' ') || undefined
+    return {
+      tab: described,
+      ...(input.image ? { image: input.image } : {}),
+      ...(input.text !== undefined ? { text: input.text } : {}),
+      ...(input.textTruncated ? { textTruncated: true } : {}),
+      imageStatus: input.imageStatus,
+      actionable: input.actionable,
       ...(note ? { note } : {})
     }
   }
@@ -464,6 +556,7 @@ export class AgentBrowser {
       id: tab.id,
       title: tab.title,
       url: tab.url,
+      ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}),
       loading: tab.loading,
       canGoBack: tab.canGoBack,
       canGoForward: tab.canGoForward,
@@ -485,6 +578,27 @@ export class AgentBrowser {
       }
     }
   }
+}
+
+function loadingNote(pendingUrl: string | undefined, loading: boolean): string | undefined {
+  if (pendingUrl) return `Navigation to ${pendingUrl} is still pending.`
+  if (loading) return 'The page is still loading.'
+  return undefined
+}
+
+function captureStatusOf(code: BrowserHostTransportError['code']): Exclude<BrowserHostImageStatus, 'ok' | 'unavailable'> | undefined {
+  if (code === 'timeout') return 'timeout'
+  if (code === 'empty_frame') return 'empty'
+  if (code === 'stale_document') return 'changed'
+  if (code === 'host_error') return 'failed'
+  return undefined
+}
+
+function captureFailureNote(status: Exclude<BrowserHostImageStatus, 'ok' | 'unavailable'>): string {
+  if (status === 'timeout') return 'Timed out waiting for a picture of the page. Observe again to retry.'
+  if (status === 'empty') return 'The page returned an empty picture. It may still be loading or blank; observe again.'
+  if (status === 'changed') return 'The page changed while it was captured. Observe it again.'
+  return 'Could not capture a picture of this page. Observe again.'
 }
 
 function holderNote(holder: AgentTabHolder): string | undefined {

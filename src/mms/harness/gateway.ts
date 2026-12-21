@@ -1163,6 +1163,7 @@ export class Harness implements HarnessGateway {
         const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId)
         if (custom) return custom.capabilities.images
         if (record.driver.kind === 'pi') return findListedModel(record.runtime.models(), modelId)?.images === true
+        if (typeof record.driver.mcpImageResults === 'function') return record.driver.mcpImageResults(modelId)
         if (record.driver.mcpImageResults === true) return true
         const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
         return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true

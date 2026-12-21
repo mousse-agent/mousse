@@ -47,6 +47,8 @@ export const BROWSER_HOST_MAX_TITLE_LENGTH = 1024
 export const BROWSER_HOST_MAX_ERROR_MESSAGE_LENGTH = 1000
 export const BROWSER_HOST_MAX_INPUT_TEXT_LENGTH = 1024
 export const BROWSER_HOST_MAX_WHEEL_DELTA = 10_000
+/** Maximum character length of bounded visible page text returned by `readPage` / `captureFrame`. */
+export const BROWSER_HOST_MAX_PAGE_TEXT_CHARS = 4_000
 /** Maximum length of a human-handoff ask message shown in the panel/PiP/phone. */
 export const BROWSER_TAB_ASK_MAX_LENGTH = 500
 /** Maximum size of one file downloaded by a native browser tab (50 MiB). */
@@ -82,9 +84,14 @@ export type BrowserHostInput =
 export interface BrowserHostLiveTab extends NativeBrowserTab {
   documentVersion: number
   threadId: string
+  /** Requested http(s) URL while a main-frame navigation is pending and differs from `url`. */
+  pendingUrl?: string
 }
 
 export type BrowserHostFrameMimeType = 'image/jpeg' | 'image/png'
+
+export const BROWSER_HOST_IMAGE_STATUSES = ['ok', 'unavailable', 'empty', 'timeout', 'changed', 'failed'] as const
+export type BrowserHostImageStatus = (typeof BROWSER_HOST_IMAGE_STATUSES)[number]
 
 /** What kind of field has the keyboard in a tab's page: only its kind, never its value, name or label. */
 export const BROWSER_HOST_FOCUS_KINDS = ['text', 'password', 'textarea', 'contenteditable', 'none'] as const
@@ -120,6 +127,32 @@ export interface BrowserHostFrame {
   /** Where the keyboard was as it was taken, when main could read it. */
   focus?: BrowserHostFocus
   /** Downloads the page started: how many so far, the last one's file name, and saved/failed details when available. */
+  downloads?: BrowserHostDownloads
+  /** Bounded visible page text read in an isolated world (no input/password values), when requested with `observe`. */
+  text?: string
+  /** True when `text` was truncated at `BROWSER_HOST_MAX_PAGE_TEXT_CHARS`. */
+  textTruncated?: boolean
+  /** Committed URL when requested with `observe`. */
+  url?: string
+  /** Current page title when requested with `observe`. */
+  title?: string
+  /** Requested http(s) URL while a main-frame navigation is pending and differs from the committed URL. */
+  pendingUrl?: string
+  /** Whether the tab's page was still loading when read. */
+  loading?: boolean
+}
+
+/** Bounded visible text snapshot of a live tab, without a picture (for no-image models or failed captures). */
+export interface BrowserHostPageSnapshot {
+  tabId: string
+  threadId: string
+  documentVersion: number
+  url: string
+  pendingUrl?: string
+  title: string
+  loading: boolean
+  text: string
+  textTruncated?: boolean
   downloads?: BrowserHostDownloads
 }
 
@@ -157,6 +190,13 @@ export interface BrowserHostOpenTabParams {
 }
 
 export interface BrowserHostCaptureFrameParams {
+  threadId: string
+  tabId: string
+  /** Agent observations only: wait briefly for loading content and include bounded visible text. Omitted for remote streaming. */
+  observe?: true
+}
+
+export interface BrowserHostReadPageParams {
   threadId: string
   tabId: string
 }
@@ -269,6 +309,10 @@ export interface BrowserHostRequestMap {
     params: BrowserHostCaptureFrameParams
     result: { frame: BrowserHostFrame }
   }
+  readPage: {
+    params: BrowserHostReadPageParams
+    result: { page: BrowserHostPageSnapshot }
+  }
   sendInput: {
     params: BrowserHostSendInputParams
     result: { input: BrowserHostSendInputResult }
@@ -299,6 +343,7 @@ export const BROWSER_HOST_ERROR_CODES = [
   'host_disconnected',
   'unauthorized_thread',
   'stale_document',
+  'empty_frame',
   /** Text sent for a focus generation that moved on: none of it was typed. */
   'focus_changed',
   /** A saved password whose field is not the focused password field of its own site: nothing was typed. */
@@ -657,7 +702,8 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
       'canGoForward',
       'documentVersion',
       'openerId',
-      'threadId'
+      'threadId',
+      'pendingUrl'
     ])
   ) {
     return null
@@ -667,6 +713,12 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
     typeof value.url !== 'string' ||
     value.url.length > BROWSER_HOST_MAX_URL_LENGTH ||
     (value.url !== '' && !isWebUrl(value.url))
+  ) {
+    return null
+  }
+  if (
+    value.pendingUrl !== undefined &&
+    (typeof value.pendingUrl !== 'string' || value.pendingUrl.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(value.pendingUrl))
   ) {
     return null
   }
@@ -688,6 +740,7 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
     canGoBack: value.canGoBack,
     canGoForward: value.canGoForward,
     ...(value.openerId !== undefined ? { openerId: value.openerId } : {}),
+    ...(value.pendingUrl !== undefined ? { pendingUrl: value.pendingUrl } : {}),
     documentVersion: value.documentVersion,
     threadId: value.threadId
   }
@@ -695,7 +748,7 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
 
 export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
   if (!isPlainRecord(value)) return null
-  if (!hasOnlyKeys(value, ['tabId', 'threadId', 'documentVersion', 'mimeType', 'data', 'width', 'height', 'viewport', 'focus', 'downloads'])) {
+  if (!hasOnlyKeys(value, ['tabId', 'threadId', 'documentVersion', 'mimeType', 'data', 'width', 'height', 'viewport', 'focus', 'downloads', 'text', 'textTruncated', 'url', 'title', 'pendingUrl', 'loading'])) {
     return null
   }
   const downloads = value.downloads === undefined ? undefined : parseDownloads(value.downloads)
@@ -703,6 +756,12 @@ export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
   const viewport = value.viewport === undefined ? undefined : parseViewport(value.viewport)
   const focus = value.focus === undefined ? undefined : parseBrowserHostFocus(value.focus)
   if (viewport === null || focus === null) return null
+  if (value.text !== undefined && (typeof value.text !== 'string' || value.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS)) return null
+  if (value.textTruncated !== undefined && typeof value.textTruncated !== 'boolean') return null
+  if (value.url !== undefined && (typeof value.url !== 'string' || value.url.length > BROWSER_HOST_MAX_URL_LENGTH || (value.url !== '' && !isWebUrl(value.url)))) return null
+  if (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > BROWSER_HOST_MAX_TITLE_LENGTH)) return null
+  if (value.pendingUrl !== undefined && (typeof value.pendingUrl !== 'string' || value.pendingUrl.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(value.pendingUrl))) return null
+  if (value.loading !== undefined && typeof value.loading !== 'boolean') return null
   if (!isValidBrowserTabId(value.tabId) || !isValidLocalThreadId(value.threadId)) return null
   if (!isPositiveInt(value.documentVersion)) return null
   if (value.mimeType !== 'image/jpeg' && value.mimeType !== 'image/png') return null
@@ -731,6 +790,40 @@ export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
     height: value.height,
     ...(viewport ? { viewport } : {}),
     ...(focus ? { focus } : {}),
+    ...(downloads ? { downloads } : {}),
+    ...(value.text !== undefined ? { text: value.text } : {}),
+    ...(value.textTruncated !== undefined ? { textTruncated: value.textTruncated } : {}),
+    ...(value.url !== undefined ? { url: value.url } : {}),
+    ...(value.title !== undefined ? { title: value.title } : {}),
+    ...(value.pendingUrl !== undefined ? { pendingUrl: value.pendingUrl } : {}),
+    ...(value.loading !== undefined ? { loading: value.loading } : {})
+  }
+}
+
+export function parseBrowserHostPageSnapshot(value: unknown): BrowserHostPageSnapshot | null {
+  if (!isPlainRecord(value)) return null
+  if (!hasOnlyKeys(value, ['tabId', 'threadId', 'documentVersion', 'url', 'pendingUrl', 'title', 'loading', 'text', 'textTruncated', 'downloads'])) {
+    return null
+  }
+  const downloads = value.downloads === undefined ? undefined : parseDownloads(value.downloads)
+  if (downloads === null) return null
+  if (!isValidBrowserTabId(value.tabId) || !isValidLocalThreadId(value.threadId) || !isPositiveInt(value.documentVersion)) return null
+  if (typeof value.url !== 'string' || value.url.length > BROWSER_HOST_MAX_URL_LENGTH || (value.url !== '' && !isWebUrl(value.url))) return null
+  if (value.pendingUrl !== undefined && (typeof value.pendingUrl !== 'string' || value.pendingUrl.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(value.pendingUrl))) return null
+  if (typeof value.title !== 'string' || value.title.length > BROWSER_HOST_MAX_TITLE_LENGTH) return null
+  if (typeof value.loading !== 'boolean') return null
+  if (typeof value.text !== 'string' || value.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS) return null
+  if (value.textTruncated !== undefined && typeof value.textTruncated !== 'boolean') return null
+  return {
+    tabId: value.tabId,
+    threadId: value.threadId,
+    documentVersion: value.documentVersion,
+    url: value.url,
+    ...(value.pendingUrl !== undefined ? { pendingUrl: value.pendingUrl } : {}),
+    title: value.title,
+    loading: value.loading,
+    text: value.text,
+    ...(value.textTruncated !== undefined ? { textTruncated: value.textTruncated } : {}),
     ...(downloads ? { downloads } : {})
   }
 }
@@ -792,9 +885,10 @@ const OP_PARSERS: OpParsers = {
   },
   captureFrame: {
     parseParams: (raw) => {
-      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId'])) return null
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId', 'observe'])) return null
       if (!isValidLocalThreadId(raw.threadId) || !isValidBrowserTabId(raw.tabId)) return null
-      return { threadId: raw.threadId, tabId: raw.tabId }
+      if (raw.observe !== undefined && raw.observe !== true) return null
+      return { threadId: raw.threadId, tabId: raw.tabId, ...(raw.observe ? { observe: true as const } : {}) }
     },
     resultKey: 'frame',
     maxResponseBytes: BROWSER_HOST_MAX_FRAME_RESPONSE_BYTES,
@@ -802,6 +896,20 @@ const OP_PARSERS: OpParsers = {
       if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['frame'])) return null
       const frame = parseBrowserHostFrame(raw.frame)
       return frame ? { frame } : null
+    }
+  },
+  readPage: {
+    parseParams: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId'])) return null
+      if (!isValidLocalThreadId(raw.threadId) || !isValidBrowserTabId(raw.tabId)) return null
+      return { threadId: raw.threadId, tabId: raw.tabId }
+    },
+    resultKey: 'page',
+    maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['page'])) return null
+      const page = parseBrowserHostPageSnapshot(raw.page)
+      return page ? { page } : null
     }
   },
   sendInput: {

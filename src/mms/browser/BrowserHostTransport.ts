@@ -26,6 +26,7 @@ import {
   type BrowserHostInput,
   type BrowserHostLiveTab,
   type BrowserHostOp,
+  type BrowserHostPageSnapshot,
   type BrowserHostRequestMap,
   type BrowserHostRespondParams,
   type BrowserHostResult,
@@ -65,6 +66,11 @@ export interface BrowserHostRequestOptions {
   timeoutMs?: number
   /** The calling thread when accessing a shared bot tab owned under the bot's home thread. */
   callerThreadId?: string
+}
+
+export interface BrowserHostCaptureOptions extends BrowserHostRequestOptions {
+  /** Agent observations only: wait briefly for loading content and include bounded visible text. */
+  observe?: true
 }
 
 export interface BrowserHostSendInputOptions extends BrowserHostRequestOptions {
@@ -524,7 +530,7 @@ export class BrowserHostTransport {
   async captureFrame(
     threadId: string,
     tabId: string,
-    options: BrowserHostRequestOptions = {}
+    options: BrowserHostCaptureOptions = {}
   ): Promise<BrowserHostFrame> {
     if (!isValidBrowserTabId(tabId)) {
       throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
@@ -535,7 +541,7 @@ export class BrowserHostTransport {
     const result = await this.dispatchRequest(
       this.requireActiveSession(),
       'captureFrame',
-      { threadId, tabId },
+      { threadId, tabId, ...(options.observe ? { observe: true as const } : {}) },
       options,
       {
         accept: (r) => 'frame' in r && r.frame.threadId === threadId && r.frame.tabId === tabId,
@@ -543,7 +549,36 @@ export class BrowserHostTransport {
         busyMessage: 'A frame capture is already in flight for this tab'
       }
     )
+    this.authorizeAccess(options.callerThreadId, threadId)
     return result.frame
+  }
+
+  /**
+   * Authorizes `threadId` (and `callerThreadId` when accessing a shared bot tab) in this profile and reads bounded
+   * visible page text from `tabId` without capturing a picture.
+   */
+  async readPage(
+    threadId: string,
+    tabId: string,
+    options: BrowserHostRequestOptions = {}
+  ): Promise<BrowserHostPageSnapshot> {
+    if (!isValidBrowserTabId(tabId)) {
+      throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
+    }
+    this.authorizeAccess(options.callerThreadId, threadId)
+    const result = await this.dispatchRequest(
+      this.requireActiveSession(),
+      'readPage',
+      { threadId, tabId },
+      options,
+      {
+        accept: (r) => 'page' in r && r.page.threadId === threadId && r.page.tabId === tabId,
+        exclusiveKey: `read:${tabId}`,
+        busyMessage: 'A page read is already in flight for this tab'
+      }
+    )
+    this.authorizeAccess(options.callerThreadId, threadId)
+    return result.page
   }
 
   /**
@@ -755,8 +790,9 @@ export class BrowserHostTransport {
   }
 
   /**
-   * Re-checks access on every frame capture and input call. When a caller thread differs from the tab's owning thread,
-   * both must be live, local, non-archived, non-private threads of the exact same live bot — never inferred from cookies.
+   * Re-checks access on every frame capture, page read, and input call (including delivery). When a caller thread
+   * differs from the tab's owning thread, both must be live, local, non-archived, non-private threads of the exact
+   * same live bot — never inferred from cookies.
    */
   private authorizeAccess(callerThreadId: string | undefined, tabThreadId: string): void {
     this.authorizeLocalThread(tabThreadId)

@@ -195,15 +195,10 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
     case 'browser_open':
     case 'browser_tabs':
     case 'browser_observe':
-    case 'browser_screenshot':
-    case 'browser_find':
     case 'browser_act':
-    case 'browser_wait':
-    case 'browser_extract':
     case 'browser_request_human': {
-      // The page it goes to, when the call names one: a browser_open, a new tab or a navigate action.
-      const action = record(args.action)
-      const domain = domainOf(args.url) ?? (action.type === 'navigate' ? domainOf(action.url) : undefined)
+      // The page it goes to, when the call names one (browser_open url).
+      const domain = domainOf(args.url)
       return { kind: 'browse', icon: 'web', live: 'using the browser', ...(domain ? { detail: domain } : {}) }
     }
     case 'bot_schedule_add': return { kind: 'schedule', icon: 'schedule', live: 'setting a schedule' }

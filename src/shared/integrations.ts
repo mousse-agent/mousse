@@ -295,7 +295,7 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'web_fetch', label: 'web_fetch', description: 'Fetch bounded readable content from an HTTP(S) URL.', group: 'web' },
   { id: 'browser_open', label: 'browser_open', description: 'Open a new tab for the thread, at a web address if given.', group: 'browser' },
   { id: 'browser_tabs', label: 'browser_tabs', description: 'List the thread\'s tabs and who holds each, and pick the current one.', group: 'browser' },
-  { id: 'browser_observe', label: 'browser_observe', description: 'Take a fresh picture of a tab, with its address and title.', group: 'browser' },
+  { id: 'browser_observe', label: 'browser_observe', description: 'Read visible text of a tab and capture a fresh picture when supported.', group: 'browser' },
   { id: 'browser_act', label: 'browser_act', description: 'Click, scroll, type or press a key in a tab, at the latest picture\'s pixels.', group: 'browser' },
   { id: 'browser_request_human', label: 'browser_request_human', description: 'Ask a person to handle a step in a tab (such as a captcha or 2FA) and wait until they hand it back.', group: 'browser' },
   { id: 'mousse_gui_screenshot', label: 'mousse_gui_screenshot', description: 'Dev only: capture the live Electron window.', group: 'devgui' },

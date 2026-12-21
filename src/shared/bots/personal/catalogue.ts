@@ -118,8 +118,8 @@ const THREADS_GUIDANCE = [
 ].join('\n')
 
 const BROWSER_GUIDANCE = [
-  'A browser for pages web_fetch can\'t read. browser_open opens a tab in your session, even with no Mousse window open; your owner can watch it from their phone or desktop and take it over. browser_tabs lists your tabs and selects one; tabs stay open across your runs.',
-  'browser_observe takes a picture of a tab; browser_act clicks, scrolls, types or presses a key at that picture\'s pixels. Observe before acting and again after the page changes. Never repeat a refused action.',
+  'A browser for pages web_fetch can\'t read. Check existing tabs with browser_tabs first; browser_open opens a new tab, even with no Mousse window open. Your owner can watch it from their phone or desktop and take it over. Tabs stay open until closed.',
+  'browser_observe returns bounded visible page text (excluding form inputs and passwords) and a picture when this model supports images in tool results. Screenshots are not saved to your files folder. browser_act clicks, scrolls, types or presses a key at that picture\'s pixels only when actionable is true; never blind-click when no picture is shown. Observe before acting and again after the page changes. Never repeat a refused action.',
   'When your owner takes a tab over, your actions there stop: wait until they hand it back, then observe it again. When a page needs your owner (a captcha, checkbox, 2FA tap, or sign-in), call browser_request_human so the tab shows what you need and wait until they hand it back.'
 ].join('\n')
 

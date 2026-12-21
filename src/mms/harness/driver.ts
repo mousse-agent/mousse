@@ -613,7 +613,7 @@ export interface HarnessDriver {
    * images (a browser screenshot reaches the model). A custom model's own capabilities win. An ACP
    * agent without it reads images when its `initialize` says so (`promptCapabilities.image`).
    */
-  readonly mcpImageResults?: boolean
+  readonly mcpImageResults?: boolean | ((modelId: string) => boolean)
   /**
    * The runtime compacts its own session near the model's window and takes only Mousse's compaction
    * on/off, not the Compact context size. Absent: a thread on it compacts at the Compact context size.
