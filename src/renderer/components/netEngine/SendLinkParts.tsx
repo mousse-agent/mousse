@@ -365,7 +365,7 @@ export function JoinRoutes({
         >
           {preview.destinations
             .map((item) =>
-              // A relay hint's address is in the tooltip.
+              // A relay hint comes with no address.
               item.cls === 'relay' ? 'Through a relay' : `${item.label} (${ROUTE_WORDS[item.cls]})`
             )
             .join(', ')}

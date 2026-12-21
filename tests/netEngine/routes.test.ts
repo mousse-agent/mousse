@@ -13,7 +13,7 @@ import {
   routeText,
   ticketDestinations
 } from '../../src/shared/netEngine/routes'
-import { approvedHints, pairbackRoutes, splitPairback } from '../../src/mms/netEngine/routes'
+import { approvedHints, pairbackRoutes, readJoinHints, splitPairback } from '../../src/mms/netEngine/routes'
 import { readRoute } from '../../src/mms/netEngine/helper/connections'
 import { engineWhere } from '../../src/renderer/components/netEngine/engineRows'
 
@@ -275,5 +275,44 @@ describe('a connection over a relay (Phase 3 own relays, Phase 4 the paid relay)
       class: 'relay',
       destination: 'relay://r9.example:443'
     })
+  })
+})
+
+describe('a link’s hints as the pairing window gets them (join.check)', () => {
+  const KEY = `mousse-relay:${'ab'.repeat(32)}`
+  const OWN_HINT = `relay://relay.example.net:443/${'A'.repeat(43)}/${'B'.repeat(43)}`
+  const relayHint = (fields: Record<string, unknown>) => ({
+    way: 'relay',
+    eligibility: 'approval_required',
+    reason: null,
+    local: 'unknown',
+    ...fields
+  })
+
+  it('passes a Mousse relay as its opaque key only, and an own or other relay as the helper names it', () => {
+    const hints = readJoinHints({
+      hints: [
+        relayHint({ route: KEY, destination: KEY, relay_kind: 'mousse' }),
+        relayHint({ route: OWN_HINT, destination: 'relay://relay.example.net:443', relay_kind: 'own' }),
+        { route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }
+      ]
+    })
+    expect(hints).toEqual([
+      { route: KEY, way: 'relay', eligibility: 'approval_required', local: 'unknown' },
+      { route: OWN_HINT, way: 'relay', eligibility: 'approval_required', local: 'unknown' },
+      { route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }
+    ])
+  })
+
+  it('drops a Mousse relay hint that carries an address anywhere', () => {
+    expect(
+      readJoinHints({
+        hints: [
+          relayHint({ route: `relay://r1.relay.example:443/${'A'.repeat(43)}/${'B'.repeat(43)}`, destination: KEY, relay_kind: 'mousse' }),
+          relayHint({ route: KEY, destination: 'relay://r1.relay.example:443', relay_kind: 'mousse' }),
+          relayHint({ route: KEY.toUpperCase(), relay_kind: 'mousse' })
+        ]
+      })
+    ).toEqual([])
   })
 })

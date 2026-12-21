@@ -437,6 +437,9 @@ export function relayText(destination: string): string {
 /** A Mousse relay as the helper names it (§7): `mousse-relay:<relay id hex>`. Its address never leaves the helper. */
 const MOUSSE_RELAY_KEY = /^mousse-relay:[0-9a-f]{64}$/
 
+/** Whether `text` is exactly a Mousse relay's opaque key (lower-case hex id). */
+export const isMousseRelayKey = (text: string): boolean => MOUSSE_RELAY_KEY.test(text)
+
 /**
  * A relay destination as the helper names one, or undefined: `relay://host:port` (own and other relays), or a Mousse
  * relay's opaque key. Relay ops (allow, dismiss, remove) send it back as it is.

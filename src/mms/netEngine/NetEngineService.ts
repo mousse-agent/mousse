@@ -24,7 +24,6 @@ import {
   type EngineFeature,
   type NetEngineDevice,
   type NetEngineJoinCheck,
-  type NetEngineJoinHint,
   type NetEngineJoinPreview,
   type NetEngineJoinProbe,
   type NetEngineReach,
@@ -123,7 +122,7 @@ import {
 } from './relays'
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { automatic, loopbackClass } from './routes'
+import { automatic, loopbackClass, readJoinHints } from './routes'
 import { DeviceRegistry, isServingState, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
@@ -1515,30 +1514,7 @@ export class NetEngineService implements EngineDirectoryPort {
       arrival,
       ...(confirmed && helper.has('confirmed-link') ? { confirmed } : {})
     })
-    const hints = (Array.isArray(answer.hints) ? answer.hints : []).flatMap(
-      (entry: unknown): NetEngineJoinHint[] => {
-        if (!entry || typeof entry !== 'object') return []
-        const hint = entry as Record<string, unknown>
-        if (typeof hint.route !== 'string') return []
-        const eligibility =
-          hint.eligibility === 'automatic' || hint.eligibility === 'approval_required'
-            ? hint.eligibility
-            : 'skip'
-        const local =
-          hint.local === 'interface_present' || hint.local === 'no_matching_interface'
-            ? hint.local
-            : 'unknown'
-        return [
-          {
-            route: hint.route,
-            way: isNetEngineWay(hint.way) ? hint.way : null,
-            eligibility,
-            ...(typeof hint.reason === 'string' && hint.reason ? { reason: hint.reason } : {}),
-            local
-          }
-        ]
-      }
-    )
+    const hints = readJoinHints(answer)
     return {
       kind: typeof answer.kind === 'number' ? answer.kind : (facts.kind ?? 1),
       ...(facts.name ? { name: facts.name } : {}),
@@ -1859,6 +1835,8 @@ export class NetEngineService implements EngineDirectoryPort {
         : {}),
       // A loopback hint a check maps to another class reads as that class, and needs Connect as it would.
       destinations: ticketDestinations(facts.routes, loopback).map((item) => {
+        // A relay hint goes to the window with no address: it may be a hosted relay's, which only the helper can tell.
+        if (item.cls === 'relay') return { route: 'relay', label: 'a relay', cls: 'relay', automatic: false }
         const mapped = loopbackClass(item.route)
         return { ...item, ...(mapped ? { cls: mapped } : {}), automatic: automatic(item.route) }
       }),

@@ -54,9 +54,10 @@ describe('relays (Phase 3)', () => {
   it('approves the ticket’s relay at Connect, and names the relay a connection runs through', async () => {
     const join = b.fake!.requests.find((request) => request.op === 'join')
     expect(join?.approved).toContain(DESTINATION)
-    expect(b.mms.netEngine.joinPreview(join!.ticket).destinations).toContainEqual(
-      expect.objectContaining({ cls: 'relay', label: 'relay.example.net:443' })
-    )
+    // The preview names a relay hint with no address: it may be a hosted relay's.
+    const destinations = b.mms.netEngine.joinPreview(join!.ticket).destinations
+    expect(destinations).toContainEqual({ route: 'relay', label: 'a relay', cls: 'relay', automatic: false })
+    expect(JSON.stringify(destinations)).not.toContain('relay.example.net')
     await eventually(() =>
       expect(device(b, aOnB)).toMatchObject({ route: 'relay', via: 'relay.example.net:443' })
     )

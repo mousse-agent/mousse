@@ -1,6 +1,8 @@
+import { isNetEngineWay, type NetEngineJoinHint } from '../../shared/netEngine/local'
 import {
   automaticRoute,
   isLoopbackIp,
+  isMousseRelayKey,
   parseRoute,
   routeClass,
   ticketDestinations
@@ -115,4 +117,35 @@ export function splitPairback(
     out.offered.push(route)
   }
   return out
+}
+
+/**
+ * `join.check`'s hints as the pairing window gets them. A Mousse relay hint (`relay_kind: "mousse"`) comes from the
+ * helper as its opaque `mousse-relay:<id>` key, in `route` and `destination` alike; one that carries anything else is
+ * dropped, so no hosted relay address reaches the window.
+ */
+export function readJoinHints(answer: Record<string, unknown>): NetEngineJoinHint[] {
+  return (Array.isArray(answer.hints) ? answer.hints : []).flatMap((entry: unknown): NetEngineJoinHint[] => {
+    if (!entry || typeof entry !== 'object') return []
+    const hint = entry as Record<string, unknown>
+    if (typeof hint.route !== 'string') return []
+    if (
+      hint.relay_kind === 'mousse' &&
+      (!isMousseRelayKey(hint.route) || (hint.destination != null && hint.destination !== hint.route))
+    )
+      return []
+    const eligibility =
+      hint.eligibility === 'automatic' || hint.eligibility === 'approval_required' ? hint.eligibility : 'skip'
+    const local =
+      hint.local === 'interface_present' || hint.local === 'no_matching_interface' ? hint.local : 'unknown'
+    return [
+      {
+        route: hint.route,
+        way: isNetEngineWay(hint.way) ? hint.way : null,
+        eligibility,
+        ...(typeof hint.reason === 'string' && hint.reason ? { reason: hint.reason } : {}),
+        local
+      }
+    ]
+  })
 }
