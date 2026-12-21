@@ -4,6 +4,7 @@ import type {
   CreationResult,
   GroupCreateRequest,
   HostedGroupsState,
+  HostedSyncResult,
   Prepared
 } from '../../../shared/groups'
 
@@ -28,6 +29,10 @@ export interface SpacesTransport {
   post(route: SpacesRoute, body: Uint8Array): Promise<SpacesReply>
   /** The running helper's hello features (`plus-spaces-resolve`, ...). */
   features?(): readonly string[]
+  /** Monotonic link generation from `EnginePlus` to fence stale async discovery/pass results. */
+  linkGeneration?(): number
+  /** Subscribes to link generation changes (attach, unlink, link/account switch). */
+  onLinkChange?(listener: (gen: number, linked: boolean, account?: string) => void): () => void
 }
 
 /**
@@ -44,6 +49,8 @@ export interface HostedCreator {
   owns(opId: string): boolean
   create(request: GroupCreateRequest): Promise<CreationResult>
   status(opId: string): Promise<CreationResult>
+  sync?(): Promise<HostedSyncResult>
+  clear?(): Promise<{ cleared: number }>
 }
 
 /**
@@ -118,5 +125,15 @@ export class HostedGroups {
   async cancel(operationId: string): Promise<CancelCreation> {
     if (!this.creator?.owns(operationId)) return { state: 'cancelled' }
     return this.creator.cancel(operationId)
+  }
+
+  async sync(): Promise<HostedSyncResult> {
+    if (!this.creator?.sync) return { synced: false, active: 0, pruned: 0 }
+    return this.creator.sync()
+  }
+
+  async clear(): Promise<{ cleared: number }> {
+    if (!this.creator?.clear) return { cleared: 0 }
+    return this.creator.clear()
   }
 }
