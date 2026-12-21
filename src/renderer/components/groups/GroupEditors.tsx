@@ -33,7 +33,11 @@ export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: 
   )
 }
 
-type Choice = { id: string; name: string; detail: string; look?: BotLook }
+export function groupBotStatus(bot: { online: boolean; inactive?: true }): 'Inactive' | 'Online' | 'Offline' {
+  return bot.inactive ? 'Inactive' : bot.online ? 'Online' : 'Offline'
+}
+
+type Choice = { id: string; name: string; detail: string; look?: BotLook; inactive?: boolean }
 
 function Picker({
   title,
@@ -83,9 +87,10 @@ function Picker({
           )}
         </div>
       )}
-      {filtered.map(({ id, name, detail, look }) => (
+      {filtered.map(({ id, name, detail, look, inactive }) => (
         <SettingsRow
           key={id}
+          className={inactive ? 'is-inactive' : undefined}
           title={name + (id === locked ? ' (you)' : '')}
           leading={<RosterAvatar name={name} bot={title === 'Bots'} look={look} />}
           description={detail}
@@ -122,12 +127,15 @@ export function ChannelEditor({
   const [bots, setBots] = useState(creating ? [] : channel.botIds)
   const [confirm, setConfirm] = useState(false)
   const members = group.members.map((m) => ({ id: m.memberId, name: m.name, detail: m.role }))
-  const agents = group.bots.map((b) => ({
-    id: b.botId,
-    name: b.name,
-    detail: b.online ? 'Online' : 'Offline',
-    look: botLooks?.get(b.botId) ?? parseWireBotLook(b.look)
-  }))
+  const agents = group.bots
+    .filter((b) => !b.inactive || (!creating && channel.botIds.includes(b.botId)))
+    .map((b) => ({
+      id: b.botId,
+      name: b.name,
+      detail: groupBotStatus(b),
+      look: botLooks?.get(b.botId) ?? parseWireBotLook(b.look),
+      inactive: !!b.inactive
+    }))
   const removed = creating
     ? []
     : [
@@ -377,9 +385,10 @@ export function ManageGroup({
               {group.bots.map((b) => (
                 <SettingsRow
                   key={b.botId}
+                  className={b.inactive ? 'is-inactive' : undefined}
                   title={b.name}
                   leading={<RosterAvatar name={b.name} bot look={botLooks?.get(b.botId) ?? parseWireBotLook(b.look)} />}
-                  description={b.online ? 'Online' : 'Offline'}
+                  description={groupBotStatus(b)}
                   control={
                     <Switch
                       label={b.name}

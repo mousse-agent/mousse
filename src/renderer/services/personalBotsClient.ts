@@ -94,6 +94,8 @@ export interface PersonalBotsClient {
   /** Resumes bot work waiting on an explicit browser human-handoff ask, once. */
   resumeBrowserAsk(botId: string, workId: string, askId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
+  /** The owner is typing to the bot: its messages wait until theirs lands, or a few seconds after they stop. */
+  typing(botId: string): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
   answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage>
@@ -248,6 +250,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     stopWork: async (botId, workId) => { await call('bots.work.stop', { botId, workId }) },
     resumeBrowserAsk: async (botId, workId, askId) => { await call('bots.browser.resumeAsk', { botId, workId, askId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
+    typing: async (botId) => { await call('bots.chat.typing', { botId }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
     answer: async (botId, askId, answer) => (await call('bots.asks.answer', { botId, askId, answer })).message,
     snoozeReminder: (botId, messageId, choice) => call('bots.reminders.snooze', { botId, messageId, choice }),

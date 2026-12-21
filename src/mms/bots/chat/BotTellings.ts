@@ -134,7 +134,9 @@ export class BotTellings {
       const rows = rest.filter(r => r.botId === bot || r.tell === 'later' && !this.store.message(r.id)?.toldAt && (this.retryAt.get(r.botId) ?? 0) <= now)
       const previous = this.fold
       if (!this.attempt(rows, now, () => {
-        const base = previous && previous.until >= now ? previous : { id: `bt_${randomUUID()}`, until: now + 120_000, rows: [] }
+        // Updates that come while the owner is away join one notification: the open one takes them while any of its
+        // updates is still unread, however long that is (docs/plans/bot-one-person.md, "The bot notices you").
+        const base = previous && (previous.until >= now || previous.rows.some((r) => this.unread(r))) ? previous : { id: `bt_${randomUUID()}`, until: now + 120_000, rows: [] }
         this.fold = { ...base, rows: [...base.rows.filter(r => this.unread(r) && !this.isQuiet(r.botId) && (this.retryAt.get(r.botId) ?? 0) <= now), ...rows] }
         const sound = this.sounds.soundFor([bot], now)
         this.announce(this.fold.rows, sound, this.fold.id)

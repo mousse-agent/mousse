@@ -306,11 +306,11 @@ function GroupChatComposer({
   )
   const channelBotIds = channel.botIds ?? []
   const channelBots = useMemo(
-    () => group.bots.filter((b) => channelBotIds.includes(b.botId)),
+    () => group.bots.filter((b) => !b.inactive && channelBotIds.includes(b.botId)),
     [group.bots, channelBotIds]
   )
   const outsideBots = useMemo(
-    () => group.bots.filter((b) => !channelBotIds.includes(b.botId)),
+    () => group.bots.filter((b) => !b.inactive && !channelBotIds.includes(b.botId)),
     [group.bots, channelBotIds]
   )
   const matchedChannelBots = pending ? [] : resolveBotMentions(draft, channelBots)

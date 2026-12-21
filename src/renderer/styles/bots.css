@@ -169,6 +169,16 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-exchange-chevron { flex: none; transition: transform 150ms ease-out; }
 .bot-exchange-line > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .bot-exchange-line > button, .bot-exchange-chevron { transition: none; } }
+/* "While you were away" (`awayGroup`): what came while the owner was away, under one quiet line, each update as its
+   opening line that opens into its message. */
+.bot-away-item { display: flex; margin: 4px 0 0; }
+.bot-away-line + .bot-away-item { margin-top: 8px; }
+.bot-away-item > button { display: inline-flex; align-items: center; gap: 6px; max-width: min(80%, 560px); min-width: 0; padding: 4px 8px 4px 10px; border: 0; border-radius: 10px; font: inherit; font-size: 13px; line-height: 18px; text-align: left; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 7%, transparent); cursor: pointer; transition: color 150ms ease-out; }
+.bot-away-item > button:hover, .bot-away-item > button[aria-expanded="true"] { color: var(--text-primary); }
+.bot-away-item > button:focus-visible { outline: none; color: var(--text-primary); background-image: var(--ui-focus-layer); }
+.bot-away-item > button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-away-item > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .bot-away-item > button { transition: none; } }
 
 /* The bot's messages: bubbles on the left, the time in each one's corner. */
 /* A reply keeps a gutter on its right, so it reads as the bot's side; its applets take the whole reply width instead. */

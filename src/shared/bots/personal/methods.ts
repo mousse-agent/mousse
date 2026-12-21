@@ -154,6 +154,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
   'bots.chat.send',
   'bots.chat.stop',
   'bots.chat.markRead',
+  'bots.chat.typing',
   'bots.asks.answer',
   'bots.permissions.set',
   'bots.permissions.revoke',
@@ -330,6 +331,12 @@ export interface BotsPersonalV2Api {
   /** Cancels one waiting reminder; it is never said or started. One already said leaves the detail as it is. */
   'bots.reminders.cancel': { params: { botId: string; reminderId: string }; result: BotDetail }
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
+  /**
+   * The owner is typing in the bot's message box, sent at most every `BOT_TYPING_SIGNAL_MS` while they type: the bot's
+   * updates they have not seen (job reports, notices, wake-ups) are held until their message lands, or
+   * `BOT_TYPING_HOLD_MS` after the last. What needs the owner, and the reply they watched stream, post at once.
+   */
+  'bots.chat.typing': { params: { botId: string }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
   'bots.chat.webPicture': { params: { botId: string; messageId: string; src: string; offset?: number; width?: number }; result: BotWebPicturePiece }
