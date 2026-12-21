@@ -54,6 +54,13 @@ const commonErrors = createErrorProvider({
 
 /** A call to Mousse's background service whose connection dropped before it answered. */
 export const SERVICE_STOPPED_ANSWERING = 'Mousse’s background service stopped answering. Try again.'
+/**
+ * A call this app never wrote: its connection to the background service was down or being opened again
+ * (`service_reconnecting`). Nothing reached the service, so sending it again is safe.
+ */
+export const SERVICE_RECONNECTING = 'Mousse is reconnecting to its background service. Try again in a moment.'
+/** The code of that failure, which a window may send again once its connection is open. */
+export const SERVICE_RECONNECTING_CODE = 'service_reconnecting'
 /** A call to Mousse's background service that got no answer in time; the work may still have happened. */
 export const SERVICE_ANSWERED_LATE = 'Mousse’s background service didn’t answer in time. Try again.'
 

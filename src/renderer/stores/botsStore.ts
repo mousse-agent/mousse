@@ -197,7 +197,7 @@ export const NEW_BOT_HOST = 'new-bot'
  * `service_connection_lost` are how a window's request to this computer's service fails in transit; asking again with
  * the same request id is safe even when it never left (`Not connected`).
  */
-const UNCONFIRMED_CREATE = new Set(['outcome_uncertain', 'deadline_exceeded', 'timeout', 'cancelled', 'workspace_connection_lost', 'service_timeout', 'service_connection_lost'])
+const UNCONFIRMED_CREATE = new Set(['outcome_uncertain', 'deadline_exceeded', 'timeout', 'cancelled', 'workspace_connection_lost', 'service_timeout', 'service_connection_lost', 'service_reconnecting'])
 /** Refusals of the request itself by the service that would make the bot: no bot was made for it. */
 const REFUSED_CREATE = new Set(['invalid_params', 'bot_invalid', 'model_unavailable'])
 /** How often an unconfirmed create checks whether its computer answers again, and for how long, before asking once more. */

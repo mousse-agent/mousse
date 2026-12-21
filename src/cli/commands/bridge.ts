@@ -2,6 +2,7 @@ import type { ParsedArgs } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
 import { bindDaemonProfile } from '../profileBinding'
 import { failureJson, writeOutput } from '../output'
+import { readerMayLeave } from '../cliProcessGuard'
 import { NetError, newId } from '../../shared/net'
 import type {
   BridgeHubLocalMethod,
@@ -365,9 +366,12 @@ export async function runBridgeHubCommand(args: ParsedArgs): Promise<void> {
         const stop = () => abort.abort()
         process.once('SIGINT', stop)
         process.once('SIGTERM', stop)
+        // Attach prints until stopped: its reader leaving stops it as Ctrl+C does, and it still detaches.
+        const readerLeft = readerMayLeave(stop)
         try {
           await watchBridgeHubDisplay(local, ref, ready, update, abort.signal)
         } finally {
+          readerLeft()
           process.removeListener('SIGINT', stop)
           process.removeListener('SIGTERM', stop)
         }
