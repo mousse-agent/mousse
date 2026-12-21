@@ -1,9 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const fsyncCalls = vi.hoisted(() => ({ count: 0 }))
+const asyncWriteGate = vi.hoisted(() => ({
+  syncGate: null as { entered: () => void; wait: Promise<void> } | null,
+  renameGate: null as { entered: () => void; wait: Promise<void> } | null
+}))
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
@@ -12,6 +16,40 @@ vi.mock('node:fs', async (importOriginal) => {
     fsyncSync: (...args: Parameters<typeof actual.fsyncSync>) => {
       fsyncCalls.count += 1
       return actual.fsyncSync(...args)
+    }
+  }
+})
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args)
+      const path = String(args[0])
+      if (asyncWriteGate.syncGate && path.includes('threads-index.json')) {
+        const origSync = handle.sync.bind(handle)
+        handle.sync = async () => {
+          await origSync()
+          const gate = asyncWriteGate.syncGate
+          if (gate) {
+            asyncWriteGate.syncGate = null
+            gate.entered()
+            await gate.wait
+          }
+        }
+      }
+      return handle
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      const target = String(args[1])
+      if (asyncWriteGate.renameGate && target.endsWith('threads-index.json')) {
+        const gate = asyncWriteGate.renameGate
+        asyncWriteGate.renameGate = null
+        gate.entered()
+        await gate.wait
+      }
+      return actual.rename(...args)
     }
   }
 })
@@ -38,6 +76,8 @@ describe('daemon hot writes budget', () => {
 
   beforeEach(() => {
     fsyncCalls.count = 0
+    asyncWriteGate.syncGate = null
+    asyncWriteGate.renameGate = null
     previousHome = process.env.MOUSSE_HOME
     root = mkdtempSync(join(tmpdir(), 'mousse-hot-writes-'))
     process.env.MOUSSE_HOME = root
@@ -112,5 +152,91 @@ describe('daemon hot writes budget', () => {
     const ids = disk.map((entry) => entry.id)
     expect(ids).toContain(first.id)
     expect(ids).toContain(second.id)
+  })
+
+  it('never lets a stale async flush overwrite newer creates or leave a stale file on quit', async () => {
+    const projects = new ProjectManager(root)
+    const threads = new ThreadDataStore(projects, root)
+    projects.setThreadStore(threads)
+    const first = threads.createThread('First')
+    threads.setThreadArchived(first.id, true)
+
+    let release!: () => void
+    let markEntered!: () => void
+    const entered = new Promise<void>((r) => { markEntered = r })
+    const wait = new Promise<void>((r) => { release = r })
+    // Unfixed code hits renameGate; fixed code hits syncGate before checking generation + renameSync.
+    asyncWriteGate.renameGate = { entered: markEntered, wait }
+    asyncWriteGate.syncGate = { entered: markEntered, wait }
+
+    const flushAsync = (threads as unknown as { flushStandaloneIndexAsync: () => Promise<void> }).flushStandaloneIndexAsync
+    const inFlight = flushAsync.call(threads)
+    await entered
+
+    const second = threads.createThread('Second')
+    release()
+    await inFlight
+
+    // Immediately after the stale flush resolves (e.g. quitting before any follow-up timer), disk must keep both.
+    const diskNow = JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string }>
+    expect(diskNow.map((e) => e.id)).toContain(first.id)
+    expect(diskNow.map((e) => e.id)).toContain(second.id)
+
+    // A third create + explicit sync flush must also keep all three.
+    const third = threads.createThread('Third')
+    threads.flushStandaloneIndex()
+    const diskAfter = JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string }>
+    expect(diskAfter.map((e) => e.id)).toEqual(expect.arrayContaining([first.id, second.id, third.id]))
+  })
+
+  it('keeps concurrent metadata edits when an earlier async flush finishes', async () => {
+    const projects = new ProjectManager(root)
+    const threads = new ThreadDataStore(projects, root)
+    projects.setThreadStore(threads)
+    const first = threads.createThread('First')
+    const second = threads.createThread('Second')
+
+    threads.setThreadArchived(first.id, true)
+    let release!: () => void
+    let markEntered!: () => void
+    const entered = new Promise<void>((r) => { markEntered = r })
+    const wait = new Promise<void>((r) => { release = r })
+    asyncWriteGate.renameGate = { entered: markEntered, wait }
+    asyncWriteGate.syncGate = { entered: markEntered, wait }
+
+    const flushAsync = (threads as unknown as { flushStandaloneIndexAsync: () => Promise<void> }).flushStandaloneIndexAsync
+    const inFlight = flushAsync.call(threads)
+    await entered
+
+    // Second metadata edit arrives while the first async flush is in flight.
+    threads.setThreadArchived(second.id, true)
+    release()
+    await inFlight
+    // Drain the follow-up flush triggered in `.finally()`.
+    while ((threads as unknown as { standaloneIndexWriteInFlight: Promise<void> | null }).standaloneIndexWriteInFlight) {
+      await (threads as unknown as { standaloneIndexWriteInFlight: Promise<void> | null }).standaloneIndexWriteInFlight
+    }
+    await flushAsync.call(threads)
+
+    const disk = JSON.parse(readFileSync(join(root, 'threads-index.json'), 'utf8')) as Array<{ id: string; archivedAt?: string }>
+    expect(disk.find((e) => e.id === first.id)?.archivedAt).toBeTruthy()
+    expect(disk.find((e) => e.id === second.id)?.archivedAt).toBeTruthy()
+  })
+
+  it('repairs a missing single location-index file on reopen when the task record survives', () => {
+    const store = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
+    const threadDir = join(root, 'thread-data', 'standalone', 'task-survive')
+    store.initialize()
+    store.registerTask({ taskId: 'task-survive', location: threadDir, creating: true })
+
+    // Simulate power loss dropping one non-fsynced route file while locations/ and tasks/ survive.
+    const locationsDir = join(root, 'lifecycle', 'locations')
+    const files = readdirSync(locationsDir).filter((f) => f.endsWith('.json'))
+    expect(files.length).toBeGreaterThan(0)
+    unlinkSync(join(locationsDir, files[0]!))
+
+    const reopened = new ResourceLifecycleStore({ profileId: 'test-profile', profileHome: root })
+    expect(reopened.findByLocation(threadDir)?.taskId).toBe('task-survive')
+    expect(() => reopened.assertPathAdmission(threadDir, 'write')).not.toThrow()
   })
 })

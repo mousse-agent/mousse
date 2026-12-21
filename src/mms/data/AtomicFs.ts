@@ -21,6 +21,15 @@ export interface AtomicWriteOptions {
   mode?: number
 }
 
+export interface AtomicWriteJsonAsyncOptions extends AtomicWriteOptions {
+  /**
+   * Optional synchronous guard checked immediately before replacing `filePath`.
+   * When provided, the check and rename execute in the same event-loop turn via `renameSync`
+   * so a synchronous write on the main thread can never be overwritten by a stale async flush.
+   */
+  shouldCommit?: () => boolean
+}
+
 function sleepSync(ms: number): void {
   const signal = new Int32Array(new SharedArrayBuffer(4))
   Atomics.wait(signal, 0, 0, ms)
@@ -124,7 +133,11 @@ export function atomicWriteJsonNoFsyncSync(filePath: string, value: unknown, opt
  * event loop. Only for files outside thread folders: a thread's lifecycle gate is held for synchronous work only, so it
  * is not taken here.
  */
-export async function atomicWriteJsonAsync(filePath: string, value: unknown, options: AtomicWriteOptions = {}): Promise<void> {
+export async function atomicWriteJsonAsync(
+  filePath: string,
+  value: unknown,
+  options: AtomicWriteJsonAsyncOptions = {}
+): Promise<void> {
   const directory = dirname(filePath)
   await mkdir(directory, { recursive: true })
   const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`
@@ -136,14 +149,22 @@ export async function atomicWriteJsonAsync(filePath: string, value: unknown, opt
     } finally {
       await handle.close()
     }
-    const attempts = process.platform === 'win32' ? Math.max(1, options.maxAttempts ?? 6) : 1
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await rename(temporary, filePath)
-        break
-      } catch (error) {
-        if (!retryable(error) || attempt + 1 >= attempts) throw error
-        await new Promise((settle) => setTimeout(settle, Math.max(1, options.initialDelayMs ?? 8) * 2 ** attempt))
+    if (options.shouldCommit) {
+      if (!options.shouldCommit()) {
+        await unlink(temporary).catch(() => undefined)
+        return
+      }
+      renameWithRetrySync(temporary, filePath, options)
+    } else {
+      const attempts = process.platform === 'win32' ? Math.max(1, options.maxAttempts ?? 6) : 1
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await rename(temporary, filePath)
+          break
+        } catch (error) {
+          if (!retryable(error) || attempt + 1 >= attempts) throw error
+          await new Promise((settle) => setTimeout(settle, Math.max(1, options.initialDelayMs ?? 8) * 2 ** attempt))
+        }
       }
     }
   } catch (error) {

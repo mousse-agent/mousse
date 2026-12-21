@@ -310,6 +310,8 @@ export class ResourceLifecycleStore {
   private readonly listReadingScope = new AsyncLocalStorage<ListReading>()
   /** The manifest file last found compatible. */
   private compatibleManifest: string | undefined
+  /** Location indexes are written without fsync, so each store open verifies no task lost a route file on power cut. */
+  private locationIndexesVerified = false
 
   constructor(options: ResourceLifecycleStoreOptions) {
     this.profileId = identity(options.profileId)
@@ -494,8 +496,11 @@ export class ResourceLifecycleStore {
     this.assertCompatibleCached()
     // The index only routes to the authoritative record. Hot writes never scan all retained tasks.
     const indexRoot = join(this.root, 'locations')
-    if (!existsSync(indexRoot) && existsSync(join(this.root, 'tasks'))) {
+    if ((!this.locationIndexesVerified || !existsSync(indexRoot)) && existsSync(join(this.root, 'tasks'))) {
       this.withGate('_registry', () => { for (const record of this.list()) this.writeLocationIndexes(record) })
+      this.locationIndexesVerified = true
+    } else if (!this.locationIndexesVerified) {
+      this.locationIndexesVerified = true
     }
     let candidate = resolve(path)
     while (this.allowedTaskRoots.some((root) => contains(root, candidate)) || contains(join(this.profileHome, 'trash', 'threads'), candidate)) {
