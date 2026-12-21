@@ -41,7 +41,7 @@ import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
-import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
+import { MAX_SAVED_THREAD_PANELS, hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
 
 /** What the command palette leads with when it opens. */
@@ -575,7 +575,10 @@ export interface AppState {
   /** Each thread's side panel, saved as the thread is left (`threadPanels`). */
   panelByThread: Record<string, SavedThreadPanel>
   forgetThreadPanel: (threadId: string) => void
-  /** Thread side card preference. On at every launch; deliberately kept out of the per-profile workspace. */
+  /** Each bot's durable side panel state (open, durable view, width) in this profile. */
+  botPanelById: Record<string, SavedBotPanel>
+  setBotPanel: (botId: string, patch: Partial<SavedBotPanel>) => void
+  /** Thread side card preference, persisted per profile and thread. */
   sideCardOn: boolean
   setSideCardOn: (sideCardOn: boolean) => void
   /** Whether the full-width thread area measured wide enough for the side card. Null until measured. */
@@ -985,13 +988,26 @@ export function shownDocumentTab(state: Pick<AppState, 'documentTabs' | 'activeD
 const personalWorkspaceKeys = [
   'projectTerminalTabs', 'activeProjectTerminalTabByThread',
   'mainView',
-  'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'chatMode',
-  'openedSurfaceKinds', 'viewedPullRequest', 'sideCardCollapsed', 'chatsSidebarCollapsed',
+  'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'botPanelById', 'chatMode',
+  'openedSurfaceKinds', 'viewedPullRequest', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
 ] as const
 let profileActivated = false
+
+/** Durable panel views remembered for a bot (never transient terminal, thread or extension panel sessions). */
+export type SavedBotPanelView = 'browser' | 'files' | 'settings' | null
+export interface SavedBotPanel {
+  open: boolean
+  view: SavedBotPanelView
+  width?: number | null
+}
+
+const DURABLE_BOT_PANEL_VIEWS: ReadonlySet<string> = new Set(['browser', 'files', 'settings'])
+function sanitizeBotPanelView(view: unknown): SavedBotPanelView {
+  return typeof view === 'string' && DURABLE_BOT_PANEL_VIEWS.has(view) ? (view as SavedBotPanelView) : null
+}
 
 /** The view a fresh profile starts on; the empty main area shows the surface picker until one opens. */
 const DEFAULT_MAIN_VIEW: MainView = 'browser'
@@ -1104,6 +1120,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     threadsSidebarOpen: true,
     mainAreaOpen: false,
     panelByThread: {} as Record<string, SavedThreadPanel>,
+    botPanelById: {} as Record<string, SavedBotPanel>,
+    sideCardOn: true,
     sideCardCollapsed: {} as Record<string, boolean>,
     chatsSidebarCollapsed: {} as Record<string, boolean>,
     chatMode: DEFAULT_CHAT_MODE
@@ -1125,7 +1143,9 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
               open: saved.mainAreaOpen,
               view: saved.mainView,
               openedSurfaceKinds: saved.openedSurfaceKinds,
-              viewedPullRequest: saved.viewedPullRequest
+              viewedPullRequest: saved.viewedPullRequest,
+              width: saved.mainAreaWidth,
+              sideCardOn: saved.sideCardOn
             }
           }
         }
@@ -1135,6 +1155,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
           saved.mainAreaOpen = panel?.open ?? false
           saved.openedSurfaceKinds = panel?.openedSurfaceKinds ?? []
           saved.viewedPullRequest = panel?.viewedPullRequest ?? null
+          saved.mainAreaWidth = savedMainAreaWidth(panel?.width)
+          saved.sideCardOn = typeof panel?.sideCardOn === 'boolean' ? panel.sideCardOn : true
         }
         // Saved before only a tab click wrote it: the Threads tab was then also the list view used last.
         if (saved.lastThreadListView === undefined && saved.threadsSidebarView === 'threads') saved.lastThreadListView = 'threads'
@@ -1147,12 +1169,28 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       if (typeof next.lastNewThreadNode !== 'string') next.lastNewThreadNode = null
       next.newThreadPicks = readNewThreadPicks(next.newThreadPicks)
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
+      if (typeof next.sideCardOn !== 'boolean') next.sideCardOn = true
       if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
       // Subagent tabs are kept only for the life of this window. Restore the rest of the thread's panel.
       next.panelByThread = Object.fromEntries(Object.entries(next.panelByThread).filter(([, panel]) => panel).map(([id, panel]) => {
         const { mainView, openedSurfaceKinds } = sanitizeSavedWorkspace({ mainView: panel.view, openedSurfaceKinds: panel.openedSurfaceKinds ?? [panel.view] })
-        return [id, { ...panel, view: mainView, openedSurfaceKinds }]
+        return [
+          id,
+          {
+            ...panel,
+            view: mainView,
+            openedSurfaceKinds,
+            ...('width' in panel ? { width: savedMainAreaWidth(panel.width) } : {}),
+            ...(typeof panel.sideCardOn === 'boolean' ? { sideCardOn: panel.sideCardOn } : {})
+          }
+        ]
       }))
+      if (!next.botPanelById || typeof next.botPanelById !== 'object' || Array.isArray(next.botPanelById)) next.botPanelById = {}
+      next.botPanelById = Object.fromEntries(
+        Object.entries(next.botPanelById)
+          .filter(([, panel]) => panel && typeof panel === 'object')
+          .map(([id, panel]) => [id, { open: Boolean(panel.open), view: sanitizeBotPanelView(panel.view), width: savedMainAreaWidth(panel.width) }])
+      )
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
   }
@@ -1301,8 +1339,24 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     delete panelByThread[threadId]
     return {
       panelByThread,
-      ...(active ? { mainAreaOpen: false, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null } : {})
+      ...(active ? { mainAreaOpen: false, mainAreaWidth: null, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null, sideCardOn: true } : {})
     }
+  }),
+  botPanelById: {},
+  setBotPanel: (botId, patch) => set((state) => {
+    const prev = state.botPanelById[botId]
+    const open = patch.open ?? prev?.open ?? false
+    const view = patch.view !== undefined ? sanitizeBotPanelView(patch.view) : (prev?.view ?? null)
+    const width = patch.width !== undefined ? savedMainAreaWidth(patch.width) : (prev?.width ?? null)
+    if (prev && prev.open === open && prev.view === view && (prev.width ?? null) === width) return state
+    const botPanelById = { ...state.botPanelById }
+    delete botPanelById[botId]
+    if (open || view !== null || width !== null) {
+      botPanelById[botId] = { open, view, width }
+      const keys = Object.keys(botPanelById)
+      for (const key of keys.slice(0, Math.max(0, keys.length - MAX_SAVED_THREAD_PANELS))) delete botPanelById[key]
+    }
+    return { botPanelById }
   }),
   sideCardOn: true,
   sideCardFits: null,
