@@ -2032,7 +2032,9 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(routeRows()).toContainEqual('Same network · Looked for automatically · Turned off on Studio')
     expect(routeRows()).toContainEqual('Tailscale · 100.101.7.2:47100 · Turned off on Studio')
     const line = document.querySelector(`[data-route-key="${tailnet}"] .engine-route-where`)
-    expect(line?.getAttribute('title')).toMatch(/^Studio doesn’t let this computer in over Tailscale\. To use this route, allow it on Studio/)
+    expect(line?.getAttribute('title')).toBe(
+      'Studio doesn’t let this computer in over Tailscale. To use this route, open Settings → Devices on Studio, pick this computer, then Allow a way in.'
+    )
     await click(button('Actions for Tailscale 100.101.7.2:47100'))
     expect(menuItem('Use this route')).toBeUndefined()
     expect(menuItem('Remove route')).toBeTruthy()

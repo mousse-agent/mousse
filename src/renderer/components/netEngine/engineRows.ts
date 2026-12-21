@@ -791,7 +791,7 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     delete row.reason
     if (check.refused) {
       row.off = true
-      row.reason = `${device.name} doesn’t let this computer in over ${ROUTE_KIND[row.cls]}. To use this route, allow it on ${device.name}: Settings → Devices, this computer, Allow a way in.`
+      row.reason = `${device.name} doesn’t let this computer in over ${ROUTE_KIND[row.cls]}. To use this route, open Settings → Devices on ${device.name}, pick this computer, then Allow a way in.`
     }
   }
   return routes.sort((a, b) => ROUTE_COST[a.cls] - ROUTE_COST[b.cls])
