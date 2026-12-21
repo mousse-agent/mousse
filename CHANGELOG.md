@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Antigravity artifacts and files agents hand over now show as openable chips under the reply on any device, and home-relative file paths (`~/...`) open from chat on this computer.
 - A computer on your Mousse ID account now keeps its Mousse relay route listed under Devices routes when connected over another route, so you can see and pick it.
 - Phones and computers on the newest network engine reach computers on older Mousse builds through Mousse relays again.
 - The takeaway note above the message box now goes away once it is sent.

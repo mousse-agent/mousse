@@ -154,6 +154,93 @@ describe('ACP sessions', () => {
     expect(onTool).toHaveBeenNthCalledWith(2, expect.objectContaining({ phase: 'complete', callId: launch.toolCallId, status: 'completed' }))
   })
 
+  it('reports completed Antigravity user-facing artifacts to onArtifact and ignores non-user-facing, failed, or bot writes', async () => {
+    const agent = scriptedAgent({
+      prompt: async (_text, ctx) => {
+        // User-facing write_file with multi-line summary -> reports path and first non-empty line.
+        await ctx.update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'art-1',
+          name: 'write_file',
+          title: 'Write writeup.md',
+          rawInput: {
+            Path: '/home/me/.mousse/brain/c1/writeup.md',
+            Content: '# Hello',
+            ArtifactMetadata: { UserFacing: true, Summary: '\nMulti-VPS write-up\nSecond line details', RequestFeedback: false }
+          },
+          status: 'in_progress'
+        })
+        await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'art-1', status: 'completed' })
+        // User-facing edit_file with late rawInput on completion -> reported.
+        await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'art-2', name: 'edit_file', title: 'Edit plan.md', rawInput: {}, status: 'in_progress' })
+        await ctx.update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'art-2',
+          status: 'completed',
+          rawInput: { Path: '/home/me/.mousse/brain/c1/plan.md', ArtifactMetadata: { UserFacing: true, Summary: 'Updated plan', RequestFeedback: true } }
+        })
+        // Non-user-facing artifact -> ignored.
+        await ctx.update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'art-3',
+          name: 'write_file',
+          title: 'Write scratch.md',
+          rawInput: { Path: '/home/me/.mousse/brain/c1/scratch.md', ArtifactMetadata: { UserFacing: false, Summary: 'Internal', RequestFeedback: false } },
+          status: 'in_progress'
+        })
+        await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'art-3', status: 'completed' })
+        // Failed user-facing write -> ignored.
+        await ctx.update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'art-4',
+          name: 'write_file',
+          title: 'Write failed.md',
+          rawInput: { Path: '/home/me/.mousse/brain/c1/failed.md', ArtifactMetadata: { UserFacing: true, Summary: 'Failed', RequestFeedback: false } },
+          status: 'in_progress'
+        })
+        await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'art-4', status: 'failed' })
+        // Plain source write without ArtifactMetadata -> ignored.
+        await ctx.update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'art-5',
+          name: 'write_file',
+          title: 'Write app.ts',
+          rawInput: { Path: '/repo/src/app.ts', Content: 'export {}' },
+          status: 'in_progress'
+        })
+        await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'art-5', status: 'completed' })
+        return 'end_turn'
+      }
+    })
+    const { sessions } = core(agent.connect)
+    const artifacts: Array<{ path: string; caption?: string }> = []
+    const adapter = new AcpAdapter(
+      () => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }),
+      { driver: 'antigravity', label: 'Antigravity', capabilities: GENERIC_ACP_CAPS }
+    )
+    const sink = { ...transcriptSink().sink, artifact: (item: { path: string; caption?: string }) => artifacts.push(item) }
+    const hold = deliveryControl(GENERIC_ACP_CAPS)
+    const turnInput = { threadId: 't-art', instanceId: 'antigravity', llmProvider: 'antigravity', model: 'default', mode: 'agent', prompt: 'Write artifact', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
+    await adapter.startTurn(turnInput, hold.wrap(sink), hold.ctl, { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+    expect(artifacts).toEqual([
+      { path: '/home/me/.mousse/brain/c1/writeup.md', caption: 'Multi-VPS write-up' },
+      { path: '/home/me/.mousse/brain/c1/plan.md', caption: 'Updated plan' }
+    ])
+
+    // Bot turns do not auto-attach artifacts (bot files go through BotAuthority).
+    const botArtifacts: Array<{ path: string; caption?: string }> = []
+    await sessions.chat({
+      threadId: 't-art-bot',
+      cwd: process.cwd(),
+      model: 'default',
+      bot: true,
+      prompt: 'Write artifact',
+      onText: vi.fn(),
+      onArtifact: (artifact) => botArtifacts.push(artifact)
+    })
+    expect(botArtifacts).toEqual([])
+  })
+
   it('records Antigravity mcp_mousse_delegate_task and mcp_mousse_thread_send tool calls with their subagent ids', async () => {
     const delegateIn = { title: 'GitHub researcher', prompt: 'Research GitHub', workspace: 'shared' }
     const delegateOut = { delegationId: 'd-gh', childThreadId: 't-gh', title: 'GitHub researcher' }
