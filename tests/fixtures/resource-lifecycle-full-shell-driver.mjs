@@ -1,6 +1,6 @@
 // Runs the actual built Electron main, production preload, renderer and owned daemon.
 import { app, BrowserWindow } from 'electron'
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { exitWithParent, keepWindowsOffScreen } from './fullShellWindow.mjs'
@@ -38,6 +38,12 @@ async function check() {
   const proof = { actualMain: config.mainEntry }
   // The daemon's own record of the thread, read from disk: the app no longer lists lifecycle records.
   const lifecycleState = async () => { try { return JSON.parse(readFileSync(join(config.home, 'profiles', config.profileId, 'lifecycle', 'tasks', `${config.threadId}.json`), 'utf8')).state } catch { return undefined } }
+  // The installation's worktree list records the thread owns, read from disk the same way (`<home>/worktree-list/<id>.json`).
+  const worktreeRecords = async () => {
+    const folder = join(config.home, 'worktree-list')
+    const names = existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith('.json')) : []
+    return names.map((name) => { try { return JSON.parse(readFileSync(join(folder, name), 'utf8')) } catch { return undefined } }).filter((record) => record?.owner?.threadId === config.threadId)
+  }
   const archived = () => evaluate(`window.mousse.threads.listAll().then((threads) => Boolean(threads.find((thread) => thread.id === ${JSON.stringify(config.threadId)})?.archivedAt))`)
   // Archive and Unarchive from the thread's context menu in the sidebar, the way a person does.
   const fromMenu = async (item, want, label) => {
@@ -95,9 +101,12 @@ async function check() {
   }, (state) => state === 'purged', 'Permanent delete', 60000)
   await until(() => evaluate(`!${threadRow} && !document.querySelector('[role="dialog"]')`), Boolean, 'Deleted thread leaves the list')
   proof.purged = true
-  // A delete removes only the thread: its checkout, with the thread's change in it, stays until the person removes it.
-  if (!existsSync(config.workspace) || readFileSync(join(config.workspace, 'value.txt'), 'utf8') !== 'full application bytes\n') throw Error('Delete removed or changed the task checkout')
-  proof.checkoutKept = true
+  // A delete never deletes the thread's work: right after it answers, storage cleanup saves the checkout, with the
+  // thread's change in it, as saved work of the deleted thread, then removes the folder. The save stays until the person
+  // forgets it on the Storage page. Wait for it while the app runs: a quit before it would leave it for the next start.
+  const [saved] = await until(worktreeRecords, (records) => records.length === 1 && records[0].state?.kind === 'saved', 'Deleted thread\'s checkout saved', 30000)
+  if (saved.owner.kind !== 'deleted-thread' || existsSync(config.workspace)) throw Error(`Delete did not save and remove the task checkout: ${JSON.stringify(saved)}`)
+  proof.checkoutSaved = { id: saved.id, ref: saved.state.save.ref, commit: saved.state.save.commit }
   if (readFileSync(join(config.repo, 'value.txt'), 'utf8') !== 'base\n') throw Error('Primary bytes changed')
   proof.primaryPreserved = true; await screenshot('04-delete-complete')
   writeFileSync(config.evidence, JSON.stringify(proof, null, 2))
