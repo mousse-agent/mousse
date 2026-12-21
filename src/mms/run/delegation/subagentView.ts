@@ -246,10 +246,13 @@ function summarize(
   const wakeSet = activity === 'idle' && state === 'done' && sources.hasWake?.(childThreadId) === true
   if (wakeSet) state = 'waiting'
   const waiting = state === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
-  // A forked subagent's origin, and a takeaway of its own still waiting for the parent (issue #3456).
+  // A forked subagent's origin, and a takeaway of its own still waiting for the parent (issue #3456). One a running turn
+  // of the parent took (claimed) waits no longer; a turn that ends without it (stopped, failed) gives it back.
   const transfers = new ContextTransfers(sources.store).listForThread(childThreadId)
   const fork = transfers.map((transfer) => (transfer.targetThreadId === childThreadId ? subagentForkOf(transfer) : undefined)).find(Boolean)
-  const takeaway = transfers.filter((transfer) => transfer.sourceThreadId === childThreadId && transfer.status === 'pending' && isTakeawayTransfer(transfer)).at(-1)
+  const takeaway = transfers
+    .filter((transfer) => transfer.sourceThreadId === childThreadId && transfer.status === 'pending' && isTakeawayTransfer(transfer) && typeof transfer.payload.claimedByAttemptId !== 'string')
+    .at(-1)
   const held = activity === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
   const holdReasons: SubagentHoldReason[] = held ? holdReasonsOf(busyInputs) : []
   // A remote subagent's runs here are stand-ins that stay `queued`: its computer says what it does (`computer`).

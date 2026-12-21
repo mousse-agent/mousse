@@ -3996,7 +3996,10 @@ export class MmsProfileServices {
     // Runs the previous daemon left active cannot resume (SPEC §5); settle them before any turn,
     // and before anything that can send one (H4): scheduled jobs and the network both
     // start below, so none of their sends can create a run that boot recovery then interrupts.
-    startupPhase('start.runEngineRecovery', () => this.orchestrator.recoverRunEngineOnBoot())
+    // The bots carry their own threads and their jobs' threads on after a restart (SPEC §12.9).
+    startupPhase('start.runEngineRecovery', () => this.orchestrator.recoverRunEngineOnBoot({
+      carriedOnElsewhere: (threadId) => this.personalBots?.carriesOnAfterRestart(threadId) ?? false
+    }))
     // Personal bots settle what the crash left before any worker can change a bot run (PR 6 §5a).
     if (this.personalBots) {
       try {

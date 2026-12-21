@@ -20,7 +20,8 @@ function capLabel(cap: number): string {
 
 /**
  * Settings → General → Threads: whether a run paused by a usage limit continues by itself, and how often in a row,
- * whether the computer stays awake while runs work, and when new private threads archive themselves. Resuming is one select: Off, or how many times in a row. Off keeps the
+ * whether work a restart cut off carries on by itself, whether the computer stays awake while runs work, and when new
+ * private threads archive themselves. Resuming is one select: Off, or how many times in a row. Off keeps the
  * saved count, so turning it back on offers the same one.
  */
 export function RunSettingsGroup({ runs, onUpdate }: { runs: MousseSettings['runs']; onUpdate: (partial: MousseSettingsUpdate) => Promise<void> }) {
@@ -48,6 +49,18 @@ export function RunSettingsGroup({ runs, onUpdate }: { runs: MousseSettings['run
               { value: OFF, label: 'Off' },
               ...capChoices(cap).map((choice) => ({ value: String(choice), label: capLabel(choice) }))
             ]}
+          />
+        }
+      />
+      <SettingsRow
+        title="Carry on after a restart"
+        anchor="general-resume-restart"
+        description={<span title="After an update, a restart or a crash, threads, subagents and background work that were cut off carry on by themselves, with a note that Mousse restarted. After you quit Mousse, they wait for you to press Continue.">Work cut off by an update or crash continues by itself.</span>}
+        control={
+          <Switch
+            label="Carry on after a restart"
+            checked={runs.resumeAfterRestart}
+            onChange={(resumeAfterRestart) => void onUpdate({ runs: { ...runs, resumeAfterRestart } })}
           />
         }
       />

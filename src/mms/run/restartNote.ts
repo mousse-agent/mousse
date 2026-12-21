@@ -1,4 +1,7 @@
 import { commandLabel, INTERRUPTED_SUMMARY } from '../../shared/agentActivity'
+import type { ProviderBackgroundTask } from '../../shared/backgroundWork'
+import { restartCauseWords } from './restartContinuation'
+import type { RestartCause } from './types'
 import { redactSecrets } from '../../shared/errors'
 import type { ChatMessage } from '../../shared/types'
 import { providerRetryText } from '../../shared/providerRetry'
@@ -24,6 +27,10 @@ export interface RestartNote {
   approvalRequestIds?: string[]
   /** Saved activity items the restart cut off. Filled from the thread's messages when the note is delivered, never stored in the event. */
   cutOffActivity?: CutOffActivity[]
+  /** Why the daemon before went down; absent on a note from an older build. */
+  cause?: RestartCause
+  /** The provider's background work the restart cut off (§12.9): the tasks it named, empty when it named none. */
+  backgroundTasks?: ProviderBackgroundTask[]
   epoch: number
 }
 
@@ -143,13 +150,23 @@ function noteLine(entry: CutOffActivity): string {
   return label
 }
 
+/** A background task the restart cut off, as the provider named it: finished ones lost only their result. */
+function backgroundLine(task: ProviderBackgroundTask): string {
+  const kind = task.kind === 'shell' ? 'background command' : task.kind === 'agent' ? 'background agent' : 'background task'
+  const label = noteLabel(task.command ?? task.description) || noteLabel(task.description) || kind
+  const id = noteLabel(task.id).slice(0, RESTART_NOTE_ID_CHARS)
+  return `${kind}: ${label}${id ? ` (id ${id})` : ''}${task.ended ? ', finished but its result was never read' : ''}`
+}
+
 /** The system note the next turn on the thread shows once after a daemon restart. */
 export function formatRestartNote(note: RestartNote): string {
   const count = note.runIds.length
   const queued = note.queuedRunIds?.length ?? 0
+  const why = restartCauseWords(note.cause)
   let text = count
     ? `The Mousse daemon restarted during the previous turn. Interrupted: ${count} run(s).`
     : 'The Mousse daemon restarted before this turn started.'
+  if (why) text += ` It restarted ${why}.`
   if (queued) text += ` Queued before the restart: ${queued} run(s).`
 
   if (note.uncertainRunIds.length) {
@@ -162,7 +179,8 @@ export function formatRestartNote(note: RestartNote): string {
     }.`
   }
 
-  const lines = [...new Set((note.cutOffActivity ?? []).map(noteLine))]
+  const lines = [...new Set([...(note.cutOffActivity ?? []).map(noteLine), ...(note.backgroundTasks ?? []).map(backgroundLine)])]
+  if (note.backgroundTasks && !note.backgroundTasks.length) text += ' Background work you started stopped with it.'
   if (lines.length) {
     text += ' This work was cut off and will not report back on its own; resume or restart what you still need:'
     for (const line of lines.slice(0, RESTART_NOTE_MAX_ENTRIES)) text += `\n- ${line}`
