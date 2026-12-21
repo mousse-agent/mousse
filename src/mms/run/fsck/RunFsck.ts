@@ -58,7 +58,7 @@ export class RunFsck {
     if (!existsSync(this.profileHome)) return []
     const path = join(realpathSync(resolve(this.profileHome)), 'run', 'run.db')
     if (!existsSync(path)) return []
-    const db = new ProfileDatabase({ profileHome: this.profileHome })
+    const db = new ProfileDatabase({ profileHome: this.profileHome, owner: false, checkpointIntervalMs: 0 })
     try {
       if (db.userVersion() < 1) return []
       return RunFsck.checkDatabase(db, { queuedRunIds: this.queuedRunIds })
