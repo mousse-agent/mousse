@@ -1114,11 +1114,6 @@
     "digest": "49e3d76422f7d6b9",
     "security": "f1257d2ae9d126db"
   },
-  "thread.changesSince": {
-    "version": 1,
-    "digest": "41a6af7bae317b8f",
-    "security": "04f7c680ffd36337"
-  },
   "thread.fork": {
     "version": 4,
     "digest": "a4f574ba6283ecf3",
