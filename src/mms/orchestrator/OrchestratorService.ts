@@ -61,6 +61,7 @@ import { promptCacheGoneCold } from '../../shared/promptCacheCold'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { customModelDefinition } from '../harness/catalog'
 import { OwnedWorkBarrier, type OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
+import { firstAbort } from '../execution/firstAbort'
 import { threadScope } from '../execution/workScope'
 import type { WorkflowChatExecutor } from '../platform/MmsWorkflowChatBridge'
 import type { WorkflowChatRun } from '../../shared/workflowChat'
@@ -20684,7 +20685,10 @@ export class OrchestratorService extends EventEmitter {
     threadStore: ThreadDataStore,
     opts?: RemoteTurnOptions
   ): Promise<BackgroundWorkflowTurnResult> {
-    const signal = opts?.signal ? AbortSignal.any([opts.signal, this.lifecycle.signal]) : this.lifecycle.signal
+    // A shutdown closes the phone's link right after it, so both often end the turn. Its setup tells from this signal's
+    // reason which came first (`isShutdownAbort`): input saved by a shutdown is queued, a phone's that left first is not.
+    const stops = opts?.signal ? firstAbort([opts.signal, this.lifecycle.signal]) : undefined
+    const signal = stops?.signal ?? this.lifecycle.signal
     let lease: ThreadLeaseHandle | null = null
     // Session admitted by this turn until it hands admission to runTurnOnSession.
     let admittedSession: ThreadSession | null = null
@@ -20823,6 +20827,7 @@ export class OrchestratorService extends EventEmitter {
       if (isAbort) return { text: '', silent: true, aborted: true }
       return { text: '', silent: false, error: err instanceof Error ? err.message : String(err) }
     } finally {
+      stops?.dispose()
       if (lease) releaseExecutionLeaseHandle(lease)
       if (admittedSession) {
         this.releaseSessionExecutionLease(admittedSession)
