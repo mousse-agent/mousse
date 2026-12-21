@@ -4,7 +4,7 @@ import type { StorageCleanupRule } from '../../shared/storage'
  * The words next to each cleanup rule. A rule row shows its title, one short line and its control; what it
  * deletes and never deletes is in the tooltip. Kept in one place so the page and its tests read the same text.
  */
-export type StorageRuleId = 'trim' | 'subagents' | 'remove'
+export type StorageRuleId = 'trim' | 'subagents' | 'remove' | 'lowDisk'
 
 export interface StorageRuleCopy {
   title: string
@@ -35,6 +35,12 @@ export const STORAGE_RULE_COPY: Record<StorageRuleId, StorageRuleCopy> = {
     line: 'Saved first; it comes back when you use the thread.',
     deletes: 'the folder of a worktree unused this long, after saving its changes, untracked files, staged state and small ignored files in Git. It comes back, with those files, the next time you use the thread.',
     never: 'a branch, or a worktree that is in use, has a merge or rebase in progress, or holds another repository.'
+  },
+  lowDisk: {
+    title: 'When a worktree drive has less than',
+    line: 'Trim the least recently used worktrees until it has more free.',
+    deletes: 'the same dependency folders as trimming, from the worktrees on that drive used longest ago, one at a time until the drive has this much free. Only worktrees unused for an hour and not in use.',
+    never: 'a worktree’s own files: nothing is saved or removed early.'
   }
 }
 

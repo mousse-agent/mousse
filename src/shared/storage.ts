@@ -11,6 +11,11 @@ export interface StoragePolicy {
     trimDays: number | null
     /** Days a subagent's worktree is unused before it is trimmed, and then saved and removed. */
     subagentDays: number | null
+    /**
+     * When a drive holding worktrees has less than this many GB free, the least recently used worktrees on it are trimmed
+     * until it has more (`StorageCleanupService.lowDiskPhase`). Trimming only; nothing is saved or removed early.
+     */
+    lowDiskFreeGb: number | null
   }
 }
 
@@ -22,13 +27,16 @@ export const STORAGE_TRIM_DEFAULTS = { trimDays: 3, subagentDays: 1 } as const
 /** Days before an unused worktree is saved and removed, when the policy does not say otherwise. */
 export const STORAGE_REMOVE_DAYS_DEFAULT = 14
 
+/** GB free below which a worktree drive gets its least recently used worktrees trimmed, when the policy does not say. */
+export const STORAGE_LOW_DISK_GB_DEFAULT = 10
+
 /**
  * A profile with no saved policy saves and removes worktrees unused for 14 days (they come back on use) and trims
  * dependency folders of unused worktrees. Each rule can be changed in Settings → Storage.
  */
 export const STORAGE_POLICY_DEFAULTS: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, ...STORAGE_TRIM_DEFAULTS }
+  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, ...STORAGE_TRIM_DEFAULTS, lowDiskFreeGb: STORAGE_LOW_DISK_GB_DEFAULT }
 }
 
 /** True when a trim rule is on. */
@@ -46,9 +54,9 @@ export function storagePolicyRemoves(policy: StoragePolicy): boolean {
   return storagePolicySavesWorktrees(policy)
 }
 
-/** True when any cleanup rule, including trimming, would act on a run. */
+/** True when any cleanup rule, including trimming and the low disk rule, would act on a run. */
 export function storagePolicyHasRule(policy: StoragePolicy): boolean {
-  return storagePolicyRemoves(policy) || storagePolicyTrims(policy)
+  return storagePolicyRemoves(policy) || storagePolicyTrims(policy) || policy.worktrees.lowDiskFreeGb !== null
 }
 
 export type StorageCleanupRule =
