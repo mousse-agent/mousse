@@ -751,6 +751,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     setSendError(null)
   }, [pastedThreadRefusal, remoteNode, computerName, pane])
   const sendIds = useRef(new SendRetryIds<string>())
+  const preparingSendsRef = useRef(new Set<string>())
+  const [preparingSends, setPreparingSends] = useState<ReadonlySet<string>>(preparingSendsRef.current)
   const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
   useEffect(() => { setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<QueuedMessage[]>([])
@@ -1875,6 +1877,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }): Promise<boolean | undefined> => {
     if (!pane.getState().workspaceReady) return
+    const sendKey = workspacePendingKey(profileId, activeThreadId)
+    if (preparingSendsRef.current.has(sendKey)) return
     // A first message for another computer runs in a mode its rules decide. Send is held until they are read; a message
     // that comes another way (spoken) waits for them here, then goes through the Send of the render that has them. A
     // chat left meanwhile sends nothing.
@@ -1916,6 +1920,20 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // Held from the click, without a render: a quick action or a second Send for this chat is refused until it ends.
     const releaseHold = startingBlank ? holdNewChat(profileId, activeThreadId) : undefined
     if (startingBlank && !releaseHold) return
+    // The draft stays in the composer while files or references are prepared. Another click would read the same draft.
+    let preparingSend = !startingBlank
+    if (preparingSend) {
+      preparingSendsRef.current = new Set(preparingSendsRef.current).add(sendKey)
+      setPreparingSends(preparingSendsRef.current)
+    }
+    const finishPreparingSend = () => {
+      if (!preparingSend) return
+      preparingSend = false
+      const next = new Set(preparingSendsRef.current)
+      next.delete(sendKey)
+      preparingSendsRef.current = next
+      setPreparingSends(next)
+    }
     const openingThread = startingBlank && !activeThreadId ? openingThreadForSend(profileId, workspace) : undefined
     // The create can fail before this Send reaches workspace preparation.
     if (openingThread) void openingThread.catch(() => undefined)
@@ -1958,6 +1976,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       clearComposer(releaseUrls)
       if (keptTyped) setInput(keptTyped)
       if (replySent && activeThreadId) clearSentReply(activeThreadId, replySent)
+      finishPreparingSend()
     }
     // A message that did not go comes back to the composer: ahead of what the clear kept, as the draft was; never over
     // a message typed since.
@@ -2426,6 +2445,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         setSendError(sendErrorLine(error), error)
       }
     } finally {
+      finishPreparingSend()
       releaseWorkspacePending()
       if (copies && (!copies.mayHaveGone || copies.refused)) discardComposerCopies(copies.files, copies.threadId, copies.paths)
       // Not sent (a failed create or setup, a refusal, the chat left): the message leaves the transcript, so its
@@ -2732,6 +2752,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // The first message shows in the transcript while its thread is made: the locked composer that still holds it (to
   // show it again if the send does not go ahead) looks empty meanwhile, so the message is not shown twice.
   const composerHeld = firstSendShown && workspacePending
+  const composerSendBlocked = preparingSends.has(workspacePendingKey(profileId, activeThreadId))
+    ? 'Preparing message…'
+    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : null)
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
   const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: setSendError }), [remoteNode])
   const newThreadKey = `${profileId}:${activeThreadId ?? '__blank__'}`
@@ -2993,7 +3016,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               attachedFiles={composerHeld ? NO_ATTACHED_FILES : attachedFiles}
               onAttachedFilesChange={setAttachedFiles}
               attachmentStatus={preparation.statuses}
-              sendBlocked={composerHeld ? null : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : null)}
+              sendBlocked={composerHeld ? null : composerSendBlocked}
               attachRules={attachRules}
               messageLimit={MMS_PROTOCOL_MAX_TEXT_LENGTH}
               voiceMessages={composerHeld ? NO_VOICE_MESSAGES : voiceMessages}
