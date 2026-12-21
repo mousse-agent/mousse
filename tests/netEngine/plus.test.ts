@@ -307,6 +307,12 @@ describe('the Mousse ID profile', () => {
     return { h, plus }
   }
 
+  /** A picture address on plus.test exactly `length` characters long. */
+  const longPicture = (length: number) => {
+    const head = 'https://plus.test/v1/avatars/'
+    return `${head}${'a'.repeat(length - head.length - '.webp'.length)}.webp`
+  }
+
   it('reads the username and picture from plus.status', async () => {
     const { plus } = await attached({ ...LINKED, linked_account: 'ada@example.com', profile: PROFILE })
     expect(plus.view().plus).toMatchObject({ linkedAccount: 'ada@example.com', profile: PROFILE })
@@ -334,7 +340,9 @@ describe('the Mousse ID profile', () => {
       ['https://plus.test', 'data:image/png;base64,AA'],
       ['https://plus.test', 'not a url'],
       ['http://127.0.0.1:8080', 'http://127.0.0.1:9090/v1/avatars/a.webp'],
-      ['http://127.0.0.1:8080', 'http://localhost:8080/v1/avatars/a.webp']
+      ['http://127.0.0.1:8080', 'http://localhost:8080/v1/avatars/a.webp'],
+      // An address is at most 2048 characters.
+      ['https://plus.test', longPicture(2049)]
     ]
     for (const [url, avatarUrl] of refused) {
       const { plus } = await attached({ ...LINKED, url, profile: { username: 'ada', avatarUrl, revision: 1 } })
@@ -343,7 +351,8 @@ describe('the Mousse ID profile', () => {
     const kept: Array<[string, string]> = [
       ['https://plus.test', 'https://plus.test/v1/avatars/a.webp'],
       ['https://plus.test', 'https://api.mousse.work/v1/avatars/a.webp'],
-      ['http://127.0.0.1:8080', 'http://127.0.0.1:8080/v1/avatars/a.webp']
+      ['http://127.0.0.1:8080', 'http://127.0.0.1:8080/v1/avatars/a.webp'],
+      ['https://plus.test', longPicture(2048)]
     ]
     for (const [url, avatarUrl] of kept) {
       const { plus } = await attached({ ...LINKED, url, profile: { username: 'ada', avatarUrl, revision: 1 } })
@@ -377,6 +386,42 @@ describe('the Mousse ID profile', () => {
     expect(changes).toBe(before + 1)
     h.emit({ ev: 'plus.profile', username: 'old', avatarUrl: null, revision: 3 })
     expect(plus.view().plus?.profile?.username).toBe('ada')
+  })
+
+  // Plus gives a default picture whose image was replaced a new address without a new revision (mousse-plus
+  // `profile-api.md`), and the helper says so with a plus.profile event at the same revision.
+  it('shows a new picture address the helper sends at the same revision, and keeps it', async () => {
+    const REDRAWN = 'https://plus.test/v1/avatars/c0de.webp'
+    let changes = 0
+    const { h, plus } = await attached({ ...LINKED, linked_account: 'ada@example.com', profile: PROFILE }, () => { changes++ })
+    const before = changes
+    h.emit({ ev: 'plus.profile', ...PROFILE, avatarUrl: REDRAWN })
+    expect(plus.view().plus?.profile).toEqual({ ...PROFILE, avatarUrl: REDRAWN })
+    expect(changes).toBe(before + 1)
+    // The status the same refresh raises carries it too.
+    h.emit({ ev: 'plus.status', ...LINKED, linked_account: 'ada@example.com', profile: { ...PROFILE, avatarUrl: REDRAWN } })
+    expect(plus.view().plus?.profile?.avatarUrl).toBe(REDRAWN)
+  })
+
+  // Signed out, then signed in to another account: its status comes before its own profile is read. Rows with and
+  // without the email Plus names the account by (a sign-in with a typed code names none).
+  it('carries no profile of the account signed out of into the next one', async () => {
+    const rows: Array<[string, Json, Json]> = [
+      ['named accounts', { linked_account: 'ada@example.com' }, { linked_account: 'bob@example.com' }],
+      ['unnamed accounts', {}, {}]
+    ]
+    for (const [what, first, next] of rows) {
+      const { h, plus } = await attached({ ...LINKED, ...first, profile: PROFILE })
+      expect(plus.view().plus?.profile, what).toEqual(PROFILE)
+      h.emit({ ev: 'plus.state', configured: true, state: 'unlinked', url: 'https://plus.test' })
+      expect(plus.view().plus?.profile, what).toBeUndefined()
+      h.emit({ ev: 'plus.state', ...LINKED, ...next })
+      expect(plus.linked(), what).toBe(true)
+      expect(plus.view().plus?.profile, what).toBeUndefined()
+      const BOB = { username: 'bob', avatarUrl: 'https://plus.test/v1/avatars/b0b0.webp', revision: 1 }
+      h.emit({ ev: 'plus.profile', ...BOB })
+      expect(plus.view().plus?.profile, what).toEqual(BOB)
+    }
   })
 
   it('ignores a profile while signed out', async () => {
