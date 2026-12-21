@@ -14,7 +14,7 @@ import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { EngineAccount } from './account'
 import { engineLimits } from './limits'
-import { DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
+import { DEFAULT_PLUS_URL, DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
 import { PLUS_CODE_REJECTED } from '../../shared/netEngine/plusLink'
 
 type Json = Record<string, unknown>
@@ -36,6 +36,12 @@ const PLUS_TEXT: Record<string, string> = {
   code_rejected: PLUS_CODE_REJECTED
 }
 
+/** What choosing a picture that Plus does not offer (any more) reads as. */
+export const PICTURE_NOT_OFFERED = "That picture isn't offered any more. Pick another."
+
+/** What the picker reads as when Plus offers no picture this computer may load. */
+export const NO_PICTURES = "Mousse ID didn't offer any pictures. Try again later."
+
 /**
  * What a refused picture change (`plus.profile.set`) reads as, beside `PLUS_TEXT`: Plus's own refusals of a default
  * picture (docs in mousse-plus `profile-api.md`). The helper does not pass Plus's wait on, so a busy Plus reads as
@@ -45,7 +51,7 @@ const PICTURE_TEXT: Record<string, string> = {
   ...PLUS_TEXT,
   unavailable: 'Mousse ID is busy. Try again in a few seconds.',
   forbidden: "This Mousse ID is closing, so its picture can't change.",
-  invalid: "That picture isn't offered any more. Pick another."
+  invalid: PICTURE_NOT_OFFERED
 }
 
 /** What a helper failure on this computer (`error: "local"`) reads as, by its `local` reason code. */
@@ -114,14 +120,16 @@ const str = (value: unknown): string | undefined => (typeof value === 'string' ?
 
 /**
  * The picture's address when it is a well-formed `https:` one, or `http:` on loopback (a local Plus stand-in, as for
- * `openPlusPage`); anything else is not shown.
+ * `openPlusPage`), on one of `origins`, the Plus this computer is signed in to (`EnginePlus.pictureOrigins`); anything
+ * else is not shown. So a loopback picture passes only when the Plus address itself is loopback.
  */
-export function safeAvatarUrl(value: unknown): string | undefined {
+export function safeAvatarUrl(value: unknown, origins: ReadonlySet<string>): string | undefined {
   if (typeof value !== 'string' || value.length > 2048) return undefined
   try {
     const url = new URL(value)
     const loopback = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
-    return (url.protocol === 'https:' || loopback) && !url.username && !url.password ? url.href : undefined
+    const shape = (url.protocol === 'https:' || loopback) && !url.username && !url.password
+    return shape && origins.has(url.origin) ? url.href : undefined
   } catch {
     return undefined
   }
@@ -136,22 +144,22 @@ export function isPlusPictureId(value: unknown): value is string {
  * The default pictures from `plus.profile.defaults` `defaults`, in Plus's order: each with an id the window may send
  * back and an address it may load (`safeAvatarUrl`); anything else, and a repeated id, is left out.
  */
-export function picturesOf(value: unknown): NetEnginePlusPicture[] {
+export function picturesOf(value: unknown, origins: ReadonlySet<string>): NetEnginePlusPicture[] {
   const pictures: NetEnginePlusPicture[] = []
   for (const entry of Array.isArray(value) ? value.slice(0, 64) : []) {
     const raw = entry && typeof entry === 'object' ? (entry as Json) : {}
-    const url = safeAvatarUrl(raw.url)
+    const url = safeAvatarUrl(raw.url, origins)
     if (isPlusPictureId(raw.id) && url && !pictures.some((p) => p.id === raw.id)) pictures.push({ id: raw.id, url })
   }
   return pictures
 }
 
 /** `{username, avatarUrl, revision}` from `plus.status` `profile` or a `plus.profile` event; undefined when unusable. */
-export function profileOf(value: unknown): NetEnginePlusProfile | undefined {
+export function profileOf(value: unknown, origins: ReadonlySet<string>): NetEnginePlusProfile | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const raw = value as Json
   const username = str(raw.username)?.trim()
-  const avatarUrl = safeAvatarUrl(raw.avatarUrl)
+  const avatarUrl = safeAvatarUrl(raw.avatarUrl, origins)
   const revision = typeof raw.revision === 'number' && Number.isFinite(raw.revision) ? raw.revision : 0
   if (!username && !avatarUrl) return undefined
   return { ...(username ? { username: username.slice(0, 64) } : {}), ...(avatarUrl ? { avatarUrl } : {}), revision }
@@ -247,6 +255,8 @@ export class EnginePlus {
   private origin?: string
   /** Plus refused the last code handed back for the sign-in under way; cleared by a new start or code. */
   private codeRejected = false
+  /** The default pictures' ids the last `pictures()` read offered: the only ones `setPicture` sends. */
+  private offered = new Set<string>()
   private removals = new Map<string, NetEngineRemoval>()
   private asks: NetEngineRemovalAsk[] = []
   private helper?: EngineHelper
@@ -283,6 +293,7 @@ export class EnginePlus {
     this.hosted.clear()
     this.origin = undefined
     this.codeRejected = false
+    this.offered = new Set()
     this.removals = new Map()
     this.asks = []
     this.account.attach(helper)
@@ -354,6 +365,13 @@ export class EnginePlus {
     const relay = this.relay
     const wasLinked = this.plus?.linked
     this.origin = originOf(str(reply.url)) ?? this.origin
+    const linkedAccount = linked ? str(reply.linked_account) : undefined
+    // A Plus or helper without profiles sends none: the window shows the default picture. A status read before a newer
+    // profile arrived (a picture just chosen, a `plus.profile` event) does not take it back while the account is the
+    // same one.
+    const read = linked ? profileOf(reply.profile, this.pictureOrigins()) : undefined
+    const held = linked && this.plus?.linked && this.plus.linkedAccount === linkedAccount ? this.plus.profile : undefined
+    const profile = held && (!read || read.revision < held.revision) ? held : read
     this.plus = {
       configured: reply.configured !== false,
       linked,
@@ -361,9 +379,8 @@ export class EnginePlus {
       // A sign-in page off the Plus address is not shown.
       ...(linkState === 'Linking' && link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
       ...(str(reply.link_result) ? { linkResult: str(reply.link_result) } : {}),
-      ...(linked && str(reply.linked_account) ? { linkedAccount: str(reply.linked_account) } : {}),
-      // A Plus or helper without profiles sends none: the window shows the default picture.
-      ...(linked && profileOf(reply.profile) ? { profile: profileOf(reply.profile) } : {}),
+      ...(linkedAccount ? { linkedAccount } : {}),
+      ...(profile ? { profile } : {}),
       ...(this.codeRejected && link ? { codeRejected: true } : {}),
       ...(str(account?.plan) ? { plan: str(account?.plan) } : {}),
       ...(str(account?.plan_id) ? { planId: str(account?.plan_id) } : {}),
@@ -378,9 +395,19 @@ export class EnginePlus {
     this.changed()
   }
 
+  /**
+   * Where a Mousse ID picture may come from: the Plus address the helper uses, and the default Plus address, which
+   * Plus builds every picture address from (a helper pointed at another address of the same Plus still gets those).
+   */
+  private pictureOrigins(): Set<string> {
+    const origins = new Set([originOf(DEFAULT_PLUS_URL)!])
+    if (this.origin) origins.add(this.origin)
+    return origins
+  }
+
   /** A new revision of the Mousse ID profile shows; an older one, or one while signed out, is dropped. */
   private showProfile(value: unknown): void {
-    const profile = profileOf(value)
+    const profile = profileOf(value, this.pictureOrigins())
     if (!this.plus?.linked || !profile || (this.plus.profile && this.plus.profile.revision > profile.revision)) return
     this.plus = { ...this.plus, profile }
     this.changed()
@@ -581,17 +608,30 @@ export class EnginePlus {
     if (this.statusRevision === revision) this.status(reply)
   }
 
-  /** The default pictures Plus offers, for the picker. */
+  /**
+   * The default pictures Plus offers, for the picker: only those this computer may load, which `setPicture` then
+   * takes. None to offer is an error.
+   */
   async pictures(): Promise<NetEnginePlusPicture[]> {
-    return picturesOf((await this.call('plus.profile.defaults')).defaults)
+    const helper = this.helper
+    const pictures = picturesOf((await this.call('plus.profile.defaults')).defaults, this.pictureOrigins())
+    if (this.helper === helper) this.offered = new Set(pictures.map((picture) => picture.id))
+    // None at all (Plus sent none, or none it sent may be loaded) reads as one plain line, not an empty grid.
+    if (!pictures.length) throw new NetError('internal', NO_PICTURES)
+    return pictures
   }
 
   /**
-   * Choose default picture `id`. Plus answers the profile as it is now, which shows at once, under the same revision
-   * rule as the `plus.profile` event the helper also sends.
+   * Choose default picture `id`, one the last `pictures()` offered (anything else is refused before Plus is asked).
+   * Plus answers the profile as it is now, which shows at once under the same revision rule as the `plus.profile`
+   * event the helper also sends, unless this computer signed out or into another account meanwhile.
    */
   async setPicture(id: string): Promise<void> {
+    if (!this.offered.has(id)) throw new NetError('bad_request', PICTURE_NOT_OFFERED)
+    const helper = this.helper
+    const account = this.plus?.linkedAccount
     const reply = await this.call('plus.profile.set', { avatar: id }, PICTURE_TEXT)
+    if (this.helper !== helper || !this.plus?.linked || this.plus.linkedAccount !== account) return
     this.showProfile(reply.profile)
   }
 

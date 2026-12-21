@@ -23,6 +23,7 @@ const { EngineDevicesSection } = await import(
 const { forgetPlusSignIn } = await import('../../src/renderer/components/netEngine/EnginePlusGroup')
 const { removalText } = await import('../../src/renderer/components/netEngine/plusRows')
 
+const PICTURES = ['lilac', 'sorbet', 'lagoon', 'pistachio'].map((id) => ({ id, url: `https://plus.test/v1/avatars/${id}.webp` }))
 const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true }
 const LINKED: NetEnginePlus = {
   configured: true,
@@ -62,6 +63,15 @@ function daemon(
         return state.status
       case 'netEngine.plus.signIn':
         return options.signIn ?? { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
+      case 'netEngine.plus.pictures':
+        return { pictures: PICTURES }
+      // The daemon saves the picture and answers the status with the new profile.
+      case 'netEngine.plus.setPicture': {
+        const plus = state.status.plus!
+        const url = PICTURES.find((picture) => picture.id === params.id)!.url
+        state.status = { ...state.status, plus: { ...plus, profile: { ...plus.profile!, avatarUrl: url, revision: plus.profile!.revision + 1 } } }
+        return state.status
+      }
       case 'netEngine.removeEverywhere.plan':
         return {
           hosts: [
@@ -454,6 +464,105 @@ describe('Mousse ID in Settings → Devices', () => {
     await click(button('Sign out'))
     expect(d.called('netEngine.plus.refresh')).toHaveLength(1)
     expect(d.called('netEngine.plus.signOut')).toHaveLength(1)
+  })
+})
+
+describe('Choosing the Mousse ID picture', () => {
+  const PROFILED: NetEnginePlus = { ...LINKED, profile: { username: 'ada', avatarUrl: PICTURES[2]!.url, revision: 3 } }
+  const options = () => [...host.querySelectorAll<HTMLButtonElement>('.plus-picture-grid [role="radio"]')]
+  const marked = () => options().filter((option) => option.getAttribute('aria-checked') === 'true').map((option) => option.getAttribute('aria-label'))
+  const tabStops = () => options().filter((option) => option.tabIndex === 0).map((option) => option.getAttribute('aria-label'))
+  const focused = () => document.activeElement?.getAttribute('aria-label')
+  const press = async (key: string) => {
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    await flush()
+  }
+
+  it('offers Change picture only when the account has a profile', async () => {
+    daemon({ plus: LINKED })
+    await mount()
+    expect(button('Refresh')).toBeTruthy()
+    expect(button('Change picture')).toBeUndefined()
+    act(() => root.unmount())
+    root = createRoot(host)
+    daemon({ plus: PROFILED })
+    await mount()
+    expect(button('Change picture')).toBeTruthy()
+  })
+
+  it('marks the current picture, or none for an uploaded photo, and makes it the one tab stop', async () => {
+    const rows: Array<[string | undefined, string[], string]> = [
+      [PICTURES[2]!.url, ['Lagoon'], 'Lagoon'],
+      ['https://plus.test/v1/avatars/0f9e.webp', [], 'Lilac']
+    ]
+    for (const [avatarUrl, expectedMarked, stop] of rows) {
+      daemon({ plus: { ...LINKED, profile: { username: 'ada', avatarUrl, revision: 3 } } })
+      await mount()
+      await click(button('Change picture'))
+      expect(options()).toHaveLength(4)
+      expect(marked()).toEqual(expectedMarked)
+      expect(tabStops()).toEqual([stop])
+      expect(focused()).toBe(stop)
+      act(() => root.unmount())
+      root = createRoot(host)
+    }
+  })
+
+  it('moves with the arrow keys without saving, saves on Enter, and shows the new picture in the row', async () => {
+    const d = daemon({ plus: PROFILED })
+    await mount()
+    await click(button('Change picture'))
+    await press('ArrowRight')
+    expect(focused()).toBe('Pistachio')
+    expect(tabStops()).toEqual(['Pistachio'])
+    await press('ArrowRight')
+    expect(focused()).toBe('Lilac')
+    await press('ArrowLeft')
+    expect(focused()).toBe('Pistachio')
+    expect(d.called('netEngine.plus.setPicture')).toHaveLength(0)
+    expect(marked()).toEqual(['Lagoon'])
+    await press('Enter')
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'pistachio' }])
+    expect(marked()).toEqual(['Pistachio'])
+    const row = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
+    expect(row.querySelector('.settings-item-lead .plus-avatar img')?.getAttribute('src')).toBe(PICTURES[3]!.url)
+  })
+
+  it('closes when the profile goes away, and stays closed when it comes back', async () => {
+    const d = daemon({ plus: PROFILED })
+    await mount()
+    await click(button('Change picture'))
+    expect(options()).toHaveLength(4)
+    await d.change({ plus: LINKED })
+    expect(host.querySelector('.plus-picture-picker')).toBeNull()
+    await d.change({ plus: PROFILED })
+    expect(button('Change picture')).toBeTruthy()
+    expect(host.querySelector('.plus-picture-picker')).toBeNull()
+  })
+
+  it('closes on Escape and gives focus back to Change picture, also when the pictures did not load', async () => {
+    daemon({ plus: PROFILED })
+    await mount()
+    await click(button('Change picture'))
+    expect(focused()).toBe('Lagoon')
+    await press('Escape')
+    expect(options()).toHaveLength(0)
+    expect(focused()).toBe('Change picture')
+    expect(button('Change picture')!.getAttribute('aria-expanded')).toBe('false')
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    daemon({ plus: PROFILED }, { fails: { 'netEngine.plus.pictures': new Error("Mousse ID can't be reached. Try again later.") } })
+    await mount()
+    await click(button('Change picture'))
+    expect(host.querySelector('.plus-picture-picker [role="alert"]')?.textContent).toBe("Mousse ID can't be reached. Try again later.")
+    expect(host.querySelector('[aria-busy="true"]')).toBeNull()
+    button('Change picture')!.focus()
+    await press('Escape')
+    expect(host.querySelector('.plus-picture-picker')).toBeNull()
+    expect(focused()).toBe('Change picture')
   })
 })
 

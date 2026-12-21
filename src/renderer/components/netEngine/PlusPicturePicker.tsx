@@ -2,19 +2,29 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { NetEnginePlusPicture, NetEnginePlusProfile } from '../../../shared/netEngine/local'
 import { errorText } from '../devices/useDaemonCall'
 
-/** The default pictures as last read: the picker opens with them at once the next time, and reads them again. */
-let knownPictures: NetEnginePlusPicture[] | undefined
-
 /** How many places the picker keeps while the defaults are read (Plus offers 12). */
 const PLACES = 12
+
+/** The keys that move between pictures, and where each one goes from `index` of `count`. */
+const MOVES: Record<string, (index: number, count: number) => number> = {
+  ArrowRight: (index, count) => (index + 1) % count,
+  ArrowDown: (index, count) => (index + 1) % count,
+  ArrowLeft: (index, count) => (index - 1 + count) % count,
+  ArrowUp: (index, count) => (index - 1 + count) % count,
+  Home: () => 0,
+  End: (_, count) => count - 1
+}
 
 const pictureName = (id: string) => id.charAt(0).toUpperCase() + id.slice(1)
 
 /**
- * The Mousse ID picture picker under the Mousse ID row: the default pictures Plus offers, the current one marked
- * (an uploaded photo marks none). Choosing one saves it on the account through the helper; the daemon shows the
- * new profile at once, so the row, the sidebar footer and the account menu change together. Uploads and the
- * username stay on the dashboard.
+ * The Mousse ID picture picker under the Mousse ID row: the default pictures Plus offers, read each time it opens,
+ * with the current one marked (an uploaded photo marks none). Choosing one saves it on the account through the
+ * helper; the daemon shows the new profile at once, so the row, the sidebar footer and the account menu change
+ * together. Uploads and the username stay on the dashboard.
+ *
+ * Keyboard: the grid is one tab stop (the marked picture, else the first); the arrow keys, Home and End move between
+ * pictures without saving; Enter or Space chooses; Escape closes.
  */
 export function PlusPicturePicker({
   profile,
@@ -25,36 +35,35 @@ export function PlusPicturePicker({
   onClose: () => void
   read: () => void
 }) {
-  const [pictures, setPictures] = useState(knownPictures)
+  const [pictures, setPictures] = useState<NetEnginePlusPicture[]>()
   const [choosing, setChoosing] = useState<string>()
   const [error, setError] = useState('')
+  /** The picture the grid's tab stop is on, once the arrow keys moved it. */
+  const [stop, setStop] = useState<string>()
   useEffect(() => {
     let live = true
     window.mousse.platformRequest
       .request<{ pictures: NetEnginePlusPicture[] }>('netEngine.plus.pictures', {})
       .then((reply) => {
-        if (!live) return
-        knownPictures = reply.pictures
-        setPictures(reply.pictures)
+        if (live) setPictures(reply.pictures)
       })
       .catch((cause) => {
-        if (live && !knownPictures) setError(errorText(cause))
+        if (live) setError(errorText(cause))
       })
     return () => {
       live = false
     }
   }, [])
-  // Opening the picker takes focus to the current picture (or the first), once the pictures are there.
+  const current = profile.avatarUrl ? pictures?.find((picture) => picture.url === profile.avatarUrl)?.id : undefined
+  const tabStop = pictures?.some((picture) => picture.id === stop) ? stop : (current ?? pictures?.[0]?.id)
+  // Opening the picker takes focus to its tab stop, once the pictures are there.
   const grid = useRef<HTMLDivElement>(null)
   const focused = useRef(false)
   useEffect(() => {
     if (focused.current || !pictures?.length) return
     focused.current = true
-    const options = grid.current?.querySelectorAll<HTMLButtonElement>('[role=radio]')
-    const checked = grid.current?.querySelector<HTMLButtonElement>('[aria-checked=true]')
-    ;(checked ?? options?.[0])?.focus()
+    grid.current?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus()
   }, [pictures])
-  const current = profile.avatarUrl ? pictures?.find((picture) => picture.url === profile.avatarUrl)?.id : undefined
   const choose = async (id: string) => {
     if (choosing || id === current) return
     setChoosing(id)
@@ -68,36 +77,62 @@ export function PlusPicturePicker({
       read()
     }
   }
-  const close = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape') return
-    event.stopPropagation()
-    onClose()
+  const keyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation()
+      onClose()
+      return
+    }
+    // Enter or Space chooses the focused picture (a button does too; the second call finds one being saved).
+    const focusedPicture = (event.target as HTMLElement).dataset?.picture
+    if ((event.key === 'Enter' || event.key === ' ') && focusedPicture) {
+      event.preventDefault()
+      void choose(focusedPicture)
+      return
+    }
+    const move = MOVES[event.key]
+    if (!move || !pictures?.length) return
+    event.preventDefault()
+    const at = Math.max(0, pictures.findIndex((picture) => picture.id === tabStop))
+    const next = pictures[move(at, pictures.length)]!
+    setStop(next.id)
+    grid.current?.querySelector<HTMLButtonElement>(`[data-picture="${next.id}"]`)?.focus()
   }
   return (
-    <div className="plus-picture-picker" onKeyDown={close}>
-      <div ref={grid} className="plus-picture-grid" role="radiogroup" aria-label="Picture" aria-busy={!pictures || !!choosing}>
-        {pictures
-          ? pictures.map((picture) => {
-              const name = pictureName(picture.id)
-              return (
-                <button
-                  key={picture.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={picture.id === current}
-                  aria-label={name}
-                  title={name}
-                  className="plus-picture-option"
-                  data-choosing={choosing === picture.id || undefined}
-                  disabled={!!choosing && choosing !== picture.id}
-                  onClick={() => void choose(picture.id)}
-                >
-                  <img src={picture.url} alt="" referrerPolicy="no-referrer" draggable={false} />
-                </button>
-              )
-            })
-          : !error && Array.from({ length: PLACES }, (_, index) => <span key={index} className="plus-picture-place" />)}
-      </div>
+    <div className="plus-picture-picker" onKeyDown={keyDown}>
+      {!error || pictures ? (
+        <div
+          ref={grid}
+          className="plus-picture-grid"
+          role="radiogroup"
+          aria-label="Picture"
+          aria-busy={(!pictures && !error) || !!choosing}
+        >
+          {pictures
+            ? pictures.map((picture) => {
+                const name = pictureName(picture.id)
+                return (
+                  <button
+                    key={picture.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={picture.id === current}
+                    aria-label={name}
+                    title={name}
+                    tabIndex={picture.id === tabStop ? 0 : -1}
+                    className="plus-picture-option"
+                    data-picture={picture.id}
+                    disabled={!!choosing && choosing !== picture.id}
+                    onFocus={() => setStop(picture.id)}
+                    onClick={() => void choose(picture.id)}
+                  >
+                    <img src={picture.url} alt="" referrerPolicy="no-referrer" draggable={false} />
+                  </button>
+                )
+              })
+            : Array.from({ length: PLACES }, (_, index) => <span key={index} className="plus-picture-place" />)}
+        </div>
+      ) : null}
       {error ? (
         <p role="alert" className="chat-error devices-error">
           {error}

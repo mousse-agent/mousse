@@ -81,10 +81,12 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   useEffect(() => {
     if (!pending || linked) setError('')
   }, [pending, linked])
-  // Signing out closes the picture picker.
+  // Signing out, or a profile that goes away (signed in to a Plus without profiles), closes the picture picker, so it
+  // does not open again by itself.
+  const hasProfile = linked && !!plus?.profile
   useEffect(() => {
-    if (!linked) setPicking(false)
-  }, [linked])
+    if (!hasProfile) setPicking(false)
+  }, [hasProfile])
   if (!status.on || !plus?.configured) return null
   // The code stops working at its expiry: the card turns back to sign-in then, without waiting for the helper.
   const expired = expiresAt !== undefined && expiresAt <= now
@@ -314,6 +316,11 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
                   aria-label="Change picture"
                   aria-expanded={picking}
                   onClick={() => setPicking((open) => !open)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Escape' || !picking) return
+                    event.stopPropagation()
+                    setPicking(false)
+                  }}
                 >
                   <Image size={14} />
                 </button>
