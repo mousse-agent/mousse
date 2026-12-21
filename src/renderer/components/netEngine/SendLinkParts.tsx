@@ -68,7 +68,7 @@ export function PhoneBotSetup({ node }: { node: string }) {
   const { call, busy, error } = useDaemonCall()
   const answer = (yes: boolean) => void call('netEngine.phoneBots.set', { node, yes })
   return (
-    <div className="engine-allow" role="group" aria-label="Bot access">
+    <div className="engine-allow" role="group" aria-label="Bot access" data-mousse-decision="">
       <p className="engine-allow-title">Let this phone use your bots?</p>
       <p className="settings-muted">You can change it later in each bot’s About, under Devices.</p>
       <div className="devices-dialog-actions">
