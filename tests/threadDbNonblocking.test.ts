@@ -234,18 +234,30 @@ describe('thread.db maintenance lane and quiesce', () => {
   // A checkpoint due soon after a save is dropped by a quiesce of the folder: it never starts after the folder moved.
   it('quiesce drops the checkpoint due after a save', async () => {
     const dir = join(out, 'quiesce-due-checkpoint')
-    mkdirSync(dir, { recursive: true })
+    const other = join(out, 'quiesce-due-checkpoint-other')
     const client = new ThreadDbClient({ script: workerScript, checkpointAfterSaveMs: 20 })
     try {
-      client.callSync('create', dir)
+      for (const folder of [dir, other]) {
+        mkdirSync(folder, { recursive: true })
+        client.callSync('create', folder)
+      }
       const asked: string[] = []
+      let heard: () => void = () => undefined
+      const otherAsked = new Promise<void>((resolve) => { heard = resolve })
       const schedule = client.scheduleCheckpoint.bind(client)
-      client.scheduleCheckpoint = (target: string) => { asked.push(target); return schedule(target) }
-      new ThreadDbStore(client).save(dir, { messages: [{ id: 'm1', role: 'user', content: 'a', timestamp: 't' } as ChatMessage] })
+      client.scheduleCheckpoint = (target: string) => {
+        asked.push(target)
+        if (target === other) heard()
+        return schedule(target)
+      }
+      const message = [{ id: 'm1', role: 'user', content: 'a', timestamp: 't' } as ChatMessage]
+      new ThreadDbStore(client).save(dir, { messages: message })
       client.quiesce(dir)
-      // Past the time the checkpoint was due.
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      expect(asked).toEqual([])
+      // A save to another folder after it, due as long after: timers due alike run in order, so once this one has
+      // come, the quiesced folder's would have too.
+      new ThreadDbStore(client).save(other, { messages: message })
+      await otherAsked
+      expect(asked).toEqual([other])
     } finally {
       await client.close()
     }
