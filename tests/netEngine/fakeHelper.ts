@@ -583,9 +583,13 @@ export class FakeNetwork {
   }
 
   /** A new helper for `identity` (replacing a killed one). */
+  /** Told of each helper as it is made (a start, a restart), before its app says hello: a test holds its ops then. */
+  onHelper?: (helper: FakeHelper) => void
+
   helper(identity: string, profile?: string): FakeHelper {
     const helper = new FakeHelper(this, identity, profile)
     this.helpers.set(identity, helper)
+    this.onHelper?.(helper)
     return helper
   }
 

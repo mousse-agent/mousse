@@ -191,6 +191,11 @@ export class EnginePairing {
   private readonly parked = new Map<NodeId, NetEngineSshParked>()
   /** The step a pairing is running, so one runs at a time per pairing. */
   private readonly running = new Map<NodeId, Promise<void>>()
+  /**
+   * Connects whose `join` still waits on the helper: their `consented` rows, and the invitations of joins journaled
+   * beside an older pairing. Neither a start's recovery nor a pairing's steps send that join again meanwhile.
+   */
+  private readonly joinsWaiting = { rows: new Set<NodeId>(), journals: new Set<string>() }
   /** The session features each caller's app said in its last `hello` here, this run. */
   private readonly callerFeatures = new Map<NodeId, string[]>()
   /** Removals under way, so one runs at a time per pairing and a second Remove joins it. */
@@ -791,15 +796,23 @@ export class EnginePairing {
       peers.journalJoin(facts.invitation, facts.host, serving.localId, { ticket, ...arrival, approved, share, back })
     this.port.changed()
     this.at('consented')
-    const joined = await helper
-      .request('join', joinFields(ticket, approved, came), engineLimits().joinDeadlineMs)
-      .catch((error) => {
-        // Refused, or that host was removed here: nothing to resume. Any other failure keeps the journal, as the host
-        // may have let this computer in before the answer was lost.
-        if (!row && (isRefusal(error) || isForgotten(error))) peers.dropJournal(facts.invitation)
-        throw isForgotten(error) ? removedWhileJoining() : error
-      })
-    return this.joined(row, facts, joined, share, back, approved, row ? undefined : serving?.localId)
+    const waiting = row ? this.joinsWaiting.rows : this.joinsWaiting.journals
+    const key = row ? row.localId : facts.invitation
+    waiting.add(key)
+    try {
+      const joined = await helper
+        .request('join', joinFields(ticket, approved, came), engineLimits().joinDeadlineMs)
+        .catch((error) => {
+          // Refused, or that host was removed here: nothing to resume. Any other failure keeps the journal, as the
+          // host may have let this computer in before the answer was lost.
+          if (!row && (isRefusal(error) || isForgotten(error))) peers.dropJournal(facts.invitation)
+          throw isForgotten(error) ? removedWhileJoining() : error
+        })
+      return this.joined(row, facts, joined, share, back, approved, row ? undefined : serving?.localId)
+    } finally {
+      // Until the answer moved the row on: a join that failed is the steps' and the next start's to repeat.
+      waiting.delete(key)
+    }
   }
 
   /**
@@ -935,6 +948,8 @@ export class EnginePairing {
           ? { ...found, state: 'granted' as const }
           : found
       if (row.state === 'consented') {
+        // Its Connect's own join still waits: that answer moves the row on.
+        if (this.joinsWaiting.rows.has(node)) return
         await this.rejoin(row)
         if (peers.get(node)?.state === 'consented') return
         continue
@@ -2110,7 +2125,9 @@ export class EnginePairing {
     // A ceremony's replace a stop cut short: the old pairing's grant goes by id and its row is pruned.
     for (const row of peers.inState('replaced')) await this.finishReplaced(row).catch(() => undefined)
     // A join sent beside an older pairing and not answered (a stop, a lost answer): asked again with its ticket.
-    for (const pending of peers.journaledJoins()) await this.resumeJournal(pending).catch(() => undefined)
+    for (const pending of peers.journaledJoins())
+      if (!this.joinsWaiting.journals.has(pending.invitation))
+        await this.resumeJournal(pending).catch(() => undefined)
     // A direction the owner removed stays removed: its grant goes before any owed row could take it back.
     for (const row of peers.all())
       if (row.revoking) await this.finishRevoke(row).catch(() => undefined)
