@@ -85,7 +85,10 @@ const isDiscovered = (v: unknown): boolean =>
 const member = exact({ memberId: id, name, role })
 const look: Rule = (v) =>
   typeof v === 'string' && v.length <= 64 && /^v1(?:\|[a-z0-9_]{1,16}){5}$/.test(v)
-const bot = exact({ botId: id, name, ownerMemberId: id, online: flag }, { look })
+const bot = exact(
+  { botId: id, name, ownerMemberId: id, online: flag },
+  { look, inactive: (v) => v === true }
+)
 const message = exact(
   { messageId: id, sequence, memberId: id, text },
   { botId: id, mentions: list(id, undefined, 32) }
@@ -418,7 +421,7 @@ export function validReply<M extends GroupMethod>(
     return (
       validSummary(result) &&
       members.get(result.myMemberId) === result.role &&
-      result.bots.every((b) => members.has(b.ownerMemberId))
+      result.bots.every((b) => members.has(b.ownerMemberId) && (!b.inactive || !b.online))
     )
   }
   if (!('channelId' in input) || result.channelId !== input.channelId) return false
