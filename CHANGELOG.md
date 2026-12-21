@@ -265,6 +265,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
 - One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 - Your Mousse ID now shows its picture and username in the sidebar and in Settings.
+- You can now change your Mousse ID picture to one of the 12 swirls in Settings → Devices.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

@@ -24,6 +24,9 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.plus.code',
   'netEngine.plus.refresh',
   'netEngine.plus.signOut',
+  // The Mousse ID picture: the default pictures Plus offers, and choosing one of them
+  'netEngine.plus.pictures',
+  'netEngine.plus.setPicture',
   'netEngine.removeEverywhere.plan',
   'netEngine.removeEverywhere',
   'netEngine.removeEverywhere.answer',
@@ -739,6 +742,18 @@ export interface NetEnginePlusProfile {
   avatarUrl?: string
   /** Plus's revision of the profile; a newer one replaces an older one. */
   revision: number
+}
+
+/**
+ * What choosing a picture that is not offered (any more) reads as: Plus no longer has it, or the daemon read no list
+ * since it or its helper started. The picker reads the list again once when it sees this.
+ */
+export const PICTURE_NOT_OFFERED = "That picture isn't offered any more. Pick another."
+
+/** One of the default pictures Plus offers (`plus.profile.defaults`): its id and where Plus serves it. */
+export interface NetEnginePlusPicture {
+  id: string
+  url: string
 }
 
 export interface NetEnginePlus {

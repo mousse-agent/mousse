@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import googleLogo from '../../assets/provider-icons/google-color.svg'
-import { AlertTriangle, Cloud, ExternalLink, Logout, RefreshCw, X } from '../../lib/icons'
+import { AlertTriangle, Cloud, ExternalLink, Image, Logout, RefreshCw, X } from '../../lib/icons'
 import { formatCountdown, secondsLeft } from '../../lib/countdown'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
@@ -18,6 +18,7 @@ import {
 import { HiddenEmail } from '../ui/HiddenEmail'
 import { PlusAvatar } from '../profiles/PlusAvatar'
 import { linkResultText, mousseRelayLine, planLine, plusNotices } from './plusRows'
+import { PlusPicturePicker } from './PlusPicturePicker'
 import './plus-sign-in.css'
 
 /** Where "Use a self-hosted relay" goes: Your own relay, under This computer → Reach. */
@@ -69,6 +70,8 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   const [email, setEmail] = useState('')
   const [pasting, setPasting] = useState(false)
   const [code, setCode] = useState('')
+  const [picking, setPicking] = useState(false)
+  const pictureButton = useRef<HTMLButtonElement>(null)
   const plus = status.plus
   const expiresAt = plus?.link?.expiresAt ? plus.link.expiresAt * 1000 : undefined
   const now = useNow(expiresAt !== undefined)
@@ -78,6 +81,12 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   useEffect(() => {
     if (!pending || linked) setError('')
   }, [pending, linked])
+  // Signing out, or a profile that goes away (signed in to a Plus without profiles), closes the picture picker, so it
+  // does not open again by itself.
+  const hasProfile = linked && !!plus?.profile
+  useEffect(() => {
+    if (!hasProfile) setPicking(false)
+  }, [hasProfile])
   if (!status.on || !plus?.configured) return null
   // The code stops working at its expiry: the card turns back to sign-in then, without waiting for the helper.
   const expired = expiresAt !== undefined && expiresAt <= now
@@ -297,6 +306,25 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
           }
           control={
             <span className="settings-icon-actions">
+              {/* A Plus without profiles (an older server) has no picture to change. */}
+              {plus.profile && (
+                <button
+                  ref={pictureButton}
+                  type="button"
+                  className="settings-icon-btn"
+                  title="Change picture"
+                  aria-label="Change picture"
+                  aria-expanded={picking}
+                  onClick={() => setPicking((open) => !open)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Escape' || !picking) return
+                    event.stopPropagation()
+                    setPicking(false)
+                  }}
+                >
+                  <Image size={14} />
+                </button>
+              )}
               <button
                 type="button"
                 className="settings-icon-btn"
@@ -322,7 +350,18 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
               </button>
             </span>
           }
-        />
+        >
+          {picking && plus.profile && (
+            <PlusPicturePicker
+              profile={plus.profile}
+              onClose={() => {
+                setPicking(false)
+                pictureButton.current?.focus()
+              }}
+              read={read}
+            />
+          )}
+        </SettingsRow>
         {status.automaticComputers !== undefined && (
           <SettingsRow
             title="Connect automatically to my other computers"
