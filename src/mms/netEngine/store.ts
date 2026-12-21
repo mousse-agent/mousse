@@ -205,6 +205,7 @@ export type EnginePeerChange = Partial<
   stoppedUsing?: true | null
   phoneBots?: EnginePeerRow['phoneBots']
   proofRefused?: ProofRefused | null
+  computerBinding?: string | null
 }
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
@@ -229,7 +230,8 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   revoking: 'revoking',
   stoppedUsing: 'stopped_using',
   phoneBots: 'phone_bots',
-  proofRefused: 'proof_refused'
+  proofRefused: 'proof_refused',
+  computerBinding: 'computer_binding'
 }
 
 /** Columns kept as JSON text; an empty list is stored as NULL. */

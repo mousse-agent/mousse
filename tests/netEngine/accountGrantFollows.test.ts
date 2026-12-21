@@ -1,5 +1,12 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { newId } from '../../src/shared/net'
+import { newId, type NodeId } from '../../src/shared/net'
+import { NetDatabase } from '../../src/mms/net/store/database'
+import { EnginePairing } from '../../src/mms/netEngine/pairing'
+import { EnginePeerStore } from '../../src/mms/netEngine/store'
+import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
 
 let made = 0
@@ -93,8 +100,9 @@ describe('access under a Plus account grant', () => {
     allow(owner, caller, 9307, 'c')
     await eventually(() => expect(rowFor(owner, caller)?.grant).toBe('9307'))
     const next = rowFor(owner, caller)!.localId
-    expect(next).not.toBe(node)
-    expect(policy(next)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
+    expect(next).toBe(node)
+    expect(rowFor(owner, caller)?.computerBinding).toBe('c'.repeat(64))
+    expect(policy(next)).toMatchObject(elevated)
     const engine = owner.mms.netEngine
     expect(engine.status().devices.find((d) => d.node === next)).toMatchObject({ automaticComputer: true })
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('1')
@@ -193,4 +201,173 @@ describe('access under a Plus account grant', () => {
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(rowFor(owner, phone)!.grant).toBe('9302'))
   }, 120_000)
+})
+
+describe('account-computer row stability across reconcileGrants', () => {
+  const ENDPOINT = '04'.padEnd(130, 'ab')
+  const BINDING_A = 'a'.repeat(64)
+  const BINDING_B = 'b'.repeat(64)
+
+  // Inputs: reconcile trigger (startup, account event, sign-out), account.status (absent, off, error,
+  // signed_out, active), grants.list (empty, same binding with new grant id, new binding), account.devices
+  // (includes endpoint, excludes endpoint).
+  function setup() {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-acct-stable-'))
+    const db = new NetDatabase({ profileDir: dir })
+    const peers = new EnginePeerStore(db)
+    const policies = new Map<NodeId, Record<string, unknown>>()
+    const tornDown: NodeId[] = []
+    const row = peers.add({
+      endpoint: ENDPOINT,
+      fingerprint: 'fp',
+      grant: '10',
+      name: 'Mac mini',
+      state: 'connected',
+      source: 'account',
+      computerBinding: BINDING_A,
+      pairedAt: 1
+    })
+    policies.set(row.localId, { maxPermissionMode: 'full', bots: 'use' })
+    let currentHelper: EngineHelper | undefined
+    const pairing = new EnginePairing({
+      peers,
+      helper: () => currentHelper,
+      sessions: {} as never,
+      teardown: (node) => tornDown.push(node),
+      changed: () => {},
+      automaticComputers: () => true,
+      levelSaved: (node) => policies.has(node),
+      applyAccess: (node, access) => {
+        policies.set(node, { ...access })
+      },
+      resetPolicy: (r) => {
+        policies.delete(r.localId)
+      }
+    } as never)
+    const makeHelper = (replies: {
+      grants: Array<Record<string, unknown>>
+      status?: Record<string, unknown>
+      members?: Array<Record<string, unknown>>
+    }): EngineHelper =>
+      ({
+        has: (feature: string) => feature === 'account-computers',
+        claim: () => {},
+        reattach: () => {},
+        request: async (op: string) => {
+          if (op === 'grants.list') return { grants: replies.grants }
+          if (op === 'account.status') return replies.status ?? {}
+          if (op === 'account.devices') return replies.members ? { members: replies.members } : {}
+          return {}
+        }
+      }) as unknown as EngineHelper
+    const use = (h: EngineHelper) => {
+      currentHelper = h
+      return h
+    }
+    const close = () => {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return { row, peers, policies, tornDown, pairing, makeHelper, use, close }
+  }
+
+  it('keeps the row and policy when grants are empty before Plus answers', async ({ onTestFinished }) => {
+    const s = setup()
+    onTestFinished(s.close)
+    const helper = s.use(s.makeHelper({ grants: [] }))
+    await s.pairing.reconcileGrants(helper, false, false)
+    expect(s.peers.get(s.row.localId)).toMatchObject({
+      localId: s.row.localId,
+      state: 'connected',
+      computerBinding: BINDING_A,
+      grant: '10'
+    })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.tornDown).toEqual([])
+    // Transient off / error states on account event also keep the row.
+    for (const state of ['off', 'error']) {
+      const h = s.use(s.makeHelper({ grants: [], status: { state } }))
+      await s.pairing.reconcileGrants(h, true, false)
+      expect(s.peers.get(s.row.localId)).toMatchObject({ localId: s.row.localId, state: 'connected' })
+      expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    }
+  })
+
+  it('reuses the same node id when the grant returns with a new grant id and the same binding', async ({
+    onTestFinished
+  }) => {
+    const s = setup()
+    onTestFinished(s.close)
+    await s.pairing.reconcileGrants(s.use(s.makeHelper({ grants: [] })), false, false)
+    const returned = s.use(
+      s.makeHelper({
+        grants: [
+          {
+            grant: 99,
+            identity: ENDPOINT,
+            source: 'account',
+            computer_binding: BINDING_A,
+            role: 'work',
+            expires_at: null
+          }
+        ],
+        status: { state: 'active' },
+        members: [{ identity: ENDPOINT, kind: 'computer' }]
+      })
+    )
+    await s.pairing.reconcileGrants(returned, true, false)
+    expect(s.peers.byEndpoint(ENDPOINT)).toMatchObject({
+      localId: s.row.localId,
+      grant: '99',
+      computerBinding: BINDING_A
+    })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+  })
+
+  it.each([
+    ['signedOut flag', true, undefined, undefined],
+    ['account.status signed_out', false, { state: 'signed_out' }, undefined],
+    ['active list excluding endpoint', false, { state: 'active' }, [{ identity: 'other', kind: 'computer' }]]
+  ])('prunes the account-only row on authoritative removal (%s)', async (_, signedOut, status, members) => {
+    const s = setup()
+    try {
+      const helper = s.use(s.makeHelper({ grants: [], status, members }))
+      await s.pairing.reconcileGrants(helper, true, signedOut)
+      expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
+      expect(s.policies.has(s.row.localId)).toBe(false)
+      expect(s.tornDown).toEqual([s.row.localId])
+    } finally {
+      s.close()
+    }
+  })
+
+  it('updates computerBinding in place on an active list while keeping localId and policy', async ({
+    onTestFinished
+  }) => {
+    const s = setup()
+    onTestFinished(s.close)
+    const helper = s.use(
+      s.makeHelper({
+        grants: [
+          {
+            grant: 42,
+            identity: ENDPOINT,
+            source: 'account',
+            computer_binding: BINDING_B,
+            role: 'work',
+            expires_at: null
+          }
+        ],
+        status: { state: 'active' },
+        members: [{ identity: ENDPOINT, kind: 'computer' }]
+      })
+    )
+    await s.pairing.reconcileGrants(helper, true, false)
+    expect(s.peers.byEndpoint(ENDPOINT)).toMatchObject({
+      localId: s.row.localId,
+      grant: '42',
+      computerBinding: BINDING_B
+    })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+  })
 })

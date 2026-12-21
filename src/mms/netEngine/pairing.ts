@@ -1926,14 +1926,24 @@ export class EnginePairing {
           !(typeof grant.expires_at === 'number' && grant.expires_at <= now))
         automatic.set(grant.identity, grant.computer_binding)
     }
+    const unlinked = signedOut || accountStatus?.state === 'signed_out'
     for (const row of this.port.peers.all()) {
       if (!isServingState(row.state) || !row.grant) continue
-      const removedAccount = row.source === 'account' && (signedOut ||
+      const removedAccount = row.source === 'account' && (unlinked ||
         (!accountIdentities.has(row.endpoint) && present && !present.has(row.endpoint)))
-      if (removedAccount || (row.computerBinding && row.computerBinding !== automatic.get(row.endpoint))) {
+      if (removedAccount) {
         this.port.teardown(row.localId)
         this.port.resetPolicy?.(row)
         this.port.peers.prune(row.localId)
+        this.port.changed()
+        continue
+      }
+      // Keep the row and its policy when the helper has not confirmed removal yet.
+      // A binding change on an active list updates computerBinding in place.
+      const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
+      if (row.computerBinding && nextBinding && nextBinding !== row.computerBinding &&
+          (!present || present.has(row.endpoint))) {
+        this.port.peers.update(row.localId, { computerBinding: nextBinding })
         this.port.changed()
       }
     }
