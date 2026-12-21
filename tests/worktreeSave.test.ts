@@ -12,7 +12,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
-import { finishSweepAsync, bringBackSavedAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
+import { finishSweepAsync, bringBackSavedAsync, releaseUnusedWorktreeAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
 import { resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import { WorktreeList, worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { takeSnapshotAsync } from '../src/mms/actions/snapshots'
@@ -151,14 +151,37 @@ async function threadWorktree(f: Awaited<ReturnType<typeof fixture>>, id: string
   return { thread, made }
 }
 
+test('a worktree nobody claimed is released with its empty save, but one with an edit Git was told to ignore keeps its save', async () => {
+  const untouched = (path: string) => async () => git(path, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching']) === '' ? undefined : 'written to'
+  // Untouched: saved, deleted, and the empty save and the record go.
+  const clean = await fixture()
+  const released = await releaseUnusedWorktreeAsync({ list: clean.list, path: clean.path, commonDir: join(clean.repo, '.git'), filters: true, untouched: untouched(clean.path) })
+  expect(released).toEqual({ released: true })
+  expect(existsSync(clean.path)).toBe(false)
+  expect(await clean.list.get(clean.record.id)).toBeUndefined()
+  expect(git(clean.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+  // An edit in a file marked assume-unchanged, which Git's status does not show: the save holds it and stays.
+  const f = await fixture()
+  git(f.path, ['update-index', '--assume-unchanged', 'a.txt'])
+  writeFileSync(join(f.path, 'a.txt'), 'edited, status says nothing\n')
+  expect(await untouched(f.path)()).toBeUndefined()
+  const kept = await releaseUnusedWorktreeAsync({ list: f.list, path: f.path, commonDir: join(f.repo, '.git'), filters: true, untouched: untouched(f.path) })
+  expect(kept).toHaveProperty('saved')
+  const record = (await f.list.get(f.record.id))!
+  expect(record.state.kind).toBe('saved')
+  const commit = record.state.kind === 'saved' ? record.state.save.commit : ''
+  expect(git(f.repo, ['cat-file', 'blob', `${commit}:a.txt`])).toBe('edited, status says nothing')
+})
+
 describe('with the fixture as the Mousse home', () => {
   const previous = process.env.MOUSSE_HOME
   afterEach(() => { if (previous === undefined) delete process.env.MOUSSE_HOME; else process.env.MOUSSE_HOME = previous })
 
   test.each([
-    ['found lost by the start-up check', true],
-    ['deleted while the service runs', false]
-  ])('a worktree deleted outside Mousse (%s) is rebuilt for the next turn from the thread\'s latest turn snapshot', async (_name, checked) => {
+    ['found lost by the start-up check', 'checked'],
+    ['deleted while the service runs', 'running'],
+    ['with no record: an older version retired it, or it was deleted before the list', 'unlisted']
+  ] as const)('a worktree deleted outside Mousse (%s) is rebuilt for the next turn from the thread\'s latest turn snapshot', async (_name, how) => {
     const f = await fixture()
     process.env.MOUSSE_HOME = f.home
     const { thread, made } = await threadWorktree(f, 'lost-thread')
@@ -168,8 +191,9 @@ describe('with the fixture as the Mousse home', () => {
     git(f.repo, ['update-ref', made.retainedRef, snapshot.sha])
     rmSync(made.worktreePath, { recursive: true, force: true })
     const list = worktreeListFor(f.home)
-    if (checked) await list.check()
-    expect((await list.atPath(made.worktreePath))!.state.kind).toBe(checked ? 'lost' : 'live')
+    if (how === 'checked') await list.check()
+    if (how === 'unlisted') await list.forget((await list.atPath(made.worktreePath))!.id)
+    expect((await list.atPath(made.worktreePath))?.state.kind).toBe(how === 'checked' ? 'lost' : how === 'running' ? 'live' : undefined)
 
     const context = await new WorkspaceResolver(thread, 'lost-thread', f.repo, 'worktree').resolve('agent', 'main')
     expect(context.workspacePath).toBe(made.worktreePath)

@@ -28,8 +28,8 @@ export interface UnclaimedFolder {
  * Every folder in Mousse's worktree folders (its own and the chosen ones that are connected) that no record on the
  * worktree list names, whatever the record's state or profile (`listed`: the records' paths). A folder that holds a
  * listed worktree (a thread's folder with its worktree inside) is looked into, one level, so what sits beside the
- * worktree is found too. An empty folder, a link, and what is left of Mousse's own work in progress (a folder renamed
- * aside to be deleted) are left out. Reads only.
+ * worktree is found too. An empty folder, a link, and a worktree a save is deleting (renamed aside) are left out. Reads
+ * only.
  */
 export async function unclaimedFolders(home: string, listed: readonly string[]): Promise<UnclaimedFolder[]> {
   const listedReal = await Promise.all(listed.map((path) => canonicalPathAsync(path)))
@@ -54,8 +54,8 @@ export async function unclaimedFolders(home: string, listed: readonly string[]):
     for (const name of names.sort()) {
       // A repository's folder in a chosen worktree folder holds its agents' folder and its marker beside the worktrees.
       if (kind === 'folder' && isReservedInRepositoryFolder(name)) continue
-      // A folder renamed aside while it is deleted (a trim, a sweep, a removal or a cleanup): Mousse's own, finished by it.
-      if (/\.(mousse-trim|mousse-remove|sweep)-[0-9a-f]+$/i.test(name) || name.startsWith('.deleting-')) continue
+      // A worktree renamed aside while its save deletes it: Mousse's own, finished by the next run (`finishSweepsAsync`).
+      if (/^\..+\.sweep-[0-9a-f]+$/i.test(name)) continue
       await visit(join(folder, name), `${kind === 'folder' ? basename(folder) : kind}/${name}`, 0)
     }
   }

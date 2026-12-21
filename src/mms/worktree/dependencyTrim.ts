@@ -6,7 +6,6 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readOnlyGitAsync } from '../git/readOnlyGit'
 import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
 import { assertLifecyclePathAsync } from '../lifecycle/ResourceLifecycleStore'
-import { measureTree, type Measurement } from '../lifecycle/diskMeasure'
 import { IGNORED_LISTING_ARGS, parseIgnoredListing } from './ignoredContent'
 
 /**
@@ -114,21 +113,6 @@ export async function checkTrimFolders(worktree: string, mounts: readonly string
     else result.folders.push({ folder, link: found.link })
   }
   return result
-}
-
-/** The space the folders hold, as removing them frees it (`measureTree` in reclaim mode), within one time budget. A link holds none. */
-export async function measureTrimFolders(root: string, folders: readonly TrimFolder[], budgetMs: number, measure: typeof measureTree = measureTree): Promise<Pick<Measurement, 'bytes' | 'files' | 'estimated' | 'partial'>> {
-  const total = { bytes: 0, files: 0, estimated: false, partial: false }
-  const deadline = Date.now() + budgetMs
-  for (const { folder, link } of folders) {
-    if (link) continue
-    const left = deadline - Date.now()
-    if (left <= 0) { total.partial = true; break }
-    const measured = await measure(resolve(root, folder), { mode: 'reclaim', budgetMs: left })
-    total.bytes += measured.bytes; total.files += measured.files
-    total.estimated ||= measured.estimated; total.partial ||= measured.partial
-  }
-  return total
 }
 
 /**

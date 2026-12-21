@@ -9,7 +9,7 @@ import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { IGNORED_COPY_LIMITS } from '../src/mms/worktree/ignoredContent'
-import { cleanupMarkerPath, readCleanupMarker, StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
+import { StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
 import { takeTrimNote, trimJournalPath } from '../src/mms/worktree/dependencyTrim'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
@@ -50,7 +50,6 @@ interface FixtureOptions {
   codeHost?: { cachedDefaultBranch(cwd: string): string | undefined }
   thread?: Record<string, unknown>
   measure?: typeof measureTree
-  probeRemoval?: (worktreePath: string) => string | undefined
 }
 
 function fixture(options: FixtureOptions = {}) {
@@ -81,7 +80,7 @@ function fixture(options: FixtureOptions = {}) {
   const thread = { id: 'task', name: 'Task one', projectId: 'project-1', createdAt: OLD.toISOString(), ...options.thread }
   const service = new StorageCleanupService({
     store, threads: { getThread: (id) => id === 'task' && options.listed !== false ? thread as never : undefined }, policy,
-    idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure, probeRemoval: options.probeRemoval
+    idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure
   })
   const f = { root, home, location, repo, repositoryId, worktree, branch, sha, store, coordinator, clockState, policy, service, thread, now, list, admin }
   age(f)
@@ -176,6 +175,19 @@ describe('unused worktrees are saved, removed, and come back', () => {
     expect(existsSync(join(f.worktree, 'node_modules'))).toBe(false)
     expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toContain('<<<<<<<')
     expect((await f.list.get('record-task'))!.state.kind).toBe('trimmed')
+  }, 60_000)
+
+  it('never trims, saves or removes one Git has locked', async () => {
+    const f = fixture(); setPolicy(f, { worktrees: { removeDays: 14, trimDays: 3 } })
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
+    mkdirSync(join(f.worktree, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'), 'x')
+    git(f.repo, ['worktree', 'lock', '--reason', 'on a removable drive', f.worktree])
+    f.clockState.offset = 40 * DAY
+    const report = await f.service.run('manual')
+    expect(item(report, 'worktree-unused')).toMatchObject({ outcome: 'kept', reason: 'Locked in Git' })
+    expect(item(report, 'worktree-trim')).toMatchObject({ outcome: 'kept', reason: 'Locked in Git' })
+    expect(existsSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'))).toBe(true)
+    expect((await f.list.get('record-task'))!.state.kind).toBe('live')
   }, 60_000)
 })
 

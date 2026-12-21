@@ -21,9 +21,9 @@ import { UndoRetentionService } from './UndoRetentionService'
  * A copy of what an action is about to remove, kept before it removes anything, under the same
  * `refs/mousse/preserved/<operation>-<12 hex>` refs a restore keeps files under (`preservedFiles.ts`). The operation is
  * recorded in its owner's journal (a thread's; the project's own for the person's checkout, `projectKeptFilesOwner`; or a
- * dispatch's own for its worktree, `dispatchKeptFilesOwner`), so the copy is that owner's: the hourly Undo retention
- * sweep deletes it after the owner's Undo window, and a purge of a thread lists it. Discard keeps one; worktree cleanup
- * keeps one of a worktree's ignored files before it removes the worktree.
+ * dispatch's own for its worktree, `dispatchKeptFilesOwner`, which older versions kept), so the copy is that owner's: the
+ * hourly Undo retention sweep deletes it after the owner's Undo window, and a purge of a thread lists it. Discard keeps
+ * one.
  *
  * The copy is one commit laid out the way `git stash` lays one out:
  * - its tree is the working versions, each file's exact bytes on disk: no line-ending conversion, filter or `ident` is
@@ -1163,21 +1163,13 @@ const DISPATCH_IDENTITY = /^dsp_[0-9a-z]{26}$/
 interface DispatchOwnerRecord { schemaVersion: 1; dispatchId: string; folders: string[] }
 
 /**
- * The folder whose journal owns the copy a dispatch keeps of its worktree's ignored files before the worktree is
- * removed. The dispatch's record is in the network database, which a journal cannot live in, so its owner is a folder
- * of its own in the profile, beside the projects' owners; the copies expire after its Undo window like theirs.
+ * The folder whose journal owns the copy an older version's dispatch kept of its worktree's ignored files before the
+ * worktree was removed. The dispatch's record is in the network database, which a journal cannot live in, so its owner
+ * is a folder of its own in the profile, beside the projects' owners; the copies expire after its Undo window like theirs.
  */
 export function dispatchKeptFilesOwner(home: string, dispatchId: string): string {
   if (!DISPATCH_IDENTITY.test(dispatchId)) throw new Error('A dispatch id names the folder that keeps its copies.')
   return join(home, OWNERS_FOLDER, DISPATCH_OWNERS, dispatchId)
-}
-
-/** Notes that the dispatch's copies are kept in the repository of `top` (its main folder), so the hourly sweep finds them. */
-export function registerDispatchKeptFilesFolder(owner: string, dispatchId: string, top: string): void {
-  const path = join(owner, OWNER_RECORD)
-  const record = readDispatchOwnerRecord(path) ?? { schemaVersion: 1, dispatchId, folders: [] }
-  const folder = resolve(top)
-  if (!record.folders.includes(folder)) atomicWriteJsonSync(path, { ...record, folders: [...record.folders, folder] } satisfies DispatchOwnerRecord)
 }
 
 function readDispatchOwnerRecord(path: string): DispatchOwnerRecord | undefined {

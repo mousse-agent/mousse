@@ -672,30 +672,6 @@ export class ThreadDbEngine {
     })
   }
 
-  /**
-   * All three lifecycle records (`agents`, `sessions`, and artifact-bearing `messages`) in a single database open,
-   * avoiding three open/close cycles per thread during inventory scans.
-   */
-  readLifecycleRecords(dir: string, needles: string[] = []): { agents?: unknown; sessions?: unknown; messages: unknown[] } {
-    return this.withRecordDb(dir, (db) => {
-      const stateRows = db.prepare("SELECT key, payload FROM state WHERE key IN ('agents', 'sessions')").all() as Array<{ key: string; payload: string }>
-      let agents: unknown
-      let sessions: unknown
-      for (const row of stateRows) {
-        const value = JSON.parse(row.payload) as unknown
-        if (row.key === 'agents') agents = value
-        else if (row.key === 'sessions') {
-          sessions = Array.isArray(value)
-            ? value.map((header) => { const { $history: _history, $context: _context, ...rest } = header as Record<string, unknown>; return rest })
-            : value
-        }
-      }
-      const where = needles.map(() => 'instr(payload, ?) > 0').join(' OR ') || '1'
-      const rows = db.prepare(`SELECT payload FROM items WHERE coll = 'm' AND (${where}) ORDER BY ord, rid`).all(...needles) as Array<{ payload: string }>
-      return { agents, sessions, messages: rows.map((row) => JSON.parse(row.payload)) }
-    })
-  }
-
   /** Modification time of the database and its WAL, whichever is later. */
   modifiedAt(dir: string): number {
     let latest = 0

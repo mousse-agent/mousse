@@ -70,8 +70,6 @@ export type StorageCleanupRule =
 
 export interface StorageCleanupItem {
   rule: StorageCleanupRule
-  /** What a confirmed plan names this item by (`worktree:<record>`, `worktree-trim:<record>`). */
-  key?: string
   threadId?: string
   projectId?: string
   label: string
