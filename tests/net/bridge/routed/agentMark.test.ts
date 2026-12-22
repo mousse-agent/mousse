@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { RoutedAgentMark } from '../../../../src/shared/bridge/routed'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
-import { cleanUpBlockedDevice } from '../../../../src/mms/bridge/routed/blockCleanup'
+import { cleanUpDevice } from '../../../../src/mms/bridge/routed/deviceCleanup'
 import { normalizeQueuedMessages } from '../../../../src/mms/queue/ThreadMessageQueue'
 import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX } from '../../../../src/mms/run/mcp/appTools/agentMessage'
@@ -285,7 +285,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
       orchestrator.remoteSenderPolicy = real
     }
     // What the device's agents left waiting on other threads goes too.
-    expect((await cleanUpBlockedDevice(t.owner, t.callerNode)).held).toBeGreaterThanOrEqual(1)
+    expect((await cleanUpDevice(t.owner, t.callerNode, { runs: true })).held).toBeGreaterThanOrEqual(1)
     expect(t.owner.runEngine.chains.getHold(other.holdId)?.status).toBe('stopped')
     expect(t.owner.orchestrator.getTurnState(id).chainHold).toBeUndefined()
   }, 120_000)

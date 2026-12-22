@@ -68,14 +68,14 @@ describe('bots on two computers', () => {
     expect(await recentChat(laptop, loki)).toContain('<quoted from="bot Alpha">\nLogged it as bug 12.\n</quoted>')
   }, 180_000)
 
-  it('where access forbids it, the bot is told why: a bot no longer shared, then no bot access at all', async () => {
+  it('where access forbids it, the bot is told why: a bot no longer shared, then the computer blocked', async () => {
     // The PC takes Alpha from the laptop's reach while the laptop still lists it: the PC decides.
     pc.mms.botDeviceAccess.set(alpha, { mode: 'chosen', nodes: [] })
     await expect(laptop.mms.otherComputersBots!.send(pcOnLaptop, alpha, message(loki, 'Still failing.', 3))).rejects.toMatchObject({ code: 'bot_not_shared' })
     await vi.waitFor(() => expect(laptop.mms.personalBots!.tools.bots!.elsewhere!()).toEqual([{ computer: expect.any(String), status: 'none_shared', note: expect.stringContaining('shared with this computer') }]), { timeout: 30_000 })
 
     pc.mms.botDeviceAccess.set(alpha, { mode: 'chosen', nodes: [laptopOnPc] })
-    await pc.dispatch('bridge.policy', { node: laptopOnPc, bots: 'off' }, true)
+    await pc.dispatch('bridge.policy', { node: laptopOnPc, blocked: true }, true)
     await vi.waitFor(() => expect(laptop.mms.personalBots!.tools.bots!.elsewhere!()).toEqual([{ computer: expect.any(String), status: 'no_access', note: expect.stringContaining("doesn't let this computer reach its bots") }]), { timeout: 30_000 })
     expect(laptop.mms.personalBots!.tools.bots!.list(loki)).toEqual([])
     expect(rows(pc, alpha)).toHaveLength(1)

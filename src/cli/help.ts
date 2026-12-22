@@ -347,9 +347,10 @@ computer's profile instead, and --local-profile picks this computer's.
 status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
 computers. A <device> is a device's id, its name or the start of its identity.
 invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
-you to confirm. --way is the one way that computer may use to reach this one (same network, Tailscale, port
-forward, tunnel or relay); its Routes in Settings > Devices can allow more later. It waits until the pairing finishes, the code expires or you press Ctrl+C, which ends the invitation.
-join opens a link from Let a device in: it shows the other computer's name (as the link gives it) and id, and asks
+you to confirm. --way is how that computer finds this one now (same network, Tailscale, port forward,
+tunnel or relay); once paired it may use every way that is on. It waits until the pairing finishes, the
+code expires or you press Ctrl+C, which ends the invitation.
+join opens a link from Add a device: it shows the other computer's name (as the link gives it) and id, and asks
 whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
 asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are
 checked at the terminal only, never from an argument or a pipe; without a terminal join refuses. --yes skips only
@@ -436,7 +437,7 @@ export const BRIDGE_HELP = `Usage:
   mousse-cli bridge connect <node-id>
   mousse-cli bridge disconnect <node-id>
   mousse-cli bridge limits <node-id> [--max-mode ask|accept_edits|auto|full] [--terminal on|off]
-    [--editor on|off] [--bots off|use|full] [--agent-reach none|launched|all] [--work on|off]
+    [--editor on|off] [--agent-reach none|launched|all] [--work on|off]
   mousse-cli bridge caps <node-id> --caps read,chat,write,settings
   mousse-cli bridge kind <node-id> computer|phone
   mousse-cli bridge threads [on|off]
@@ -462,11 +463,9 @@ threads turns on (or off) whether your other computers may work on this computer
 without an argument it shows the setting. It is on by default and only changes this computer.
 Only the current authority can invite, revoke or rename nodes, change capabilities or set a
 device's kind. block, unblock and limits act on this computer only, on any computer: a blocked
-device is refused every Bridge call and stream here until unblocked. limits --bots sets one
-device's reach to the personal bots on this computer: off reaches none, use chats with them,
-answers their questions, stops them and reads their chat, memory, browser and applets, and full
-also renames, sets up, pauses, deletes and makes them. limits --work off lets one device view
-threads only: it can't start, send to, change or stop threads here.
+device is refused every Bridge call and stream here until unblocked. limits --work off lets one
+device view threads only: it can't start, send to, change or stop threads here. Each bot's Devices
+says which devices use it; a device with --work on and --max-mode full also sets bots up here.
 connect and disconnect also act on this computer only: a device of your list that is not
 connected here gets nothing from it, and two computers open no session until each connected the
 other. Disconnect ends the device's streams and editor connections here; what it started runs on.

@@ -42,15 +42,9 @@ export function rootedInWebhook(facts: RunTreeFacts, runId: string): boolean {
       seen.add(current)
       const run = safe(() => facts.run(current))
       if (!run) return true
-      const causes = run.source === 'delegation'
-        ? [safe(() => facts.parentRunOf(current))]
-        : CONTINUATION_SOURCES.has(run.source) && run.continuationOf
-          ? [run.continuationOf]
-          : run.source === 'wake'
-            ? safe(() => facts.wakeCauses(current)) ?? [undefined]
-            : []
+      const causes = causesOf(facts, current, run)
       if (causes.some((cause) => cause === undefined)) return true
-      const chain = run.agentChain?.startsWith('chain:') ? run.agentChain.slice('chain:'.length) : undefined
+      const chain = chainStartOf(run)
       if (run.sentByAgent && (!chain || chain === current)) return true
       const all = [...(causes as string[]), ...(chain && chain !== current ? [chain] : [])]
       if (run.source === 'schedule' && scheduledReceiptIsWebhook(run.clientRequestId)) return true
@@ -59,6 +53,34 @@ export function rootedInWebhook(facts: RunTreeFacts, runId: string): boolean {
     frontier = next
   }
   return false
+}
+
+/** The runs that directly caused `runId`; undefined for one that can't be read. */
+function causesOf(facts: RunTreeFacts, runId: string, run: RunTreeNode): Array<string | undefined> {
+  if (run.source === 'delegation') return [safe(() => facts.parentRunOf(runId))]
+  if (CONTINUATION_SOURCES.has(run.source) && run.continuationOf) return [run.continuationOf]
+  return run.source === 'wake' ? (safe(() => facts.wakeCauses(runId)) ?? [undefined]) : []
+}
+
+/** The run that started the chain of agent messages `run` is in. */
+const chainStartOf = (run: RunTreeNode): string | undefined =>
+  run.agentChain?.startsWith('chain:') ? run.agentChain.slice('chain:'.length) : undefined
+
+/** `runId` and every run it comes from, the nearest first, as far back as this computer's records go. */
+export function runLineage(facts: RunTreeFacts, runId: string): Array<{ threadId: string; runId: string }> {
+  const lineage = new Map<string, { threadId: string; runId: string }>()
+  let frontier = [runId]
+  for (let depth = 0; frontier.length && depth < MAX_DEPTH; depth += 1) {
+    const next: Array<string | undefined> = []
+    for (const current of frontier) {
+      const run = lineage.has(current) ? undefined : safe(() => facts.run(current))
+      if (!run) continue
+      lineage.set(current, { threadId: run.threadId, runId: current })
+      next.push(...causesOf(facts, current, run), chainStartOf(run))
+    }
+    frontier = next.filter((id): id is string => id !== undefined)
+  }
+  return [...lineage.values()]
 }
 
 function safe<T>(read: () => T): T | undefined {

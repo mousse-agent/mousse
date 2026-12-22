@@ -172,7 +172,7 @@ import { MessageVault } from './groups/messageVault'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
-import { GroupBotBridge, fileBridgeStore } from './groups/bots/GroupBotBridge'
+import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
@@ -191,7 +191,6 @@ import type { EditorAsksPort } from './protocol/editorAsksPort'
 import type { BotReachPort } from './protocol/botReachPort'
 import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
-import { PhoneBotOffers } from './bots/definitions/PhoneBotOffers'
 import { BotOfferAccessStore } from './bots/definitions/BotOfferAccessStore'
 import { ensureBuiltInBots, renameOldDefaultBot } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
@@ -530,25 +529,6 @@ export class MmsProfileServices {
   }
 
   /**
-   * Puts a phone on every bot here (each bot's About → Devices), or takes it off all of them, in one write: the answer
-   * to a paired phone's bot access question, and a phone of the account given bot access (`offerBotsToPhones`).
-   */
-  setPhoneBotAccess(node: string, enabled: boolean): void {
-    const bots = this.personalBots
-    if (!bots) throw new Error('Bots are unavailable on this computer.')
-    const ids = bots.botIds()
-    this.botDeviceAccess.setPhoneAccess(ids, node, enabled)
-    // The lists are written: telling each bot is best effort, so a caller never takes the write as not done.
-    for (const id of ids) {
-      try {
-        bots.reachChanged(id)
-      } catch (error) {
-        console.warn('a bot could not hear its devices changed', { botId: id, error: error instanceof Error ? error.message : String(error) })
-      }
-    }
-  }
-
-  /**
    * The one-time move to explicit Devices lists (`BotDeviceAccessStore.snapshot`): every bot that reached every device
    * ("All my devices", or no choice stored) gets the owner's other devices linked now, so nobody loses a bot they reached
    * and a device linked later reaches none. Until then such a bot reaches this computer alone. A profile with no
@@ -643,8 +623,6 @@ export class MmsProfileServices {
   readonly usageLimits = new UsageLimitTracker()
   /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
   readonly botDeviceAccess: BotDeviceAccessStore
-  /** The phones already put on every bot once (`offerBotsToPhones`). */
-  readonly phoneBotOffers: PhoneBotOffers
   /** Which bots here take offered messages (issue #2490); Make private closes a bot. */
   readonly botOfferAccess: BotOfferAccessStore
   /** Pin, hide, mute and marked unread on every bot this computer lists, in `<profile>/bots/bot-marks.json`. */
@@ -1021,9 +999,8 @@ export class MmsProfileServices {
     })
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'), undefined, {
       key: (node) => this.netEngine?.deviceKey(node as NodeId) ?? node,
-      active: (key) => this.netEngine?.activeDeviceNode(key)
+      pairings: (key) => this.netEngine?.devicePairings(key) ?? []
     })
-    this.phoneBotOffers = new PhoneBotOffers(join(homeDir, 'bots'))
     this.botOfferAccess = new BotOfferAccessStore(join(homeDir, 'bots'))
     // Read on first use (the Bots list asks once it shows), never here.
     this.botMarks = new BotMarksStore(join(homeDir, 'bots'))
@@ -1189,7 +1166,9 @@ export class MmsProfileServices {
       // Naming a new bot: one short call on the model its activations would use.
       oneShot: ({ selection, prompt, signal }) => botNameOneShot(harness, { selection, prompt, ...(signal ? { signal } : {}) }),
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
-      instructions: (bot) => botInstructions({ ...bot, homeFolder: homedir() }),
+      // Read at every call of a turn that answers in a chat Group (the bindings are made below, like the book).
+      groupTools: (turn) => this.groupBotBindings?.toolsFor(turn) ?? [],
+      instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
       // No internet: a bot waits instead of failing. One monitor decides for every bot turn, from what their providers
       // send and, only when nothing got through, a DNS lookup and a connection (never a model call).
@@ -1902,7 +1881,6 @@ export class MmsProfileServices {
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,
       bridge: () => this.bridgeService,
-      setPhoneBotAccess: (node, enabled) => this.setPhoneBotAccess(node, enabled),
       botDeviceAccess: this.botDeviceAccess,
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
@@ -4185,6 +4163,12 @@ export class MmsProfileServices {
     }
   }
 
+  private groupBotBridge?: GroupBotBridge
+  /** Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). */
+  async noteGroupBot(binding: GroupBotBinding): Promise<void> {
+    await this.groupBotBridge?.note(binding)
+  }
+
   private startGroupBotBridge(): void {
     const engine = this.personalBots
     const store = this.personalBotStore
@@ -4204,6 +4188,7 @@ export class MmsProfileServices {
       // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
       (binding) => bindings().find((b) => b.groupId === binding.groupId && b.botId === binding.botId)
     )
+    this.groupBotBridge = bridge
     const start = () => {
       const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
       void runner.start()

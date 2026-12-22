@@ -5,7 +5,7 @@
  * (`devicesAccess`); this computer only shows what it answered.
  */
 import { accessPresetOf } from '../net/accessPresets'
-import type { AgentReach, BotLevel, BridgeNodePolicy } from '../net/local'
+import type { AgentReach, BridgeNodePolicy } from '../net/local'
 import type { PermissionMode } from '../permissionMode'
 
 /** The routed rows: one read and one durable write per owner operation. */
@@ -40,7 +40,6 @@ export interface RemoteDevicePolicyChange {
   maxPermissionMode?: PermissionMode
   terminal?: boolean
   editor?: boolean
-  bots?: BotLevel
   agentReach?: AgentReach
   work?: boolean
 }
@@ -48,7 +47,6 @@ export const REMOTE_POLICY_FIELDS: ReadonlyArray<keyof RemoteDevicePolicyChange>
   'maxPermissionMode',
   'terminal',
   'editor',
-  'bots',
   'agentReach',
   'work'
 ]
@@ -69,8 +67,6 @@ export interface RemoteDevice {
   revision: string
   /** This row is the computer that reads it. */
   caller?: true
-  /** Its access there was saved, but networking there has not applied it yet. */
-  pending?: true
   /** Its removal there started and has not finished (Remove again finishes it). */
   removing?: true
 }
@@ -119,7 +115,6 @@ export const policyRevision = (policy: BridgeNodePolicy): string =>
     policy.maxPermissionMode,
     policy.terminal,
     policy.editor,
-    policy.bots ?? null,
     policy.agentReach ?? null,
     policy.work ?? null
   ])

@@ -88,8 +88,13 @@ export interface BotRunsOnChoices {
   /** The service takes `sandbox` on `bots.create` (New bot's Sandbox step). Absent from an older service, which refuses the key. */
   sandboxOnCreate?: true
   /**
-   * The owner's other devices (phones too), for New bot's Devices step, which shows only when there is at least one: a
-   * new bot reaches this computer alone plus the ones ticked there. Absent when there are none, from `bots.model.get`,
+   * The owner's last new bot is on every device: New bot's "All my devices" starts on. Absent otherwise, and from
+   * `bots.model.get`.
+   */
+  lastEveryDevice?: true
+  /**
+   * The owner's other devices (phones too), for New bot's Devices step: a new bot reaches this computer alone plus the
+   * ones ticked there, or every device. Absent when there are none, from `bots.model.get`,
    * and from an older service.
    */
   devices?: BotDeviceChoice[]

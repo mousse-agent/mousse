@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { computerFailureKind, type ComputerFailureKind } from '../../shared/bridge/computerErrors'
+import { runningWorkOf, type RunningWork } from '../../shared/bridge/workRunning'
 import type { ComputerProjectList } from '../../shared/bridge/computerProjects'
 import {
   DEVICES_CHANGED_THERE,
@@ -191,6 +192,14 @@ export function devicesSupport(list: ComputerProjectList | undefined): DevicesSu
   return list.kind === 'ready' && list.live ? 'update' : 'unknown'
 }
 
+export interface DevicesWriteOptions {
+  requestId?: string
+  /** The same request sent again, after its answer was lost. */
+  retry?: boolean
+  onNeedsConfirm?: () => void
+  onWorkRunning?: (work: RunningWork) => void
+}
+
 let counter = 0
 const newRequestId = (): string =>
   `devices-${Date.now().toString(36)}-${(counter += 1).toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -213,7 +222,8 @@ function refusalWords(error: unknown, name: string): string {
  * Sends one change for the control `key`, held on its spinner until that computer's receipt and a read after it: the
  * page then shows what that computer holds. A refusal shows its value again with why; a lost answer stays "may have
  * happened" with its request id until `retryDevicesWrite`. A change that would end this computer's Full control there
- * needs `confirmed` (asked before; `onNeedsConfirm` when that computer still asks).
+ * needs `confirmed` (asked before; `onNeedsConfirm` when that computer still asks). One that would leave the device's
+ * threads running there with more access is refused with them (`onWorkRunning`) until the change says `running`.
  */
 export async function writeRemoteDevices(
   node: string,
@@ -221,9 +231,7 @@ export async function writeRemoteDevices(
   key: string,
   method: RemoteDevicesWrite,
   params: Record<string, unknown>,
-  requestId: string = newRequestId(),
-  onNeedsConfirm?: () => void,
-  retry = false
+  { requestId = newRequestId(), retry, onNeedsConfirm, onWorkRunning }: DevicesWriteOptions = {}
 ): Promise<void> {
   setWrite(node, key, { kind: 'saving', requestId })
   try {
@@ -245,6 +253,12 @@ export async function writeRemoteDevices(
       onNeedsConfirm()
       return
     }
+    const work = runningWorkOf(error)
+    if (work && onWorkRunning) {
+      setWrite(node, key, undefined)
+      onWorkRunning(work)
+      return
+    }
     setWrite(node, key, { kind: 'refused', why: refusalWords(error, name) })
     // Whatever was refused, the page shows what is stored there now.
     void readRemoteDevices(node, true)
@@ -259,7 +273,7 @@ export async function writeRemoteDevices(
 export function retryDevicesWrite(node: string, name: string, key: string): Promise<void> {
   const write = useRemoteDevicesStore.getState().byNode[node]?.writes[key]
   if (write?.kind !== 'uncertain') return Promise.resolve()
-  return writeRemoteDevices(node, name, key, write.method, write.params, write.requestId, undefined, true)
+  return writeRemoteDevices(node, name, key, write.method, write.params, { requestId: write.requestId, retry: true })
 }
 
 /** Forgets a refusal's words once a new change of the same control starts. */

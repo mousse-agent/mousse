@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 /**
- * The controls of which devices reach a bot, on the screens a person uses: About → Devices (each bot), Make private in
- * the bot's menu, and Bots on this computer under each device in Settings → Devices. Each saves what was picked, and
- * nothing else.
+ * The controls of which devices reach a bot, on the screens a person uses: About → Devices (each bot) and Make private
+ * in the bot's menu. Each saves what was picked, and nothing else.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -14,7 +13,6 @@ import { fakeBots, installPreload, summary, type FakeBots } from './fakeBotsClie
 const { BotAboutPanel } = await import('../../src/renderer/components/bots/BotAboutPanel')
 const { BotMenu } = await import('../../src/renderer/components/bots/BotMenu')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
-const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 
 let root: Root
 let host: HTMLElement
@@ -44,7 +42,7 @@ describe('About → Devices', () => {
       access: { mode: 'this_computer' },
       devices: [
         { node: 'nod_pocket', name: 'Pocket', kind: 'phone' },
-        { node: 'nod_tablet', name: 'Tablet', kind: 'computer', botsOff: true }
+        { node: 'nod_tablet', name: 'Tablet', kind: 'computer' }
       ]
     }
     installPreload(fake)
@@ -59,6 +57,7 @@ describe('About → Devices', () => {
     await flush()
   }
   const toggle = (name: string) => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name} reaches Server keeper"]`)
+  const every = () => host.querySelector<HTMLButtonElement>('[data-testid="bot-device-every"] [role="switch"]')
   const ticks = () => [...host.querySelectorAll('[data-testid="bot-about-device"] [role="switch"]')].map((item) => item.getAttribute('aria-checked'))
   const saves = () => fake.calls.filter(([name]) => name === 'setDevices')
 
@@ -69,10 +68,26 @@ describe('About → Devices', () => {
     await click(toggle('Tablet'))
     expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'chosen', nodes: ['nod_pocket', 'nod_tablet'] }])
     expect(ticks()).toEqual(['true', 'true'])
+    // Each save says which devices the page showed, so nothing of any other one changes.
+    expect(vi.mocked(fake.client.setDevices).mock.lastCall?.[2]).toEqual({ listed: ['nod_pocket', 'nod_tablet'] })
     await click(toggle('Pocket'))
     await click(toggle('Tablet'))
     expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'this_computer' }])
     expect(ticks()).toEqual(['false', 'false'])
+  })
+
+  it('All my devices is saved as one choice; turned off, the devices that reach the bot keep it', async () => {
+    fake.devices.b1 = { access: { mode: 'every_device', except: ['nod_spare'] }, devices: [...fake.devices.b1!.devices, { node: 'nod_laptop', name: 'Laptop', kind: 'computer' }, { node: 'nod_spare', name: 'Spare', kind: 'computer' }] }
+    await show()
+    expect(every()?.getAttribute('aria-checked')).toBe('true')
+    expect(ticks()).toEqual([])
+    expect(host.querySelector('[data-testid="bot-device-every"]')?.textContent).toContain('not Spare')
+    await click(every())
+    // Spare was taken out: it is not turned on by this.
+    expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'chosen', nodes: ['nod_pocket', 'nod_tablet', 'nod_laptop'] }])
+    expect(ticks()).toEqual(['true', 'true', 'true', 'false'])
+    await click(every())
+    expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'every_device' }])
   })
 
   it('a refused change goes back to what was saved and says why', async () => {
@@ -132,69 +147,5 @@ describe('Make private in the bot\'s menu', () => {
     expect(useBotsStore.getState().bots[0]?.reach).toBe('this_computer')
     expect(pocket()).toBe('false')
     expect(await items()).not.toContain('Make private')
-  })
-})
-
-/** Chooses a device in the list; its detail, with its Access, shows beside the list. */
-const openAccess = async (name: string) => {
-  await act(async () => document.querySelector<HTMLElement>(`[data-device-node] button[aria-label="${name}"]`)!.click())
-  for (let i = 0; i < 5; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-}
-
-describe('Settings → Devices → Bots on this computer', () => {
-  const nodes = [
-    { node: 'nod_self', name: 'Desk', caps: ['read', 'chat', 'write', 'settings'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: true, revoked: false, state: 'open' },
-    { node: 'nod_pocket', name: 'Pocket', caps: ['read', 'chat', 'write'], keyEpoch: 1, expiresAt: 0, kind: 'phone', self: false, revoked: false, state: 'open', policy: { blocked: false, maxPermissionMode: 'accept_edits', terminal: false, editor: false, bots: 'use' } },
-    { node: 'nod_old', name: 'Old laptop', caps: ['read'], keyEpoch: 1, expiresAt: 0, kind: 'phone', self: false, revoked: false, state: 'open', policy: { blocked: false, maxPermissionMode: 'accept_edits', terminal: false, editor: false } }
-  ]
-  const request = vi.fn(async (method: string, params?: { node?: string; bots?: string }) => {
-    switch (method) {
-      case 'netEngine.status': return { enabled: false, on: false, helper: { state: 'off' }, devices: [], approvals: [] }
-      case 'net.status': return { enabled: true, keystore: 'unlocked', protected: true, self: { node: 'nod_self', isAuthority: true }, transports: [], peers: [], routes: [], workOnThreads: true }
-      case 'net.transport.list': return { manifests: [], records: {}, settings: {} }
-      case 'net.ssh.list': return { records: [] }
-      case 'bridge.nodes': return { nodes }
-      case 'bridge.policy': {
-        const device = nodes.find((entry) => entry.node === params?.node)!
-        device.policy = { ...device.policy!, bots: params!.bots! }
-        return { policy: device.policy }
-      }
-      default: return {}
-    }
-  })
-  beforeEach(() => {
-    request.mockClear()
-    ;(window as unknown as { mousse: unknown }).mousse = {
-      platformRequest: { request },
-      app: { getInfo: async () => ({ deviceName: 'Desk' }) },
-      editorAsks: { list: async () => [], onChanged: () => () => undefined }
-    }
-  })
-  const picker = () => host.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Bots on this computer for Pocket"]')
-  const picked = () => picker()?.querySelector('[aria-checked="true"]')?.textContent
-  const choice = (label: string) => [...picker()!.querySelectorAll<HTMLElement>('[role="radio"]')].find((item) => item.textContent === label)!
-
-  it('a phone has the Off / Use / Full picker; each choice is saved for that device alone and its line follows', async () => {
-    await act(async () => root.render(createElement(EngineDevicesSection)))
-    await flush()
-    // The picker is in each device's detail, one open at a time.
-    const details = (name: string) => openAccess(name)
-    // A service from before bot levels sends none for a device, and shows no picker for it.
-    await details('Old laptop')
-    expect(host.querySelector('[aria-label="Bots on this computer for Old laptop"]')).toBeNull()
-    await details('Pocket')
-    expect(picked()).toBe('Use')
-    expect(host.textContent).toContain('Chats and answers')
-    // What each choice allows is in its tooltip, not on the row.
-    expect(choice('Use').title).toContain("can't rename, set up, pause, delete or make one")
-    await click(choice('Off'))
-    expect(request).toHaveBeenCalledWith('bridge.policy', { node: 'nod_pocket', bots: 'off' })
-    expect(picked()).toBe('Off')
-    expect(host.textContent).toContain('Sees none of them')
-    await click(choice('Full'))
-    expect(request).toHaveBeenCalledWith('bridge.policy', { node: 'nod_pocket', bots: 'full' })
-    expect(request.mock.calls.filter(([method]) => method === 'bridge.policy')).toHaveLength(2)
-    expect(picked()).toBe('Full')
-    expect(host.textContent).toContain('Uses and sets them up')
   })
 })

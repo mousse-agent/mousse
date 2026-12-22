@@ -947,6 +947,13 @@ describe('hosted Groups through the chat Group client (D3)', () => {
         replied = req.input
         return { result: { messageId: 'f'.repeat(32), sequence: '2' } }
       }
+      if (req.op === 'groups.channels.info')
+        return {
+          result: {
+            groupId: GROUP, channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, revision: '1',
+            memberIds: [memberId], botIds: [], canManage: false, adminsOnly: false, muted: false
+          }
+        }
       return { error: 'unsupported' }
     })
 
