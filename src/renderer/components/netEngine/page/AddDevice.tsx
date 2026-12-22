@@ -207,12 +207,12 @@ export function AddDevice({
                 </span>
               </>
             ) : (
-              <>
+              way && (
                 <span>
                   <Dot tone="ask" waiting />
                   Waiting for your {kind}
                 </span>
-              </>
+              )
             )}
           </div>
           <div className="dp-ways">
