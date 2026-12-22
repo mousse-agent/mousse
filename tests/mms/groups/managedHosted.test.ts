@@ -1701,6 +1701,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       disk: ['Private', 'Account A plans'],
       clear: 'ok' as 'ok' | 'storage_unavailable',
       stall: undefined as string | undefined,
+      passes: false,
       ops: [] as string[],
       gen: 1,
       linked: true,
@@ -1720,8 +1721,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
               return { result: { cleared } }
             }
             if (req.op === 'groups.list') return { result: { groups: world.disk.map(row) } }
-            if (req.op === 'groups.open')
-              return { result: { groupId: req.input.groupId, channelId: CHANNEL, head: '0', messages: [] } }
+            if (req.op === 'groups.open' && world.passes)
+              return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
             return { error: 'unsupported' }
           }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'], () => world.stall)
           child.kill = vi.fn(() => {
@@ -1761,15 +1762,23 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     return world
   }
 
-  it.each([['another account', 'account-b'], ['nobody signed in', undefined]] as const)(
-    'with every client slot busy, nothing of the last account is answered once it is %s',
-    async (_name, next) => {
+  it.each([
+    ['client', 'account-b'],
+    ['client', undefined],
+    ['Plus', 'account-b']
+  ] as const)(
+    'with every slot waiting on the %s, nothing of the last account is answered once the account is %s',
+    async (held, next) => {
       const world = accountWorld()
       const run = world.start()
       await run.account('account-a')
       expect(await run.names()).toEqual(['Private', 'Account A plans'])
-      // Eight reads the client never answers: the most it takes at once.
-      world.stall = 'groups.open'
+      // Eight reads that never end, the most the client takes at once: one it never answers, or a pass Plus never gives.
+      if (held === 'client') world.stall = 'groups.open'
+      else {
+        world.passes = true
+        run.groups.setPassBroker(() => new Promise(() => undefined))
+      }
       const old = Array.from({ length: 8 }, () =>
         run.groups
           .call('groups.open', { groupId: world.row('Account A plans').groupId, channelId: CHANNEL })
@@ -1780,7 +1789,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       // Asked at the very moment of the change, before the clear has run.
       expect(await run.names()).toEqual(['Private'])
       await changed
-      expect(await Promise.all(old)).toEqual(Array(8).fill('unavailable'))
+      if (held === 'client') expect(await Promise.all(old)).toEqual(Array(8).fill('unavailable'))
       expect(world.disk).toEqual(['Private'])
       expect(world.journal().clearing).toBeUndefined()
       await run.stop()

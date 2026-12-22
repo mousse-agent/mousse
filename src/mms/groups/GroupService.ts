@@ -475,7 +475,8 @@ export class GroupService {
   private readonly discoveredIds = new Set<string>()
   private ignoredEvents = false
   private disposed = false
-  private active = 0
+  /** The requests in flight. One count per client process: those of an ended one hold no slot of the next. */
+  private slots = { active: 0 }
 
   constructor(
     readonly profileId: string,
@@ -518,7 +519,9 @@ export class GroupService {
    */
   async retire(): Promise<void> {
     this.discoveredIds.clear()
-    if (this.active || this.watches.size) await this.session?.close()
+    if (!this.slots.active && !this.watches.size) return
+    this.slots = { active: 0 }
+    await this.session?.close()
   }
 
   /**
@@ -578,13 +581,14 @@ export class GroupService {
     if (!validInput(method, params)) throw failure('invalid_params')
     await this.pass()
     if (this.disposed || signal?.aborted) throw failure()
-    if (this.active >= 8) {
-      console.warn('[groups] client busy', { op: method, active: this.active })
+    if (this.slots.active >= 8) {
+      console.warn('[groups] client busy', { op: method, active: this.slots.active })
       throw failure('busy')
     }
     const input = structuredClone(params)
     const session = this.connect()
-    this.active++
+    const slots = this.slots
+    slots.active++
     const cancel = () => session.stop()
 
     signal?.addEventListener('abort', cancel)
@@ -613,7 +617,7 @@ export class GroupService {
       return result
     } finally {
       signal?.removeEventListener('abort', cancel)
-      this.active--
+      slots.active--
     }
   }
 
@@ -972,18 +976,19 @@ export class GroupService {
   async managed(op: ManagedOp, input: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
     // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
-    // so gating it behind `this.active >= 8` would starve the call waiting on it.
+    // so gating it behind `this.slots.active >= 8` would starve the call waiting on it.
     // The clear of an account that left must not wait for a free slot either.
     const clear = op === 'groups.hosted.clear'
     const internal = clear || op === 'groups.pass.supply' || op === 'groups.issuers.set'
     if (!clear) await this.pass()
     if (this.disposed) throw failure()
-    if (!internal && this.active >= 8) {
-      console.warn('[groups] client busy', { op, active: this.active })
+    if (!internal && this.slots.active >= 8) {
+      console.warn('[groups] client busy', { op, active: this.slots.active })
       throw failure('busy')
     }
     const session = this.connect()
-    if (!internal) this.active++
+    const slots = this.slots
+    if (!internal) slots.active++
     try {
       const valid = (value: unknown): value is Record<string, unknown> =>
         !!value && typeof value === 'object' && !Array.isArray(value)
@@ -997,7 +1002,7 @@ export class GroupService {
       }
       return await this.passing(session, op, input, false, valid)
     } finally {
-      if (!internal) this.active--
+      if (!internal) slots.active--
     }
   }
 
