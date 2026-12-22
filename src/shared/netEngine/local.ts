@@ -970,6 +970,14 @@ export interface NetEngineCloudflare {
   message?: string
 }
 
+export type LanAccessState =
+  | { state: 'ok' }
+  | { state: 'blocked'; reason: 'local_network_denied'; interfaces: string[]; errno: string }
+
+export const LOCAL_NETWORK_DENIED_SUMMARY = 'Local Network access may be blocked'
+export const LOCAL_NETWORK_DENIED_DETAIL =
+  'Turn on Mousse in System Settings › Privacy & Security › Local Network, then restart the service.'
+
 export interface NetEngineStatus {
   /** The switch, as saved for this profile. */
   enabled: boolean
@@ -1052,5 +1060,7 @@ export interface NetEngineStatus {
    * old endpoint's own relays and Mousse Plus sign-in went with it, when it had them.
    */
   keyReplaced?: { at: number; relays?: boolean; plus?: boolean }
+  /** Structured local-network send health (macOS Local Network privacy denial), omitted while ok. */
+  lanAccess?: LanAccessState
 }
 
