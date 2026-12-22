@@ -2222,11 +2222,15 @@ export const MessageList = memo(function MessageList({
   // A run admitted to open a new transcript turn whose prompt has not been saved yet: the previous
   // turn stays finished while a Starting row stands in for the new turn. An optimistic prompt sent
   // from this window already represents that turn and counts from the click.
+  // A long turn can fill all of the thread this window loaded: when even the oldest row was written after the run
+  // started, the run's prompt is saved, on a page not loaded, and the rows shown are its own.
+  const openedAt = Date.parse(openingTurn?.startedAt ?? "");
+  const promptNotLoadedSince = (readCreatedAt(normalizedMessages[0]) ?? -Infinity) > openedAt ? openedAt : null;
   const hasOpeningPrompt = Boolean(
     openingTurn &&
-      normalizedMessages.some(
+      (promptNotLoadedSince !== null || normalizedMessages.some(
         (message) => message.role === "user" && messageTurnId(message) === openingTurn.runId,
-      ),
+      )),
   );
   const pendingTurn =
     isStreaming && openingTurn && !trailingOptimistic && !hasOpeningPrompt
@@ -2795,7 +2799,8 @@ export const MessageList = memo(function MessageList({
     const freshIds = new Set(fresh.map((message) => message.id));
     const rows = rowsRef.current;
     if (rows) markArrived(rows, turns.map((turn, index) => ({ key: keyOfTurn(turn, index), turn })), freshIds);
-    if (syncDistanceRef.current <= ARRIVED_SCROLLED_UP_PX) return;
+    // At the end the view moves to what arrived by itself, however far that end was when last measured.
+    if (followModeRef.current === "following-end" || syncDistanceRef.current <= ARRIVED_SCROLLED_UP_PX) return;
     const first = fresh[0]!;
     const index = turns.findIndex((turn) => turn.userMsg?.id === first.id || turn.assistantMsgs.some((message) => message.id === first.id));
     if (index < 0) return;
@@ -2833,7 +2838,7 @@ export const MessageList = memo(function MessageList({
     (workClock.turnId === lastUserMessageId ||
       (workClock.endedAt == null && !normalizedMessages.some((message) => message.id === workClock.turnId)))
       ? workClock.startedAt
-      : null;
+      : lastTurnLive && lastUserMessageId == null ? promptNotLoadedSince : null;
   // Tick position and active-turn state live in PromptMarkersOverlay so
   // scrolling never re-renders the conversation to update the rail.
 
