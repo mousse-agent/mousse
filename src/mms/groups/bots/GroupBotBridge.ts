@@ -17,7 +17,8 @@ import type { GroupSendGuard } from '../GroupService'
  * - A reply goes back under an opId named after the mention. It is kept as pending before it is handed to the client.
  *   Only one never handed over may be sent from here; one handed over is read back with `groups.bots.reply.status`
  *   and sent again only when the client confirms it never committed. When the client no longer knows it (its receipt
- *   was pruned), it may have committed: it is marked uncertain and never sent again.
+ *   was pruned, or its storage put back to an older copy), it may have committed, and a second send would get a new
+ *   message ID: it is marked uncertain and never sent again.
  * - A bot that is no longer in the Group stops the binding for good: no further turns, and its pending replies are
  *   dropped. `access_denied` alone is no proof of that: Mousse Plus also answers it while the owner is signed out or
  *   their plan lapsed. So the Group's own list of bots decides, and anything else is tried again.
@@ -45,8 +46,10 @@ export interface PendingGroupReply {
   /** Who asked: an answer kept for them is dropped once they may no longer mention the bot (absent in older states). */
   memberId?: string
   text: string
-  /** Handed to the client: from now on it may have committed. */
+  /** Written to the client: from now on it may have committed. Saved directly before the write, not while it waits. */
   dispatched: boolean
+  /** The local bot whose words these are: dropped once another is bound (absent in older states). */
+  mousseBotId?: string
 }
 
 export interface GroupBotBridgeState {
@@ -341,7 +344,11 @@ export class GroupBotBridge {
       // Never committed so far, so it can still be taken back, until the client is handed it.
       const still = () => {
         const now = this.current ? this.current(binding) : binding
-        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId))
+        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && (!reply.mousseBotId || reply.mousseBotId === now.mousseBotId)
+      }
+      const mark = (dispatched: boolean) => {
+        state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched } : p)) }
+        save()
       }
       if (!still()) return done(reply.opId)
       const inChannel: GroupSendGuard<'groups.channels.info'>['first'] = {
@@ -349,8 +356,8 @@ export class GroupBotBridge {
         input: { groupId: binding.groupId, channelId: reply.channelId },
         allows: (channel) => channel.isGeneral || channel.botIds.includes(binding.botId)
       }
-      state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched: true } : p)) }
-      save()
+      // Known never to have committed: a stop while it waits now leaves it to be sent.
+      if (reply.dispatched) mark(false)
       try {
         await this.groups.call('groups.bots.reply', {
           groupId: binding.groupId,
@@ -358,7 +365,7 @@ export class GroupBotBridge {
           opId: reply.opId,
           channelId: reply.channelId,
           text: reply.text
-        }, undefined, false, { still, ...(offered.includes('groups.channels.info') ? { first: inChannel } : {}) })
+        }, undefined, false, { still, written: mark, ...(offered.includes('groups.channels.info') ? { first: inChannel } : {}) })
       } catch (error) {
         if (codeOf(error) === 'withdrawn') return done(reply.opId)
         const unsent = (error as { unsent?: unknown } | null)?.unsent === true
@@ -367,12 +374,12 @@ export class GroupBotBridge {
         // `busy`: this app or the client had no room for it. The client keeps each opId, so a second send never posts twice.
         if (unsent || denied || codeOf(error) === 'pass_required' || codeOf(error) === 'busy') {
           // It never committed: sent later with the same opId, unless this bot may not post there now.
+          mark(false)
           if ((denied || (unsent && codeOf(error) === 'not_found')) && !(await this.mayPost(binding, reply.channelId))) return done(reply.opId)
-          state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched: false } : p)) }
-          save()
           return
         }
         // Uncertain: kept as pending and read back with reply.status on the next poll.
+        mark(true)
         return
       }
       done(reply.opId)
@@ -475,6 +482,7 @@ export class GroupBotBridge {
           opId: `group-reply-${mention.messageId}`,
           channelId: mention.channelId,
           memberId: mention.memberId,
+          mousseBotId: binding.mousseBotId,
           text,
           dispatched: false
         }

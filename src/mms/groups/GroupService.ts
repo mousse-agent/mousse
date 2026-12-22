@@ -86,6 +86,11 @@ export interface GroupSendGuard<M extends GroupMethod = GroupMethod> {
   still(): boolean
   /** Read from the Group directly before the write, with no other request in between: it goes out only when `allows`. */
   first?: { method: M; input: GroupCalls[M][0]; allows(reply: GroupCalls[M][1]): boolean }
+  /**
+   * Told `true` directly before the request itself is written, and `false` once that write was refused for want of a
+   * pass, before the pass is asked for. When it can't note `true`, the request is not written, and may be sent later.
+   */
+  written?(now: boolean): void
 }
 
 /** Fails a request that was never written, so its sender knows it may be sent later. */
@@ -286,7 +291,7 @@ class Session {
     op: GroupMethod | ManagedOp,
     input: unknown,
     valid: (value: unknown) => value is T,
-    { still, first }: GroupSendGuard
+    { still, first, written }: GroupSendGuard
   ): Promise<{ result: T; events: PassNeeded[] }> {
     const takenBack = () => {
       try {
@@ -296,7 +301,15 @@ class Session {
       }
       return new Unsent('withdrawn')
     }
-    if (!first) return this.exchange(op, input, valid, takenBack)
+    const noted = () => {
+      try {
+        written?.(true)
+        return undefined
+      } catch {
+        return new Unsent('storage_unavailable')
+      }
+    }
+    if (!first) return this.exchange(op, input, valid, () => takenBack() ?? noted())
     // Until the read is answered, the request may not go out.
     let refused: DomainRpcError | undefined = new Unsent('unavailable')
     let events: PassNeeded[] = []
@@ -314,7 +327,7 @@ class Session {
         else if (error instanceof Unsent) refused = error
       }
     })
-    return this.exchange(op, input, valid, () => refused ?? takenBack()).then((reply) => ({
+    return this.exchange(op, input, valid, () => refused ?? takenBack() ?? noted()).then((reply) => ({
       ...reply,
       events: [...events, ...reply.events]
     }))
@@ -1040,6 +1053,11 @@ export class GroupService {
         const refuse = (code: string) => (error.unsent ? new Unsent(code) : failure(code))
         if (error.code === 'pass_required' && !renewed[part] && error.events.length && this.broker) {
           renewed[part] = true
+          try {
+            if (part === 'request') guard?.written?.(false)
+          } catch {
+            // Still noted as written: at worst it is not sent again after a stop.
+          }
           try {
             await this.broker(error.events)
           } catch (refusal) {
