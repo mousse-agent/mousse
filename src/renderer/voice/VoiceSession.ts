@@ -55,6 +55,10 @@ interface Reply {
 const STOP_PHRASE = /\b(?:stop|wait|hold on|pause|quiet|cancel|shut up|never ?mind)\b/
 const BARE_STOP = /^(?:(?:ok(?:ay)?|please|no|hey) )?(?:stop|wait|hold on|pause|quiet|cancel|shut up|never ?mind)(?: (?:please|now|it|that))?$/
 
+function endOfTurnMsOf(voice: PillSettings['voice']): number {
+  return voice?.endOfTurnMs ?? DEFAULT_PILL_SETTINGS.voice.endOfTurnMs
+}
+
 function normalizedWords(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim()
 }
@@ -74,7 +78,8 @@ export function isBareStop(text: string): boolean {
 export class VoiceSession {
   private readonly lifetime = new AbortController()
   private readonly target: VoiceTarget
-  private readonly endOfTurnMs: number
+  /** The pause that ends a turn; follows the setting while the session runs. */
+  private endOfTurnMs: number
   private readonly endGraceMs: number
   private readonly onChange: VoiceSessionOptions['onChange']
   private readonly unsubscribers: Array<() => void> = []
@@ -132,7 +137,7 @@ export class VoiceSession {
   constructor({ target, settings, onChange, endGraceMs }: VoiceSessionOptions) {
     this.target = target
     this.onChange = onChange
-    this.endOfTurnMs = settings?.endOfTurnMs ?? DEFAULT_PILL_SETTINGS.voice.endOfTurnMs
+    this.endOfTurnMs = endOfTurnMsOf(settings)
     this.endGraceMs = endGraceMs ?? END_LATE_REPLY_GRACE_MS
     if (settings?.processingCues ?? DEFAULT_PILL_SETTINGS.voice.processingCues) {
       this.cues = new ProcessingCues({ speak: (phrase) => this.speakCue(phrase), ready: cueClipReady })
@@ -155,6 +160,9 @@ export class VoiceSession {
     const { signal } = this.lifetime
     if (this.started || signal.aborted) return false
     this.started = true
+    // Followed from the first moment, so a change made while the microphone opens counts too.
+    const unfollowSettings = window.mousse?.settings?.onChanged?.(({ pill }) => { this.endOfTurnMs = endOfTurnMsOf(pill?.voice) })
+    if (unfollowSettings) this.unsubscribers.push(unfollowSettings)
     this.publish()
     const dictation = useDictationStore.getState()
     const readAloud = useReadAloudStore.getState()
@@ -211,7 +219,7 @@ export class VoiceSession {
       const input = await startVoiceInput({
         selection,
         stream: this.microphone.stream,
-        endOfTurnMs: this.endOfTurnMs,
+        endOfTurnMs: () => this.endOfTurnMs,
         signal,
         onSpeech: (event) => this.onSpeech(event),
         onPartial: (text) => {
