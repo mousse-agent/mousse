@@ -1080,6 +1080,73 @@ describe('a question in a Group', () => {
     expect(told).toContain('Yes')
   })
 
+  /** Takes messages out of the channel, and gives back what puts them there again, as a restored server would. */
+  const vanish = (gone: (m: Row) => boolean) => {
+    const whole = log.filter(gone)
+    log = log.filter((m) => !gone(m))
+    return () => { log = [...log, ...whole].sort((a, b) => Number(a.sequence) - Number(b.sequence)) }
+  }
+
+  it('never tells it again what a message held that was gone while the words were made again, and came back', async () => {
+    vault.answers = false
+    mention(ana, 'use hunter2 for the poster')
+    let poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask(COLOUR)
+    await first.end('Sure.')
+    await poll
+    timeoutMs = 60
+    bridge = restart()
+    const reply = answer(ben, 'Blue, and hunter2')
+    const waiting = expect(bridge.poll(binding)).rejects.toThrow('has not ended')
+    const slow = await turn()
+    await waiting
+    slow.ask({ question: 'Which size?', choices: ['A3', 'A4'] })
+    await slow.end('Blue then.')
+    timeoutMs = undefined
+    // The answer it carried on with is gone as Mousse starts again, and its follow-up question goes out.
+    let back = vanish((m) => m === reply)
+    bridge = restart()
+    await bridge.poll(binding)
+    expect(asked().question).toBe('Which size?')
+    forgetCode()
+    back()
+    bridge = restart()
+    answer(ana, 'A3')
+    // The same for an answer that waits while the first request is not there.
+    const { receiveBotMessage } = f.bots
+    f.bots.receiveBotMessage = async () => { throw new Error('not now') }
+    back = vanish((m) => m.text === 'use hunter2 for the poster')
+    await expect(bridge.poll(binding)).rejects.toThrow('not now')
+    f.bots.receiveBotMessage = receiveBotMessage
+    back()
+    bridge = restart()
+    const told = toldOf(await carryOn('Done.'))
+    expect(told).not.toContain('hunter2')
+    expect(told).toContain('A3')
+  })
+
+  it('never says it in a result again whose answer was gone while that was made again, and came back', async () => {
+    vault.answers = false
+    await askColour()
+    stuckResults()
+    const reply = answer(ben, 'Blue, and hunter2')
+    await carryOn('Good.')
+    const back = vanish((m) => m === reply)
+    // Made again without the answer, and still waiting.
+    bridge = restart()
+    await bridge.poll(binding)
+    forgetCode()
+    back()
+    during = undefined
+    for (let i = 0; i < 2; i++) {
+      bridge = restart()
+      await bridge.poll(binding)
+    }
+    expect(said()).not.toContain('hunter2')
+    expect(stands().pending).toEqual([])
+  })
+
   it('leaves all else as it is when something is forgotten', async () => {
     await askColour()
     busy()
