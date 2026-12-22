@@ -42,6 +42,12 @@ async function everythingToldBy(act: () => void): Promise<string[]> {
   await vi.waitFor(() => expect(events.length).toBeGreaterThan(0), { timeout: 10_000 })
   return told()
 }
+/** The same where `act` makes folders to be watched from now on. That they are is said by telling everything once more. */
+async function toldByNewFolders(act: () => void): Promise<string[]> {
+  const heard = await toldBy(act)
+  await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ changed: ['files', 'git'] })), { timeout: 10_000 })
+  return heard
+}
 /** What they hear of something that is no news. */
 async function heardOf(act: () => void): Promise<string[]> {
   await told()
@@ -98,9 +104,9 @@ it('tells what changed, once per burst, and nothing Git ignores', async () => {
 
 it('follows folders made, moved and no longer ignored after it began', async () => {
   await followed.follow('window', [{ projectId: 'p', files: true }])
-  expect(await toldBy(() => mkdirSync(join(repo, 'empty/inner'), { recursive: true }))).toEqual(['p: files'])
+  expect(await toldByNewFolders(() => mkdirSync(join(repo, 'empty/inner'), { recursive: true }))).toEqual(['p: files'])
   expect(await toldBy(() => write(join(repo, 'empty/inner/a.ts')))).toEqual(['p: files'])
-  expect(await toldBy(() => renameSync(join(repo, 'empty'), join(repo, 'moved')))).toEqual(['p: files'])
+  expect(await toldByNewFolders(() => renameSync(join(repo, 'empty'), join(repo, 'moved')))).toEqual(['p: files'])
   expect(await toldBy(() => write(join(repo, 'moved/inner/b.ts')))).toEqual(['p: files'])
   write(join(repo, 'dist/deep/out.js'))
   // Heard first, then watched: what changed in the new folders in between is read by saying so once more.
@@ -186,9 +192,9 @@ it.runIf(process.platform !== 'win32')('follows the file an open link names', as
 
 it('hears the first fetch of a repository, and a branch folder that was made again', async () => {
   await followed.follow('window', [{ projectId: 'p', files: true }])
-  expect(await toldBy(() => git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD'))).toEqual(['p: git'])
+  expect(await toldByNewFolders(() => git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD'))).toEqual(['p: git'])
   git(repo, 'branch', 'team/one')
-  await toldBy(() => { git(repo, 'branch', '-D', 'team/one'); git(repo, 'branch', 'team/two') })
+  await toldByNewFolders(() => { git(repo, 'branch', '-D', 'team/one'); git(repo, 'branch', 'team/two') })
   expect(await toldBy(() => git(repo, 'branch', 'team/three'))).toEqual(['p: git'])
   // Mousse's own refs are no news.
   expect(await heardOf(() => git(repo, 'update-ref', 'refs/mousse/kept', 'HEAD'))).toEqual([])
@@ -245,7 +251,7 @@ it('follows for the one who comes as the last one leaves, whichever moment that 
 it('follows a folder a rule ignores from the moment a file in it is tracked', async () => {
   write(join(repo, 'dist/config.json'))
   await followed.follow('window', [{ projectId: 'p', files: true }])
-  expect(await toldBy(() => git(repo, 'add', '-f', 'dist/config.json'))).toEqual(['p: git'])
+  expect(await toldByNewFolders(() => git(repo, 'add', '-f', 'dist/config.json'))).toEqual(['p: git'])
   expect(await toldBy(() => write(join(repo, 'dist/config.json'), 'y\n'))).toEqual(['p: files'])
 })
 
