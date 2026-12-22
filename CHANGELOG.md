@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A thread that has been working for a long time no longer looks stuck on "Running tools" when you open it: you see its latest steps, with none missing in between.
+- When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
+- On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.
 - Bots follow fewer rules: a bot can now tell you which model it runs on and what stopped it, and sign in to a site in its browser.
 - A reply can now hold up to ten applets.
 - When you ask another model for a review in a thread, the main agent now gets its answer with your next message by itself. Remove it above the message box, or use a side chat to keep it separate.
@@ -25,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Clicking a page the agent is using now lights up Take control.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
 - Files an agent attaches to its reply now show as small previews, the same as files you send, and a video opens in a player over the chat.
+- On a Mac, Mousse now tells you when macOS may be blocking it on your local network, and opens the setting that fixes it.
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
