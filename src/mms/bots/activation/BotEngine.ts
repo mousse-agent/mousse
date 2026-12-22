@@ -15,7 +15,7 @@ import { callForBot, type BotMcp } from '../mcp/BotMcp'
 import { BotTellings } from '../chat/BotTellings'
 import { BotTypingHolds } from '../chat/typingHolds'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
-import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL, type BotPromptProfile } from '../../../shared/bots/personal/catalogue'
+import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
 import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_WEB, type GroupBotTool } from '../../../shared/groups'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
@@ -4631,16 +4631,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /** Whether the app itself says the tool only reads (never guessed from its name), and it does not ask the owner first. */
   private appToolReads(botId: string, pair: BotManifest['mcp'][number]): boolean {
+    const listed = findServer(this.host.mcp?.servers(botId) ?? [], pair.serverId)?.tools.find((tool) => tool.tool === pair.tool)
+    if (listed?.readOnlyHint !== true) return false
     return this.actionLevel({ server: pair.serverId, tool: pair.tool }, pair.level, false, botId) === 'allowed'
   }
 
-  /** Whether the owner's choice for the Group gives this call now. The catalogue's own tools reach nothing themselves. */
+  /** Whether the owner's choice for the Group gives this call now. */
   private groupHolds(row: BotActivationRow, call: NormalisedCall): boolean {
     const chosen = this.groupTurnTools(row)
     if (call.kind === 'app') {
       const tool = botGrantTool(call.tool)
-      if (tool === BOT_CATALOGUE_TOOL || tool === BOT_USE_TOOL) return true
       return (chosen.web && BOT_WEB_TOOLS.has(tool)) || (chosen.folders && GROUP_FOLDER_TOOLS.includes(tool))
     }
     if (call.kind !== 'mcp') return false

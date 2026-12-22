@@ -37,11 +37,11 @@ let connected: boolean
 let beforeSend: (() => void) | undefined
 let n = 0
 
-const tool = (name: string, readOnlyHint: boolean): McpToolDescriptor => ({
+const tool = (name: string, readOnlyHint?: boolean): McpToolDescriptor => ({
   id: `srv-mail:${name}`, serverId: 'mousse:srv-mail', installationId: 'srv-mail', serverName: 'Mail', toolName: name,
   providerName: `mcp__Mail__${name}`, description: name, inputSchema: { type: 'object', properties: {} }, readOnlyHint, configRevision: 'r1'
 })
-const TOOLS = [tool('search_mail', true), tool('send_mail', false)]
+const TOOLS = [tool('search_mail', true), tool('send_mail', false), tool('list_mail')]
 
 beforeEach(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'group-tools-')))
@@ -153,7 +153,9 @@ describe('what a bot may use in a Group', () => {
     expect(turn.prepared.authority.mcpTools?.map((t) => t.tool)).toEqual(['search_mail'])
     const read = await turn.mail('search_mail')
     expect(read.isError, read.text).not.toBe(true)
-    expect((await turn.mail('send_mail')).isError).toBe(true)
+    for (const refused of ['send_mail', 'list_mail']) expect((await turn.mail(refused)).isError, refused).toBe(true)
+    // Offered by its own name: a Group turn has no catalogue to reach it through.
+    expect(turn.allow.filter((name) => !name.startsWith('mcp__'))).toEqual([])
     expect(sent).toEqual(['mcp__Mail__search_mail'])
     expect(turn.asks()).toBe(0)
     expect(JSON.parse(turn.prepared.instructions!.split('\n')[0]!)).toMatchObject({ web: false, mcp: ['Mail'] })
@@ -178,7 +180,10 @@ describe('what a bot may use in a Group', () => {
     mkdirSync(join(own, '..'), { recursive: true })
     writeFileSync(own, 'from the private chat')
     expect((await turn.read(join(shared, 'a.txt'))).text).toContain('x')
-    for (const refused of [turn.read(join(secret, 'a.txt')), turn.read(own), turn.write(join(shared, 'a.txt'))]) expect((await refused).isError).toBe(true)
+    const scratch = join(turn.prepared.scratch, 'a.txt')
+    mkdirSync(turn.prepared.scratch, { recursive: true })
+    writeFileSync(scratch, 'x')
+    for (const refused of [turn.read(join(secret, 'a.txt')), turn.read(own), turn.read(scratch), turn.write(join(shared, 'a.txt'))]) expect((await refused).isError).toBe(true)
     expect(readFileSync(join(shared, 'a.txt'), 'utf8')).toBe('x')
     expect(turn.prepared.instructions).toContain('shared')
     expect(turn.prepared.instructions).toContain('"own":null')
@@ -210,6 +215,16 @@ describe('what a bot may use in a Group', () => {
     expect(turn.may('web_fetch')).toBe(true)
     await choose(undefined, { allowed: [owner] })
     expect(turn.may('web_fetch')).toBe(false)
+  })
+
+  it.each([['tools', 'web'], ['tools', { 0: 'web', length: 1 }], ['tools', null], ['allowed', `${member},${owner}`]])('is nothing when the saved %s is not a list (%j)', async (field, value) => {
+    await choose(['web'])
+    const saved = JSON.parse(readFileSync(join(dir, 'bindings.json'), 'utf8'))
+    saved.bindings[0][field] = value
+    writeFileSync(join(dir, 'bindings.json'), JSON.stringify(saved))
+    const turn = await mentioned()
+    expect(turn.allow).toEqual([])
+    expect(turn.may('web_search')).toBe(false)
   })
 
   it('changes only what was switched: not the people, nor a tool the window could not show', async () => {

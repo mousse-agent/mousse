@@ -51,9 +51,10 @@ export interface BotPermissions {
   /**
    * The bot's own folders: its scratch folder and its files folder (`files`), both writable, and nothing else. A bot
    * has no folder beyond them ("use files on this computer" was removed), so `roots` and `writeRoots` are empty, and a
-   * stored grant's `workspace` adds none. Null for a bot made before files folders.
+   * stored grant's `workspace` adds none. `sharedOnly`: a Group turn's file tools reach neither, only the folders its
+   * owner shared (`BotAuthority.files`). Null for a bot made before files folders.
    */
-  workspace: { roots: string[]; access: 'read' | 'write'; writeRoots?: string[]; scratch: string; files?: string } | null
+  workspace: { roots: string[]; access: 'read' | 'write'; writeRoots?: string[]; scratch: string; files?: string; sharedOnly?: true } | null
   /** "Use the browser": `appTools` holds the browser tools, on the bot's own browser. */
   browser?: true
   /** "Use your threads": `appTools` holds the thread tools of this turn, to read (`read`) or also to start, message and stop (`all`). */
@@ -363,8 +364,6 @@ export function compileBotThread(input: CompileInput): CompileResult {
     // A run's turn splits its job among subagents, at any depth, on models from the same list the chat picks work's from.
     ...(shared?.subagents && !own?.frontDesk ? [...BOT_SUBAGENT_TOOLS, 'model_list'] : []),
     ...(input.inGroup?.folders ? GROUP_FOLDER_TOOLS : []),
-    // A Group turn reaches its apps through the catalogue, as every chat turn does.
-    ...(input.inGroup && manifest.mcp.length && input.botTools?.catalogue ? [BOT_CATALOGUE_TOOL, ...(input.botTools.catalogue === 'use_tool' ? [BOT_USE_TOOL] : [])] : []),
     // The catalogue's own tools: they reach nothing themselves, and every tool called through them is held to this list.
     ...(own?.catalogue ? [BOT_CATALOGUE_TOOL, ...(own.catalogue === 'use_tool' ? [BOT_USE_TOOL] : [])] : [])
   ])].sort()
@@ -396,7 +395,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
       ...(own?.catalogue ? { catalogue: own.catalogue } : {}),
       ...(own?.catalogue && own.promptProfile === 'compact' ? { promptProfile: 'compact' as const } : {}),
       // A Group turn that may read the owner's folders has no files folder of its own there (`BotAuthority.files` decides).
-      workspace: files !== undefined ? { roots: [], access: 'read', writeRoots: [], scratch, files } : input.inGroup?.folders ? { roots: [], access: 'read', writeRoots: [], scratch } : null
+      workspace: files !== undefined ? { roots: [], access: 'read', writeRoots: [], scratch, files } : input.inGroup?.folders ? { roots: [], access: 'read', writeRoots: [], scratch, sharedOnly: true } : null
     }
   }
 }

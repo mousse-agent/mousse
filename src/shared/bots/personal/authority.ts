@@ -345,6 +345,8 @@ export interface BotAuthority {
      * on a runtime that asks before calls (Claude Code, Codex on the owner's entries).
      */
     files?: string
+    /** A turn in a chat Group: Mousse's file tools reach neither of its own folders, only what `files` (the check) shares. */
+    sharedOnly?: true
   } | null
   /**
    * The owner's file access for this bot on this computer (`BotFileAccess`), read on every call: what the bot may open
