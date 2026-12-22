@@ -235,6 +235,7 @@ describe('GroupBotBridge review fixes', () => {
     const real = fake.call.getMockImplementation()!
     fake.call.mockImplementation(async (method, input) => {
       if (method === 'groups.bots.reply') throw Object.assign(new Error('removed'), { code: 'access_denied' })
+      if (method === 'groups.info') return { bots: [] } as never
       return real(method, input)
     })
     await expect(bridge.poll(binding)).resolves.toBe('revoked')
@@ -352,7 +353,7 @@ describe('GroupBotBridge: mentions before the first read', () => {
         case 'groups.info':
           return { channels: [{ channelId, isGeneral: true }, { channelId: secret, isGeneral: false }] }
         case 'groups.channels.info':
-          return { channelId: i.channelId, isGeneral: false, botIds: [] }
+          return { channelId: i.channelId, isGeneral: i.channelId === channelId, botIds: [] }
         case 'groups.history': {
           g.read.push(i.channelId)
           if (g.historyRefused) throw Object.assign(new Error('history'), { code: g.historyRefused })
@@ -435,5 +436,113 @@ describe('GroupBotBridge: mentions before the first read', () => {
     g.say('hello', at)
     await bridge.poll(binding)
     expect(g.replies.map((r) => r.text)).toEqual(['answer to hello'])
+  })
+})
+
+describe('GroupBotBridge: refused, and permissions that change', () => {
+  const other = '7'.repeat(32)
+  /** A Group whose client can refuse, and whose bots and channels can change. */
+  function changing() {
+    const fake = fakeGroups([...GROUP_BOT_METHODS, 'groups.channels.info'])
+    const real = fake.call.getMockImplementation()!
+    const g = {
+      ...fake,
+      refuse: new Set<string>(),
+      listed: true as boolean | 'unreadable',
+      adminsOnly: false,
+      left: new Set<string>(),
+      allowed: [owner],
+      bound: true
+    }
+    fake.call.mockImplementation(async (method, input) => {
+      if (g.refuse.has(method)) throw Object.assign(new Error('refused'), { code: 'access_denied' })
+      if (method === 'groups.info') {
+        if (g.listed === 'unreadable') throw Object.assign(new Error('refused'), { code: 'access_denied' })
+        return { bots: g.listed ? [{ botId }] : [] } as never
+      }
+      if (method === 'groups.channels.info') {
+        const id = (input as { channelId: string }).channelId
+        return { channelId: id, isGeneral: false, adminsOnly: g.adminsOnly, botIds: g.left.has(id) ? [] : [botId] } as never
+      }
+      if (method === 'groups.history') return { messages: [] } as never
+      return real(method, input)
+    })
+    const current = (b: GroupBotBinding) => (g.bound ? { ...b, allowed: g.allowed } : undefined)
+    return Object.assign(g, { bridge: (bot: GroupBotTurns, store: ReturnType<typeof memoryBridgeStore>) => new GroupBotBridge(fake.groups, bot, store, current) })
+  }
+
+  it.each([
+    ['the owner is signed out: the Group cannot be read either', 'unreadable'],
+    ['only the bot is refused, and the Group still lists it', true]
+  ] as const)('keeps the bot when %s, and answers once it may again', async (_name, listed) => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.listed = listed
+    g.refuse = new Set(['groups.bots.mentions'])
+    g.post(mention(1))
+    await expect(g.bridge(bot, store).poll(binding)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(store.load(binding).revoked).toBeUndefined()
+    // Read again, but the answer is refused; a restart keeps it, and it goes out once.
+    g.refuse = new Set(['groups.bots.reply'])
+    await g.bridge(bot, store).poll(binding)
+    expect(store.load(binding).pending).toHaveLength(1)
+    g.refuse = new Set()
+    g.call.mockClear()
+    await g.bridge(bot, store).poll(binding)
+    await g.bridge(bot, store).poll(binding)
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops for good once the Group no longer lists the bot', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.listed = false
+    g.refuse = new Set(['groups.bots.mentions'])
+    await expect(g.bridge(turns(), store).poll(binding)).resolves.toBe('revoked')
+    expect(store.load(binding).revoked).toBe(true)
+  })
+
+  it('drops an answer the bot may not post there now', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.post(mention(1))
+    g.adminsOnly = true
+    g.refuse = new Set(['groups.bots.reply'])
+    await g.bridge(turns(), store).poll(binding)
+    expect(store.load(binding).pending).toEqual([])
+    expect(store.load(binding).revoked).toBeUndefined()
+  })
+
+  it('never reads a channel the bot left, though its owner still can', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.post({ ...mention(1), channelId: other })
+    g.post(mention(2))
+    g.left.add(other)
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention.mock.calls.map(([m]) => m.channelId)).toEqual([channelId])
+    expect((g.calls('groups.history') as { channelId: string }[]).map((i) => i.channelId)).toEqual([channelId])
+  })
+
+  it.each([
+    ['the person is no longer allowed', (g: ReturnType<typeof changing>) => (g.allowed = [])],
+    ['the bot is unbound', (g: ReturnType<typeof changing>) => (g.bound = false)]
+  ])('posts nothing when %s while the bot answers', async (_name, change) => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.post(mention(1))
+    const bot = { mention: vi.fn(async () => (change(g), { reply: 'too late' })) }
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+    expect(g.calls('groups.bots.reply')).toEqual([])
+    expect(store.load(binding).pending).toEqual([])
   })
 })

@@ -17,8 +17,11 @@ import { groupMessageTooLong, isGroupMessageText, type BotMention, type GroupCal
  *   Only one never handed over may be sent from here; one handed over is read back with `groups.bots.reply.status`
  *   and sent again only when the client confirms it never committed. When the client no longer knows it (its receipt
  *   was pruned), it may have committed: it is marked uncertain and never sent again.
- * - A revocation (`access_denied`: the bot was removed or lost the channel) stops the binding for good: no further
- *   turns, and its pending replies are dropped.
+ * - A bot that is no longer in the Group stops the binding for good: no further turns, and its pending replies are
+ *   dropped. `access_denied` alone is no proof of that: Mousse Plus also answers it while the owner is signed out or
+ *   their plan lapsed. So the Group's own list of bots decides, and anything else is tried again.
+ * - Who may mention the bot, and which channels it is in, are read again for each mention, and before its answer is
+ *   posted.
  * - Keys never pass through here: the client keeps them.
  */
 
@@ -179,7 +182,13 @@ function fitted(text: string): string | undefined {
   return isGroupMessageText(out) ? out : undefined
 }
 
-class Revoked extends Error {}
+/** The client refused with `access_denied`: the bot is gone, or only for now (`removed` tells). */
+class Denied extends Error {
+  readonly code = 'access_denied'
+  constructor() {
+    super('the bot was refused')
+  }
+}
 
 /** A mention to answer: from the feed, or (without a cursor) from a channel's history. */
 type Mentioned = Omit<BotMention, 'cursor' | 'truncated'> & { cursor?: string }
@@ -209,15 +218,45 @@ export class GroupBotBridge {
     return run
   }
 
+  /** Whether the Group no longer lists this bot. Only its own list says so: a list that can't be read proves nothing. */
+  private async removed({ groupId, botId }: GroupBotBinding): Promise<boolean> {
+    try {
+      return !(await this.groups.call('groups.info', { groupId })).bots.some((bot) => bot.botId === botId)
+    } catch {
+      return false
+    }
+  }
+
+  /** Whether the bot is in that channel now. Every bot of the Group is in #general; its owner may read more than it. */
+  private async inChannel({ groupId, botId }: GroupBotBinding, channelId: string): Promise<boolean> {
+    try {
+      const channel = await this.groups.call('groups.channels.info', { groupId, channelId })
+      return channel.isGeneral || channel.botIds.includes(botId)
+    } catch (error) {
+      if (codeOf(error) === 'access_denied' || codeOf(error) === 'not_found') return false
+      throw error
+    }
+  }
+
+  /** Whether a refused reply is worth sending again: false once the bot left the channel, or only admins post there. */
+  private async mayPost(binding: GroupBotBinding, channelId: string): Promise<boolean> {
+    try {
+      const { groupId } = binding
+      const channel = await this.groups.call('groups.channels.info', { groupId, channelId })
+      return !channel.adminsOnly && (channel.isGeneral || channel.botIds.includes(binding.botId))
+    } catch {
+      return true
+    }
+  }
+
   /** The newest message of each channel this bot is in: mentions after it are for the bot. */
   private async heads(binding: GroupBotBinding): Promise<Record<string, string>> {
-    const { groupId, botId } = binding
+    const { groupId } = binding
     const heads: Record<string, string> = {}
     const { channels } = await this.groups.call('groups.info', { groupId })
     for (const { channelId, isGeneral } of channels) {
       try {
-        // Every bot of the Group is in #general; elsewhere only where it was added. The owner may read more than it.
-        if (!isGeneral && !(await this.groups.call('groups.channels.info', { groupId, channelId })).botIds.includes(botId)) continue
+        if (!isGeneral && !(await this.inChannel(binding, channelId))) continue
         heads[channelId] = (await this.groups.call('groups.history', { groupId, channelId, before: NEWEST })).head
       } catch (error) {
         if (TRANSIENT.has(codeOf(error))) throw error
@@ -234,6 +273,7 @@ export class GroupBotBridge {
       const from = BigInt(head)
       const rows: Mentioned[] = []
       try {
+        if (!(await this.inChannel(binding, channelId))) continue
         for (let before = NEWEST, n = 0; n < CATCH_UP_PAGES; n++) {
           const { messages } = await this.groups.call('groups.history', { groupId, channelId, before, includeMeta: true })
           rows.unshift(
@@ -279,9 +319,11 @@ export class GroupBotBridge {
           text: reply.text
         })
       } catch (error) {
-        if (codeOf(error) === 'access_denied') throw new Revoked()
-        if (codeOf(error) === 'pass_required') {
-          // Refused before the client journaled it: never sent, so resent later with the same opId.
+        const denied = codeOf(error) === 'access_denied'
+        if (denied && (await this.removed(binding))) throw new Denied()
+        if (denied || codeOf(error) === 'pass_required') {
+          // It never committed: sent later with the same opId, unless this bot may not post there now.
+          if (denied && !(await this.mayPost(binding, reply.channelId))) return done(reply.opId)
           state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched: false } : p)) }
           save()
           return
@@ -307,7 +349,7 @@ export class GroupBotBridge {
             opId: reply.opId
           })
         } catch (error) {
-          if (codeOf(error) === 'access_denied') throw new Revoked()
+          if (codeOf(error) === 'access_denied') throw new Denied()
           if (codeOf(error) !== 'unknown_operation') throw error
           status = 'forgotten'
         }
@@ -334,13 +376,15 @@ export class GroupBotBridge {
           ...(state.cursor ? { after: state.cursor } : {})
         })
       } catch (error) {
-        if (codeOf(error) === 'access_denied') throw new Revoked()
+        if (codeOf(error) === 'access_denied') throw new Denied()
         throw error
       }
       // Read after the feed, so a mention is in one of them at least; one in both is handled once, by its message ID.
       const missed = first && state.since ? await this.missed(binding, state.since) : []
       for (const mention of [...missed, ...page.mentions]) {
         const seen = state.handled.includes(mention.messageId)
+        // The page may be minutes old, as each turn takes its time. A failure here leaves the mention for the next read.
+        const reads = seen || !offered.includes('groups.channels.info') || (await this.inChannel(binding, mention.channelId))
         // Marked handled before the bot is asked: a stop now loses this mention rather than running it twice.
         state = {
           ...state,
@@ -352,7 +396,7 @@ export class GroupBotBridge {
         const now = this.current ? this.current(binding) : binding
         // Unbound meanwhile: nothing more is asked for this binding.
         if (!now) break
-        if (!now.allowed.includes(mention.memberId)) continue
+        if (!reads || !now.allowed.includes(mention.memberId)) continue
         // The channel's recent messages, read without moving the read position: the turn's only context besides the mention.
         const recent = await this.groups
           .call('groups.history', {
@@ -373,7 +417,9 @@ export class GroupBotBridge {
           ...(recent.length ? { recent } : {})
         })
         const text = fitted(reply ?? '')
-        if (!text) continue
+        // Unbound, or this person no longer allowed, while the bot was answering: nothing is posted.
+        const after = this.current ? this.current(binding) : binding
+        if (!text || !after?.allowed.includes(mention.memberId)) continue
         const pending: PendingGroupReply = {
           opId: `group-reply-${mention.messageId}`,
           channelId: mention.channelId,
@@ -391,7 +437,7 @@ export class GroupBotBridge {
       }
       return 'ok'
     } catch (error) {
-      if (error instanceof Revoked) return revoke()
+      if (error instanceof Denied && (await this.removed(binding))) return revoke()
       throw error
     }
   }
