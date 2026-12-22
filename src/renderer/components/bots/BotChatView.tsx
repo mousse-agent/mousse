@@ -5,6 +5,7 @@ import { findSentChips } from '../../../shared/inlineAttachments'
 import { isImageFile } from '../../../shared/replyImages'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { ThreadChip } from '../ThreadChip'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
@@ -354,7 +355,8 @@ export function BotReplyQuote({ botId, quote, botName, source }: { botId: string
 /** A message as a reply quote: who wrote it, its applets by name and its first line (as the service quotes it). */
 export function quoteOf(message: BotChatMessage): BotChatQuote {
   // Its words without the plain copy of its cards, else its cards as text, as the service quotes it.
-  const own = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
+  const written = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
+  const own = message.author === 'bot' ? showChatOnly(written) : written
   const words = (own || message.error?.text || plainCards(message.cards) || message.attachments?.map((file) => file.name).join(', ') || '').trim().split('\n').find((part) => part.trim())?.trim() ?? ''
   const line = withAppletNames(words, shownApplets(message.applets))
   return { id: message.id, author: message.author, text: line.length > 160 ? `${line.slice(0, 159)}…` : line }
@@ -490,9 +492,15 @@ function findSenderBot(bots: readonly BotSummary[], from: Pick<BotMessageFrom, '
  * A message as its bubble shows it: when cards, an answerable question (`answering`) or applets draw under its words,
  * its words stop at their plain copy (`plainFrom`), and the pictures a gallery shows are not its attached files again.
  * What the chat finds a file's first preview by ("Same file as above") is read from this too, so it points only at a
- * preview that is drawn.
+ * preview that is drawn. The bot's `chat-only` text is part of its words.
  */
 export function shownRow(row: BotChatMessage, answering: boolean): BotChatMessage {
+  const own = ownWords(row, answering)
+  const text = own.author === 'bot' ? showChatOnly(own.text) : own.text
+  return text === own.text ? own : { ...own, text }
+}
+
+function ownWords(row: BotChatMessage, answering: boolean): BotChatMessage {
   const cards = row.cards?.length ? row.cards : undefined
   if ((!(answering && row.question) && !cards && !shownApplets(row.applets)) || row.plainFrom === undefined) return row
   const inGallery = galleryPaths(cards)
@@ -584,6 +592,8 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
   const words = from ? from.message : media.text
+  // Copy takes its cards too, as text.
+  const copied = from ? showChatOnly(from.message) : cards ? showChatOnly(row.text) : message.text
   const readAloudAttachments = useMemo((): SpeechAttachments | undefined => {
     const appletTitles = applets?.map((entry) => entry.reference.title) ?? []
     const imageCount = shownImages.length
@@ -628,8 +638,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
         {(words || readAloudAttachments) && (
           <ReadAloudButton speechKey={`bot:${message.id}`} markdown={words} botId={bot.id} attachments={readAloudAttachments} />
         )}
-        {/* Copy takes its cards too, as text. */}
-        {(from ? from.message : cards ? row.text : message.text) && <CopyButton text={from ? from.message : cards ? row.text : message.text} />}
+        {copied && <CopyButton text={copied} />}
         {!away && <ReplyButton onReply={() => onReply(message)} />}
       </span>
     </span>}
@@ -885,7 +894,7 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
   const reply = live.work ? undefined : streamed
   // Each reply of the turn is paced from its own start. Until the next reply's first word is whole, the words before it
   // stay: once words show, the bubble never goes back to the dots while the turn writes.
-  const flowing = useFlowingText(reply?.text ?? '', true, reply?.messageId ?? '')
+  const flowing = useFlowingText(showChatOnly(reply?.text ?? '', { live: true }), true, reply?.messageId ?? '')
   const before = useRef('')
   if (!reply) before.current = ''
   else if (flowing) before.current = flowing

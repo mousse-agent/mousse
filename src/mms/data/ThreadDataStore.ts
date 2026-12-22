@@ -35,6 +35,7 @@ import type {
   ThreadStartedFrom
 } from '../../shared/types'
 import type { ThreadArchiveKept } from '../../shared/archiveBlockers'
+import { showChatOnly } from '../../shared/chatOnly'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
 import { sweepOrphanQueueImages } from '../queue/queueImageFiles'
@@ -3198,7 +3199,7 @@ export class ThreadDataStore extends EventEmitter {
     const projectName = thread.projectId ? plan.projectNameById.get(thread.projectId) : undefined
     const updatedAt = thread.updatedAt ?? thread.createdAt ?? ''
     for (const message of messages) {
-      const content = message.content ?? ''
+      const content = showChatOnly(message.content ?? '')
       const lower = content.toLowerCase()
       const exactIndex = lower.indexOf(plan.normalized)
       let index = exactIndex

@@ -5,7 +5,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { BotFilesProvider, BotLink } from '../../src/renderer/components/bots/BotFiles'
+import { BotFilesProvider, BotLink, BotMarkdown } from '../../src/renderer/components/bots/BotFiles'
 import { resolveInBotFolder } from '../../src/renderer/components/bots/botFilesHost'
 
 const FOLDER = 'C:\\Users\\me\\.mousse\\bots\\files\\bot-1'
@@ -33,5 +33,12 @@ describe('BotLink file links', () => {
       expect(html).not.toContain('bot-path-open')
       expect(html).toContain('the file')
     }
+  })
+
+  it('a path in a chat-only block of a reply is a chip, as in the rest of its words', () => {
+    // A reply that was stopped is drawn from its raw words (`BotCutReply`), so its block may still be open.
+    const html = render(createElement(BotMarkdown, { text: 'In chat.\n\n```chat-only\nThe draft is in C:\\Users\\me\\draft.md now.' }))
+    expect(html).toContain('bot-path-chip')
+    expect(html).not.toContain('chat-only')
   })
 })
