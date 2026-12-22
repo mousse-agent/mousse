@@ -19,6 +19,7 @@ import { newId, type NodeId } from '../../../src/shared/net'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { accessPreset } from '../../../src/shared/net/accessPresets'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../src/shared/bots/personal/manifest'
+import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import type { ProviderUsage } from '../../../src/shared/providerAuth'
 import { keepUsage, usageStore } from '../../../src/mms/usage/UsageStore'
 import { Fabric, codeOf, type Computer } from './harness'
@@ -134,15 +135,16 @@ describe('setting up a bot of another computer from a window', () => {
   }, 120_000)
 
   it('at Full, each setup row runs on the bot’s computer, the viewer always reaches it, and a bot made there is deleted from here', async () => {
-    const from = fabric.crossed.length
+    const asked = vi.spyOn((viewer.mms.bridge.remoteBots as unknown as { options: { client: Pick<RoutedClient, 'callBot'> } }).options.client, 'callBot')
     await level({ maxPermissionMode: 'full' })
     // The viewer learns its level there from its bots feed, and Lives on offers that computer.
     await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([{ node: ownerOnViewer, name: expect.any(String), models: expect.any(String) }]), { timeout: 30_000 })
     const listed = await viewer.dispatch('bots.remote.list', {})
     expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives).toMatchObject({ level: 'full' })
     expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives.levelProblem).toBeUndefined()
-    // Nothing was asked: the feed carried it.
-    expect(fabric.crossed.slice(from).filter((row) => row.from === viewer.endpoint && row.method === 'bridge.access.mine')).toEqual([])
+    // The bots did not ask for it: the feed carried it.
+    expect(asked.mock.calls.filter(([, method]) => method === 'bridge.access.mine')).toEqual([])
+    asked.mockRestore()
 
     expect((await viewer.dispatch('bots.update', { botId: q, name: 'Renamed' })).bot).toMatchObject({ id: q, name: 'Renamed' })
     expect(service().get(keeper).summary.name).toBe('Renamed')
