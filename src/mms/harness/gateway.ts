@@ -897,6 +897,11 @@ interface Operation {
    */
   shared?: { executable: string; members: Operation[] }
   cancel(): boolean
+  /**
+   * A user's Cancel is refused now: an owner's update past its wait for chats, whose command may be
+   * replacing files. Shutting down and removing the entry still cancel it.
+   */
+  refusesCancel?: () => boolean
 }
 
 /** A bot turn's relay revision: the names of the MCP tools it was offered, so a changed set opens a new listing. */
@@ -1126,7 +1131,7 @@ export class Harness implements HarnessGateway {
       removeInstall: (instanceId, options) => this.removeInstall(instanceId, options),
       cancelInstall: async (operationId, options) => {
         const operation = this.operations.get(operationId)
-        if (!operation || !this.answersFrom(operation, options)) return false
+        if (!operation || !this.answersFrom(operation, options) || operation.refusesCancel?.()) return false
         return operation.cancel()
       },
       update: (instanceId, version) => (version === undefined ? this.update(instanceId) : this.rollback(instanceId, version)),
@@ -4117,7 +4122,7 @@ export class Harness implements HarnessGateway {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     const abort = new AbortController()
-    /** An owner's update past its wait for chats: its command may be replacing files, and is not stopped halfway. */
+    /** An owner's update past its wait for chats: its command may be replacing files, and a user's Cancel is refused. */
     let replacing = false
     const work: DriverRuntime['install'] = ownerCommand
       ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, onProgress, target, () => { replacing = true })
@@ -4133,7 +4138,7 @@ export class Harness implements HarnessGateway {
     const executable = ownerCommand ? this.probes.get(instanceId)?.lastGood?.binary?.path : undefined
     const underway = executable ? [...this.operations.values()].find((entry) => entry.shared?.executable === pathKey(executable)) : undefined
     if (underway?.shared) {
-      const joined: Operation = { started, prompts: 0, urlPrompts: [], cancel: underway.cancel, shared: underway.shared, ...(underway.progress ? { progress: underway.progress } : {}) }
+      const joined: Operation = { started, prompts: 0, urlPrompts: [], cancel: underway.cancel, ...(underway.refusesCancel ? { refusesCancel: underway.refusesCancel } : {}), shared: underway.shared, ...(underway.progress ? { progress: underway.progress } : {}) }
       underway.shared.members.push(joined)
       this.operations.set(started.operationId, joined)
       if (joined.progress) this.emit({ type: 'operation', data: { ...started, phase: 'progress', ...joined.progress } })
@@ -4142,12 +4147,11 @@ export class Harness implements HarnessGateway {
     }
     const cancel = ownerCommand
       ? () => {
-          if (replacing) return false
           abort.abort()
           return true
         }
       : () => runtime.cancelInstall?.() ?? false
-    const operation: Operation = { started, prompts: 0, urlPrompts: [], cancel, ...(executable ? { shared: { executable: pathKey(executable), members: [] } } : {}) }
+    const operation: Operation = { started, prompts: 0, urlPrompts: [], cancel, ...(ownerCommand ? { refusesCancel: () => replacing } : {}), ...(executable ? { shared: { executable: pathKey(executable), members: [] } } : {}) }
     operation.shared?.members.push(operation)
     const members = (): Operation[] => operation.shared?.members ?? [operation]
     this.operations.set(started.operationId, operation)
@@ -4200,14 +4204,14 @@ export class Harness implements HarnessGateway {
    * it starts and names what to close. Afterwards the CLI is checked again: an update that left the
    * version as it was failed, whatever the command said (it updated another copy). Rolling back to
    * `target` succeeds only when the CLI then reads that very version. `onReplacing` is called once the
-   * wait is over: from then on a Cancel is refused, so the command never stops halfway.
+   * wait is over: from then on a user's Cancel is refused, so it never stops the command halfway.
    */
   private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (progress: InstallProgress) => void, target?: string, onReplacing?: () => void): Promise<void> {
     const binary = this.probes.get(record.instanceId)?.lastGood?.binary
     const sharing = binary?.path ? this.recordsRunning(binary.path) : [record]
     const inPlace = !keepsRunningCopies(binary)
     if (inPlace && (await this.waitForChats(record, sharing, binary, target, signal, onProgress))) return
-    // From here a Cancel is refused: the command may leave the files half replaced.
+    // From here a user's Cancel is refused: the command may leave the files half replaced.
     if (signal.aborted) throw new Error('Update cancelled.')
     onReplacing?.()
     // Held from here, with no wait in between: a chat that starts now waits for the update to end

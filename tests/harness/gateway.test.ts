@@ -724,7 +724,8 @@ describe('harness gateway: an update that waits for chats', () => {
     const runs = join(dir, 'runs.txt')
     const go = join(dir, 'go')
     const script = join(dir, 'update.js')
-    writeFileSync(script, `const fs = require('node:fs'); const wait = () => fs.existsSync(${JSON.stringify(go)}) ? (fs.appendFileSync(${JSON.stringify(runs)}, 'run\\n'), fs.writeFileSync(${JSON.stringify(versionFile)}, '2.2.0')) : setTimeout(wait, 20); wait()`)
+    const pidFile = join(dir, 'updater.pid')
+    writeFileSync(script, `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); const wait = () => fs.existsSync(${JSON.stringify(go)}) ? (fs.appendFileSync(${JSON.stringify(runs)}, 'run\\n'), fs.writeFileSync(${JSON.stringify(versionFile)}, '2.2.0')) : setTimeout(wait, 20); wait()`)
     // Each chat runs until the test ends it.
     const reached: string[] = []
     const finishers = new Map<string, () => void>()
@@ -776,7 +777,7 @@ describe('harness gateway: an update that waits for chats', () => {
     const operation = (operationId: string) => events.flatMap((event) => (event.type === 'operation' && event.data.operationId === operationId ? [event.data] : []))
     const ended = (operationId: string) => operation(operationId).find((event) => event.phase === 'completed' || event.phase === 'failed' || event.phase === 'cancelled')
     const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8') : '')
-    return { harness, chat, operation, ended, ran, reached, go, versionFile }
+    return { harness, chat, operation, ended, ran, reached, go, versionFile, pidFile }
   }
 
   it('chats that keep overlapping do not hold it forever: past the limit it fails and says why, and no chat waited for it', async () => {
@@ -820,6 +821,25 @@ describe('harness gateway: an update that waits for chats', () => {
     expect(ran()).toBe('run\n')
     await late.finish()
     harness.stop()
+  })
+
+  it.skipIf(process.platform === 'win32')('shutting down still stops a command that refuses a user\'s Cancel', async () => {
+    const { harness, operation, pidFile } = await fixture()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress' && event.message.startsWith('Running ')) && existsSync(pidFile), 5_000)
+    expect(await harness.instances.cancelInstall(started.operationId)).toBe(false)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    const alive = () => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    expect(alive()).toBe(true)
+    await harness.stop()
+    await waitFor(() => !alive(), 5_000)
   })
 
   it('ends as updated when the CLI reaches a newer version another way while it waits, without running the command', async () => {
