@@ -490,6 +490,8 @@ export class VoiceSession {
     if (this.closed) return
     const before = this.status
     const now = this.status = this.target.status()
+    // The reply goes no further for now: what it wrote so far is heard, then why it stopped.
+    if ((now.card && !before.card) || (now.stalled && !before.stalled)) this.finishStretch()
     if (now.card && !this.turn.card) {
       this.turn.apply({ type: 'card-open' })
       this.say(CARD_NOTICE)
@@ -506,6 +508,14 @@ export class VoiceSession {
     this.settleWait()
     this.publish()
     this.maybeFinishRequestedEnd()
+  }
+
+  /** What the reply wrote so far plays to its end; what it writes later is heard after it. */
+  private finishStretch(): void {
+    const speaker = this.reply?.speaker
+    if (!speaker) return
+    this.reply!.speaker = undefined
+    speaker.finish()
   }
 
   /** The conversation owes an answer that can come by itself. */
@@ -738,10 +748,8 @@ export class VoiceSession {
     if (update.kind === 'tool') {
       this.cues?.noteTool(update.toolCategory)
       // The words before a tool finish playing; once they drain, cues may cover the silent tool wait.
-      const speaker = reply.speaker
-      if (speaker) {
-        reply.speaker = undefined
-        speaker.finish()
+      if (reply.speaker) {
+        this.finishStretch()
         this.publish()
       }
       return

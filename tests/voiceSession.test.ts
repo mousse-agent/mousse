@@ -643,6 +643,30 @@ describe('waiting', () => {
     expect(appendAudio).toHaveBeenCalledWith('The dentist at nine.')
   })
 
+  it.each([
+    ['a question', { card: true }, 'question', 'needs-you'],
+    ['a usage limit', { stalled: 'paused' }, 'usage limit', 'listening']
+  ] as const)('%s in the middle of a reply: what was written is heard, then why it stopped, and the rest later', async (_what, status, said, state) => {
+    session = new VoiceSession({ target: chat.target, settings: { endOfTurnMs: 800, processingCues: false }, onChange: vi.fn() })
+    await session.start()
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(1))
+    await playing('The dentist at')
+    const finishFirst = finishAudio
+    chat.setStatus(status)
+    expect(finishFirst).toHaveBeenCalled()
+    await turned()
+    expect(lines()).toEqual([expect.stringContaining(said)])
+    cueLines[0]!.finish()
+    await turned()
+    expect(session.snapshot.state).toBe(state)
+
+    chat.setStatus({ card: false, stalled: undefined })
+    await playing('The dentist at nine.')
+    expect(appendAudio).toHaveBeenCalledExactlyOnceWith(' nine.')
+    expect(session.snapshot.state).toBe('speaking')
+  })
+
   it('a turn that ends with nothing to say goes back to listening', async () => {
     const session = await start()
     say('Turn on the lights')
