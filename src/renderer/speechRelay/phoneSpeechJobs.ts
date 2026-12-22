@@ -472,8 +472,9 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   if (io.signal.aborted) return cancelled()
   const asked = String(job.params.text ?? '')
   const rawText = withoutChatOnly(asked)
-  // Only `chat-only` text: there is nothing to say, and a refusal would end the voice of the phone's whole reply.
-  if (rawText !== asked && !rawText.trim()) return { ok: true, clips: 0 }
+  // A piece of a reply with no words (`chat-only` text, or what is left where a block was): there is nothing to say, and
+  // a refusal would end the voice of the phone's whole reply.
+  if (asked && !rawText.replace(/<!--[\s\S]*?-->/g, '').trim()) return { ok: true, clips: 0 }
   const text = markdownToSpeechText(rawText, { capabilities: speechCapabilitiesFor(selection) })
   if (!text) return refuse('invalid', 'There is nothing to read aloud in this message.')
   const preferences = deps.preferences()

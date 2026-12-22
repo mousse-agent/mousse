@@ -118,12 +118,12 @@ describe('phone speech jobs', () => {
     expect(wav.length).toBe(44 + 4)
   })
 
-  it('answers a chat-only block with no clips, and speaks only what is around one', async () => {
+  it('answers a piece with no words to say (a chat-only block, or what one leaves) with no clips, and speaks only what is around one', async () => {
     const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, options) => { await options.onClip(new Float32Array(4), 24_000) })
     const fake = fakeDeps({ synthesizeLocal, states: { 'kokoro-82m': { status: 'downloaded' } } })
     fake.deps.setReadAloudSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' })
     const speak = (text: string) => runPhoneSpeechJob(job('speak', 'readAloud', { text }), fake.deps, io().io)
-    for (const text of ['```chat-only\nsecret\n```', '~~~~Chat-Only\nsecret\n\n```sh\nsecret\n```\n~~~~\n', '```chat-only\nsecret, not closed']) {
+    for (const text of ['```chat-only\nsecret\n```', '~~~~Chat-Only\nsecret\n\n```sh\nsecret\n```\n~~~~\n', '```chat-only\nsecret, not closed', '\n<!-- -->\n\n', '\n\n']) {
       expect(await speak(text), text).toEqual({ ok: true, clips: 0 })
     }
     expect(synthesizeLocal).not.toHaveBeenCalled()
