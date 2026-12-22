@@ -6,6 +6,7 @@ import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
 import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
 import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
+import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
 import { askText } from '../../../shared/bots/personal/askText'
@@ -275,6 +276,8 @@ export class BotChatProjection {
     journal?: BotJournal
     /** `bots.message`, after the row's transaction committed. */
     emit(event: { botId: string; message: BotChatMessage }): void
+    /** Puts dots for each password the bot's memory keeps (`BotMemoryAdmin.hiding`). */
+    hiding?(botId: string): (text: string) => string
     classify?(message: BotChatMessage, input: PostInput): 'now' | 'soon' | 'later' | null
     /** A bot's schedules, from the shared store (`BotEngine.listSchedules`), for About → Runs. */
     schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string }>
@@ -524,6 +527,12 @@ export class BotChatProjection {
   /** A lightweight row-kind check for telling priority; no card or message reads. */
   isActionMessage(row: Pick<BotMessageRow, 'id'>): boolean {
     return row.id.startsWith('bm_action_')
+  }
+
+  /** `message` as it is told outside its chat (a notification): the same one, unless it holds a password memory keeps. */
+  outsideChat(botId: string, message: BotChatMessage): BotChatMessage {
+    const hide = this.options.hiding?.(botId)
+    return hide ? maskedCopy(message, hide) : message
   }
 
   toMessage(row: BotMessageRow): BotChatMessage {
@@ -788,7 +797,9 @@ export class BotChatProjection {
       .filter((until): until is string => Boolean(until))
       .sort((a, b) => Date.parse(a) - Date.parse(b))[0]
     const paused = pausedHere || limitedUntil !== undefined
-    const error: BotError | undefined = registry?.error?.error ?? (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
+    const stored = registry?.error?.error
+    const error: BotError | undefined = stored ? { ...stored, text: hide(stored.text) } : (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
     const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
     // A wake-up's or a thread's notice's turn shows once it runs, so the owner can stop it; waiting, it is not the bot's work yet.
@@ -810,7 +821,7 @@ export class BotChatProjection {
     const work: BotWorkItem[] = workRows
       .map((row) => ({
         id: row.id,
-        title: row.trigger.kind === 'work' ? row.trigger.title : oneLine(row.trigger.input, 60),
+        title: row.trigger.kind === 'work' ? hide(row.trigger.title) : oneLine(hide(row.trigger.input), 60),
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
@@ -841,8 +852,8 @@ export class BotChatProjection {
     const needsOwner = !paused && (asks.length + waitingOn.length + chatQuestions.length > 0 || held.length > 0
       || parkedNeedsOwner(this.store.activationsIn(definition.id, ['blocked']), { store: () => this.store }))
     // Threads it started that still work keep it busy: it manages them. Those that ended are listed, never counted.
-    const threads = this.launchedOf(definition.id)
-    const watchers = this.options.watchers?.(definition.id) ?? []
+    const threads = this.launchedOf(definition.id).map((thread) => ({ ...thread, title: hide(thread.title) }))
+    const watchers = (this.options.watchers?.(definition.id) ?? []).map((view) => ({ ...view, title: hide(view.title), command: hide(view.command), ...(view.lastLine ? { lastLine: hide(view.lastLine) } : {}) }))
     // Its checklist: open items kept in bot memory (`asks_save`, `item_save`).
     const tasks = this.tasksOf(definition.id, now)
     const managing = threads.filter(launchedActive)
@@ -853,7 +864,7 @@ export class BotChatProjection {
     const last = this.store.lastMessage(definition.id)
     const ended = this.store.lastEndedActivation(definition.id)
     const replied = last?.author === 'bot' && last.text ? last : this.store.lastBotReply(definition.id)
-    const lastReply = replied?.text ? replyPreviewText(replied.text) : undefined
+    const lastReply = replied?.text ? replyPreviewText(hide(replied.text)) : undefined
     const pausedLine = !paused ? undefined : pausedHere
       ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
       : `Paused until ${clockTime(limitedUntil!)}`
@@ -862,16 +873,16 @@ export class BotChatProjection {
     // only: the older status fields keep what they said.
     const asked = waitingOn[0] ?? chatQuestions[0]
     const threadWaits = paused ? undefined : threads.find((thread) => thread.status === 'needs_input' && !thread.unreached)
-    const needsLine = asks[0] ? `Wants to ${this.card(asks[0]).title}`
-      : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(approvalLabel, 80)}`
-        : asked ? `Asked: ${oneLine(asked.spec.question || 'Your answer is needed', 80)}`
+    const needsLine = asks[0] ? `Wants to ${hide(this.card(asks[0]).title)}`
+      : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(hide(approvalLabel), 80)}`
+        : asked ? `Asked: ${oneLine(hide(asked.spec.question) || 'Your answer is needed', 80)}`
           : needsOwner ? 'Needs you'
             : threadWaits ? `Waiting for you in ${oneLine(threadWaits.title, 60)}` : undefined
     const stateText = state === 'paused' ? pausedLine!
       : state === 'stuck' ? `Needs you: ${error!.text}`
-        : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(asked?.spec.question ?? 'Your answer is needed', 80)}`)
+        : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(hide(asked?.spec.question ?? 'Your answer is needed'), 80)}`)
           : state === 'working' ? (offline ? 'Waiting for internet' : chatTurn ? 'Working…' : work.length ? workingOn(work) : managing.length ? managingLine(managing) : 'Working…')
-            : last ? oneLine(wordsOf(last) || last.error?.text || plainCards(last.cards)) : ''
+            : last ? oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards))) : ''
     // The one presence the window draws. Offline is the internet monitor's, on every turn that runs: none of it gets through.
     const presence = decidePresence({
       ...(pausedLine ? { paused: pausedLine } : {}),
@@ -899,7 +910,7 @@ export class BotChatProjection {
       ...(offline ? { waiting: 'internet' as const } : {}),
       ...(error ? { error } : {}),
       // A message of cards alone reads as its first card's plain text.
-      ...(last ? { last: { text: oneLine(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || '', 200), at: last.at, author: last.author } } : {}),
+      ...(last ? { last: { text: oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || ''), 200), at: last.at, author: last.author } } : {}),
       ...(lastReply ? { lastReply } : {}),
       ...(ended ? { lastOutcome: ended.status === 'done' ? 'ok' as const : ended.status === 'failed' ? 'failed' as const : 'stopped' as const } : {}),
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),
@@ -957,18 +968,19 @@ export class BotChatProjection {
   /** About this bot: what it can use beyond the starter grant, its runs, and its waiting reminders. */
   detail(definition: BotDefinition, now: number): BotDetail {
     const grant = this.store.activeGrant(definition.id)
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
     const lastRuns = this.store.lastScheduleRuns(definition.id)
     const runs: BotRunItem[] = (this.options.schedules?.(definition.id) ?? []).map((schedule) => {
       const last = lastRuns.get(schedule.scheduleId)
-      const does = scheduleDoes(schedule.prompt)
+      const does = scheduleDoes(hide(schedule.prompt ?? ''))
       return {
-        id: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
-        ...(schedule.name ? { name: schedule.name } : {}), ...(does ? { does } : {}),
+        id: schedule.scheduleId, label: hide(schedule.label), ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
+        ...(schedule.name ? { name: hide(schedule.name) } : {}), ...(does ? { does } : {}),
         ...(last ? { lastAt: last.endedAt, lastOutcome: last.status === 'done' ? 'ok' as const : last.status === 'failed' ? 'failed' as const : 'stopped' as const } : {})
       }
     })
     const reminders: BotReminderItem[] = this.store.waitingReminders(definition.id).filter((reminder) => !reminder.workId).map((reminder) => (
-      { id: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
+      { id: reminder.id, dueAt: reminder.dueAt, text: hide(reminder.text), ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
     ))
     const disabled = grant ? this.store.disabledPermissions(definition.id) : []
     // While "Allow everything" is on, a tool it gives can be switched off but not removed: it would come straight back.

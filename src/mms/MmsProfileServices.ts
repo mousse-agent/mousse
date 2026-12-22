@@ -1729,7 +1729,7 @@ export class MmsProfileServices {
       remove: (id) => this.scheduled.deleteJob(id),
       pause: (id, reason, until) => this.scheduled.pauseJob(id, reason, until),
       resume: (id) => this.scheduled.resumeJob(id),
-      updateBotSchedule: (job, patch, device) => this.botSchedules.update(job, patch, { device }),
+      updateBotSchedule: (job, patch, editor) => this.botSchedules.update(job, patch, editor),
       projects: () => this.projects.listProjects().map(({ id, name }) => ({ id, name })),
       thread: (id) => this.threads.getThread(id),
       watch: (threadId) => this.syncThreadEventWatch(threadId),
@@ -1737,7 +1737,7 @@ export class MmsProfileServices {
       addBotSchedule: (botId, input) => {
         const when = botJobWhenOf(input.schedule)
         if (!when) throw new Error('That time is not valid.')
-        const entry = this.botSchedules.add(botId, { when, prompt: input.prompt, name: input.name, tellMe: input.tellMe, ...(input.cliName ? { cliName: input.cliName } : {}) }, 'owner')
+        const entry = this.botSchedules.add(botId, { when, prompt: input.prompt, name: input.name, tellMe: input.tellMe, ...(input.cliName ? { cliName: input.cliName } : {}) }, 'owner', { ownerBegan: input.ownerBegan })
         return this.scheduled.getJob(entry.jobId)!
       },
       personCeiling: (threadId) => this.orchestrator.scheduledCreatorCeiling(threadId),
@@ -1751,6 +1751,7 @@ export class MmsProfileServices {
       botOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.botId,
       activationOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.activationId,
       deviceOf: (activationId) => this.personalBots?.ownerDevice(activationId),
+      ownerBegan: (threadId) => this.personalBots?.tools.activationOf(threadId)?.outside !== true,
       saveLeftOff: (activationId, text) => this.personalBots?.saveLeftOff(activationId, text),
       // "Check this daily" in an ordinary chat: a person's thread, not a run's, a bot's or the manager's.
       ordinaryThread: (threadId) => {

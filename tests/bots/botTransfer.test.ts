@@ -312,6 +312,7 @@ describe('personal bot transfer engine', () => {
     const mem1 = src.memory.save(botId, {
       kind: 'owner',
       text: 'Always write concise bullet points.',
+      secret: 'sunshine rain',
       lane: 'chat'
     })
     const mem2 = src.memory.save(botId, {
@@ -339,7 +340,8 @@ describe('personal bot transfer engine', () => {
       text: 'Remind me about the conference deadline',
       work: null,
       replyTo: null,
-      createdAt: '2026-11-07T09:07:00.000Z'
+      createdAt: '2026-11-07T09:07:00.000Z',
+      ownerBegan: true
     })
 
     // The notices thread, made at the bot's first notice turn: archived with the source copy, taken again when it comes back.
@@ -389,6 +391,8 @@ describe('personal bot transfer engine', () => {
     // Memory entries + FTS5 search + open items + chat summary preserved
     const dstMemEntries = dst.memory.active(botId)
     expect(dstMemEntries.map((e) => e.id).sort()).toEqual([mem1Id, mem2Id].sort())
+    // A password kept with an entry moves with it.
+    expect(dst.memory.versions(botId, mem1Id).at(-1)!.secret).toBe('sunshine rain')
     const ftsHits = dst.memory.search(botId, { query: 'distributed systems' })
     expect(ftsHits.some((hit) => hit.ref.startsWith(mem2Id))).toBe(true)
     const openItemRow = dst.fixture.store.get(
@@ -412,7 +416,9 @@ describe('personal bot transfer engine', () => {
     expect(dstSchedules).toHaveLength(2)
     expect(dstSchedules.find((s) => s.scheduleId === sched1.scheduleId)?.paused).toBeFalsy()
     expect(dstSchedules.find((s) => s.scheduleId === sched2.scheduleId)?.paused).toBe(true)
-    expect(dst.fixture.store.waitingReminders(botId).some((r) => r.id === reminderId)).toBe(true)
+    // … and who began each: only then may it read a password memory keeps.
+    expect(dst.fixture.jobStore.listJobs().map((job) => job.bot?.ownerBegan)).toEqual([true, true])
+    expect(dst.fixture.store.waitingReminders(botId).find((r) => r.id === reminderId)).toMatchObject({ ownerBegan: true })
 
     // Model pick re-stamped to target's auth identity
     const dstSlots = dst.fixture.bots.ownerSlots(botId)

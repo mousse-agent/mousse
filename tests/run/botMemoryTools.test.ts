@@ -165,6 +165,49 @@ describe('memory tools', () => {
       .toEqual([{ icon: 'memory', text: 'remembered something' }])
   })
 
+  it.each([
+    ['given apart', { text: 'Statement PDFs', secret: 'ABCD1234' }, { text: 'Statement PDFs', secret: 'WXYZ9876' }],
+    ['written in the text', { text: 'Statement PDFs password: ABCD1234' }, { text: 'Statement PDFs password: WXYZ9876' }]
+  ])('only memory_read of its entry shows a saved password (%s)', async (_how, first, second) => {
+    const fx = memoryFixture()
+    const { call, onAppResult, tools } = setup(fx)
+    const input = { kind: 'owner', ...first }
+    const answers = [await call('memory_save', 'ada-home', input)]
+    expect(answers[0]!.isError).toBeUndefined()
+    expect(tools.get('memory_save')!.describe!(input)).not.toContain('ABCD1234')
+    const chips = rollUpChips([{ tool: 'memory_save', input, result: onAppResult.mock.calls.at(-1)![2] }])
+    fx.store.append({ botId: 'ada', kind: 'bot_msg', sourceKey: 'bm:password', who: 'bot', text: 'Saved.', json: { chips } })
+    // Every other answer about the entry: the list, a search, a stale ref, a full memory, a combination.
+    await call('memory_save', 'ada-home', { kind: 'owner', ...second, replaces: 'm1' })
+    const listed = await call('memory_list', 'ada-home', { history: true })
+    expect((listed.value.entries as Array<{ text: string }>).map((entry) => entry.text)).toEqual(Array(2).fill(`${chips[0]!.highlight} [hidden: memory_read m1 shows it]`))
+    const stale = await call('memory_save', 'ada-home', { kind: 'owner', text: 'Changed.', replaces: 'm1' })
+    expect(stale.refusal?.details).toMatchObject({ error: 'stale' })
+    for (let n = 0; n < 6; n++) await call('memory_save', 'ada-home', { kind: 'owner', text: `Fact ${n}: ${'x'.repeat(370)}` })
+    const full = await call('memory_save', 'ada-home', { kind: 'owner', text: 'y'.repeat(400) })
+    expect(full.refusal?.details.error).toBe('over_cap')
+    const combined = await call('memory_save', 'ada-home', { kind: 'owner', text: 'Statements are PDFs.', merges: ['m1v2'] })
+    expect(combined.value.absorbed).toHaveLength(1)
+    answers.push(listed, await call('memory_search', 'ada-home', { query: 'statement' }), stale, full, combined)
+    expect(JSON.stringify([answers, chips, onAppResult.mock.calls])).not.toMatch(/ABCD1234|WXYZ9876/)
+
+    const read = async (ref: unknown) => ((await call('memory_read', 'ada-home', { ref })).value.rows as Array<{ secret?: string }>).map((row) => row.secret)
+    expect(await read('m1')).toEqual(['ABCD1234', 'WXYZ9876', 'WXYZ9876'])
+    expect(await read(combined.value.ref)).toEqual(['WXYZ9876'])
+
+    // Forget clears the chip too, though it never held the password.
+    expect((await call('memory_forget', 'ada-home', { id: 'm1', refs: [combined.value.ref], reason: 'Forget the statement password.' })).isError).toBeUndefined()
+    expect(fx.store.journal('ada').find((row) => row.sourceKey === 'bm:password')?.json?.chips).toEqual([{ icon: 'memory', text: 'remembered something' }])
+  })
+
+  it('does not save what the bot itself declines', async () => {
+    const fx = memoryFixture()
+    const { call } = setup(fx)
+    for (const thread of ['ada-home', 'ada-run'])
+      expect((await call('memory_save', thread, { kind: 'note', text: "I won't open bank statements." })).isError).toBe(true)
+    expect(fx.store.allVersions('ada')).toEqual([])
+  })
+
   it.each(['bot', 'dialog'])('%s refuses Forget of an absorbed entry and names the top current ref', async (via) => {
     const fx = memoryFixture()
     const { call } = setup(fx)

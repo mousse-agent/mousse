@@ -865,11 +865,6 @@ export class BotChatService {
     if (!words.length) return []
     const limit = Math.max(1, options.limit ?? 50)
     const perBot = options.perBot === true
-    const textOf = (row: { author: 'owner' | 'bot'; text: string; cards?: readonly BotCard[] | null }) => {
-      const words = row.author === 'bot' ? showChatOnly(row.text) : row.text
-      const cardsText = row.cards?.length ? plainCards(row.cards) : ''
-      return cardsText ? (words ? `${words}\n${cardsText}` : cardsText) : words
-    }
     const hits: Array<BotChatSearchHit & { score: number }> = []
     for (const reg of this.store.listRegistry()) {
       if (options.allow && !options.allow(reg.botId)) continue
@@ -893,6 +888,10 @@ export class BotChatService {
       const remaining = words.filter((w) => !metaLower.includes(w))
       if (!remaining.length) continue
       if (perBot && matchedBot) continue
+      // A password the bot's memory keeps is neither found nor shown.
+      const hide = this.options.memory?.hiding(reg.botId) ?? ((text: string) => text)
+      const textOf = (row: { author: 'owner' | 'bot'; text: string; cards?: readonly BotCard[] | null }) =>
+        hide([row.author === 'bot' ? showChatOnly(row.text) : row.text, row.cards?.length ? plainCards(row.cards) : ''].filter(Boolean).join('\n'))
       const rows = this.store.searchMessages(reg.botId, remaining, {
         limit: perBot ? 1 : limit,
         crossMessage: true,
@@ -960,9 +959,10 @@ export class BotChatService {
     if (!reg || reg.deletedAt) return undefined
     let def: BotDefinition
     try { def = this.engine.definitionOf(botId) } catch { return undefined }
+    const hide = this.options.memory?.hiding(botId) ?? ((text: string) => text)
     const messages = this.store.allShownMessages(botId).map((row) => {
       const projected = this.engine.chat.toMessage(row)
-      return { id: row.id, author: row.author, at: row.at, text: projected.text }
+      return { id: row.id, author: row.author, at: row.at, text: hide(projected.text) }
     })
     return { botId, name: def.name, description: def.description, ...(reg.homeThreadId ? { homeThreadId: reg.homeThreadId } : {}), messages }
   }
