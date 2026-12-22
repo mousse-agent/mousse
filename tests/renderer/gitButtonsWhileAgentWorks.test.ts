@@ -147,7 +147,8 @@ describe('Git buttons while an agent works in the folder', () => {
     let changed!: (event: FilesChangedEvent) => void
     vi.stubGlobal('mousse', { ...window.mousse, fs: { follow: async () => undefined, onChanged: (heard: typeof changed) => { changed = heard; return () => undefined } } })
     useAppStore.setState({ profileReady: true, warmView: null })
-    const agentMoved = () => act(async () => changed({ projectId: 'p1', changed: ['git'] }))
+    // A thread that works in the project's folder is followed too, so the service says it once for each.
+    const agentMoved = () => act(async () => { for (const at of [{ threadId: 't1', projectId: 'p1' }, { projectId: 'p1' }]) changed({ ...at, changed: ['git'] }) })
     const release = retainGitPath('/repo', scope)
     try {
       await settle()
@@ -188,7 +189,7 @@ describe('Git buttons while an agent works in the folder', () => {
     })
     useGitStatusStore.setState({ entries: {} })
     useAppStore.setState({ profileReady: true, warmView: null, activeThreadId: 't1', messages: [{ id: 'm1', role: 'user', content: 'x' }] as never, threads: [{ id: 't1', projectId: 'p1', title: 'T' }] as never, projects: [{ id: 'p1', path: '/repo', name: 'repo' }] as never })
-    return { agent: (working: boolean) => act(async () => { agentWorking = working; heard.forEach((listener) => listener({ threadId: 't1', projectId: 'p1', changed: ['git'] })) }) }
+    return { agent: (working: boolean) => act(async () => { agentWorking = working; heard.forEach((listener) => listener({ projectId: 'p1', changed: ['git'] })) }) }
   }
   const settle = () => act(async () => new Promise<void>((resolve) => { setTimeout(resolve, 50) }))
   const key = (init: KeyboardEventInit) => act(async () => {

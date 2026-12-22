@@ -66,6 +66,7 @@ export class FollowedFolders extends EventEmitter {
   /** Mousse changed this itself, where no watch hears it. `folder`: the thread's folder is another one now. */
   announce(event: FilesChangedEvent): void {
     this.emit('changed', event)
+    if (event.threadId && event.projectId) this.emit('changed', { projectId: event.projectId, changed: event.changed })
     if (!event.threadId || !event.changed.includes('folder')) return
     for (const one of this.folders.values()) if (one.followed.threadId === event.threadId) void this.start(one).then(() => this.tell(one, ['files', 'git']))
   }

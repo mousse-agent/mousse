@@ -43,10 +43,11 @@ export function searchedFolders(threadId: string | null | undefined, projectId: 
   return [...(threadId ? [{ threadId, files: true }] : []), ...(projectId ? [{ projectId, files: !threadId }] : [])]
 }
 
-const about = (folder: FollowedFolder, event: FilesChangedEvent): boolean =>
-  Boolean((folder.threadId && folder.threadId === event.threadId) || (folder.projectId && folder.projectId === event.projectId) || (folder.root && folder.root === event.root))
-
 const ofAnotherComputer = ({ threadId, projectId }: FollowedFolder): boolean => isQualifiedId(threadId ?? projectId ?? '')
+
+/** A project here has events of its own, so one that a thread working in its folder has too is not heard twice. */
+const about = (folder: FollowedFolder, event: FilesChangedEvent): boolean => Boolean((folder.threadId && folder.threadId === event.threadId) || (folder.root && folder.root === event.root)
+  || (folder.projectId && folder.projectId === event.projectId && (!event.threadId || ofAnotherComputer(folder))))
 
 const sameFolder = ({ threadId, projectId, root }: FollowedFolder): string => JSON.stringify([threadId, projectId, root])
 
