@@ -1194,6 +1194,7 @@ export class MmsProfileServices {
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       // Read at every call of a turn that answers in a chat Group (the bindings are made below, like the book).
       groupTools: (turn) => this.groupBotBindings?.toolsFor(turn) ?? [],
+      groupMayAsk: ({ groupId, groupBotId, mousseBotId }) => this.groupBotBridge?.mayAsk({ groupId, botId: groupBotId, mousseBotId, allowed: [] }) !== false,
       groupNotes: { account: () => this.managedHosted?.groupsOwner(), purge: (botId) => this.groupNotes.purge(botId) },
       instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),

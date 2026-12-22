@@ -400,6 +400,8 @@ export interface BotEngineHost {
   profileHome: string
   /** What the owner lets this bot use now when that person mentions it in that Group (`GroupBotTool` ids). Absent: nothing. */
   groupTools?(turn: { groupId: string; groupBotId: string; memberId: string; mousseBotId: string }): readonly string[]
+  /** Whether the bot may ask that Group one more question now (`GroupBotBridge.mayAsk`). */
+  groupMayAsk?(turn: { groupId: string; groupBotId: string; mousseBotId: string }): boolean
   /** The bot's notes of each chat Group, and whose Groups these are now (absent: not known, so no memory there). */
   groupNotes?: { account(): string | undefined; purge(botId: string): void }
   /** The pictures from the web the bots' chats show, kept by the profile's service; their copies go with a chat. */
@@ -14230,7 +14232,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const kept: BotGroupQuestion = { question, choices: choices.map(({ label, detail }) => ({ label, ...(detail ? { detail } : {}) })), other }
     const before = this.store.groupQuestion(row.id)
     if (before && JSON.stringify(before) !== JSON.stringify(kept)) return { asked: false, text: 'You already asked a question in this turn. End your turn; the answer starts a new one.' }
-    if (!before) this.store.saveGroupQuestion(row.botId, row.id, kept)
+    if (!before) {
+      const turn = groupTurnOf(row.idempotencyKey)
+      if (turn && this.host.groupMayAsk?.({ ...turn, mousseBotId: row.botId }) === false)
+        return { asked: false, text: 'Too many of your questions to this Group still wait to be posted, so it was not asked. Carry on without it: say what you assume, or that you will ask later. You can ask again in a later message.' }
+      this.store.saveGroupQuestion(row.botId, row.id, kept)
+    }
     return { asked: true, text: "It is posted in the channel with your reply, with its buttons. Don't repeat it in your reply; end your turn. The first answer from someone who may mention you starts a new turn." }
   }
 

@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
 import { groupAnswerText, groupQuestionText, groupSettlementText, readGroupQuestion, readGroupSettlement, type GroupAnswer } from '../../../src/shared/groupQuestions'
 import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
@@ -312,17 +312,41 @@ describe('a question in a Group', () => {
     for (const words of ['colour', 'Blue', 'last year', 'poster', 'Teal']) expect(seen.join()).not.toContain(words)
   })
 
-  it('keeps the question and an answer to it while the vault does not answer, also through a restart', async () => {
+  it.each([['the vault is away', true], ['a restart without a vault lost its words', false]] as const)('is answered as ever when %s: the channel has them', async (_name, sealed) => {
+    vault.answers = sealed
+    await askColour()
+    vault.answers = false
+    bridge = restart()
+    answer(ben, 'Green, of no choice')
+    const prompt = await carryOn()
+    for (const words of ['make the poster', 'Which colour?', 'Green, of no choice']) expect(prompt).toContain(words)
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Green, of no choice'])
+    expect(turns()).toHaveLength(2)
+    for (const words of ['colour', 'poster', 'Green']) expect(onDisk()).not.toContain(words)
+  })
+
+  it('still takes only what it offers when its words come from the channel', async () => {
+    await askColour(general, { ...COLOUR, other: false })
+    vault.answers = false
+    bridge = restart()
+    answer(ben, 'Green')
+    await bridge.poll(binding)
+    expect(settled()).toEqual([])
+    answer(ben, 'Red')
+    await carryOn()
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Red'])
+  })
+
+  it('waits while neither the vault nor the channel can be read, and loses no answer', async () => {
     await askColour()
     vault.answers = false
     bridge = restart()
     answer(ben, 'Blue')
-    for (let i = 0; i < 2; i++) await expect(bridge.poll(binding)).rejects.toThrow('cannot be read now')
-    expect(settled()).toEqual([])
-    vault.answers = true
+    offline = 'groups.history'
+    await expect(bridge.poll(binding)).rejects.toThrow('offline')
+    offline = undefined
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
-    expect(turns()).toHaveLength(2)
   })
 
   it('stays sealed when the vault goes away while the bot is still at work', async () => {
@@ -336,135 +360,163 @@ describe('a question in a Group', () => {
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   })
 
-  it('carries on once with an answer that counted before the vault went away', async () => {
+  it.each([['is away', true], ['never was', false]] as const)('tells and carries on once with an answer that counted before a stop, when the vault %s', async (_name, sealed) => {
+    vault.answers = sealed
     await askColour()
     answer(ben, 'Blue')
     offline = 'groups.bots.reply'
     void bridge.poll(binding).catch(() => undefined)
     const cut = await turn()
+    expect(settled()).toEqual([])
     vault.answers = false
     offline = undefined
     bridge = restart()
-    await bridge.poll(binding)
-    expect([settled().length, kept().load(binding).answered?.length]).toEqual([0, 1])
-    vault.answers = true
     const poll = bridge.poll(binding)
+    await expect.poll(() => settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
     await cut.end('Here is the poster.')
     await poll
-    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
-    expect(byBot().at(-1)!.text).toBe('Here is the poster.')
+    vault.answers = sealed
+    bridge = restart()
+    await bridge.poll(binding)
+    expect(settled()).toHaveLength(1)
+    expect(byBot().filter((m) => m.text === 'Here is the poster.')).toHaveLength(1)
     expect(turns()).toHaveLength(2)
   })
 
-  it.each([['a restart without a vault lost it', false], ['the vault does not give it for ten minutes', true]] as const)('is closed by the next answer, which starts nothing, when %s', async (_name, sealed) => {
-    vault.answers = sealed
+  it('is not answered or closed by a person who may not answer, while the vault is away', async () => {
     await askColour()
-    if (!sealed) {
-      // In memory it works as ever.
-      expect(onDisk()).not.toContain('colour')
-      expect(kept().load(binding).questions).toMatchObject([{ channelId: general }])
-    }
     vault.answers = false
     bridge = restart()
-    answer(ben, 'Blue')
-    if (sealed) {
-      await expect(bridge.poll(binding)).rejects.toThrow('cannot be read now')
-      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
-    }
-    await bridge.poll(binding)
-    vi.restoreAllMocks()
-    answer(ana, 'Red', { question: 'Which colour?' })
-    await bridge.poll(binding)
-    expect(settled()).toEqual([{ question: 'Which colour?', words: 'Closed without an answer.' }])
-    expect(turns()).toHaveLength(1)
-  })
-
-  it('waits ten minutes in all for the vault, however often Mousse restarts', async () => {
-    await askColour()
-    vault.answers = false
-    answer(ben, 'Blue')
-    const at = Date.now()
-    const clock = vi.spyOn(Date, 'now')
-    for (const minutes of [0, 4, 8]) {
-      clock.mockReturnValue(at + minutes * 60_000)
-      bridge = restart()
-      await expect(bridge.poll(binding)).rejects.toThrow('cannot be read now')
-    }
-    clock.mockReturnValue(at + 11 * 60_000)
-    bridge = restart()
-    await bridge.poll(binding)
-    vi.restoreAllMocks()
-    expect(settled().map((s) => s.words)).toEqual(['Closed without an answer.'])
-  })
-
-  it('is not held up or closed by a person who may not answer, while the vault does not answer', async () => {
-    await askColour()
-    vault.answers = false
     answer(eve, 'Red')
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
     await bridge.poll(binding)
-    clock.mockRestore()
     expect(settled()).toEqual([])
-    vault.answers = true
     answer(ben, 'Blue')
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   })
 
-  /** Open questions of the bot, as the state holds them; each was posted at the start of the channel. */
-  const opened = (n: number, name = 'Old') => Array.from({ length: n }, (_, i) => {
-    const question = `${name} ${i}?`
-    return {
-      questionId: createHash('md5').update(question).digest('hex'), mousseBotId: binding.mousseBotId, channelId: general, since: '0', at: '0', asker: ana,
-      key: createHash('sha256').update(`${general}\n${question}`).digest('hex').slice(0, 32),
-      text: { question, choices: [{ label: 'Blue' }], other: true, asked: 'hi' }
-    }
+  /** Open questions of the bot that stand in the channel. */
+  const opened = (n: number) => Array.from({ length: n }, (_, i) => {
+    const question = { question: `Old ${i}?`, choices: [{ label: 'Blue' }], other: true }
+    const { sequence } = post({ channelId: general, memberId: ana, botId, text: groupQuestionText(question) })
+    const key = createHash('sha256').update(`${general}\n${question.question}`).digest('hex').slice(0, 32)
+    return { questionId: createHash('md5').update(key).digest('hex'), key, mousseBotId: binding.mousseBotId, channelId: general, since: '0', at: sequence, asker: ana, text: { ...question, asked: 'hi' } }
   })
-  const openNow = () => (kept().load(binding).questions ?? []).map((q) => q.text?.question)
+  const seed = (questions: ReturnType<typeof opened>, over = {}) => kept().save(binding, { handled: [], pending: [], caughtUp: true, cursor: String(log.length), questions, ...over })
+  const stands = () => kept().load(binding)
+  const closed = () => settled().filter((s) => s.words === 'Closed without an answer.').map((s) => s.question)
+  /** No question may be posted for now. */
+  const stuck = () => { during = (method, input) => { if (method === 'groups.bots.reply' && input.opId!.startsWith('group-question-')) throw Object.assign(new Error('busy'), { code: 'busy' }) } }
 
-  it('makes room among those that can be read, also when sixteen others cannot', async () => {
-    kept().save(binding, { handled: [], pending: [], caughtUp: true, questions: opened(16) })
+  it.each([['can be read', true], ['are sealed and the vault is away', false]] as const)('closes the oldest for all to see to make room, when they %s, and never the new one', async (_name, readable) => {
+    seed(opened(16))
+    vault.answers = readable
+    for (const n of [1, 2, 3]) {
+      bridge = restart()
+      await askColour(general, { ...COLOUR, question: `New ${n}?` })
+      expect(stands().questions).toHaveLength(16)
+    }
+    expect(closed()).toEqual(['Old 0?', 'Old 1?', 'Old 2?'])
+    // Every one that is still open can be answered, whatever happened to the vault.
+    vault.answers = true
+    for (const question of ['Old 3?', 'Old 15?', 'New 1?', 'New 3?']) {
+      answer(ben, 'Blue', { question })
+      await carryOn()
+      expect(settled().at(-1)).toEqual({ question, words: 'Answered by Ben: Blue' })
+    }
+  }, 60_000)
+
+  it('forgets without a word only a question that is not in the channel any more', async () => {
+    const questions = opened(16)
+    // Removed by the Group's retention.
+    log = log.filter((m) => m.sequence !== questions[0]!.at)
+    seed(questions.map((q) => ({ ...q, text: undefined as never })))
+    await askColour()
+    expect(closed()).toEqual([])
+    expect(stands().questions).toHaveLength(16)
+  })
+
+  it('posts every question that waited, and closes none before it was posted', async () => {
+    stuck()
+    for (let i = 0; i < 18; i++) await askColour(general, { ...COLOUR, question: `Waits ${i}?` })
+    expect([byBot().length, stands().questions?.length]).toEqual([0, 18])
+    during = undefined
     vault.answers = false
     bridge = restart()
-    for (let i = 0; i < 17; i++) await askColour(general, { ...COLOUR, question: `New ${i}?` })
-    expect(settled().map((s) => s.question)).toEqual(['New 0?'])
+    await bridge.poll(binding)
+    expect(byBot()).toEqual([])
     vault.answers = true
     await bridge.poll(binding)
-    expect(openNow()).toHaveLength(32)
-    answer(ben, 'Blue', { question: 'Old 0?' })
-    await carryOn()
-    expect(settled()).toContainEqual({ question: 'Old 0?', words: 'Answered by Ben: Blue' })
-    // All can be read again, so that turn brought them down to the sixteen newest, and told of each one closed.
-    expect(openNow()).toEqual(Array.from({ length: 16 }, (_, i) => `New ${i + 1}?`))
-    expect(settled().filter((s) => s.words === 'Closed without an answer.')).toHaveLength(16)
+    expect(byBot()).toHaveLength(18)
+    expect(closed()).toEqual([])
+    for (const question of ['Waits 17?', 'Waits 0?']) {
+      answer(ben, 'Blue', { question })
+      await carryOn()
+    }
+    await askColour()
+    expect(closed().length + settled().filter((s) => s.words.startsWith('Answered')).length + stands().questions!.length).toBe(19)
+    // Each was answered, was closed for all to see after it stood there, or is open.
+    for (const { question } of settled()) {
+      const at = (read: (m: Row) => boolean) => log.findIndex(read)
+      expect(at((m) => readGroupQuestion(m.text)?.question.question === question)).toBeLessThan(at((m) => readGroupSettlement(m.text)?.question === question))
+    }
   }, 60_000)
 
-  it('does not close a question that still waits to be posted, to make room', async () => {
-    kept().save(binding, { handled: [], pending: [], caughtUp: true, questions: opened(15) })
-    during = (method, input) => { if (method === 'groups.bots.reply' && input.text!.includes('Which colour?')) throw Object.assign(new Error('busy'), { code: 'busy' }) }
-    await askColour()
-    for (let i = 0; i < 16; i++) await askColour(general, { ...COLOUR, question: `New ${i}?` })
-    expect(settled().map((s) => s.question)).not.toContain('Which colour?')
+  it('refuses the sixty-fifth while none was posted, and lets the bot ask again once they are', async () => {
+    const waiting = opened(64).map(({ at: _at, ...q }) => q)
+    log = []
+    const pending = waiting.map((q) => ({ opId: `group-question-${q.questionId}`, channelId: general, memberId: ana, mousseBotId: binding.mousseBotId, text: groupQuestionText(q.text), dispatched: false }))
+    kept().save(binding, { handled: [], pending, caughtUp: true, cursor: '0', questions: waiting })
+    stuck()
+    ;(f.bots as unknown as { host: { groupMayAsk?: () => boolean } }).host.groupMayAsk = () => bridge.mayAsk(binding)
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding)
+    const full = await turn()
+    expect(full.ask(COLOUR)).toMatchObject({ asked: false, text: expect.stringContaining('Too many of your questions') })
+    await full.end('I will ask later.')
+    await poll
+    expect(byBot().map((m) => m.text)).toEqual(['I will ask later.'])
+    expect(stands().questions).toHaveLength(64)
     during = undefined
+    bridge = restart()
     await bridge.poll(binding)
-    answer(ben, 'Blue', { question: 'Which colour?' })
-    await carryOn()
-    expect(settled().at(-1)).toEqual({ question: 'Which colour?', words: 'Answered by Ben: Blue' })
+    expect(byBot().filter((m) => readGroupQuestion(m.text))).toHaveLength(64)
+    await askColour()
+    expect(asked().question).toBe('Which colour?')
+    expect(stands().questions).toHaveLength(16)
+    expect(closed()).toHaveLength(49)
   }, 60_000)
+
+  it('posts plain words, never a card nobody can answer, should it fill up after the bot asked', async () => {
+    seed(opened(64))
+    vault.answers = false
+    bridge = restart()
+    offline = 'groups.history'
+    await askColour()
+    offline = undefined
+    expect(byBot().at(-1)!.text).toContain('I can do that.\n\nWhich colour?\n1. Blue')
+    expect(readGroupQuestion(byBot().at(-1)!.text)).toBeUndefined()
+    expect(stands().questions).toHaveLength(64)
+    mention(ben, '> Which colour?\n\nBlue')
+    expect(await carryOn('Fine.')).toContain('Blue')
+  })
 
   it('knows an answer to an open question also after more questions than it remembers', async () => {
-    kept().save(binding, { handled: [], pending: [], caughtUp: true, questions: opened(1), asked: { [general]: { count: 300, keys: [] } } })
-    mention(ben, '> Old 0?\n\nBlue')
+    seed(opened(1), { asked: { [general]: { count: 300, keys: [] } } })
+    answer(ben, 'Blue')
     await carryOn()
     expect(settled()).toEqual([{ question: 'Old 0?', words: 'Answered by Ben: Blue' }])
   })
 
-  it('keeps a bounded number of questions it cannot read', async () => {
-    kept().save(binding, { handled: [], pending: [], caughtUp: true, questions: opened(80) })
-    vault.answers = false
-    bridge = restart()
+  it('closes what an unbound bot asked also when the vault is away', async () => {
     await askColour()
-    expect(kept().load(binding).questions).toHaveLength(65)
+    vault.answers = false
+    const other = await createBot(f, { name: 'Other', reply: 'Hello.' })
+    binding = { ...binding, mousseBotId: other.botId }
+    bridge = restart()
+    await bridge.poll(binding)
+    expect(closed()).toEqual(['Which colour?'])
+    expect(stands().questions).toEqual([])
   })
 
   it('keeps a question in memory when another bot is saved, or its own save fails', async () => {
