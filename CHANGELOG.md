@@ -33,6 +33,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Clicking a page the agent is using now lights up Take control.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
 - Files an agent attaches to its reply now show as small previews, the same as files you send, and a video opens in a player over the chat.
+- On a Mac, Mousse now tells you when macOS may be blocking it on your local network, and opens the setting that fixes it.
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.

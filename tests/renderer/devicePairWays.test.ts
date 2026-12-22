@@ -34,6 +34,15 @@ const relay = (destination: string, kind: 'mousse' | 'own' | 'other', extra = {}
 const states = (item: NetEngineDevice, on = signedIn) => Object.fromEntries(pairWays(item, on).map((way) => [way.way, way.state]))
 
 describe('the ways between this computer and a device', () => {
+  it('says when macOS keeps this computer off its own network, and only on a way that doesn’t work', () => {
+    const blocked = status({ lanAccess: { state: 'blocked', reason: 'local_network_denied', interfaces: ['en1'], errno: 'EHOSTUNREACH' } })
+    const why = (item: NetEngineDevice, on: NetEngineStatus) => pairWays(item, on).find(({ way }) => way === 'lan')?.why
+    const failed = device({ route: 'tailnet', routeAddress: TAILNET, addresses: [LAN, TAILNET], routeChoice: { checks: [{ key: LAN, failed: true }] } })
+    expect(why(failed, blocked)).toBe('Local Network access may be blocked')
+    expect(why(failed, status())).toBe('Couldn’t connect')
+    expect(why(device({ route: 'lan', routeAddress: LAN, addresses: [LAN] }), blocked)).toBeUndefined()
+  })
+
   it.each<[string, Partial<NetEngineDevice>, Record<string, string>]>([
     [
       'the connection in use is live; an address nothing checked is not called ready',

@@ -84,6 +84,7 @@ import { DeviceWays, openWays, reaches } from './deviceWays'
 import { EngineGrantWays } from './grantWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
+import { anyReachedPublicAddress, LanAccessMonitor, systemLookup, type HostLookup } from './lanAccess'
 import {
   findNetHelper,
   helperEnv,
@@ -364,6 +365,11 @@ export class NetEngineService implements EngineDirectoryPort {
       const reply = await helper.request('conn.rtt', { conn }, RTT_REQUEST_MS)
       return typeof reply.ms === 'number' && Number.isFinite(reply.ms) ? reply.ms : undefined
     },
+    changed: () => this.changed()
+  })
+  /** Structured macOS Local Network privacy denial state, owned here and pushed to windows via `status()`. */
+  readonly lanAccess = new LanAccessMonitor({
+    offLanReachable: () => this.hasOffLanReachability(),
     changed: () => this.changed()
   })
   /**
@@ -752,6 +758,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(cloudflare ? { cloudflare } : {}),
       ...(this.relayView ? { relays: relaysStatus(this.relayView) } : {}),
       ...(this.keyNotice() ? { keyReplaced: this.keyNotice() } : {}),
+      ...(this.lanAccess.state().state === 'blocked' ? { lanAccess: this.lanAccess.state() } : {}),
       workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false,
       ...(this.helper ? this.plus.view((identity) => this.peerName(identity), mousseRelayInUse) : {}),
       plusAddress: this.plusAddress(),
@@ -2671,6 +2678,9 @@ export class NetEngineService implements EngineDirectoryPort {
     } catch {
       // A window that missed it reads again on focus.
     }
+    // Off-LAN evidence may have changed (Plus connected or went away, a relay registered, a connection came up or
+    // dropped): blocked links are checked again, within the monitor's spacing. The front does not report them twice.
+    this.lanAccess.recheck()
   }
 
   /**
@@ -3345,6 +3355,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.dropRefusals()
     this.grantWays.reset()
     this.deviceWays.stop()
+    this.lanAccess.reset()
     clearInterval(started.timer)
     this.options.net.setEngineAuthorizer(undefined)
     started.sessions.closeAll('stopped')
@@ -3491,6 +3502,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.autoAllowed.clear()
     this.dropRefusals()
     this.grantWays.reset()
+    this.lanAccess.reset()
     helper.onEvent((event) => {
       started.pairing.event(event)
       if (event.ev === 'account' || (event.ev === 'plus.link' && event.state === 'unlinked') ||
@@ -3520,6 +3532,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.direct.clear()
       this.dropRefusals()
       this.grantWays.reset()
+      this.lanAccess.reset()
       started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)
     })
@@ -3589,6 +3602,47 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
+   * True only when Mousse already reaches beyond the local network: a connection that succeeded to a public address,
+   * whatever named it (a registered relay, or a live session's relay or route, its name resolved as the helper's
+   * connection resolved it), connected Mousse Plus, or a Mousse relay. A name that resolves to a LAN, tailnet or
+   * reserved address is no evidence, and no third-party probe is made.
+   */
+  /** How relay and route names are resolved for the LAN check (`createSystemLookup`); tests script it. */
+  private readonly lookup: HostLookup = systemLookup
+
+  private async hasOffLanReachability(lookup: HostLookup = this.lookup): Promise<boolean> {
+    const evidence = this.offLanEvidence()
+    // IP literals decide at once; names are resolved together.
+    return evidence.reached || anyReachedPublicAddress(evidence.endpoints, lookup)
+  }
+
+  /**
+   * The off-LAN evidence as it stands, read at once: already decided by connected Mousse Plus, a Mousse relay or a
+   * public Direct QUIC path, or else the endpoints of the connections that succeeded, whose addresses decide.
+   */
+  private offLanEvidence(): { reached: true } | { reached: false; endpoints: string[] } {
+    if (this.helper && this.plus.view().plus?.state === 'connected') return { reached: true }
+    const endpoints = new Set<string>()
+    for (const relay of this.relayView?.relays.values() ?? []) {
+      if (relay.state === 'registered') endpoints.add(relay.endpoint)
+    }
+    const started = this.started
+    for (const row of started?.peers.all() ?? []) {
+      const route = started!.sessions.route(row.localId)
+      if (!route) continue
+      if (route.kind === 'quic') {
+        if (route.class === 'public') return { reached: true }
+        continue
+      }
+      if (route.relayKind === 'mousse' || route.destination?.startsWith('mousse-relay:')) return { reached: true }
+      if (route.destination) endpoints.add(route.destination)
+      if (route.address) endpoints.add(route.address)
+    }
+    return { reached: false, endpoints: [...endpoints].sort() }
+  }
+
+
+  /**
    * The LAN front of `helper` (`serve --front`): every socket its plan puts beyond loopback, and its mDNS, opened by
    * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
    * does not list `front` listens by itself, as before.
@@ -3598,6 +3652,10 @@ export class NetEngineService implements EngineDirectoryPort {
       script: this.frontWorkerScript,
       pid,
       log: (line) => console.warn(line),
+      onLanHealth: (blockedLinks) => {
+        if (this.helper !== helper) return
+        this.lanAccess.update(blockedLinks)
+      },
       onFailure: () => helper.channel.close(),
       onBound: (answer, listenPort) => {
         if (this.helper !== helper) return
@@ -3610,7 +3668,9 @@ export class NetEngineService implements EngineDirectoryPort {
       }
     })
     front.watch(helper)
-    helper.channel.onClose(() => { void front.close() })
+    helper.channel.onClose(() => {
+      void front.close()
+    })
     return front
   }
 

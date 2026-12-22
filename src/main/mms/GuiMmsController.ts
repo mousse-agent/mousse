@@ -22,6 +22,7 @@ import { fileURLToPath } from 'url'
 import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
 import { bindDaemonProfile } from '../../cli/profileBinding'
 import { endDaemonProcess } from '../../cli/daemonExitWatchdog'
+import { sendDaemonStopTo } from '../../cli/daemonShutdown'
 import { rotateStartupLogSync, STARTUP_LOG_CAP_ENV, STARTUP_LOG_FILE, STARTUP_LOG_MAX_BYTES } from '../../cli/startupLog'
 import { daemonCommand } from './daemonCommand'
 import { startLinuxSystemdService, systemdUnitRunsHome } from '../../mms/startup/linuxSystemd'
@@ -516,9 +517,45 @@ export class GuiMmsController extends EventEmitter {
     this.startPromise = operation
     try {
       return await operation
+    } catch (err) {
+      this.retryFailedFirstStart()
+      throw err
     } finally {
       if (this.startPromise === operation) this.startPromise = null
     }
+  }
+
+  /**
+   * Restarts the background service named `identity` (`daemonIdentity`) from this app, with or without a window. Only
+   * that daemon is asked to stop (`reason`, a requested stop, so its turns resume), and only while it holds the home:
+   * one that already left, or a replacement that holds the home since, is left alone, and nothing else happens. Asked,
+   * the next service starts here. Not yet connected, this starts now: the start waits for the old service to leave,
+   * then starts the next one, retrying with backoff when a start fails (`retryFailedFirstStart`). Connected, the
+   * connection drops when the old service leaves and its reconnect starts the next one. Says whether it asked.
+   */
+  async restartService(reason: string, identity: string): Promise<boolean> {
+    this.assertMayConnect()
+    const asked = await sendDaemonStopTo(this.homeDir, identity, { reason }).catch((error: unknown) => {
+      this.log('service.restart-stop-failed', { error: describeLinkError(error) })
+      return false
+    })
+    this.log('service.restart', { reason, asked })
+    if (!asked) return false
+    if (!this.lastHello) await this.start().catch(() => undefined)
+    return true
+  }
+
+  /**
+   * The first start failed: no service could be started (a spawn that failed, a service that exited before it was
+   * ready, an old one that was slow to leave). The app keeps trying with the reconnect's backoff, so a window that came
+   * up with no service is connected once one starts, without waiting for something else to ask. Not when this app may
+   * not start the service, nor while Git must be installed first (the person's Retry starts it then).
+   */
+  private retryFailedFirstStart(): void {
+    if (this.lastHello || this.quitting || this.held) return
+    if (this.disableAutoStart && !this.managedDaemon) return
+    if (this.gitSetup?.phase === 'required') return
+    this.scheduleReconnect('start_failed')
   }
 
   /**

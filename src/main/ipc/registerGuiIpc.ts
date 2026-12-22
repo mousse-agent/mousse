@@ -1,6 +1,7 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
 import type { PillWindow } from '../pill/PillWindow'
+import type { AppRestart } from '../appRestart'
 import { pasteText, undoPaste } from '../pill/textDelivery'
 import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
@@ -264,7 +265,8 @@ export interface GuiIpcServices {
   /** The main window's native browser tabs (`browser:*`); absent in fixtures without one. */
   nativeBrowser?: NativeBrowserHost
   repoRoot: string
-  requestAppRestart?: () => Promise<void>
+  /** Restarts the app, and when asked the background service too (`createAppRestart`). */
+  restartApp?: AppRestart
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
@@ -3996,6 +3998,17 @@ export function registerGuiIpc(
   const lanFirewall = createWindowsLanFirewall(process.execPath, helperExecutable)
   registerHandler('lanFirewall:status', () => app.isPackaged ? lanFirewall.status() : 'unknown')
   registerHandler('lanFirewall:openSettings', () => app.isPackaged && lanFirewall.openSettings())
+  registerHandler('lanAccess:openLocalNetworkSettings', async () => {
+    if (process.platform !== 'darwin') return false
+    try {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork')
+      return true
+    } catch {
+      return false
+    }
+  })
+  // The service is what macOS blocks: it restarts with the app, which the relaunched app does (`RESTART_SERVICE_ARG`).
+  registerHandler('lanAccess:restartService', async () => services.restartApp ? services.restartApp({ service: true }) : { ok: false })
 
   // ── Settings/providers are daemon-owned (above). Electron-local: files/git/browser/window.
 
@@ -5124,10 +5137,7 @@ export function registerGuiIpc(
   })
 
   registerHandler('app:restart', async () => {
-    if (services.requestAppRestart) {
-      await services.requestAppRestart()
-      return { ok: true }
-    }
+    if (services.restartApp) return services.restartApp()
     app.relaunch()
     app.quit()
     return { ok: true }

@@ -1,4 +1,4 @@
-import { DEVICE_WAYS, plusLinked, type DeviceWay, type NetEngineDevice, type NetEngineStatus, type NetEngineWay } from '../../../../shared/netEngine/local'
+import { DEVICE_WAYS, LOCAL_NETWORK_DENIED_SUMMARY, plusLinked, type DeviceWay, type NetEngineDevice, type NetEngineStatus, type NetEngineWay } from '../../../../shared/netEngine/local'
 import { routeText } from '../../../../shared/netEngine/routes'
 import { tunnelUrl } from '../ways'
 import { classOf, deviceRoutes, waysHere, type DeviceRoute } from '../engineRows'
@@ -58,7 +58,7 @@ function outboundState(route: DeviceRoute, check: RouteCheck | undefined, up: bo
   return check && !check.standby ? 'checking' : 'idle'
 }
 
-function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean): PairWay | undefined {
+function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean, lanBlocked: boolean): PairWay | undefined {
   const quic = route.cls === 'quic'
   // Direct QUIC is a relay connection's straight path: it belongs to the relay, and says nothing while unused.
   if (quic && route.state !== 'in use') return undefined
@@ -72,6 +72,8 @@ function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean): 
   const state = away ? 'idle' : tried
   const why = parked
     ? SSH_WHY[parked]
+    : way === 'lan' && lanBlocked && !live
+    ? LOCAL_NETWORK_DENIED_SUMMARY
     : state === 'failed'
       ? check?.refused
         ? `${device.name} doesn’t allow it`
@@ -141,7 +143,8 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
       ...(second.chosen ? { chosen: true as const } : {})
     })
   }
-  for (const route of deviceRoutes(device)) add(outboundWay(route, device, up))
+  const lanBlocked = status?.lanAccess?.state === 'blocked'
+  for (const route of deviceRoutes(device)) add(outboundWay(route, device, up, lanBlocked))
   const here = waysHere(status)
   for (const granted of device.inbound?.ways ?? []) {
     const way: DeviceWay = granted === 'quic' ? 'relay' : granted

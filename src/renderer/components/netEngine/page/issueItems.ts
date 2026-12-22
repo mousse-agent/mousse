@@ -1,5 +1,5 @@
 import type { EditorAskView } from '../../../../shared/bridge/editorAsk'
-import type { NetEngineStatus } from '../../../../shared/netEngine/local'
+import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
 import { accessName } from './accessWords'
@@ -155,6 +155,18 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
       buttons: [{ label: 'OK', run: () => void page.act('netEngine.keyNotice.dismiss', {}) }]
     })
   }
+  // Settings → This computer says the same under Same Wi-Fi or network.
+  if (status.lanAccess?.state === 'blocked')
+    items.push({
+      id: 'local-network',
+      order: 1,
+      title: LOCAL_NETWORK_DENIED_SUMMARY,
+      text: LOCAL_NETWORK_DENIED_DETAIL,
+      buttons: [
+        { label: 'Restart service', quiet: true, run: () => void window.mousse.lanAccess.restartService() },
+        { label: 'Open settings', run: () => void window.mousse.lanAccess.openLocalNetworkSettings() }
+      ]
+    })
   // Only once there is a device it matters to.
   if (status.enabled && status.loginStart === 'ask' && views.length)
     items.push({
