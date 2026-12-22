@@ -180,6 +180,7 @@ export interface BotTransferReminderRow {
   snoozedFrom: string | null
   ownerSet: 0 | 1 | null
   ownerBegan: 0 | 1
+  webhookRooted: 0 | 1
   workId: string | null
 }
 

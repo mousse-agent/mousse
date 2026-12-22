@@ -1,4 +1,4 @@
-import { botMessageKeyOfRow } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_ROW_PREFIX, botMessageKeyOfRow } from '../../../shared/bots/personal/botMessages'
 import { THREAD_MESSAGE_KEY_PREFIX } from '../../../shared/bots/personal/jobs'
 import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotActivationRow, BotStore } from '../store/BotStore'
@@ -64,13 +64,40 @@ export const CHAT_REPLY_WAIT_MS = 5_000
  * unanswered and acts on it too, and the other way round.
  */
 export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now'>, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
-  const rowId = row.sourceKey.startsWith('bm:') ? row.sourceKey.slice(3) : ''
-  const key = row.activationId ? undefined : botMessageKeyOfRow(rowId)
-  const id = row.activationId ?? (key ? store.activationByKey(key)?.id : threadMessageTurnOfRow(rowId))
+  const id = turnOfRow(store, row)
   if (!id || id === readerId) return false
   const turn = store.activation(id)
   if (!turn || turn.lane !== 'chat' || !stillAnswering(store, turn)) return false
   return !(store.dispatch(readerId, 1)?.prompt.merged ?? []).includes(id)
+}
+
+const chatRowId = (row: { sourceKey: string }): string => row.sourceKey.startsWith('bm:') ? row.sourceKey.slice(3) : ''
+
+/** The turn a chat row belongs to: the one that wrote it, or for a message from another bot or a thread the one it started. */
+function turnOfRow(store: Pick<BotStore, 'activationByKey'>, row: { activationId?: string | null; sourceKey: string }): string | undefined {
+  if (row.activationId) return row.activationId
+  const rowId = chatRowId(row)
+  const key = botMessageKeyOfRow(rowId)
+  return key ? store.activationByKey(key)?.id : threadMessageTurnOfRow(rowId)
+}
+
+/**
+ * Whether a chat row holds words from outside that no turn of the bot's wrote: another bot's or a thread's message, or
+ * Mousse's line on a thread or a pull request, whose title others may write. Only the recent chat shows its words
+ * (`chatRowFromOutside` counts it there); every other part of a pack names it without them (`outsidePointer`).
+ */
+export function outsideChatRow(row: { activationId?: string | null; sourceKey: string; external: boolean }): boolean {
+  return !row.activationId && (row.external || chatRowId(row).startsWith(BOT_MESSAGE_ROW_PREFIX))
+}
+
+/**
+ * Whether a chat row a turn's pack hands it counts as outside (`BotActivationRow.readOutside`): an `outsideChatRow`, unless
+ * the turn that a message started does not count itself.
+ */
+export function chatRowFromOutside(store: Pick<BotStore, 'activation' | 'activationByKey'>, row: { activationId?: string | null; sourceKey: string; external: boolean }): boolean {
+  if (!outsideChatRow(row)) return false
+  const id = turnOfRow(store, row)
+  return !id || store.activation(id)?.readOutside !== false
 }
 
 function stillAnswering(store: Pick<BotStore, 'lastMainDispatch' | 'message' | 'now'>, turn: BotActivationRow): boolean {

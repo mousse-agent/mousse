@@ -164,6 +164,8 @@ export interface BotMemoryHit {
   kind: string
   who: string
   snippet: string
+  /** Text from outside: what a tool answered (`BotAuthority.readsOutside`). Never shown to the bot. */
+  outside?: true
 }
 
 export type BotMemorySearchKind = 'chat' | 'run' | 'tool' | 'memory'
@@ -186,6 +188,8 @@ export interface BotMemoryRow {
   text: string
   /** The password, key or code kept with a memory entry. */
   secret?: string
+  /** Text from outside, as `BotMemoryHit.outside`. */
+  outside?: true
 }
 
 export type BotMemoryReadInput = { ref: string; before?: number; after?: number } | { activationId: string; cursor?: string }

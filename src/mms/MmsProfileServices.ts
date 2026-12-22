@@ -1572,7 +1572,7 @@ export class MmsProfileServices {
     if (personalBots) this.orchestrator.on('thread-message', (payload: { threadId?: unknown; message?: ChatMessage }) => {
       if (typeof payload?.threadId !== 'string' || !payload.message || !isStepMessage(payload.message)) return
       const threadId = payload.threadId
-      try { personalBots.stepStarted(threadId, () => this.orchestrator.liveMessagesForSave(threadId)) } catch { /* a status never fails the call */ }
+      try { personalBots.stepStarted(threadId, () => this.orchestrator.liveMessagesForSave(threadId), payload.message.activity?.kind) } catch { /* a status never fails the call */ }
     })
     this.orchestrator.setBotDispatcher(personalBots)
     // The bots' side of a work's subagents: without it none starts, runs or is delivered.
