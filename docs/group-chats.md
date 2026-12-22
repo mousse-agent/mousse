@@ -13,24 +13,16 @@ this adapter.
 
 ## Reading and sending
 
-- The channel opens at the latest page of up to 12 messages and keeps itself up to
-  date; there is nothing to press. Live updates bring new messages. While they do
-  not cover the channel it is read again every 10 seconds, and after a failed read
-  again with growing pauses of up to 30 seconds. The current view keeps up to 240
-  messages. Older history cannot be requested through this interface.
-- When more is new than one page holds, the channel starts over at the latest page.
-- New messages scroll into view only at the end of the channel, or after sending one.
-  Otherwise the message being read stays in place.
 - A channel opened for the first time shows the latest page of up to 12 messages.
   Opened again, also after a restart, it shows the messages this computer kept at
-  once and reads only what came after them. Nothing can be sent until the server
-  answered. **Refresh messages** checks for newer messages after the last confirmed
-  sequence. A channel keeps up to 240 messages. Older history cannot be requested
+  once and reads only what came after them. The composer opens once the server
+  answered. A channel keeps up to 240 messages. Older history cannot be requested
   through this interface.
+- A channel keeps itself up to date; there is nothing to press. Live updates bring new
+  messages. While they do not cover the channel it is read again every 10 seconds, and
+  after a failed read again with growing pauses of up to 30 seconds.
 - More new messages than one page holds are read as up to four older pages. If that
-  does not close the gap, a channel just opened starts over at the latest page. In
-  one already being read the existing messages stay visible, and **Show latest**
-  explicitly starts over.
+  does not close the gap, the channel starts over at the latest page.
 - The message being read stays in place when others arrive or are removed. New
   messages scroll into view only at the end of the channel, or after sending one
   from this window.
