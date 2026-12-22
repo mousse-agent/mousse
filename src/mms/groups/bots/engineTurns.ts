@@ -29,6 +29,8 @@ export interface GroupTurnStore {
   groupQuestion(activationId: string): BotGroupQuestion | undefined
   /** What the turn said, for one that ended before anyone listened (a restart). */
   turnReplies(activationId: string): string[]
+  /** Whether what is kept of the turn is not enough to go on with, so that asking about its message again starts it over. */
+  turnLost?(activationId: string): boolean
 }
 
 const who = (memberId: string) => `member ${memberId.slice(0, 8)}`
@@ -93,6 +95,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           clearTimeout(late)
           // It runs from a timer or an event: what can't be read, or what it rests on, is never posted, and never thrown from here.
           try {
+            if (original && !answers.length && store.turnLost?.(original.id)) throw new Error('its words were lost')
             const question = original && store.groupQuestion(original.id)
             const said = answers.length || !original ? answers : store.turnReplies(original.id)
             const reply = said.join('\n\n').trim()
