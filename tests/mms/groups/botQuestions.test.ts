@@ -899,6 +899,25 @@ describe('a question in a Group', () => {
     expect(step).toBeLessThan(200)
   }, 400_000)
 
+  it('waits for its own sealed copy, though the bot’s record of it is lost', async () => {
+    stuck()
+    await askColour()
+    during = undefined
+    vault.answers = false
+    const store = f.store as typeof f.store & { groupTurnLost?: (turn: { id: string }) => boolean }
+    const { groupTurnLost } = store
+    store.groupTurnLost = () => true
+    bridge = restart()
+    await bridge.poll(binding)
+    expect(byBot()).toEqual([])
+    expect(stands()).toMatchObject({ pending: [{ sealed: expect.any(String) }], questions: [{ channelId: general }] })
+    vault.answers = true
+    await bridge.poll(binding)
+    store.groupTurnLost = groupTurnLost
+    expect(asked().question).toBe('Which colour?')
+    expect(turns()).toHaveLength(1)
+  })
+
   it('posts a repeated question under the words it was asked in, when they come from the bot’s record', async () => {
     await askColour()
     vault.answers = false
