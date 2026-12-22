@@ -53,7 +53,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
 - On a Mac, only one Mousse background service runs at a time now, and the networking helper has only the permissions it needs.
 - Usage History counts thread worktrees under their project, lists chats without a project as No project, names new Antigravity sessions after their thread, and estimates Gemini costs.
-- A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
+- A tunnel added by its https:// link no longer says "Couldn't connect from here".
 - A paired device now shows once, says when the other computer stopped letting this one in, and one Remove clears it for good on both computers.
 - When another computer removes this one, it now leaves your device list by itself, and pairing the two again right away always works.
 - Pairing by hand with a computer that Mousse ID already connected now finishes instead of waiting forever.
@@ -62,7 +62,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A pairing that expired, was declined or was given up now goes away by itself instead of staying half finished.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.
-- A newly paired phone now asks once whether it may use your bots, answered with Allow or Don't allow, instead of a switch with a separate Save.
 - Cua Driver for computer use now updates along with Mousse, by itself, between agents' turns. Settings shows its version, and a failed update says why, with Retry.
 - Group bots whose device was removed or unlinked now appear as Inactive and cannot be mentioned or added to channels.
 - Dragging the side panel or the sidebar wider or narrower is smoother in chats with long replies.
