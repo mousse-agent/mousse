@@ -538,32 +538,11 @@ export class FakeNetwork {
     return { grant, role, revision, changed: true }
   }
 
-  /** `host` removes the grant `grant`: its connections with that caller go down; answers the caller, if any. */
-  revoke(host: string, grant: number | string): string | undefined {
-    const held = this.grants.get(host)
-    for (const [caller, given] of held ?? [])
-      if (String(given) === String(grant)) {
-        held!.delete(caller)
-        this.receipts.delete(String(given))
-        this.roles.delete(String(given))
-        this.grantWays.delete(String(given))
-        for (const conn of [...this.conns])
-          if (
-            (conn.a.identity === caller && conn.b.identity === host) ||
-            (conn.a.identity === host && conn.b.identity === caller)
-          )
-            this.down(conn, 'grant_revoked')
-        return caller
-      }
-    return undefined
-  }
-
-  /** `from` forgets `to` as a peer; answers whether it knew it. */
   /**
-   * `grant.revoke_local`: `host` stops letting the caller of `grant` in, and the connections that caller dialled
-   * close; its own peer record of that caller stays, and so do the connections it dialled.
+   * `host` stops letting the caller of `grant` in, and the connections that caller dialled close; its own peer record of
+   * that caller stays, and so do the connections it dialled. Answers the caller, if any.
    */
-  revokeOnly(host: string, grant: unknown): string | undefined {
+  revoke(host: string, grant: unknown): string | undefined {
     const held = this.grants.get(host)
     for (const [caller, given] of held ?? [])
       if (String(given) === String(grant)) {
@@ -578,6 +557,7 @@ export class FakeNetwork {
     return undefined
   }
 
+  /** `from` forgets `to` as a peer; answers whether it knew it. */
   forget(from: string, to: string): boolean {
     this.peerRoles.delete(`${from} ${to}`)
     return !!this.peers.get(from)?.delete(to)
@@ -1776,7 +1756,7 @@ export class FakeHelper {
           if (!this.lists('grant-revoke-local'))
             return reply({ error: 'unknown_op', reason: 'grant.revoke_local' })
           // As the helper: only the grant goes; its peer record, approvals and completion stay.
-          const caller = this.network.revokeOnly(this.identity, message.grant)
+          const caller = this.network.revoke(this.identity, message.grant)
           return caller === undefined
             ? reply({ error: 'not_found', reason: 'no such grant' })
             : reply({ removed: true })
@@ -2204,7 +2184,7 @@ export class FakeHelper {
           const older = this.network.strict
             ? this.network.grantsAt(this.identity).find((one) => one.caller === waiting.joiner.identity)
             : undefined
-          if (older) this.network.revokeOnly(this.identity, older.grant)
+          if (older) this.network.revoke(this.identity, older.grant)
           const { grant, already } = this.network.grant(
             this.identity,
             waiting.joiner.identity,
@@ -2330,7 +2310,10 @@ export class FakeHelper {
               return this.event({ ev: 'enrollment.undone', invitation: held.invitation, grant: held.grant, identity })
             }
           const caller = this.network.revoke(this.identity, message.grant)
-          if (caller !== undefined) this.voidJoins(caller)
+          if (caller !== undefined) {
+            this.voidJoins(caller)
+            this.network.knownFor(this.identity, caller).approved.clear()
+          }
           reply({ removed: caller !== undefined })
           if (caller !== undefined)
             this.event({ ev: 'grant.closed', grant: message.grant, connections: 0 })

@@ -2964,7 +2964,10 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       mergeAccess,
       grantRole,
-      followRole: (node) => roles.follow(node),
+      followRole: (node) => {
+        this.deviceWays.granted(node)
+        return roles.follow(node)
+      },
       changed: () => this.changed(),
       crashAt: (step) => !!this.pairingCrash?.(step),
       sshRequest: (receipt) => this.sshHost?.requests.get(receipt)?.state,

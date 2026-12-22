@@ -62,7 +62,7 @@ describe('every way a link is made and ends', () => {
       const grant = (grants += 1)
       // The helper keeps one grant for a device: the account's takes the place of its own, whose connections close.
       const own = fabric.network.grantsAt(host.endpoint).find((held) => held.caller === caller.endpoint)
-      if (own) fabric.network.revokeOnly(host.endpoint, own.grant)
+      if (own) fabric.network.revoke(host.endpoint, own.grant)
       fabric.network.accountGrants.add(String(grant))
       fabric.network.computerBindings.set(String(grant), Buffer.from(caller.name).toString('hex').padEnd(64, 'a').slice(0, 64))
       fabric.network.grant(host.endpoint, caller.endpoint, grant, 'work')

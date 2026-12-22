@@ -245,6 +245,19 @@ describe('one way to a device', () => {
     await eventually(() => expect(letIn(a, b)).toEqual(allBut('tunnel')))
   }, 60_000)
 
+  it('opens every way as the device is let in, before its first calls: a later change ends what it is served', async () => {
+    const b = await computer(fabric, 'early-b'),
+      a = await computer(fabric, 'early-a')
+    // What the helper lists is never read again: nothing else opens the ways.
+    for (const on of [a, b])
+      vi.spyOn((on.mms.netEngine as unknown as { grantWays: { reread(): void } }).grantWays, 'reread').mockImplementation(() => undefined)
+    await fabric.pair(b, a)
+    await eventually(() => {
+      expect(letIn(a, b)).toEqual(allBut())
+      expect(letIn(b, a)).toEqual(allBut())
+    })
+  }, 60_000)
+
   it('adds an address of a device its helper holds nothing to reach by', async () => {
     const { a, b, bOnA } = await pair('unknown')
     fabric.network.forget(a.endpoint, b.endpoint)

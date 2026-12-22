@@ -240,15 +240,22 @@ export class EngineAccess {
     if (!this.stopped) this.send(node, { t: 'access.changed' })
   }
 
-  /** Whether this computer lets `node` use it now, or does again once its helper made the grant (`regrant`). */
+  /**
+   * Whether this computer lets `node` use it now, or does again once its helper made the grant (`regrant`). An older
+   * grant still to end (`revoking`) says nothing of this one: a stopped direction holds no `grant`.
+   */
   private grants(row: EnginePeerRow | undefined): boolean {
-    return !!row && row.state === 'connected' && (!!row.grant || !!row.regrant) && !row.revoking
+    return !!row && row.state === 'connected' && (!!row.grant || !!row.regrant)
   }
 
-  /** What this computer says of the pairing now; nothing while its ceremony (or its removal) runs. */
+  /**
+   * What this computer says of the pairing now; nothing while its ceremony (or its removal) runs, nor when it has neither
+   * direction for a moment: that reads as a removal, which only `told` and `tellRemoved` say.
+   */
   private stateOf(row: EnginePeerRow | undefined): AccessState | undefined {
     if (!row || row.state !== 'connected') return undefined
-    return { granted: this.grants(row), uses: directionOf(row) !== 'in' }
+    const state = { granted: this.grants(row), uses: directionOf(row) !== 'in' }
+    return sameState(state, ENDED) ? undefined : state
   }
 
   /** Says what holds here now on `link`, when that changed since it last said. */

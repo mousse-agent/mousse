@@ -2864,7 +2864,8 @@ export class EnginePairing {
         continue
       this.revokingHere.set(row.endpoint, (this.revokingHere.get(row.endpoint) ?? 0) + 1)
       try {
-        await this.helper().request('grant.remove', { grant: Number(held) })
+        // Only the grant: `grant.remove` takes the approvals kept for that device too, and those are the new pairing's.
+        await this.helper().request('grant.revoke_local', { grant: Number(held) })
       } catch (error) {
         if (helperCode(error) !== 'not_found') throw error
       } finally {
@@ -3125,9 +3126,14 @@ export class EnginePairing {
 
   private async finishEnd(node: NodeId): Promise<void> {
     const { peers } = this.port
-    const row = peers.get(node)
+    let row = peers.get(node)
     if (!row) return
-    if (row.state === 'removing') return this.finishRemovalLocked(row)
+    if (row.state === 'removing') {
+      await this.finishRemovalLocked(row)
+      // A new pairing took the row up while that ran: the grant of the old one is still to go.
+      row = peers.serving(node)
+      if (!row) return
+    }
     if (row.state === 'replaced') return this.finishReplaced(row)
     await this.finishOldGrant(node)
     if (row.forgetting) await this.finishForget(row)
@@ -3320,7 +3326,9 @@ export class EnginePairing {
         } else if (newer.includes(String(grant.grant)) || this.enrolling(grant.receipt, row)) grants.delete(Number(grant.grant))
         else grants.add(Number(grant.grant))
       }
-      for (const grant of grants) await helper.request('grant.remove', { grant })
+      // `grant.remove` takes the approvals kept for that device too, and those are a new pairing's when it uses it.
+      for (const grant of grants)
+        await helper.request(again().some((other) => directionOf(other) !== 'in') ? 'grant.revoke_local' : 'grant.remove', { grant })
     } catch (error) {
       // Its grant comes from the Mousse ID account: the helper never removes it here. The row is what it was, never
       // left `removing`.
