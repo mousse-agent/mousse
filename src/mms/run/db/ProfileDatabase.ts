@@ -69,7 +69,7 @@ export function refuseOldDatabase(profileHome: string, name: string): void {
   } catch (error) {
     throw new RunStoreError(
       'storage_unreadable',
-      `Mousse did not open this profile because it could not read ${path}: ${error instanceof Error ? error.message : String(error)}.`,
+      `Mousse could not read ${path}, and left it unchanged: ${error instanceof Error ? error.message : String(error)}.`,
       { cause: error }
     )
   }
@@ -82,9 +82,19 @@ export function refuseOldDatabase(profileHome: string, name: string): void {
   )
 }
 
-/** Refuses a profile with a database too old to upgrade, or unreadable. Called before anything of the profile is opened or written, its settings included. */
+/**
+ * Refuses a profile with a database too old to upgrade, or a run.db that cannot be read. Called before anything of the
+ * profile is opened or written, its settings included. A bots.db that cannot be read refuses only its own open: the
+ * profile opens with its bots off (`openPersonalBots`), and its threads stay in reach.
+ */
 export function refuseOldProfile(profileHome: string): void {
-  for (const name of Object.keys(OLDEST_SCHEMA)) refuseOldDatabase(profileHome, name)
+  for (const name of Object.keys(OLDEST_SCHEMA)) {
+    try {
+      refuseOldDatabase(profileHome, name)
+    } catch (error) {
+      if (name !== 'bots' || !(error instanceof RunStoreError) || error.code !== 'storage_unreadable') throw error
+    }
+  }
 }
 
 // SQLite primary result codes (node:sqlite reports extended codes in `errcode`).

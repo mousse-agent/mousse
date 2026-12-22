@@ -1,6 +1,7 @@
 /**
- * A profile whose run.db or bots.db is below the oldest schema this build upgrades, or cannot be read, is refused before
- * anything opens it (start, restore, `engine fsck`): its files stay byte for byte as they were, and the other profiles start.
+ * A profile whose run.db or bots.db is below the oldest schema this build upgrades, or whose run.db cannot be read, is refused
+ * before anything opens it (start, restore, `engine fsck`): its files stay byte for byte as they were, and the other
+ * profiles start. A bots.db that cannot be read only turns the bots off.
  *
  * Inputs: each database one version below its oldest, at it, and without a version but with tables; an empty file; the
  * version in the file itself or only in the WAL a crash left; a locked and a damaged file. Real SQLite; the last test starts the service.
@@ -44,6 +45,12 @@ function writeDatabase(profile: string, name: string, version: number, crashed =
   else db.close()
   copyFileSync(source, target)
   if (crashed) db.close()
+}
+
+/** `<profile>/<name>/<name>.db` as bytes SQLite cannot read. */
+function writeDamaged(profile: string, name: string): void {
+  mkdirSync(join(profile, name), { recursive: true })
+  writeFileSync(join(profile, name, `${name}.db`), 'not a database '.repeat(400))
 }
 
 const refused = expect.objectContaining({ code: 'data_too_old' })
@@ -103,10 +110,8 @@ describe('a database too old to upgrade', () => {
 
   it.each(['run', 'bots'])('a damaged %s.db is refused as unreadable and left as it was', (name) => {
     const profile = join(root, 'profile')
-    mkdirSync(join(profile, name), { recursive: true })
-    writeFileSync(join(profile, name, `${name}.db`), 'not a database '.repeat(400))
+    writeDamaged(profile, name)
     const before = bytesOf(profile)
-    expect(() => refuseOldProfile(profile)).toThrow(unreadable)
     expect(() => new ProfileDatabase({ profileHome: profile, name })).toThrow(unreadable)
     expect(bytesOf(profile)).toEqual(before)
   })
@@ -136,13 +141,13 @@ describe('a database too old to upgrade', () => {
 })
 
 const create = () => MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, headless: true, requireOwnership: false })
-/** A bots.db the check refuses, and the code it refuses it with. */
+/** A database that refuses its profile, and the code it does so with. */
 const REFUSED = [
-  { code: 'data_too_old', write: (profile: string) => writeDatabase(profile, 'bots', OLDEST_SCHEMA.bots! - 1) },
-  { code: 'storage_unreadable', write: (profile: string) => { mkdirSync(join(profile, 'bots'), { recursive: true }); writeFileSync(join(profile, 'bots', 'bots.db'), 'not a database '.repeat(400)) } }
+  { code: 'data_too_old', name: 'bots', write: (profile: string) => writeDatabase(profile, 'bots', OLDEST_SCHEMA.bots! - 1) },
+  { code: 'storage_unreadable', name: 'run', write: (profile: string) => writeDamaged(profile, 'run') }
 ]
 
-it.each(REFUSED)('$code: the service starts the other profiles, says why it did not open this one, and writes nothing in it', async ({ code, write }) => {
+it.each(REFUSED)('$code: the service starts the other profiles, says why it did not open this one, and writes nothing in it', async ({ code, name, write }) => {
   const first = await create()
   const manager = first.getInstallationHost()!.manager
   // The refused one comes first, so a start that stopped at it would leave the other closed.
@@ -161,26 +166,26 @@ it.each(REFUSED)('$code: the service starts the other profiles, says why it did 
     expect(host.getLive(other.id)).toBeDefined()
     expect(host.getLive(old.id)).toBeUndefined()
     await expect(main.getProfileServices(old.id)).rejects.toMatchObject({ code })
-    expect(warn.mock.calls.flat().filter((line) => String(line).includes(join(profile, 'bots', 'bots.db')))).toHaveLength(1)
+    expect(warn.mock.calls.flat().filter((line) => String(line).includes(join(profile, name, `${name}.db`)))).toHaveLength(1)
     expect(bytesOf(profile)).toEqual(before)
   } finally {
     await main.stop()
   }
 }, 30_000)
 
-it.each(REFUSED)('$code: the service does not start on such a default profile, and writes nothing in it', async ({ code, write }) => {
+it.each(REFUSED)('$code: the service does not start on such a default profile, and writes nothing in it', async ({ code, name, write }) => {
   const first = await create()
   const host = first.getInstallationHost()!
   const profile = host.manager.getPaths(host.getDefaultProfileId()).root
   await first.stop()
-  rmSync(join(profile, 'bots'), { recursive: true, force: true })
+  rmSync(join(profile, name), { recursive: true, force: true })
   write(profile)
   const before = bytesOf(profile)
   await expect(create()).rejects.toMatchObject({ code })
   expect(bytesOf(profile)).toEqual(before)
 }, 30_000)
 
-it.each(REFUSED)('$code: an archived profile is not restored: the app is told why, and it stays archived with nothing written', async ({ code, write }) => {
+it.each(REFUSED)('$code: an archived profile is not restored: the app is told why, and it stays archived with nothing written', async ({ code, name, write }) => {
   const main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, headless: true, ownerKind: 'test' })
   await main.start()
   const ownerToken = main.getOwnerLease()!.owner.token
@@ -195,9 +200,8 @@ it.each(REFUSED)('$code: an archived profile is not restored: the app is told wh
     write(profile)
     const before = bytesOf(profile)
     const manifest = readFileSync(join(root, 'home', 'installation.json'), 'utf8')
-    const path = join(profile, 'bots', 'bots.db')
-    await expect(client.request('profiles.restore', { profileId: made.id, expectedRevision: archived.revision })).rejects.toMatchObject({ code, message: expect.stringContaining('Mousse did not open this profile because') })
-    await expect(client.request('profiles.restore', { profileId: made.id, expectedRevision: archived.revision })).rejects.toThrow(path)
+    const path = join(profile, name, `${name}.db`)
+    await expect(client.request('profiles.restore', { profileId: made.id, expectedRevision: archived.revision })).rejects.toMatchObject({ code, message: expect.stringContaining(path) })
     expect(bytesOf(profile)).toEqual(before)
     expect(readFileSync(join(root, 'home', 'installation.json'), 'utf8')).toBe(manifest)
     expect(host.manager.get(made.id).status).toBe('archived')
@@ -206,4 +210,38 @@ it.each(REFUSED)('$code: an archived profile is not restored: the app is told wh
     await server.stop()
     await main.stop()
   }
+}, 30_000)
+
+it('a damaged bots.db turns only the bots off: its threads open, the reason is logged and told, and the file is left as it was', async () => {
+  const start = async () => {
+    const main = await MousseMainService.create({ homeDir: join(root, 'home'), repoRoot: root, headless: true, ownerKind: 'test' })
+    await main.start()
+    return main
+  }
+  const first = await start()
+  const profile = first.getProfileHomeDir()
+  const thread = first.threads.createThread('Kept')
+  await first.stop()
+  rmSync(join(profile, 'bots'), { recursive: true, force: true })
+  writeDamaged(profile, 'bots')
+  const path = join(profile, 'bots', 'bots.db')
+  const before = readFileSync(path)
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+  const main = await start()
+  const ownerToken = main.getOwnerLease()!.owner.token
+  const server = new MmsProtocolServer({ mms: main, ownerToken, version: 'test' })
+  const client = new LocalMmsClient({ homeDir: join(root, 'home'), endpoint: await server.start(), ownerToken, clientType: 'gui', requestedCapabilities: [PROFILES_V1_CAPABILITY] })
+  try {
+    await client.connect()
+    expect(main.threads.getThread(thread.id)?.name).toBe('Kept')
+    await expect(client.request('bots.personal.list', {})).rejects.toMatchObject({ code: 'bots_unavailable' })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('personal bots are unavailable'), { error: expect.stringContaining(path) })
+  } finally {
+    await client.close()
+    await server.stop()
+    await main.stop()
+  }
+  expect(readFileSync(path)).toEqual(before)
+  expect(readdirSync(join(profile, 'bots')).filter((name) => name.startsWith('bots.'))).toEqual(['bots.db'])
 }, 30_000)
