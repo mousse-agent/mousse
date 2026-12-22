@@ -579,13 +579,13 @@ export class GroupService {
   ): Promise<GroupCalls[M][1]> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
+    const input = structuredClone(params)
     await this.pass()
     if (this.disposed || signal?.aborted) throw failure()
     if (this.slots.active >= 8) {
       console.warn('[groups] client busy', { op: method, active: this.slots.active })
       throw failure('busy')
     }
-    const input = structuredClone(params)
     const session = this.connect()
     const slots = this.slots
     slots.active++
