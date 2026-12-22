@@ -158,7 +158,7 @@ if (helperStartFailed || cliStartFailed) {
 
 /**
  * Phase 3 GUI: connect to standalone MMS daemon via local protocol.
- * Electron never acquires the MMS owner lease and never stops the daemon on quit.
+ * Electron never takes the home's lock and never stops the daemon on quit.
  */
 /** The longest a quit waits for the warm start file to be written. */
 const WARM_START_QUIT_WAIT_MS = 500

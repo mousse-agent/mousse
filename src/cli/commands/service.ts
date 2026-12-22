@@ -264,7 +264,7 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     }
     if (await stoppedDuringStartup()) return state
     if (opened.mms.getOwnerLease()?.owner.token !== ownerToken) {
-      throw new Error('Daemon started without owner lease')
+      throw new Error('Daemon started without holding the home')
     }
     // This daemon holds the home now: stop requests left by daemons long gone would only be read on every poll.
     removeStaleStopRequests(homeDir, ownerToken)

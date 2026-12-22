@@ -519,7 +519,7 @@ export class GuiMmsController extends EventEmitter {
 
   /**
    * Ensure daemon is ready and connect. Starts daemon when absent.
-   * Does not steal a live foreign owner's lease.
+   * Never takes the home itself: only the service does.
    */
   async start(): Promise<ProtocolHelloOk> {
     this.assertMayConnect()
